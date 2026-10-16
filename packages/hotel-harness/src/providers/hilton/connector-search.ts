@@ -155,7 +155,7 @@ export async function searchHiltonPrices(operation: HiltonOperation, req: Hilton
                     } catch (error) { trace.at = 'rooms-configuration'; trace.code = error instanceof ConnectorError ? error.code : 'internal-error'; throw error; }
                     at = undefined;
                     const {destination: _destination, ...query} = req.query;
-                    const prices = await hiltonConnectorPrices(op, page.document, salt, {...query, ctyhocn: hotel.code, timeoutMs: left(Math.max(1, within() - 25000))}, trace);
+                    const prices = await hiltonConnectorPrices(op, page.document, salt, {...query, ctyhocn: hotel.code, timeoutMs: left(Math.max(1, within() - 25000))}, trace, {tab: tab!, pause, spent: previous?.prices.requestCount});
                     let check: PinnedDocumentCheck;
                     at = 'state';
                     try {

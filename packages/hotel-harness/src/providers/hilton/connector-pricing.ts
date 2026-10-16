@@ -11,6 +11,10 @@ export const hiltonPriceRequestCap = 60;
 export interface HiltonPricingTrace {at?: string; code?: string}
 type Pause = (ms: number, signal: AbortSignal) => Promise<void>;
 type TabState = Results<'tab.state'>;
+/** B3-H: the owned tab that shows the priced document, the pause used while Chrome catches up,
+ * and the pricing calls an earlier attempt for this hotel already spent from the 60-request cap.
+ * The search engine always supplies it; without it no pre-fetch document read is made. */
+export interface HiltonPricingContext {tab: Handle & {kind: 'tab'}; pause: Pause; spent?: number}
 /** B3-H: retire one private result once its last local consumer has finished. A failure
  * propagates and stops further work. */
 export const releaseResult = async (op: HiltonOperation, result: Handle & {kind: 'private-result'}): Promise<void> => { await op.call('private.release', {result}); };
@@ -41,7 +45,7 @@ export async function probePinnedDocument(op: HiltonOperation, tab: Handle & {ki
     }
     return {ok: false, reason: 'absent', ...state ? {state} : {}};
 }
-export async function hiltonConnectorPrices(op: HiltonOperation, document: Handle & {kind: 'document'}, salt: string, rawInput: HiltonNativePriceInput, trace?: HiltonPricingTrace): Promise<HiltonNativePriceResult> {
+export async function hiltonConnectorPrices(op: HiltonOperation, document: Handle & {kind: 'document'}, salt: string, rawInput: HiltonNativePriceInput, trace?: HiltonPricingTrace, context?: HiltonPricingContext): Promise<HiltonNativePriceResult> {
     let input = rawInput;
     let phase: HiltonNativePricePhase = 'validation', requestCount = 0, cacheOrigin: HiltonNativePriceResult['cacheOrigin'] = null;
     let quotes: HiltonNativePriceQuote[] = [];
@@ -108,11 +112,16 @@ export async function hiltonConnectorPrices(op: HiltonOperation, document: Handl
         await continuity();
         phase = 'session';
         const request = async (kind: 'availability' | 'rooms' | 'payment', variables: Record<string, unknown>): Promise<Record<string, any>> => {
-            if (requestCount >= hiltonPriceRequestCap || Date.now() >= deadline) fail('timeout');
-            requestCount++;
+            // The cap counts every pricing call this hotel made, including an earlier attempt's.
+            if (requestCount + (context?.spent ?? 0) >= hiltonPriceRequestCap || Date.now() >= deadline) fail('timeout');
+            // B3-H: inside this request's 15 s allowance, read the pinned document until Chrome
+            // agrees with the href a preceding capture accepted; the fetch gets the time left.
+            const end = Date.now() + Math.min(15000, Math.max(1, deadline - Date.now()));
             let observation: Observation;
             try {
-                observation = await op.call('fetch.read', {document, endpoint: `hilton.${kind}`, input: variables, salt}, {timeoutMs: Math.min(15000, Math.max(1, deadline - Date.now()))});
+                if (context && !(await probePinnedDocument(op, context.tab, document, end, context.pause)).ok) throw new ConnectorError('document-changed');
+                requestCount++;
+                observation = await op.call('fetch.read', {document, endpoint: `hilton.${kind}`, input: variables, salt}, {timeoutMs: Math.max(1, end - Date.now())});
             } catch (error) {
                 if (error instanceof ConnectorError && error.code === 'cancelled') throw error;
                 if (trace) { trace.at = 'fetch-' + kind; trace.code = error instanceof ConnectorError ? error.code : 'internal-error'; }

@@ -1,18 +1,19 @@
 // B3-H: after valid pricing, the Hilton engine keeps the prices on exact-document evidence
 // (a bounded document.probe of the priced document), whatever Chrome reports about loading.
-// The engine runs over the real HotelPrimitives
+// Before each pricing fetch it reads the pinned document until Chrome agrees with the href
+// that the preceding capture accepted. The engine runs over the real HotelPrimitives
 // (fixtures/hilton-connector.ts, read only). Chrome's own view (tab URL, tab.state) is
 // modelled separately from the page, and nothing real is touched.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import type {HiltonPriceRequest} from '../../browser-extension/src/hotel/providers/hilton/protocol.js';
+import type {HiltonNativePriceInput, HiltonPriceRequest} from '../../browser-extension/src/hotel/providers/hilton/protocol.js';
 import {opaqueHandle} from '../../browser-extension/src/hotel/connector/primitives/common.js';
 import {ConnectorError} from '../../browser-extension/src/hotel/connector/transport/wire.js';
-import {probePinnedDocument} from '../src/providers/hilton/connector-pricing.js';
+import {hiltonConnectorPrices, probePinnedDocument} from '../src/providers/hilton/connector-pricing.js';
 import {hiltonPricingStep, searchHiltonConnector, searchHiltonPrices, type HiltonSearchDiagnostic} from '../src/providers/hilton/connector-search.js';
 import {HotelError} from '../src/errors.js';
 import type {HotelQuery} from '../src/types.js';
-import {FixtureOperation, salt, type CatalogRow, type Scenario} from './fixtures/hilton-connector.js';
+import {FixtureOperation, salt, type CatalogRow, type Scenario, type SentRequest} from './fixtures/hilton-connector.js';
 
 const query: HotelQuery = {source: 'hilton', profile: 'synthetic', destination: 'Miami, FL, United States', checkIn: '2026-11-23', checkOut: '2026-11-26', occupancy: [{adults: 1, childAges: []}], currency: 'USD', payments: ['cash']};
 const request = (payments: HotelQuery['payments'] = ['cash']): HiltonPriceRequest => {
@@ -265,6 +266,75 @@ test('a pricing continuity refusal retries only when one state read shows a diff
         assert.equal(op.count('tab.navigate'), 1, code);
         assert.equal(op.count('tab.state'), 0, code);
     }
+});
+
+test('the 60-request cap counts the calls an earlier attempt already made', async () => {
+    const op = new Chrome();
+    try {
+        const tab = await op.call('tab.create', {route: 'hilton.rooms', href: 'https://www.hilton.com/en/book/reservation/rooms/?ctyhocn=MIABVHX', intentId: 'f'.repeat(32)});
+        const input: HiltonNativePriceInput = {ctyhocn: 'MIABVHX', checkIn: '2026-11-23', checkOut: '2026-11-26', occupancy: [{adults: 1, childAges: []}], currency: 'USD', payments: ['cash']};
+        const result = await hiltonConnectorPrices(op, tab.document as any, salt, input, {}, {tab: tab.tab as any, pause: quick, spent: 58});
+        assert.equal(result.status, 'timeout');
+        assert.equal(result.requestCount, 2, 'only the two calls left under the shared cap');
+        assert.equal(op.requests.length, 2);
+    } finally { op.close(); }
+});
+
+/** The rooms page rewrites its URL to an equivalent one; Chrome keeps reporting the earlier URL for `lag` tab reads. */
+function lagged(op: Chrome, rewriteAt: number, lag: number) {
+    let rewritten = false, stale = 0, earlier = '';
+    const gets = {stale: 0};
+    op.tabUrl = href => {
+        if (!rewritten || stale >= lag) return href;
+        stale++; gets.stale++;
+        return earlier;
+    };
+    const real = op.hook;
+    op.hook = async (method, params, options, chrome) => {
+        const answered = await real?.(method, params, options, chrome);
+        if (answered !== undefined) return answered;
+        if (isPricing(method, params) && !rewritten && chrome.requests.length === rewriteAt - 1) {
+            const value = await chrome.real(method, params, options);
+            const win = chrome.win(params.document.id);
+            earlier = win.location.href;
+            const [path, search] = earlier.split('?');
+            win.history.replaceState(null, '', path + '?' + search!.split('&').reverse().join('&'));
+            rewritten = true;
+            return value;
+        }
+        // While Chrome reports the earlier URL, N3 cannot attach the rebased document: no document.
+        if (method === 'tab.state' && rewritten && stale < lag) return {tab: params.tab, document: null, route: 'hilton.rooms', ready: 'complete', owned: true};
+        return undefined;
+    };
+    return gets;
+}
+const cacheIds = (requests: SentRequest[]) => [...new Set(requests.map(r => r.variables.cacheId))];
+const original = (r: SentRequest) => r.url.searchParams.get('originalOpName');
+
+test('URL lag: availability → rooms → payment settle on the pinned document with no fetch replay or second cache selection', async () => {
+    const baseline = new Chrome();
+    const expected = await run(baseline, request(['cash', 'points']));
+    assert.equal(expected.status, 'complete');
+    for (const rewriteAt of [1, 2, 3]) {
+        const op = new Chrome(), gets = lagged(op, rewriteAt, 6);
+        const raw = await run(op, request(['cash', 'points']));
+        assert.equal(raw.status, 'complete', 'rewrite after fetch ' + rewriteAt);
+        assert.ok(gets.stale > 0, 'Chrome reported the earlier URL');
+        assert.deepEqual(op.requests.map(original), baseline.requests.map(original), 'the same fetches, none replayed');
+        assert.deepEqual(raw.hotels.map(h => h.prices.quotes), expected.hotels.map(h => h.prices.quotes));
+        assert.equal(cacheIds(op.requests).length, 1, 'one pricing cache selection for the document');
+        assert.equal(op.count('tab.navigate'), 1);
+        assert.ok(op.count('tab.state') > 0, 'the refused reads were classified through tab.state');
+    }
+});
+
+test('URL lag that never clears within the request allowance is an honest refusal, not a fetch', async () => {
+    const op = new Chrome();
+    lagged(op, 1, Number.MAX_SAFE_INTEGER);
+    const step = await withClock(async pause => failed(op, {pause}));
+    assert.match(step, /^hilton-pricing-site-changed-[a-z-]+-hotel-1-reads-\d+-at-fetch-[a-z]+-code-document-changed-after-complete-route$/);
+    assert.equal(op.requests.length, 1, 'no fetch after the rewrite');
+    assert.equal(op.count('tab.navigate'), 1, 'an absent document grants no retry');
 });
 
 test('a lost or invalid cache selection stays latched: no second selection and no retry on that document', async () => {
