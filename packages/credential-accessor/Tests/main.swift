@@ -1090,7 +1090,8 @@ func testIhgTransportRouteAndLock() {
     try? FileManager.default.createDirectory(atPath: transport.profileDirectory, withIntermediateDirectories: true,
                                              attributes: [.posixPermissions: 0o700])
     Scratch.write(transport.bindingFile, "{\"version\":1,\"source\":\"hilton\",\"profile\":\"chrome\"}")
-    let digest = String(repeating: "a", count: 64)
+    // Node: sha256(JSON.stringify(["f"*32, 12345, "e"*64])), the TypeScript route fingerprint.
+    let digest = "062af24c47a05af1cb16eca5ccb429b35a27830cc4abfb70ef21772eabab6d4a"
     let routeFile = target.profileDirectory + "/.ihg-ordinary-route.json"
     let valid = "{\"version\":1,\"source\":\"ihg\",\"profile\":\"personal\",\"transport\":{\"source\":\"hilton\",\"profile\":\"chrome\"},\"connectionDigest\":\"" + digest + "\"}"
     Scratch.write(routeFile, valid)
@@ -1119,7 +1120,21 @@ func testIhgTransportRouteAndLock() {
     TestRun.expectFailure(.invalidInput, "IHG route for another profile refused before Keychain") { _ = try IhgTransportRoute.read(target: target) }
     Scratch.write(routeFile, valid.replacingOccurrences(of: "\"source\":\"hilton\"", with: "\"source\":\"marriott\""))
     TestRun.expectFailure(.invalidInput, "IHG route with a wrong transport refused before Keychain") { _ = try IhgTransportRoute.read(target: target) }
+    TestRun.check(IhgTransportRoute.connectionDigest(extensionID: String(repeating: "f", count: 32), port: 12345, token: String(repeating: "e", count: 64)) == digest,
+                  "IHG native connection digest matches the TypeScript encoding")
+    // A well-formed route digest for another connection is refused before Keychain.
+    Scratch.write(routeFile, valid.replacingOccurrences(of: digest, with: String(repeating: "a", count: 64)))
+    TestRun.expectFailure(.invalidInput, "IHG route digest mismatch refused before Keychain") {
+        try IhgTransportRoute.read(target: target).validateTransport(transport: transport)
+    }
     Scratch.write(routeFile, valid)
+    for (name, changed) in [("port", connection.replacingOccurrences(of: "12345", with: "12346")),
+                            ("token", connection.replacingOccurrences(of: String(repeating: "e", count: 64), with: String(repeating: "d", count: 64)))] {
+        Scratch.write(bridge + "/connection.json", changed)
+        TestRun.expectFailure(.invalidInput, "IHG connection with a different \(name) refused before Keychain") {
+            try IhgTransportRoute.read(target: target).validateTransport(transport: transport)
+        }
+    }
     Scratch.write(bridge + "/connection.json", connection.replacingOccurrences(of: "\"version\":2", with: "\"version\":1"))
     TestRun.expectFailure(.invalidInput, "IHG invalid transport connection refused before Keychain") {
         try IhgTransportRoute.read(target: target).validateTransport(transport: transport)

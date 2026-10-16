@@ -1,4 +1,6 @@
 import Foundation
+import CoreFoundation
+import CryptoKit
 
 /// IHG owns its credential while using one explicitly
 /// selected Hotels extension transport. Both profile locks are held before a
@@ -33,6 +35,7 @@ public struct IhgTransportRoute: Equatable {
 
     /// Profile/route-only transport validation. No account binding is read:
     /// the selected profile chooses the credential, any session is usable.
+    /// The selected connection must still match the route's connection digest.
     public func validateTransport(transport: ProfileLayout) throws {
         let connectionRoot = transport.profileDirectory + "/.hotel-browser-bridge"
         let connectionFile = connectionRoot + "/connection.json"
@@ -41,7 +44,22 @@ public struct IhgTransportRoute: Equatable {
         guard let connectionData = FileManager.default.contents(atPath: connectionFile), connectionData.count <= 32768,
               let connection = try? JSONSerialization.jsonObject(with: connectionData) as? [String: Any],
               Set(connection.keys) == Set(["version", "token", "port", "publicKey", "extensionId", "extensionDirectory"]),
-              connection["version"] as? Int == 2
+              connection["version"] as? Int == 2,
+              let extensionID = connection["extensionId"] as? String,
+              extensionID.range(of: "^[a-p]{32}$", options: .regularExpression) != nil,
+              let token = connection["token"] as? String,
+              token.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil,
+              let portNumber = connection["port"] as? NSNumber, CFGetTypeID(portNumber) != CFBooleanGetTypeID(),
+              let port = connection["port"] as? Int, Double(port) == portNumber.doubleValue, (1024...65535).contains(port),
+              Self.connectionDigest(extensionID: extensionID, port: port, token: token) == connectionDigest
         else { throw AccessorFailure(.invalidInput) }
+    }
+
+    /// Same tuple and encoding as the TypeScript route fingerprint:
+    /// sha256(JSON.stringify([extensionId, port, token])). The validated
+    /// character sets need no JSON escaping.
+    static func connectionDigest(extensionID: String, port: Int, token: String) -> String {
+        let encoded = "[\"" + extensionID + "\"," + String(port) + ",\"" + token + "\"]"
+        return SHA256.hash(data: Data(encoded.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 }
