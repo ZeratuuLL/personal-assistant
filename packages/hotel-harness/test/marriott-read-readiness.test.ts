@@ -146,3 +146,25 @@ test('the sign-in observation gets its own bounded window, not the spent home cu
     const result = await driver.prove(op, salt);
     assert.deepEqual([result.status, driver.reason], ['signed-out', 'page-login']);
 });
+
+test('review P2-1: a replacement confirmed once, then DOM complete under a loading tab, continues on the new document, not the cached one', async t => {
+    const {f, op, driver} = await setup(t);
+    assert.equal((await driver.prove(op, salt)).status, 'authenticated');
+    const home = [...f.site.tabs.values()].find(tab => !isLogin(tab))!, cached = home.page!.document;
+    // The account page is replaced by B; Chrome confirms B interactive once, then B's DOM is
+    // complete while Chrome still loads, so tab.state hands out no document.
+    await f.site.load(home, home.page!.href);
+    const replaced = home.page!.document;
+    let samples = 0;
+    script(f.site, tab => isLogin(tab) ? {ready: 'complete', document: true} : ++samples === 1 ? {ready: 'interactive', document: true} : {ready: 'loading', document: false});
+    const dispatch = f.site.dispatch.bind(f.site);
+    f.site.dispatch = async (method, params) => {
+        if (method === 'document.probe' && params.document?.id === cached.id) { f.site.calls.push({method, params: structuredClone(params)}); throw Object.assign(new Error('replaced'), {code: 'document-changed'}); }
+        return dispatch(method, params);
+    };
+    assert.equal((await driver.prove(op, salt)).status, 'authenticated');
+    const used = probes(f.site).map(c => (c.params as {document: DocumentHandle}).document.id);
+    assert.ok(used.length >= 1); assert.ok(used.every(id => id === replaced.id), 'the obsolete cached document is never probed');
+    const reads = f.site.calls.filter(c => c.method === 'fetch.read').slice(-2).map(c => (c.params as {document: DocumentHandle}).document.id);
+    assert.deepEqual(reads, [replaced.id, replaced.id]);
+});

@@ -63,12 +63,13 @@ export class MarriottBrowser {
      * login-form readiness, human presentation and every unaudited caller keep it. A read
      * requirement is for read-only consumers only: it also accepts the connector-proven
      * `interactive` document, on the expected route. While Chrome reports loading and
-     * `tab.state` has no document, a document already acquired in this read phase (`verified`,
-     * or this wait's own first sample) may continue only through an exact-document
+     * `tab.state` has no document, a document already acquired in this read phase (the latest
+     * one this wait positively confirmed, else `verified`) may continue only through an exact-document
      * ready/same probe; absence alone neither invalidates nor proves it. Pass `verified` only
      * when no navigation was requested since it was read: it never stands in for a new one. */
     async ready(tab: TabHandle, until: number, previous?: DocumentHandle | null, requirement: ReadyRequirement = 'complete'): Promise<TabState> {
-        let candidate: string | null = null, seen: DocumentHandle | undefined;
+        // `latest`: the newest document this wait positively confirmed; it outranks `verified`.
+        let candidate: string | null = null, latest: DocumentHandle | undefined;
         while (Date.now() < until) {
             const state = await this.call('tab.state', {tab});
             let sample: TabState | null = null;
@@ -76,14 +77,14 @@ export class MarriottBrowser {
             else if (state.route === requirement.read) {
                 if (state.document && (state.ready === 'complete' || state.ready === 'interactive')) sample = state;
                 else if (!state.document && state.ready === 'loading') {
-                    const prior = requirement.verified ?? seen, ready = prior && prior.id !== previous?.id ? await this.readable(prior) : null;
+                    const prior = latest ?? requirement.verified, ready = prior && prior.id !== previous?.id ? await this.readable(prior) : null;
                     sample = ready ? {...state, document: prior!, ready} : null;
                 }
             }
             const document = sample?.document as DocumentHandle | null | undefined;
             const key = document && document.id !== previous?.id ? JSON.stringify([document.id, sample!.route]) : null;
             if (key !== null && key === candidate) return sample!;
-            candidate = key; seen = key !== null ? document! : undefined;
+            candidate = key; if (key !== null) latest = document!;
             await this.pause(Math.min(this.timing.pollMs, Math.max(1, until - Date.now())));
         }
         throw new ConnectorError('timeout');
