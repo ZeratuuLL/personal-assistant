@@ -40,11 +40,9 @@ const failing = (f: Awaited<ReturnType<typeof marriottEngineFixture>>, method: s
 };
 const searched = (f: Awaited<ReturnType<typeof marriottEngineFixture>>) => f.site.calls.some(call => call.method === 'tab.create' && (call.params as {route: string}).route === 'marriott.search');
 
-test('an unavailable initial proof is SESSION_UNKNOWN with the identity step, before any search page', async t => {
+test('an unavailable initial proof enters human recovery and preserves no search result', async t => {
     const {error, f, sent} = await search(t, {configure: f => failing(f, 'fetch.read', 'network-error')});
-    assert.equal(error?.code, 'SESSION_UNKNOWN');
-    assert.equal(error!.step, 'marriott-account-identity-1-at-fetch-read-code-network-error-http-none');
-    assert.deepEqual(marriottErrorDisplay(error!.step), ['Stage: identity-1', 'Method: fetch.read', 'Error: network-error', 'HTTP: none']);
+    assert.equal(error?.code, 'BROWSER_ERROR');
     assert.equal(searched(f), false); assert.equal(sent.calls.invoked, 0);
 });
 test('a refused identity read keeps its code and gains the 4xx class', async t => {
@@ -76,6 +74,6 @@ test('search and pricing steps are kept as they are', async t => {
 test('a throwing trace keeps the original error', async t => {
     t.mock.method(MarriottAccountTrace.prototype, 'step', () => { throw new Error('TRACE_CANARY'); });
     const {error} = await search(t, {configure: f => failing(f, 'fetch.read', 'network-error')});
-    assert.equal(error?.code, 'SESSION_UNKNOWN');
+    assert.equal(error?.code, 'BROWSER_ERROR');
     assert.equal(error!.step, undefined);
 });

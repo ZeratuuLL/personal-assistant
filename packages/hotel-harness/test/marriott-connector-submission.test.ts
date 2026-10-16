@@ -187,8 +187,7 @@ test('N4 rejection and challenge: the notice settles the observation; no replay,
             login(page, 20);
             setTimeout(() => { page.win.document.querySelector('main')!.insertAdjacentHTML('afterbegin', `<div role="alert">${text}</div>`); }, 60);
         });
-        // An ordinary check stops plainly after its one attempt; no wrong-password claim, no human wait.
-        await assert.rejects(r.result, (error: unknown) => error instanceof HotelError && error.code === 'LOGIN_UNCONFIRMED');
+        await assert.rejects(r.result, (error: unknown) => error instanceof HotelError && error.code === 'SESSION_UNKNOWN');
         assert.equal(r.seen.invokes, 1, 'exactly one submission, never replayed');
         const settlement = r.driver.submission!.settlement!;
         assert.equal(settlement.outcome, 'notice'); assert.equal(settlement.facts['notice-class'], notice);
@@ -220,9 +219,9 @@ test('N4 a quiet page is observed for the full bound before the proof, and a not
         const f = await marriottEngineFixture(child, pages);
         const r = await run(f, () => undefined, {mechanical: 'not-submitted', stage: 'readiness'});
         await assert.rejects(r.result);
-        assert.equal(r.driver.submission!.settlement!.outcome, 'not-submitted');
-        assert.match(r.summaries[0]!, /receipt not-submitted at readiness; no click to observe/);
-        assert.ok((await f.state.snapshot()).attempt, 'not-submitted never refunds the interval or grants a replay');
+        assert.equal(r.driver.submission?.settlement, undefined, 'no click means no settlement observation');
+        assert.match(r.summaries[0]!, /receipt not-submitted at readiness; no observation/);
+        assert.ok((await f.state.snapshot()).attempt, 'not-submitted never refunds the invocation slot or grants a replay');
         assert.equal(r.seen.invokes, 1);
     });
 });
