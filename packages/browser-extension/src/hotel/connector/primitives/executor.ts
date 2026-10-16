@@ -21,6 +21,17 @@ import type {HotelTabLifecycle} from '../../tab-lifecycle.js';
 import type {ExecutionContext, PrimitiveExecutor} from '../transport/session.js';
 import {ConnectorError} from '../transport/wire.js';
 
+/** B3-U (A2): the only captures whose returned href may differ from the binding's. The worker
+ * decides this itself, never from the page: a reply href that is not the binding's exact href is
+ * retained only for one of these sources, by its own method, on its own route, and then only
+ * through the reviewed route equivalence and the exact page rebase. Every other source must
+ * return the binding href exactly. */
+const readContinuitySources: Readonly<Record<string, {readonly method: 'sdk.read' | 'fetch.read'; readonly route: string}>> = {
+    'hilton.configuration': {method: 'sdk.read', route: 'hilton.rooms'}, 'hilton.native-metadata': {method: 'sdk.read', route: 'hilton.rooms'},
+    'hilton.availability': {method: 'fetch.read', route: 'hilton.rooms'}, 'hilton.rooms': {method: 'fetch.read', route: 'hilton.rooms'}, 'hilton.payment': {method: 'fetch.read', route: 'hilton.rooms'},
+    'ihg.configuration': {method: 'sdk.read', route: 'ihg.search'}, 'ihg.destinations': {method: 'fetch.read', route: 'ihg.search'},
+    'ihg.catalog': {method: 'fetch.read', route: 'ihg.search'}, 'ihg.offers': {method: 'fetch.read', route: 'ihg.search'},
+};
 const primitiveMethods = ['destination.observe', 'url.observe', 'url.transform', 'url.compare', 'url.navigate', 'document.probe', 'document.extract', 'document.snapshot', 'document.wait', 'document.scroll', 'sdk.read', 'fetch.read', 'private.prove', 'private.release', 'network.observe', 'network.read', 'network.stop', 'public.click', 'public.fill'] as const;
 export const primitiveCapabilities = primitiveMethods.map(method => methods[method].capability);
 interface DocumentBinding {handle: Handle & {kind: 'document'}; owner: OperationOwner; provider: Provider; tab: Handle; tabId: number; chromeDocument: string; href: string; captures: number}
@@ -571,6 +582,10 @@ export class HotelPrimitives implements PrimitiveExecutor {
             if (!response.ok) throw refuse(response.code, {branch: 'capture-reply', reply});
             const capture = response.capture;
             if (!capture.href) throw refuse('document-changed', {branch: 'capture-rebase', reply});
+            if (capture.href !== binding.href) {
+                const eligible = Object.hasOwn(readContinuitySources, request.source) ? readContinuitySources[request.source] : undefined;
+                if (!eligible || eligible.method !== command.method || observedRoute(binding.href, binding.provider) !== eligible.route) throw refuse('document-changed', {branch: 'capture-rebase', reply});
+            }
             await this.rebase(binding, capture.href, context, 'capture-rebase');
             if (capture.facts.some(f => f.id === 'http.status' && f.value === 429)) await context.report429();
             const rawBytes = jsonBytes(capture);

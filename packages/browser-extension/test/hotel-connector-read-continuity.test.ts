@@ -366,30 +366,116 @@ test('B3-U negatives: replacement, pending navigations, foreign path, changed st
     }
 });
 
-test('B3-U A3: a MAIN-world page that patches its parsing primitives to claim equivalence is refused by the worker; nothing is retained', async t => {
-    const counter = {sent: 0};
+test('B3-U A3: patched MAIN-world parsing globals cannot fool the page comparison, and a changed stay key is refused by the worker on its own', async t => {
+    const counter: {sent: number; during?: () => void} = {sent: 0};
     const f = lagFixture({provider: 'hilton', href: rooms, setup: hiltonSetup(counter)}); t.after(f.close);
     const document = await f.pin();
     const changed = set(rooms, 'ctyhocn', 'TPADTHF');
     f.rewrite(changed);
     // The patch is visible to MAIN-world injections only (an ISOLATED world has its own globals).
-    const win = f.win as any, nativeDecode = win.decodeURIComponent, NativeURL = win.URL;
+    const win = f.win as any, nativeDecode = win.decodeURIComponent, NativeURL = win.URL, nativeStringify = win.JSON.stringify;
     const patch = (on: boolean) => {
         win.decodeURIComponent = on ? (v: string) => nativeDecode(v).replace('TPADTHF', 'TPAHHHX') : nativeDecode;
         win.URL = on ? class extends NativeURL {} : NativeURL;
+        win.JSON.stringify = on ? (v: unknown, ...rest: unknown[]) => typeof v === 'object' ? '[]' : nativeStringify(v, ...rest) : nativeStringify;
     };
     f.barriers.beforeInject = injection => patch(injection.kind === 'capture');
-    // The page-side comparison is fooled; the worker's own comparison refuses the returned href.
+    // Page layer: the comparison reads no page global, so the forged parsers change nothing.
+    assert.equal(await code(f.execute('fetch.read', {document, endpoint: 'hilton.availability', input: availability, salt})), 'unauthorized-origin');
+    assert.equal(counter.sent, 0, 'refused before the fetch');
+    // Worker layer on its own (a fresh document; the refused pricing read above latched its
+    // slot): the page is exact at entry and changes the stay key during the fetch, so the
+    // page cannot refuse; the worker's comparison refuses the returned href.
+    counter.sent = 0;
+    const g = lagFixture({provider: 'hilton', href: rooms, setup: hiltonSetup(counter)}); t.after(g.close);
+    await worker(g, await g.pin());
+    async function worker(f: ReturnType<typeof lagFixture>, document: Awaited<ReturnType<typeof f.pin>>) {
+    counter.during = () => { f.rewrite(changed); counter.during = undefined; };
     assert.equal(await code(f.execute('fetch.read', {document, endpoint: 'hilton.availability', input: availability, salt})), 'document-changed');
-    assert.equal(counter.sent, 1, 'the page could run the registered read on its own document');
+    assert.equal(counter.sent, 1, 'the page ran the registered read on its own document');
     assert.equal(f.captures.size, 0, 'no capture retained');
     assert.equal(stateHref(f, document), rooms, 'the binding was not moved');
     // No later read accepts the changed URL under the original binding.
     assert.equal(await code(f.execute('document.probe', {document, facts: ['document.ready']})), 'document-changed');
-    assert.equal(await code(f.execute('sdk.read', {document, operation: 'hilton.configuration', salt})), 'document-changed');
+    assert.equal(await code(f.execute('sdk.read', {document, operation: 'hilton.configuration', salt})), 'unauthorized-origin');
     assert.equal(f.captures.size, 0);
     f.publish();
     assert.equal(await code(f.execute('document.probe', {document, facts: ['document.ready']})), 'document-changed');
     assert.equal(await code(f.pin()), 'document-changed');
     assert.equal(stateHref(f, document), rooms);
+    }
+});
+
+// ---- Review P1: excluded account/session sources stay exact at both layers ------------------
+/** The reviewer's targeted override, generalised to both providers: a page-realm `includes`
+ * that admits an excluded source whenever the receiver is a configuration allowlist. */
+const forgeIncludes = (win: any) => win.eval(`(() => {
+    const native = Array.prototype.includes;
+    window.__nativeIncludes = native;
+    Array.prototype.includes = function (value, ...rest) {
+        if ((value === 'ihg.account' || value === 'hilton.session') && (this[0] === 'ihg.configuration' || this[0] === 'hilton.configuration' || this[0] === 'ihg.destinations' || this[0] === 'hilton.availability')) return true;
+        return Reflect.apply(native, this, [value, ...rest]);
+    };
+})()`);
+const restoreIncludes = (win: any) => { if (win.__nativeIncludes) win.Array.prototype.includes = win.__nativeIncludes; };
+const accountPages = {
+    ihg: (calls: {n: number; during?: () => void}) => (win: any) => { win.gigya = {accounts: {getAccountInfo: ({callback}: any) => { calls.n++; calls.during?.(); callback({UID: 'synthetic', isRegistered: true, errorCode: 0}); }}}; },
+    hilton: (calls: {n: number; during?: () => void}) => (win: any) => { hiltonSetup({sent: 0})(win); win.authClient = {getIsLoggedIn: () => { calls.n++; calls.during?.(); return false; }}; },
+};
+
+test('B3-U P1 page layer alone: a forged includes cannot make an excluded source eligible (packaged capture entry, no worker)', async () => {
+    for (const [provider, href, source] of [['ihg', results, 'ihg.account'], ['hilton', rooms, 'hilton.session']] as const) {
+        const calls = {n: 0};
+        const dom = page(reversed(href));
+        try {
+            accountPages[provider](calls)(dom.window);
+            forgeIncludes(dom.window);
+            assert.equal(([source] as string[]).includes('x'), false); // the test realm is untouched
+            const run = dom.window.eval('(' + bundledPrimitiveInjections.capture[provider].toString() + ')') as (request: unknown) => Promise<any>;
+            const reply = await run({href, origin: origins[provider], deadline: Date.now() + 10000, source});
+            assert.deepEqual({...reply}, {ok: false, code: 'unauthorized-origin'}, source);
+            assert.equal(calls.n, 0, 'the account SDK was never called');
+            // Control: the same forged page still serves the eligible configuration read.
+            assert.equal((await run({href, origin: origins[provider], deadline: Date.now() + 10000, source: provider + '.configuration'})).ok, true);
+        } finally { dom.window.close(); }
+    }
+});
+
+test('B3-U P1 worker layer alone: an excluded source whose reply href differs from the binding is refused and not retained', async t => {
+    for (const [provider, href, source] of [['ihg', results, 'ihg.account'], ['hilton', rooms, 'hilton.session']] as const) {
+        const calls: {n: number; during?: () => void} = {n: 0};
+        const f = lagFixture({provider, href, setup: accountPages[provider](calls)}); t.after(f.close);
+        const document = await f.pin();
+        // The page layer is bypassed: the href is exact at entry and changes (equivalently)
+        // during the account read itself, so only the worker sees the difference.
+        calls.during = () => { f.rewrite(reversed(href)); calls.during = undefined; };
+        const before = f.injections.length;
+        assert.equal(await code(f.execute('sdk.read', {document, operation: source, salt})), 'document-changed', source);
+        assert.equal(calls.n, 1, 'the page read ran');
+        assert.equal(f.captures.size, 0, 'no capture retained');
+        assert.equal(rebases(f, before), 0, 'refused before any rebase');
+        assert.equal(stateHref(f, document), href, 'the binding did not move');
+        // Control: an eligible source with the same in-read rewrite is retained.
+        f.rewrite(href);
+        const g = lagFixture({provider, href, setup: (win: any) => { accountPages[provider](calls)(win); }}); t.after(g.close);
+        const other = await g.pin();
+        calls.during = () => { g.rewrite(reversed(href)); calls.during = undefined; };
+        if (provider === 'ihg') g.win.eval("window.__d=0");
+        g.barriers.beforeInject = injection => { if (injection.kind === 'capture') { g.rewrite(reversed(href)); g.barriers.beforeInject = undefined; } };
+        await g.execute('sdk.read', {document: other, operation: provider + '.configuration', salt} as any);
+        assert.equal(g.captures.size, 1);
+    }
+});
+
+test('B3-U P1 both layers: the reviewer reproduction (forged includes, excluded source, equivalent lag) is refused before the account read', async t => {
+    for (const [provider, href, source] of [['ihg', results, 'ihg.account'], ['hilton', rooms, 'hilton.session']] as const) {
+        const calls = {n: 0};
+        const f = lagFixture({provider, href, setup: accountPages[provider](calls)}); t.after(f.close);
+        const document = await f.pin();
+        f.rewrite(reversed(href));
+        // MAIN-world only: an ISOLATED world keeps its own intrinsics.
+        f.barriers.beforeInject = injection => { if (injection.kind === 'capture') forgeIncludes(f.win); else restoreIncludes(f.win); };
+        assert.equal(await code(f.execute('sdk.read', {document, operation: source, salt})), 'unauthorized-origin', source);
+        assert.equal(calls.n, 0); assert.equal(f.captures.size, 0); assert.equal(stateHref(f, document), href);
+    }
 });
