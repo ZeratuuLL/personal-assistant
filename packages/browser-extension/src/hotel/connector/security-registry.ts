@@ -95,7 +95,7 @@ export const wireOwnership = {
 /** Worker-side provider rules consumed by the primitives as lookups, so the
  * executor and projection name no provider. Each table is keyed by a
  * registration the same provider module owns. */
-const workerTables = <K extends keyof ProviderModules[Provider]['worker']>(key: K) => ({hilton: hilton.worker[key], ihg: ihg.worker[key], marriott: marriott.worker[key]}) as {hilton: typeof hilton.worker[K]; ihg: typeof ihg.worker[K]; marriott: typeof marriott.worker[K]};
+const workerTables = <K extends Exclude<keyof ProviderModules[Provider]['worker'], 'readContinuitySources'>>(key: K) => ({hilton: hilton.worker[key], ihg: ihg.worker[key], marriott: marriott.worker[key]}) as {hilton: typeof hilton.worker[K]; ihg: typeof ihg.worker[K]; marriott: typeof marriott.worker[K]};
 const workerReference = (table: string, provider: Provider, id: string, registered: boolean) => { if (!registered) throw new Error(`worker.${table}: ${provider} registration ${JSON.stringify(id)} names no registration of its module`); };
 for (const provider of providers) {
     const m: ProviderModules[Provider] = modules[provider], w = m.worker, sources = {...m.endpoints, ...m.sdkOperations};
@@ -115,6 +115,8 @@ for (const provider of providers) {
         for (const group of rule.alternates) workerReference('pricingCaches', provider, group.join('|'), group.length >= 2);
     }
     for (const table of ['canonicalTextPaths', 'projectionGuards', 'projectionFacts'] as const) for (const id of Object.keys(w[table])) workerReference(table, provider, id, Object.hasOwn(sources, id));
+    // Each read-continuity source is an own registration of its method's kind, on an own route.
+    for (const [id, rule] of Object.entries(w.readContinuitySources ?? {})) workerReference('readContinuitySources', provider, id, Object.hasOwn(rule.method === 'sdk.read' ? m.sdkOperations : m.endpoints, id) && Object.hasOwn(m.routes, rule.route));
 }
 /** Public-root routes: there only publicRootSources and the listed navigation recipes run. */
 export const publicRoots: readonly {readonly provider: Provider; readonly route: RouteClass; readonly navigationRecipes: readonly string[]}[] = providers.flatMap(provider => {
@@ -127,3 +129,6 @@ export const pricingCaches: Readonly<Record<string, PricingCacheRule>> = assembl
 export const canonicalTextPaths: Readonly<Record<string, readonly string[]>> = assemble('canonicalTextPaths', workerTables('canonicalTextPaths'));
 export const projectionGuards: Readonly<Record<string, ProjectionGuard>> = assemble('projectionGuards', workerTables('projectionGuards'));
 export const projectionFacts: Readonly<Record<string, ProjectionFactHook>> = assemble('projectionFacts', workerTables('projectionFacts'));
+const continuityTable = (provider: Provider) => (modules[provider] as ProviderModules[Provider]).worker.readContinuitySources ?? {};
+/** B3-U (A2): by capture source, the only captures retained across a read-continuity href move. */
+export const readContinuitySources: NonNullable<ProviderModules[Provider]['worker']['readContinuitySources']> = assemble('readContinuitySources', Object.fromEntries(providers.map(p => [p, continuityTable(p)])) as {[P in Provider]: ReturnType<typeof continuityTable>});
