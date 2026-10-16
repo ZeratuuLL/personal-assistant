@@ -104,7 +104,8 @@ class MarriottSearchRun {
         // A cancelled or expired operation cannot issue cleanup itself; the
         // operation's own cancellation settles its tabs.
         const clean = await this.cleanup();
-        if (budget) throw budget;
+        // An unconfirmed cleanup outranks the stop: it is reported as cleanup-failed below.
+        if (budget && clean) throw budget;
         return clean || ['cancelled', 'timeout'].includes(result.status) ? {result, staticShell} : {result: {...emptyMarriottPublicPrices(this.request, 'cleanup-failed'), diagnostic: this.diagnostic()}, staticShell: false};
     }
     private async cleanup(): Promise<boolean> {

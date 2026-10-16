@@ -1,6 +1,7 @@
 import test, {type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
-import {methods, type Method} from '../../browser-extension/src/hotel/connector/contract.js';
+import {bounds, methods, type Method} from '../../browser-extension/src/hotel/connector/contract.js';
+import {ConnectorError as WireError} from '../../browser-extension/src/hotel/connector/transport/wire.js';
 import {observedRoute} from '../../browser-extension/src/hotel/connector/url-policy.js';
 import type {HotelQuery, HotelResult} from '../src/types.js';
 import {validateHotelResult} from '../src/search.js';
@@ -76,12 +77,43 @@ export function testPages(router: Router): Router {
         if ('redirect' in target) return target;
         return {html: target.html, setup: (page, s) => {
             page.fixture.context.deadline = Date.now() + 1800000;
+            ledgers.get(s)?.page(page);
             const execute = page.fixture.execute;
             page.fixture.execute = ((method: Method, params: never) => execute(method, params, methods[method].maxTimeoutMs)) as typeof execute;
             Object.defineProperty(page.win, 'getComputedStyle', {configurable: true, value: (el: HTMLElement) => ({display: el.hasAttribute('hidden') || unstyled.test(el.tagName) ? 'none' : el.style?.display || 'block', visibility: el.style?.visibility || 'visible'})});
             target.setup?.(page, s);
         }};
     };
+}
+/** Production admits at most `bounds.handlesPerOperation` handles per operation, across every
+ * tab and document (transport/session.ts bindHandle), and only operation settlement or an explicit
+ * private.release retires one. The fixture builds fresh primitives per page, so this ledger
+ * restores the operation-wide admission: tab and document handles, every primitive binding, and
+ * private results removed when released. `peak` and `by` (method/authority) are measurements. */
+const ledgers = new WeakMap<FakeMarriottSite, ReturnType<typeof handleLedger>>();
+export function handleLedger(site: FakeMarriottSite) {
+    const live = new Map<string, string>(), l = {peak: 0, refused: 0, by: new Map<string, number>(), live, page: (_page: Page) => {}};
+    let label = 'other';
+    const admit = (id: string, as: string) => {
+        if (live.has(id)) return;
+        if (live.size >= bounds.handlesPerOperation) { l.refused++; throw new WireError('buffer-exhausted'); }
+        live.set(id, as); l.peak = Math.max(l.peak, live.size); l.by.set(as, (l.by.get(as) ?? 0) + 1);
+    };
+    l.page = page => {
+        if (page.document) admit(page.document.id, 'document');
+        const context = page.fixture.context, bind = context.bindHandle.bind(context);
+        context.bindHandle = binding => { admit(binding.handle.id, binding.handle.kind === 'node' ? label : binding.handle.kind); bind(binding); };
+    };
+    const dispatch = site.dispatch.bind(site);
+    site.dispatch = async (method: Method, params: any) => {
+        label = `${method}:${params?.authority ?? params?.source ?? ''}`;
+        const result: any = await dispatch(method, params);
+        if (method === 'tab.create') admit(result.tab.id, 'tab');
+        if (method === 'private.release') live.delete(params.result.id);
+        return result;
+    };
+    ledgers.set(site, l);
+    return l;
 }
 /** Delayed readiness: each new document is first reported loading without a document, then
  * connector-proven interactive, and Chrome complete only later (or never: a subframe). */
@@ -110,7 +142,7 @@ export function meter(site: FakeMarriottSite) {
  * under a loaded root gate: waits end on their conditions, not on these bounds. */
 export const roomyTiming = {...fastTiming, settleMs: 15000, navigationMs: 15000, expandMs: 15000, prepareMs: 3000, cashBudgetMs: 1200000, ratesBudgetMs: 1500000, rewardBudgetMs: 1700000};
 async function composed(t: TestContext, router: Router, ready?: Parameters<typeof delayedReadiness>[1], o: {brand?: string; query?: HotelQuery; site?: (site: FakeMarriottSite) => void; op?: (op: LocalHotelOperation, site: FakeMarriottSite) => void} = {}) {
-    const f = await marriottEngineFixture(t, testPages(router)), m = meter(f.site);
+    const f = await marriottEngineFixture(t, testPages(router)), m = meter(f.site), handles = handleLedger(f.site);
     delayedReadiness(f.site, ready);
     o.site?.(f.site);
     const op = await f.open();
@@ -118,7 +150,7 @@ async function composed(t: TestContext, router: Router, ready?: Parameters<typeo
     let result: HotelResult;
     try { result = await searchMarriottThroughConnector(op, o.query ?? q, {brand: o.brand ?? 'Courtyard'}, {timing: roomyTiming}); }
     finally { await op.close(); }
-    return {f, m, op, result};
+    return {f, m, op, result, handles};
 }
 
 // About 1400 JSDOM reads of 40-card pages: about five minutes alone, but far longer on a loaded
@@ -128,9 +160,10 @@ test('a representative ten-hotel enrichment finishes its requested evidence unde
     // 120 results (40-card pages, two read), the ten nearest Courtyard properties, twelve
     // rooms of four raw wrappers each, taxes, expansion, points and delayed readiness throughout,
     // through the ordinary session-checked search: both account proofs, cleanup, normalization.
-    const {f, m, op, result} = await composed(t, budgetSite());
+    const {f, m, op, result, handles} = await composed(t, budgetSite());
     const records = m.calls + 1;
-    console.log('B3-F composed: ' + JSON.stringify({records, counted: op.commands, bytes: m.bytes, peakCaptures: m.peakCaptures, methods: Object.fromEntries(m.methods)}));
+    console.log('B3-F composed: ' + JSON.stringify({records, counted: op.commands, peakHandles: handles.peak, bytes: m.bytes, peakCaptures: m.peakCaptures, methods: Object.fromEntries(m.methods), handlesBy: Object.fromEntries(handles.by)}));
+    assert.equal(handles.refused, 0);
     assert.deepEqual(result.scan.attempts, {attempted: 10, noVerifiedPrice: 0, failed: 0, stopReason: 'completed'});
     assert.equal(result.hotels.length, 10);
     for (const hotel of result.hotels) assert.ok(hotel.offers.some(offer => offer.providerEvidence?.kind === 'reward-room-points') && hotel.offers.some(offer => offer.cash?.total !== undefined), hotel.name);
@@ -284,6 +317,15 @@ test('a ceiling reached mid-property keeps verified cash, bounds the unfinished 
     assert.equal(result.hotels.length, 3);
     for (const hotel of result.hotels) assert.ok(hotel.offers.some(offer => offer.productLabel === 'Public nightly-from cash'), 'catalog cash survives');
     assert.ok(result.hotels[0]!.offers.some(offer => offer.providerEvidence?.kind === 'reward-room-points'));
+    // Property 2 stopped right after its rate-link read: no selected-rate navigation was issued for it,
+    // and its explanations say the detail was not completed, never that a read response was omitted.
+    assert.equal(f.site.calls.filter(call => call.method === 'url.navigate' && (call.params as {recipe: string}).recipe === 'marriott.selected-rate').length, 1);
+    const second = result.hotels[1]!.paymentCoverage;
+    for (const detail of [second.cash.detail!, second.points.detail!]) {
+        assert.match(detail, /detail was not completed because a finite result budget \(the aggregate result size or the operation's command budget\) was reached; no detail read for it is reported/);
+        assert.doesNotMatch(detail, /omitted after its read/);
+    }
+    assert.match(result.hotels[2]!.paymentCoverage.cash.detail!, /cash detail was not attempted before the finite search budget expired/);
     // After the stop: no further collection, then the final proof (2 more userDetails) and closures.
     assert.equal(fetched(f.site), 4);
     assert.ok(c.seen.afterStop.every(method => ['tab.close', 'tab.create', 'tab.state', 'fetch.read', 'document.probe', 'private.release'].includes(method)), c.seen.afterStop.join());
@@ -301,6 +343,8 @@ test('a ceiling reached mid-poll inside the points step leaves the cash room and
     const first = result.hotels[0]!;
     assert.ok(first.offers.some(offer => offer.cash?.total !== undefined), 'the cash room totals survive');
     assert.ok(!first.offers.some(offer => offer.providerEvidence?.kind === 'reward-room-points'));
+    assert.match(first.paymentCoverage.points.detail!, /detail was not completed because a finite result budget \(the aggregate result size or the operation's command budget\) was reached/);
+    assert.equal(first.paymentCoverage.cash.status, 'available');
     assert.equal(fetched(f.site), 4);
     assert.ok([...f.site.tabs.values()].every(tab => tab.closed));
 });
@@ -333,4 +377,16 @@ test('ten enriched properties normalize: room summaries are split across notes w
     // Every property's summary appears whole, once, in property order.
     const summaries = rooms.flatMap(note => note.detail.split('; Courtyard').map((part, i) => i ? 'Courtyard' + part : part));
     assert.deepEqual(summaries.map(part => part.split(':')[0]), ten.map(value => value.name));
+});
+test('a ceiling reached before verified cash with an unconfirmed close reports cleanup failure', async t => {
+    const c = ceilingAt((method, params) => method === 'document.extract' && params.authority === 'marriott.pagination');
+    let failed = false;
+    await assert.rejects(composed(t, smallSite(), undefined, {op: c.op, site: site => {
+        const dispatch = site.dispatch.bind(site);
+        site.dispatch = async (method: Method, params: any) => {
+            if (method === 'tab.close' && c.seen.stopAt && !failed) { failed = true; throw Object.assign(new Error('close'), {code: 'cleanup-unconfirmed'}); }
+            return dispatch(method, params);
+        };
+    }}), (error: unknown) => error instanceof HotelError && error.code === 'HOTEL_CLEANUP_FAILED');
+    assert.ok(failed);
 });

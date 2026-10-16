@@ -1,4 +1,4 @@
-import type {Params, Results} from '../../../../browser-extension/src/hotel/connector/contract.js';
+import {bounds, type Params, type Results} from '../../../../browser-extension/src/hotel/connector/contract.js';
 import {unverifiedMarriottRates, unverifiedMarriottRoomPoints, type MarriottRatesPart, type MarriottRoomEvidence, type MarriottRoomPointsPart, type marriottRateLandingPaths} from '../../../../browser-extension/src/hotel/providers/marriott/protocol.js';
 import type {MarriottPublicQuery} from '../../../../browser-extension/src/hotel/providers/marriott/query.js';
 import {ConnectorError} from '../../connector/client.js';
@@ -82,27 +82,47 @@ async function stable<T>(b: MarriottBrowser, until: number, read: () => Promise<
 interface Card {node: NodeHandle; name: string | null; button: NodeHandle; label: string; rows(): Promise<string[]>}
 /** Bounded room cards in document order, each with its one rate button, produced lazily: a
  * consumer that stops at the card it needs reads no later candidate. The global heading
- * uniqueness and the View Rates order are read first, so every card produced is the one the
- * full traversal would produce at the same position. */
+ * uniqueness is read first; candidates and View Rates buttons are read as document-order
+ * prefixes (`maxRows`), so every card produced is the one the full traversal would produce at
+ * the same position, and node handles are issued only for the prefix actually traversed. */
 async function* roomCards(b: MarriottBrowser, document: DocumentHandle, context: Context): AsyncGenerator<Card> {
     const all = await b.rows({document, authority: 'marriott.room-rates', selectors: headings, fields: ['text'], context});
     const counts = new Map<string, number>();
     for (const row of all) if (row.text) counts.set(normalizeText(row.text), (counts.get(normalizeText(row.text)) ?? 0) + 1);
-    const expand = await b.rows({document, authority: 'marriott.rate-expand', selectors: [rateButton], fields: ['text', 'node'], context});
+    // The View Rates buttons in document order, read only as far as a card needs its own.
+    let expand: Rows = [], expandComplete = false;
+    const expandAt = async (index: number) => {
+        if (index >= expand.length && !expandComplete) {
+            const read = await b.extract({document, authority: 'marriott.rate-expand', selectors: [rateButton], fields: ['text', 'node'], context, maxRows: Math.min(bounds.documentRows, Math.max(index + 1, 2 * expand.length))});
+            expand = read.rows; expandComplete = read.limit !== 'rows';
+        }
+        return expand[index]?.node;
+    };
     let viewIndex = 0;
     const seen = new Set<string>();
     // Candidates come in document order, so an outer card precedes any nested
     // element holding the same single rate button; that button is counted once.
-    for (const candidate of await b.rows({document, authority: 'marriott.room-rates', selectors: cardSelectors, fields: ['node'], context})) {
+    for await (const candidate of prefixes(b, {document, authority: 'marriott.room-rates', selectors: cardSelectors, fields: ['node'], context})) {
         const buttons = await b.rows({document, authority: 'marriott.room-rates', selectors: [rateButton], fields: ['text', 'node'], root: candidate.node!, context});
         if (buttons.length !== 1 || seen.has(buttons[0]!.node!.id)) continue;
         seen.add(buttons[0]!.node!.id);
         const label = buttons[0]!.text ?? '';
         const own = (await b.rows({document, authority: 'marriott.room-rates', selectors: headings, fields: ['text'], root: candidate.node!, context})).map(row => row.text ?? '').filter(text => text && normalizeText(text) !== normalizeText(context.hotel) && normalizeText(text) !== 'select a room and rate');
         const name = new Set(own.map(normalizeText)).size === 1 && counts.get(normalizeText(own[0]!)) === 1 ? own[0]! : null;
-        const button = label === 'View Rates' ? expand[viewIndex++]?.node : undefined;
+        const button = label === 'View Rates' ? await expandAt(viewIndex++) : undefined;
         let rows: Promise<string[]> | undefined;
         yield {node: candidate.node!, name, button: button ?? candidate.node!, label, rows: () => rows ??= cardRows(b, document, candidate.node!, context)};
+    }
+}
+/** The rows of one extract in document order, read as growing prefixes (4, 16, 64, ...) until
+ * the consumer stops or the read is complete. A re-read returns the same handles for rows
+ * already produced; only rows beyond them are new. */
+async function* prefixes(b: MarriottBrowser, params: Params<'document.extract'>): AsyncGenerator<Rows[number]> {
+    for (let produced = 0, maxRows = 4; ; maxRows = Math.min(bounds.documentRows, maxRows * 4)) {
+        const read = await b.extract({...params, maxRows});
+        for (const row of read.rows.slice(produced)) yield row;
+        produced = read.rows.length;
+        if (read.limit !== 'rows' || maxRows >= bounds.documentRows) return;
     }
 }
 async function cardRows(b: MarriottBrowser, document: DocumentHandle, root: NodeHandle, context: Context): Promise<string[]> {
@@ -113,8 +133,9 @@ async function expandCard(b: MarriottBrowser, document: DocumentHandle, card: Ca
     const observeMs = Math.min(b.timing.expandMs, end - Date.now() - 1500);
     if (observeMs < Math.min(1000, b.timing.expandMs)) throw new ConnectorError('timeout');
     const root = card.node;
-    if (click) await b.call('public.click', {document, node: card.button, authority: 'marriott.rate-expand', context, actionId: actionId(), guards: [{kind: 'text-equals', value: 'View Rates'}],
-        observe: {root: card.node, authority: 'marriott.room-rates', selectors: ['*'], waitMs: Math.min(observeMs, 1000)}});
+    // The click carries no `observe` read: that would bind a node handle for every element of the
+    // card on each click. The change is observed below by text-only reads of the same root.
+    if (click) await b.call('public.click', {document, node: card.button, authority: 'marriott.rate-expand', context, actionId: actionId(), guards: [{kind: 'text-equals', value: 'View Rates'}]});
     const read = async () => {
         const rows = await b.rows({document, authority: 'marriott.room-rates', selectors: ['*'], fields: ['text'], root, context});
         return boundedRoomRows(rows.map(row => row.text ?? ''));
