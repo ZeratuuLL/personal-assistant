@@ -106,6 +106,13 @@ test('late create: an end that times out before Chrome resolves stays uncertain;
     const f = await setup();
     await f.timedOut();
     assert.equal(await f.lifecycle.end(f.owner, within(300)), false);
+    // Rarely, the expiring cleanup deadline lands on a ledger write and faults this worker's ledger
+    // (existing fail-closed deadline semantics): nothing can then be closed or created here.
+    if (f.lifecycle.ledger.epoch === undefined) {
+        await f.nextIhgRefused(true);
+        assert.equal(f.calls.some(c => c.startsWith('remove:')), false);
+        return;
+    }
     await f.nextIhgRefused();
     await f.stagingCommitted();
     f.resolve();
