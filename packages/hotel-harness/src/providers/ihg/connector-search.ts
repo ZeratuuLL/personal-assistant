@@ -110,51 +110,63 @@ export async function searchIhgPrices(operation: IhgOperation, request: IhgPrice
      * carrying the requested stay, then a second sample at least one 250 ms poll later on that
      * exact document: url.compare `equal` to the first observation (the same document, which a
      * documentId-targeted read proves, and the same route). Chrome `complete` is never required.
-     * A permitted (equivalent) rewrite resets the candidate. A different document or a
-     * non-equivalent URL is refused (undefined). A read-only document-changed is a pending sample
-     * while tab.state shows no document or the same one (A1). Every nested call and pause is
-     * clamped to the window, no call starts once it has run out, and a reply that arrives after
-     * it (an equal comparison included) is refused; expiry and cancellation end it. */
-    const settledResults = async (root: DocumentHandle, resolved: string): Promise<{document: DocumentHandle; here: UrlObservation} | undefined> => {
+     * A permitted (equivalent) rewrite is 0.3's tolerated drift: the drifted URL is observed again
+     * on the same document, which requires the page and Chrome to agree on it, and that
+     * observation (stay checked again) is the settled one, so continuous equivalent drift cannot
+     * hold acquisition off. A different document or a non-equivalent URL is refused. A read-only document-changed is a pending sample while
+     * tab.state shows no document or the same one (A1). Every nested call and pause is clamped to
+     * the window, no call starts once it has run out, and a reply that arrives after it (an equal
+     * comparison included) is refused; expiry and cancellation end it. Each refusal names its
+     * exit, value-free: `exit` below. */
+    type Acquired = {document: DocumentHandle; here: UrlObservation};
+    const settledResults = async (root: DocumentHandle, resolved: string): Promise<Acquired | {exit: string}> => {
         const end = Date.now() + Math.min(options.navigationWaitMs ?? 30000, within()), left = () => end - Date.now();
         const clamp = (method: Method) => ({timeoutMs: Math.max(1, Math.min(methods[method].defaultTimeoutMs, left()))});
-        const observe = async (document: DocumentHandle) => {
+        // The latest sample, value-free: what the window ended on.
+        let last = 'none';
+        const observe = async (document: DocumentHandle): Promise<Acquired | {exit: string}> => {
             const here = await op.call('url.observe', {document, source: 'current-document'}, clamp('url.observe'));
-            if (left() <= 0) return undefined;
-            return here.route === 'ihg.search' && searchPairsMatch(here.public, resolved, query) ? {document, here} : undefined;
+            if (left() <= 0) return {exit: 'late'};
+            if (here.route !== 'ihg.search') return {exit: 'observe-route'};
+            return searchPairsMatch(here.public, resolved, query) ? {document, here} : {exit: 'observe-stay'};
         };
-        let seen: DocumentHandle | undefined, candidate: {document: DocumentHandle; here: UrlObservation} | undefined;
+        let seen: DocumentHandle | undefined, candidate: Acquired | undefined;
         while (left() > 0) {
             try {
                 if (!seen) {
                     const state = await op.call('tab.wait', {tab: tab!, ready: 'interactive'}, {timeoutMs: Math.max(1, left())});
                     if (left() <= 0) break;
                     if (state.route === 'ihg.search' && state.document && state.document.id !== root.id) seen = state.document;
+                    else last = !state.document ? 'absent' : state.document.id === root.id ? 'root' : 'route';
                 }
                 if (seen && !candidate) {
                     if (left() <= 0) break;
-                    candidate = await observe(seen);
-                    if (!candidate) return undefined;
+                    const observed = await observe(seen);
+                    if ('exit' in observed) return observed;
+                    candidate = observed;
+                    last = 'observed';
                 } else if (candidate) {
                     const {relation} = await op.call('url.compare', {document: candidate.document, url: candidate.here.url, recipe: 'ihg.search-presentation'}, clamp('url.compare'));
-                    if (left() <= 0) return undefined;
+                    if (left() <= 0) return {exit: 'late'};
                     if (relation === 'equal') return candidate;
-                    if (relation === 'different') return undefined;
-                    candidate = await observe(candidate.document);
-                    if (!candidate) return undefined;
+                    if (relation === 'different') return {exit: 'compare-different'};
+                    return await observe(candidate.document);
                 }
             } catch (error) {
                 const code = connectorCode(error);
                 if (code !== 'document-changed' && (code !== 'timeout' || op.signal.aborted || op.remaining() <= 0)) throw error;
+                last = code;
                 if (code === 'document-changed' && seen && left() > 0) {
                     const state = await op.call('tab.state', {tab: tab!}, clamp('tab.state'));
-                    if (left() <= 0 || state.document && state.document.id !== seen.id) return undefined;
+                    if (state.document && state.document.id !== seen.id) return {exit: 'replaced'};
+                    last += state.document ? '-same' : '-absent';
                 }
             }
             if (left() <= 0) break;
             await pause(Math.min(250, left()));
         }
-        return undefined;
+        // The window ended: before any results document, before its first observation, or between samples.
+        return {exit: (!seen ? 'no-results-document-' : !candidate ? 'unobserved-' : 'unsettled-') + last};
     };
     const fail = (failure: IhgFailure) => { if (failure.phase !== phase) suffix = ''; phase = failure.phase; result = failed(failure.status === 'destination-ambiguous' ? 'query-unverified' : failure.status as IhgPriceResult['status'], failure.phase); };
     try {
@@ -189,7 +201,7 @@ export async function searchIhgPrices(operation: IhgOperation, request: IhgPrice
         const acquired = await settledResults(root, resolved);
         // The redirect result backed the url.observe proof of the navigated URL; kept until the navigation settled.
         await release(redirect.result);
-        if (!acquired) return fail({status: 'site-changed', phase}), finish();
+        if ('exit' in acquired) { suffix = '-exit-' + acquired.exit; return fail({status: 'site-changed', phase}), finish(); }
         const results = acquired.document, here = acquired.here;
         // After acquisition the pinned results document and its observed URL are the reference;
         // Chrome `complete` is not required to keep reading it. Before each next fetch an exact
