@@ -223,9 +223,16 @@ constraints permit. After completion or a dependency change, recompute which
 nodes are ready. A shared parent section does not require sequential execution,
 and tasks in different sections may still depend on one another.
 
-Add newly discovered problems under the relevant section, or add a first-level
-section when they affect the overall objective. Apply the scope and replanning
-rules above before authorizing expanded work. Before switching tasks, after
+The initial sections and DAG are provisional, not a fixed set of containers or
+nodes. Add a subsection only when its problem logically serves that parent's
+purpose. Newly discovered work with a distinct or cross-cutting purpose may
+create a new first-level section and new DAG nodes, even when it fits none of the
+existing sections. Missing nodes may require substantial changes to the DAG;
+this is allowed, not limited to expanding existing nodes. Reorder, renumber,
+regroup, split, or combine sections as needed, and update affected links,
+dependencies, assignments, and readiness together. Keep the overall objective
+and remaining work visible through the restructuring. Apply the scope and
+replanning rules above before authorizing expanded work. Before switching tasks, after
 resolving a discovered problem, at handoff or resumption, and before declaring
 completion, update and consult the relevant section and its parent context,
 including the entry document. Record what passed, what remains, and the next
