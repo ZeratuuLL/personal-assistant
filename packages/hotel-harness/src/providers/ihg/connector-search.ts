@@ -1,5 +1,5 @@
 import {randomBytes} from 'node:crypto';
-import {errorCodes, methods, type ErrorCode, type Handle, type Method, type Results} from '../../../../browser-extension/src/hotel/connector/contract.js';
+import {errorCodes, methods, refusalDiagnostic, type ErrorCode, type Handle, type Method, type Results} from '../../../../browser-extension/src/hotel/connector/contract.js';
 import {endpoints} from '../../../../browser-extension/src/hotel/connector/security-registry.js';
 import {ConnectorError, randomHex} from '../../../../browser-extension/src/hotel/connector/transport/wire.js';
 import {ScanLedger} from '../../../../browser-extension/src/hotel/distance-scan.js';
@@ -44,6 +44,16 @@ const cleanupReserveMs = methods['tab.close'].defaultTimeoutMs, diagnosticBudget
 // 0.3 allowed 70 s per hotel. Ask for that, capped at what the registry allows today (S-reg raises it to 70000).
 const offersReadMs = Math.min(70000, methods['fetch.read'].maxTimeoutMs, endpoints['ihg.offers'].maxTimeoutMs);
 const connectorCode = (error: unknown): ErrorCode => error instanceof ConnectorError && (errorCodes as readonly string[]).includes(error.code) ? error.code as ErrorCode : 'internal-error';
+/** 2.7.1: the value-free class suffix of an original `document-changed` refusal, from that
+ * error's own closed diagnostic only (never a later comparison): empty without a class. An
+ * absent fact is `unknown`; `not-established` means only that the complete registered-same
+ * predicate failed, not that a stay value changed. */
+export function ihgRefusalSuffix(error: unknown): string {
+    const diagnostic = error instanceof ConnectorError ? refusalDiagnostic(error.code, error.diagnostic) : undefined;
+    if (!diagnostic?.refusalClass) return '';
+    const fact = <T extends string>(value: boolean | undefined, yes: T, no: T) => value === undefined ? 'unknown' : value ? yes : no;
+    return '-class-' + diagnostic.refusalClass + '-added-only-' + fact(diagnostic.addedUnregisteredOnly, 'yes', 'no') + '-registered-' + fact(diagnostic.registeredSame, 'same', 'not-established');
+}
 const serializedBytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).byteLength;
 const month = (date: string) => String(Number(date.slice(5, 7)) - 1).padStart(2, '0') + date.slice(0, 4);
 const day = (date: string) => String(Number(date.slice(8)));
@@ -98,8 +108,9 @@ export async function searchIhgPrices(operation: IhgOperation, request: IhgPrice
     };
     // The pinned results document and its observed URL, once acquired: a document-changed refusal
     // of a results read is then classified (value-free) before cleanup.
-    let pinned: {document: DocumentHandle; url: UrlObservation['url']} | undefined, classify = false;
-    const readFailed = (error: unknown, at: Phase): IhgFailure => { const failure = readFailure(error, at); suffix = '-code-' + connectorCode(error); if (pinned && connectorCode(error) === 'document-changed') classify = true; return failure; };
+    // `refusal` is the error the step's code came from: its own diagnostic is the class suffix (2.7.1).
+    let pinned: {document: DocumentHandle; url: UrlObservation['url']} | undefined, classify = false, refusal: unknown;
+    const readFailed = (error: unknown, at: Phase): IhgFailure => { const failure = readFailure(error, at); suffix = '-code-' + connectorCode(error); refusal = error; if (pinned && connectorCode(error) === 'document-changed') classify = true; return failure; };
     const failed = (status: IhgPriceResult['status'], phase: Phase) => { const result = emptyIhgPriceResult(request, status, phase); return ihgPriceResultMatchesRequest(result, request) ? result : emptyIhgPriceResult(request, 'site-changed', phase); };
     if (!validIhgPriceRequest(request)) return failed('site-changed', 'initialization');
     const deadline = Date.now() + Math.min(options.budgetMs ?? 240000, op.remaining()), within = () => deadline - Date.now();
@@ -353,6 +364,7 @@ export async function searchIhgPrices(operation: IhgOperation, request: IhgPrice
         const code = error instanceof ConnectorError ? error.code : 'internal-error';
         const escaped = thrown as {method: Method; error: unknown} | undefined;
         suffix = (escaped && escaped.error === error ? '-at-' + escaped.method.replace('.', '-') : '') + '-code-' + connectorCode(error);
+        refusal = error;
         if (pinned && connectorCode(error) === 'document-changed') classify = true;
         result = failed(op.signal.aborted || code === 'cancelled' ? 'cancelled' : Date.now() >= deadline || code === 'timeout' ? 'timeout' : code === 'network-error' ? 'network-error' : 'site-changed', phase);
     }
@@ -365,6 +377,9 @@ export async function searchIhgPrices(operation: IhgOperation, request: IhgPrice
         // other). They are optional: they share at most 2 s of what is left after tab.close's
         // reserve, are skipped when that is not available, and any failure (an expired operation
         // included) leaves the step and the cleanup exactly as they were.
+        // 2.7.1: the original refusal's own class follows those samples, or directly follows
+        // -code-document-changed when they were skipped. It costs no read.
+        const original = suffix.endsWith('-code-document-changed') ? ihgRefusalSuffix(refusal) : '';
         if (classify && pinned && tab && suffix.endsWith('-code-document-changed') && !op.signal.aborted) {
             try {
                 const end = Date.now() + Math.min(diagnosticBudgetMs, op.remaining() - cleanupReserveMs), left = () => end - Date.now();
@@ -377,6 +392,7 @@ export async function searchIhgPrices(operation: IhgOperation, request: IhgPrice
                 }
             } catch { /* unclassified */ }
         }
+        suffix += original;
         let cleanupComplete = true;
         if (tab) cleanupComplete = await op.call('tab.close', {tab}).then(() => true, () => false);
         tab = undefined;

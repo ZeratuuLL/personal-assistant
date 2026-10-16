@@ -21,6 +21,7 @@ const results = 'https://www.ihg.com/hotels/us/en/find-hotels/hotel-search?qDest
 // B3-U: an equivalent rewrite while Chrome lags is no longer a refusal for a registered read, so the
 // page-pin refusal triggers below use a non-equivalent lagging rewrite (an added key).
 const roomsAdded = rooms + '&flow=rooms', resultsAdded = results + '&qSrt=sBR';
+const set = (href: string, key: string, value: string) => { const u = new URL(href); u.searchParams.set(key, value); return u.href; };
 const reversed = (href: string) => href.split('?')[0] + '?' + href.split('?')[1]!.split('&').reverse().join('&');
 const pages = (url: string) => /^https:\/\/www\.(hilton|ihg)\.com\//.test(url) ? '<main><h1>Results</h1></main>' : undefined;
 const availability = {arrivalDate: '2026-11-04', departureDate: '2026-11-06', ctyhocn: 'TPAHHHX', language: 'en', numAdults: 2, numChildren: 0, numRooms: 1, displayCurrency: 'USD', specialRates: {hhonors: false}, knownGuest: true, modifyingReservation: false, childAges: null, adjoiningRoomStay: false};
@@ -142,6 +143,50 @@ test('B2-P recorder: a Hilton pricing fetch on a lagging page records selection-
         {...common, branch: 'selection-missing', code: 'unauthorized-origin', reply: 'unauthorized-origin', selectionPresent: false, slotUses: 1, slotAge: '<1s', sequence: 0});
     assert.deepEqual(pick(seen[1], 'provider', 'method', 'source', 'branch', 'code', 'reply', 'selectionPresent', 'hrefChangedSinceSlot', 'slotUses', 'captureIndex', 'sequence'),
         {...common, branch: 'slot-pending', code: 'unauthorized-endpoint', reply: 'absent', selectionPresent: false, hrefChangedSinceSlot: false, slotUses: 1, captureIndex: 2, sequence: 1});
+    valueFree(seen);
+});
+
+test('2.7.1 composed runtime: both comparison-rejection paths carry the original class and pair facts across the real transport; no other site or provider does', async t => {
+    const seen = records(t);
+    const {open} = await runtimeFixture(t);
+    const {ihgRefusalSuffix} = await import('../../hotel-harness/src/providers/ihg/connector-search.js');
+    const {ihgErrorDisplay} = await import('../../hotel-harness/src/providers/ihg/errors.js');
+    const failure = (work: Promise<unknown>) => work.then(() => assert.fail('expected a refusal'), (error: any) => error);
+    const config = `window.APIGEE_ENDPOINT='https://apis.ihg.com/'; window.APIGEE_APIKEY_VALUE='private-api-key'; window.IHG_Page={Data:{brand:'6c',language:'en',country:'us',locale:'en_US'}};`;
+    const addition = {refusalClass: 'added-key', addedUnregisteredOnly: true, registeredSame: true};
+    // Refresh (rebase-inequivalent): the page adds an unregistered key and Chrome reports it.
+    const refreshed = await open('ihg', 'ihg.search', results);
+    refreshed.rewrite(resultsAdded, true);
+    const first = await failure(refreshed.call('sdk.read', {operation: 'ihg.configuration', salt}));
+    assert.equal(first.code, 'document-changed');
+    assert.deepEqual(first.diagnostic, addition);
+    assert.equal(seen.at(-1)!.branch, 'rebase-inequivalent');
+    // Post-capture (capture-rebase): the page moves during the read while Chrome lags.
+    const captured = await open('ihg', 'ihg.search', results);
+    captured.win().eval(config);
+    let fetches = 0;
+    captured.win().fetch = (async () => { fetches++; captured.rewrite(set(results, 'qAdlt', '1') + '&qSrt=sBR', false); return new Response('[]', {headers: {'content-type': 'application/json'}}); }) as never;
+    const second = await failure(captured.call('fetch.read', {endpoint: 'ihg.destinations', input: {destination: 'Tampa', chainCode: '6c'}, salt}));
+    assert.equal(fetches, 1);
+    assert.equal(second.code, 'document-changed');
+    assert.deepEqual(second.diagnostic, {refusalClass: 'added-key', addedUnregisteredOnly: false, registeredSame: false});
+    assert.equal(seen.at(-1)!.branch, 'capture-rebase');
+    for (const [error, suffix] of [[first, '-class-added-key-added-only-yes-registered-same'], [second, '-class-added-key-added-only-no-registered-not-established']]) {
+        const step = 'ihg-catalog-destination-request-code-document-changed' + ihgRefusalSuffix(error);
+        assert.equal(step, 'ihg-catalog-destination-request-code-document-changed' + suffix);
+        assert.deepEqual(ihgErrorDisplay(step), ['Stage: catalog-destination-request', 'Step: ' + step]);
+    }
+    // The same pair on a non-read method, and another provider's rejected pair, carry none.
+    const probed = await open('ihg', 'ihg.search', results);
+    probed.rewrite(resultsAdded, true);
+    const third = await failure(probed.call('document.probe', {facts: ['document.ready']}));
+    assert.equal(third.code, 'document-changed'); assert.equal(third.diagnostic, undefined);
+    const hilton = await open('hilton', 'hilton.rooms', rooms);
+    hilton.rewrite(roomsAdded, true);
+    const fourth = await failure(hilton.call('fetch.read', {endpoint: 'hilton.catalog', input: catalog, salt}));
+    assert.equal(fourth.code, 'document-changed'); assert.equal(fourth.diagnostic, undefined);
+    assert.equal(seen.at(-1)!.refusalClass, 'added-key', 'the worker-local class is unchanged');
+    for (const error of [first, second, third, fourth]) assert.doesNotMatch(JSON.stringify({...error, message: error.message}), /https?:|Tampa|qSrt|sBR|private-api-key/);
     valueFree(seen);
 });
 
