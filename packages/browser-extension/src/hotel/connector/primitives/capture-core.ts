@@ -181,41 +181,132 @@ export async function captureHotelCore(request: CaptureRequest, provider: Captur
     const hooks: CaptureHooks = provider ? provider({request, out, facts, privateRequestValues, originalDocument, own, path, registeredMethod, fact, truth, copy, wait, pageFacts}) : none;
     const checkRoot = !!hooks.rootCheck && hooks.rootCheck();
     const originalRoot=checkRoot?document.documentElement:undefined;
-    // B3-U: MAIN-world parsing primitives are page-replaceable, so this comparison
-    // only decides whether an eligible read runs on its own Document; the worker
-    // independently validates the returned href before retaining any capture.
+    // B3-U: the MAIN world shares the page's globals and prototypes, so this comparison
+    // calls no method and reads no global: only string indexing within bounds, string
+    // length, ===, relational comparison of one-unit strings, += and own properties of the
+    // provider's object literals (no arrays are built). It is stricter than the worker's
+    // comparison and decides dispatch only; the worker independently checks the source's
+    // eligibility and the returned href before retaining any capture.
     const continuity = hooks.readContinuity ? hooks.readContinuity() : undefined;
     const equivalentRead = (before: string, after: string): boolean => {
         if (!continuity) return false;
-        const d = continuity;
-        try {
-            const publicText = (v: string) => v.length <= 512 && !/[\x00-\x1f\x7f]/.test(v) && !/[<>]|\bbearer\s|(?:api[_-]?key|access[_-]?token|refresh[_-]?token|secret|authorization|password|passcode|credential|username)\s*[:=]/i.test(v)
-                && v.split('@').every((piece, i, pieces) => i === 0 || !(/[A-Za-z0-9.+_-]$/.test(pieces[i - 1]!) && /^[A-Za-z0-9.-]+\.[A-Za-z]{2,}/.test(piece)));
-            const parse = (raw: string) => {
-                if (typeof raw !== 'string' || !raw || raw.length > 8192 || /[\x00-\x20\x7f]/.test(raw)) throw 0;
-                decodeURIComponent(raw); const u = new URL(raw), hash = raw.indexOf('#');
-                if (u.origin !== d.origin || u.pathname !== d.path || u.username || u.password || hash >= 0 && !(d.numberedFragment && /^#\/[0-9]+\/$/.test(raw.slice(hash)))) throw 0;
-                const query = raw.split('#', 1)[0]!.split('?').slice(1).join('?'), parts = query ? query.split('&') : [];
-                if (parts.length > 128) throw 0;
-                const values: [string, string[]][] = [];
-                for (const part of parts) {
-                    const at = part.indexOf('='), decode = (v: string) => decodeURIComponent(v.replace(/\+/g, ' '));
-                    const key = decode(at < 0 ? part : part.slice(0, at)), value = decode(at < 0 ? '' : part.slice(at + 1));
-                    const fixed = d.presentation.find(([name]) => name === key);
-                    let entry = values.find(([name]) => name === key);
-                    if (d.query.includes(key) || fixed) { if (entry || !publicText(value) || fixed && fixed[1] !== value) throw 0; }
-                    else if (d.registeredOnly) throw 0;
-                    if (!entry) values.push(entry = [key, []]);
-                    entry[1].push(value);
+        const d = continuity, hex = '0123456789ABCDEF', lower = '0123456789abcdef';
+        const ascii = ' !"#$%&\'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~';
+        const nibble = (c: string): number => { for (let i = 0; i < 16; i++) if (c === hex[i] || c === lower[i]) return i; return -1; };
+        const listed = (list: readonly string[], key: string) => { for (let i = 0; i < list.length; i++) if (list[i] === key) return true; return false; };
+        const pair = (list: readonly (readonly [string, string])[], key: string): string | undefined => { for (let i = 0; i < list.length; i++) if (list[i]![0] === key) return list[i]![1]; return undefined; };
+        // One raw key or value as a canonical token string: '+' is a space, printable ASCII
+        // other than '%' is itself, every other byte is '%XX' (uppercase). Equal canonical
+        // strings mean equal decoded values. A malformed escape or UTF-8 sequence yields
+        // undefined. `info` feeds the conservative public-text test of registered values.
+        const info = {bytes: 0, plain: true};
+        const canonical = (raw: string, from: number, to: number): string | undefined => {
+            let out = '', need = 0, low = 0x80, high = 0xbf;
+            info.bytes = 0; info.plain = true;
+            for (let i = from; i < to; i++) {
+                let c = raw[i]!, b = -1;
+                if (c === '%') {
+                    if (i + 2 >= to) return undefined;
+                    const h = nibble(raw[i + 1]!), l = nibble(raw[i + 2]!);
+                    if (h < 0 || l < 0) return undefined;
+                    b = h * 16 + l; i += 2;
+                } else if (c === '+') { b = 0x20; c = ' '; }
+                info.bytes++;
+                if (need > 0) {
+                    if (b < low || b > high) return undefined;
+                    need--; low = 0x80; high = 0xbf; out += '%' + hex[b >> 4] + hex[b & 15]; continue;
                 }
-                return values;
-            };
-            let a = parse(before), b = parse(after);
-            if (before === after) return true;
-            if (d.ignorePresentation) { a = a.filter(([key]) => !d.presentation.some(([name]) => name === key)); b = b.filter(([key]) => !d.presentation.some(([name]) => name === key)); }
-            for (const [key, value] of d.addedAfter) if (!a.some(([name]) => name === key) && b.find(([name]) => name === key)?.[1][0] === value) b = b.filter(([name]) => name !== key);
-            return a.length === b.length && a.every(([key, list]) => JSON.stringify(list) === JSON.stringify(b.find(([name]) => name === key)?.[1]));
-        } catch { return false; }
+                if (b < 0) { out += c; if (c === '<' || c === '>' || c === '@' || c === ':' || c === '=') info.plain = false; continue; }
+                if (b >= 0x20 && b < 0x7f && b !== 0x25) {
+                    const ch = ascii[b - 0x20]!; out += ch;
+                    if (ch === '<' || ch === '>' || ch === '@' || ch === ':' || ch === '=') info.plain = false;
+                    continue;
+                }
+                if (b < 0x80) { if (b !== 0x25) info.plain = false; out += '%' + hex[b >> 4] + hex[b & 15]; continue; }
+                if (b >= 0xc2 && b <= 0xdf) need = 1;
+                else if (b === 0xe0) { need = 2; low = 0xa0; }
+                else if (b >= 0xe1 && b <= 0xec || b === 0xee || b === 0xef) need = 2;
+                else if (b === 0xed) { need = 2; high = 0x9f; }
+                else if (b === 0xf0) { need = 3; low = 0x90; }
+                else if (b >= 0xf1 && b <= 0xf3) need = 3;
+                else if (b === 0xf4) { need = 3; high = 0x8f; }
+                else return undefined;
+                out += '%' + hex[b >> 4] + hex[b & 15];
+            }
+            return need > 0 ? undefined : out;
+        };
+        // Conservative public text: at most 512 bytes, no control byte, none of < > @ : =, and no 'bearer'.
+        const plain = (value: string) => {
+            if (!info.plain || info.bytes > 512) return false;
+            const word = 'bearer', upper = 'BEARER';
+            for (let i = 0; i + 6 <= value.length; i++) { let hit = true; for (let j = 0; j < 6 && hit; j++) hit = value[i + j] === word[j] || value[i + j] === upper[j]; if (hit) return false; }
+            return true;
+        };
+        // The query as `key\u0001value\u0002...` in order (canonical tokens never contain
+        // \u0001 or \u0002), or undefined when the href is outside the route rule.
+        const parse = (raw: string): string | undefined => {
+            if (typeof raw !== 'string' || raw.length === 0 || raw.length > 8192) return undefined;
+            const prefix = d.origin + d.path;
+            if (raw.length < prefix.length) return undefined;
+            for (let i = 0; i < prefix.length; i++) if (raw[i] !== prefix[i]) return undefined;
+            for (let i = 0; i < raw.length; i++) if (raw[i]! <= ' ' || raw[i]! > '~') return undefined;
+            let end = raw.length;
+            for (let i = prefix.length; i < raw.length; i++) if (raw[i] === '#') { end = i; break; }
+            if (end < raw.length) {
+                if (!d.numberedFragment || end + 3 > raw.length || raw[end + 1] !== '/' || raw[raw.length - 1] !== '/' || raw.length - end < 4) return undefined;
+                for (let i = end + 2; i < raw.length - 1; i++) if (raw[i]! < '0' || raw[i]! > '9') return undefined;
+            }
+            if (prefix.length < end && raw[prefix.length] !== '?') return undefined;
+            let out = '', count = 0;
+            if (prefix.length + 1 >= end) return out;
+            let start = prefix.length + 1;
+            for (let i = start; i <= end; i++) {
+                if (i < end && raw[i] !== '&') continue;
+                if (++count > 128) return undefined;
+                let eq = i;
+                for (let j = start; j < i; j++) if (raw[j] === '=') { eq = j; break; }
+                const key = canonical(raw, start, eq), value = eq < i ? canonical(raw, eq + 1, i) : '';
+                if (key === undefined || value === undefined) return undefined;
+                const fixed = pair(d.presentation, key);
+                if (listed(d.query, key) || fixed !== undefined) {
+                    if (eq < i && !plain(value) || fixed !== undefined && fixed !== value) return undefined;
+                } else if (d.registeredOnly) return undefined;
+                out += key + '\u0001' + value + '\u0002';
+                start = i + 1;
+            }
+            return out;
+        };
+        // The ordered value list of one key, and how many segments carry it.
+        const values = (segments: string, key: string): {list: string; count: number} => {
+            let list = '', count = 0, i = 0;
+            while (i < segments.length) {
+                let k = ''; while (segments[i] !== '\u0001') k += segments[i++]; i++;
+                let v = ''; while (segments[i] !== '\u0002') v += segments[i++]; i++;
+                if (k === key) { list += v + '\u0002'; count++; }
+            }
+            return {list, count};
+        };
+        const keysOf = (segments: string, visit: (key: string) => boolean): boolean => {
+            let i = 0;
+            while (i < segments.length) {
+                let k = ''; while (segments[i] !== '\u0001') k += segments[i++]; i++;
+                while (segments[i] !== '\u0002') i++; i++;
+                if (!visit(k)) return false;
+            }
+            return true;
+        };
+        const a = parse(before), b = parse(after);
+        if (a === undefined || b === undefined) return false;
+        // Registered keys are singletons in each href.
+        const single = (segments: string) => keysOf(segments, key => !(listed(d.query, key) || pair(d.presentation, key) !== undefined) || values(segments, key).count === 1);
+        if (!single(a) || !single(b)) return false;
+        if (before === after) return true;
+        const ignored = (key: string) => d.ignorePresentation && pair(d.presentation, key) !== undefined;
+        return keysOf(b, key => {
+            if (ignored(key) || values(a, key).count > 0) return true;
+            const added = pair(d.addedAfter, key);
+            return added !== undefined && values(b, key).list === added + '\u0002';
+        }) && keysOf(a, key => ignored(key) || values(a, key).list === values(b, key).list);
     };
     const pinned = () => window === window.top && location.origin === request.origin && (location.href === request.href || equivalentRead(request.href, location.href));
     if (!pinned()) return fail('unauthorized-origin');

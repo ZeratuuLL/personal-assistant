@@ -10,7 +10,8 @@ export function ihgCapture(ctx: CaptureContext): CaptureHooks {
     return {
         // B3-U: the registered `ihg.search-presentation` rule, only for the configuration SDK read
         // and the destinations/catalog/offers fetches of a results document (never ihg.account).
-        readContinuity: () => (request.fetch ? ['ihg.destinations', 'ihg.catalog', 'ihg.offers'] : ['ihg.configuration']).includes(request.source)
+        // Primitive equality only: no page-replaceable method decides eligibility.
+        readContinuity: () => (request.fetch ? request.source === 'ihg.destinations' || request.source === 'ihg.catalog' || request.source === 'ihg.offers' : request.source === 'ihg.configuration')
             ? {origin: 'https://www.ihg.com', path: '/hotels/us/en/find-hotels/hotel-search', query: ['qDest', 'qCiD', 'qCoD', 'qCiMy', 'qCoMy', 'qAdlt', 'qRms', 'qChld', 'qRtP'], registeredOnly: false, presentation: [['setPMCookies', 'true']] as const, ignorePresentation: false, addedAfter: [['setPMCookies', 'true']] as const, numberedFragment: false} : undefined,
         rootCheck: () => !!request.fetch&&request.href==='https://www.ihg.com/'&&['ihg.destinations','ihg.redirect'].includes(request.source),
         // The pre-split shared selector, kept byte-for-byte: each class selector costs page reads.
