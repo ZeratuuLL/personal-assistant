@@ -27,8 +27,11 @@ export const marriottTiming: MarriottTiming = {
 /** The connector methods a Marriott engine run needs; callers pass these as
  * `requiredMethods` when they open the operation. */
 export const marriottSearchMethods = ['tab.create', 'tab.state', 'tab.wait', 'tab.close', 'document.probe', 'document.extract', 'document.scroll',
-    'public.click', 'public.fill', 'destination.observe', 'url.observe', 'url.transform', 'url.compare', 'url.navigate', 'fetch.read'] as const satisfies readonly Method[];
-export const marriottAccountMethods = ['tab.create', 'tab.state', 'tab.wait', 'tab.close', 'fetch.read', 'document.probe', 'network.observe', 'network.read', 'network.stop', 'human.wait', 'consent.request'] as const satisfies readonly Method[];
+    'public.click', 'public.fill', 'destination.observe', 'url.observe', 'url.transform', 'url.compare', 'url.navigate', 'fetch.read', 'private.release'] as const satisfies readonly Method[];
+export const marriottAccountMethods = ['tab.create', 'tab.state', 'tab.wait', 'tab.close', 'fetch.read', 'document.probe', 'network.observe', 'network.read', 'network.stop', 'human.wait', 'consent.request', 'private.release'] as const satisfies readonly Method[];
+
+/** `complete` (Chrome's tab complete), or a read-only wait on the expected route. */
+export type ReadyRequirement = 'complete' | {read: NonNullable<TabState['route']>; verified?: DocumentHandle};
 
 export interface CallObserver { call?: (method: Method) => void; fail?: (error: unknown) => void }
 type Operation = Pick<LocalHotelOperation, 'call' | 'check'>;
@@ -55,17 +58,47 @@ export class MarriottBrowser {
         const state = await this.ready(created.tab, until);
         return {tab: created.tab, document: state.document!, state};
     }
-    /** A complete document on the tab, read twice identically. */
-    async ready(tab: TabHandle, until: number, previous?: DocumentHandle | null): Promise<TabState> {
-        let candidate: string | null = null;
+    /** A document on the tab, read twice identically (same document id and route), never
+     * `previous`. The default `complete` requirement needs Chrome's tab complete: credentials,
+     * login-form readiness, human presentation and every unaudited caller keep it. A read
+     * requirement is for read-only consumers only: it also accepts the connector-proven
+     * `interactive` document, on the expected route. While Chrome reports loading and
+     * `tab.state` has no document, a document already acquired in this read phase (the latest
+     * one this wait positively confirmed, else `verified`) may continue only through an exact-document
+     * ready/same probe; absence alone neither invalidates nor proves it. Pass `verified` only
+     * when no navigation was requested since it was read: it never stands in for a new one. */
+    async ready(tab: TabHandle, until: number, previous?: DocumentHandle | null, requirement: ReadyRequirement = 'complete'): Promise<TabState> {
+        // `latest`: the newest document this wait positively confirmed; it outranks `verified`.
+        let candidate: string | null = null, latest: DocumentHandle | undefined;
         while (Date.now() < until) {
             const state = await this.call('tab.state', {tab});
-            const key = state.document && state.ready === 'complete' && state.document.id !== previous?.id ? JSON.stringify([state.document.id, state.route]) : null;
-            if (key !== null && key === candidate) return state;
-            candidate = key;
+            let sample: TabState | null = null;
+            if (requirement === 'complete') sample = state.document && state.ready === 'complete' ? state : null;
+            else if (state.route === requirement.read) {
+                if (state.document && (state.ready === 'complete' || state.ready === 'interactive')) sample = state;
+                else if (!state.document && state.ready === 'loading') {
+                    const prior = latest ?? requirement.verified, ready = prior && prior.id !== previous?.id ? await this.readable(prior) : null;
+                    sample = ready ? {...state, document: prior!, ready} : null;
+                }
+            }
+            const document = sample?.document as DocumentHandle | null | undefined;
+            const key = document && document.id !== previous?.id ? JSON.stringify([document.id, sample!.route]) : null;
+            if (key !== null && key === candidate) return sample!;
+            candidate = key; if (key !== null) latest = document!;
             await this.pause(Math.min(this.timing.pollMs, Math.max(1, until - Date.now())));
         }
         throw new ConnectorError('timeout');
+    }
+    /** The exact-document read: its DOM readiness when the pinned document is still current. */
+    private async readable(document: DocumentHandle): Promise<'interactive' | 'complete' | null> {
+        try {
+            const facts = (await this.call('document.probe', {document, facts: ['document.ready', 'document.same']})).facts;
+            const ready = facts.find(fact => fact.id === 'document.ready')?.value;
+            return ready === 'interactive' || ready === 'complete' ? ready : null;
+        } catch (error) {
+            if (error instanceof ConnectorError && ['document-changed', 'unauthorized-origin', 'stale-handle'].includes(error.code)) return null;
+            throw error;
+        }
     }
     async close(tab: TabHandle): Promise<boolean> {
         try { await this.call('tab.close', {tab}); return true; }

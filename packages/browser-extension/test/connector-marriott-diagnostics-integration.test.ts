@@ -40,9 +40,9 @@ test('N1d registrations equal the vocabularies N1a, N1b and N1c declared, and ev
     assert.equal(rule.mode, 'observe'); assert.equal(rule.provider, 'marriott'); assert.deepEqual([...rule.facts], loginObserverFacts);
     for (const id of ['marriott.session', 'marriott.session-plain', 'marriott.identity'] as const) assert.ok(endpoints[id].facts.includes('response.mime'), id);
     assert.ok(endpoints['marriott.identity'].facts.includes('identity.member-class') && endpoints['marriott.identity'].facts.includes('identity.member-decimal'));
-    // The variant differs from the session read only by the omitted Content-Type header.
+    // B3-M: the session read sends no connector-supplied header; the variant differs only by Accept.
     const {headers: plain, ...plainRest} = endpoints['marriott.session-plain'], {headers: full, ...fullRest} = endpoints['marriott.session'];
-    assert.deepEqual(plainRest, fullRest); assert.deepEqual(plain, {accept: 'application/json'}); assert.deepEqual(full, {accept: 'application/json', 'content-type': 'application/json'});
+    assert.deepEqual(plainRest, fullRest); assert.deepEqual(plain, {accept: 'application/json'}); assert.deepEqual(full, {});
     assert.deepEqual(identityPaths['marriott.consumer'].source.split('|'), ['marriott.session', 'marriott.session-plain']);
 });
 
@@ -152,7 +152,7 @@ test('N1a document facts round-trip through document.probe without values', asyn
     assert.equal(legacy.reason, 'ready'); assert.equal(legacy.forms, 'one');
 });
 
-test('N1c capture facts round-trip through fetch.read, and the plain session variant omits only Content-Type', async t => {
+test('N1c capture facts round-trip through fetch.read; the account GETs send no connector header and the session variant only Accept', async t => {
     const f = primitiveFixture({href: `${base}/default.mi`, html: '<main></main>'}); t.after(f.close);
     const seen: {path: string; headers: Record<string, string>}[] = [];
     f.win.fetch = (async (url: string, init: RequestInit) => {
@@ -169,7 +169,7 @@ test('N1c capture facts round-trip through fetch.read, and the plain session var
     const plain = await f.execute('fetch.read', {document, endpoint: 'marriott.session-plain', input: {}, salt});
     for (const r of [session, plain]) { assert.equal(fact(r, 'response.mime'), 'json'); assert.equal(fact(r, 'session.authenticated'), 'true'); assert.equal(r.identities.find((i: any) => i.id === 'marriott.consumer')?.shape, 'valid'); }
     assert.equal(session.identities[0].digest, plain.identities[0].digest);
-    assert.deepEqual(seen.map(s => s.headers), [{accept: 'application/json', 'content-type': 'application/json'}, {accept: 'application/json', 'content-type': 'application/json'}, {accept: 'application/json'}]);
+    assert.deepEqual(seen.map(s => s.headers), [{}, {}, {accept: 'application/json'}]);
     // A non-JSON 500 stays a status-only read with its MIME class only.
     const failed = await f.execute('fetch.read', {document, endpoint: 'marriott.session-plain', input: {}, salt});
     assert.equal(fact(failed, 'http.status'), 500); assert.equal(fact(failed, 'response.mime'), 'html'); assert.equal(fact(failed, 'response.json'), 'absent');
