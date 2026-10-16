@@ -251,3 +251,35 @@ test('a one-shot continuation or catalog read refused at the page pin is never r
         assert.equal(op.log.offers.length, 0);
     }
 });
+
+test('a visible pending navigation that persists is refused when the settling window ends, never a success', async () => {
+    // The wire tab.state has no pending-navigation field: the real document pin refuses a visible
+    // pending URL and the tab reports no document, which settling cannot tell from URL lag. It is
+    // pending only until the existing window ends; then it is refused, and nothing is fetched.
+    for (const stage of ['acquisition', 'continuity', 'configuration'] as const) {
+        const op = new Chrome({hotels});
+        let page: any;
+        op.hook = (method, params, _options, chrome) => {
+            const trigger = stage === 'acquisition' ? method === 'url.observe' && params.source === 'current-document' && chrome.resultsPage(params)
+                : stage === 'continuity' ? method === 'document.probe' : method === 'sdk.read' && params.operation === 'ihg.configuration' && chrome.resultsPage(params);
+            if (!page && trigger) {
+                page = chrome.pageOf(params.document);
+                // Same provider, another route: the owned tab stays permitted; its document is not.
+                page.api.tabs.get = async () => ({id: 5, url: page.win.location.href, pendingUrl: 'https://www.ihg.com/hotels/us/en/reservation', status: 'loading'});
+                if (stage === 'configuration') throw new ConnectorError('document-changed');
+            }
+            return undefined;
+        };
+        const started = Date.now();
+        // The budget leaves about 1.5 s above the final-proof reserve: the continuity allowance.
+        const raw = await run(op, {navigationWaitMs: 300, configWaitMs: 300, budgetMs: 51500});
+        assert.ok(Date.now() - started < 5000, stage + ': bounded by the window');
+        assert.ok(page, stage + ': triggered');
+        assert.notEqual(raw.status, 'complete', stage);
+        assert.notEqual(raw.status, 'partial', stage);
+        assert.equal(raw.hotels.length, 0, stage);
+        assert.equal(op.log.catalogs.length, 0, stage + ': no catalog request');
+        assert.equal(op.log.offers.length, 0, stage + ': no offers request');
+        assert.equal(op.closed.length, 1, stage + ': the search tab is closed');
+    }
+});
