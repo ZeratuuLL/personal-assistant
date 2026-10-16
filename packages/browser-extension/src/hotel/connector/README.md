@@ -61,7 +61,18 @@ only registered finite facts; request credentials never enter observation state.
 N1's execution hooks register handles/capture policies and account for retained
 private payloads alongside replay/outbound buffers. Fetches reserve capacity before
 dispatch. Network observers reserve their maximum concurrent bounded read budget.
-Throttling calls and awaits `report429`. Exceptions expose fixed error codes only.
+Throttling calls and awaits `report429`. Exceptions expose fixed error codes only,
+with one closed exception: a `document-changed` refusal from `rebase()`'s failed
+URL equivalence check (refresh `rebase-inequivalent` or post-capture `capture-rebase`)
+of a registered continuity read (`readContinuitySources`) on an `ihg.search` binding
+carries an optional `diagnostic`. It holds the existing `urlRefusalClasses` value and
+the `url-policy.ts` `urlRefusalFacts` booleans `addedUnregisteredOnly` and
+`registeredSame` computed from that rejected pair, and never a URL, key, value or
+handle. Absent fields mean unknown. No other refusal site, method or provider attaches one.
+`contract.ts` `refusalDiagnostic` revalidates it when the error is created, when the
+session exports it and when the client receives it, and the strict reply schema
+refuses any other error field. These facts describe only the URL pair. They are
+not acceptance, document continuity or permission to continue.
 
 Cancellation races do not prove that Chrome stopped: the executor tracks the
 underlying injection separately from its deadline and keeps per-tab serialization
