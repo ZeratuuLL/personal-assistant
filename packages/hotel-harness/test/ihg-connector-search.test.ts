@@ -4,6 +4,7 @@ import {endpoints} from '../../browser-extension/src/hotel/connector/security-re
 import test from 'node:test';
 import {ihgProfilePriceResultMatchesRequest as ihgPriceResultMatchesRequest, type IhgProfilePriceRequest as IhgPriceRequest} from '../../browser-extension/src/hotel/providers/ihg/protocol.js';
 import {HotelError} from '../src/errors.js';
+import {ihgErrorDisplay} from '../src/providers/ihg/errors.js';
 import {searchIhgConnector, searchIhgPrices} from '../src/providers/ihg/connector-search.js';
 import {normalizeIhgHotel, projectIhgPriceResult} from '../src/providers/ihg/normalize.js';
 import {renderHotels} from '../src/search.js';
@@ -506,4 +507,23 @@ test('B4: the results page rewriting its own URL before the results request foll
             assert.equal(op.log.catalogs.length, 0);
         } finally { op.close(); }
     }
+});
+
+test('2.7.1: an offers read refused document-changed keeps its original class when the next continuity check ends the scan', async () => {
+    let rewritten = false;
+    const op = bound(new IhgFixtureOperation({hotels: [{code: 'MIABC', km: 1}, {code: 'MIABD', km: 2}],
+        rewrite: (method, params: any, href) => { if (rewritten || method !== 'fetch.read' || params.endpoint !== 'ihg.offers') return undefined; rewritten = true; return href + '&qSrt=sBR'; }}));
+    try {
+        await assert.rejects(searchIhgConnector(op, hotelQuery(), {}, fast), (error: unknown) => {
+            assert.ok(error instanceof HotelError);
+            assert.equal(error.code, 'SITE_CHANGED');
+            assert.equal(error.step, 'ihg-offers-response-document-code-document-changed-class-added-key-added-only-yes-registered-same');
+            assert.deepEqual(ihgErrorDisplay(error.step), ['Stage: offers-response-document', 'Step: ' + error.step]);
+            assert.doesNotMatch(JSON.stringify({step: error.step, message: error.message}), /https?:|qSrt|sBR|Miami/);
+            return true;
+        });
+        assert.equal(op.log.offers.length, 0, 'no offers fetch was dispatched or retried');
+        assert.equal(op.closed.length, 1, 'the tab is closed once');
+        assert.equal(op.calls.filter(c => c.method === 'url.compare').length >= 1, true);
+    } finally { op.close(); }
 });

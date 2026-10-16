@@ -301,16 +301,25 @@ export async function searchIhgPrices(operation: IhgOperation, request: IhgPrice
         // Offers: one proven one-mnemonic request per selected hotel, in catalog order.
         const properties = catalog.properties, priced: IhgPricedHotel[] = [], ledger = new ScanLedger();
         let terminalStatus: IhgPriceResult['status'] | null = null, terminalPhase: Phase = 'offers', stoppedAfterVerifiedPrefix = false, stopReason: IhgScanStopReason = 'completed';
+        // 2.7.1: the previous hotel's offers read refused document-changed. When the next
+        // continuity check then ends the scan, the step keeps that original refusal and its class.
+        let offersRefusal: unknown;
         scan: for (const property of properties) {
             if (within() <= finalProofReserveMs) { stopReason = 'time-budget'; break; }
             phase = 'offers';
-            if (!await stable()) { terminalStatus = 'site-changed'; terminalPhase = 'offers-response-document'; stopReason = 'site-changed'; break; }
+            if (!await stable()) {
+                terminalStatus = 'site-changed'; terminalPhase = 'offers-response-document'; stopReason = 'site-changed';
+                if (offersRefusal) { suffix = '-code-document-changed'; refusal = offersRefusal; }
+                break;
+            }
+            offersRefusal = undefined;
             let page: IhgOffersPageResult, read: Observation | undefined;
             try {
                 read = await op.call('fetch.read', {document: results, endpoint: 'ihg.offers', input: offerInput(request, property.code), salt, maxBodyBytes: 4 * 1024 * 1024}, {timeoutMs: Math.max(1000, Math.min(offersReadMs, within() - finalProofReserveMs))});
                 page = offersGate(read) ?? projectIhgOffers(rebuildTree(read), query, property);
             } catch (error) {
                 const mapped = offersError(error);
+                if (connectorCode(error) === 'document-changed') offersRefusal = error;
                 // The offers-only deadline is earlier than the operation deadline: record the attempted
                 // hotel's timeout, then stop cleanly so verified hotels still get the final account proof.
                 if (mapped === 'timeout') {
