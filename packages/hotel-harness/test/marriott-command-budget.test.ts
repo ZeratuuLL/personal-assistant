@@ -30,13 +30,14 @@ const rowsHtml = (rows: string[]) => rows.map(row => row === 'Select' ? '<button
 const nestedRoom = (room: RoomCard) => `<li><div class="room-card"><div class="room-details-media"></div><div class="room-type"><h3>${room.name}</h3><button type="button" class="link">Room Details</button>${rowsHtml(room.preface)}<div class="room-details-rate"><button type="button" data-testid="rate-button">View Rates</button></div><div class="rates"></div></div></div></li>`;
 const nestedPage = (hotel: string, rooms: RoomCard[], o: {points?: boolean; form?: boolean; taxes?: boolean} = {}) => roomsPage(hotel, [], o).replace('<ul></ul>', `<ul>${rooms.map(nestedRoom).join('')}</ul>`);
 
-/** 120 Distance-ordered results, 40 per page; ten Courtyard properties are within 30 mi:
- * six on page 1 and four on page 2, where the distance boundary is crossed. */
+/** 120 Distance-ordered results, 40 per page: page 1 is entirely within 30 mi, so the catalog
+ * reads page 2, where the distance boundary is crossed. The ten Courtyard properties are the
+ * nearest ones, on page 1. */
 export function catalog(): {pages: Hotel[][]; matching: Hotel[]} {
     const pages: Hotel[][] = [[], []], matching: Hotel[] = [];
     for (let i = 0; i < 80; i++) {
         const page = i < 40 ? 0 : 1, j = i % 40, miles = page === 0 ? 0.5 + j * 0.6 : 24.5 + j * 0.3;
-        const courtyard = page === 0 ? j % 4 === 0 && j <= 20 : [1, 5, 9, 13].includes(j);
+        const courtyard = page === 0 && j % 4 === 0;
         const hotel: Hotel = {name: `${courtyard ? 'Courtyard' : 'JW Marriott'} Miami ${i + 1}`, code: `MIA${String(i + 1).padStart(3, '0')}`, amount: 150 + i, miles: Math.round(miles * 10) / 10, brand: courtyard ? 'Courtyard' : 'JW'};
         pages[page]!.push(hotel);
         if (courtyard) matching.push(hotel);
@@ -125,7 +126,7 @@ async function composed(t: TestContext, router: Router, ready?: Parameters<typeo
 // root gate (where the fixture's room-observation window then expires). Opt-in, like the browser
 // suites: HOTEL_MARRIOTT_BUDGET_COMPOSED=1. The small composed tests below run in every gate.
 test('a representative ten-hotel enrichment finishes its requested evidence under the collection ceiling', {skip: process.env.HOTEL_MARRIOTT_BUDGET_COMPOSED === '1' ? false : 'opt-in: HOTEL_MARRIOTT_BUDGET_COMPOSED=1'}, async t => {
-    // 120 results (40-card pages, two read), ten Courtyard properties across both pages, twelve
+    // 120 results (40-card pages, two read), the ten nearest Courtyard properties, twelve
     // rooms of four raw wrappers each, taxes, expansion, points and delayed readiness throughout.
     // Both account proofs and cleanup run as in an ordinary search; the evidence is the ready
     // result before normalization (normalizing ten room summaries is scope report B3-F-1).
