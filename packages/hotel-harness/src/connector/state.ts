@@ -81,7 +81,7 @@ export class LocalHotelState {
         }
         // First read under these locks imports legacy marker history once; afterwards
         // the common record is authoritative and the old markers stay inert.
-        const attempt = attempts.loadAuthAttempt(directory, this.source, this.profile);
+        const attempt = attempts.readAuthAttempt(directory, this.source, this.profile);
         const discoveryFile = path.join(connectionRoot, connectorSidecarName);
         const discovery = fs.lstatSync(discoveryFile, {throwIfNoEntry: false}) ? privateRead(discoveryFile, 32768) : undefined;
         return immutableAccountSnapshot({source: this.source, profile: this.profile, transportProfile, connectionRoot, connection, route, discovery, ...attempt ? {attempt} : {}});
@@ -97,11 +97,10 @@ export class LocalHotelState {
      * target-then-transport locks: exact state revalidation, the interval check
      * (skipped only for explicit login), then the atomic, flushed record write.
      * Nothing ever clears or rolls back the record. */
-    async reserve(expected: LocalStateSnapshot, attemptId: string, explicitLogin: boolean): Promise<LocalStateSnapshot> {
+    async reserve(expected: LocalStateSnapshot, attemptId: string): Promise<LocalStateSnapshot> {
         return this.transaction((directory, current) => {
             this.same(current, expected);
-            const reservation = attempts.reserveAuthAttempt(directory, this.source, this.profile, current.attempt, attemptId, {explicitLogin});
-            if (reservation.status === 'interval-closed') throw new HotelError('CREDENTIAL_RECOVERY_SUPPRESSED');
+            const reservation = attempts.reserveAuthAttempt(directory, this.source, this.profile, current.attempt, attemptId);
             if (reservation.status !== 'reserved') throw new HotelError('PROFILE_MISMATCH');
             return this.read(directory, current.transportProfile, current.route);
         });

@@ -3,7 +3,6 @@ import {isDeepStrictEqual} from 'node:util';
 import {ownerSchema, type Handle, type OperationOwner, type Params} from '../../../browser-extension/src/hotel/connector/contract.js';
 import type {CredentialTicket} from '../../../browser-extension/src/hotel/connector/pairing.js';
 import {randomHex} from '../../../browser-extension/src/hotel/connector/transport/wire.js';
-import {automaticAttemptOpen} from '../../../hotel-state/src/auth-attempt.js';
 import {credentialUnavailableError, type CredentialStoreUnavailableReason} from '../credentials.js';
 import {HotelError} from '../errors.js';
 import {immutableAccountSnapshot} from '../verified-account-work.js';
@@ -104,7 +103,6 @@ export class HotelRecoveryPolicy {
     private async signIn(salt: string): Promise<Authenticated> {
         const login = this.mode === 'login';
         if (!this.credentials) return this.human(salt);
-        if (!login && !automaticAttemptOpen(this.operation.snapshot.attempt, Date.now())) throw new HotelError('CREDENTIAL_RECOVERY_SUPPRESSED');
         try { await this.operation.outsideLocks(async () => this.credentials!.prepare?.()); }
         catch (error) {
             // Saved credentials unavailable before anything was reserved: login hands over to
@@ -115,7 +113,7 @@ export class HotelRecoveryPolicy {
         const ticket: CredentialTicket = immutableAccountSnapshot({version: 1, owner: this.operation.reference.owner, provider: this.operation.snapshot.source,
             ticket: {kind: 'credential-ticket', id: randomHex()}, actionId: randomHex(), correlationId: randomHex(), expiresAt: this.operation.deadline});
         // From here the slot is spent whatever happens: success, rejection, crash or timeout.
-        await this.operation.reserveAttempt(ticket, login);
+        await this.operation.reserveAttempt(ticket);
         const dispatchedAt = Date.now();
         let outcome: Awaited<ReturnType<CredentialRecovery['invoke']>>;
         try { outcome = await this.operation.outsideLocks((signal, end) => this.credentials!.invoke(ticket, signal, end)); }
