@@ -1090,12 +1090,11 @@ func testIhgTransportRouteAndLock() {
     try? FileManager.default.createDirectory(atPath: transport.profileDirectory, withIntermediateDirectories: true,
                                              attributes: [.posixPermissions: 0o700])
     Scratch.write(transport.bindingFile, "{\"version\":1,\"source\":\"hilton\",\"profile\":\"chrome\"}")
-    let digest = String(repeating: "a", count: 64)
+    // Node: sha256(JSON.stringify(["f"*32, 12345, "e"*64])), the TypeScript route fingerprint.
+    let digest = "062af24c47a05af1cb16eca5ccb429b35a27830cc4abfb70ef21772eabab6d4a"
     let routeFile = target.profileDirectory + "/.ihg-ordinary-route.json"
     let valid = "{\"version\":1,\"source\":\"ihg\",\"profile\":\"personal\",\"transport\":{\"source\":\"hilton\",\"profile\":\"chrome\"},\"connectionDigest\":\"" + digest + "\"}"
     Scratch.write(routeFile, valid)
-    let account = "{\"version\":1,\"source\":\"ihg\",\"profile\":\"personal\",\"connectionDigest\":\"" + digest + "\",\"installationId\":\"" + String(repeating: "b", count: 64) + "\",\"establishedAt\":1,\"salt\":\"" + String(repeating: "c", count: 64) + "\",\"identityDigest\":\"" + String(repeating: "d", count: 64) + "\"}"
-    Scratch.write(target.profileDirectory + "/.ihg-ordinary-account.json", account)
     let bridge = transport.profileDirectory + "/.hotel-browser-bridge"
     try? FileManager.default.createDirectory(atPath: bridge, withIntermediateDirectories: true,
                                              attributes: [.posixPermissions: 0o700])
@@ -1106,9 +1105,41 @@ func testIhgTransportRouteAndLock() {
         TestRun.check(route == IhgTransportRoute(source: "hilton", profile: "chrome", connectionDigest: digest), "IHG route parses exact target and transport")
         let resolved = try route.layout(deviceRoot: target.deviceRoot)
         TestRun.check(resolved == transport, "IHG route resolves an existing transport")
-        try route.validateAccountBinding(target: target, transport: resolved)
-        TestRun.check(true, "IHG account binding matches the locked route")
-    } catch { TestRun.check(false, "valid IHG transport route and binding parse") }
+        try route.validateTransport(transport: resolved)
+        TestRun.check(true, "IHG profile/route-only state is valid without an account binding")
+    } catch { TestRun.check(false, "valid IHG transport route parses without a binding") }
+    // Obsolete or symlinked binding files are ignored: the profile selects the credential.
+    let ihgBinding = target.profileDirectory + "/.ihg-ordinary-account.json"
+    Scratch.write(target.deviceRoot + "/ihg-elsewhere", "{\"obsolete\":true}")
+    try? FileManager.default.createSymbolicLink(atPath: ihgBinding, withDestinationPath: target.deviceRoot + "/ihg-elsewhere")
+    do {
+        try IhgTransportRoute.read(target: target).validateTransport(transport: transport)
+        TestRun.check(true, "IHG ignores any account binding file")
+    } catch { TestRun.check(false, "IHG ignores any account binding file") }
+    Scratch.write(routeFile, valid.replacingOccurrences(of: "\"profile\":\"personal\"", with: "\"profile\":\"other\""))
+    TestRun.expectFailure(.invalidInput, "IHG route for another profile refused before Keychain") { _ = try IhgTransportRoute.read(target: target) }
+    Scratch.write(routeFile, valid.replacingOccurrences(of: "\"source\":\"hilton\"", with: "\"source\":\"marriott\""))
+    TestRun.expectFailure(.invalidInput, "IHG route with a wrong transport refused before Keychain") { _ = try IhgTransportRoute.read(target: target) }
+    TestRun.check(IhgTransportRoute.connectionDigest(extensionID: String(repeating: "f", count: 32), port: 12345, token: String(repeating: "e", count: 64)) == digest,
+                  "IHG native connection digest matches the TypeScript encoding")
+    // A well-formed route digest for another connection is refused before Keychain.
+    Scratch.write(routeFile, valid.replacingOccurrences(of: digest, with: String(repeating: "a", count: 64)))
+    TestRun.expectFailure(.invalidInput, "IHG route digest mismatch refused before Keychain") {
+        try IhgTransportRoute.read(target: target).validateTransport(transport: transport)
+    }
+    Scratch.write(routeFile, valid)
+    for (name, changed) in [("port", connection.replacingOccurrences(of: "12345", with: "12346")),
+                            ("token", connection.replacingOccurrences(of: String(repeating: "e", count: 64), with: String(repeating: "d", count: 64)))] {
+        Scratch.write(bridge + "/connection.json", changed)
+        TestRun.expectFailure(.invalidInput, "IHG connection with a different \(name) refused before Keychain") {
+            try IhgTransportRoute.read(target: target).validateTransport(transport: transport)
+        }
+    }
+    Scratch.write(bridge + "/connection.json", connection.replacingOccurrences(of: "\"version\":2", with: "\"version\":1"))
+    TestRun.expectFailure(.invalidInput, "IHG invalid transport connection refused before Keychain") {
+        try IhgTransportRoute.read(target: target).validateTransport(transport: transport)
+    }
+    Scratch.write(bridge + "/connection.json", connection)
 
     let marker = target.deviceRoot + "/ihg-worker-started"
     let entry = "touch \"" + marker + "\"; read -r line; sleep 1; echo authenticated\n"
@@ -1154,33 +1185,29 @@ func testMarriottTransportRouteAndLock() {
         let resolved = try route.layout(deviceRoot: target.deviceRoot)
         TestRun.check(resolved == transport, "Marriott route resolves an existing transport")
         try route.validateState(target: target, transport: resolved)
-        TestRun.check(true, "Marriott account binding matches the locked route")
-    } catch { TestRun.check(false, "valid Marriott transport route and binding parse") }
-
-    try? FileManager.default.removeItem(atPath: bindingFile)
-    do {
-        let route = try MarriottTransportRoute.read(target: target)
-        try route.validateState(target: target, transport: transport)
-        TestRun.check(true, "Marriott unbound bootstrap state is valid")
-    } catch { TestRun.check(false, "valid Marriott unbound state") }
+        TestRun.check(true, "Marriott profile/route-only state is valid")
+    } catch { TestRun.check(false, "valid Marriott transport route parses") }
+    // Any binding file is ignored: absent, symlinked or for another extension.
     let elsewhere = target.deviceRoot + "/marriott-elsewhere"
     Scratch.write(elsewhere, account)
-    try? FileManager.default.createSymbolicLink(atPath: bindingFile, withDestinationPath: elsewhere)
-    TestRun.expectFailure(.invalidInput, "Marriott symlinked binding refused before Keychain") {
-        let route = try MarriottTransportRoute.read(target: target)
-        try route.validateState(target: target, transport: transport)
-    }
     try? FileManager.default.removeItem(atPath: bindingFile)
-    Scratch.write(bindingFile, account)
-
+    try? FileManager.default.createSymbolicLink(atPath: bindingFile, withDestinationPath: elsewhere)
+    do {
+        try MarriottTransportRoute.read(target: target).validateState(target: target, transport: transport)
+        TestRun.check(true, "Marriott ignores a symlinked binding")
+    } catch { TestRun.check(false, "Marriott ignores a symlinked binding") }
     try? FileManager.default.removeItem(atPath: bindingFile)
     Scratch.write(bindingFile, account.replacingOccurrences(of: extensionID, with: String(repeating: "e", count: 32)))
-    TestRun.expectFailure(.invalidInput, "Marriott extension mismatch refused before Keychain") {
-        let route = try MarriottTransportRoute.read(target: target)
-        try route.validateState(target: target, transport: transport)
-    }
+    do {
+        try MarriottTransportRoute.read(target: target).validateState(target: target, transport: transport)
+        TestRun.check(true, "Marriott ignores a binding for another extension")
+    } catch { TestRun.check(false, "Marriott ignores a binding for another extension") }
     try? FileManager.default.removeItem(atPath: bindingFile)
-    Scratch.write(bindingFile, account)
+    Scratch.write(bridge + "/hotel.json", "{\"version\":2,\"source\":\"hilton\",\"profile\":\"other\"}")
+    TestRun.expectFailure(.invalidInput, "Marriott transport settings for another profile refused before Keychain") {
+        try MarriottTransportRoute.read(target: target).validateState(target: target, transport: transport)
+    }
+    Scratch.write(bridge + "/hotel.json", "{\"version\":2,\"source\":\"hilton\",\"profile\":\"chrome\"}")
 
     let marker = target.deviceRoot + "/marriott-worker-started"
     let entry = "touch \"" + marker + "\"; read -r line; sleep 1; echo authenticated\n"

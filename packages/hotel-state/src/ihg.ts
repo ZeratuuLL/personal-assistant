@@ -124,12 +124,21 @@ export function createIhgState(error: StateErrorFactory = stateError) {
             invalid();
         return { connection, binding, route };
     }
+    // Route-only read for the profile-session policy: the explicit Hilton transport
+    // must still match the route's connection digest; no account binding is read.
+    function readIhgRouteState(directory: string, profile: string) {
+        const route = readIhgOrdinaryRoute(directory, profile);
+        const connection = createHiltonState(error).readHotelTransportConnection(path.join(path.dirname(path.dirname(directory)), 'hilton', route.transport.profile), route.transport.profile);
+        if (fingerprint(connection) !== route.connectionDigest)
+            invalid();
+        return { connection, route };
+    }
     function clearIhgVerifiedRecoverySuppression(directory: string, binding: IhgBinding): boolean {
         const current = readIhgState(directory, binding.profile).binding;
         if (current.version !== binding.version || current.source !== binding.source || current.profile !== binding.profile || current.connectionDigest !== binding.connectionDigest || current.installationId !== binding.installationId || current.establishedAt !== binding.establishedAt || current.salt !== binding.salt || current.identityDigest !== binding.identityDigest)
             invalid();
         return clearIhgRecoverySuppression(directory, current);
     }
-    return { readIhgOrdinaryRoute, readIhgBinding, hasIhgRecoverySuppression, ihgRecoverySuppressed, suppressIhgRecovery, clearIhgRecoverySuppression, readIhgState, clearIhgVerifiedRecoverySuppression, writeIhgRoute, writeIhgBinding, fingerprint };
+    return { readIhgOrdinaryRoute, readIhgBinding, hasIhgRecoverySuppression, ihgRecoverySuppressed, suppressIhgRecovery, clearIhgRecoverySuppression, readIhgState, readIhgRouteState, clearIhgVerifiedRecoverySuppression, writeIhgRoute, writeIhgBinding, fingerprint };
 }
 export const ihgState = createIhgState(() => new Error('invalid IHG worker state'));

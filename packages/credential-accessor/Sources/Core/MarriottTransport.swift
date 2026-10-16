@@ -1,7 +1,6 @@
 import Foundation
-import CoreFoundation
 
-/// Marriott owns its credential and account binding while using one explicitly
+/// Marriott owns its credential while using one explicitly
 /// selected Hotels extension transport. Both profile locks are held before a
 /// Keychain read so recovery cannot race a route or installation change.
 public struct MarriottTransportRoute: Equatable {
@@ -32,8 +31,8 @@ public struct MarriottTransportRoute: Equatable {
         return result
     }
 
+    /// Profile/route-only validation. Any account binding file is ignored.
     public func validateState(target: ProfileLayout, transport: ProfileLayout) throws {
-        let bindingFile = target.profileDirectory + "/.marriott-account-binding.json"
         let connectionRoot = transport.profileDirectory + "/.hotel-browser-bridge"
         let settingsFile = connectionRoot + "/hotel.json"
         let connectionFile = connectionRoot + "/connection.json"
@@ -52,22 +51,6 @@ public struct MarriottTransportRoute: Equatable {
               connection["version"] as? Int == 2,
               let extensionID = connection["extensionId"] as? String,
               extensionID.range(of: "^[a-p]{32}$", options: .regularExpression) != nil
-        else { throw AccessorFailure(.invalidInput) }
-        guard FileChecks.status(bindingFile) != nil else { return }
-        try FileChecks.requirePrivateOwnedRegularFile(bindingFile)
-        guard let bindingData = FileManager.default.contents(atPath: bindingFile), bindingData.count <= 4096,
-              let binding = try? JSONSerialization.jsonObject(with: bindingData) as? [String: Any],
-              Set(binding.keys) == Set(["version", "source", "profile", "transport", "salt", "identityDigest", "establishedAt"]),
-              binding["version"] as? Int == 1, binding["source"] as? String == target.source,
-              binding["profile"] as? String == target.profile,
-              let selected = binding["transport"] as? [String: Any],
-              Set(selected.keys) == Set(["source", "profile", "extensionId"]),
-              selected["source"] as? String == source, selected["profile"] as? String == profile,
-              selected["extensionId"] as? String == extensionID,
-              let salt = binding["salt"] as? String, salt.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil,
-              let digest = binding["identityDigest"] as? String, digest.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil,
-              let establishedAt = binding["establishedAt"] as? NSNumber,
-              CFGetTypeID(establishedAt) != CFBooleanGetTypeID(), establishedAt.int64Value > 0
         else { throw AccessorFailure(.invalidInput) }
     }
 }

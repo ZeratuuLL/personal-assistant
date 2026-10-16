@@ -1,7 +1,8 @@
 import Foundation
 import CoreFoundation
+import CryptoKit
 
-/// IHG owns its credential and account binding while using one explicitly
+/// IHG owns its credential while using one explicitly
 /// selected Hotels extension transport. Both profile locks are held before a
 /// Keychain read so recovery cannot race a route or installation change.
 public struct IhgTransportRoute: Equatable {
@@ -32,29 +33,33 @@ public struct IhgTransportRoute: Equatable {
         try result.validate(); return result
     }
 
-    public func validateAccountBinding(target: ProfileLayout, transport: ProfileLayout) throws {
-        let bindingFile = target.profileDirectory + "/.ihg-ordinary-account.json"
+    /// Profile/route-only transport validation. No account binding is read:
+    /// the selected profile chooses the credential, any session is usable.
+    /// The selected connection must still match the route's connection digest.
+    public func validateTransport(transport: ProfileLayout) throws {
         let connectionRoot = transport.profileDirectory + "/.hotel-browser-bridge"
         let connectionFile = connectionRoot + "/connection.json"
-        try FileChecks.requirePrivateOwnedRegularFile(bindingFile)
         try FileChecks.requireOwnedDirectory(connectionRoot)
         try FileChecks.requirePrivateOwnedRegularFile(connectionFile)
-        guard let data = FileManager.default.contents(atPath: bindingFile), data.count <= 4096,
-              let binding = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              Set(binding.keys) == Set(["version", "source", "profile", "connectionDigest", "installationId", "establishedAt", "salt", "identityDigest"]),
-              binding["version"] as? Int == 1, binding["source"] as? String == target.source,
-              binding["profile"] as? String == target.profile,
-              binding["connectionDigest"] as? String == connectionDigest,
-              let installation = binding["installationId"] as? String,
-              installation.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil,
-              let salt = binding["salt"] as? String, salt.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil,
-              let identity = binding["identityDigest"] as? String, identity.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil,
-              let establishedAt = binding["establishedAt"] as? NSNumber,
-              CFGetTypeID(establishedAt) != CFBooleanGetTypeID(), establishedAt.int64Value > 0,
-              let connectionData = FileManager.default.contents(atPath: connectionFile), connectionData.count <= 32768,
+        guard let connectionData = FileManager.default.contents(atPath: connectionFile), connectionData.count <= 32768,
               let connection = try? JSONSerialization.jsonObject(with: connectionData) as? [String: Any],
               Set(connection.keys) == Set(["version", "token", "port", "publicKey", "extensionId", "extensionDirectory"]),
-              connection["version"] as? Int == 2
+              connection["version"] as? Int == 2,
+              let extensionID = connection["extensionId"] as? String,
+              extensionID.range(of: "^[a-p]{32}$", options: .regularExpression) != nil,
+              let token = connection["token"] as? String,
+              token.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil,
+              let portNumber = connection["port"] as? NSNumber, CFGetTypeID(portNumber) != CFBooleanGetTypeID(),
+              let port = connection["port"] as? Int, Double(port) == portNumber.doubleValue, (1024...65535).contains(port),
+              Self.connectionDigest(extensionID: extensionID, port: port, token: token) == connectionDigest
         else { throw AccessorFailure(.invalidInput) }
+    }
+
+    /// Same tuple and encoding as the TypeScript route fingerprint:
+    /// sha256(JSON.stringify([extensionId, port, token])). The validated
+    /// character sets need no JSON escaping.
+    static func connectionDigest(extensionID: String, port: Int, token: String) -> String {
+        let encoded = "[\"" + extensionID + "\"," + String(port) + ",\"" + token + "\"]"
+        return SHA256.hash(data: Data(encoded.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 }

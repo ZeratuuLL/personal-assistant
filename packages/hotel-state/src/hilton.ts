@@ -124,6 +124,12 @@ export function createHiltonState(error: StateErrorFactory = stateError) {
             throw error('HOTEL_ACCOUNT_CONNECT_REQUIRED');
         return { connection, binding };
     }
+    // Profile/transport-only read for the profile-session policy: settings and the
+    // device connection, never an account binding. The caller holds the profile lock.
+    function readHotelProfileConnection(directory: string, profile: string): { connection: Connection } {
+        readHotelBrowserSettings(directory, 'hilton', profile);
+        return { connection: readDeviceConnection(hotelConnectionRoot(directory)) };
+    }
     function suppressionFingerprint(binding: HotelBrowserBinding): string {
         return createHash('sha256').update(binding.salt + '\0' + binding.identityDigest).digest('hex');
     }
@@ -195,6 +201,6 @@ export function createHiltonState(error: StateErrorFactory = stateError) {
     function establishHotelBrowserBinding(directory: string, binding: HotelBrowserBinding): void {
         writePrivate(path.join(hotelConnectionRoot(directory), hotelBindingName), binding, invalidHotelBrowserState, true, invalidHotelBrowserState);
     }
-    return { readHotelTransportConnection, writeHotelBrowserSettings, establishHotelBrowserBinding, hotelConnectionRoot, invalidHotelBrowserState, assertHotelBrowserSource, readHotelBrowserSettings, readHotelBrowserBinding, readBoundHotelConnection, hasHiltonRecoverySuppression, hiltonRecoverySuppressed, suppressHiltonRecovery, clearHiltonRecoverySuppression };
+    return { readHotelTransportConnection, writeHotelBrowserSettings, establishHotelBrowserBinding, hotelConnectionRoot, invalidHotelBrowserState, assertHotelBrowserSource, readHotelBrowserSettings, readHotelBrowserBinding, readBoundHotelConnection, readHotelProfileConnection, hasHiltonRecoverySuppression, hiltonRecoverySuppressed, suppressHiltonRecovery, clearHiltonRecoverySuppression };
 }
 export const hiltonState = createHiltonState();
