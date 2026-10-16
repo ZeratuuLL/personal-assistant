@@ -20,13 +20,13 @@ function priceRequest(query:HotelQuery,criteria:SearchCriteria):HiltonProfilePri
  const {source:_source,profile,...q}=query;
  return {source:'hilton',profile,action:'search-prices-v2',query:q,maxDistanceKm:criteria.maxDistanceKm??defaultHiltonMaxDistanceKm,name:criteria.name??null,brand:criteria.brand??null};
 }
-export async function searchHilton(query:HotelQuery,criteria:SearchCriteria&{refresh?:boolean;signal?:AbortSignal;onHumanLogin?:(message:string)=>void;connector?:ConnectorSeams}={}):Promise<HotelResult>{
+export async function searchHilton(query:HotelQuery,criteria:SearchCriteria&{refresh?:boolean;signal?:AbortSignal;onHumanLogin?:(message:string)=>void;connector?:ConnectorSeams;invocation?:import('../../connector/recovery.js').InvocationAuth}={}):Promise<HotelResult>{
  validateQuery(query);validateCriteria(criteria);
  query=structuredClone(query);
  criteria={...criteria,budgets:criteria.budgets?structuredClone(criteria.budgets):undefined};
  assertHiltonQuerySupported(query);
  if(criteria.maxDistanceKm!==undefined&&criteria.maxDistanceKm>distanceScanPolicies.hilton.maxDistanceKm)throw new HotelError('INVALID_SEARCH','max-distance');
- const {signal:external,onHumanLogin,connector,refresh,...search}=criteria;
+ const {signal:external,onHumanLogin,connector,refresh,invocation,...search}=criteria;
  const {signal,dispose}=commandSignal(external);
  // The engine writes its raw capture into a private staging directory. It reaches the reusable cache only
  // after the whole attested operation (final proof and cleanup included) has succeeded.
@@ -38,17 +38,15 @@ export async function searchHilton(query:HotelQuery,criteria:SearchCriteria&{ref
  // B2-C: where the work stood if the operation stopped during it (a stop that wins the race keeps that rooms step).
  let work:HiltonSearchDiagnostic|undefined;
  try{
-  const result=await runWork<HotelResult>({source:'hilton',profile:query.profile,action:'search',methods:hiltonMethods,driver:()=>driver=new HiltonAccountDriver(),signal,onHumanLogin,seams:connector,
-   // The 15-minute raw-result cache returns before browser admission, during an attempt interval
-   // too: a hit is a historical profile capture with its original time, never session evidence.
+  const result=await runWork<HotelResult>({source:'hilton',profile:query.profile,action:'search',methods:hiltonMethods,driver:()=>driver=new HiltonAccountDriver(),signal,onHumanLogin,seams:connector,invocation,
    early:refresh?undefined:(snapshot,directory)=>{
     const request=priceRequest(query,search);
     const cached:HiltonProfilePriceResult|undefined=readHiltonCache(directory,hiltonCacheKey(snapshot.connection.extensionId,request),request);
     return cached?authenticatedHiltonResult(query,cached,search,true):undefined;
    }},
    async (operation,parts)=>{
-    const value=await searchHiltonConnector(operation,query,search,{cacheDirectory:staging,refresh:true,diagnostic:work={}});
     const request=priceRequest(query,search),key=hiltonCacheKey(operation.snapshot.connection.extensionId,request);
+    const value=await searchHiltonConnector(operation,query,search,{cacheDirectory:staging,refresh:true,diagnostic:work={}});
     published=()=>{const raw=readHiltonCache(staging,key,request);if(raw)writeHiltonCache(parts.directory,key,raw);};
     return value;
    });
@@ -59,7 +57,7 @@ export async function searchHilton(query:HotelQuery,criteria:SearchCriteria&{ref
 }
 export const hiltonProviderAdapter:HotelProviderAdapter={
  assertQuerySupported:assertHiltonQuerySupported,
- search:(query,criteria,context)=>searchHilton(query,{...criteria,signal:context.signal,refresh:context.refresh,onHumanLogin:context.onHumanLogin,connector:context.connector}),
+ search:(query,criteria,context)=>searchHilton(query,{...criteria,signal:context.signal,refresh:context.refresh,onHumanLogin:context.onHumanLogin,connector:context.connector,invocation:context.invocation}),
  validateEvidence: validateHiltonEvidence,
  account:hiltonAccount,
 };

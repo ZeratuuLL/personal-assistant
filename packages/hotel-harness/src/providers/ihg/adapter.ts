@@ -9,20 +9,20 @@ import { validateIhgEvidence } from './normalize.js';
 
 import { assertIhgQuerySupported,validateIhgOrdinarySearch } from './search.js';
 
-export async function searchIhg(query:HotelQuery,criteria:SearchCriteria&{signal?:AbortSignal;onHumanLogin?:(message:string)=>void;connector?:ConnectorSeams}={}):Promise<HotelResult> {
+export async function searchIhg(query:HotelQuery,criteria:SearchCriteria&{signal?:AbortSignal;onHumanLogin?:(message:string)=>void;connector?:ConnectorSeams;invocation?:import('../../connector/recovery.js').InvocationAuth}={}):Promise<HotelResult> {
  validateIhgOrdinarySearch(query,criteria);
  query=structuredClone(query);criteria={...criteria,budgets:criteria.budgets?structuredClone(criteria.budgets):undefined};
- const {signal:external,onHumanLogin,connector,...search}=criteria;
+ const {signal:external,onHumanLogin,connector,invocation,...search}=criteria;
  const {signal,dispose}=commandSignal(external);
  try{
-  return await runWork<HotelResult>({source:'ihg',profile:query.profile,action:'search',methods:ihgMethods,capabilities:ihgCapabilities,driver:directory=>new IhgAccountDriver({anchors:new IhgAnchorStore(directory)}),signal,onHumanLogin,seams:connector},
+  return await runWork<HotelResult>({source:'ihg',profile:query.profile,action:'search',methods:ihgMethods,capabilities:ihgCapabilities,driver:directory=>new IhgAccountDriver({anchors:new IhgAnchorStore(directory)}),signal,onHumanLogin,seams:connector,invocation},
    operation=>searchIhgConnector(operation,query,search));
  }finally{dispose();}
 }
 
 export const ihgProviderAdapter:HotelProviderAdapter={
  assertQuerySupported:assertIhgQuerySupported,
- search:(query,criteria,context)=>searchIhg(query,{...criteria,signal:context.signal,onHumanLogin:context.onHumanLogin,connector:context.connector}),
+ search:(query,criteria,context)=>searchIhg(query,{...criteria,signal:context.signal,onHumanLogin:context.onHumanLogin,connector:context.connector,invocation:context.invocation}),
  validateEvidence: validateIhgEvidence,
  account:ihgAccount,
 };

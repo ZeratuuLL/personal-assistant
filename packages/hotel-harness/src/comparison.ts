@@ -14,6 +14,7 @@ import type { HotelQuery,HotelResult,PaymentKind,SearchCriteria,StaySelection } 
 import { offerEvidenceHooks } from './provider-definitions.js';
 import { distanceScanPolicies } from './sources.js';
 import { scanBudgetUnverified } from './distance-scan.js';
+import {InvocationAuth} from './connector/recovery.js';
 export interface HotelComparisonRequest extends Pick<HotelQuery,'destination'|'occupancy'|'currency'|'payments'> {
  targets:Pick<HotelQuery,'source'|'profile'>[];stays:StaySelection;criteria?:SearchCriteria;
 }
@@ -47,6 +48,7 @@ export async function compareHotels(request:HotelComparisonRequest,options:{head
  const outcomes:HotelComparisonOutcome[]=[];
  const stopped=new Map<string,{code:string;message:string;checkIn:string;checkOut:string}>();
  const attempted=new Map<string,{checkIn:string;checkOut:string}>();
+ const invocations=new Map<string,InvocationAuth>();
  // Only dated parsing/network errors may leave a later independent date useful.
  // Access, account, setup, cancellation and unsupported capabilities are terminal
  // for this provider in this comparison: never repeat password/mode recovery.
@@ -60,7 +62,8 @@ export async function compareHotels(request:HotelComparisonRequest,options:{head
   attempted.set(query.checkIn+'/'+query.checkOut,{checkIn:query.checkIn,checkOut:query.checkOut});
   // Each provider validates its own native distance evidence independently.
   const criteria=request.criteria;
-  try{outcomes.push({query,status:'success',paymentPlan,result:await search(query,{...criteria,...options})});}
+  const invocation=invocations.get(key)??new InvocationAuth();invocations.set(key,invocation);
+  try{outcomes.push({query,status:'success',paymentPlan,result:await search(query,{...criteria,...options,invocation})});}
   catch(error){const safe=withConnectorStep(error instanceof HotelError?error:new HotelError('BROWSER_ERROR'));outcomes.push({query,status:'error',paymentPlan,error:{code:safe.code,message:safe.message,step:validatedAccountStep(safe.step)}});if(query.source==='hilton'||!mayContinue.has(safe.code))stopped.set(key,{code:safe.code,message:safe.message,checkIn:query.checkIn,checkOut:query.checkOut});}
  }
  const paymentSummary=request.targets.map(target=>{const plan=comparisonPaymentPlan(target.source,request.payments);return `${target.source} attempted ${plan.attempted.join(', ')||'none'}${plan.unsupported.length?`; unsupported ${plan.unsupported.join(', ')}`:''}`;}).join('; ');

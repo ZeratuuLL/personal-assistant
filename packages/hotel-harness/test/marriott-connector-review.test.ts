@@ -39,7 +39,7 @@ for (const mode of ['check', 'login'] as const) test('account methods alone: ' +
         f.site.onHuman = () => { f.site.identity = () => ({status: 200, body: userDetails(member)}); f.site.session = () => ({status: 200, body: signedIn(consumer)}); };
     }
     const op = await openAlone(f, marriottAccountMethods, 'authentication');
-    try { await verifyMarriottAccount(op, {timing: fastTiming, mode: 'login'}); } finally { await op.close(); }
+    try { await verifyMarriottAccount(op, {timing: fastTiming}); } finally { await op.close(); }
     assert.equal(f.site.calls.some(c => c.method === 'consent.request'), false);
     assert.equal(f.site.calls.some(c => c.method === 'human.wait'), mode === 'login');
 });

@@ -97,8 +97,9 @@ test('a valid session needs no sealed worker; only the saved-credential branch c
         const run = {source: 'hilton', profile: 'transport', action: 'check', methods: ['human.wait'], driver: f.driver, seams: {sessions: f.sessions, connect: f.connect}} as const;
         await verifyAccount(run);
         f.hooks.proof = async () => ({status: 'signed-out'});
-        await assert.rejects(verifyAccount(run), codeOf('CREDENTIAL_WORKER_UPDATE_REQUIRED'));
+        await assert.rejects(verifyAccount(run), codeOf('SIGNED_OUT'));
         assert.equal(authAttemptState.readAuthAttempt(f.directory, 'hilton', 'transport'), undefined, 'nothing reserved');
+        assert.equal(f.events.filter(event => event === 'human.wait').length, 1, 'pre-reservation unavailability enters the human layer');
     } finally { process.env.HOME = home; fs.rmSync(isolated, {recursive: true, force: true}); }
 });
 test('search and check need no account binding: a signed-in session runs them', async t => {
@@ -139,12 +140,12 @@ test('an unconfirmed cleanup of the shared search never reopens it', async t => 
     await assert.rejects(runWork({source: 'hilton', profile: 'transport', action: 'search', methods: ['human.wait'], driver: f.driver, seams: {assertWorker: noGate, sessions: f.sessions, connect: f.connect, credentials: spy().credentials}}, async () => assert.fail()), codeOf('HOTEL_CLEANUP_FAILED'));
     assert.equal(f.events.filter(event => event === 'admission').length, 1);
 });
-test('a search inside the attempt interval stops plainly after the exclusive re-proof', async t => {
+test('a recent attempt does not block a new saved attempt; failed recovery falls through to the human layer', async t => {
     const f = await localFixture(t, 'hilton'); await f.suppress();
     f.hooks.proof = async () => ({status: 'signed-out'});
     const s = spy();
-    await assert.rejects(runWork({source: 'hilton', profile: 'transport', action: 'search', methods: ['human.wait'], driver: f.driver, seams: {assertWorker: noGate, sessions: f.sessions, connect: f.connect, credentials: s.credentials}}, async () => assert.fail()), codeOf('CREDENTIAL_RECOVERY_SUPPRESSED'));
-    assert.equal(s.calls.invoked, 0); assert.equal(f.events.includes('human.wait'), false);
+    await assert.rejects(runWork({source: 'hilton', profile: 'transport', action: 'search', methods: ['human.wait'], driver: f.driver, seams: {assertWorker: noGate, sessions: f.sessions, connect: f.connect, credentials: s.credentials}}, async () => assert.fail()), codeOf('SIGNED_OUT'));
+    assert.equal(s.calls.invoked, 1); assert.equal(f.events.filter(event => event === 'human.wait').length, 1);
 });
 test('auth login may make one saved attempt inside the interval; no human step when it signs in', async t => {
     const f = await localFixture(t, 'hilton'); await f.suppress();
