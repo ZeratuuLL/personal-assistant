@@ -2,7 +2,7 @@
  * pair, install or negotiate the current 0.3 runtime. N1/N3 implement these schemas.
  */
 import * as s from './schema.js';
-import {urlStay, urlComparisonRecipes, urlTransformRecipes, urlNavigationRecipes, urlObserveSources, urlPresentation} from './url-policy.js';
+import {urlRefusalClasses, urlStay, urlComparisonRecipes, urlTransformRecipes, urlNavigationRecipes, urlObserveSources, urlPresentation} from './url-policy.js';
 import {authorities, configurationContinuations, credentialRecipes, echoControls, endpoints, identityPaths, privatePairs, probeFacts, publicValueAllowed, registeredFactIds, structuredAttributes, routeAllowed, routeClasses, sdkOperations, factValues, wireOwnership, type AuthorityId, type EndpointId, type RouteClass, type SdkOperation} from './security-registry.js';
 import {publicEvidenceValue, pathSchema, providerSchema, publicPathAllowed, structuralPathAllowed, publicSelector, type EndpointClass, type Projection} from './policy-schema.js';
 import {readDocuments, readDocumentPolicies, type GraphOperation} from './graphql-registry.js';
@@ -24,7 +24,25 @@ export const bounds = {
 } as const;
 export const errorCodes = ['invalid-input', 'invalid-result', 'update-required', 'unauthorized-origin', 'unauthorized-endpoint', 'unauthorized-action', 'unauthorized-projection', 'graphql-rejected', 'ownership-mismatch', 'epoch-unknown', 'stale-handle', 'document-changed', 'node-replaced', 'guard-failed', 'effect-unknown', 'cancelled', 'timeout', 'admission-timeout', 'rate-limited', 'access-denied', 'permission-required', 'network-error', 'redirect-refused', 'incomplete', 'oversized', 'buffer-exhausted', 'cleanup-unconfirmed', 'retained-resource-unresolved', 'pairing-required', 'pin-mismatch', 'receipt-invalid', 'internal-error'] as const;
 export type ErrorCode = typeof errorCodes[number];
-export const errorSchema = s.object({code: s.enumeration(errorCodes)});
+/** 2.7.1: optional, closed, value-free evidence a `document-changed` refusal may carry from
+ * the worker's own failed URL equivalence check (executor.ts `rebase()`). It describes only
+ * the rejected URL pair: never a URL, key name, value, handle or page text, and never
+ * permission to continue. An absent field is unknown, never true or false. */
+export const refusalDiagnosticSchema = s.object({refusalClass: s.optional(s.enumeration(urlRefusalClasses)), addedUnregisteredOnly: s.optional(s.boolean), registeredSame: s.optional(s.boolean)});
+export type RefusalDiagnostic = s.Infer<typeof refusalDiagnosticSchema>;
+/** A fresh copy of a valid, non-empty diagnostic of a `document-changed` code, else undefined.
+ * Revalidated wherever it is created, exported or received. `addedUnregisteredOnly` true
+ * implies `registeredSame` true; a contradiction is not evidence. */
+export function refusalDiagnostic(code: unknown, value: unknown): RefusalDiagnostic | undefined {
+    if (code !== 'document-changed' || !refusalDiagnosticSchema.check(value)) return undefined;
+    if (value.addedUnregisteredOnly === true && value.registeredSame !== true) return undefined;
+    const copy: RefusalDiagnostic = {...value.refusalClass !== undefined ? {refusalClass: value.refusalClass} : {},
+        ...value.addedUnregisteredOnly !== undefined ? {addedUnregisteredOnly: value.addedUnregisteredOnly} : {}, ...value.registeredSame !== undefined ? {registeredSame: value.registeredSame} : {}};
+    return Object.keys(copy).length ? copy : undefined;
+}
+const diagnosedError = s.object({code: s.literal('document-changed'), diagnostic: refusalDiagnosticSchema});
+export const errorSchema = s.union(s.object({code: s.enumeration(errorCodes)}),
+    s.schema<s.Infer<typeof diagnosedError>>(v => diagnosedError.check(v) && refusalDiagnostic(v.code, v.diagnostic) !== undefined));
 /** No exception message, URL, provider error body or dynamic diagnostic fields. */
 export const ownerSchema = s.object({clientId: s.id, operationId: s.id, epoch: s.id});
 export type OperationOwner = s.Infer<typeof ownerSchema>;
@@ -321,7 +339,7 @@ export function replyMatchesCommand(value: unknown, command: Command, capture?: 
 
 /** Typed consumer-facing discriminated unions, separate from the untrusted wire envelope. */
 export type Request<M extends Method = Method> = {[K in M]: Omit<Command, 'method' | 'params'> & {method: K; params: Params<K>}}[M];
-export type Reply<M extends Method = Method> = {[K in M]: {protocol: 1; requestId: string; owner: OperationOwner; method: K} & ({ok: true; result: Results<K>} | {ok: false; error: {code: ErrorCode}})}[M];
+export type Reply<M extends Method = Method> = {[K in M]: {protocol: 1; requestId: string; owner: OperationOwner; method: K} & ({ok: true; result: Results<K>} | {ok: false; error: {code: ErrorCode; diagnostic?: RefusalDiagnostic}})}[M];
 
 /** Intent/retention interfaces only; N2 owns persistence and the state machine.
  * open proposes a fresh operationId bound to the authenticated clientId; epoch

@@ -46,6 +46,42 @@ test('G1: every fixed primitive has strict inputs, outputs, errors, capability a
     for (const forbidden of ['execute','evaluate','call','keys','select','submit','form.submit','cookie.read','storage.read','navigate-anywhere']) assert.equal(forbidden in c.methods,false);
 });
 
+test('2.7.1: a document-changed error may carry only the closed, value-free refusal diagnostic', async () => {
+    const {ConnectorError, fixedFailure} = await import('../src/hotel/connector/transport/wire.js');
+    const req = command('sdk.read'), base = {protocol: 1, requestId: id, owner, method: 'sdk.read', ok: false as const};
+    const error = (value: unknown) => ({...base, error: value});
+    const full = {refusalClass: 'added-key', addedUnregisteredOnly: true, registeredSame: true};
+    // Valid: any non-empty subset of the closed fields, on document-changed only; absent fields stay absent.
+    for (const diagnostic of [full, {refusalClass: 'removed-key', addedUnregisteredOnly: false, registeredSame: true}, {refusalClass: 'malformed', addedUnregisteredOnly: false, registeredSame: false}, {refusalClass: 'changed-value'}, {registeredSame: false}]) {
+        assert.equal(c.validReply(error({code: 'document-changed', diagnostic})), true, JSON.stringify(diagnostic));
+        assert.equal(c.replyMatchesCommand(error({code: 'document-changed', diagnostic}), req), true);
+        assert.deepEqual(c.refusalDiagnostic('document-changed', diagnostic), diagnostic);
+        assert.deepEqual(new ConnectorError('document-changed', diagnostic).diagnostic, diagnostic);
+    }
+    // The pre-2.7.1 shape stays valid (an installed connector that sends no diagnostic).
+    assert.equal(c.validReply(error({code: 'document-changed'})), true);
+    // Refused: unknown fields and canaries, other codes, open values, wrong types, empty and contradictory facts.
+    const canary = 'https://www.ihg.com/hotels/us/en/find-hotels/hotel-search?qDest=CANARY';
+    for (const [code, diagnostic] of [['document-changed', {...full, url: canary}], ['document-changed', {...full, key: 'qSrt'}], ['document-changed', {...full, refusalClass: canary}],
+        ['document-changed', {refusalClass: 'qSrt'}], ['document-changed', {...full, addedUnregisteredOnly: 'true'}], ['document-changed', {...full, registeredSame: 1}], ['document-changed', {}],
+        ['document-changed', {refusalClass: 'added-key', addedUnregisteredOnly: true, registeredSame: false}], ['document-changed', {refusalClass: 'added-key', addedUnregisteredOnly: true}],
+        ['document-changed', null], ['document-changed', [full]], ['document-changed', 'added-key'], ['unauthorized-origin', full], ['internal-error', full]] as const) {
+        assert.equal(c.validReply(error({code, diagnostic})), false, JSON.stringify([code, diagnostic]));
+        assert.equal(c.replyMatchesCommand(error({code, diagnostic}), req), false);
+        assert.equal(c.refusalDiagnostic(code, diagnostic), undefined);
+        const fixed = new ConnectorError(code as c.ErrorCode, diagnostic);
+        assert.equal(fixed.diagnostic, undefined);
+        assert.deepEqual(fixedFailure(fixed), {code});
+    }
+    assert.equal(c.validReply(error({code: 'document-changed', diagnostic: full, message: canary})), false);
+    // Export revalidates even an error whose diagnostic was replaced after construction.
+    const tampered = new ConnectorError('document-changed', full);
+    Object.defineProperty(tampered, 'diagnostic', {value: {...full, url: canary}});
+    assert.deepEqual(fixedFailure(tampered), {code: 'document-changed'});
+    assert.deepEqual(fixedFailure(new ConnectorError('document-changed', full)), {code: 'document-changed', diagnostic: full});
+    assert.deepEqual(fixedFailure(Object.assign(new Error('document-changed'), {code: 'document-changed', diagnostic: full})), {code: 'internal-error'});
+});
+
 test('private.release: one owned result, a local resource operation with strict schemas and its own capability', () => {
     const policy=c.methods['private.release'];
     assert.equal(policy.capability,'hotels.private.release.v1');

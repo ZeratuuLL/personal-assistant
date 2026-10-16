@@ -1,11 +1,22 @@
 /** Transport framing only. Primitive schemas and authority remain owned by N0. */
 import * as s from '../schema.js';
-import {bounds, clientHelloSchema, connectorHelloSchema, errorCodes, type ErrorCode} from '../contract.js';
+import {bounds, clientHelloSchema, connectorHelloSchema, errorCodes, refusalDiagnostic, type ErrorCode, type RefusalDiagnostic} from '../contract.js';
 
+/** `diagnostic` (2.7.1) is kept only when it is a valid closed diagnostic of this code. */
 export class ConnectorError extends Error {
-    constructor(readonly code: ErrorCode) { super(code); }
+    readonly diagnostic?: RefusalDiagnostic;
+    constructor(readonly code: ErrorCode, diagnostic?: unknown) {
+        super(code);
+        const valid = refusalDiagnostic(code, diagnostic);
+        if (valid) this.diagnostic = valid;
+    }
 }
 export const fixedError = (error: unknown): ErrorCode => error instanceof ConnectorError && errorCodes.includes(error.code) ? error.code : 'internal-error';
+/** The wire error of a failure: its fixed code and, revalidated, any closed diagnostic. */
+export function fixedFailure(error: unknown): {code: ErrorCode; diagnostic?: RefusalDiagnostic} {
+    const code = fixedError(error), diagnostic = error instanceof ConnectorError ? refusalDiagnostic(code, error.diagnostic) : undefined;
+    return diagnostic ? {code, diagnostic} : {code};
+}
 export const laneSchema = s.enumeration(['ordinary', 'credential']);
 export type Lane = s.Infer<typeof laneSchema>;
 export type ClientHello = s.Infer<typeof clientHelloSchema>;

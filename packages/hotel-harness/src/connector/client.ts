@@ -50,7 +50,8 @@ export class HotelConnectorClient {
         const command: Command = {protocol: 1, requestId: options.requestId ?? randomHex(), owner: operation.owner, method, params, deadline: operation.deadline,
             ...(options.timeoutMs !== undefined ? {timeoutMs: options.timeoutMs} : {})};
         const reply = await this.host.request(command, options.capture);
-        if (!reply.ok) throw new ConnectorError(reply.error.code);
+        // The host validated the reply strictly; ConnectorError revalidates any closed diagnostic (2.7.1).
+        if (!reply.ok) throw new ConnectorError(reply.error.code, reply.error.diagnostic);
         return reply.result as Results<M>;
     }
     cancel(operation: OperationReference): Promise<Results<'operation.cancel'>> { return this.call(operation, 'operation.cancel', {}); }
