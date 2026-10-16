@@ -9,14 +9,14 @@ import {HotelError} from '../../errors.js';
 import {validatePriceEvidence} from '../../result.js';
 import type {HotelQuery, HotelResult, SearchCriteria} from '../../types.js';
 import {delay, tabCreate, tabReady} from './connector-account.js';
-import {catalogRadiusMiles, parseIhgCatalog, readConfiguration, readFailure, searchPairsMatch, selectResultsDestination, selectRootDestination, type IhgFailure} from './connector-catalog.js';
+import {catalogRadiusMiles, consumed, parseIhgCatalog, readConfiguration, readFailure, searchPairsMatch, selectResultsDestination, selectRootDestination, type IhgFailure} from './connector-catalog.js';
 import {projectIhgOffers} from './connector-offers.js';
 import {factOf, rebuildTree, truncated, type IhgOperation, type Observation} from './connector-observation.js';
 import {projectIhgPriceResult, validateIhgEvidence} from './normalize.js';
 import {IhgRetrievalError} from './errors.js';
 import {validateIhgOrdinarySearch} from './search.js';
 
-export const ihgSearchMethods = ['tab.create', 'tab.navigate', 'tab.state', 'tab.wait', 'tab.close', 'sdk.read', 'fetch.read', 'url.observe', 'url.navigate', 'url.compare'] as const satisfies readonly Method[];
+export const ihgSearchMethods = ['tab.create', 'tab.navigate', 'tab.state', 'tab.wait', 'tab.close', 'sdk.read', 'fetch.read', 'url.observe', 'url.navigate', 'url.compare', 'private.release'] as const satisfies readonly Method[];
 export interface IhgSearchOptions {
     budgetMs?: number;
     /** Configuration polls; tests inject shorter ones. */
@@ -98,6 +98,7 @@ export async function searchIhgPrices(operation: IhgOperation, request: IhgPrice
     const deadline = Date.now() + Math.min(options.budgetMs ?? 240000, op.remaining()), within = () => deadline - Date.now();
     const pause = (ms: number) => (options.pause ?? delay)(ms, op.signal);
     const salt = request.expected.salt, query = request.query;
+    const release = async (result: Observation['result']) => { if (!op.signal.aborted) await op.call('private.release', {result}); };
     let phase: Phase = 'destination-clarify', result = failed('site-changed', phase), tab: TabHandle | undefined;
     const fail = (failure: IhgFailure) => { if (failure.phase !== phase) suffix = ''; phase = failure.phase; result = failed(failure.status === 'destination-ambiguous' ? 'query-unverified' : failure.status as IhgPriceResult['status'], failure.phase); };
     try {
@@ -112,7 +113,8 @@ export async function searchIhgPrices(operation: IhgOperation, request: IhgPrice
         phase = 'destination-request';
         let rootRows: Observation;
         try { rootRows = await op.call('fetch.read', {document: root, endpoint: 'ihg.destinations', input: {destination: query.destination, chainCode: home.config.brand}, salt}); } catch (error) { return fail(readFailed(error, phase)), finish(); }
-        const selected = selectRootDestination(rootRows, query.destination);
+        // Root destinations: released once the destination is selected.
+        const selected = await consumed(op, rootRows.result, () => selectRootDestination(rootRows, query.destination));
         if ('status' in selected) return fail(selected), finish();
         const resolved = selected.label;
         phase = 'redirect-request';
@@ -133,6 +135,8 @@ export async function searchIhgPrices(operation: IhgOperation, request: IhgPrice
             if (state.route === 'ihg.search' && state.document && state.document.id !== root.id) { results = state.document; break; }
             await pause(250);
         }
+        // The redirect result backed the url.observe proof of the navigated URL; kept until the navigation settled.
+        await release(redirect.result);
         if (!results) return fail({status: 'site-changed', phase}), finish();
         const here = await op.call('url.observe', {document: results, source: 'current-document'});
         if (here.route !== 'ihg.search' || !searchPairsMatch(here.public, resolved, query)) return fail({status: 'site-changed', phase}), finish();
@@ -155,10 +159,18 @@ export async function searchIhgPrices(operation: IhgOperation, request: IhgPrice
         if (!coordinates && !context) return fail({status: 'site-changed', phase}), finish();
         const detailsInput = {rebrandStartDate: query.checkIn, ...coordinates ? {geoLocation: {lat: row.latitude!, lon: row.longitude!, radius}, fallbackSearch: {minHotels: 120 as const, maxRadius: radius, incrementRadiusBy: radius}} : {}, geoLocationDistance: {distanceType: 'STRAIGHT_LINE' as const, distanceUnit: 'MI' as const}, size: 120, sortBy: 'DISTANCE' as const};
         phase = 'results-request';
-        let list: Observation;
-        try { list = await op.call('fetch.read', {document: results, endpoint: 'ihg.catalog', input: {detailsInput}, salt, configurationSource: again.result, ...context ? {privateInputs: [{pair: 'ihg.search-context' as const, result: again.result, indices: [row.index]}]} : {}}); } catch (error) { return fail(readFailed(error, phase)), finish(); }
-        if (!await stable()) return fail({status: 'site-changed', phase: 'results-response-document'}), finish();
-        const catalog = parseIhgCatalog(list, {query, resolved, name: request.name, brand: request.brand, maxDistanceKm: request.maxDistanceKm, extent: coordinates ? 'requested-radius' : 'provider-defined'});
+        // Results destinations: released once the catalog's configuration continuation and
+        // optional private search-context input have settled (sent or refused).
+        const listed = await consumed(op, again.result, async (): Promise<{list: Observation} | {failure: IhgFailure}> => {
+            try { return {list: await op.call('fetch.read', {document: results, endpoint: 'ihg.catalog', input: {detailsInput}, salt, configurationSource: again.result, ...context ? {privateInputs: [{pair: 'ihg.search-context' as const, result: again.result, indices: [row.index]}]} : {}})}; } catch (error) { return {failure: readFailed(error, phase)}; }
+        });
+        if ('failure' in listed) return fail(listed.failure), finish();
+        const list = listed.list;
+        // Catalog: released after its continuity check and parsing.
+        const catalog = await consumed(op, list.result, async (): Promise<IhgFailure | ReturnType<typeof parseIhgCatalog>> => {
+            if (!await stable()) return {status: 'site-changed', phase: 'results-response-document'};
+            return parseIhgCatalog(list, {query, resolved, name: request.name, brand: request.brand, maxDistanceKm: request.maxDistanceKm, extent: coordinates ? 'requested-radius' : 'provider-defined'});
+        });
         if ('status' in catalog) return fail(catalog), finish();
 
         // Offers: one proven one-mnemonic request per selected hotel, in catalog order.
@@ -168,10 +180,10 @@ export async function searchIhgPrices(operation: IhgOperation, request: IhgPrice
             if (within() <= finalProofReserveMs) { stopReason = 'time-budget'; break; }
             phase = 'offers';
             if (!await stable()) { terminalStatus = 'site-changed'; terminalPhase = 'offers-response-document'; stopReason = 'site-changed'; break; }
-            let page: IhgOffersPageResult;
+            let page: IhgOffersPageResult, read: Observation | undefined;
             try {
-                const observation = await op.call('fetch.read', {document: results, endpoint: 'ihg.offers', input: offerInput(request, property.code), salt, maxBodyBytes: 4 * 1024 * 1024}, {timeoutMs: Math.max(1000, Math.min(offersReadMs, within() - finalProofReserveMs))});
-                page = offersGate(observation) ?? projectIhgOffers(rebuildTree(observation), query, property);
+                read = await op.call('fetch.read', {document: results, endpoint: 'ihg.offers', input: offerInput(request, property.code), salt, maxBodyBytes: 4 * 1024 * 1024}, {timeoutMs: Math.max(1000, Math.min(offersReadMs, within() - finalProofReserveMs))});
+                page = offersGate(read) ?? projectIhgOffers(rebuildTree(read), query, property);
             } catch (error) {
                 const mapped = offersError(error);
                 // The offers-only deadline is earlier than the operation deadline: record the attempted
@@ -182,6 +194,10 @@ export async function searchIhgPrices(operation: IhgOperation, request: IhgPrice
                 }
                 page = mapped;
             }
+            // Offers: released after this hotel's gate and projection, rejections included. A
+            // failed release is outside the per-hotel mapping above: it stops the scan.
+            if (read) await release(read.result);
+            read = undefined;
             phase = 'offers-execution';
             if (page.status !== 'ready') {
                 // Per-hotel gates (currency, definitions) and envelope gates both count as one attempted hotel.

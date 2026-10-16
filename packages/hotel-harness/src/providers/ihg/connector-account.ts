@@ -9,7 +9,7 @@ import {factOf, identityOf, truncated, type IhgOperation, type Observation} from
 
 export const ihgHomeURL = 'https://www.ihg.com/hotels/us/en/reservation';
 /** Everything an account proof, attach (consent) and login (human wait) needs, on its own. */
-export const ihgAccountMethods = ['tab.create', 'tab.navigate', 'tab.state', 'tab.wait', 'tab.close', 'tab.retain', 'tab.adopt', 'sdk.read', 'document.probe', 'document.extract', 'public.click', 'human.wait', 'consent.request'] as const satisfies readonly Method[];
+export const ihgAccountMethods = ['tab.create', 'tab.navigate', 'tab.state', 'tab.wait', 'tab.close', 'tab.retain', 'tab.adopt', 'sdk.read', 'document.probe', 'document.extract', 'public.click', 'human.wait', 'consent.request', 'private.release'] as const satisfies readonly Method[];
 
 type Pending = {state: 'pending'; stage: HotelAccountStage};
 type SignedOut = {state: 'signed-out'; stage: HotelAccountStage; digest?: string};
@@ -219,14 +219,27 @@ export class IhgAccountDriver implements AccountDriver {
         if (!entries.complete || !node) throw new HotelError('SITE_CHANGED', 'ihg-account-ihg-login-control-unavailable');
         await op.call('public.click', {document, authority: 'ihg.sign-in-entry', node, actionId: randomHex(), guards: []});
     }
+    /** One inspection that releases every account read it received once it is classified
+     * (the paired negative check included), except the authenticated candidate the policy
+     * and consent still need (B1's discipline). A release failure ends the proof; when the
+     * inspection itself failed, its own error is kept. */
+    private async inspect(op: IhgOperation, salt: string): Promise<IhgInspection> {
+        const delivered: Observation['result'][] = [];
+        const release = async (keep?: string) => { for (const result of delivered.splice(0)) if (result.id !== keep && !op.signal.aborted) await op.call('private.release', {result}); };
+        let state: IhgInspection;
+        try { state = await this.classify(op, salt, delivered); }
+        catch (error) { await release().catch(() => undefined); throw error; }
+        await release(state.state === 'authenticated' ? state.observation.result.id : undefined);
+        return state;
+    }
     /** ihgAccountPage + the pin continuity around it. A signed-out answer counts only if a
      * second read, 1.5 s later in the same document, gives the same reason and identity. */
-    private async inspect(op: IhgOperation, salt: string): Promise<IhgInspection> {
+    private async classify(op: IhgOperation, salt: string, delivered: Observation['result'][]): Promise<IhgInspection> {
         const changed = pending('document-changing');
         try {
             const first = await tabReady(op, this.tab!, 'interactive');
             if (!first.document || first.ready === 'loading' || first.ready === 'unavailable') return changed;
-            const document = first.document, read = async () => interpretAccount(await op.call('sdk.read', {document, operation: 'ihg.account', salt}));
+            const document = first.document, read = async () => { const observation = await op.call('sdk.read', {document, operation: 'ihg.account', salt}); delivered.push(observation.result); return interpretAccount(observation); };
             const one = await read();
             if (await this.sample(op, document) === 'changed') return changed;
             if (one.state !== 'signed-out') return one;

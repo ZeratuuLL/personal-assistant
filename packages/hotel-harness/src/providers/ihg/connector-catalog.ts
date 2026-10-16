@@ -31,22 +31,42 @@ const statusFailure = (observation: Observation, phase: (kind: '4xx' | '5xx' | '
 const bodyFailure = (observation: Observation, phase: IhgPricePhase): IhgFailure | undefined =>
     truncated(observation) || factOf(observation, 'response.json') !== 'true' ? {status: 'site-changed', phase} : undefined;
 
+/** Releases one private observation once its last local consumer is done (B3-I). The
+ * use runs first; a failed use still releases (its own error wins), and a failed release
+ * after a successful use stops the caller. After cancellation nothing new is sent: the
+ * operation's settlement retires what is left. */
+export async function consumed<T>(op: IhgOperation, result: Handle & {kind: 'private-result'}, use: () => T | Promise<T>): Promise<T> {
+    let value: T;
+    try { value = await use(); }
+    catch (error) {
+        if (!op.signal.aborted) await op.call('private.release', {result}).catch(() => undefined);
+        throw error;
+    }
+    if (!op.signal.aborted) await op.call('private.release', {result});
+    return value;
+}
+
 /** Bounded readiness wait: no provider request until one complete, valid snapshot
  * (0.3: 250 ms polls up to ihgCatalogConfigWaitMs; absent values may wait, malformed
- * ones fail at once). The registered fact `config.readiness` carries that decision. */
+ * ones fail at once). The registered fact `config.readiness` carries that decision.
+ * Each poll is released once classified, the ready one included. */
 export async function readConfiguration(op: IhgOperation, document: Handle & {kind: 'document'}, salt: string, waitMs: number, pause: (ms: number) => Promise<void>, phases: {invalid: IhgPricePhase; timeout: IhgPricePhase; lexical: IhgPricePhase}): Promise<{config: IhgConfiguration} | IhgFailure> {
     const end = Date.now() + waitMs;
     for (;;) {
         const read = await op.call('sdk.read', {document, operation: 'ihg.configuration', salt});
-        const readiness = factOf(read, 'config.readiness');
-        if (readiness === 'ready' && !truncated(read)) {
-            const field = (name: string, max: number) => clean(at(rebuildTree(read), ['IHG_Page', 'Data', name]), max);
-            const config = {brand: field('brand', 32), language: field('language', 16), country: field('country', 16), locale: field('locale', 32)};
-            if (config.brand === null || config.language === null || config.country === null || config.locale === null) return {status: 'site-changed', phase: phases.invalid};
-            return {config: config as IhgConfiguration};
-        }
-        if (readiness === 'invalid') return {status: 'site-changed', phase: phases.invalid};
-        if (Date.now() >= end) return {status: 'site-changed', phase: factOf(read, 'config.lexical-only') === 'true' ? phases.lexical : phases.timeout};
+        const outcome = await consumed(op, read.result, (): {config: IhgConfiguration} | IhgFailure | undefined => {
+            const readiness = factOf(read, 'config.readiness');
+            if (readiness === 'ready' && !truncated(read)) {
+                const field = (name: string, max: number) => clean(at(rebuildTree(read), ['IHG_Page', 'Data', name]), max);
+                const config = {brand: field('brand', 32), language: field('language', 16), country: field('country', 16), locale: field('locale', 32)};
+                if (config.brand === null || config.language === null || config.country === null || config.locale === null) return {status: 'site-changed', phase: phases.invalid};
+                return {config: config as IhgConfiguration};
+            }
+            if (readiness === 'invalid') return {status: 'site-changed', phase: phases.invalid};
+            if (Date.now() >= end) return {status: 'site-changed', phase: factOf(read, 'config.lexical-only') === 'true' ? phases.lexical : phases.timeout};
+            return undefined;
+        });
+        if (outcome) return outcome;
         await pause(Math.max(1, Math.min(250, end - Date.now())));
     }
 }
