@@ -107,6 +107,8 @@ export class IhgFixtureOperation implements IhgAccountOperation {
     private readonly tabs = new Map<string, TabEntry>();
     private readonly byDocument = new Map<string, Fixture>();
     private readonly all: Fixture[] = [];
+    /** Private results by the page fixture whose HotelPrimitives captured them (private.release routing). */
+    private readonly results = new Map<string, Fixture>();
     private anchor: {resource: string; id: string; claimed: boolean; operation: number} | undefined;
     private operation = 0;
     private navigateAfterClick = false;
@@ -167,6 +169,8 @@ export class IhgFixtureOperation implements IhgAccountOperation {
         const destinations: string[] = [];
         const fixture = primitiveFixture({provider: 'ihg', href, html: '', extended: true, navigate: async (_owner, _tab, _target, dispatch, deadline) => { deadline.check(); await dispatch(5); deadline.check(); }});
         this.all.push(fixture);
+        // The session's release hook: N3 retires the capture; there is no session budget to update here.
+        fixture.context.releaseCaptures = () => {};
         const impl = Object.getOwnPropertySymbols(fixture.win.location).map(symbol => (fixture.win.location as any)[symbol]).find(v => v && typeof v.assign === 'function');
         assert.ok(impl);
         impl.assign = (value: string) => { destinations.push(value); };
@@ -238,12 +242,18 @@ export class IhgFixtureOperation implements IhgAccountOperation {
             if (this.anchor?.id === p.tab.id) this.anchor = undefined;
             return {confirmed: true} as any;
         }
+        if (method === 'private.release') {
+            const owner = this.results.get(p.result.id);
+            assert.ok(owner, 'private result is not a fixture capture');
+            return await owner.execute(method, params, options.timeoutMs);
+        }
         const fixture = this.byDocument.get(p.document.id);
         assert.ok(fixture, 'document handle is not a fixture page: ' + method);
         if (method === 'fetch.read' && p.continuation && this.scenario.resultsChurn) fixture.win.history.replaceState(null, '', this.scenario.resultsChurn(fixture.win.location.href));
         const rewritten = this.scenario.rewrite?.(method, params, fixture.win.location.href);
         if (rewritten) fixture.win.history.replaceState(null, '', rewritten);
         const result = await fixture.execute(method, params, options.timeoutMs);
+        if (method === 'sdk.read' || method === 'fetch.read') this.results.set(result.result.id, fixture);
         if (method === 'public.click' && this.navigateAfterClick) {
             this.navigateAfterClick = false;
             const entry = [...this.tabs.entries()].find(([, value]) => value.fixture === fixture)!;
