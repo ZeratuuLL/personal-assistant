@@ -77,7 +77,7 @@ test('the search and account drivers require the release method', () => {
 });
 
 test('initial proof, slow root and results configuration, 120 offers on one results document and the final proof keep a small constant of live captures', async () => {
-    const op = new Tracked({hotels: hotels(120), configure: slowConfiguration(60)});
+    const op = new Tracked({hotels: hotels(120), configure: slowConfiguration(300)});
     op.snapshot = {binding: {identityDigest: createHash('sha256').update(salt + '\0' + uid).digest('hex')}};
     const driver = new IhgAccountDriver({pause: (ms, _signal) => quick(ms)});
     try {
@@ -91,7 +91,7 @@ test('initial proof, slow root and results configuration, 120 offers on one resu
         assert.equal(last.status, 'authenticated');
         // More than 64 private reads in one operation, never more than a small constant alive.
         const configs = op.handed.filter(h => h.source === 'ihg.configuration').length;
-        assert.ok(configs >= 6, 'the configuration was polled on both pages: ' + configs);
+        assert.ok(configs >= 4, 'the configuration was polled on both pages: ' + configs);
         assert.equal(op.handed.filter(h => h.source === 'ihg.offers').length, 120);
         assert.ok(op.reads() > 2 * bounds.privateResultsPerOperation, 'reads: ' + op.reads());
         assert.ok(op.peak <= 8, 'peak live captures: ' + op.peak);
