@@ -15,11 +15,10 @@ no booking operation. Hyatt, children and multiroom searches are outside scope.
 The CLI validates the request and selected profile, then runs the provider-specific
 logic locally and drives ordinary Chrome through the extension, a pass-through. A fresh session proof
 surrounds retrieval: any session signed in to the profile's Chrome state is usable, and no provider member
-is named, remembered or compared. Only positive signed-out evidence permits one saved-password attempt per
-provider/profile every six hours (`src/connector/recovery.ts`), reserved durably before dispatch; ordinary
-commands then stop on anything but a verified session. Only explicit `auth login` may bypass the interval
-and continue into the bounded human sign-in tab. A disconnected browser, access denial or changed page is
-not proof that a password is needed.
+is named, remembered or compared. Every live call uses the same policy: the current session first, then at
+most one saved-password attempt on fresh positive signed-out evidence, then one bounded owned-tab human
+fallback when needed. There is no elapsed-time hold, privileged login mode or automatic command retry.
+A disconnected browser or access denial is terminal, not proof that a password is needed.
 
 The Hotels extension runs in the user's existing Chrome profile. It creates and
 cleans up only tabs owned by the current operation. It does not launch a dedicated
@@ -60,9 +59,8 @@ Only completed session-checked operations produce `HotelResult`. IHG and Hilton
 publish only after a final authenticated proof and reread connection state
 (`in-operation-session-proof`). The Hilton 15-minute cache (revision 7) is keyed by
 provider/profile, the installed extension and the request, never by an account; a hit
-returns before browser admission, even inside the attempt interval, labelled
-`profile-historical-capture` with its original capture time, and is not session
-evidence. Marriott retains strict canonical before/after proof times
+is read only after current-session authentication, labelled `profile-historical-capture`
+with its original capture time, and is not itself session evidence. Marriott retains strict canonical before/after proof times
 (`same-source-session-proof`) and every offer/room capture inside that proof window.
 Older version-8 results and revision-6 cache entries are not accepted.
 A retrieval or final-proof error never initiates credential recovery.
@@ -134,8 +132,8 @@ migration; never silently rewrite or choose between conflicting routes.
 
 Use the [hotel skill](../../skills/hotel-search/SKILL.md#setup-and-account-commands)
 for setup, session checks and credential enrollment commands. Each provider owns
-its session proof and login entry. Saved sessions are tried first, one rate-limited
-saved credential attempt second, and human interaction only in explicit `auth login`.
+its session proof and login entry. Saved sessions are tried first, one saved
+credential attempt second, and bounded human interaction third on every live call.
 
 ## Maintained boundaries
 
@@ -148,7 +146,7 @@ saved credential attempt second, and human interaction only in explicit `auth lo
 - Respect cancellation and deadlines, including cleanup. A lost browser connection
   does not prove an owned tab closed.
 - Never navigate or close unrelated tabs, including stale IDs from an old browser
-  session. Visible interaction belongs only to explicit-login human sign-in.
+  session. Visible interaction belongs only to the common policy's bounded human sign-in.
 - Preserve source price units and fee inclusion. Unknown mandatory fees cannot
   satisfy a hard final-total budget. List/nightly amounts are not stay totals.
 - Preserve actual cancellation text/deadlines; rate names do not establish

@@ -133,11 +133,11 @@ state, not a provider account: no account binding is read or written.
 
 Each provider profile directory holds at most one `.hotel-auth-attempt.json`
 (`{version: 1, source, profile, attemptId, attemptedAt}`): the time of the last
-saved-password attempt, written atomically and flushed before any dispatch. It is a
-rate-limit fact, not an account record or a login blocker: an automatic attempt is
-allowed only when it is absent or six hours old; explicit `auth login` may replace it
-early. Nothing clears it: not success, a cache hit, `--refresh`, setup, enrollment or
-a worker reinstall. A corrupt record is a state error, never treated as absent. The
+saved-password attempt, written atomically and flushed before any dispatch. It names
+the exact ticket the signed worker may deliver; its timestamp is evidence only and
+imposes no hold. A later independently requested call may replace it immediately.
+Nothing clears it: not success, a cache hit, `--refresh`, setup, enrollment or a
+worker reinstall. A corrupt record is a state error, never treated as absent. The
 signed worker only reads it and requires its `attemptId` to equal the dispatched
 ticket.
 
@@ -145,9 +145,6 @@ Retired files are left in place and inert: Hilton `account.json` and
 `recovery-suppression.json`, IHG `.ihg-ordinary-account.json` and
 `.ihg-recovery-suppression.json`, Marriott `.marriott-account-binding.json`,
 `.marriott-recovery-suppression.json` and `.marriott-bootstrap-suppression.json`
-(including a binding set aside elsewhere). On the first state read under the
-profile locks, a profile without the new record imports the latest legacy marker
-timestamp (a readable but unrecognized marker counts as an attempt at import time);
-with no marker nothing is written. Old markers are never rewritten or re-imported,
-and no binding is restored. Routine code builds neither rebuild nor re-sign the
+(including a binding set aside elsewhere). Current commands never read, import or
+rewrite those retired files, and no binding is restored. Routine code builds neither rebuild nor re-sign the
 native credential accessor.

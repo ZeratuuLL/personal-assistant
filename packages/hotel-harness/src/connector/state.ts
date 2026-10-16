@@ -26,7 +26,7 @@ export interface LocalStateSnapshot {
     connection: Connection;
     route?: Route;
     discovery?: string;
-    /** The common saved-password attempt record (a rate-limit fact, never an account). */
+    /** The common saved-password reservation record (ticket evidence, never an account or hold). */
     attempt?: AuthAttempt;
 }
 
@@ -95,7 +95,7 @@ export class LocalHotelState {
     }
     /** Durably records one saved-password attempt before any dispatch, under the
      * target-then-transport locks: exact state revalidation, the interval check
-     * (skipped only for explicit login), then the atomic, flushed record write.
+     * followed by the atomic, flushed record write; timestamps never impose a hold.
      * Nothing ever clears or rolls back the record. */
     async reserve(expected: LocalStateSnapshot, attemptId: string): Promise<LocalStateSnapshot> {
         return this.transaction((directory, current) => {

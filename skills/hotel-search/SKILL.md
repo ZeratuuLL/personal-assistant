@@ -183,22 +183,17 @@ in chat or pass them as shell arguments.
 - `auth check` verifies that the profile's Chrome session is signed in.
   `auth setup` and `auth attach` are aliases of the same check: there is no account
   registration, confirmation page or credential enrollment.
-- When a session check finds the site positively signed out, search, compare and
-  `auth check` make at most one saved-password sign-in per provider/profile every
-  six hours, then stop on anything but a verified session. They never wait for a
-  human sign-in.
-- Explicit `auth login --source SOURCE --profile NAME` is the user's sign-in
-  command, for all three providers. It checks the session first; when signed out it
-  may make one saved-password attempt even inside the six-hour interval; when that
-  fails, or verification, an unknown state or unavailable credentials need a human,
-  it waits (up to 15 minutes) for sign-in in an owned Chrome tab; keep the command
-  running. It never makes a second saved attempt. Run it only when the user asks to
-  log in or an error names it; never to get around the interval. Then repeat the
-  original request.
-- `CREDENTIAL_RECOVERY_SUPPRESSED`: a recent saved sign-in is still within the
-  six-hour interval. `LOGIN_UNCONFIRMED`: the saved sign-in did not produce a
-  verified session (unknown result). `VERIFICATION_REQUIRED`: the site asks for
-  verification. Each names `auth login`; none means the password was wrong.
+- Every live hotel call, including search, compare, account checks and cached Hilton
+  searches, uses the same order: current saved session, at most one Keychain password
+  attempt on fresh positive signed-out evidence, then one bounded owned-tab human
+  fallback when needed. Keep the command running during the human wait. Only a fresh
+  proof after either recovery layer permits work.
+- `auth login --source SOURCE --profile NAME` uses that same policy; it has no extra
+  allowance. A later independently requested command starts fresh, but the tool and
+  agent never reissue a command or password attempt automatically.
+- `LOGIN_UNCONFIRMED` means the saved sign-in did not produce a verified session.
+  `VERIFICATION_REQUIRED` means the site asks for verification. Neither means the
+  password was wrong.
 - `HOTEL_SESSION_UNAVAILABLE` means the session could not be reused; it does not
   mean the saved password was rejected.
 
@@ -213,9 +208,9 @@ A login on its own is not a price result.
   no availability. `ACCESS_DENIED` is a real provider refusal. `SITE_CHANGED` and
   `SESSION_UNKNOWN` mean an unexpected page or response. None of these justifies
   another login, a password attempt or a mode switch.
-- Never repeat a password submission whose effect is unknown. The tool records
-  every saved attempt before it is sent, and only time (six hours) or an explicit
-  user `auth login` permits another; a later successful sign-in does not reset it.
+- Never repeat a password submission within an invocation. The tool records every
+  saved attempt before it is sent; only a later independently requested command may
+  start a fresh sequence.
 - Do not switch browser modes after a refusal, launch a managed browser, copy
   cookies or browser profiles, change fingerprints or attempt verification
   bypasses.
