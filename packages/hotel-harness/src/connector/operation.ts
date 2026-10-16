@@ -214,12 +214,12 @@ export class LocalHotelOperation {
         }
     }
     /** Durably reserves this operation's one saved-password attempt under the
-     * profile locks, before any dispatch. Only explicit login bypasses the interval. */
-    async reserveAttempt(ticket: CredentialTicket, explicitLogin: boolean): Promise<void> {
+     * profile locks, before any dispatch. The timestamp never controls eligibility. */
+    async reserveAttempt(ticket: CredentialTicket): Promise<void> {
         if (this.purpose === 'search' || this.reserved) throw new ConnectorError('unauthorized-action');
         await this.serial(async () => {
             await this.revalidateNow();
-            this.current = await this.options.state.reserve(this.current, ticket.ticket.id, explicitLogin);
+            this.current = await this.options.state.reserve(this.current, ticket.ticket.id);
             this.reserved = ticket.ticket.id;
             this.check();
         });

@@ -5,13 +5,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash, generateKeyPairSync } from 'node:crypto';
 import { extensionId } from '../../browser-extension/src/install.js';
-import { authAttemptName, automaticAttemptIntervalMs, automaticAttemptOpen, createAuthAttemptState, type AuthAttempt } from '../../hotel-state/src/auth-attempt.js';
+import * as attemptModule from '../../hotel-state/src/auth-attempt.js';
+import { authAttemptName, createAuthAttemptState, type AuthAttempt } from '../../hotel-state/src/auth-attempt.js';
 import { createHiltonState } from '../../hotel-state/src/hilton.js';
 import { createIhgState } from '../../hotel-state/src/ihg.js';
 import { createMarriottState } from '../../hotel-state/src/marriott.js';
 import { Sessions } from '../src/session.js';
 // Isolated synthetic state only. Legacy files are written by hand, never with the
-// codecs under test, and their bytes are compared after every import.
+// codecs under test, and their bytes are compared after every read.
 const state = createAuthAttemptState();
 const invalid = /HOTEL_BROWSER_STATE_INVALID/;
 const publicKey = generateKeyPairSync('rsa', { modulusLength: 2048 }).publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
@@ -40,16 +41,12 @@ const ihgV1 = (createdAt: number) => ({ version: 1, source: 'ihg', profile: 'per
 const marriottAccount = (createdAt: number) => ({ version: 1, source: 'marriott', profile: 'personal', transport: { source: 'hilton', profile: 'transport', extensionId: 'p'.repeat(32) }, bindingFingerprint: 'b'.repeat(64), reason: 'password-effect-unknown', createdAt });
 const marriottBootstrap = (createdAt: number) => ({ version: 1, source: 'marriott', profile: 'personal', transport: { source: 'hilton', profile: 'transport' }, extensionId: 'p'.repeat(32), salt: 'f'.repeat(64), stateFingerprint: '1'.repeat(64), reason: 'password-effect-unknown', createdAt });
 
-test('the interval opens exactly at expiry and never on a future timestamp or clock rollback', () => {
-    assert.equal(automaticAttemptIntervalMs, 6 * hour);
-    const attempt: AuthAttempt = { version: 1, source: 'hilton', profile: 'transport', attemptId: 'a'.repeat(32), attemptedAt: 1_000_000_000_000 };
-    assert.equal(automaticAttemptOpen(undefined, 5), true);
-    assert.equal(automaticAttemptOpen(attempt, attempt.attemptedAt + automaticAttemptIntervalMs - 1), false);
-    assert.equal(automaticAttemptOpen(attempt, attempt.attemptedAt + automaticAttemptIntervalMs), true);
-    assert.equal(automaticAttemptOpen(attempt, attempt.attemptedAt + automaticAttemptIntervalMs + 1), true);
-    assert.equal(automaticAttemptOpen(attempt, attempt.attemptedAt), false);
-    assert.equal(automaticAttemptOpen(attempt, attempt.attemptedAt - 7 * hour), false, 'clock moved backward');
-    assert.equal(automaticAttemptOpen({ ...attempt, attemptedAt: Date.now() + 24 * hour }, Date.now()), false, 'future record');
+test('no interval, eligibility predicate or import API remains: a timestamp is evidence only', () => {
+    for (const name of ['automaticAttemptIntervalMs', 'automaticAttemptOpen', 'loadAuthAttempt', 'legacyMarkers', 'legacyAttemptTime']) {
+        assert.equal(name in attemptModule, false, name);
+        assert.equal(name in state, false, name);
+    }
+    assert.deepEqual(Object.keys(state).sort(), ['readAuthAttempt', 'reserveAuthAttempt']);
 });
 
 test('a corrupt or unsafe new record is state-invalid and never counts as absent', t => {
@@ -59,98 +56,60 @@ test('a corrupt or unsafe new record is state-invalid and never counts as absent
     assert.equal(state.readAuthAttempt(f.ihg, 'ihg', 'personal'), undefined);
     f.write(file, good);
     assert.deepEqual(state.readAuthAttempt(f.ihg, 'ihg', 'personal'), good);
+    // A readable retired marker beside a corrupt record is never a fallback.
     f.write(path.join(f.ihg, '.ihg-recovery-suppression.json'), ihgV1(9_000));
     for (const bad of ['{', '[]', { ...good, version: 2 }, { ...good, source: 'hilton' }, { ...good, profile: 'other' }, { ...good, attemptId: 'A'.repeat(32) },
         { ...good, attemptedAt: 0 }, { ...good, attemptedAt: 1.5 }, { ...good, attemptedAt: '5' }, { ...good, extra: true }]) {
         fs.rmSync(file);
         f.write(file, bad);
-        assert.throws(() => state.readAuthAttempt(f.ihg, 'ihg', 'personal'), invalid);
-        assert.throws(() => state.loadAuthAttempt(f.ihg, 'ihg', 'personal', 10_000), invalid, 'no fallback to the legacy marker');
-        assert.throws(() => state.reserveAuthAttempt(f.ihg, 'ihg', 'personal', undefined, 'b'.repeat(32), { explicitLogin: true }), invalid);
+        assert.throws(() => state.readAuthAttempt(f.ihg, 'ihg', 'personal'), invalid, JSON.stringify(bad));
+        assert.throws(() => state.reserveAuthAttempt(f.ihg, 'ihg', 'personal', undefined, 'b'.repeat(32)), invalid, 'never reserved over a corrupt record');
+        assert.equal(fs.readFileSync(file, 'utf8'), typeof bad === 'string' ? bad : JSON.stringify(bad) + '\n', 'never repaired');
     }
     fs.rmSync(file);
     f.write(file, good);
     fs.chmodSync(file, 0o644);
-    assert.throws(() => state.readAuthAttempt(f.ihg, 'ihg', 'personal'), invalid);
+    assert.throws(() => state.readAuthAttempt(f.ihg, 'ihg', 'personal'), invalid, 'group-readable');
     fs.rmSync(file);
     f.write(path.join(f.root, 'elsewhere'), good);
     fs.symlinkSync(path.join(f.root, 'elsewhere'), file);
-    assert.throws(() => state.readAuthAttempt(f.ihg, 'ihg', 'personal'), invalid);
+    assert.throws(() => state.readAuthAttempt(f.ihg, 'ihg', 'personal'), invalid, 'symlinked');
     assert.throws(() => state.readAuthAttempt(f.ihg, 'ihg', 'Bad Profile'), /INVALID_INPUT/);
 });
 
-test('every legacy marker format imports its timestamp once and stays untouched', t => {
+test('every retired legacy marker format, including both Marriott markers, is never read, imported or touched', t => {
     const f = fixture();
     t.after(f.close);
-    const cases: [string, 'hilton' | 'ihg' | 'marriott', string, [string, unknown][], number][] = [
-        ['Hilton v1', 'hilton', 'transport', [[path.join(f.bridge, 'recovery-suppression.json'), hiltonV1(1_111)]], 1_111],
-        ['Hilton v2', 'hilton', 'transport', [[path.join(f.bridge, 'recovery-suppression.json'), hiltonV2(2_222)]], 2_222],
-        ['IHG v1', 'ihg', 'personal', [[path.join(f.ihg, '.ihg-recovery-suppression.json'), ihgV1(3_333)]], 3_333],
-        ['Marriott account', 'marriott', 'personal', [[path.join(f.marriott, '.marriott-recovery-suppression.json'), marriottAccount(4_444)]], 4_444],
-        ['Marriott bootstrap', 'marriott', 'personal', [[path.join(f.marriott, '.marriott-bootstrap-suppression.json'), marriottBootstrap(5_555)]], 5_555],
-        ['Marriott both (maximum)', 'marriott', 'personal', [[path.join(f.marriott, '.marriott-recovery-suppression.json'), marriottAccount(7_777)], [path.join(f.marriott, '.marriott-bootstrap-suppression.json'), marriottBootstrap(6_666)]], 7_777],
+    const cases: [string, 'hilton' | 'ihg' | 'marriott', string, [string, unknown][]][] = [
+        ['Hilton v1', 'hilton', 'transport', [[path.join(f.bridge, 'recovery-suppression.json'), hiltonV1(1_111)]]],
+        ['Hilton v2', 'hilton', 'transport', [[path.join(f.bridge, 'recovery-suppression.json'), hiltonV2(2_222)]]],
+        ['IHG v1', 'ihg', 'personal', [[path.join(f.ihg, '.ihg-recovery-suppression.json'), ihgV1(3_333)]]],
+        ['Marriott account', 'marriott', 'personal', [[path.join(f.marriott, '.marriott-recovery-suppression.json'), marriottAccount(4_444)]]],
+        ['Marriott bootstrap', 'marriott', 'personal', [[path.join(f.marriott, '.marriott-bootstrap-suppression.json'), marriottBootstrap(5_555)]]],
+        ['Marriott both', 'marriott', 'personal', [[path.join(f.marriott, '.marriott-recovery-suppression.json'), marriottAccount(7_777)], [path.join(f.marriott, '.marriott-bootstrap-suppression.json'), marriottBootstrap(Date.now() + hour)]]],
+        ['malformed IHG', 'ihg', 'personal', [[path.join(f.ihg, '.ihg-recovery-suppression.json'), 'not json']]],
     ];
-    const seen = new Set<string>();
-    for (const [name, source, profile, markers, expected] of cases) {
+    for (const [name, source, profile, markers] of cases) {
         const directory = source === 'hilton' ? f.hilton : source === 'ihg' ? f.ihg : f.marriott;
         fs.rmSync(path.join(directory, authAttemptName), { force: true });
         for (const file of [path.join(f.bridge, 'recovery-suppression.json'), path.join(f.ihg, '.ihg-recovery-suppression.json'), path.join(f.marriott, '.marriott-recovery-suppression.json'), path.join(f.marriott, '.marriott-bootstrap-suppression.json')])
             fs.rmSync(file, { force: true });
         for (const [file, value] of markers) f.write(file, value);
         const before = snapshot(markers.map(([file]) => file));
-        const imported = state.loadAuthAttempt(directory, source, profile, 99_999)!;
-        assert.equal(imported.attemptedAt, expected, name);
-        assert.deepEqual({ ...imported, attemptId: '' }, { version: 1, source, profile, attemptId: '', attemptedAt: expected }, name);
-        assert.match(imported.attemptId, /^[a-f0-9]{32}$/);
-        assert.ok(!seen.has(imported.attemptId), 'fresh random attempt ID per import');
-        seen.add(imported.attemptId);
-        assert.deepEqual(record(directory), imported);
-        assert.equal(fs.statSync(path.join(directory, authAttemptName)).mode & 0o777, 0o600);
+        assert.equal(state.readAuthAttempt(directory, source, profile), undefined, `${name}: no synthetic record`);
+        assert.equal(exists(directory), false, `${name}: nothing written`);
+        // A new reservation is never blocked by the retired history and leaves it untouched.
+        const id = createHash('sha256').update(name).digest('hex').slice(0, 32);
+        assert.equal(state.reserveAuthAttempt(directory, source, profile, undefined, id, { now: 50_000 }).status, 'reserved', name);
+        assert.deepEqual(record(directory), { version: 1, source, profile, attemptId: id, attemptedAt: 50_000 }, name);
         assert.deepEqual(snapshot(markers.map(([file]) => file)), before, `${name}: legacy bytes untouched`);
-        // Idempotent: the new file is authoritative, even if a legacy marker changes.
-        f.write(markers[0]![0], { ...(markers[0]![1] as object), createdAt: 88_888 });
-        assert.deepEqual(state.loadAuthAttempt(directory, source, profile, 100_000), imported, `${name}: no re-import`);
     }
 });
 
-test('unusable legacy contents start the interval at migration time; unsafe files are refused untouched', t => {
+test('unsafe retired legacy files are never opened: no refusal, no record and their bytes stay', t => {
     const f = fixture();
     t.after(f.close);
     const marker = path.join(f.ihg, '.ihg-recovery-suppression.json');
-    for (const contents of ['not json', '{}', JSON.stringify({ ...ihgV1(5), createdAt: 'yesterday' }), JSON.stringify({ ...ihgV1(5), profile: 'other' }), JSON.stringify({ ...ihgV1(5), unknown: 1 }), JSON.stringify(hiltonV1(5)),
-        JSON.stringify({ ...ihgV1(5), version: 99 }), JSON.stringify({ ...ihgV1(5), version: null }), JSON.stringify({ ...ihgV1(5), version: '1' }), JSON.stringify({ ...ihgV1(5), version: 2 }),
-        JSON.stringify({ ...ihgV1(5), reason: 'other' })]) {
-        fs.rmSync(path.join(f.ihg, authAttemptName), { force: true });
-        fs.rmSync(marker, { force: true });
-        f.write(marker, contents);
-        assert.equal(state.loadAuthAttempt(f.ihg, 'ihg', 'personal', 42_000)!.attemptedAt, 42_000, contents);
-        assert.equal(fs.readFileSync(marker, 'utf8'), contents);
-    }
-    // Mismatched version/key-set combinations in the other formats are unknown too.
-    const hiltonMarker = path.join(f.bridge, 'recovery-suppression.json');
-    for (const contents of [{ ...hiltonV1(5), version: 2 }, { ...hiltonV2(5), version: 1 }, { ...hiltonV1(5), version: 3 }, { ...hiltonV1(5), version: true }]) {
-        fs.rmSync(path.join(f.hilton, authAttemptName), { force: true });
-        fs.rmSync(hiltonMarker, { force: true });
-        f.write(hiltonMarker, contents);
-        const attempt = state.loadAuthAttempt(f.hilton, 'hilton', 'transport', 1_700_000_000_000)!;
-        assert.equal(attempt.attemptedAt, 1_700_000_000_000, JSON.stringify(contents));
-        assert.equal(automaticAttemptOpen(attempt, 1_700_000_000_000), false);
-    }
-    fs.rmSync(hiltonMarker);
-    for (const [file, contents] of [['.marriott-recovery-suppression.json', { ...marriottAccount(5), version: 2 }], ['.marriott-bootstrap-suppression.json', { ...marriottBootstrap(5), version: 0 }]] as const) {
-        fs.rmSync(path.join(f.marriott, authAttemptName), { force: true });
-        for (const name of ['.marriott-recovery-suppression.json', '.marriott-bootstrap-suppression.json']) fs.rmSync(path.join(f.marriott, name), { force: true });
-        f.write(path.join(f.marriott, file), contents);
-        assert.equal(state.loadAuthAttempt(f.marriott, 'marriott', 'personal', 42_000)!.attemptedAt, 42_000, file);
-    }
-    fs.rmSync(path.join(f.marriott, authAttemptName), { force: true });
-    for (const name of ['.marriott-recovery-suppression.json', '.marriott-bootstrap-suppression.json']) fs.rmSync(path.join(f.marriott, name), { force: true });
-    // A malformed marker never lowers a valid one's later timestamp, and vice versa.
-    fs.rmSync(path.join(f.marriott, authAttemptName), { force: true });
-    f.write(path.join(f.marriott, '.marriott-recovery-suppression.json'), 'garbage');
-    f.write(path.join(f.marriott, '.marriott-bootstrap-suppression.json'), marriottBootstrap(50_000));
-    assert.equal(state.loadAuthAttempt(f.marriott, 'marriott', 'personal', 42_000)!.attemptedAt, 50_000);
-    // Unsafe: group-readable, symlinked or oversized. No new record is written.
     for (const unsafe of ['mode', 'symlink', 'size'] as const) {
         fs.rmSync(path.join(f.ihg, authAttemptName), { force: true });
         fs.rmSync(marker, { force: true });
@@ -162,94 +121,76 @@ test('unusable legacy contents start the interval at migration time; unsafe file
             if (unsafe === 'mode') fs.chmodSync(marker, 0o644);
         }
         const before = fs.readFileSync(marker, 'utf8');
-        assert.throws(() => state.loadAuthAttempt(f.ihg, 'ihg', 'personal', 42_000), invalid, unsafe);
+        assert.equal(state.readAuthAttempt(f.ihg, 'ihg', 'personal'), undefined, unsafe);
         assert.equal(exists(f.ihg), false, unsafe);
         assert.equal(fs.readFileSync(marker, 'utf8'), before);
     }
 });
 
-test('bindings alone, including an old Marriott consumer-ID binding set aside, create no cooldown', t => {
+test('bindings alone, including an old Marriott consumer-ID binding set aside, create no record', t => {
     const f = fixture();
     t.after(f.close);
     f.write(path.join(f.bridge, 'account.json'), { version: 1, source: 'hilton', profile: 'transport', extensionId: f.connection.extensionId, establishedAt: 1, salt: 'b'.repeat(64), identityDigest: 'c'.repeat(64) });
     f.write(path.join(f.ihg, '.ihg-ordinary-account.json'), { synthetic: 'binding' });
     f.write(path.join(f.marriott, '.marriott-account-binding.json.moved-aside'), { version: 1, source: 'marriott', consumerId: 'synthetic' });
-    assert.equal(state.loadAuthAttempt(f.hilton, 'hilton', 'transport'), undefined);
-    assert.equal(state.loadAuthAttempt(f.ihg, 'ihg', 'personal'), undefined);
-    assert.equal(state.loadAuthAttempt(f.marriott, 'marriott', 'personal'), undefined);
+    assert.equal(state.readAuthAttempt(f.hilton, 'hilton', 'transport'), undefined);
+    assert.equal(state.readAuthAttempt(f.ihg, 'ihg', 'personal'), undefined);
+    assert.equal(state.readAuthAttempt(f.marriott, 'marriott', 'personal'), undefined);
     assert.deepEqual([exists(f.hilton), exists(f.ihg), exists(f.marriott)], [false, false, false]);
 });
 
-test('a crash before atomic replacement leaves the prior state and import repeats safely', t => {
+test('a crash around atomic replacement leaves the prior record; a destination symlink is never followed', t => {
     const f = fixture();
     t.after(f.close);
-    const marker = path.join(f.ihg, '.ihg-recovery-suppression.json');
-    f.write(marker, ihgV1(3_000));
     // Leftover temporary file from an interrupted write is inert.
     f.write(path.join(f.ihg, authAttemptName + '.0123456789abcdef01234567'), '{"partial":');
-    const imported = state.loadAuthAttempt(f.ihg, 'ihg', 'personal', 9_000)!;
-    assert.equal(imported.attemptedAt, 3_000);
+    assert.equal(state.readAuthAttempt(f.ihg, 'ihg', 'personal'), undefined);
+    const first = state.reserveAuthAttempt(f.ihg, 'ihg', 'personal', undefined, 'a'.repeat(32), { now: 3_000 });
+    assert.equal(first.status, 'reserved');
+    const prior = first.attempt!;
+    assert.equal(fs.statSync(path.join(f.ihg, authAttemptName)).mode & 0o777, 0o600);
     // A failed replacement (read-only directory) writes nothing and keeps the record.
     fs.chmodSync(f.ihg, 0o500);
     try {
-        assert.throws(() => state.reserveAuthAttempt(f.ihg, 'ihg', 'personal', imported, 'b'.repeat(32), { explicitLogin: true, now: 50_000 }), invalid);
+        assert.throws(() => state.reserveAuthAttempt(f.ihg, 'ihg', 'personal', prior, 'b'.repeat(32), { now: 50_000 }), invalid);
     } finally { fs.chmodSync(f.ihg, 0o700); }
-    assert.deepEqual(record(f.ihg), imported);
-    // An import that cannot complete leaves the legacy marker for the next read.
-    fs.rmSync(path.join(f.ihg, authAttemptName));
-    fs.chmodSync(f.ihg, 0o500);
-    try {
-        assert.throws(() => state.loadAuthAttempt(f.ihg, 'ihg', 'personal', 9_000), invalid);
-    } finally { fs.chmodSync(f.ihg, 0o700); }
-    assert.equal(exists(f.ihg), false);
-    assert.equal(state.loadAuthAttempt(f.ihg, 'ihg', 'personal', 9_000)!.attemptedAt, 3_000);
+    assert.deepEqual(record(f.ihg), prior);
+    assert.deepEqual(state.readAuthAttempt(f.ihg, 'ihg', 'personal'), prior, 'the next read sees the prior record unchanged');
     // A destination symlink is never followed.
     fs.rmSync(path.join(f.ihg, authAttemptName));
-    fs.rmSync(marker);
     fs.symlinkSync(path.join(f.root, 'nowhere'), path.join(f.ihg, authAttemptName));
-    assert.throws(() => state.reserveAuthAttempt(f.ihg, 'ihg', 'personal', undefined, 'b'.repeat(32), { explicitLogin: false }), invalid);
+    assert.throws(() => state.reserveAuthAttempt(f.ihg, 'ihg', 'personal', undefined, 'b'.repeat(32)), invalid);
     assert.equal(fs.existsSync(path.join(f.root, 'nowhere')), false);
 });
 
-test('reservation is exact, rate-limited and durable; only explicit login bypasses the interval', t => {
+test('reservation is exact and durable; old, recent and future timestamps never block it', t => {
     const f = fixture();
     t.after(f.close);
-    const t0 = 1_700_000_000_000, first = 'a'.repeat(32), second = 'b'.repeat(32);
-    const reserved = state.reserveAuthAttempt(f.hilton, 'hilton', 'transport', undefined, first, { explicitLogin: false, now: t0 });
+    const t0 = 1_700_000_000_000, first = 'a'.repeat(32), second = 'b'.repeat(32), third = 'c'.repeat(32);
+    const reserved = state.reserveAuthAttempt(f.hilton, 'hilton', 'transport', undefined, first, { now: t0 });
     assert.deepEqual(reserved, { status: 'reserved', attempt: { version: 1, source: 'hilton', profile: 'transport', attemptId: first, attemptedAt: t0 } });
     assert.deepEqual(record(f.hilton), reserved.attempt);
+    assert.equal(fs.statSync(path.join(f.hilton, authAttemptName)).mode & 0o777, 0o600);
     assert.deepEqual(state.readAuthAttempt(f.hilton, 'hilton', 'transport'), reserved.attempt);
     // A losing concurrent command observed the old (absent) record: nothing is written.
-    assert.deepEqual(state.reserveAuthAttempt(f.hilton, 'hilton', 'transport', undefined, second, { explicitLogin: false, now: t0 + 7 * hour }), { status: 'changed', attempt: reserved.attempt });
-    assert.deepEqual(state.reserveAuthAttempt(f.hilton, 'hilton', 'transport', undefined, second, { explicitLogin: true, now: t0 + 1 }), { status: 'changed', attempt: reserved.attempt });
-    // Automatic: closed just before expiry, open exactly at it.
-    assert.deepEqual(state.reserveAuthAttempt(f.hilton, 'hilton', 'transport', reserved.attempt, second, { explicitLogin: false, now: t0 + automaticAttemptIntervalMs - 1 }), { status: 'interval-closed', attempt: reserved.attempt });
-    assert.deepEqual(state.reserveAuthAttempt(f.hilton, 'hilton', 'transport', reserved.attempt, second, { explicitLogin: false, now: t0 - hour }), { status: 'interval-closed', attempt: reserved.attempt }, 'clock rollback');
+    assert.deepEqual(state.reserveAuthAttempt(f.hilton, 'hilton', 'transport', undefined, second, { now: t0 + 1 }), { status: 'changed', attempt: reserved.attempt });
+    assert.deepEqual(state.reserveAuthAttempt(f.hilton, 'hilton', 'transport', { ...reserved.attempt!, attemptedAt: t0 + 1 }, second, { now: t0 + 2 }), { status: 'changed', attempt: reserved.attempt }, 'exact record comparison');
     assert.deepEqual(record(f.hilton), reserved.attempt);
-    // Explicit login may reserve inside the interval and starts a new one.
-    const login = state.reserveAuthAttempt(f.hilton, 'hilton', 'transport', reserved.attempt, second, { explicitLogin: true, now: t0 + hour });
-    assert.deepEqual(login, { status: 'reserved', attempt: { ...reserved.attempt, attemptId: second, attemptedAt: t0 + hour } });
-    assert.equal(automaticAttemptOpen(login.attempt, t0 + automaticAttemptIntervalMs), false);
-    const third = 'c'.repeat(32);
-    assert.equal(state.reserveAuthAttempt(f.hilton, 'hilton', 'transport', login.attempt, third, { explicitLogin: false, now: t0 + hour + automaticAttemptIntervalMs }).status, 'reserved');
+    // Immediately afterwards, an hour earlier (clock rollback) or far in the future: all reserve.
+    const immediate = state.reserveAuthAttempt(f.hilton, 'hilton', 'transport', reserved.attempt, second, { now: t0 + 1 });
+    assert.deepEqual(immediate, { status: 'reserved', attempt: { ...reserved.attempt!, attemptId: second, attemptedAt: t0 + 1 } });
+    const rollback = state.reserveAuthAttempt(f.hilton, 'hilton', 'transport', immediate.attempt, third, { now: t0 - hour });
+    assert.equal(rollback.status, 'reserved');
+    assert.equal(state.reserveAuthAttempt(f.hilton, 'hilton', 'transport', rollback.attempt, first, { now: t0 + 24 * hour }).status, 'reserved');
+    assert.equal(record(f.hilton).attemptId, first);
     // Records are independent per provider/profile.
     assert.equal(state.readAuthAttempt(f.ihg, 'ihg', 'personal'), undefined);
-    assert.equal(state.reserveAuthAttempt(f.ihg, 'ihg', 'personal', undefined, first, { explicitLogin: false, now: t0 }).status, 'reserved');
-    assert.equal(record(f.hilton).attemptId, third);
-    assert.throws(() => state.reserveAuthAttempt(f.marriott, 'marriott', 'personal', undefined, 'not-a-ticket', { explicitLogin: true }), /INVALID_INPUT/);
+    assert.equal(state.reserveAuthAttempt(f.ihg, 'ihg', 'personal', undefined, second, { now: t0 }).status, 'reserved');
+    assert.equal(record(f.hilton).attemptId, first);
+    assert.equal(record(f.ihg).attemptId, second);
+    assert.throws(() => state.reserveAuthAttempt(f.marriott, 'marriott', 'personal', undefined, 'not-a-ticket'), /INVALID_INPUT/);
+    assert.throws(() => state.readAuthAttempt(f.marriott, 'unknown' as never, 'personal'), /INVALID_INPUT/);
     assert.equal(exists(f.marriott), false);
-});
-
-test('reservation imports legacy history first, so an unimported marker is never bypassed', t => {
-    const f = fixture();
-    t.after(f.close);
-    const now = 1_700_000_000_000;
-    f.write(path.join(f.marriott, '.marriott-bootstrap-suppression.json'), marriottBootstrap(now - hour));
-    const result = state.reserveAuthAttempt(f.marriott, 'marriott', 'personal', undefined, 'a'.repeat(32), { explicitLogin: false, now });
-    assert.equal(result.status, 'changed');
-    assert.equal(result.attempt!.attemptedAt, now - hour);
-    assert.deepEqual(state.reserveAuthAttempt(f.marriott, 'marriott', 'personal', result.attempt, 'a'.repeat(32), { explicitLogin: false, now }), { status: 'interval-closed', attempt: result.attempt });
-    assert.equal(state.reserveAuthAttempt(f.marriott, 'marriott', 'personal', result.attempt, 'a'.repeat(32), { explicitLogin: false, now: now - hour + automaticAttemptIntervalMs }).status, 'reserved');
 });
 
 test('route-only readers need no account binding and still check the configured transport', t => {

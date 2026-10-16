@@ -194,7 +194,7 @@ test('L10 1.0 sealed recovery with a downgraded worker fails closed before any d
     const credentials = await connectorCredentials({operation: op, directory: f.directory, pinDirectory, document: async () => ({kind: 'document', id: randomHex()})});
     const before = fs.readdirSync(f.directory).sort();
     try {
-        await assert.rejects(new HotelRecoveryPolicy(op, f.driver, credentials).run(async () => { work++; }), {code: 'CREDENTIAL_WORKER_UPDATE_REQUIRED'});
+        await assert.rejects(new HotelRecoveryPolicy(op, f.driver, credentials).run(async () => { work++; }), {code: 'SIGNED_OUT'});
         assert.equal(work, 0);
         assert.throws(() => takeDispatch(f.directory, 'hilton'));
         assert.deepEqual(fs.readdirSync(f.directory).sort().filter(name => name.includes('ticket') || name.includes('dispatch')), before.filter(name => name.includes('ticket') || name.includes('dispatch')));

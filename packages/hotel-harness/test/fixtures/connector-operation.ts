@@ -85,7 +85,7 @@ export async function localFixture(t: TestContext, source: HotelSource, options:
         async settle() {await event('settle');},
         async credentialDocument() {await event('credential-document'); return {kind: 'document', id: randomHex()};},
     };
-    /** Reserves an attempt as if a saved sign-in had just been tried (closes the interval). */
-    const suppress = async () => state.reserve(await state.snapshot(), randomHex(), false);
+    /** Reserves an attempt as if a saved sign-in had just been tried. */
+    const suppress = async () => state.reserve(await state.snapshot(), randomHex());
     return {...f, source, profile, directory, state, discovery, writeDiscovery, events, hooks, unlocked, open, driver, authenticated, suppress, connect, epoch};
 }

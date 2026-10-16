@@ -8,6 +8,7 @@ import { offerEvidenceHooks } from './provider-definitions.js';
 import { occupancyLabel, validateCriteria, validateQuery } from './request.js';
 import type { HotelOption, HotelQuery, HotelResult, ScanCoverage, SearchCriteria } from './types.js';
 import { distanceScanSummary,scanBudgetUnverified } from './distance-scan.js';
+import type {InvocationAuth} from './connector/recovery.js';
 export { validateQuery } from './request.js';
 export type { HotelOption, HotelQuery, HotelResult } from './types.js';
 export function validateHotelResult(value: unknown, query: HotelQuery): asserts value is HotelResult {
@@ -51,7 +52,7 @@ export function renderHotels(result: HotelResult, filters: {
     ];
     lines.push('Scan: '+distanceScanSummary(result.scan,result.query.source));
     lines.push(...result.notes.map(note=>`${note.code}: ${note.detail}`));
-    lines.push(`Profile ${result.accountProvenance.profile}; ${result.cached ? 'historical profile capture; no current session check' : result.accountProvenance.method === 'same-source-session-proof' ? 'session verified before and after retrieval' : 'session verified during retrieval'}; member-rate eligibility unverified.`);
+    lines.push(`Profile ${result.accountProvenance.profile}; ${result.cached ? 'current session verified; historical profile capture' : result.accountProvenance.method === 'same-source-session-proof' ? 'session verified before and after retrieval' : 'session verified during retrieval'}; member-rate eligibility unverified.`);
     lines.push('Payments: ' + Object.entries(result.paymentCoverage).map(([kind, coverage]) => `${kind} ${coverage.status}${coverage.detail ? ' (' + coverage.detail + ')' : ''}`).join('; '));
     for (const hotel of rows) {
         lines.push(`\n${hotelName(hotel)} (${hotel.code}) | ${hotelQuoteCapture(hotel,result.cached)}`);
@@ -79,6 +80,7 @@ export async function searchHotels(query: HotelQuery, options: SearchCriteria & 
     background?: boolean;
     refresh?: boolean;
     signal?: AbortSignal;
+    invocation?: InvocationAuth;
 } = {}): Promise<HotelResult> {
     if (options.headed !== undefined || options.background !== undefined)
         refuseManagedHotelBrowser('hotel-search');
@@ -86,8 +88,8 @@ export async function searchHotels(query: HotelQuery, options: SearchCriteria & 
     validateCriteria(options);
     const provider = hotelProvider(query.source);
     provider.assertQuerySupported(query);
-    const { signal, headed, background, refresh, ...criteria } = options;
-    const result = await provider.search(query, criteria, { signal, refresh });
+    const { signal, headed, background, refresh, invocation, ...criteria } = options;
+    const result = await provider.search(query, criteria, { signal, refresh, invocation });
     validateHotelResult(result, query);
     return result;
 }

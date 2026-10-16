@@ -68,7 +68,7 @@ test('native migration reports incomplete fresh-process authorization without re
  assert.equal(result.exit,1,result.stderr);assert.equal(result.stdout,'');
  assert.match(result.stderr,/CREDENTIAL_AUTHORIZATION_NOT_PERSISTED/);
  assert.match(result.stderr,/Background Keychain authorization remains incomplete/);
- assert.match(result.stderr,/hotel auth login/);assert.match(result.stderr,/do not repeat auth migrate/);
+ assert.doesNotMatch(result.stderr,/hotel auth login/);assert.match(result.stderr,/Do not repeat auth migrate/);
  assert.deepEqual(fake.calls().map(call=>call.argv),expectedCalls());
  assert.equal(new Set(fake.calls().map(call=>call.pid)).size,1);
 });

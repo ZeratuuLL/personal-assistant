@@ -239,12 +239,12 @@ export async function readMarriottConnectorPrices(op: LocalHotelOperation, query
     }
     return normalizeMarriottPublicPrices(response, query, criteria);
 }
-export interface MarriottAccountOptions extends MarriottConnectorOptions {driver?: MarriottAccountDriver; credentials?: CredentialRecovery; mode?: 'session-first' | 'login'}
+export interface MarriottAccountOptions extends MarriottConnectorOptions {driver?: MarriottAccountDriver; credentials?: CredentialRecovery; invocation?: import('../../connector/recovery.js').InvocationAuth}
 /** `auth check/setup/attach/login`: the session proof and any sign-in are the policy's;
  * this supplies the Marriott driver only. */
 export async function verifyMarriottAccount(operation: LocalHotelOperation, options: MarriottAccountOptions = {}): Promise<void> {
     const driver = options.driver ?? new MarriottAccountDriver(options.timing ?? marriottTiming);
-    await new HotelRecoveryPolicy(operation, driver, options.credentials, options.mode).run(async () => undefined);
+    await new HotelRecoveryPolicy(operation, driver, options.credentials, options.invocation).run(async () => undefined);
 }
 /** One session-checked ordinary search: session proof before, retrieval, session proof after. */
 export async function searchMarriottThroughConnector(operation: LocalHotelOperation, query: HotelQuery, criteria: SearchCriteria = {}, options: MarriottAccountOptions = {}): Promise<HotelResult> {
@@ -254,7 +254,7 @@ export async function searchMarriottThroughConnector(operation: LocalHotelOperat
     query = structuredClone(query); criteria = structuredClone(criteria);
     const driver = options.driver ?? new MarriottAccountDriver(options.timing ?? marriottTiming);
     let provedBefore = '';
-    const evidence = await new HotelRecoveryPolicy(operation, driver, options.credentials, options.mode).run(async op => {
+    const evidence = await new HotelRecoveryPolicy(operation, driver, options.credentials, options.invocation).run(async op => {
         provedBefore = new Date().toISOString();
         return readMarriottConnectorPrices(op, query, criteria, options);
     });

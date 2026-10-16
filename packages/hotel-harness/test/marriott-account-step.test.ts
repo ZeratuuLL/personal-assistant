@@ -138,7 +138,7 @@ const failing = (f: Awaited<ReturnType<typeof marriottEngineFixture>>, method: s
 test('converted fetch failures keep the connector code', async t => {
  const { error } = await connect(t, 'check', { configure: f => failing(f, 'fetch.read', 'network-error') });
  assert.equal(error.code, 'SESSION_UNKNOWN');
- assert.equal(error.step, prefix + 'identity-1-at-fetch-read-code-network-error-http-none');
+ assert.equal(error.step, prefix + 'reproof-identity-1-at-fetch-read-code-network-error-http-none');
 });
 test('direct calls carry their method and code: human wait and cleanup', async t => {
  const human = await connect(t, 'login', { configure: f => { signedOut(f); failing(f, 'human.wait', 'timeout'); } });

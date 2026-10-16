@@ -16,7 +16,7 @@ import type {Scenario} from './fixtures/hilton-connector.js';
 
 const prefix = 'hilton-account-';
 const steps = {
-    expired: /^hilton-account-initial-expired-stage-sdk-missing-document-complete-polls-\d+$/,
+    reproof: /^hilton-account-reproof-expired-stage-sdk-missing(?:-app-shell)?-document-complete-polls-\d+$/,
 };
 
 test('the display accepts every phase and every closed suffix and nothing else', () => {
@@ -79,24 +79,26 @@ test('labelling keeps foreign steps, relabels driver steps and connector codes, 
  * Page-side capture times keep the real clock, so a run that must authenticate resets it first. */
 const expireEach = (t: TestContext) => { const c = clock(t); return Object.assign((method: string) => { if (method === 'tab.state') c.skip(25000); }, {reset: c.reset}); };
 
-test('account check: an expired pending proof is SESSION_UNKNOWN with its last stage, document class and poll count', async t => {
+test('account check: an expired pending proof enters the human layer once; the expired reproof is SESSION_UNKNOWN with its last stage, document class and poll count', async t => {
     const h = await hiltonEntry(t, {...pendingHome}, expireEach(t));
-    const before = await h.attempt();
-    const error = await hiltonAccount.connect('transport', 'check', {sessions: h.f.sessions, onHumanLogin: () => assert.fail('no human'), connector: h.connector}).then(() => undefined, caught => caught as HotelError);
+    const before = await h.attempt(), notices: string[] = [];
+    const error = await hiltonAccount.connect('transport', 'check', {sessions: h.f.sessions, onHumanLogin: message => notices.push(message), connector: h.connector}).then(() => undefined, caught => caught as HotelError);
     assert.equal(error?.code, 'SESSION_UNKNOWN');
-    assert.match(error!.step!, steps.expired);
-    assert.deepEqual(hiltonAccountErrorDisplay(error!.step).slice(0, 2), ['Stage: initial-expired', 'Account stage: sdk-missing']);
+    assert.match(error!.step!, steps.reproof);
+    assert.deepEqual(hiltonAccountErrorDisplay(error!.step).slice(0, 2), ['Stage: reproof-expired', 'Account stage: sdk-missing-app-shell']);
+    assert.equal(notices.length, 1, 'the fixed prompt, once, on entering the human layer');
+    assert.equal(h.pages.calls.filter(call => call.method === 'human.wait').length, 1, 'one bounded human wait; its completion is not a session');
     assert.equal(h.sent.calls.invoked, 0, 'no password dispatch');
     assert.deepEqual(await h.attempt(), before, 'marker bytes unchanged');
-    assert.equal(h.pages.calls.some(call => call.method === 'human.wait'), false);
 });
 
-test('search: an expired initial proof is SESSION_UNKNOWN with the same step, before any catalog or pricing request', async t => {
+test('search: an expired initial proof escalates once and the human reproof remains unknown', async t => {
     const h = await hiltonEntry(t, {...pendingHome}, expireEach(t));
     const before = await h.attempt();
-    await assert.rejects(searchHilton(hiltonQuery, {refresh: true, connector: h.connector}), (error: unknown) => error instanceof HotelError && error.code === 'SESSION_UNKNOWN' && steps.expired.test(error.step!));
+    await assert.rejects(searchHilton(hiltonQuery, {refresh: true, connector: h.connector}), (error: unknown) => error instanceof HotelError && error.code === 'SESSION_UNKNOWN' && steps.reproof.test(error.step!));
+    assert.equal(h.pages.calls.filter(call => call.method === 'human.wait').length, 1, 'the exclusive re-proof entered the human layer once');
     assert.equal(h.pages.catalogRequests.length + h.pages.requests.length, 0);
-    assert.equal(h.client.stats.admissions, 1, 'an unknown proof does not escalate');
+    assert.equal(h.client.stats.admissions, 2, 'shared uncertainty escalates once');
     assert.equal(h.sent.calls.invoked, 0);
     assert.deepEqual(await h.attempt(), before);
 });
@@ -184,7 +186,7 @@ test('a pending proof that polls past the 64-capture budget releases each inspec
     const error = await verifyAccount({source: 'hilton', profile: 'transport', action: 'check', methods: hiltonMethods, signal: new AbortController().signal, seams: h.connector,
         driver: () => driver = new HiltonAccountDriver({windowMs: 45000, pause: async ms => { c.skip(ms); }})}).then(() => undefined, caught => labelHiltonAccountError(caught, driver?.trace) as HotelError);
     assert.equal(error?.code, 'SESSION_UNKNOWN');
-    assert.match(error!.step!, /^hilton-account-initial-expired-stage-sdk-missing-document-complete-polls-\d+$/);
+    assert.match(error!.step!, /^hilton-account-reproof-expired-stage-sdk-missing(?:-app-shell)?-document-complete-polls-\d+$/);
     assert.ok(reads > 64, `${reads} reads`);
     assert.ok(peak <= 3, `at most one inspection's captures were held (${peak})`);
     assert.equal(h.pages.budget.captures.size, 0);

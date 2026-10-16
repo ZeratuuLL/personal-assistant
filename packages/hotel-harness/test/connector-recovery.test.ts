@@ -4,22 +4,25 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type {CredentialTicket, SubmissionReceipt} from '../../browser-extension/src/hotel/connector/pairing.js';
 import {randomHex} from '../../browser-extension/src/hotel/connector/transport/wire.js';
-import {authAttemptName, authAttemptState, automaticAttemptIntervalMs} from '../../hotel-state/src/auth-attempt.js';
+import {authAttemptName, authAttemptState} from '../../hotel-state/src/auth-attempt.js';
 import {ConnectorError} from '../src/connector/client.js';
-import {HotelRecoveryPolicy, InitialSignedOut, type CredentialRecovery} from '../src/connector/recovery.js';
+import {HotelRecoveryPolicy, InitialRecovery, InvocationAuth, type CredentialRecovery} from '../src/connector/recovery.js';
 import {ReceiptConsumer, type ReceiptAccess} from '../src/connector/receipts.js';
 import {HotelError} from '../src/errors.js';
 import {localFixture, legacyInstallationId} from './fixtures/connector-operation.js';
 
-// The profile-session policy (auth/merged.md §1, §3–§5, §8 cases 1–4 and 6): any signed-in
+// The three-layer profile-session policy (auth/merged.md §1, §3–§5, §8 cases 1–7): any signed-in
 // session works; positive signed-out evidence allows one durably reserved saved attempt per
-// six-hour interval; only explicit login bypasses the interval and falls back to the human
-// sign-in. Provider document mechanics belong to the drivers.
+// invocation; challenge, unknown and every failed saved outcome enter one bounded human sign-in;
+// terminal lifecycle failures stay terminal and are latched for the invocation. No timestamp
+// imposes a hold. Provider document mechanics belong to the drivers.
 
 const sources = ['hilton', 'ihg', 'marriott'] as const;
 const forbidden: CredentialRecovery = {invoke: async () => assert.fail('no saved credential may be sent'), receipts: new ReceiptConsumer({take: async () => assert.fail('no receipt requested'), verify: async () => false, workerKeyId: 'worker', connectorKeyId: 'connector'})};
 type Fixture = Awaited<ReturnType<typeof localFixture>>;
 const record = (f: Fixture) => authAttemptState.readAuthAttempt(f.directory, f.source, f.profile);
+const humanWaits = (f: Fixture) => f.events.filter(event => event === 'human.wait').length;
+const rejection = (run: Promise<unknown>) => run.then(() => assert.fail('expected a rejection'), (error: unknown) => error);
 
 /** Every private state byte under the profile directory (routes, legacy bindings/markers, attempt record). */
 function stateBytes(directory: string): Record<string, string> {
@@ -49,7 +52,18 @@ function credentialFixture(f: Fixture, options: {modify?: (receipt: SubmissionRe
         }};
     return {credentials, access, invokes: () => invokes, prepared: () => prepared, reservedAtPrepare: reserved, ticket: () => ticket!};
 }
-const humanWaits = (f: Fixture) => f.events.filter(event => event === 'human.wait').length;
+/** Not signed in until the human wait completes, then signed in (the human layer's success). */
+const signedInAfterHuman = (f: Fixture, before: 'signed-out' | 'unavailable' | 'context-changed' = 'signed-out') =>
+    async (operation: Parameters<typeof f.authenticated>[0], salt: string) => f.events.includes('human.wait') ? f.authenticated(operation, salt) : {status: before};
+
+/** After an invocation's human layer was used, a later stay on the same budget never recovers. */
+async function noLayerLeft(f: Fixture, invocation: InvocationAuth, c: ReturnType<typeof credentialFixture>) {
+    const invokes = c.invokes(), waits = humanWaits(f), next = await f.open();
+    f.hooks.proof = async () => ({status: 'signed-out'});
+    try { await assert.rejects(new HotelRecoveryPolicy(next, f.driver, c.credentials, invocation).run(async () => assert.fail()), {code: 'SIGNED_OUT'}); }
+    finally { await next.close(true); }
+    assert.equal(c.invokes(), invokes, 'never resubmitted'); assert.equal(humanWaits(f), waits, 'never a second wait');
+}
 
 // Case 1: any authenticated session works, whatever binding files exist.
 for (const source of sources) for (const binding of ['absent', 'legacy', 'mismatching'] as const)
@@ -74,14 +88,22 @@ for (const source of sources) test(`${source} initial and final proofs may descr
     finally {await op.close();}
 });
 
+// A negative final proof never enters the (now universal) human layer, never repeats the work,
+// and is latched: a later stay on the same budget stops with the same error.
 for (const source of sources) for (const final of ['signed-out', 'unavailable', 'context-changed'] as const)
     test(`${source} a ${final} final proof fails without recovery or a repeated search`, async t => {
-        const f = await localFixture(t, source), op = await f.open(); let work = 0;
+        const f = await localFixture(t, source), invocation = new InvocationAuth(), op = await f.open(); let work = 0;
         f.hooks.proof = async (operation, salt) => work ? {status: final} : f.authenticated(operation, salt);
+        let failure: unknown;
         try {
-            await assert.rejects(new HotelRecoveryPolicy(op, f.driver, forbidden).run(async () => {work++;}), {code: final === 'signed-out' ? 'SIGNED_OUT' : 'SESSION_UNKNOWN'});
-            assert.equal(work, 1); assert.equal(humanWaits(f), 0); assert.equal(record(f), undefined);
+            failure = await rejection(new HotelRecoveryPolicy(op, f.driver, forbidden, invocation).run(async () => {work++;}));
+            assert.equal((failure as HotelError).code, final === 'signed-out' ? 'SIGNED_OUT' : 'SESSION_UNKNOWN');
+            assert.equal(work, 1); assert.equal(humanWaits(f), 0); assert.equal(f.events.includes('human-tab'), false); assert.equal(record(f), undefined);
         } finally {await op.close(true);}
+        const next = await f.open();
+        try { await assert.rejects(new HotelRecoveryPolicy(next, f.driver, forbidden, invocation).run(async () => assert.fail()), error => error === failure); }
+        finally {await next.close(true);}
+        assert.equal(work, 1); assert.equal(humanWaits(f), 0);
     });
 
 for (const source of sources) for (const fault of ['historical', 'wrong-operation'] as const)
@@ -91,30 +113,30 @@ for (const source of sources) for (const fault of ['historical', 'wrong-operatio
             const value = f.authenticated(operation, salt);
             return fault === 'historical' ? {...value, capturedAt: 1} : {...value, owner: {...op.reference.owner, operationId: '9'.repeat(32)}} as never;
         };
-        try { await assert.rejects(new HotelRecoveryPolicy(op, f.driver, forbidden).run(async () => assert.fail()), {code: 'UNEXPECTED_RESPONSE'}); }
+        try { await assert.rejects(new HotelRecoveryPolicy(op, f.driver, forbidden).run(async () => assert.fail()), {code: 'UNEXPECTED_RESPONSE'}); assert.equal(humanWaits(f), 0); }
         finally {await op.close(true);}
     });
 
-// Unknown is never credential eligibility, and ordinary commands never wait for a human.
+// Unknown is never credential eligibility: every command enters the human layer once instead.
 for (const source of sources) for (const first of ['unavailable', 'context-changed'] as const)
-    test(`${source} an ordinary ${first} first proof stops with no password, human wait or record`, async t => {
-        const f = await localFixture(t, source), op = await f.open();
-        f.hooks.proof = async () => ({status: first});
-        try {
-            await assert.rejects(new HotelRecoveryPolicy(op, f.driver, forbidden).run(async () => assert.fail()), {code: 'SESSION_UNKNOWN'});
-            assert.equal(humanWaits(f), 0); assert.equal(record(f), undefined);
-        } finally {await op.close(true);}
+    test(`${source} an ordinary ${first} first proof enters the human layer once, with no password or record`, async t => {
+        const f = await localFixture(t, source), op = await f.open(); let work = 0;
+        f.hooks.proof = signedInAfterHuman(f, first);
+        try { await new HotelRecoveryPolicy(op, f.driver, forbidden).run(async () => {work++;}); }
+        finally {await op.close();}
+        assert.equal(work, 1); assert.equal(humanWaits(f), 1); assert.equal(record(f), undefined);
+        assert.ok(f.events.indexOf('human-tab') < f.events.indexOf('human.wait'));
     });
 
-test('a shared search escalates only validated signed-out evidence, before any credential or human step', async t => {
-    for (const first of ['signed-out', 'unavailable'] as const) {
+test('a shared search escalates every non-authenticated initial proof, before any credential or human step', async t => {
+    for (const first of ['signed-out', 'unavailable', 'context-changed', 'challenge'] as const) {
         const f = await localFixture(t, 'hilton'), op = await f.open({purpose: 'search'});
-        f.hooks.proof = async () => ({status: first});
+        f.hooks.proof = async () => { if (first === 'challenge') throw new HotelError('VERIFICATION_REQUIRED'); return {status: first}; };
         try {
-            const error = await new HotelRecoveryPolicy(op, f.driver, forbidden).run(async () => assert.fail()).then(() => assert.fail(), (e: unknown) => e);
-            if (first === 'signed-out') assert.ok(error instanceof InitialSignedOut); else assert.equal((error as HotelError).code, 'SESSION_UNKNOWN');
-            assert.equal(f.events.includes('human-tab'), false); assert.equal(record(f), undefined);
-            await assert.rejects(op.reserveAttempt({ticket: {kind: 'credential-ticket', id: randomHex()}} as CredentialTicket, false), {code: 'unauthorized-action'});
+            const error = await rejection(new HotelRecoveryPolicy(op, f.driver, forbidden).run(async () => assert.fail()));
+            assert.ok(error instanceof InitialRecovery, first);
+            assert.equal(f.events.includes('human-tab'), false); assert.equal(humanWaits(f), 0); assert.equal(record(f), undefined);
+            await assert.rejects(op.reserveAttempt({ticket: {kind: 'credential-ticket', id: randomHex()}} as CredentialTicket), {code: 'unauthorized-action'});
         } finally {await op.close(true);}
     }
 });
@@ -133,16 +155,21 @@ for (const source of sources) test(`${source} positive signed-out evidence makes
     } finally {await op.close();}
 });
 
-test('the reserved record survives a restart: a new process sees the closed interval and sends nothing', async t => {
-    const f = await localFixture(t, 'ihg'); let op = await f.open(), reads = 0;
+// §8.4: a reserved record never blocks a later independently requested invocation, and its old
+// ticket is never replayed: the new invocation reserves a new ticket after fresh evidence.
+for (const source of sources) test(`${source}: a reserved record survives a restart; a new invocation reserves a new ticket and never replays the old one`, async t => {
+    const f = await localFixture(t, source); let op = await f.open(), reads = 0;
     f.hooks.proof = async (operation, salt) => ++reads === 1 ? {status: 'signed-out'} : f.authenticated(operation, salt);
-    const c = credentialFixture(f);
-    try { await new HotelRecoveryPolicy(op, f.driver, c.credentials).run(async () => {}); } finally {await op.close();}
-    const reserved = record(f);
-    op = await f.open(); f.hooks.proof = async () => ({status: 'signed-out'});
-    try { await assert.rejects(new HotelRecoveryPolicy(op, f.driver, c.credentials).run(async () => assert.fail()), {code: 'CREDENTIAL_RECOVERY_SUPPRESSED'}); }
-    finally {await op.close(true);}
-    assert.equal(c.invokes(), 1); assert.deepEqual(record(f), reserved);
+    const first = credentialFixture(f);
+    try { await new HotelRecoveryPolicy(op, f.driver, first.credentials).run(async () => {}); } finally {await op.close();}
+    const reserved = record(f)!;
+    op = await f.open(); reads = 0;
+    const second = credentialFixture(f);
+    try { await new HotelRecoveryPolicy(op, f.driver, second.credentials).run(async () => {}); } finally {await op.close();}
+    assert.equal(first.invokes(), 1); assert.equal(second.invokes(), 1); assert.equal(humanWaits(f), 0);
+    assert.notEqual(second.ticket().ticket.id, first.ticket().ticket.id);
+    assert.equal(record(f)?.attemptId, second.ticket().ticket.id); assert.ok(record(f)!.attemptedAt >= reserved.attemptedAt);
+    await assert.rejects(new ReceiptConsumer(first.access).consume(first.ticket(), 1, Date.now() + 60000), {code: 'receipt-invalid'}, 'the old receipt stays consumed');
 });
 
 test('concurrent commands: the loser of the reservation cannot send credentials', async t => {
@@ -150,38 +177,28 @@ test('concurrent commands: the loser of the reservation cannot send credentials'
     f.hooks.proof = async () => ({status: 'signed-out'});
     const a = credentialFixture(f), b = credentialFixture(f);
     try {
-        await assert.rejects(new HotelRecoveryPolicy(first, f.driver, a.credentials).run(async () => assert.fail()), {code: 'LOGIN_UNCONFIRMED'});
+        // The winner's saved attempt does not sign in; its one human wait does not either (Marriott: unknown).
+        await assert.rejects(new HotelRecoveryPolicy(first, f.driver, a.credentials).run(async () => assert.fail()), {code: 'SESSION_UNKNOWN'});
         await assert.rejects(new HotelRecoveryPolicy(second, f.driver, b.credentials).run(async () => assert.fail()), {code: 'PROFILE_MISMATCH'});
         assert.equal(a.invokes() + b.invokes(), 1); assert.equal(record(f)?.attemptId, a.ticket().ticket.id);
+        assert.equal(humanWaits(f), 1, 'the lost race is terminal, never a human wait');
     } finally {await first.close(true); await second.close(true);}
 });
 
-// Case 3: time is the automatic retry gate.
-for (const [name, offset, open] of [['just before expiry', -1, false], ['exactly at expiry', 0, true], ['after expiry', 1, true], ['in the future', automaticAttemptIntervalMs + 60000, false]] as const)
-    test(`an attempt ${name} ${open ? 'permits' : 'blocks'} the automatic attempt`, async t => {
+// Case 3: no timestamp is an eligibility gate, whatever the clock says.
+for (const [name, offset] of [['six hours minus a millisecond ago', 6 * 3600000 - 1], ['a moment ago', 0], ['in the future', -60000], ['seven intervals ahead of a clock moved backward', -7 * 6 * 3600000]] as const)
+    test(`an attempt recorded ${name} never blocks a new saved attempt`, async t => {
         const f = await localFixture(t, 'hilton'), now = Date.now();
         t.mock.timers.enable({apis: ['Date'], now});
-        // attemptedAt + interval relative to now: before (-1), at (0), after (+1), future.
-        const attemptedAt = name === 'in the future' ? now + 60000 : now - automaticAttemptIntervalMs - offset;
-        authAttemptState.reserveAuthAttempt(f.directory, 'hilton', f.profile, undefined, randomHex(), {explicitLogin: true, now: attemptedAt});
+        authAttemptState.reserveAuthAttempt(f.directory, 'hilton', f.profile, undefined, randomHex(), {now: now - offset});
         const before = record(f), op = await f.open(); let reads = 0;
         f.hooks.proof = async (operation, salt) => ++reads === 1 ? {status: 'signed-out'} : f.authenticated(operation, salt);
         const c = credentialFixture(f);
         try {
-            const run = new HotelRecoveryPolicy(op, f.driver, c.credentials).run(async () => {});
-            if (open) { await run; assert.equal(c.invokes(), 1); assert.notDeepEqual(record(f), before); assert.equal(record(f)?.attemptedAt, now); }
-            else { await assert.rejects(run, {code: 'CREDENTIAL_RECOVERY_SUPPRESSED'}); assert.equal(c.invokes(), 0); assert.equal(c.prepared(), 0); assert.deepEqual(record(f), before); }
+            await new HotelRecoveryPolicy(op, f.driver, c.credentials).run(async () => {});
+            assert.equal(c.invokes(), 1); assert.notDeepEqual(record(f), before); assert.equal(record(f)?.attemptedAt, now); assert.equal(humanWaits(f), 0);
         } finally {await op.close(true);}
     });
-
-test('a clock moving backward never reopens the interval', async t => {
-    const f = await localFixture(t, 'marriott'), now = Date.now();
-    authAttemptState.reserveAuthAttempt(f.directory, 'marriott', f.profile, undefined, randomHex(), {explicitLogin: true, now});
-    t.mock.timers.enable({apis: ['Date'], now: now - 7 * automaticAttemptIntervalMs});
-    const op = await f.open(); f.hooks.proof = async () => ({status: 'signed-out'});
-    try { await assert.rejects(new HotelRecoveryPolicy(op, f.driver, forbidden).run(async () => assert.fail()), {code: 'CREDENTIAL_RECOVERY_SUPPRESSED'}); }
-    finally {await op.close(true);}
-});
 
 test('records are independent per provider/profile', async t => {
     const hilton = await localFixture(t, 'hilton'); await hilton.suppress();
@@ -192,7 +209,7 @@ test('records are independent per provider/profile', async t => {
     finally {await op.close();}
 });
 
-test('an authenticated session is usable while the interval is closed, and changes nothing', async t => {
+test('an authenticated session with an existing record is usable and changes nothing', async t => {
     const f = await localFixture(t, 'ihg'); await f.suppress();
     const before = stateBytes(f.directory), op = await f.open(); let work = 0;
     try { await new HotelRecoveryPolicy(op, f.driver, forbidden).run(async () => {work++;}); assert.equal(work, 1); assert.deepEqual(stateBytes(f.directory), before); }
@@ -205,58 +222,60 @@ test('a corrupt attempt record is state-invalid, never absent', async t => {
     await assert.rejects(f.open(), {code: 'HOTEL_BROWSER_STATE_INVALID'});
 });
 
-// Case 6: ordinary stops after the one attempt are plain and keep the record.
+// Case 6: after the one saved attempt every failed outcome enters the human layer once; nothing
+// is resubmitted and the record is kept.
 const invalidReceipts: Record<string, (receipt: SubmissionReceipt) => unknown> = {
     missing: () => undefined, malformed: () => ({version: 1}), 'wrong-operation': r => ({...r, owner: {...r.owner, operationId: '9'.repeat(32)}}),
     'wrong-action': r => ({...r, actionId: '9'.repeat(32)}), 'wrong-ticket': r => ({...r, ticketId: '9'.repeat(32)}), 'wrong-provider': r => ({...r, provider: 'ihg'}),
     'changed-pin': r => ({...r, connectorKeyId: 'other'}), future: r => ({...r, completedAt: Date.now() + 60000}),
     authenticated: r => ({...r, workerStatus: 'authenticated'}), secret: r => ({...r, password: 'must-be-rejected'}),
 };
-for (const [fault, modify] of Object.entries(invalidReceipts)) test(`a ${fault} receipt is terminal for an ordinary command and never permits resubmission`, async t => {
-    const f = await localFixture(t, 'hilton'), op = await f.open();
-    f.hooks.proof = async () => ({status: 'signed-out'});
+for (const [fault, modify] of Object.entries(invalidReceipts)) test(`a ${fault} receipt enters the human layer once and never permits resubmission`, async t => {
+    const f = await localFixture(t, 'hilton'), invocation = new InvocationAuth(), op = await f.open(); let reads = 0;
+    f.hooks.proof = async (operation, salt) => {reads++; return f.events.includes('human.wait') ? f.authenticated(operation, salt) : {status: 'signed-out'};};
     const c = credentialFixture(f, {modify});
-    try { await assert.rejects(new HotelRecoveryPolicy(op, f.driver, c.credentials).run(async () => assert.fail()), {code: 'receipt-invalid'}); }
-    finally {await op.close(true);}
+    try { await new HotelRecoveryPolicy(op, f.driver, c.credentials, invocation).run(async () => {}); }
+    finally {await op.close();}
+    assert.equal(c.invokes(), 1); assert.equal(humanWaits(f), 1);
+    assert.equal(reads, 3, 'initial, post-wait and final proofs: none between the rejected receipt and the human layer');
     const reserved = record(f); assert.equal(reserved?.attemptId, c.ticket().ticket.id);
-    const next = await f.open();
-    try { await assert.rejects(new HotelRecoveryPolicy(next, f.driver, c.credentials).run(async () => assert.fail()), {code: 'CREDENTIAL_RECOVERY_SUPPRESSED'}); }
-    finally {await next.close(true);}
-    assert.equal(c.invokes(), 1); assert.deepEqual(record(f), reserved);
+    await noLayerLeft(f, invocation, c);
+    assert.deepEqual(record(f), reserved);
 });
 
 for (const mechanical of ['submitted', 'not-submitted', 'unknown'] as const) for (const after of ['signed-out', 'unavailable'] as const)
-    test(`an ordinary ${mechanical} attempt followed by ${after} stops as an unknown result, never wrong password`, async t => {
+    test(`a ${mechanical} attempt followed by ${after} enters the human layer once and is never called a wrong password`, async t => {
         const f = await localFixture(t, 'marriott'), op = await f.open(); let reads = 0;
         f.hooks.proof = async () => ({status: ++reads === 1 ? 'signed-out' : after});
         const c = credentialFixture(f, {modify: r => ({...r, mechanical})});
         try {
-            const error = await new HotelRecoveryPolicy(op, f.driver, c.credentials).run(async () => assert.fail()).then(() => assert.fail(), (e: unknown) => e);
-            assert.ok(error instanceof HotelError); assert.equal(error.code, 'LOGIN_UNCONFIRMED');
+            const error = await rejection(new HotelRecoveryPolicy(op, f.driver, c.credentials).run(async () => assert.fail()));
+            // Marriott: a negative post-wait proof is an explicit unknown, never SIGNED_OUT.
+            assert.ok(error instanceof HotelError); assert.equal(error.code, 'SESSION_UNKNOWN');
             assert.doesNotMatch(error.message, /wrong|rejected/i);
-            assert.equal(humanWaits(f), 0); assert.equal(c.invokes(), 1); assert.equal(record(f)?.attemptId, c.ticket().ticket.id);
+            assert.equal(humanWaits(f), 1); assert.equal(c.invokes(), 1); assert.equal(record(f)?.attemptId, c.ticket().ticket.id);
+            assert.equal(reads, mechanical === 'submitted' ? 3 : 2, 'only a submitted receipt is followed by an automatic proof');
         } finally {await op.close(true);}
     });
 
-for (const [reason, code] of [['not-enrolled', 'CREDENTIAL_SETUP_REQUIRED'], ['vault-locked', 'CREDENTIAL_LOCKED'], ['access-denied', 'CREDENTIAL_ACCESS_DENIED']] as const)
-    test(`credentials ${reason} after reservation stops an ordinary command with its specific reason and keeps the record`, async t => {
-        const f = await localFixture(t, 'ihg'), op = await f.open();
-        f.hooks.proof = async () => ({status: 'signed-out'});
+for (const reason of ['not-enrolled', 'vault-locked', 'access-denied'] as const)
+    test(`credentials ${reason} after reservation enter the human layer once and keep the record`, async t => {
+        const f = await localFixture(t, 'ihg'), invocation = new InvocationAuth(), op = await f.open();
+        f.hooks.proof = signedInAfterHuman(f);
         const c = credentialFixture(f, {outcome: reason});
-        try {
-            await assert.rejects(new HotelRecoveryPolicy(op, f.driver, c.credentials).run(async () => assert.fail()), {code});
-            assert.equal(humanWaits(f), 0); assert.equal(record(f)?.attemptId, c.ticket().ticket.id);
-        } finally {await op.close(true);}
+        try { await new HotelRecoveryPolicy(op, f.driver, c.credentials, invocation).run(async () => {}); }
+        finally {await op.close();}
+        assert.equal(humanWaits(f), 1); assert.equal(c.invokes(), 1); assert.equal(record(f)?.attemptId, c.ticket().ticket.id);
+        await noLayerLeft(f, invocation, c);
     });
 
-test('a missing signed worker stops before any reservation', async t => {
+test('a missing signed worker enters the human layer before any reservation', async t => {
     const f = await localFixture(t, 'hilton'), op = await f.open();
-    f.hooks.proof = async () => ({status: 'signed-out'});
+    f.hooks.proof = signedInAfterHuman(f);
     const c = credentialFixture(f, {prepare: async () => {throw new HotelError('CREDENTIAL_WORKER_UPDATE_REQUIRED');}});
-    try {
-        await assert.rejects(new HotelRecoveryPolicy(op, f.driver, c.credentials).run(async () => assert.fail()), {code: 'CREDENTIAL_WORKER_UPDATE_REQUIRED'});
-        assert.equal(c.invokes(), 0); assert.equal(record(f), undefined, 'an early failure spends no attempt');
-    } finally {await op.close(true);}
+    try { await new HotelRecoveryPolicy(op, f.driver, c.credentials).run(async () => {}); }
+    finally {await op.close();}
+    assert.equal(c.invokes(), 0); assert.equal(humanWaits(f), 1); assert.equal(record(f), undefined, 'an early unavailability spends no attempt');
 });
 
 for (const fault of ['lost-acknowledgment', 'timeout', 'cancelled'] as const) test(`accessor ${fault} preserves the reserved record and is never replayed`, async t => {
@@ -268,7 +287,7 @@ for (const fault of ['lost-acknowledgment', 'timeout', 'cancelled'] as const) te
     try {
         await assert.rejects(policy.run(async () => assert.fail()));
         await assert.rejects(policy.run(async () => assert.fail()), {code: 'effect-unknown'});
-        assert.equal(calls, 1); assert.ok(record(f));
+        assert.equal(calls, 1); assert.ok(record(f)); assert.equal(humanWaits(f), 0, 'an uncertain dispatch is terminal, not a sign-in need');
     } finally {await op.close(true);}
 });
 
@@ -289,31 +308,12 @@ for (const fault of ['timeout', 'cancelled'] as const) test(`a pending accessor 
         assert.equal(signal?.aborted, true);
         const reserved = record(f);
         release(); await new Promise(resolve => setImmediate(resolve));
-        assert.deepEqual(record(f), reserved); assert.equal(f.events.filter(event => event === 'proof').length, 1);
+        assert.deepEqual(record(f), reserved); assert.equal(f.events.filter(event => event === 'proof').length, 1); assert.equal(humanWaits(f), 0);
     } finally {await op.close(true);}
 });
 
-// Case 4: explicit login is the sole interval exception, still one saved attempt.
-for (const source of sources) test(`${source} explicit login on an authenticated session is a no-op on attempt state`, async t => {
-    const f = await localFixture(t, source); await f.suppress();
-    const before = stateBytes(f.directory), op = await f.open();
-    try { await new HotelRecoveryPolicy(op, f.driver, forbidden, 'login').run(async () => {}); assert.equal(humanWaits(f), 0); assert.deepEqual(stateBytes(f.directory), before); }
-    finally {await op.close();}
-});
-
-for (const source of sources) test(`${source} explicit login reserves one attempt inside the interval and starts a new one`, async t => {
-    const f = await localFixture(t, source); await f.suppress();
-    const old = record(f)!, op = await f.open(); let reads = 0;
-    f.hooks.proof = async (operation, salt) => ++reads === 1 ? {status: 'signed-out'} : f.authenticated(operation, salt);
-    const c = credentialFixture(f);
-    try {
-        await new HotelRecoveryPolicy(op, f.driver, c.credentials, 'login').run(async () => {});
-        assert.equal(c.invokes(), 1); assert.equal(humanWaits(f), 0);
-        assert.notEqual(record(f)!.attemptId, old.attemptId); assert.ok(record(f)!.attemptedAt >= old.attemptedAt);
-    } finally {await op.close();}
-});
-
-const loginFallbacks = {
+// Case 4: every failed saved branch continues into the bounded human sign-in, for every command.
+const humanFallbacks = {
     'rejected proof': {proof: 'signed-out', modify: undefined, outcome: undefined},
     'unknown proof': {proof: 'unavailable', modify: undefined, outcome: undefined},
     'not-submitted': {proof: 'signed-out', modify: (r: SubmissionReceipt) => ({...r, mechanical: 'not-submitted'}), outcome: undefined},
@@ -321,35 +321,20 @@ const loginFallbacks = {
     'invalid receipt': {proof: 'signed-out', modify: (r: SubmissionReceipt) => ({...r, ticketId: '9'.repeat(32)}), outcome: undefined},
     'credentials unavailable after reservation': {proof: 'signed-out', modify: undefined, outcome: 'vault-locked'},
 } as const;
-for (const [name, fault] of Object.entries(loginFallbacks)) test(`explicit login after ${name} continues into the bounded human sign-in; no second saved attempt`, async t => {
-    const f = await localFixture(t, 'hilton'), op = await f.open(); let reads = 0, waited = false;
-    f.hooks.event = async event => {if (event === 'human.wait') waited = true;};
-    f.hooks.proof = async (operation, salt) => {reads++; return waited ? f.authenticated(operation, salt) : reads === 1 ? {status: 'signed-out'} : {status: fault.proof};};
+for (const [name, fault] of Object.entries(humanFallbacks)) test(`after ${name} the command continues into the bounded human sign-in; no second saved attempt`, async t => {
+    const f = await localFixture(t, 'hilton'), invocation = new InvocationAuth(), op = await f.open(); let reads = 0, work = 0;
+    f.hooks.proof = async (operation, salt) => {reads++; return humanWaits(f) ? f.authenticated(operation, salt) : reads === 1 ? {status: 'signed-out'} : {status: fault.proof};};
     const c = credentialFixture(f, {modify: fault.modify, outcome: fault.outcome});
-    try {
-        await new HotelRecoveryPolicy(op, f.driver, c.credentials, 'login').run(async () => {});
-        assert.equal(c.invokes(), 1); assert.equal(humanWaits(f), 1);
-        assert.equal(record(f)?.attemptId, c.ticket().ticket.id, 'the human sign-in preserves the timestamp');
-    } finally {await op.close();}
-});
-
-for (const first of ['unavailable', 'context-changed'] as const) test(`explicit login with an initial ${first} proof uses the human sign-in without a saved attempt`, async t => {
-    const f = await localFixture(t, 'ihg'), op = await f.open(); let reads = 0;
-    f.hooks.proof = async (operation, salt) => ++reads === 1 ? {status: first} : f.authenticated(operation, salt);
-    try { await new HotelRecoveryPolicy(op, f.driver, forbidden, 'login').run(async () => {}); assert.equal(humanWaits(f), 1); assert.equal(record(f), undefined); }
+    try { await new HotelRecoveryPolicy(op, f.driver, c.credentials, invocation).run(async () => {work++;}); }
     finally {await op.close();}
+    assert.equal(c.invokes(), 1); assert.equal(humanWaits(f), 1); assert.equal(work, 1);
+    assert.equal(record(f)?.attemptId, c.ticket().ticket.id, 'the human sign-in preserves the record');
+    await noLayerLeft(f, invocation, c);
 });
 
-test('explicit login without a signed worker uses the human sign-in with nothing reserved', async t => {
-    const f = await localFixture(t, 'marriott'), op = await f.open(); let reads = 0;
-    f.hooks.proof = async (operation, salt) => ++reads === 1 ? {status: 'signed-out'} : f.authenticated(operation, salt);
-    const c = credentialFixture(f, {prepare: async () => {throw new HotelError('CREDENTIAL_WORKER_UPDATE_REQUIRED');}});
-    try { await new HotelRecoveryPolicy(op, f.driver, c.credentials, 'login').run(async () => {}); assert.equal(c.invokes(), 0); assert.equal(humanWaits(f), 1); assert.equal(record(f), undefined); }
-    finally {await op.close();}
-});
-
-for (const fault of ['human-timeout', 'cancel', 'cleanup'] as const) test(`explicit login ${fault} stays terminal and never grants another submission`, async t => {
-    const f = await localFixture(t, 'ihg'), controller = new AbortController(), op = await f.open({signal: controller.signal}); let reads = 0;
+// Case 5: human lifecycle failures stay terminal and are latched for the invocation.
+for (const fault of ['human-timeout', 'cancel', 'cleanup'] as const) test(`human ${fault} stays terminal and never grants another submission or wait`, async t => {
+    const f = await localFixture(t, 'ihg'), invocation = new InvocationAuth(), controller = new AbortController(), op = await f.open({signal: controller.signal}); let reads = 0;
     f.hooks.proof = async (operation, salt) => ++reads <= 2 ? {status: 'signed-out'} : f.authenticated(operation, salt);
     f.hooks.event = async event => {
         if (event === 'human.wait' && fault === 'human-timeout') throw new ConnectorError('timeout');
@@ -357,29 +342,37 @@ for (const fault of ['human-timeout', 'cancel', 'cleanup'] as const) test(`expli
         if (event === 'settle' && fault === 'cleanup') throw new ConnectorError('cleanup-unconfirmed');
     };
     const c = credentialFixture(f);
+    let failure: unknown;
     try {
-        await assert.rejects(new HotelRecoveryPolicy(op, f.driver, c.credentials, 'login').run(async () => assert.fail()), {code: {'human-timeout': 'timeout', cancel: 'cancelled', cleanup: 'cleanup-unconfirmed'}[fault]});
-        assert.equal(c.invokes(), 1); assert.ok(record(f));
+        failure = await rejection(new HotelRecoveryPolicy(op, f.driver, c.credentials, invocation).run(async () => assert.fail()));
+        assert.equal((failure as ConnectorError).code, {'human-timeout': 'timeout', cancel: 'cancelled', cleanup: 'cleanup-unconfirmed'}[fault]);
+        assert.equal(c.invokes(), 1); assert.equal(humanWaits(f), 1); assert.ok(record(f));
     } finally {await op.close(true);}
+    f.hooks.event = undefined;
+    const next = await f.open();
+    try { await assert.rejects(new HotelRecoveryPolicy(next, f.driver, c.credentials, invocation).run(async () => assert.fail()), error => error === failure); }
+    finally {await next.close(true);}
+    assert.equal(c.invokes(), 1); assert.equal(humanWaits(f), 1);
 });
 
 // N3: the connector refuses to present a Marriott sign-in tab that already left its page; only a
 // fresh proof decides. For Hilton and IHG a refused presentation stays terminal.
 for (const [after, code] of [['authenticated', undefined], ['signed-out', 'SESSION_UNKNOWN'], ['unavailable', 'SESSION_UNKNOWN']] as const)
-    test(`Marriott explicit login with a refused presentation re-proves: ${after}`, async t => {
+    test(`Marriott with a refused presentation re-proves: ${after}`, async t => {
         const f = await localFixture(t, 'marriott'), op = await f.open(); let reads = 0, work = 0;
         f.hooks.proof = async (operation, salt) => ++reads === 1 ? {status: 'unavailable'} : after === 'authenticated' ? f.authenticated(operation, salt) : {status: after};
         f.hooks.event = async event => {if (event === 'human.wait') throw new ConnectorError('unauthorized-action');};
         try {
-            const run = new HotelRecoveryPolicy(op, f.driver, forbidden, 'login').run(async () => {work++;});
+            const run = new HotelRecoveryPolicy(op, f.driver, forbidden).run(async () => {work++;});
             if (code) { await assert.rejects(run, {code}); assert.equal(work, 0); } else { await run; assert.equal(work, 1); }
+            assert.equal(reads, after === 'authenticated' ? 3 : 2);
         } finally {await op.close(true);}
     });
-for (const source of ['hilton', 'ihg'] as const) test(`${source} explicit login with a refused presentation stays terminal`, async t => {
+for (const source of ['hilton', 'ihg'] as const) test(`${source} with a refused presentation stays terminal`, async t => {
     const f = await localFixture(t, source), op = await f.open(); let reads = 0;
     f.hooks.proof = async (operation, salt) => ++reads === 1 ? {status: 'unavailable'} : f.authenticated(operation, salt);
     f.hooks.event = async event => {if (event === 'human.wait') throw new ConnectorError('unauthorized-action');};
-    try { await assert.rejects(new HotelRecoveryPolicy(op, f.driver, forbidden, 'login').run(async () => assert.fail()), {code: 'unauthorized-action'}); assert.equal(reads, 1); }
+    try { await assert.rejects(new HotelRecoveryPolicy(op, f.driver, forbidden).run(async () => assert.fail()), {code: 'unauthorized-action'}); assert.equal(reads, 1); }
     finally {await op.close(true);}
 });
 
@@ -411,50 +404,46 @@ test('Ruling 6 synthetic upgrade -> rollback -> re-upgrade preserves installatio
     } finally {await second.close(); await first.close(true).catch(() => undefined);}
 });
 
-// Case 7 (first-read wiring): the ordinary state read imports legacy marker history once,
-// under the profile locks, and leaves every legacy file untouched.
+// Case 7: current state reads never open, import or modify retired legacy markers.
 const markerFiles = {
     hilton: [['.hotel-browser-bridge/recovery-suppression.json', {version: 1, source: 'hilton', profile: 'transport', extensionId: 'x', bindingFingerprint: 'f', reason: 'password-effect-unknown'}]],
     ihg: [['.ihg-recovery-suppression.json', {version: 1, source: 'ihg', profile: 'personal', connectionDigest: 'c', installationId: 'd', bindingFingerprint: 'f', reason: 'password-effect-unknown'}]],
     marriott: [['.marriott-recovery-suppression.json', {version: 1, source: 'marriott', profile: 'personal', transport: {}, bindingFingerprint: 'f', reason: 'password-effect-unknown'}],
         ['.marriott-bootstrap-suppression.json', {version: 1, source: 'marriott', profile: 'personal', transport: {}, extensionId: 'x', salt: 's', stateFingerprint: 'f', reason: 'password-effect-unknown'}]],
 } as const;
-for (const source of sources) for (const bound of [true, false]) test(`${source} ${bound ? 'with a legacy binding' : 'without a binding'}: the first state read imports the latest legacy marker once and leaves legacy files inert`, async t => {
+for (const source of sources) for (const bound of [true, false]) test(`${source} ${bound ? 'with a legacy binding' : 'without a binding'}: retired legacy markers are never imported and impose no hold`, async t => {
     const f = await localFixture(t, source, {bound}), base = Date.now() - 1000;
     markerFiles[source].forEach(([file, marker], index) => fs.writeFileSync(path.join(f.directory, file), JSON.stringify({...marker, createdAt: base + index}) + '\n', {mode: 0o600}));
     const legacy = stateBytes(f.directory);
-    const first = await f.state.snapshot();
-    assert.equal(first.attempt?.attemptedAt, base + markerFiles[source].length - 1, 'the maximum legacy timestamp');
-    const imported = record(f);
-    assert.deepEqual((await f.state.snapshot()).attempt, imported, 'idempotent: no re-import');
+    assert.equal((await f.state.snapshot()).attempt, undefined, 'no synthetic record from a marker');
+    assert.deepEqual(stateBytes(f.directory), legacy, 'a state read writes nothing');
+    const op = await f.open(); let reads = 0;
+    f.hooks.proof = async (operation, salt) => ++reads === 1 ? {status: 'signed-out'} : f.authenticated(operation, salt);
+    const c = credentialFixture(f);
+    try { await new HotelRecoveryPolicy(op, f.driver, c.credentials).run(async () => {}); }
+    finally {await op.close();}
+    assert.equal(c.invokes(), 1, 'the recent marker imposes no hold');
     const after = stateBytes(f.directory);
     for (const [file, bytes] of Object.entries(legacy)) assert.equal(after[file], bytes, file);
-    assert.deepEqual(Object.keys(after).filter(file => !(file in legacy)), [authAttemptName], 'the one new record is the only write');
-    // The imported history keeps the interval closed for automatic sign-in.
-    const op = await f.open(); f.hooks.proof = async () => ({status: 'signed-out'});
-    try { await assert.rejects(new HotelRecoveryPolicy(op, f.driver, forbidden).run(async () => assert.fail()), {code: 'CREDENTIAL_RECOVERY_SUPPRESSED'}); }
-    finally {await op.close(true);}
+    assert.deepEqual(Object.keys(after).filter(file => !(file in legacy)), [authAttemptName], 'the real reservation is the only write');
 });
-for (const source of sources) test(`${source}: no legacy marker creates no record; an existing record is authoritative over later markers`, async t => {
+for (const source of sources) test(`${source}: an existing record is preserved over later markers and malformed legacy contents`, async t => {
     const f = await localFixture(t, source);
     await f.state.snapshot();
-    assert.equal(record(f), undefined, 'a binding alone creates no synthetic cooldown');
+    assert.equal(record(f), undefined, 'a binding alone creates no record');
     const reserved = (await f.suppress()).attempt;
     const [file, marker] = markerFiles[source][0]!;
     fs.writeFileSync(path.join(f.directory, file), JSON.stringify({...marker, createdAt: Date.now() + 60000}) + '\n', {mode: 0o600});
     assert.deepEqual((await f.state.snapshot()).attempt, reserved);
-});
-test('an unrecognized but readable legacy marker counts as an attempt at first read', async t => {
-    const f = await localFixture(t, 'ihg'), now = Date.now();
-    fs.writeFileSync(path.join(f.directory, '.ihg-recovery-suppression.json'), '{"version": 9}\n', {mode: 0o600});
-    const attempt = (await f.state.snapshot()).attempt!;
-    assert.ok(attempt.attemptedAt >= now);
+    fs.writeFileSync(path.join(f.directory, file), '{"version": 9', {mode: 0o644});
+    assert.deepEqual((await f.state.snapshot()).attempt, reserved, 'a malformed, unsafe legacy file is never opened');
+    assert.equal(fs.readFileSync(path.join(f.directory, file), 'utf8'), '{"version": 9');
 });
 
-// Review cea6f21 [P1]: a challenge the driver throws, or a failed saved branch, hands explicit
-// login over to the bounded human sign-in; ordinary commands keep the plain stop.
-for (const phase of ['initial', 'after-submission'] as const) for (const mode of ['login', 'session-first'] as const)
-    test(`a ${phase} verification error ${mode === 'login' ? 'enters the human sign-in in explicit login' : 'stops an ordinary command'}`, async t => {
+// Review cea6f21 [P1]: a challenge the driver throws, or a failed saved branch, hands every command
+// over to the bounded human sign-in.
+for (const phase of ['initial', 'after-submission'] as const)
+    test(`a ${phase} verification error enters the human sign-in`, async t => {
         const f = await localFixture(t, 'hilton'), op = await f.open(); let proofs = 0;
         f.hooks.proof = async (operation, salt) => {
             if (phase === 'after-submission' && ++proofs === 1) return {status: 'signed-out'};
@@ -463,24 +452,20 @@ for (const phase of ['initial', 'after-submission'] as const) for (const mode of
         };
         const c = credentialFixture(f);
         try {
-            const run = new HotelRecoveryPolicy(op, f.driver, c.credentials, mode).run(async () => {});
-            if (mode === 'login') { await run; assert.equal(humanWaits(f), 1); }
-            else { await assert.rejects(run, {code: 'VERIFICATION_REQUIRED'}); assert.equal(humanWaits(f), 0); }
-            assert.equal(c.invokes(), phase === 'after-submission' ? 1 : 0);
+            await new HotelRecoveryPolicy(op, f.driver, c.credentials).run(async () => {});
+            assert.equal(humanWaits(f), 1);
+            assert.equal(c.invokes(), phase === 'after-submission' ? 1 : 0, 'a challenge is never saved eligibility');
             assert.equal(!!record(f), phase === 'after-submission');
         } finally {await op.close(true);}
     });
-for (const mode of ['login', 'session-first'] as const) test(`an invoke-stage receipt-invalid ${mode === 'login' ? 'continues to the human sign-in in explicit login' : 'stops an ordinary command'}, keeping the record`, async t => {
+test('an invoke-stage receipt-invalid continues to the human sign-in, keeping the record', async t => {
     const f = await localFixture(t, 'hilton'), op = await f.open(); let invokes = 0;
-    f.hooks.proof = async (operation, salt) => f.events.includes('human.wait') ? f.authenticated(operation, salt) : {status: 'signed-out'};
+    f.hooks.proof = signedInAfterHuman(f);
     const credentials: CredentialRecovery = {...forbidden, invoke: async () => {invokes++; throw new ConnectorError('receipt-invalid');}};
-    try {
-        const run = new HotelRecoveryPolicy(op, f.driver, credentials, mode).run(async () => {});
-        if (mode === 'login') { await run; assert.equal(humanWaits(f), 1); } else { await assert.rejects(run, {code: 'receipt-invalid'}); assert.equal(humanWaits(f), 0); }
-        assert.equal(invokes, 1); assert.ok(record(f));
-    } finally {await op.close(true);}
+    try { await new HotelRecoveryPolicy(op, f.driver, credentials).run(async () => {}); assert.equal(humanWaits(f), 1); assert.equal(invokes, 1); assert.ok(record(f)); }
+    finally {await op.close(true);}
 });
-test('the real sealed adapter: an accessor-invalid result in explicit login continues to the human sign-in with the record preserved', async t => {
+test('the real sealed adapter: an accessor-invalid result continues to the human sign-in with the record preserved', async t => {
     const {connectorCredentials} = await import('../src/credentials.js');
     const {paired} = await import('../../credential-worker/test/fixtures/hotel-channel.js');
     const {fileIdentityStore} = await import('../../credential-worker/src/hotel-credential-channel/store.js');
@@ -488,23 +473,87 @@ test('the real sealed adapter: an accessor-invalid result in explicit login cont
     const pinDirectory = path.join(f.root, 'pins'); fs.mkdirSync(pinDirectory, {mode: 0o700});
     const store = fileIdentityStore(pinDirectory); await store.writeIdentity(p.w.local); await store.writePin(p.worker.pin!);
     let invokes = 0;
-    f.hooks.proof = async (operation, salt) => f.events.includes('human.wait') ? f.authenticated(operation, salt) : {status: 'signed-out'};
+    f.hooks.proof = signedInAfterHuman(f);
     const credentials = await connectorCredentials({operation: op, directory: f.directory, pinDirectory, document: async () => ({kind: 'document', id: randomHex()}), invokeAccessor: async () => {invokes++; return 'accessor-invalid';}});
-    try { await new HotelRecoveryPolicy(op, f.driver, credentials, 'login').run(async () => {}); }
+    try { await new HotelRecoveryPolicy(op, f.driver, credentials).run(async () => {}); }
     finally {await op.close(true);}
     assert.equal(invokes, 1); assert.equal(humanWaits(f), 1); assert.ok(record(f));
 });
 
-// Review cea6f21 [P2]: an accepted receipt with an unknown mechanical outcome is terminal for an
-// ordinary command even when the session later reads as signed in; explicit login waits for the human.
-for (const mode of ['session-first', 'login'] as const) test(`an unknown signed receipt ${mode === 'login' ? 'hands explicit login to the human sign-in' : 'stops an ordinary command before any proof or work'}`, async t => {
+// Review cea6f21 [P2]: an accepted receipt with an unknown mechanical outcome goes directly to the
+// human sign-in; no automatic observation in between can erase that boundary.
+test('an unknown signed receipt goes directly to the human sign-in, never a proof first', async t => {
     const f = await localFixture(t, 'hilton'), op = await f.open(); let reads = 0, work = 0;
     f.hooks.proof = async (operation, salt) => ++reads === 1 ? {status: 'signed-out'} : f.authenticated(operation, salt);
     const c = credentialFixture(f, {modify: r => ({...r, mechanical: 'unknown'})});
     try {
-        const run = new HotelRecoveryPolicy(op, f.driver, c.credentials, mode).run(async () => {work++;});
-        if (mode === 'session-first') { await assert.rejects(run, {code: 'LOGIN_UNCONFIRMED'}); assert.equal(work, 0); assert.equal(reads, 1); assert.equal(humanWaits(f), 0); }
-        else { await run; assert.equal(work, 1); assert.equal(humanWaits(f), 1); }
+        await new HotelRecoveryPolicy(op, f.driver, c.credentials).run(async () => {work++;});
+        assert.equal(work, 1); assert.equal(humanWaits(f), 1); assert.equal(reads, 3, 'initial, post-wait and final proofs only');
+        assert.ok(f.events.indexOf('human.wait') < f.events.lastIndexOf('proof'));
         assert.equal(c.invokes(), 1); assert.equal(record(f)?.attemptId, c.ticket().ticket.id);
     } finally {await op.close(true);}
 });
+
+test('terminal provider refusal is not converted into human fallback', async t => {
+    const f = await localFixture(t, 'ihg'), op = await f.open();
+    f.hooks.proof = async () => { throw new HotelError('ACCESS_DENIED'); };
+    try { await assert.rejects(new HotelRecoveryPolicy(op, f.driver, undefined).run(async () => assert.fail()), {code: 'ACCESS_DENIED'}); }
+    finally { await op.close(true); }
+    assert.equal(humanWaits(f), 0);
+});
+
+test('a failed auth sequence is latched for later stays in the same invocation', async t => {
+    const f = await localFixture(t, 'hilton'), invocation = new InvocationAuth(), first = await f.open();
+    f.hooks.proof = async () => ({status: 'unavailable'});
+    let failure: unknown;
+    try { failure = await new HotelRecoveryPolicy(first, f.driver, undefined, invocation).run(async () => assert.fail()).catch(error => error); }
+    finally { await first.close(true); }
+    assert.ok(failure instanceof HotelError || failure instanceof ConnectorError); assert.equal(humanWaits(f), 1);
+    const second = await f.open();
+    try { await assert.rejects(new HotelRecoveryPolicy(second, f.driver, undefined, invocation).run(async () => assert.fail()), error => error === failure); }
+    finally { await second.close(true); }
+    assert.equal(humanWaits(f), 1);
+});
+
+// F1: an auth-stage network or site error at the initial proof is latched like any other
+// failed sequence, under a shared search and under exclusive authentication alike.
+for (const purpose of ['search', 'authentication'] as const) for (const code of ['NETWORK_ERROR', 'SITE_CHANGED'] as const)
+    test(`an initial-proof ${code} under ${purpose} is latched: the next stay stops with the same error and no proof`, async t => {
+        const f = await localFixture(t, 'ihg'), invocation = new InvocationAuth(), first = await f.open({purpose});
+        let proofs = 0;
+        f.hooks.proof = async (operation, salt) => ++proofs === 1 ? (() => { throw new HotelError(code); })() : f.authenticated(operation, salt);
+        let failure: unknown;
+        try { failure = await new HotelRecoveryPolicy(first, f.driver, undefined, invocation).run(async () => assert.fail()).catch(error => error); }
+        finally { await first.close(true); }
+        assert.ok(failure instanceof HotelError); assert.equal(failure.code, code);
+        const second = await f.open();
+        try { await assert.rejects(new HotelRecoveryPolicy(second, f.driver, undefined, invocation).run(async () => assert.fail()), error => error === failure); }
+        finally { await second.close(true); }
+        assert.equal(proofs, 1); assert.equal(humanWaits(f), 0); assert.equal(record(f), undefined);
+    });
+
+// F5: once the one human fallback is spent no layer remains; the target stops with the fixed
+// outcome of the fresh evidence that needed recovery, never a malformed-response class.
+for (const [evidence, code] of [['signed-out', 'SIGNED_OUT'], ['unavailable', 'SESSION_UNKNOWN'], ['challenge', 'VERIFICATION_REQUIRED']] as const)
+    test(`a spent human slot stops a later ${evidence} stay with ${code}, and that outcome is latched`, async t => {
+        const f = await localFixture(t, 'ihg'), invocation = new InvocationAuth(), first = await f.open(); let stay = 1;
+        f.hooks.proof = async (operation, salt) => {
+            if (stay === 1) return f.events.includes('human.wait') ? f.authenticated(operation, salt) : {status: 'unavailable'};
+            if (evidence === 'challenge') throw new HotelError('VERIFICATION_REQUIRED');
+            return {status: evidence};
+        };
+        try { await new HotelRecoveryPolicy(first, f.driver, undefined, invocation).run(async () => undefined); }
+        finally { await first.close(); }
+        assert.equal(humanWaits(f), 1);
+        stay = 2;
+        const saved = credentialFixture(f), second = await f.open();
+        let failure: unknown;
+        try { failure = await new HotelRecoveryPolicy(second, f.driver, saved.credentials, invocation).run(async () => assert.fail()).catch(error => error); }
+        finally { await second.close(true); }
+        assert.ok(failure instanceof HotelError); assert.equal(failure.code, code);
+        assert.equal(saved.invokes(), 0, 'entering the human layer closed the saved layer'); assert.equal(saved.prepared(), 0, 'no worker check or credential document');
+        assert.equal(humanWaits(f), 1); assert.equal(record(f), undefined);
+        const third = await f.open();
+        try { await assert.rejects(new HotelRecoveryPolicy(third, f.driver, saved.credentials, invocation).run(async () => assert.fail()), error => error === failure); }
+        finally { await third.close(true); }
+    });

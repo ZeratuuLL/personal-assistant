@@ -36,8 +36,8 @@ async function run(source: Source, record: Record, legacy: boolean) {
         if (source === 'ihg') fs.writeFileSync(path.join(directory, '.ihg-ordinary-route.json'), JSON.stringify({version: 1, source: 'ihg', profile, transport: {source: 'hilton', profile: 'transport'}, connectionDigest: ihgState.fingerprint(connection)}) + '\n', {mode: 0o600});
         if (source === 'marriott') fs.writeFileSync(path.join(directory, '.marriott-public-route.json'), JSON.stringify({version: 1, source: 'marriott', profile, transport: {source: 'hilton', profile: 'transport'}}) + '\n', {mode: 0o600});
         const dispatched = {...ticket(), provider: source};
-        if (record === 'exact') authAttemptState.reserveAuthAttempt(directory, source, profile, undefined, dispatched.ticket.id, {explicitLogin: true});
-        if (record === 'other-id') authAttemptState.reserveAuthAttempt(directory, source, profile, undefined, randomHex(), {explicitLogin: true});
+        if (record === 'exact') authAttemptState.reserveAuthAttempt(directory, source, profile, undefined, dispatched.ticket.id);
+        if (record === 'other-id') authAttemptState.reserveAuthAttempt(directory, source, profile, undefined, randomHex());
         if (record === 'malformed') fs.writeFileSync(path.join(directory, authAttemptName), '{"version":1}\n', {mode: 0o600});
         if (record === 'other-profile') fs.writeFileSync(path.join(directory, authAttemptName), JSON.stringify({version: 1, source, profile: 'other', attemptId: dispatched.ticket.id, attemptedAt: Date.now()}) + '\n', {mode: 0o600});
         // Legacy markers written after the record: the record is authoritative and never re-imported.

@@ -20,8 +20,7 @@ its single shared target/transport lock once. Route selection happens under the
 target lock; all state is reread under both locks. No transaction accepts a browser
 or asynchronous work callback. Snapshots include the connection, route, discovery
 and the common attempt record (`.hotel-auth-attempt.json`, `hotel-state/src/auth-attempt.ts`);
-account-binding files are never read. The first read imports legacy suppression
-marker history into the common record once and leaves the old markers inert.
+account-binding and retired suppression files are never read or imported.
 Admission, human waits, accessor invocation and provider work run outside the locks,
 followed by revalidation. Device tokens, snapshots, resume proofs and retained
 references are private; never add them to a result, log or checkout. State paths
@@ -30,23 +29,19 @@ inside checkouts, including symlinked paths, fail before profile creation.
 `HotelRecoveryPolicy.run` is the profile-session policy. A fresh proof says only that
 the profile's Chrome state is signed in; drivers return `{status, owner, capturedAt}`
 and no provider member, digest or candidate. Any authenticated session is usable,
-also while the attempt interval is closed, and the final proof may describe a
-different member than the first. A shared `search` operation that sees validated
-signed-out evidence throws `InitialSignedOut`; `connector-run.ts` closes it with
+and the final proof may describe a different member than the first. A shared
+`search` operation that cannot positively authenticate throws `InitialRecovery`; `connector-run.ts` closes it with
 confirmed cleanup and reopens the command once as an exclusive `authentication`
 operation within the original deadline (an unconfirmed cleanup is terminal). Under
 authentication, positive signed-out evidence (for Marriott, D1 `page-login` is one)
-permits one saved-password attempt when no record exists or six hours have passed:
+permits one saved-password attempt for the invocation:
 the credential document and signed worker are prepared, then
 `LocalHotelOperation.reserveAttempt` atomically writes the record with the ticket ID
 and flushes it before dispatch. The record is never cleared, refunded or extended:
 not by success, cache hits, `--refresh`, setup or enrollment. Unknown or changed
-context is never credential eligibility. Ordinary commands stop on anything but an
-authenticated proof after their one attempt (`LOGIN_UNCONFIRMED`, or the specific
-Keychain reason) and never wait for a human. Explicit `auth login` (`mode: 'login'`)
-may reserve inside the interval, still only once; after a failed or unclear attempt,
-an initial unknown state or unavailable credentials it continues into the bounded
-human sign-in, and only a fresh proof after it decides. Cancellation, deadline,
+context is never credential eligibility and enters the human layer directly. Every
+live command, including `auth login`, uses the same bounded human fallback after an
+unavailable or failed saved branch, and only a fresh proof after it decides. Cancellation, deadline,
 ownership and cleanup failures stay terminal. Account-resource cleanup must succeed
 before original work and before publishing. Retrieval and final-proof errors cannot
 reopen recovery. Historical cache results are never session observations. The client
@@ -96,10 +91,10 @@ Integration points:
   provider results; throw fixed errors for malformed, denied or transport failures.
   Release captures at their last consumer. Implement owned `humanTab` and confirmed
   `settle`.
-- **Commands:** `connector-run.ts` routes search/compare and `auth check|setup|attach`
-  through the session-first policy and `auth login` through `mode: 'login'`. Supply all
+- **Commands:** `connector-run.ts` routes search/compare and `auth check|setup|attach|login`
+  through the same three-layer policy. Supply all
   required methods up front so incompatibility fails before browser admission. The
-  Hilton historical cache runs before admission and is never conditioned on the record.
+  Hilton historical cache is read only inside authenticated work and retains its original capture time.
 
 Run the synthetic policy, locking, deadline and receipt tests with:
 
