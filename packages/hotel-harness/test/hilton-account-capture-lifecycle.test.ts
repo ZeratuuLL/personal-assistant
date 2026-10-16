@@ -113,7 +113,8 @@ test('non-pending parity: outcomes, method sequences and pauses match the baseli
     // Baseline rows recorded by the reviews (b1-r review-label-parity.json, baseline d20e9f2).
     const baseline: Record<string, {scenario: Scenario; result: string; calls: string; pauses: number[]}> = {
         sdk_in: {scenario: {}, result: 'authenticated', calls: 'tab.create:hilton.home tab.wait:interactive sdk.read:hilton.session tab.state tab.close', pauses: []},
-        sdk_out: {scenario: {signedIn: false}, result: 'signed-out', calls: 'tab.create:hilton.home tab.wait:interactive sdk.read:hilton.session tab.state document.probe sdk.read:hilton.session tab.state document.probe sdk.read:hilton.session tab.state tab.close', pauses: [1500, 3000]},
+        // Live 4.2 fix: one completeness tab.state before the counted samples (already complete here).
+        sdk_out: {scenario: {signedIn: false}, result: 'signed-out', calls: 'tab.create:hilton.home tab.wait:interactive sdk.read:hilton.session tab.state tab.state document.probe sdk.read:hilton.session tab.state document.probe sdk.read:hilton.session tab.state tab.close', pauses: [1500, 3000]},
         native_in: {scenario: {native: true}, result: 'authenticated', calls: 'tab.create:hilton.home tab.wait:interactive sdk.read:hilton.session sdk.read:hilton.configuration sdk.read:hilton.native-metadata fetch.read:hilton.guest tab.state tab.close', pauses: []},
         denied: {scenario: {heading: 'Access Denied'}, result: 'ACCESS_DENIED', calls: 'tab.create:hilton.home tab.wait:interactive sdk.read:hilton.session tab.state tab.close', pauses: []},
         native_mismatch: {scenario: {native: true, onGuest: () => ({data: {guest: {guestId: '999999999999', hhonors: {hhonorsNumber: member}}}})}, result: 'SITE_CHANGED', calls: 'tab.create:hilton.home tab.wait:interactive sdk.read:hilton.session sdk.read:hilton.configuration sdk.read:hilton.native-metadata fetch.read:hilton.guest tab.close', pauses: []},
@@ -420,4 +421,60 @@ test('a final proof failure never recovers; pre-existing marker bytes survive an
         assert.deepEqual(await h.attempt(), before, `${ending}: marker bytes unchanged`);
         assert.equal(run.counted.invocations, 0);
     }
+});
+
+// ---- Hilton-proof review P1: a timed-out final tab.state never erases an observed stop condition ----
+
+/** The policy over the Hilton page model. `stage` mutates the page before a call (by method and its
+ * running count) and may make that call time out with operation time remaining. */
+async function stopThenTimeout(t: TestContext, scenario: Scenario, stage: (method: string, count: number, win: any) => 'timeout' | void) {
+    const counts = new Map<string, number>(), seen = {humanWaits: 0, loginShape: 0};
+    const h = await hiltonEntry(t, scenario, (method, params) => {
+        const count = (counts.get(method) ?? 0) + 1; counts.set(method, count);
+        if (method === 'human.wait') seen.humanWaits++;
+        if (method === 'document.probe' && params.facts.includes('login.shape')) seen.loginShape++;
+        const win = (h.pages as any).all.at(-1)?.win;
+        if (win && stage(method, count, win) === 'timeout') throw new ConnectorError('timeout');
+    });
+    const before = await h.attempt(), {counted, seams} = policySeams(h, h.connector.connect, undefined, false);
+    const result = await check(new HiltonAccountDriver({pause: async () => {}}), seams);
+    return {result, invocations: counted.invocations, reserved: JSON.stringify(await h.attempt()) !== JSON.stringify(before), seen};
+}
+const refusal = (then: 'signed-out' | 'authenticated') => (method: string, count: number, win: any) => {
+    if (method === 'tab.wait' && count === 1) win.document.body.insertAdjacentHTML('afterbegin', '<h1 id="refusal">Access Denied</h1>');
+    // The final document sample of the refused inspection times out; the refusal then disappears.
+    if (method === 'tab.state' && count === 1) {
+        win.document.getElementById('refusal').remove();
+        if (then === 'authenticated') win.eval(signedInSdk());
+        return 'timeout';
+    }
+};
+test('review P1: an SDK refusal followed by a final tab.state timeout stays terminal; a later signed-out page reserves nothing', async t => {
+    const run = await stopThenTimeout(t, {signedIn: false}, refusal('signed-out'));
+    assert.equal(run.result, 'ACCESS_DENIED');
+    assert.deepEqual([run.invocations, run.reserved, run.seen.humanWaits], [0, false, 0], 'no saved reservation, invocation or human wait');
+});
+test('review P1: an SDK refusal followed by a final tab.state timeout stays terminal; a later SDK positive does not authenticate', async t => {
+    const run = await stopThenTimeout(t, {signedIn: false}, refusal('authenticated'));
+    assert.equal(run.result, 'ACCESS_DENIED');
+    assert.deepEqual([run.invocations, run.reserved], [0, false]);
+});
+test('review P1: a login-sample challenge followed by a final tab.state timeout stays human; the saved layer is never reserved', async t => {
+    const run = await stopThenTimeout(t, {native: true, signedIn: false}, (method, count, win) => {
+        // Hilton's login application on the account route, no SDK and no native session.
+        if (method === 'tab.wait' && count === 1) { win.document.title = 'Hilton Honors Login'; win.document.body.insertAdjacentHTML('beforeend', '<script id="__NEXT_DATA__" type="application/json">{}</script><button type="button">Sign In</button>'); }
+        // The challenge appears after the native metadata read, before the login sample.
+        if (method === 'tab.state' && count === 1) win.document.body.insertAdjacentHTML('beforeend', '<input id="otp" type="text" autocomplete="one-time-code">');
+        // The final document sample times out; the challenge disappears and the SDK reads false with a password field.
+        if (method === 'tab.state' && count === 2) {
+            win.document.getElementById('otp').remove();
+            win.eval("window.authClient={getIsLoggedIn:()=>false};document.body.insertAdjacentHTML('beforeend','<input type=\"password\" aria-label=\"Password\">')");
+            return 'timeout';
+        }
+    });
+    assert.equal(run.seen.loginShape, 1, 'the login sample read the challenge');
+    assert.equal(run.invocations, 0, 'no saved invocation');
+    assert.equal(run.reserved, false, 'no saved reservation');
+    assert.equal(run.seen.humanWaits, 1, 'the challenge went to the human fallback');
+    assert.notEqual(run.result, 'verified');
 });

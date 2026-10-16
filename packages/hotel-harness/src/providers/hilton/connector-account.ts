@@ -100,6 +100,8 @@ export interface HiltonAccountOptions {
     windowMs?: number;
     /** How long the sign-in tab may take to render a settled login form (default 20 s). */
     loginFormMs?: number;
+    /** How long an SDK-false page may take to finish loading before its stability samples (default 30 s). */
+    documentCompleteMs?: number;
 }
 
 /** AccountDriver over the registered Hilton reads. It keeps one owned tab and
@@ -242,10 +244,35 @@ export class HiltonAccountDriver implements AccountDriver {
         this.delivered.push(observation.result);
         return observation;
     }
-    private async sample(op: HiltonOperation, document: DocumentHandle): Promise<'same' | 'changed'> {
-        const state = await op.call('tab.state', {tab: this.tab!});
+    /** Chrome's view of the owned tab, or undefined when this read-only call timed out before
+     * the operation deadline (observed live: a busy loading page). Not evidence either way. */
+    private async tabState(op: HiltonOperation, timeoutMs?: number): Promise<TabState | undefined> {
+        try { return await op.call('tab.state', {tab: this.tab!}, timeoutMs === undefined ? undefined : {timeoutMs}); }
+        catch (error) { if (error instanceof ConnectorError && error.code === 'timeout' && op.remaining() > 0) return undefined; throw error; }
+    }
+    private async sample(op: HiltonOperation, document: DocumentHandle): Promise<'same' | 'changed' | 'unsettled'> {
+        const state = await this.tabState(op);
+        if (!state) return 'unsettled';
         if (state.document && state.document.id !== document.id) this.note(trace => trace.replaced());
         return state.document?.id === document.id && state.ready !== 'loading' && state.ready !== 'unavailable' ? 'same' : 'changed';
+    }
+    /** Observed live: a signed-out account page reads SDK false while it is still loading, and
+     * stays loading past the counted samples. Wait, bounded, for Chrome to report the same
+     * document complete; this only delays the samples, which still require the complete document.
+     * Undefined when it completed; otherwise the pending stage (never signed-out evidence). */
+    private async documentComplete(op: HiltonOperation, document: DocumentHandle): Promise<HiltonInspection | undefined> {
+        const end = Math.min(op.deadline, Date.now() + (this.options.documentCompleteMs ?? 30000));
+        // Every call and pause is clamped to the local end, checked before each one.
+        for (;;) {
+            const left = end - Date.now();
+            if (left <= 0) return pending('sdk-false-document-incomplete');
+            const state = await this.tabState(op, Math.min(left, 2500));
+            if (state?.document && state.document.id !== document.id) { this.note(trace => trace.replaced()); return pending('document-changing'); }
+            if (state?.document && state.ready === 'complete') return undefined;
+            const wait = Math.min(500, end - Date.now());
+            if (wait <= 0) return pending('sdk-false-document-incomplete');
+            await this.pause(op, wait);
+        }
     }
     private async inspect(op: HiltonOperation, salt: string): Promise<HiltonInspection> {
         let nativeAttempted = false;
@@ -268,7 +295,7 @@ export class HiltonAccountDriver implements AccountDriver {
             }
             if (inspection.state === 'pending' && inspection.stage === 'sdk-missing-login-app') {
                 const sampleLogin = async (): Promise<HiltonInspection | {state: 'eligible'; shape: string}> => {
-                    if (await this.sample(op, document) === 'changed') return pending('document-changing');
+                    if (await this.sample(op, document) !== 'same') return pending('document-changing');
                     // Both settle before a failure is mapped, so a delivered read is always released with this inspection.
                     const settled = await Promise.allSettled([this.read(op, document, salt, 'hilton.session'), op.call('document.probe', {document, facts: ['login.shape', 'login.submit', 'login.settled']})] as const);
                     for (const outcome of settled) if (outcome.status === 'rejected') throw outcome.reason;
@@ -300,15 +327,18 @@ export class HiltonAccountDriver implements AccountDriver {
             if (inspection.state === 'signed-out' && (inspection.stage === 'sdk-false-password-field' || inspection.stage === 'sdk-false-signin-control')) {
                 const branch = inspection.stage;
                 const sampleFalse = async (): Promise<HiltonInspection> => {
-                    if (await this.sample(op, document) === 'changed') return pending('document-changing');
+                    if (await this.sample(op, document) !== 'same') return pending('document-changing');
                     const ready = await op.call('document.probe', {document, facts: ['document.ready']});
                     if (ready.facts.find(v => v.id === 'document.ready')?.value !== 'complete') return pending('sdk-false-document-incomplete');
                     const next = interpretSession(await this.read(op, document, salt, 'hilton.session'));
                     return next;
                 };
-                let stable = true;
                 this.note(trace => trace.enter('false-sample'));
-                for (const wait of [1500, 3000]) {
+                // Incomplete is not a branch change: wait for completeness before the counted samples.
+                const incomplete = await this.documentComplete(op, document);
+                let stable = !incomplete;
+                if (incomplete) inspection = incomplete;
+                else for (const wait of [1500, 3000]) {
                     await this.pause(op, wait);
                     const next = await sampleFalse();
                     if (next.state !== 'signed-out') { inspection = next; stable = false; break; }
@@ -317,7 +347,12 @@ export class HiltonAccountDriver implements AccountDriver {
                 if (stable) inspection = {state: 'signed-out', stage: branch === 'sdk-false-password-field' ? 'sdk-false-stable-password-field' : 'sdk-false-stable-signin-control'};
             }
             this.note(trace => trace.enter('document-sample'));
-            if (await this.sample(op, document) === 'changed') return changed();
+            const last = await this.sample(op, document);
+            // A timed-out final read confirms nothing: it discards only an unconfirmed signed-out or
+            // authenticated candidate. A challenge (human), a refusal or an error (terminal) seen on the
+            // pinned document is a stop condition and is kept, never erased by a later observation.
+            if (last === 'unsettled') return inspection.state === 'signed-out' || inspection.state === 'authenticated' ? pending('document-changing') : inspection;
+            if (last === 'changed') return changed();
             return inspection;
         } catch (error) {
             if (!(error instanceof ConnectorError)) throw error;
