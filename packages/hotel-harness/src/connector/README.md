@@ -6,7 +6,7 @@ run through them via `H/src/providers/connector-run.ts`; `auth reauthorize` and
 `browser activate` are gone. No module here installs, repairs, activates or replaces the
 connector: that is `npm run hotel-connector`.
 
-`LocalHotelOperation.open` reads the selected account's explicit route using the
+`LocalHotelOperation.open` reads the selected profile's explicit route using the
 existing codecs, negotiates required methods/capabilities, and uses N1's typed
 client. Different CLI logic versions share the same connector release/build.
 The absolute deadline includes admission and survives explicit reconnect. Calls
@@ -18,42 +18,52 @@ in a `finally` block. An unconfirmed cleanup is a failure, not a released lease.
 `LocalHotelState` uses short target-then-transport transactions. Hilton acquires
 its single shared target/transport lock once. Route selection happens under the
 target lock; all state is reread under both locks. No transaction accepts a browser
-or asynchronous work callback. Snapshots include the connection, route, binding
-and exact suppression marker bytes. Admission, human waits, accessor invocation
-and provider work run outside the locks, followed by revalidation. Device tokens,
-snapshots, resume proofs and retained references are private; never add them to a
-result, log or checkout. Existing JSON filenames, versions and binding calculations
-remain unchanged. State paths inside checkouts, including symlinked paths, fail
-before profile creation. Suppression is flushed to disk before dispatch.
+or asynchronous work callback. Snapshots include the connection, route, discovery
+and the common attempt record (`.hotel-auth-attempt.json`, `hotel-state/src/auth-attempt.ts`);
+account-binding files are never read. The first read imports legacy suppression
+marker history into the common record once and leaves the old markers inert.
+Admission, human waits, accessor invocation and provider work run outside the locks,
+followed by revalidation. Device tokens, snapshots, resume proofs and retained
+references are private; never add them to a result, log or checkout. State paths
+inside checkouts, including symlinked paths, fail before profile creation.
 
-`HotelRecoveryPolicy.run` checks fresh evidence first, tries saved credentials only
-for a validated signed-out outcome when suppression is absent (for Marriott, D1
-`page-login` is one), arming the attempt's own marker before dispatch, and otherwise
-uses the owned human sign-in tab. There is no submission opt-in flag. Explicit `manual` mode never invokes credentials.
-Suppressed requests accept fresh matching-account
-proof or a verified human completion, then execute their original work once.
-Suppression blocks saved credentials, not verification: an unbound suppressed
-Marriott profile whose fresh proof is authenticated goes straight to the binding
-consent; otherwise it uses the owned human sign-in first. Only
-`LocalHotelState.verified()` clears markers. Every new provider binding requires nonce-bound consent and a second
-matching proof. Existing bindings never silently change. Account-resource cleanup
-must succeed before binding publication or suppression clearance. Retrieval and
-final-proof errors cannot reopen recovery. Historical cache results are never
-account observations and cannot clear suppression.
+`HotelRecoveryPolicy.run` is the profile-session policy. A fresh proof says only that
+the profile's Chrome state is signed in; drivers return `{status, owner, capturedAt}`
+and no provider member, digest or candidate. Any authenticated session is usable,
+also while the attempt interval is closed, and the final proof may describe a
+different member than the first. A shared `search` operation that sees validated
+signed-out evidence throws `InitialSignedOut`; `connector-run.ts` closes it with
+confirmed cleanup and reopens the command once as an exclusive `authentication`
+operation within the original deadline (an unconfirmed cleanup is terminal). Under
+authentication, positive signed-out evidence (for Marriott, D1 `page-login` is one)
+permits one saved-password attempt when no record exists or six hours have passed:
+the credential document and signed worker are prepared, then
+`LocalHotelOperation.reserveAttempt` atomically writes the record with the ticket ID
+and flushes it before dispatch. The record is never cleared, refunded or extended:
+not by success, cache hits, `--refresh`, setup or enrollment. Unknown or changed
+context is never credential eligibility. Ordinary commands stop on anything but an
+authenticated proof after their one attempt (`LOGIN_UNCONFIRMED`, or the specific
+Keychain reason) and never wait for a human. Explicit `auth login` (`mode: 'login'`)
+may reserve inside the interval, still only once; after a failed or unclear attempt,
+an initial unknown state or unavailable credentials it continues into the bounded
+human sign-in, and only a fresh proof after it decides. Cancellation, deadline,
+ownership and cleanup failures stay terminal. Account-resource cleanup must succeed
+before original work and before publishing. Retrieval and final-proof errors cannot
+reopen recovery. Historical cache results are never session observations. The client
+never sends `consent.request` (it fails locally with `update-required`).
 
-Human observation uses one operation-wide 15-minute window, shared with consent
-and retained across reconnect. The CLI waits on an owned tab handle, not a fill
-pin or recognized form. Loading/unknown readiness and login reloads must remain
-human-usable in the N3/N5 implementation; completion still requires fresh proof.
+Human observation uses one operation-wide 15-minute window, retained across
+reconnect. The CLI waits on an owned tab handle, not a fill pin or recognized form.
+Loading/unknown readiness and login reloads must remain human-usable; completion
+still requires fresh proof.
 For Marriott only (Hilton/IHG keep a refused presentation terminal), when the connector refuses to present a sign-in tab that already left its sign-in
 page (before or during presentation, e.g. a signed-in browser's redirect), the
 policy proves afresh: an authenticated proof continues, anything else is
 `SESSION_UNKNOWN`, never `unauthorized-action` or `SIGNED_OUT`. A Marriott wait can also
 complete because the tab redirected while being presented, so a negative Marriott
 proof after a completed wait is `SESSION_UNKNOWN` too.
-Provider DOM observation and automatic submission mechanics remain the
-N3/N5/provider nodes' responsibility. Unbound Hilton/IHG profiles use human sign-in
-before consent because their preserved state formats have no bootstrap marker.
+Provider DOM observation and automatic submission mechanics remain the provider
+drivers' and credential channel's responsibility.
 
 `RetainedReference` carries N2's opaque IHG anchor reference, installation and
 epoch. Adoption consults the connector ledger; the transport epoch is not the ledger
@@ -70,30 +80,26 @@ across process restarts.
 
 Integration points:
 
-- **N5:** implement `CredentialRecovery.invoke` using the unchanged native accessor
-  ABI and N1's reserved-lane authorization for the same exclusive operation.
-  Tickets contain correlation only. Preserve the marker already armed by N4;
-  never clear it based on worker outcome. Implement `ReceiptAccess.take` as an
-  atomic durable single consumption and `verify` against authoritative pinned
-  endpoint identities. N4 validates exact operation/action/ticket/provider, pins,
-  timestamp, status and signature before using mechanics. All receipt failures
-  preserve suppression. Even `not-submitted` cannot authorize a second attempt.
-- **N6–N8:** implement `AccountDriver.prove` from N3's newly captured atomic
-  observations, preserving all provider identity/equality checks. Return missing
-  sessions only from validated provider results; throw fixed errors for malformed,
-  denied, mismatched or transport failures. Implement owned `humanTab` and confirmed
-  `settle`. IHG must supply the operation's one `installationId` (Ruling 6): the stored
-  64-hex `hotelInstallationIdV1`; there is no separate 32-hex namespace.
-- **N9:** supply authenticated discovery and preserve existing provider installation
-  identity. This framework neither migrates bindings nor invents an identity mapping.
-- **N10:** wire public session/account/search commands through this context, use
-  `purpose: 'binding'` for new accounts and exclusive authentication operations
-  for recovery, and remove the legacy `reauthorize*` command/provider surfaces.
-  Route explicit sign-in commands through the policy's `manual` mode.
-  Replace legacy provider recovery loops rather than nesting them. Historical
-  unsuppressed cache reuse may remain a separate path; suppressed requests must
-  pass this policy first. Original work and final proof run once. Supply all
-  required methods up front so incompatibility fails before browser admission.
+- **Credential channel:** `CredentialRecovery.prepare` resolves the owned credential
+  document (and the connector run checks the signed worker) before the reservation;
+  `invoke` uses the unchanged native accessor ABI and the reserved lane of the same
+  exclusive operation, and delivers only the ticket whose ID this operation reserved.
+  The signed worker independently requires the common record to name that ticket and
+  only reads it. Tickets contain correlation only. Implement `ReceiptAccess.take` as an
+  atomic durable single consumption and `verify` against authoritative pinned endpoint
+  identities. Receipts validate exact operation/action/ticket/provider, pins, timestamp,
+  status and signature before mechanics are used. No receipt outcome, including
+  `not-submitted`, authenticates or permits a second attempt.
+- **Provider drivers:** implement `AccountDriver.prove` from newly captured atomic
+  observations, reading identity shapes only (never digests) and keeping each
+  observation's own integrity checks. Return missing sessions only from validated
+  provider results; throw fixed errors for malformed, denied or transport failures.
+  Release captures at their last consumer. Implement owned `humanTab` and confirmed
+  `settle`.
+- **Commands:** `connector-run.ts` routes search/compare and `auth check|setup|attach`
+  through the session-first policy and `auth login` through `mode: 'login'`. Supply all
+  required methods up front so incompatibility fails before browser admission. The
+  Hilton historical cache runs before admission and is never conditioned on the record.
 
 Run the synthetic policy, locking, deadline and receipt tests with:
 

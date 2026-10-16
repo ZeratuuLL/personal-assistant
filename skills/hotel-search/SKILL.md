@@ -144,10 +144,12 @@ supported. One room, 1–3 adults, no children, USD.
 
 All providers use the Hotels extension in the user's everyday Chrome profile.
 Provider logic runs locally in the CLI; the extension is a pass-through.
-Account aliases, connections and caches are device-local state outside Git;
-passwords stay behind the native macOS Keychain Accessor. See the
+Profiles, connections, sign-in attempt records and caches are device-local state
+outside Git; passwords stay behind the native macOS Keychain Accessor. A profile
+selects saved credentials and a Chrome state, not a provider account: any session
+signed in to that Chrome profile is used. See the
 [saved-state contract](../../docs/device-local-state.md#hotel-state-contract) for
-installation routes and recovery suppression. Never ask for passwords
+installation routes and the sign-in attempt record. Never ask for passwords
 in chat or pass them as shell arguments.
 
 - `HOTEL_BROWSER_SETUP_REQUIRED`, `HOTEL_BROWSER_UPDATE_REQUIRED` or a missing
@@ -165,34 +167,42 @@ in chat or pass them as shell arguments.
   existing installation once with
   `npm run hotel -- browser setup --source SOURCE --profile NAME --transport-source hilton --transport-profile INSTALLED_PROFILE`.
   This records a route to the Chrome installation, not the Hilton account. It
-  neither updates the extension nor verifies the selected provider account.
+  neither updates the extension nor checks the provider session.
 - `HOTEL_BROWSER_CONNECTION_REQUIRED`: open the selected Chrome profile and enable
   the extension. Use Chrome Extensions Retry only for a load error.
   `HOTEL_BROWSER_PERMISSION_REQUIRED` (or a provider-specific permission error):
   allow that site in the extension's site access. Keep Chrome running.
 - `CREDENTIAL_WORKER_UPDATE_REQUIRED` or missing shared Keychain support: run
   `npm run setup:credentials`. Routine setup updates the worker and preserves an
-  existing native accessor. It does not reload Chrome, attach an account or enroll
+  existing native accessor. It does not reload Chrome, sign in or enroll
   new credentials. `KEYCHAIN_ACCESSOR_UPDATE_REQUIRED` requires deliberate native
   upgrade maintenance; see [accessor packaging](../../packages/credential-accessor/README.md#packaging).
 - `auth status` reports credential enrollment; `auth enroll` changes it only when
   the user asks; `auth migrate` moves legacy records into the shared credential
   service.
-- `auth setup` attaches a first-time account or checks an existing binding, and is
-  the account-checking command that may enroll missing credentials; ordinary
-  search and check never enroll them. `auth check` verifies a
-  bound account. `auth attach` establishes or verifies the account connection.
-- Explicit `auth login --source SOURCE --profile NAME` differs by provider:
-  IHG and Hilton wait for completion in an owned login tab; keep the command
-  running. Marriott opens the sign-in page and returns immediately; after signing in,
-  run `npm run hotel -- auth attach --source marriott --profile NAME` once.
-  Then repeat the original request. Ordinary search owns recovery itself.
+- `auth check` verifies that the profile's Chrome session is signed in.
+  `auth setup` and `auth attach` are aliases of the same check: there is no account
+  registration, confirmation page or credential enrollment.
+- When a session check finds the site positively signed out, search, compare and
+  `auth check` make at most one saved-password sign-in per provider/profile every
+  six hours, then stop on anything but a verified session. They never wait for a
+  human sign-in.
+- Explicit `auth login --source SOURCE --profile NAME` is the user's sign-in
+  command, for all three providers. It checks the session first; when signed out it
+  may make one saved-password attempt even inside the six-hour interval; when that
+  fails, or verification, an unknown state or unavailable credentials need a human,
+  it waits (up to 15 minutes) for sign-in in an owned Chrome tab; keep the command
+  running. It never makes a second saved attempt. Run it only when the user asks to
+  log in or an error names it; never to get around the interval. Then repeat the
+  original request.
+- `CREDENTIAL_RECOVERY_SUPPRESSED`: a recent saved sign-in is still within the
+  six-hour interval. `LOGIN_UNCONFIRMED`: the saved sign-in did not produce a
+  verified session (unknown result). `VERIFICATION_REQUIRED`: the site asks for
+  verification. Each names `auth login`; none means the password was wrong.
 - `HOTEL_SESSION_UNAVAILABLE` means the session could not be reused; it does not
   mean the saved password was rejected.
 
-Recovery tries saved credentials first, then a human tab. When search or setup reaches the human fallback, the same command keeps running,
-waits for the owned tab to complete, verifies the account and continues once with
-the original request. A login on its own is not a price result.
+A login on its own is not a price result.
 
 ## Failure handling
 
@@ -203,8 +213,9 @@ the original request. A login on its own is not a price result.
   no availability. `ACCESS_DENIED` is a real provider refusal. `SITE_CHANGED` and
   `SESSION_UNKNOWN` mean an unexpected page or response. None of these justifies
   another login, a password attempt or a mode switch.
-- Never repeat a password submission whose effect is unknown. The tool suppresses
-  it until verified resolution.
+- Never repeat a password submission whose effect is unknown. The tool records
+  every saved attempt before it is sent, and only time (six hours) or an explicit
+  user `auth login` permits another; a later successful sign-in does not reset it.
 - Do not switch browser modes after a refusal, launch a managed browser, copy
   cookies or browser profiles, change fingerprints or attempt verification
   bypasses.

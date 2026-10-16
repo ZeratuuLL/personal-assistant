@@ -113,27 +113,41 @@ profiles. See the [hotel guide](../packages/hotel-harness/README.md).
 Audience: developers maintaining hotel persistence. The hotel
 [component guide](../packages/hotel-harness/README.md) owns execution architecture.
 `packages/hotel-state/src/{ihg,hilton,marriott}.ts` each own their provider's
-JSON codecs, binding checks and suppression persistence. `private-file.ts` owns
-atomic private writes. This is source shared by harness and credential worker,
-not a separately installed service. It reuses the browser install private-file
-reader and protocol validators; it imports neither harness nor credential worker.
+profile, route and connection codecs, plus read-only readers of retired legacy
+binding/suppression files. `auth-attempt.ts` owns the one provider-neutral sign-in
+attempt record. `private-file.ts` owns atomic private writes. This is source shared
+by harness and credential worker, not a separately installed service. It reuses the
+browser install private-file reader and protocol validators; it imports neither
+harness nor credential worker.
 
 Harness `src/providers/{ihg,marriott}/state.ts` and `src/browser-connection.ts`
 supply profile paths and public error mappings. Credential recovery uses the same codecs with worker
 errors. The callers retain their existing target/transport locks, lock order,
 fresh reads and authorization decisions; the codecs do not acquire those locks.
 
-Hilton transport state remains in `.hotel-browser-bridge/`: `connection.json`,
-`hotel.json`, `account.json` and `recovery-suppression.json`. IHG keeps
-`.ihg-ordinary-route.json`, `.ihg-ordinary-account.json` and
-`.ihg-recovery-suppression.json`; Marriott keeps `.marriott-public-route.json`,
-`.marriott-account-binding.json`, `.marriott-recovery-suppression.json` and
-`.marriott-bootstrap-suppression.json` under
-the selected provider profile. Existing JSON versions, salt/digest and connection
-fingerprint calculations are preserved. Files are private and writes are atomic;
-conflicting or malformed state remains an error, never a timestamp-based choice.
+Hilton transport state remains in `.hotel-browser-bridge/`: `connection.json` and
+`hotel.json`. IHG keeps `.ihg-ordinary-route.json` and Marriott
+`.marriott-public-route.json` under the selected provider profile, with the existing
+connection fingerprint checks. A profile selects saved credentials and a Chrome
+state, not a provider account: no account binding is read or written.
 
-Bootstrap suppression and bound-account suppression remain distinct. Clearing
-suppression requires the existing verified resolution or explicit reauthorization,
-including rereading the current marker before removal. Routine code builds neither
-migrate these files nor rebuild or re-sign the native credential accessor.
+Each provider profile directory holds at most one `.hotel-auth-attempt.json`
+(`{version: 1, source, profile, attemptId, attemptedAt}`): the time of the last
+saved-password attempt, written atomically and flushed before any dispatch. It is a
+rate-limit fact, not an account record or a login blocker: an automatic attempt is
+allowed only when it is absent or six hours old; explicit `auth login` may replace it
+early. Nothing clears it: not success, a cache hit, `--refresh`, setup, enrollment or
+a worker reinstall. A corrupt record is a state error, never treated as absent. The
+signed worker only reads it and requires its `attemptId` to equal the dispatched
+ticket.
+
+Retired files are left in place and inert: Hilton `account.json` and
+`recovery-suppression.json`, IHG `.ihg-ordinary-account.json` and
+`.ihg-recovery-suppression.json`, Marriott `.marriott-account-binding.json`,
+`.marriott-recovery-suppression.json` and `.marriott-bootstrap-suppression.json`
+(including a binding set aside elsewhere). On the first state read under the
+profile locks, a profile without the new record imports the latest legacy marker
+timestamp (a readable but unrecognized marker counts as an attempt at import time);
+with no marker nothing is written. Old markers are never rewritten or re-imported,
+and no binding is restored. Routine code builds neither rebuild nor re-sign the
+native credential accessor.

@@ -13,15 +13,17 @@ no booking operation. Hyatt, children and multiroom searches are outside scope.
 ## Execution
 
 The CLI validates the request and selected profile, then runs the provider-specific
-logic locally and drives ordinary Chrome through the extension, a pass-through. Account verification surrounds retrieval. A signed-out
-account recovers with saved credentials through the shared credential accessor first; the search resumes
-only after matching-account verification. Then, or if credentials are missing, a human
-sign-in tab is used. A disconnected browser, access denial or changed page is not proof that
-a password is needed.
+logic locally and drives ordinary Chrome through the extension, a pass-through. A fresh session proof
+surrounds retrieval: any session signed in to the profile's Chrome state is usable, and no provider member
+is named, remembered or compared. Only positive signed-out evidence permits one saved-password attempt per
+provider/profile every six hours (`src/connector/recovery.ts`), reserved durably before dispatch; ordinary
+commands then stop on anything but a verified session. Only explicit `auth login` may bypass the interval
+and continue into the bounded human sign-in tab. A disconnected browser, access denial or changed page is
+not proof that a password is needed.
 
 The Hotels extension runs in the user's existing Chrome profile. It creates and
 cleans up only tabs owned by the current operation. It does not launch a dedicated
-browser profile or silently fall back to public prices. Account identity, login
+browser profile or silently fall back to public prices. Session proof, login
 completion and successful price retrieval are separate claims.
 
 The [shared accessor](../credential-accessor/README.md) owns Keychain access and
@@ -34,9 +36,9 @@ identifiers or page captures in ordinary results.
 `src/providers/provider.ts` defines the small provider contract; `providers/index.ts`
 resolves IHG, Hilton and Marriott. CLI account dispatch, query support, searches,
 comparison payment planning and scan limits use that contract. Each provider owns
-its account operations, retrieval and normalization. Global connection installation
-and explicit browser opening live in `browser-connection.ts`; they do not establish
-account identity. `packages/hotel-state/src/` owns persisted provider codecs and
+its session proof, retrieval and normalization. Global connection installation
+and explicit browser opening live in `browser-connection.ts`; they do not prove a
+session. `packages/hotel-state/src/` owns persisted provider codecs and
 atomic writes shared with the credential worker; IHG/Marriott `state.ts` adapters
 and `browser-connection.ts` supply paths and harness errors. See [saved state](../../docs/device-local-state.md#hotel-state-contract).
 
@@ -49,17 +51,20 @@ matching, within-boundary, distance-unknown, selected, attempted, priced,
 no-verified-price, failed and unattempted counts. A provider response with no
 verified price is not described as an execution failure. Unknown-distance hotels
 are not treated as within the boundary.
-Public results have one version-7 harness
-shape, mandatory verified account context and required provenance. There is no
+Public results have one version-9 harness
+shape, mandatory session context (`accountContext: 'session-verified'`) and required provenance. There is no
 room-result renderer or anonymous-to-public version conversion. The extension wire
 versions are negotiated separately from persisted cache/state schemas.
 
-Only completed provider account operations produce `HotelResult`. IHG and Hilton
-validate their operation's bound proof and reread connection state before publishing.
-Hilton cache reuse validates the original wire capture against the current binding
-and request; its provenance explicitly denotes an account-bound historical capture,
-not a fresh identity check. Marriott retains strict canonical before/after proof
-times, query/account binding, and every offer/room capture inside that proof window.
+Only completed session-checked operations produce `HotelResult`. IHG and Hilton
+publish only after a final authenticated proof and reread connection state
+(`in-operation-session-proof`). The Hilton 15-minute cache (revision 7) is keyed by
+provider/profile, the installed extension and the request, never by an account; a hit
+returns before browser admission, even inside the attempt interval, labelled
+`profile-historical-capture` with its original capture time, and is not session
+evidence. Marriott retains strict canonical before/after proof times
+(`same-source-session-proof`) and every offer/room capture inside that proof window.
+Older version-8 results and revision-6 cache entries are not accepted.
 A retrieval or final-proof error never initiates credential recovery.
 
 `request.ts`, `offers.ts` and `result.ts` are pure common validators; they never
@@ -97,7 +102,7 @@ artifacts. `hotel browser setup --source hilton --profile NAME` is a read-only
 installation diagnostic that also records the Hilton settings. Installing and
 updating is the deliberate `npm run hotel-connector -- install|upgrade` command (flags,
 including the signed credential worker, are in the [hotel skill](../../skills/hotel-search/SKILL.md#setup-and-account-commands));
-`restore-backup` rolls back. There is one installation per device, and tool runs never pair. Account verification
+`restore-backup` rolls back. There is one installation per device, and tool runs never pair. A session check
 is a separate operation.
 IHG and Marriott setup only configure routes to that installation, so they do not
 update its files or loaded code.
@@ -116,34 +121,34 @@ repeats a click or password submission.
 ## Device state and setup
 
 Saved state belongs in protected device storage; see
-[device-local state](../../docs/device-local-state.md). A profile is an explicit
-alias for an account. Account bindings and transport installation bindings are
-checked independently. Preserve both lock scopes during credential recovery.
+[device-local state](../../docs/device-local-state.md). A profile selects saved
+credentials and a Chrome state, not a provider account. Transport installation
+routes are checked on every state read. Preserve both lock scopes during credential
+recovery.
 
 The current browser connection is configured through a Hilton transport profile;
 IHG and Marriott store explicit routes to that installation. This is a storage
 compatibility constraint, not an instruction to use the Hilton account at other
 providers. Moving the connection to a provider-neutral location requires a tested
-migration; never silently rewrite or choose between conflicting bindings.
+migration; never silently rewrite or choose between conflicting routes.
 
 Use the [hotel skill](../../skills/hotel-search/SKILL.md#setup-and-account-commands)
-for setup, account verification and credential enrollment commands. Each provider
-owns its login entry and identity checks. Saved sessions are tried first,
-credentials second, and human interaction last. A suppressed uncertain credential
-attempt requires verified resolution or explicit reauthorization.
+for setup, session checks and credential enrollment commands. Each provider owns
+its session proof and login entry. Saved sessions are tried first, one rate-limited
+saved credential attempt second, and human interaction only in explicit `auth login`.
 
 ## Maintained boundaries
 
 - Reject unsupported source, occupancy, currency and payment requests before
   opening tabs or reading credentials.
-- Match account proofs and installation identity at every trust boundary; a
-  page displaying an account-like label is not sufficient.
-- Never retry a password submission whose effect is unknown. Preserve the
-  suppression marker until a verified resolution or explicit reauthorization.
+- Match operation ownership, installation identity and routes at every trust
+  boundary; a page displaying an account-like label is not a session proof.
+- Never retry a password submission whose effect is unknown. The attempt record
+  is written before dispatch and survives every outcome; nothing clears it.
 - Respect cancellation and deadlines, including cleanup. A lost browser connection
   does not prove an owned tab closed.
 - Never navigate or close unrelated tabs, including stale IDs from an old browser
-  session. Visible interaction belongs to required human sign-in or consent.
+  session. Visible interaction belongs only to explicit-login human sign-in.
 - Preserve source price units and fee inclusion. Unknown mandatory fees cannot
   satisfy a hard final-total budget. List/nightly amounts are not stay totals.
 - Preserve actual cancellation text/deadlines; rate names do not establish
