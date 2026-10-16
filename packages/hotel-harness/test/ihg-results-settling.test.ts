@@ -375,11 +375,26 @@ test('configuration polling starts no read after its window, clamps each repeate
         await sleep(options.timeoutMs + 30);
         return reply;
     };
-    const timedOut = await failing(late, {configWaitMs: 100});
+    const timedOut = await failing(late, {configWaitMs: 300});
     assert.equal(timedOut.step, 'ihg-catalog-config-timeout-page', 'the window timeout, not the late ready configuration');
     assert.equal(configReads(late).length, 1, 'one repeated read, no further re-entry');
     const released = late.calls.filter(c => c.method === 'private.release').map(c => c.params.result.id);
     assert.ok(late.calls.some(c => c.method === 'sdk.read' && c.params.document.id !== late.root) && released.length >= 1, 'the late capture is released');
     assert.equal(late.log.destinations.length, 1, 'no results-page request');
     assert.equal(late.log.catalogs.length, 0);
+});
+
+test('a repeated configuration poll is never sent with a deadline it cannot meet', async () => {
+    // A tiny deadline let the executor refuse the read before its own bounded wait subscribed to
+    // the queued capture, leaving that rejection unhandled. Back-to-back polls of a configuration
+    // that never appears: every repeated poll has at least 100 ms of the window.
+    const op = new Chrome({hotels, configure: (win: any) => { win.eval('delete window.IHG_Page'); }} as Scenario);
+    const asked: (number | undefined)[] = [];
+    op.hook = (method, params, options) => { if (method === 'sdk.read' && params.operation === 'ihg.configuration') asked.push(options?.timeoutMs); return undefined; };
+    const raw = await searchIhgPrices(op, request(), {pause: async () => {}, configWaitMs: 400}).finally(() => op.close());
+    assert.equal(raw.status, 'site-changed');
+    assert.equal(raw.phase, 'input-config');
+    assert.ok(asked.length >= 2 && asked[0] === undefined, 'polled: ' + asked);
+    assert.ok(asked.slice(1).every(ms => typeof ms === 'number' && ms >= 95), 'repeated polls: ' + asked);
+    assert.equal(op.log.destinations.length, 0);
 });
