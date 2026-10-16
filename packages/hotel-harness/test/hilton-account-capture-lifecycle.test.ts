@@ -62,7 +62,7 @@ function policySeams(h: Awaited<ReturnType<typeof hiltonEntry>>, connect = h.con
     // polling cases (hundreds of calls) keep the fixture's re-entrancy-checking sessions, as the reviews did.
     return {counted, seams: {...h.connector, connect, sessions: realLocks ? new Sessions(h.f.sessions.root) : h.f.sessions, credentials: credentials as never}};
 }
-const check = (driver: HiltonAccountDriver, seams: object, action: 'check' | 'manual' = 'check') =>
+const check = (driver: HiltonAccountDriver, seams: object, action: 'check' | 'login' = 'check') =>
     verifyAccount({source: 'hilton', profile: 'transport', action, methods: hiltonMethods, driver: () => driver, signal: new AbortController().signal, seams: seams as never, onHumanLogin: () => {}}).then(() => 'verified', (error: any) => error.code ?? error.message);
 
 // ---- Original B1-1 budget probes and the default 20 s window ----
@@ -85,8 +85,8 @@ test('B1-1: pending inspections past the 64-capture budget keep reading fresh st
         assert.ok(waits >= inspections);
         assert.deepEqual(stats.errors, [], 'no polling-generated buffer-exhausted');
         assert.ok(stats.peak <= 7 && stats.peakN3 <= 7, `at most seven captures at once (${stats.peak}/${stats.peakN3})`);
-        if (evidence.status === 'authenticated') assert.deepEqual([...op.budget.captures.keys()], [evidence.candidate.id], 'only the candidate is retained');
-        assert.equal(ledgers(op).n3, 1);
+        assert.deepEqual([...op.budget.captures.keys()], [], 'nothing is retained after classification');
+        assert.equal(ledgers(op).n3, 0);
         await driver.settle(op); op.close(); c.advance(0); t.mock.restoreAll();
     }
 });
@@ -128,8 +128,8 @@ test('non-pending parity: outcomes, method sequences and pauses match the baseli
             const calls = op.calls.filter(call => call.method !== 'private.release').map(call => call.method + ((call.params?.operation ?? call.params?.endpoint ?? call.params?.ready ?? call.params?.route) ? ':' + (call.params?.operation ?? call.params?.endpoint ?? call.params?.ready ?? call.params?.route) : '')).join(' ');
             assert.deepEqual({result, calls, pauses}, {result: expected.result, calls: expected.calls, pauses: expected.pauses}, name);
             const reads = op.calls.filter(call => call.method === 'sdk.read' || call.method === 'fetch.read').length, releases = op.calls.filter(call => call.method === 'private.release').length;
-            assert.equal(releases, reads - (result === 'authenticated' ? 1 : 0), name);
-            assert.deepEqual([retained.n1, retained.n3], result === 'authenticated' ? [1, 1] : [0, 0], name);
+            assert.equal(releases, reads, name);
+            assert.deepEqual([retained.n1, retained.n3], [0, 0], name);
         } finally { op.close(); }
     }
 });
@@ -240,11 +240,11 @@ test('verdict 1 review-native-cache: after the cancelled navigation fresh native
 test('verdict 1 review-native-policy: the account check verifies with zero credential invocations and unchanged markers', async t => {
     for (const windowMs of [5000, undefined]) {
         const r = await cancelledNegative(t), local = await hiltonEntry(t, {});
-        const before = await local.markers(), {counted, seams} = policySeams(local, ownedConnect((method, params) => r.op.call(method, params)).connect);
+        const before = await local.attempt(), {counted, seams} = policySeams(local, ownedConnect((method, params) => r.op.call(method, params)).connect);
         assert.equal(await check(new HiltonAccountDriver({...(windowMs ? {windowMs} : {}), pause: r.pause}), seams), 'verified', String(windowMs));
         r.verify();
         assert.equal(counted.invocations, 0);
-        assert.deepEqual(await local.markers(), before);
+        assert.deepEqual(await local.attempt(), before);
     }
 });
 
@@ -252,8 +252,8 @@ test('verdict 1 review-native-policy: the account check verifies with zero crede
 
 async function twoProofs(t: TestContext, late: 'sdk' | 'native') {
     const c = controlled(t), h = await hiltonEntry(t, {native: true, signedIn: false});
-    const before = await h.markers();
-    let documentStarted = c.now, candidate: any;
+    const before = await h.attempt();
+    let documentStarted = c.now;
     const closes: {before: number; after: number}[] = [];
     const stats = watched(h.pages, method => {
         if (method === 'tab.wait' && c.now - documentStarted >= 18000) for (const page of (h.pages as any).all) { try { late === 'sdk' ? page.win.eval(signedInSdk()) : page.win.document.cookie = cookie(); } catch { /* closed */ } }
@@ -264,11 +264,9 @@ async function twoProofs(t: TestContext, late: 'sdk' | 'native') {
         void result;
     });
     const driver = new HiltonAccountDriver({pause: async ms => { c.advance(ms); }});
-    const prove = driver.prove.bind(driver);
-    driver.prove = async (op, s) => { const value = await prove(op, s); candidate ??= value.status === 'authenticated' ? value.candidate : undefined; return value; };
     const {counted, seams} = policySeams(h, h.connector.connect, undefined, false);
     const result = await check(driver, seams);
-    return {result, stats, closes, counted, markersUnchanged: JSON.stringify(before) === JSON.stringify(await h.markers()), h, candidate};
+    return {result, stats, closes, counted, markersUnchanged: JSON.stringify(before) === JSON.stringify(await h.attempt()), h};
 }
 test('verdict 2 review-two-proofs and verdict 3 review-two-native-proofs: initial and final proofs at 18 s both verify', async t => {
     for (const late of ['sdk', 'native'] as const) {
@@ -277,10 +275,8 @@ test('verdict 2 review-two-proofs and verdict 3 review-two-native-proofs: initia
         assert.equal(run.counted.invocations, 0); assert.equal(run.markersUnchanged, true);
         assert.deepEqual(run.stats.errors, []);
         assert.ok(run.stats.peak <= 8, `P plus one inspection (${run.stats.peak})`);
-        // Closing a tab frees nothing: the initial candidate stays through its close.
-        assert.ok(run.closes.length >= 1 && run.closes.every(close => close.after === close.before), JSON.stringify(run.closes));
-        // An unrelated retained proof stays valid while later polling results were released.
-        assert.equal((await run.h.pages.call('private.prove', {result: run.candidate})).result.id, run.candidate.id);
+        // Every proof released its reads before its tab closed: nothing is held across proofs.
+        assert.ok(run.closes.length >= 1 && run.closes.every(close => close.after === close.before && close.before === 0), JSON.stringify(run.closes));
         t.mock.restoreAll();
     }
 });
@@ -316,7 +312,7 @@ async function samplerCase(t: TestContext, falseAt: 'one' | 'two', settled: bool
 test('verdict 3: one SDK-false login sample never authorizes credentials; it is stabilized and the final document check runs', async t => {
     for (const [falseAt, settled] of [['one', false], ['one', true], ['two', true]] as const) {
         const r = await samplerCase(t, falseAt, settled), local = await hiltonEntry(t, {});
-        const before = await local.markers(), {counted, seams} = policySeams(local, ownedConnect((method, params) => r.op.call(method, params)).connect);
+        const before = await local.attempt(), {counted, seams} = policySeams(local, ownedConnect((method, params) => r.op.call(method, params)).connect);
         const driver = new HiltonAccountDriver({pause: r.pause});
         const steps: string[] = [], ends: number[] = [];
         const prove = driver.prove.bind(driver);
@@ -324,7 +320,7 @@ test('verdict 3: one SDK-false login sample never authorizes credentials; it is 
         assert.equal(await check(driver, seams), 'verified', `${falseAt} settled=${settled}`);
         assert.equal(r.falseReads(), 1, 'exactly one captured SDK false');
         assert.equal(counted.invocations, 0, 'no credential for a one-sample false');
-        assert.deepEqual(await local.markers(), before);
+        assert.deepEqual(await local.attempt(), before);
         assert.equal(steps[0], 'authenticated');
         // After the false read: a stabilization read, then the final document sample, then only releases.
         const after = r.h.calls.slice(r.falseIndex() + 1, ends[0]).map(call => call.method).filter(method => method !== 'private.release');
@@ -349,17 +345,17 @@ test('verdict 3 review-pending-stage-policy: a fresh native positive at the firs
         if (ms === 3000) h.chrome.documents.get(h.tabId())!.dom.window.eval('window.authClient={getIsLoggedIn:()=>false}');
         await capped(ms, signal);
     };
-    const local = await hiltonEntry(t, {}), before = await local.markers();
+    const local = await hiltonEntry(t, {}), before = await local.attempt();
     const {counted, seams} = policySeams(local, ownedConnect((method, params) => op.call(method, params)).connect);
     assert.equal(await check(new HiltonAccountDriver({pause}), seams), 'verified');
-    assert.equal(counted.invocations, 0); assert.deepEqual(await local.markers(), before);
+    assert.equal(counted.invocations, 0); assert.deepEqual(await local.attempt(), before);
 });
 test('verdict 3 review-skipped-native-policy: a transient SDK false after a cancelled navigation never dispatches credentials', async t => {
     const r = await cancelledNegative(t, true), local = await hiltonEntry(t, {});
-    const before = await local.markers(), {counted, seams} = policySeams(local, ownedConnect((method, params) => r.op.call(method, params)).connect);
+    const before = await local.attempt(), {counted, seams} = policySeams(local, ownedConnect((method, params) => r.op.call(method, params)).connect);
     assert.equal(await check(new HiltonAccountDriver({pause: r.pause}), seams), 'verified');
     r.verify();
-    assert.equal(counted.invocations, 0); assert.deepEqual(await local.markers(), before);
+    assert.equal(counted.invocations, 0); assert.deepEqual(await local.attempt(), before);
 });
 
 // ---- Verdict 3: recovery budget, same-document and full-document completion ----
@@ -367,7 +363,7 @@ test('verdict 3 review-skipped-native-policy: a transient SDK false after a canc
 test('verdict 3 review-recovery-budget: negative at 18 s, one credential submission, reproof and final proof at 18 s all verify', async t => {
     for (const mode of ['human-navigation', 'credential-navigation', 'credential-same-document'] as const) {
         const c = controlled(t), h = await hiltonEntry(t, {native: true, signedIn: false});
-        const before = await h.markers();
+        const before = await h.attempt();
         let phase = 'initial', phaseStarted = c.now, documents = 0, proofs = 0, markedAtDispatch: unknown;
         const stats = watched(h.pages, method => {
             if (method !== 'tab.wait') return;
@@ -385,18 +381,18 @@ test('verdict 3 review-recovery-budget: negative at 18 s, one credential submiss
         driver.prove = async (op, s) => { if (++proofs === 3) { phase = 'final'; phaseStarted = c.now; } return prove(op, s); };
         let invocations = 0;
         const invoke: CredentialRecovery['invoke'] = async () => {
-            invocations++; markedAtDispatch = await h.markers();
+            invocations++; markedAtDispatch = await h.attempt();
             const tab = [...(h.pages as any).tabs.keys()][0];
             if (mode === 'credential-navigation') await navigate({kind: 'tab', id: tab});
             else (h.pages as any).all.at(-1).win.document.cookie = 'webGuestMetadata=; Max-Age=0';
             phase = 'reproof'; phaseStarted = c.now; return 'dispatched';
         };
         const {seams} = policySeams(h, h.connector.connect, invoke, false);
-        const result = await check(driver, seams, mode === 'human-navigation' ? 'manual' : 'check');
+        const result = await check(driver, seams, mode === 'human-navigation' ? 'login' : 'check');
         assert.equal(result, 'verified', mode);
         assert.equal(invocations, mode === 'human-navigation' ? 0 : 1, 'exactly one authorized credential invocation');
-        if (mode !== 'human-navigation') assert.notDeepEqual(markedAtDispatch, before, 'suppression armed before dispatch');
-        assert.deepEqual(await h.markers(), before, 'the verified reproof clears it');
+        if (mode !== 'human-navigation') assert.notDeepEqual(markedAtDispatch, before, 'the attempt is reserved before dispatch');
+        assert.deepEqual(await h.attempt(), mode === 'human-navigation' ? before : markedAtDispatch, 'a verified reproof never clears the record');
         assert.deepEqual(stats.errors, []);
         assert.ok(stats.peak <= 9, `P plus one inspection (${stats.peak})`);
         t.mock.restoreAll();
@@ -405,22 +401,6 @@ test('verdict 3 review-recovery-budget: negative at 18 s, one credential submiss
 
 // ---- Consent and final boundary ----
 
-test('an unbound binding keeps its candidate through consent and the post-consent proof', async t => {
-    const scenario: Scenario = {signedIn: false};
-    const f = await localFixture(t, 'hilton', {bound: false}), pages = new FixtureOperation(scenario);
-    t.after(() => pages.close());
-    pages.onHuman = async tab => { scenario.signedIn = true; scenario.native = true; await pages.call('tab.navigate', {tab: tab as any, route: 'hilton.home', href: hiltonHomeURL, actionId: randomHex()}); };
-    const held: boolean[] = [];
-    const client = ownedConnect(async (method, params, options) => {
-        if (method === 'consent.request') held.push((await pages.call('private.prove', {result: params.candidate})).result.id === params.candidate.id && pages.budget.captures.has(params.candidate.id));
-        return pages.call(method, params, options);
-    });
-    const op = await f.open({purpose: 'binding', requiredMethods: [...hiltonMethods], connect: client.connect});
-    try { assert.equal(await new HotelRecoveryPolicy(op, new HiltonAccountDriver({pause: async () => {}}), undefined).run(async () => 'bound'), 'bound'); }
-    finally { await op.close(); }
-    assert.deepEqual(held, [true], 'the consent candidate was unreleased and provable');
-    assert.equal(pages.guestRequests.length, 3, 'human proof, post-consent proof, final proof');
-});
 test('a final proof failure never recovers; pre-existing marker bytes survive an unknown proof and a cancellation', async t => {
     const c = controlled(t);
     // Final proof signed out: an error, never a credential.
@@ -433,11 +413,11 @@ test('a final proof failure never recovers; pre-existing marker bytes survive an
     for (const ending of ['unknown', 'cancelled'] as const) {
         const h = await hiltonEntry(t, {native: true, signedIn: false}, method => { if (ending === 'cancelled' && method === 'tab.wait' && c.now > 0) throw new ConnectorError('cancelled'); });
         await h.f.suppress();
-        const before = await h.markers();
-        assert.notDeepEqual(before, {}, 'a suppression marker exists');
+        const before = await h.attempt();
+        assert.ok(before, 'an attempt record exists');
         const run = policySeams(h);
         assert.notEqual(await check(new HiltonAccountDriver({pause: async ms => { c.advance(ms); }}), run.seams), 'verified', ending);
-        assert.deepEqual(await h.markers(), before, `${ending}: marker bytes unchanged`);
+        assert.deepEqual(await h.attempt(), before, `${ending}: marker bytes unchanged`);
         assert.equal(run.counted.invocations, 0);
     }
 });

@@ -2,11 +2,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
-import {privateRead, readDeviceConnection, type Connection} from '../../../browser-extension/src/install.js';
-import {validProof, type AccountProof} from '../../../browser-extension/src/account-protocol.js';
-import {createHiltonState, type HotelBrowserBinding} from '../../../hotel-state/src/hilton.js';
-import {createIhgState, ihgRecoverySuppressionName, type IhgBinding, type IhgRoute} from '../../../hotel-state/src/ihg.js';
-import {createMarriottState, marriottRecoverySuppressionName, type MarriottAccountBinding, type MarriottPublicRoute} from '../../../hotel-state/src/marriott.js';
+import {privateRead, type Connection} from '../../../browser-extension/src/install.js';
+import {createAuthAttemptState, type AuthAttempt} from '../../../hotel-state/src/auth-attempt.js';
+import {createHiltonState} from '../../../hotel-state/src/hilton.js';
+import {createIhgState, type IhgRoute} from '../../../hotel-state/src/ihg.js';
+import {createMarriottState, type MarriottPublicRoute} from '../../../hotel-state/src/marriott.js';
 import {HotelError} from '../errors.js';
 import {Sessions, validate} from '../session.js';
 import type {HotelSource} from '../sources.js';
@@ -14,8 +14,7 @@ import {immutableAccountSnapshot} from '../verified-account-work.js';
 import {connectorSidecarName} from './client-discovery.js';
 
 const error = (code: ConstructorParameters<typeof HotelError>[0]) => new HotelError(code);
-const hilton = createHiltonState(error), ihg = createIhgState(error), marriott = createMarriottState(error);
-type Binding = HotelBrowserBinding | IhgBinding | MarriottAccountBinding;
+const hilton = createHiltonState(error), ihg = createIhgState(error), marriott = createMarriottState(error), attempts = createAuthAttemptState(error);
 type Route = IhgRoute | MarriottPublicRoute;
 /** Private, in-memory continuity snapshot. Never serialize this into a result or
  * checkout: connection includes the unchanged device token. */
@@ -26,9 +25,9 @@ export interface LocalStateSnapshot {
     connectionRoot: string;
     connection: Connection;
     route?: Route;
-    binding?: Binding;
     discovery?: string;
-    markers: Readonly<Record<string, string>>;
+    /** The common saved-password attempt record (a rate-limit fact, never an account). */
+    attempt?: AuthAttempt;
 }
 
 // Check before Sessions.ensure can create a profile or lock directory. Resolve
@@ -66,42 +65,26 @@ export class LocalHotelState {
     private read(directory: string, transportProfile: string, route?: Route): LocalStateSnapshot {
         const transportDirectory = this.sessions.directory('hilton', transportProfile);
         const connectionRoot = hilton.hotelConnectionRoot(transportDirectory);
-        let connection: Connection, binding: Binding | undefined, files: string[];
-        if (this.source === 'hilton') {
-            hilton.readHotelBrowserSettings(directory, 'hilton', this.profile);
-            connection = readDeviceConnection(connectionRoot);
-            binding = hilton.readHotelBrowserBinding(directory, 'hilton', this.profile, connection);
-            if (hilton.hasHiltonRecoverySuppression(directory)) {
-                if (!binding) throw new HotelError('HOTEL_BROWSER_STATE_INVALID');
-                hilton.hiltonRecoverySuppressed(directory, binding);
-            }
-            files = [path.join(connectionRoot, 'recovery-suppression.json')];
-        } else if (this.source === 'ihg') {
+        let connection: Connection;
+        // Profile and transport only: an account binding file is never read, whether
+        // present, absent or obsolete.
+        if (this.source === 'hilton') ({connection} = hilton.readHotelProfileConnection(directory, this.profile));
+        else if (this.source === 'ihg') {
             const currentRoute = ihg.readIhgOrdinaryRoute(directory, this.profile);
             if (!isDeepStrictEqual(route, currentRoute)) throw new HotelError('PROFILE_MISMATCH');
             connection = hilton.readHotelTransportConnection(transportDirectory, transportProfile);
             if (ihg.fingerprint(connection) !== currentRoute.connectionDigest) throw new HotelError('PROFILE_MISMATCH');
-            binding = ihg.readIhgBinding(directory, this.profile);
-            if (binding && binding.connectionDigest !== currentRoute.connectionDigest) throw new HotelError('PROFILE_MISMATCH');
-            if (ihg.hasIhgRecoverySuppression(directory)) {
-                if (!binding) throw new HotelError('HOTEL_BROWSER_STATE_INVALID');
-                ihg.ihgRecoverySuppressed(directory, binding);
-            }
-            files = [path.join(directory, ihgRecoverySuppressionName)];
         } else {
-            const current = marriott.read(directory, this.profile);
+            const current = marriott.readRoute(directory, this.profile);
             if (!isDeepStrictEqual(route, current.route)) throw new HotelError('PROFILE_MISMATCH');
-            ({connection, binding} = current);
-            marriott.suppressed(directory, current);
-            marriott.accountSuppressed(directory, current);
-            files = [path.join(directory, marriottRecoverySuppressionName), path.join(directory, '.marriott-bootstrap-suppression.json')];
+            connection = current.connection;
         }
-        // Preserve exact marker bytes, not just a boolean. A changed or replaced
-        // marker during an unlocked interval cannot be erased by old evidence.
-        const markers = Object.fromEntries(files.filter(file => fs.lstatSync(file, {throwIfNoEntry: false})).map(file => [file, privateRead(file, 4096)]));
+        // First read under these locks imports legacy marker history once; afterwards
+        // the common record is authoritative and the old markers stay inert.
+        const attempt = attempts.loadAuthAttempt(directory, this.source, this.profile);
         const discoveryFile = path.join(connectionRoot, connectorSidecarName);
         const discovery = fs.lstatSync(discoveryFile, {throwIfNoEntry: false}) ? privateRead(discoveryFile, 32768) : undefined;
-        return immutableAccountSnapshot({source: this.source, profile: this.profile, transportProfile, connectionRoot, connection, route, binding, markers, discovery});
+        return immutableAccountSnapshot({source: this.source, profile: this.profile, transportProfile, connectionRoot, connection, route, discovery, ...attempt ? {attempt} : {}});
     }
     snapshot(): Promise<LocalStateSnapshot> { return this.transaction((_directory, current) => current); }
     async revalidate(expected: LocalStateSnapshot): Promise<void> {
@@ -110,54 +93,16 @@ export class LocalHotelState {
     private same(current: LocalStateSnapshot, expected: LocalStateSnapshot): void {
         if (!isDeepStrictEqual(current, expected)) throw new HotelError('PROFILE_MISMATCH');
     }
-    async arm(expected: LocalStateSnapshot, salt: string): Promise<LocalStateSnapshot> {
+    /** Durably records one saved-password attempt before any dispatch, under the
+     * target-then-transport locks: exact state revalidation, the interval check
+     * (skipped only for explicit login), then the atomic, flushed record write.
+     * Nothing ever clears or rolls back the record. */
+    async reserve(expected: LocalStateSnapshot, attemptId: string, explicitLogin: boolean): Promise<LocalStateSnapshot> {
         return this.transaction((directory, current) => {
             this.same(current, expected);
-            if (Object.keys(current.markers).length) throw new HotelError('CREDENTIAL_RECOVERY_SUPPRESSED');
-            if (this.source === 'hilton' && current.binding) hilton.suppressHiltonRecovery(directory, current.binding as HotelBrowserBinding);
-            else if (this.source === 'ihg' && current.binding) ihg.suppressIhgRecovery(directory, current.binding as IhgBinding);
-            else if (this.source === 'marriott') {
-                if (current.binding) marriott.suppressMarriottRecovery(directory, this.profile, current.binding as MarriottAccountBinding);
-                else marriott.suppress(directory, marriott.read(directory, this.profile), salt);
-            } else throw new HotelError('HOTEL_ACCOUNT_CONNECT_REQUIRED');
-            // Flush the existing format before dispatch. No parallel-format marker.
-            const next = this.read(directory, current.transportProfile, current.route);
-            for (const file of Object.keys(next.markers)) {
-                const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
-                try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
-                const parent = fs.openSync(path.dirname(file), fs.constants.O_RDONLY);
-                try { fs.fsyncSync(parent); } finally { fs.closeSync(parent); }
-            }
-            return next;
-        });
-    }
-    /** Called only by recovery policy after fresh proof, required consent and
-     * confirmed account-resource cleanup. There is no reauthorize/reset API. */
-    async verified(expected: LocalStateSnapshot, proof: AccountProof, installationId: string, confirmedNewBinding: boolean, check: () => void): Promise<LocalStateSnapshot> {
-        return this.transaction((directory, current) => {
-            this.same(current, expected);
-            check();
-            if (!validProof(proof)) throw new HotelError('UNEXPECTED_RESPONSE');
-            if (this.source === 'ihg' && !/^[a-f0-9]{64}$/.test(installationId)) throw new HotelError('PROFILE_MISMATCH');
-            // Ruling 6: an IHG binding is bound to the one installation value. A
-            // mismatch fails closed before any rebinding or suppression clearing.
-            if (this.source === 'ihg' && current.binding && (current.binding as IhgBinding).installationId !== installationId) throw new HotelError('PROFILE_MISMATCH');
-            if (current.binding) {
-                if (proof.salt !== current.binding.salt || proof.identityDigest !== current.binding.identityDigest) throw new HotelError('IDENTITY_MISMATCH');
-            } else {
-                if (!confirmedNewBinding) throw new HotelError('HOTEL_ACCOUNT_CONNECT_REQUIRED');
-                if (this.source === 'hilton') hilton.establishHotelBrowserBinding(directory, {version: 1, source: 'hilton', profile: this.profile, extensionId: current.connection.extensionId, establishedAt: Date.now(), ...proof});
-                else if (this.source === 'ihg') ihg.writeIhgBinding(directory, {version: 1, source: 'ihg', profile: this.profile, connectionDigest: (current.route as IhgRoute).connectionDigest, installationId, establishedAt: Date.now(), ...proof});
-                else marriott.establish(directory, this.profile, marriott.read(directory, this.profile), proof);
-            }
-            // Every marker was validated and compared in this transaction before
-            // clearing either Marriott marker. A late proof never rebinds.
-            if (this.source === 'hilton' && current.binding) hilton.clearHiltonRecoverySuppression(directory, current.binding as HotelBrowserBinding);
-            if (this.source === 'ihg' && current.binding) ihg.clearIhgRecoverySuppression(directory, current.binding as IhgBinding);
-            if (this.source === 'marriott') {
-                marriott.clearVerified(directory, this.profile);
-                if (current.binding) marriott.clearMarriottRecoverySuppression(directory, this.profile, current.binding as MarriottAccountBinding);
-            }
+            const reservation = attempts.reserveAuthAttempt(directory, this.source, this.profile, current.attempt, attemptId, {explicitLogin});
+            if (reservation.status === 'interval-closed') throw new HotelError('CREDENTIAL_RECOVERY_SUPPRESSED');
+            if (reservation.status !== 'reserved') throw new HotelError('PROFILE_MISMATCH');
             return this.read(directory, current.transportProfile, current.route);
         });
     }

@@ -13,7 +13,7 @@ export const hiltonAccountMethods = ['tab.create', 'tab.navigate', 'tab.state', 
 
 type Pending = {state: 'pending'; stage: HotelAccountStage};
 type Terminal = {state: 'signed-out' | 'access-denied' | 'challenge' | 'site-changed' | 'network-error'; stage?: HotelAccountStage};
-export type HiltonInspection = {state: 'authenticated'; digest: string; observation: Observation} | Pending | Terminal;
+export type HiltonInspection = {state: 'authenticated'; observation: Observation} | Pending | Terminal;
 type Settled = Exclude<HiltonInspection, {state: 'authenticated'}>;
 const pending = (stage: HotelAccountStage): Pending => ({state: 'pending', stage});
 const siteChanged = (stage: HotelAccountStage): Terminal => ({state: 'site-changed', stage});
@@ -52,7 +52,7 @@ export function interpretSession(r: Observation): HiltonInspection {
     if (f('sdk.promise-after-descriptor') === 'accessor') return siteChanged('guest-promise-accessor');
     if (f('sdk.promise-same') === 'false') return pending('guest-promise-changed');
     const identity = identityOf(r, 'hilton.member-sdk');
-    if (identity?.shape === 'valid') return {state: 'authenticated', digest: identity.digest!, observation: r};
+    if (identity?.shape === 'valid') return {state: 'authenticated', observation: r};
     return siteChanged(f('sdk.member-nullish') === 'true' ? 'member-identity-missing' : 'member-identity-invalid');
 }
 /** hiltonNativeAccount's cookie and refusal part; 'request' means the guest read may run. */
@@ -76,7 +76,7 @@ export function interpretNativeRequest(r: Observation): HiltonInspection {
     const member = identityOf(r, 'hilton.member-native'), guest = identityOf(r, 'hilton.guest');
     if (member?.shape !== 'valid') return siteChanged('member-identity-invalid');
     if (guest?.shape !== 'valid' || f('metadata.before-after-equal') !== 'equal' || f('metadata.user-token') !== 'true' || f('metadata.non-corporate') !== 'true') return siteChanged('native-session-changed');
-    return {state: 'authenticated', digest: member.digest!, observation: r};
+    return {state: 'authenticated', observation: r};
 }
 
 type TabState = Results<'tab.state'>;
@@ -111,7 +111,7 @@ export class HiltonAccountDriver implements AccountDriver {
     private proven = false;
     private readonly nativeDocuments = new Set<string>();
     private humanNativeChecks = 0;
-    /** Results the current inspection received; released when it ends, except its authenticated candidate. */
+    /** Results the current inspection received; all released when it ends. */
     private delivered: PrivateResult[] = [];
     /** How far the run got; read by the account and search entrypoints to label a failure. */
     readonly trace = new HiltonAccountTrace();
@@ -191,12 +191,12 @@ export class HiltonAccountDriver implements AccountDriver {
         const started = Date.now(), end = Math.min(op.deadline, started + (this.options.windowMs ?? 20000));
         let backoff = 150;
         if (!this.tab) { this.note(trace => trace.enter('tab-create')); this.tab = (await tabCreate(op, 'hilton.home', hiltonHomeURL)).tab; }
-        // A document that already gave a proof is never read again: later proofs (after consent) start on a fresh account document.
+        // A document that already gave a proof is never read again: later proofs start on a fresh account document.
         else if (!this.human || this.proven) { this.note(trace => trace.enter('tab-navigate')); await tabNavigate(op, this.tab, 'hilton.home', hiltonHomeURL); }
         while (Date.now() < end) {
             const state = await this.inspection(operation, op, salt);
             this.note(trace => trace.poll());
-            if (state.state === 'authenticated') { this.proven = true; return {status: 'authenticated', owner: op.reference.owner, proof: {salt, identityDigest: state.digest}, capturedAt: state.observation.capturedAt, candidate: state.observation.result}; }
+            if (state.state === 'authenticated') { this.proven = true; return {status: 'authenticated', owner: op.reference.owner, capturedAt: state.observation.capturedAt}; }
             this.note(trace => trace.inspected(state.stage));
             if (state.state === 'signed-out') {
                 if (state.stage === 'sdk-missing-stable-identifier-form' || state.stage === 'sdk-missing-stable-password-form') throw new HotelError('CREDENTIAL_RECOVERY_UNAVAILABLE', 'hilton-account-' + state.stage);
@@ -219,8 +219,8 @@ export class HiltonAccountDriver implements AccountDriver {
         return {status: 'unavailable'};
     }
 
-    /** One inspection that releases every result it received before it returns, except the one
-     * authenticated candidate it hands to the policy. The releases run outside inspect's
+    /** One inspection that releases every result it received before it returns: the session
+     * classification is its last consumer. The releases run outside inspect's
      * read-error mapping: a release failure ends the proof, and when the inspection itself
      * failed its own error is kept. Releases are not traced; a failed one is noted. */
     private async inspection(raw: HiltonOperation, op: HiltonOperation, salt: string): Promise<HiltonInspection> {
@@ -228,11 +228,11 @@ export class HiltonAccountDriver implements AccountDriver {
         let state: HiltonInspection;
         try { state = await this.inspect(op, salt); }
         catch (error) { await this.release(raw, delivered).catch(() => {}); throw error; }
-        await this.release(raw, delivered, state.state === 'authenticated' ? state.observation.result : undefined);
+        await this.release(raw, delivered);
         return state;
     }
-    private async release(op: HiltonOperation, results: PrivateResult[], keep?: Handle): Promise<void> {
-        for (const result of results.splice(0)) if (result.id !== keep?.id) {
+    private async release(op: HiltonOperation, results: PrivateResult[]): Promise<void> {
+        for (const result of results.splice(0)) {
             try { await op.call('private.release', {result}); }
             catch (error) { this.note(trace => { trace.call('private.release'); trace.failed(error); }); throw error; }
         }

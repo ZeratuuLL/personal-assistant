@@ -31,6 +31,8 @@ export class TrackedSessions extends Sessions {
         try {return await work(directory);} finally {assert.equal(this.held.pop(), key);}
     }
 }
+/** `bound` writes a legacy account-binding file (default): the profile-session runtime
+ * ignores it, so fixtures prove that an old binding changes nothing. */
 export async function localFixture(t: TestContext, source: HotelSource, options: {bound?: boolean; realLocks?: boolean} = {}) {
     const f = hotelConnectionFixture(t, {sessions: root => options.realLocks ? new Sessions(root) : new TrackedSessions(root)});
     const profile = source === 'hilton' ? 'transport' : 'personal';
@@ -63,7 +65,7 @@ export async function localFixture(t: TestContext, source: HotelSource, options:
             async open(params) {await event('admission', params); return reference = {owner: {clientId: options.hello.clientId, operationId: randomHex(), epoch}, resumeProof: 'f'.repeat(64), deadline: Date.now() + (hooks.acceptedDuration ?? params.durationMs!)};},
             async call(_reference, method, params) {
                 await event(method, params);
-                const result = method === 'human.wait' ? {ended: 'completed'} : method === 'consent.request' ? {nonce: (params as Params<'consent.request'>).nonce, decision: 'confirmed', consent: {kind: 'consent', id: randomHex()}} :
+                const result = method === 'human.wait' ? {ended: 'completed'} :
                     method === 'tab.retain' ? {resource: {kind: 'retained-resource', id: randomHex()}} :
                     method === 'tab.adopt' || method === 'tab.create' ? {tab: {kind: 'tab', id: randomHex()}, document: null, route: null, ready: 'loading', owned: true} : {confirmed: true};
                 return result as never;
@@ -75,13 +77,15 @@ export async function localFixture(t: TestContext, source: HotelSource, options:
         };
         return client;
     };
-    const open = (extra: Partial<LocalOperationOptions> = {}) => LocalHotelOperation.open({state, logicVersion: '1.0.0', purpose: bound ? 'authentication' : 'binding', requiredMethods: ['human.wait', 'consent.request', 'tab.retain', 'tab.adopt', 'tab.create', 'tab.close'], connect, ...extra});
-    const authenticated = (op: LocalHotelOperation, salt: string): AccountObservation => ({status: 'authenticated', owner: op.reference.owner, proof: {salt, identityDigest: identity.identityDigest}, capturedAt: Date.now(), candidate: {kind: 'private-result', id: randomHex()}, ...(source === 'ihg' ? {legacyInstallationId} : {})});
+    const open = (extra: Partial<LocalOperationOptions> = {}) => LocalHotelOperation.open({state, logicVersion: '1.0.0', purpose: 'authentication', requiredMethods: ['human.wait', 'tab.retain', 'tab.adopt', 'tab.create', 'tab.close'], connect, ...extra});
+    const authenticated = (op: LocalHotelOperation, _salt: string): AccountObservation => ({status: 'authenticated', owner: op.reference.owner, capturedAt: Date.now()});
     const driver: AccountDriver = {
         async prove(op, salt) {await event('proof'); return hooks.proof ? hooks.proof(op, salt) : authenticated(op, salt);},
         async humanTab() {await event('human-tab'); return {kind: 'tab', id: randomHex()};},
         async settle() {await event('settle');},
+        async credentialDocument() {await event('credential-document'); return {kind: 'document', id: randomHex()};},
     };
-    const suppress = async () => state.arm(await state.snapshot(), identity.salt);
+    /** Reserves an attempt as if a saved sign-in had just been tried (closes the interval). */
+    const suppress = async () => state.reserve(await state.snapshot(), randomHex(), false);
     return {...f, source, profile, directory, state, discovery, writeDiscovery, events, hooks, unlocked, open, driver, authenticated, suppress, connect, epoch};
 }

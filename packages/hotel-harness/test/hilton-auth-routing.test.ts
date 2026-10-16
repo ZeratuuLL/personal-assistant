@@ -45,14 +45,14 @@ test('Hilton CLI setup/check/login always use ordinary connection; credential st
     `,loader:'js',resolveDir:path.resolve('.')};
    });
   }}]});
-  for(const [command,action] of [['setup','check'],['check','check'],['login','manual']] as const){
+  for(const [command,action] of [['setup','check'],['check','check'],['login','login']] as const){
    const child=spawnSync(process.execPath,[outfile,'auth',command,'--source','hilton','--profile','synthetic'],{encoding:'utf8',timeout:10000});
    assert.equal(child.error,undefined);assert.equal(child.status,1);assert.match(child.stderr,/HOTEL_BROWSER_SETUP_REQUIRED/);assert.doesNotMatch(child.stderr,/BROWSER_ERROR/);
    const diagnostic=child.stderr.match(/Diagnostic: (.+)/)?.[1];assert.ok(diagnostic);
    assert.equal(JSON.parse(fs.readFileSync(diagnostic,'utf8')).step,'ordinary-'+(command==='setup'?'setup':action));
    fs.rmSync(path.dirname(diagnostic),{recursive:true,force:true});
   }
-  for(const [command,step] of [['setup','setup'],['check','check'],['login','manual'],['attach','attach']] as const){
+  for(const [command,step] of [['setup','setup'],['check','check'],['login','login'],['attach','attach']] as const){
    const child=spawnSync(process.execPath,[outfile,'auth',command,'--source','marriott','--profile','synthetic'],{encoding:'utf8',timeout:10000});
    assert.equal(child.status,1);assert.match(child.stderr,/HOTEL_BROWSER_SETUP_REQUIRED/);assert.doesNotMatch(child.stderr,/BROWSER_ERROR|LOGIN_INPUT_UNAVAILABLE/);
    const diagnostic=child.stderr.match(/Diagnostic: (.+)/)?.[1];assert.ok(diagnostic);assert.equal(JSON.parse(fs.readFileSync(diagnostic,'utf8')).step,'ordinary-marriott-'+step);fs.rmSync(path.dirname(diagnostic),{recursive:true,force:true});
@@ -62,7 +62,7 @@ test('Hilton CLI setup/check/login always use ordinary connection; credential st
    const child=spawnSync(process.execPath,[outfile,'auth',command,'--source','ihg','--profile','synthetic'],{encoding:'utf8',timeout:10000});
    assert.equal(child.status,1);assert.match(child.stderr,/HOTEL_BROWSER_SETUP_REQUIRED/);assert.doesNotMatch(child.stderr,/BROWSER_ERROR|LOGIN_INPUT_UNAVAILABLE/);
    const diagnostic=child.stderr.match(/Diagnostic: (.+)/)?.[1];assert.ok(diagnostic);
-   assert.equal(JSON.parse(fs.readFileSync(diagnostic,'utf8')).step,'ordinary-ihg-'+(command==='login'?'manual':command));fs.rmSync(path.dirname(diagnostic),{recursive:true,force:true});
+   assert.equal(JSON.parse(fs.readFileSync(diagnostic,'utf8')).step,'ordinary-ihg-'+(command==='login'?'login':command));fs.rmSync(path.dirname(diagnostic),{recursive:true,force:true});
   }
   for(const source of ['ihg','marriott','hyatt']){
    const child=spawnSync(process.execPath,[outfile,'browser','setup','--source',source,'--profile','synthetic','--browser-directory',''],{encoding:'utf8',timeout:10000});

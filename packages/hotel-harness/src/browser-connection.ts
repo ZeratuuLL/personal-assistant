@@ -13,13 +13,14 @@ import { HotelError } from './errors.js';
 import {createHiltonState} from '../../hotel-state/src/hilton.js';
 import { Sessions,validate } from './session.js';
 import type { HotelSource } from './sources.js';
-export {hotelBindingName,hotelSettingsName,type HotelBrowserBinding,type HotelBrowserSettings,type HiltonRecoverySuppression} from '../../hotel-state/src/hilton.js';
-export const {writeHotelBrowserSettings,establishHotelBrowserBinding,hotelConnectionRoot,invalidHotelBrowserState,readHotelBrowserSettings,readHotelBrowserBinding,readBoundHotelConnection,hasHiltonRecoverySuppression,hiltonRecoverySuppressed,suppressHiltonRecovery,clearHiltonRecoverySuppression}=createHiltonState(code=>new HotelError(code));
+export {hotelSettingsName,type HotelBrowserSettings} from '../../hotel-state/src/hilton.js';
+// Profile settings and the device connection only: account bindings and legacy markers are not live state.
+export const {writeHotelBrowserSettings,hotelConnectionRoot,invalidHotelBrowserState,readHotelBrowserSettings}=createHiltonState(code=>new HotelError(code));
 export function assertHotelBrowserSource(source:string):asserts source is 'hilton' {if(source!=='hilton')throw new HotelError('HOTEL_BROWSER_UNSUPPORTED');}
 const assertSource:typeof assertHotelBrowserSource=assertHotelBrowserSource;
 const readSettings=readHotelBrowserSettings;
 export { mapError as hotelBrowserError };
-const connectorCodes:Record<string,HotelError['code']>={'update-required':'HOTEL_BROWSER_UPDATE_REQUIRED','pairing-required':'HOTEL_BROWSER_UPDATE_REQUIRED','pin-mismatch':'HOTEL_BROWSER_UPDATE_REQUIRED','admission-timeout':'HOTEL_BROWSER_CONNECTION_REQUIRED','permission-required':'HOTEL_BROWSER_PERMISSION_REQUIRED','cancelled':'LOGIN_CANCELLED','network-error':'NETWORK_ERROR','rate-limited':'ACCESS_DENIED','access-denied':'ACCESS_DENIED','cleanup-unconfirmed':'HOTEL_CLEANUP_FAILED','retained-resource-unresolved':'HOTEL_CLEANUP_FAILED','unauthorized-action':'HOTEL_ACCOUNT_CONNECT_REQUIRED'};
+const connectorCodes:Record<string,HotelError['code']>={'update-required':'HOTEL_BROWSER_UPDATE_REQUIRED','pairing-required':'HOTEL_BROWSER_UPDATE_REQUIRED','pin-mismatch':'HOTEL_BROWSER_UPDATE_REQUIRED','admission-timeout':'HOTEL_BROWSER_CONNECTION_REQUIRED','permission-required':'HOTEL_BROWSER_PERMISSION_REQUIRED','cancelled':'LOGIN_CANCELLED','network-error':'NETWORK_ERROR','rate-limited':'ACCESS_DENIED','access-denied':'ACCESS_DENIED','cleanup-unconfirmed':'HOTEL_CLEANUP_FAILED','retained-resource-unresolved':'HOTEL_CLEANUP_FAILED'};
 /** Connector failures keep their fixed codes; everything else maps as before. A failure that crossed a
  * recorded local connector boundary also carries its closed step beside the error (B5-2). */
 export function mapConnectorError(error:unknown,kind:'search'|'account'):HotelError {
@@ -69,7 +70,7 @@ export async function hotelConnectorSetup(source:HotelSource,profile:string,opti
   try{release=(await readConnectorDiscovery(root)).discovery.connector.release;}
   catch{return {installed:false,text:`Hotels connector installation required. Run:\n  ${installerCommand('upgrade',sessions.root,profile)}\n${installerHelp}`};}
   writeHotelBrowserSettings(directory,{version:2,source,profile});
-  return {installed:true,release,text:`Hotels connector ${release} is installed for ${source}/${profile}. Settings recorded; nothing was installed or changed. Then run: npm run hotel -- auth attach --source ${source} --profile ${profile}`};
+  return {installed:true,release,text:`Hotels connector ${release} is installed for ${source}/${profile}. Settings recorded; nothing was installed or changed. Then run: npm run hotel -- auth check --source ${source} --profile ${profile}`};
  });}catch(error){throw mapError(error);}
 }
 type VisibleBrowserOpen=(url:string)=>Promise<void>;
@@ -84,7 +85,7 @@ export async function openHotelBrowser(source:HotelSource,profile:string,_sessio
  return url;
 }
 
-// Developer discovery selects an existing installation without asserting a target account.
+// Developer discovery selects an existing installation; it says nothing about a signed-in session.
 export function readHotelConnection(directory:string,source:HotelSource,profile:string){
  readSettings(directory,source,profile);return readDeviceConnection(hotelConnectionRoot(directory));
 }

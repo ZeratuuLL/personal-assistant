@@ -1,34 +1,30 @@
 import {randomBytes} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
-import {validProof, type AccountProof} from '../../../browser-extension/src/account-protocol.js';
-import {handleSchema, ownerSchema, type Handle, type OperationOwner, type Params} from '../../../browser-extension/src/hotel/connector/contract.js';
+import {ownerSchema, type Handle, type OperationOwner, type Params} from '../../../browser-extension/src/hotel/connector/contract.js';
 import type {CredentialTicket} from '../../../browser-extension/src/hotel/connector/pairing.js';
 import {randomHex} from '../../../browser-extension/src/hotel/connector/transport/wire.js';
+import {automaticAttemptOpen} from '../../../hotel-state/src/auth-attempt.js';
+import {credentialUnavailableError, type CredentialStoreUnavailableReason} from '../credentials.js';
 import {HotelError} from '../errors.js';
 import {immutableAccountSnapshot} from '../verified-account-work.js';
 import {ConnectorError} from './client.js';
 import {LocalHotelOperation} from './operation.js';
 import {ReceiptConsumer} from './receipts.js';
 
-/** N6–N8 interpret N3's atomic observations. Throw fixed errors for malformed,
- * refused, mismatched or incomplete evidence; never turn exceptions into missing
- * sessions. These three missing states are validated provider outcomes only. */
+/** Provider drivers interpret the connector's atomic observations. Throw fixed errors for
+ * malformed, refused or incomplete evidence; never turn exceptions into missing sessions.
+ * A session proof says only that this profile's Chrome state is signed in: no provider
+ * member is named, remembered or compared. */
 export type AccountObservation = {status: 'signed-out' | 'unavailable' | 'context-changed'} |
-    {status: 'authenticated'; owner: OperationOwner; proof: AccountProof; capturedAt: number;
-        candidate: Handle & {kind: 'private-result'};
-        /** Ruling 6: an explicitly equal alias of the operation's
-         * `installationId` (the stored 64-hex `hotelInstallationIdV1`), never a
-         * second identity. IHG evidence must carry it; any value present must be
-         * identical. Bindings are written from the operation's value only. */
-        legacyInstallationId?: string};
+    {status: 'authenticated'; owner: OperationOwner; capturedAt: number};
 type Authenticated = Extract<AccountObservation, {status: 'authenticated'}>;
 export interface AccountDriver {
     prove(operation: LocalHotelOperation, salt: string): Promise<AccountObservation>;
     /** Creates/reuses an owned sign-in tab. No fill readiness pin is required:
      * unknown/loading documents and same-origin reloads remain human-usable. */
     humanTab(operation: LocalHotelOperation): Promise<Params<'human.wait'>['tab']>;
-    /** Confirm cleanup of account/consent resources before publishing proof or
-     * clearing markers. Unconfirmed cleanup throws and keeps suppression. */
+    /** Confirm cleanup of account resources before original work and before publishing.
+     * Unconfirmed cleanup throws. */
     settle(operation: LocalHotelOperation): Promise<void>;
     /** Told once a saved credential was mechanically submitted in the owned tab, before the
      * policy's next proof: the driver lets the site finish that sign-in in place instead of
@@ -39,44 +35,49 @@ export interface AccountDriver {
     credentialDocument?(operation: LocalHotelOperation, openTab: () => Promise<Params<'human.wait'>['tab']>): Promise<Handle & {kind: 'document'}>;
 }
 export interface CredentialRecovery {
-    /** N5 authorizes the ticket for this same exclusive browser operation and
-     * invokes the unchanged native ABI without any CLI file lock. It must not
-     * overwrite N4's suppression marker or interpret worker status as auth. */
-    invoke(ticket: CredentialTicket, signal: AbortSignal, deadline: number): Promise<'dispatched' | 'credentials-unavailable'>;
+    /** Before the attempt is reserved: the signed worker is installed and the owned credential
+     * document is ready. Reads no secret and submits nothing. */
+    prepare?(): Promise<void>;
+    /** Delivers the reserved ticket for this same exclusive browser operation through the
+     * unchanged native ABI, without any CLI file lock. Returns the specific unavailable
+     * reason when the Keychain could not supply the credential; never interprets worker
+     * status as authentication. */
+    invoke(ticket: CredentialTicket, signal: AbortSignal, deadline: number): Promise<'dispatched' | CredentialStoreUnavailableReason>;
     receipts: ReceiptConsumer;
 }
+/** The policy's narrow escalation signal: a shared `search` operation saw validated
+ * signed-out evidence before any work. Only this reopens the command as an exclusive
+ * `authentication` operation (after confirmed cleanup). */
+export class InitialSignedOut extends Error {
+    constructor() { super('initial session signed out'); }
+}
 
-/** Request-scoped policy ported from manual-resolution. No reauthorize/reset or
- * cache-resolution entry point. Each instance runs original work at most once. */
+/** Request-scoped profile-session policy. Each instance runs original work at most once
+ * and makes at most one saved-password attempt. Ordinary commands stop on anything but an
+ * authenticated session; only explicit `auth login` (`mode: 'login'`) may bypass the
+ * attempt interval and continue into the bounded human sign-in. */
 export class HotelRecoveryPolicy {
     private used = false;
-    private submission = false;
-    /** `onConsent` runs just before the binding confirmation page opens, so the caller can
-     * tell the human to click Confirm there. */
-    constructor(private readonly operation: LocalHotelOperation, private readonly driver: AccountDriver, private readonly credentials?: CredentialRecovery, private readonly mode: 'session-first' | 'manual' = 'session-first', private readonly onConsent?: () => void) {}
+    constructor(private readonly operation: LocalHotelOperation, private readonly driver: AccountDriver, private readonly credentials?: CredentialRecovery, private readonly mode: 'session-first' | 'login' = 'session-first') {}
     private async prove(salt: string): Promise<AccountObservation> {
         const start = Date.now();
         const evidence = await this.operation.outsideLocks(() => this.driver.prove(this.operation, salt));
         if (!evidence || typeof evidence !== 'object') throw new HotelError('UNEXPECTED_RESPONSE');
         if (evidence.status === 'authenticated') {
-            if (!validProof(evidence.proof) || evidence.proof.salt !== salt || !ownerSchema.check(evidence.owner) || !isDeepStrictEqual(evidence.owner, this.operation.reference.owner) ||
-                !Number.isSafeInteger(evidence.capturedAt) || evidence.capturedAt < start || evidence.capturedAt > Math.min(Date.now(), this.operation.deadline) ||
-                !handleSchema.check(evidence.candidate) || evidence.candidate.kind !== 'private-result') throw new HotelError('UNEXPECTED_RESPONSE');
-            const binding = this.operation.snapshot.binding;
-            if (binding && evidence.proof.identityDigest !== binding.identityDigest) throw new HotelError('IDENTITY_MISMATCH');
-            const installationId = this.operation.installationId;
-            if (!/^[a-f0-9]{64}$/.test(installationId) || evidence.legacyInstallationId !== undefined && evidence.legacyInstallationId !== installationId ||
-                this.operation.snapshot.source === 'ihg' && (evidence.legacyInstallationId !== installationId ||
-                binding && binding.source === 'ihg' && binding.installationId !== installationId)) throw new HotelError('PROFILE_MISMATCH');
-        } else if (!['signed-out', 'unavailable', 'context-changed'].includes(evidence.status)) throw new HotelError('UNEXPECTED_RESPONSE');
-        return immutableAccountSnapshot(evidence);
+            if (!ownerSchema.check(evidence.owner) || !isDeepStrictEqual(evidence.owner, this.operation.reference.owner) ||
+                !Number.isSafeInteger(evidence.capturedAt) || evidence.capturedAt < start || evidence.capturedAt > Math.min(Date.now(), this.operation.deadline)) throw new HotelError('UNEXPECTED_RESPONSE');
+            return immutableAccountSnapshot({status: 'authenticated', owner: evidence.owner, capturedAt: evidence.capturedAt});
+        }
+        if (!['signed-out', 'unavailable', 'context-changed'].includes(evidence.status)) throw new HotelError('UNEXPECTED_RESPONSE');
+        return immutableAccountSnapshot({status: evidence.status});
     }
     private authenticated(evidence: AccountObservation): Authenticated {
         if (evidence.status !== 'authenticated') throw new HotelError(evidence.status === 'signed-out' ? 'SIGNED_OUT' : 'SESSION_UNKNOWN');
         return evidence;
     }
+    /** Explicit login only: the bounded owned-tab human sign-in, then a fresh proof decides. */
     private async human(salt: string): Promise<Authenticated> {
-        if (this.operation.purpose === 'search') throw new ConnectorError('unauthorized-action');
+        if (this.mode !== 'login' || this.operation.purpose === 'search') throw new ConnectorError('unauthorized-action');
         const tab = await this.operation.outsideLocks(() => this.driver.humanTab(this.operation));
         // Marriott only (Hilton/IHG keep a refused presentation terminal): the connector refuses to
         // present a sign-in tab that already left its sign-in page, and a wait can complete because
@@ -85,66 +86,69 @@ export class HotelRecoveryPolicy {
         const marriott = this.operation.snapshot.source === 'marriott';
         try { await this.operation.waitForHuman(tab); }
         catch (error) { if (!marriott || !(error instanceof ConnectorError && error.code === 'unauthorized-action')) throw error; }
-        // Human completion and a settled departure are not account proof.
+        // Human completion and a settled departure are not session proof.
         const after = await this.prove(salt);
         if (marriott && after.status !== 'authenticated') throw new HotelError('SESSION_UNKNOWN');
         return this.authenticated(after);
     }
-    private async automatic(salt: string): Promise<Authenticated> {
-        if (this.operation.suppressed || this.submission) throw new HotelError('CREDENTIAL_RECOVERY_SUPPRESSED');
+    /** Positive signed-out evidence under exclusive authentication: at most one saved attempt. */
+    private async signIn(salt: string): Promise<Authenticated> {
+        const login = this.mode === 'login';
         if (!this.credentials) return this.human(salt);
-        this.submission = true;
-        await this.operation.armSuppression(salt);
-        const dispatchedAt = Date.now();
+        if (!login && !automaticAttemptOpen(this.operation.snapshot.attempt, Date.now())) throw new HotelError('CREDENTIAL_RECOVERY_SUPPRESSED');
+        try { await this.operation.outsideLocks(async () => this.credentials!.prepare?.()); }
+        catch (error) {
+            // Saved credentials unavailable before anything was reserved: login hands over to
+            // the human sign-in; an ordinary command stops with nothing spent.
+            if (login && error instanceof HotelError && ['CREDENTIAL_WORKER_UPDATE_REQUIRED', 'CREDENTIAL_RECOVERY_UNAVAILABLE'].includes(error.code)) return this.human(salt);
+            throw error;
+        }
         const ticket: CredentialTicket = immutableAccountSnapshot({version: 1, owner: this.operation.reference.owner, provider: this.operation.snapshot.source,
             ticket: {kind: 'credential-ticket', id: randomHex()}, actionId: randomHex(), correlationId: randomHex(), expiresAt: this.operation.deadline});
+        // From here the slot is spent whatever happens: success, rejection, crash or timeout.
+        await this.operation.reserveAttempt(ticket, login);
+        const dispatchedAt = Date.now();
         const outcome = await this.operation.outsideLocks((signal, end) => this.credentials!.invoke(ticket, signal, end));
-        if (outcome === 'credentials-unavailable') return this.human(salt);
-        if (outcome !== 'dispatched') throw new ConnectorError('receipt-invalid');
-        await this.operation.outsideLocks(() => this.credentials!.receipts.consume(ticket, dispatchedAt, this.operation.deadline));
+        if (outcome !== 'dispatched') {
+            if (outcome !== 'not-enrolled' && outcome !== 'vault-locked' && outcome !== 'access-denied') throw new ConnectorError('receipt-invalid');
+            if (login) return this.human(salt);
+            throw credentialUnavailableError(outcome);
+        }
+        try { await this.operation.outsideLocks(() => this.credentials!.receipts.consume(ticket, dispatchedAt, this.operation.deadline)); }
+        catch (error) {
+            // A missing or invalid receipt is terminal for the automated branch; never a replay.
+            if (login && error instanceof ConnectorError && error.code === 'receipt-invalid') return this.human(salt);
+            throw error;
+        }
         this.driver.submitted?.();
+        // Only a fresh read-only proof decides; no receipt or worker status authenticates.
         const proof = await this.prove(salt);
-        return proof.status === 'authenticated' ? proof : this.human(salt);
+        if (proof.status === 'authenticated') return proof;
+        if (login) return this.human(salt);
+        throw new HotelError('LOGIN_UNCONFIRMED');
     }
     async run<T>(work: (operation: LocalHotelOperation) => Promise<T>): Promise<T> {
         if (this.used) throw new ConnectorError('effect-unknown');
         this.used = true;
-        const initial = this.operation.snapshot;
-        if (!initial.binding && this.operation.purpose !== 'binding') throw new ConnectorError('unauthorized-action');
-        const salt = initial.binding?.salt ?? randomBytes(32).toString('hex');
+        // A fresh observation salt per operation, never from disk.
+        const salt = randomBytes(32).toString('hex');
         let proof = await this.prove(salt);
-        // A suppressed profile never submits saved credentials again. An authenticated fresh
-        // proof resolves it (an unbound one through the binding confirmation below); anything
-        // else needs the owned human sign-in.
-        if (proof.status !== 'authenticated') {
-            if (this.operation.suppressed || this.mode === 'manual') proof = await this.human(salt);
-            else if (proof.status === 'signed-out') {
-                // Hilton/IHG have no unbound suppression format. Preserve that
-                // contract and use human sign-in until a confirmed binding exists.
-                proof = !initial.binding && initial.source !== 'marriott' ? await this.human(salt) : await this.automatic(salt);
-            }
-            else throw new HotelError('SESSION_UNKNOWN');
+        if (proof.status === 'signed-out') {
+            // A shared search never signs in: it closes and reopens as exclusive authentication.
+            if (this.operation.purpose === 'search') throw new InitialSignedOut();
+            proof = await this.signIn(salt);
+        } else if (proof.status !== 'authenticated') {
+            // Unknown or changed context is never credential eligibility.
+            if (this.mode !== 'login') throw new HotelError('SESSION_UNKNOWN');
+            proof = await this.human(salt);
         }
-        let verified = this.authenticated(proof), confirmed = false;
-        if (!initial.binding) {
-            if (this.operation.purpose !== 'binding') throw new ConnectorError('unauthorized-action');
-            const nonce = randomHex();
-            this.onConsent?.();
-            const consent = await this.operation.call('consent.request', {provider: initial.source, candidate: verified.candidate, purpose: 'new-account-binding', nonce});
-            if (consent.nonce !== nonce || consent.decision !== 'confirmed') throw new ConnectorError('cancelled');
-            const after = this.authenticated(await this.prove(salt));
-            if (!isDeepStrictEqual(after.proof, verified.proof) || after.legacyInstallationId !== verified.legacyInstallationId) throw new HotelError('IDENTITY_MISMATCH');
-            verified = after;
-            confirmed = true;
-        }
+        this.authenticated(proof);
         await this.operation.outsideLocks(() => this.driver.settle(this.operation));
-        await this.operation.commitVerified(verified.proof, confirmed);
         // No catch around original work or final proof: neither can enter recovery.
-        // Cache reuse belongs inside work, after suppressed resolution, and has
-        // no suppression-clearing method or authentication claim of its own.
         const value = await this.operation.outsideLocks(() => work(this.operation));
-        const final = this.authenticated(await this.prove(salt));
-        if (!isDeepStrictEqual(final.proof, verified.proof)) throw new HotelError('IDENTITY_MISMATCH');
+        // The final session may belong to another member than the first: only a signed-in
+        // session is required before publishing.
+        this.authenticated(await this.prove(salt));
         await this.operation.outsideLocks(() => this.driver.settle(this.operation));
         return value;
     }

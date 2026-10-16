@@ -47,10 +47,11 @@ export function ownedConnect(dispatch: Dispatch) {
     return {connect, stats};
 }
 
-/** Saved-credential recovery that counts every invocation (a password dispatch). */
+/** Saved-credential recovery that counts every invocation (a password dispatch); the
+ * Keychain then reports no enrolled credential. */
 export function countingCredentials() {
     const calls = {invoked: 0};
-    const credentials = async (): Promise<CredentialRecovery> => ({invoke: async () => { calls.invoked++; return 'credentials-unavailable'; }, receipts: {consume: async () => 'submitted'} as never});
+    const credentials = async (): Promise<CredentialRecovery> => ({invoke: async () => { calls.invoked++; return 'not-enrolled'; }, receipts: {consume: async () => 'submitted'} as never});
     return {calls, credentials};
 }
 
@@ -74,8 +75,8 @@ export async function hiltonEntry(t: TestContext, scenario: Scenario, hook?: (me
     const client = ownedConnect(async (method, params, options) => { await hook?.(method, params); return pages.call(method, params, options); });
     const sent = countingCredentials();
     const connector: ConnectorSeams = {assertWorker: noGate, sessions: f.sessions, connect: client.connect, credentials: sent.credentials};
-    const markers = async () => (await new LocalHotelState('hilton', 'transport', f.sessions).snapshot()).markers;
-    return {f, pages, client, sent, connector, markers};
+    const attempt = async () => (await new LocalHotelState('hilton', 'transport', f.sessions).snapshot()).attempt;
+    return {f, pages, client, sent, connector, attempt};
 }
 
 const hiltonHome = 'https://www.hilton.com/en/hilton-honors/guest/my-account/';

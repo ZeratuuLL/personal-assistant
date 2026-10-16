@@ -1,5 +1,6 @@
 import {isDeepStrictEqual} from 'node:util';
 import {bounds, clientHelloSchema, handleSchema, methods, negotiate, type CapturedObservationPolicy, type Handle, type Method, type Params, type Results} from '../../../browser-extension/src/hotel/connector/contract.js';
+import type {CredentialTicket} from '../../../browser-extension/src/hotel/connector/pairing.js';
 import {randomHex, type ClientHello} from '../../../browser-extension/src/hotel/connector/transport/wire.js';
 import {immutableAccountSnapshot} from '../verified-account-work.js';
 import {HotelError} from '../errors.js';
@@ -12,7 +13,8 @@ export type OperationClient = Pick<HotelConnectorClient, 'open' | 'call' | 'resu
 export interface LocalOperationOptions {
     state: LocalHotelState;
     logicVersion: string;
-    purpose: Params<'operation.open'>['purpose'];
+    /** Profile sessions only: a shared `search` or an exclusive `authentication`. */
+    purpose: 'search' | 'authentication';
     requiredMethods: readonly Method[];
     capabilities?: readonly string[];
     durationMs?: number;
@@ -50,6 +52,8 @@ export class LocalHotelOperation {
     private terminal = false;
     private stoppedBy?: 'cancelled' | 'timeout';
     private retainedUnresolved = false;
+    /** The attempt (credential ticket) ID this operation durably reserved, if any. */
+    private reserved?: string;
     private abortListener: () => void;
     /** This operation's local state transactions run one at a time (B5-1). Each is short
      * and holds the file lock only inside it; another process still meets PROFILE_BUSY. */
@@ -58,7 +62,7 @@ export class LocalHotelOperation {
         const duration = options.durationMs ?? bounds.operationDefaultMs;
         if (!Number.isSafeInteger(duration) || duration < 1 || duration > bounds.operationMaxMs) throw new ConnectorError('invalid-input');
         if (options.admissionMs !== undefined && (!Number.isSafeInteger(options.admissionMs) || options.admissionMs < 1 || options.admissionMs > bounds.admissionMaxMs)) throw new ConnectorError('invalid-input');
-        if (!['search', 'authentication', 'binding'].includes(options.purpose) || options.requiredMethods.some(method => !Object.hasOwn(methods, method))) throw new ConnectorError('invalid-input');
+        if (!['search', 'authentication'].includes(options.purpose) || options.requiredMethods.some(method => !Object.hasOwn(methods, method))) throw new ConnectorError('invalid-input');
         this.requestedDeadline = Date.now() + duration;
         this.signal = this.controller.signal;
         this.abortListener = () => this.controller.abort();
@@ -76,9 +80,6 @@ export class LocalHotelOperation {
             const read = await readConnectorDiscovery(op.current.connectionRoot);
             if (!isDeepStrictEqual(read.connection, op.current.connection)) throw new HotelError('PROFILE_MISMATCH');
             op.discovery = immutableAccountSnapshot(read.discovery);
-            // Ruling 6: one identity. An existing IHG binding must carry exactly
-            // the discovery installation value; mismatch never rebinds.
-            if (op.current.source === 'ihg' && op.current.binding && op.current.binding.source === 'ihg' && op.current.binding.installationId !== read.discovery.installationId) throw new HotelError('PROFILE_MISMATCH');
             const compatible = negotiate(op.hello, read.discovery.connector);
             if (!compatible.ok) throw new ConnectorError(compatible.code);
             op.check();
@@ -116,7 +117,8 @@ export class LocalHotelOperation {
     get snapshot(): LocalStateSnapshot { return immutableAccountSnapshot(this.current); }
     get installationId(): string { return this.discovery.installationId; }
     get purpose(): LocalOperationOptions['purpose'] { return this.options.purpose; }
-    get suppressed(): boolean { return Object.keys(this.current.markers).length > 0; }
+    /** The attempt ID this operation reserved before its one credential dispatch. */
+    get reservedAttempt(): string | undefined { return this.reserved; }
     remaining(): number { this.check(); return Math.min(this.deadline, this.referenceValue?.deadline ?? Infinity) - Date.now(); }
     check(): void {
         if (this.stoppedBy) throw new ConnectorError(this.stoppedBy);
@@ -171,18 +173,12 @@ export class LocalHotelOperation {
         return marked(this.guarded(() => end === undefined ? work() : this.bounded(work, end), method), {at: 'call', method});
     }
     async call<M extends Method>(method: M, params: Params<M>, options: {timeoutMs?: number; capture?: CapturedObservationPolicy} = {}): Promise<Results<M>> {
+        // A method outside the negotiated list (account confirmation included) fails locally.
         if (!this.hello.requiredCapabilities.includes(methods[method].capability)) throw new ConnectorError('update-required');
         if (method === 'credentials.submit') throw new ConnectorError('unauthorized-action'); // N5 reserved lane only.
         if (method === 'human.wait') throw new ConnectorError('unauthorized-action'); // fixed window below
         if (method.startsWith('operation.') && method !== 'operation.state') throw new ConnectorError('unauthorized-action');
         if (method === 'tab.create' && this.retainedUnresolved) throw new ConnectorError('retained-resource-unresolved');
-        if (method === 'consent.request') {
-            if (this.purpose !== 'binding') throw new ConnectorError('unauthorized-action');
-            this.humanEnd ??= Math.min(this.deadline, Date.now() + bounds.humanWaitMs);
-            const end = this.humanEnd;
-            if (end <= Date.now()) throw new ConnectorError('timeout');
-            return this.remote(method, () => this.client.call(this.referenceValue, method, params, {...options, timeoutMs: Math.min(options.timeoutMs ?? bounds.humanWaitMs, end - Date.now())}), end);
-        }
         return this.remote(method, () => this.client.call(this.referenceValue, method, params, options));
     }
     async waitForHuman(tab: Params<'human.wait'>['tab']): Promise<void> {
@@ -217,24 +213,19 @@ export class LocalHotelOperation {
             throw error;
         }
     }
-    async armSuppression(salt: string): Promise<void> {
-        if (this.purpose === 'search') throw new ConnectorError('unauthorized-action');
+    /** Durably reserves this operation's one saved-password attempt under the
+     * profile locks, before any dispatch. Only explicit login bypasses the interval. */
+    async reserveAttempt(ticket: CredentialTicket, explicitLogin: boolean): Promise<void> {
+        if (this.purpose === 'search' || this.reserved) throw new ConnectorError('unauthorized-action');
         await this.serial(async () => {
             await this.revalidateNow();
-            this.current = await this.options.state.arm(this.current, salt);
-            this.check();
-        });
-    }
-    /** Binds/verifies with this operation's discovery installationId only. */
-    async commitVerified(proof: Parameters<LocalHotelState['verified']>[1], confirmed: boolean): Promise<void> {
-        await this.serial(async () => {
-            await this.revalidateNow();
-            this.current = await this.options.state.verified(this.current, proof, this.installationId, confirmed, () => this.check());
+            this.current = await this.options.state.reserve(this.current, ticket.ticket.id, explicitLogin);
+            this.reserved = ticket.ticket.id;
             this.check();
         });
     }
     /** Explicit listener replacement retains owner, deadline and human window.
-     * It never replays a provider action or resets suppression. */
+     * It never replays a provider action or changes the attempt record. */
     async reconnect(): Promise<void> {
         await this.revalidate();
         await this.client.close();

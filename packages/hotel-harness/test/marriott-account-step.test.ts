@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { errorCodes,methods } from '../../browser-extension/src/hotel/connector/contract.js';
@@ -65,24 +67,26 @@ test('a malformed account step or a tampered trace collapses to no step', () => 
  assert.equal(trace.step(), undefined);
 });
 
-async function connect(t: import('node:test').TestContext, action: 'attach' | 'check' | 'manual', options: { bound?: boolean; timing?: typeof fastTiming; configure?: (f: Awaited<ReturnType<typeof marriottEngineFixture>>) => void } = {}) {
+async function connect(t: import('node:test').TestContext, action: 'attach' | 'check' | 'login', options: { bound?: boolean; timing?: typeof fastTiming; configure?: (f: Awaited<ReturnType<typeof marriottEngineFixture>>) => void } = {}) {
  const f = await marriottEngineFixture(t, pages, { bound: options.bound });
  options.configure?.(f);
  const progress: string[] = [];
- const error = await marriottAccount.connect('personal', action, { sessions: f.sessions, onHumanLogin: () => progress.push('human'), onProgress: event => progress.push(event),
-  connector: { assertWorker: () => undefined, connect: f.siteConnect, marriottTiming: options.timing ?? fastTiming } }).then(() => undefined, (caught: unknown) => caught);
+ // No enrolled credential: an explicit login's one saved attempt hands over to the human sign-in.
+ const credentials = async () => ({ invoke: async () => 'not-enrolled' as const, receipts: {} as never });
+ const error = await marriottAccount.connect('personal', action, { sessions: f.sessions, onHumanLogin: () => progress.push('human'),
+  connector: { assertWorker: () => undefined, connect: f.siteConnect, marriottTiming: options.timing ?? fastTiming, credentials } }).then(() => undefined, (caught: unknown) => caught);
  return { f, error: error as HotelError, progress };
 }
 const signedOut = (f: Awaited<ReturnType<typeof marriottEngineFixture>>) => { f.site.identity = () => ({ status: 200, body: { status: 'FAILURE' } }); f.site.session = () => ({ status: 500, body: {} }); };
 
 test('a home tab that never settles names the home-ready wait', async t => {
- const { error } = await connect(t, 'manual', { timing: { ...fastTiming, settleMs: 0 } });
+ const { error } = await connect(t, 'login', { timing: { ...fastTiming, settleMs: 0 } });
  assert.equal(error.code, 'LOGIN_TIMEOUT');
  assert.equal(error.step, prefix + 'home-ready-code-timeout');
  assert.deepEqual(marriottErrorDisplay(error.step), ['Stage: home-ready', 'Error: timeout']);
 });
 test('a human wait that times out names the wait, the last http class and the identity classes', async t => {
- const { error, progress } = await connect(t, 'manual', { configure: f => {
+ const { error, progress } = await connect(t, 'login', { configure: f => {
   signedOut(f);
   const dispatch = f.site.dispatch.bind(f.site);
   f.site.dispatch = async (method, params) => { if (method === 'human.wait') throw Object.assign(new Error('timeout'), { code: 'timeout' }); return dispatch(method, params); };
@@ -91,12 +95,6 @@ test('a human wait that times out names the wait, the last http class and the id
  assert.match(error.step!, /^marriott-account-human-wait-at-human-wait-code-timeout-http-2xx-identity-other-member-[a-z]+$/);
  assert.ok(marriottErrorDisplay(error.step).includes('Stage: human-wait'));
  assert.deepEqual(progress, ['human']);
-});
-test('a declined consent names the consent phase with the identity facts', async t => {
- const { error, progress } = await connect(t, 'attach', { bound: false, configure: f => { f.site.consent = 'declined'; } });
- assert.equal(error.code, 'LOGIN_CANCELLED');
- assert.equal(error.step, prefix + 'consent-at-consent-request-code-cancelled-http-2xx-identity-success-member-string');
- assert.deepEqual(progress, ['account-confirmation']);
 });
 test('a refused identity read names the proof phase, the method and the 4xx class', async t => {
  const { error } = await connect(t, 'check', { configure: f => { f.site.identity = () => ({ status: 403, body: {} }); } });
@@ -112,9 +110,10 @@ test('the second identity read and the re-proof are told apart', async t => {
  const reproof = await connect(t, 'attach', { bound: false, configure: f => { f.site.identity = () => ++count === 3 ? { status: 403, body: {} } : { status: 200, body: userDetails(member) }; } });
  assert.equal(reproof.error.step, prefix + 'reproof-identity-1-at-fetch-read-http-4xx');
 });
-test('failures before the driver runs carry no Marriott step', async t => {
- const { error } = await connect(t, 'check', { bound: false });
- assert.equal(error.code, 'HOTEL_ACCOUNT_CONNECT_REQUIRED');
+test('no binding is required; a failure before the driver runs carries no Marriott step', async t => {
+ assert.equal((await connect(t, 'check', { bound: false })).error, undefined);
+ const { error } = await connect(t, 'check', { configure: f => fs.rmSync(path.join(f.directory, '.marriott-public-route.json')) });
+ assert.ok(error instanceof HotelError);
  assert.equal(error.step, undefined);
 });
 
@@ -141,15 +140,12 @@ test('converted fetch failures keep the connector code', async t => {
  assert.equal(error.code, 'SESSION_UNKNOWN');
  assert.equal(error.step, prefix + 'identity-1-at-fetch-read-code-network-error-http-none');
 });
-test('direct calls carry their method and code: consent, human wait and cleanup', async t => {
- const consent = await connect(t, 'attach', { bound: false, configure: f => failing(f, 'consent.request', 'timeout') });
- assert.equal(consent.error.code, 'LOGIN_TIMEOUT');
- assert.equal(consent.error.step, prefix + 'consent-at-consent-request-code-timeout-http-2xx-identity-success-member-string');
- const human = await connect(t, 'manual', { configure: f => { signedOut(f); failing(f, 'human.wait', 'timeout'); } });
+test('direct calls carry their method and code: human wait and cleanup', async t => {
+ const human = await connect(t, 'login', { configure: f => { signedOut(f); failing(f, 'human.wait', 'timeout'); } });
  assert.match(human.error.step!, /^marriott-account-human-wait-at-human-wait-code-timeout-/);
  const cleanup = await connect(t, 'check', { configure: f => failing(f, 'tab.close', 'cleanup-unconfirmed') });
  assert.equal(cleanup.error.code, 'HOTEL_CLEANUP_FAILED');
  assert.match(cleanup.error.step!, /^marriott-account-cleanup-at-tab-close-code-cleanup-unconfirmed-/);
- const tab = await connect(t, 'manual', { configure: f => { signedOut(f); failing(f, 'tab.wait', 'timeout', params => params.ready === 'complete' && f.site.calls.some(call => call.method === 'tab.create' && (call.params as { route: string }).route === 'marriott.login')); } });
+ const tab = await connect(t, 'login', { configure: f => { signedOut(f); failing(f, 'tab.wait', 'timeout', params => params.ready === 'complete' && f.site.calls.some(call => call.method === 'tab.create' && (call.params as { route: string }).route === 'marriott.login')); } });
  assert.ok(tab.error, 'a failing sign-in tab wait fails the run');
 });

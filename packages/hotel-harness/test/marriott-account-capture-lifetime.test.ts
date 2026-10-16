@@ -38,30 +38,24 @@ function releases(site: FakeMarriottSite, fail?: () => string | undefined) {
 const live = (site: FakeMarriottSite) => site.open().reduce((n, page) => n + page.fixture.captures.size, 0);
 const delivered = (site: FakeMarriottSite) => site.calls.filter(c => c.method === 'fetch.read').length;
 const resultsOf = (site: FakeMarriottSite) => site.calls.filter(c => c.method === 'private.release').map(c => (c.params as {result: Id}).result.id);
-async function setup(t: import('node:test').TestContext, purpose: 'authentication' | 'binding' = 'authentication') {
-    const f = await marriottEngineFixture(t, pages, {bound: purpose !== 'binding'}), op = await f.open(purpose), driver = new MarriottAccountDriver(fastTiming);
+async function setup(t: import('node:test').TestContext) {
+    const f = await marriottEngineFixture(t, pages), op = await f.open('authentication'), driver = new MarriottAccountDriver(fastTiming);
     t.after(async () => { await driver.settle(op).catch(() => {}); await op.close(true); });
     return {f, op, driver, released: releases(f.site)};
 }
 
-test('an authenticated proof releases its first read and keeps only the candidate it hands to the policy', async t => {
+test('an authenticated proof releases both reads once classified: nothing is retained', async t => {
     const {f, op, driver, released} = await setup(t);
     const result = await driver.prove(op, salt);
     assert.equal(result.status, 'authenticated');
-    const candidate = (result as {candidate: Id}).candidate.id;
-    assert.equal(delivered(f.site), 2); assert.equal(released.length, 1);
-    assert.ok(!released.includes(candidate)); assert.equal(live(f.site), 1);
+    assert.equal(delivered(f.site), 2); assert.equal(released.length, 2); assert.equal(live(f.site), 0);
 });
 
-test('consent sees a live candidate; every noncandidate capture of the binding run is released', async t => {
-    const {f, op, released} = await setup(t, 'binding');
+test('a session check releases every capture of its proof and final proof', async t => {
+    const {f, op, released} = await setup(t);
     await verifyMarriottAccount(op, {timing: fastTiming});
-    const consent = f.site.calls.findIndex(c => c.method === 'consent.request');
-    const offered = (f.site.calls[consent]!.params as {candidate: Id}).candidate.id;
-    assert.ok(!resultsOf({calls: f.site.calls.slice(0, consent)} as FakeMarriottSite).includes(offered), 'the consent candidate was not released before consent');
-    // Three proofs (proof, consent re-proof, settle), two reads each: one noncandidate release per proof.
-    assert.equal(delivered(f.site), 6); assert.equal(released.length, 3);
-    assert.ok((await f.state.snapshot()).binding);
+    assert.equal(delivered(f.site), 4); assert.equal(released.length, 4); assert.equal(live(f.site), 0);
+    assert.deepEqual(new Set(resultsOf(f.site)).size, 4);
 });
 
 test('negative, mixed and invalid member classifications are unchanged and release every capture', async t => {
@@ -74,7 +68,7 @@ test('negative, mixed and invalid member classifications are unchanged and relea
         ['mixed other then positive', [failure, {status: 200, body: userDetails(member)}], undefined, 'unavailable', 2],
         ['invalid member', [{status: 200, body: {status: 'SUCCESS', memberNumber: ''}}], undefined, 'unavailable', 1],
         ['numeric member', [{status: 200, body: {status: 'SUCCESS', memberNumber: 123456789}}], undefined, 'unavailable', 1],
-        ['member change', [{status: 200, body: userDetails(member)}, {status: 200, body: userDetails('987654321')}], undefined, 'context-changed', 2],
+        ['member change (two valid positives)', [{status: 200, body: userDetails(member)}, {status: 200, body: userDetails('987654321')}], undefined, 'authenticated', 2],
     ] as const) await t.test(name, async child => {
         const {f, op, driver, released} = await setup(child);
         let count = 0;
@@ -89,15 +83,15 @@ test('negative, mixed and invalid member classifications are unchanged and relea
     });
 });
 
-test('repeated proofs past 64 reads retain no noncandidate capture', async t => {
+test('repeated proofs past 64 reads retain no capture', async t => {
     const {f, op, driver, released} = await setup(t);
     f.site.identity = () => ({status: 200, body: {status: 'FAILURE'}});
     for (let i = 0; i < 40; i++) assert.equal((await driver.prove(op, salt)).status, 'signed-out');
     assert.equal(delivered(f.site), 80); assert.deepEqual(new Set(released).size, 80); assert.equal(live(f.site), 0);
-    // Authenticated proofs keep exactly one candidate each.
+    // Authenticated proofs release their reads too.
     f.site.identity = () => ({status: 200, body: userDetails(member)});
     for (let i = 0; i < 3; i++) assert.equal((await driver.prove(op, salt)).status, 'authenticated');
-    assert.equal(delivered(f.site) - released.length, 3); assert.equal(live(f.site), 3);
+    assert.equal(delivered(f.site) - released.length, 0); assert.equal(live(f.site), 0);
 });
 
 test('a failed release stops the proof; a proof that failed first keeps its own error', async t => {

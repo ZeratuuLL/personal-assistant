@@ -9,9 +9,20 @@ import { hiltonState } from '../../hotel-state/src/hilton.js';
 import { ihgState } from '../../hotel-state/src/ihg.js';
 import { marriottState as workerMarriott } from '../../hotel-state/src/marriott.js';
 import { Sessions } from '../src/session.js';
-import { readBoundHotelConnection, hiltonRecoverySuppressed, suppressHiltonRecovery } from '../src/browser-connection.js';
-import { readBoundIhgOrdinaryConnection, ihgRecoverySuppressed, suppressIhgRecovery } from '../src/providers/ihg/state.js';
-import { readMarriottAccountBinding, marriottRecoverySuppressed, suppressMarriottRecovery, marriottState as harnessMarriott } from '../src/providers/marriott/state.js';
+import { createHiltonState } from '../../hotel-state/src/hilton.js';
+import { createIhgState } from '../../hotel-state/src/ihg.js';
+import { createMarriottState } from '../../hotel-state/src/marriott.js';
+import { HotelError } from '../src/errors.js';
+// Legacy binding/marker codecs only (migration input and retained legacy paths): the harness's
+// fixed-error instances must agree with the worker's. The live runtime reads none of these files.
+const harnessError = (code: ConstructorParameters<typeof HotelError>[0]) => new HotelError(code);
+const { readBoundHotelConnection, hiltonRecoverySuppressed, suppressHiltonRecovery } = createHiltonState(harnessError);
+const harnessIhg = createIhgState(harnessError), harnessMarriott = createMarriottState(harnessError);
+const { ihgRecoverySuppressed, suppressIhgRecovery } = harnessIhg;
+const readBoundIhgOrdinaryConnection = (profile: string, sessions: Sessions) => harnessIhg.readIhgState(sessions.directory('ihg', profile), profile);
+const readMarriottAccountBinding = (profile: string, sessions: Sessions) => harnessMarriott.read(sessions.directory('marriott', profile), profile);
+const marriottRecoverySuppressed = (profile: string, binding: Parameters<typeof harnessMarriott.marriottRecoverySuppressed>[2], sessions: Sessions) => harnessMarriott.marriottRecoverySuppressed(sessions.directory('marriott', profile), profile, binding);
+const suppressMarriottRecovery = (profile: string, binding: Parameters<typeof harnessMarriott.suppressMarriottRecovery>[2], sessions: Sessions) => harnessMarriott.suppressMarriottRecovery(sessions.directory('marriott', profile), profile, binding);
 // Synthetic pre-existing files: deliberately do not use the codecs under test
 // to construct routes, bindings or historical suppression records.
 const publicKey = generateKeyPairSync('rsa', { modulusLength: 2048 }).publicKey.export({ type: 'spki', format: 'der' }).toString('base64');

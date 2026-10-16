@@ -11,9 +11,9 @@ import {MarriottBrowser, marriottTiming, type DocumentHandle, type MarriottTimin
 type Observation = Results<'fetch.read'>;
 type PrivateResult = Params<'private.release'>['result'];
 /** One userDetails read: `positive` is the established authentication predicate
- * (status success, a string member and a valid exact-string digest); `nonconfirming`
+ * (status success and a valid string member shape); `nonconfirming`
  * is D1's 401, complete 200/JSON with status other/absent, or 5xx. */
-type Identity = {kind: 'positive'; observation: Observation; digest: string} | {kind: 'nonconfirming'; status: number} | {kind: 'unavailable' | 'context-changed'};
+type Identity = {kind: 'positive'; observation: Observation} | {kind: 'nonconfirming'; status: number} | {kind: 'unavailable' | 'context-changed'};
 type Session = {kind: 'ok'; observation: Observation} | {kind: 'signed-out' | 'unavailable' | 'context-changed' | 'server-error'};
 /** One D1 sample of the owned sign-in tab: its document when settled on `marriott.login`
  * with forms=one, passwords=one and notice-class=none; otherwise null. */
@@ -42,8 +42,8 @@ export interface MarriottSubmissionTrace {
 
 /** Port of 0.3 `marriottAccountPage`/`performMarriottAccountProof` over fixed
  * `fetch.read` observations: userDetails, a fixed 3 s gap, then userDetails again.
- * Authenticated only from two positive reads with equal digests and a continuous
- * document; that never reads the session endpoint. Signed-out needs positive evidence:
+ * Authenticated only from two positive reads and a continuous document, whatever members
+ * they name (no member is compared or remembered); that never reads the session endpoint. Signed-out needs positive evidence:
  * D1 `page-login` (both nonconfirming reads paired with a stable sign-in form on the
  * owned login tab) or an independently validated 401/session-false answer. A session
  * 5xx is never evidence either way. */
@@ -74,8 +74,8 @@ export class MarriottAccountDriver implements AccountDriver {
         try { const result = await this.classified(op, salt); status = result.status; return result; }
         finally { if (trace) { trace.proof = status; this.summary = summarize(trace); } }
     }
-    /** One proof that releases every capture it received once it is classified, except the
-     * authenticated candidate the policy (consent, binding) still needs. A failed release ends
+    /** One proof that releases every capture it received once it is classified: the
+     * classification is the last consumer. A failed release ends
      * the proof; when the proof itself failed, its own error and step are kept. Releases are
      * not traced; a failed one is noted. */
     private async classified(op: LocalHotelOperation, salt: string): Promise<AccountObservation> {
@@ -83,11 +83,11 @@ export class MarriottAccountDriver implements AccountDriver {
         let result: AccountObservation;
         try { result = await this.proof(op, salt); }
         catch (error) { await this.release(op, delivered).catch(() => {}); throw error; }
-        await this.release(op, delivered, result.status === 'authenticated' ? result.candidate : undefined);
+        await this.release(op, delivered);
         return result;
     }
-    private async release(op: LocalHotelOperation, results: PrivateResult[], keep?: Handle): Promise<void> {
-        for (const result of results.splice(0)) if (result.id !== keep?.id) {
+    private async release(op: LocalHotelOperation, results: PrivateResult[]): Promise<void> {
+        for (const result of results.splice(0)) {
             try { await op.call('private.release', {result}); }
             catch (error) { this.trace.call('private.release'); this.trace.failed(error); throw error; }
         }
@@ -165,10 +165,9 @@ export class MarriottAccountDriver implements AccountDriver {
         if (second.kind === 'unavailable' || second.kind === 'context-changed') return {status: second.kind};
         if (first.kind === 'positive') {
             if (second.kind !== 'positive') return {status: 'unavailable'};
-            if (second.digest !== first.digest) return {status: 'context-changed'};
             trace.enter('document-same');
             if (!await this.same(browser, document)) return {status: 'context-changed'};
-            return {status: 'authenticated', owner: op.reference.owner, proof: {salt, identityDigest: second.digest}, capturedAt: second.observation.capturedAt, candidate: second.observation.result};
+            return {status: 'authenticated', owner: op.reference.owner, capturedAt: second.observation.capturedAt};
         }
         // Mixed identity samples defeat every signed-out predicate.
         if (second.kind !== 'nonconfirming') return {status: 'unavailable'};
@@ -241,8 +240,8 @@ export class MarriottAccountDriver implements AccountDriver {
         return value('marriott.login-shape.forms') === 'one' && value('marriott.login-shape.passwords') === 'one' && value('marriott.login-shape.notice-class') === 'none' ? state.document as DocumentHandle : null;
     }
     /** userDetails. A numeric member (any status), or a successful status with a member that
-     * is not a string (empty, absent) or an invalid digest, is unavailable: never coerced and
-     * never anonymous. */
+     * is not a valid nonempty string shape, is unavailable: never coerced and never anonymous.
+     * Only the shape is read; the observation's digest is never used. */
     private async identity(browser: MarriottBrowser, document: DocumentHandle, salt: string): Promise<Identity> {
         const read = await this.fetch(browser, document, 'marriott.identity', salt);
         if (!('observation' in read)) return read;
@@ -254,8 +253,8 @@ export class MarriottAccountDriver implements AccountDriver {
         if (status !== 200 || fact(observation, 'response.json') !== 'true' || !observation.complete) return {kind: 'unavailable'};
         if (fact(observation, 'identity.status') !== 'success') return {kind: 'nonconfirming', status};
         const identity = observation.identities.find(value => value.id === 'marriott.member');
-        if (fact(observation, 'identity.member-class') !== 'string' || identity?.shape !== 'valid' || !identity.digest) return {kind: 'unavailable'};
-        return {kind: 'positive', observation, digest: identity.digest};
+        if (fact(observation, 'identity.member-class') !== 'string' || identity?.shape !== 'valid') return {kind: 'unavailable'};
+        return {kind: 'positive', observation};
     }
     /** The session endpoint: consulted only for independent signed-out evidence when the
      * sign-in page does not establish it. 5xx is server-error, which signs nothing out. */

@@ -6,7 +6,10 @@ import path from 'node:path';
 import {recoverHiltonExtensionAccount} from '../../credential-worker/src/hilton-extension-recovery.js';
 import {HotelHostError,type HotelHost,createHotelHost} from '../../browser-extension/src/hotel/host.js';
 import {clearRecoveryCredential,recoveryHumanTimeoutMs,type HiltonRecoveryRequest,type HotelRecoveryResult} from '../../browser-extension/src/hotel/recovery-protocol.js';
-import {hiltonRecoverySuppressed,readBoundHotelConnection,suppressHiltonRecovery} from '../src/browser-connection.js';
+import {createHiltonState} from '../../hotel-state/src/hilton.js';
+import {HotelError} from '../src/errors.js';
+// The legacy extension-recovery adapter's own binding/marker codecs (not the live runtime's state).
+const {hiltonRecoverySuppressed,readBoundHotelConnection,suppressHiltonRecovery}=createHiltonState(code=>new HotelError(code));
 import {validOutcome,type RecoveryEvent} from '../../credential-worker/src/outcome.js';
 
 // Real private connection readers, injected transport, synthetic accounts only.

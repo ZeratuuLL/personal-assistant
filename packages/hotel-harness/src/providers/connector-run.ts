@@ -1,9 +1,8 @@
-import type { Handle,Method } from '../../../browser-extension/src/hotel/connector/contract.js';
+import { bounds,type Handle,type Method } from '../../../browser-extension/src/hotel/connector/contract.js';
 import { mapConnectorError } from '../browser-connection.js';
-import { ConnectorError } from '../connector/client.js';
 import { marked } from '../connector/diagnostics.js';
 import { LocalHotelOperation,type LocalOperationOptions } from '../connector/operation.js';
-import { HotelRecoveryPolicy,type AccountDriver,type CredentialRecovery } from '../connector/recovery.js';
+import { HotelRecoveryPolicy,InitialSignedOut,type AccountDriver,type CredentialRecovery } from '../connector/recovery.js';
 import type { ConsumedReceipt,ReceiptConsumer } from '../connector/receipts.js';
 import { LocalHotelState,type LocalStateSnapshot } from '../connector/state.js';
 import { connectorCredentials,requireSealedHotelWorker } from '../credentials.js';
@@ -25,23 +24,22 @@ export interface ConnectorSeams {
 export interface ConnectorRun {
  source: HotelSource;
  profile: string;
- /** `search` and `check` need an existing binding; `attach` creates one with consent. */
- action: 'search' | 'check' | 'attach' | 'manual';
+ /** `login` is the explicit user-invoked sign-in; every other action is session-first. */
+ action: 'search' | 'check' | 'attach' | 'login';
  methods: readonly Method[];
  capabilities?: readonly string[];
  driver: AccountDriver | ((directory: string) => AccountDriver);
  signal?: AbortSignal;
  onHumanLogin?: (message: string) => void;
- /** Called just before a new binding's confirmation page opens (the visible Confirm instruction). */
- onBinding?: () => void;
  /** One value-free line after a saved-credential submission: the signed receipt's mechanics and
   * stage, then the post-click observation and the next proof (default: stderr). */
  onSubmission?: (summary: string) => void;
  seams?: ConnectorSeams;
- /** Runs before any browser admission, on an unsuppressed bound snapshot (the Hilton cache). */
+ /** Runs before any browser admission (the Hilton historical cache). The attempt record never
+  * blocks it and a hit never changes it. */
  early?: (snapshot: LocalStateSnapshot, directory: string) => Promise<unknown> | unknown;
 }
-export interface RunParts { directory: string; driver: AccountDriver; credentials?: CredentialRecovery; mode: 'session-first' | 'manual'; onConsent?: () => void }
+export interface RunParts { directory: string; driver: AccountDriver; credentials?: CredentialRecovery; mode: 'session-first' | 'login' }
 
 // An abortable signal that also reacts to Ctrl-C for the lifetime of one command.
 export function commandSignal(external?: AbortSignal): { signal: AbortSignal; dispose: () => void } {
@@ -71,12 +69,14 @@ export async function credentialDocument(operation: LocalHotelOperation, humanTa
  return state.document as Handle & { kind: 'document' };
 }
 
-// The sign-in tab is the document the sealed credential channel submits into.
+// The sign-in tab is the document the sealed credential channel submits into. The signed
+// worker is checked only when this saved-credential branch is taken, before any reservation.
 function lazyCredentials(operation: LocalHotelOperation, directory: string, humanTab: AccountDriver['humanTab'], seams: ConnectorSeams, ready?: AccountDriver['credentialDocument'], onReceipt?: SubmissionTrace['receipt']): CredentialRecovery {
- let real: Promise<CredentialRecovery> | undefined;
- const document = () => credentialDocument(operation, humanTab, ready);
+ let real: Promise<CredentialRecovery> | undefined, resolved: Promise<Handle & { kind: 'document' }> | undefined;
+ const document = () => resolved ??= credentialDocument(operation, humanTab, ready);
  const get = () => real ??= (seams.credentials ?? ((op, dir, doc) => connectorCredentials({ operation: op, directory: dir, document: doc })))(operation, directory, document);
- return { invoke: async (ticket, signal, deadline) => (await get()).invoke(ticket, signal, deadline),
+ return { prepare: async () => { (seams.assertWorker ?? requireSealedHotelWorker)(); const credentials = await get(); await credentials.prepare?.(); await document(); },
+  invoke: async (ticket, signal, deadline) => (await get()).invoke(ticket, signal, deadline),
   receipts: { consume: async (ticket: Parameters<ReceiptConsumer['consume']>[0], dispatchedAt: number, deadline: number) => {
    // The policy still receives mechanics only; the driver also sees the signed stage.
    const receipts = (await get()).receipts;
@@ -87,24 +87,19 @@ function lazyCredentials(operation: LocalHotelOperation, directory: string, huma
   } } as unknown as ReceiptConsumer };
 }
 
-/** What the policy's proofs reported in one operation. */
-interface ProofTrace { count: number; first?: string }
-async function execute<T>(run: ConnectorRun, body: (operation: LocalHotelOperation, parts: RunParts) => Promise<T>, forced: 'search' | 'authentication' | undefined, trace: ProofTrace): Promise<T> {
+async function execute<T>(run: ConnectorRun, body: (operation: LocalHotelOperation, parts: RunParts) => Promise<T>, purpose: 'search' | 'authentication', deadline: number): Promise<T> {
  const seams = run.seams ?? {};
- (seams.assertWorker ?? requireSealedHotelWorker)();
  const sessions = seams.sessions ?? new Sessions();
  const state = new LocalHotelState(run.source, run.profile, sessions);
  const snapshot = await marked(state.snapshot(), { at: 'lock', phase: 'snapshot' });
  const directory = sessions.ensure(run.source, run.profile);
- if (!snapshot.binding && (run.action === 'search' || run.action === 'check')) throw new HotelError('HOTEL_ACCOUNT_CONNECT_REQUIRED');
- if (run.early && forced !== 'authentication' && Object.keys(snapshot.markers).length === 0) {
+ if (run.early && purpose === 'search') {
   const early = await run.early(snapshot, directory);
   if (early !== undefined) return early as T;
  }
  const driver = typeof run.driver === 'function' ? run.driver(directory) : run.driver;
- const purpose = forced ?? (snapshot.binding ? 'authentication' : 'binding');
- const mode = run.action === 'manual' ? 'manual' : 'session-first';
- const operation = await LocalHotelOperation.open({ state, logicVersion: hotelLogicVersion, purpose, requiredMethods: run.methods, capabilities: run.capabilities, signal: run.signal, connect: seams.connect });
+ const mode = run.action === 'login' ? 'login' : 'session-first';
+ const operation = await LocalHotelOperation.open({ state, logicVersion: hotelLogicVersion, purpose, requiredMethods: run.methods, capabilities: run.capabilities, durationMs: Math.max(1, deadline - Date.now()), signal: run.signal, connect: seams.connect });
  let result: T;
  try {
   const prove = driver.prove.bind(driver);
@@ -112,21 +107,23 @@ async function execute<T>(run: ConnectorRun, body: (operation: LocalHotelOperati
   const report = run.onSubmission ?? (summary => console.error(summary));
   driver.prove = async (op, salt) => {
    const observation = await prove(op, salt);
-   if (++trace.count === 1) trace.first = observation.status;
    const summary = traced.takeSubmissionSummary?.();
    if (summary) report(summary);
    return observation;
   };
   const humanTab = driver.humanTab.bind(driver);
   const notify = run.onHumanLogin ?? (message => console.error(message));
+  // Only the explicit login's human sign-in tells the user to act.
   driver.humanTab = async op => {
    notify(`${hotelSourceCatalog[run.source].label} sign-in is needed: complete it in the owned Chrome tab. Completion is detected automatically.`);
    return humanTab(op);
   };
-  // A shared `search` operation never recovers: it may not hold the exclusive credential or human steps.
-  const credentials = mode === 'manual' || purpose === 'search' ? undefined : lazyCredentials(operation, directory, humanTab, seams, driver.credentialDocument?.bind(driver), traced.receipt?.bind(driver));
-  result = await body(operation, { directory, driver, credentials, mode, onConsent: run.onBinding });
+  // A shared `search` operation never signs in: it may not hold the exclusive credential or human steps.
+  const credentials = purpose === 'search' ? undefined : lazyCredentials(operation, directory, humanTab, seams, driver.credentialDocument?.bind(driver), traced.receipt?.bind(driver));
+  result = await body(operation, { directory, driver, credentials, mode });
  } catch (error) {
+  // The escalation reopens only after confirmed cleanup; a cleanup failure is terminal.
+  if (error instanceof InitialSignedOut) { await operation.close(true); throw error; }
   await operation.close(true).catch(() => undefined);
   throw error;
  }
@@ -134,35 +131,30 @@ async function execute<T>(run: ConnectorRun, body: (operation: LocalHotelOperati
  return result;
 }
 
-/** One account-attested command: open the local operation through the composed
- * connector, hand the engine its driver/credentials/mode, always close. Never
- * installs, pairs or repairs; an absent or incompatible connector fails.
- * A search starts as a shared `search` operation. Only when its first proof needs
- * recovery (the policy refuses before any effect) is it repeated once as an exclusive
- * `authentication` operation with credentials and the human sign-in. */
+/** One session-checked command: open the local operation through the composed connector,
+ * hand the engine its driver/credentials/mode, always close. Never installs, pairs or
+ * repairs; an absent or incompatible connector fails. A search starts as a shared `search`
+ * operation. Only validated signed-out evidence before any work (the policy's
+ * `InitialSignedOut`) reopens it once as an exclusive `authentication` operation, within
+ * the original request deadline. */
 export async function runConnector<T>(run: ConnectorRun, body: (operation: LocalHotelOperation, parts: RunParts) => Promise<T>, kind: 'search' | 'account'): Promise<T> {
+ const deadline = Date.now() + bounds.operationDefaultMs;
  try {
-  if (run.action !== 'search') return await execute(run, body, undefined, { count: 0 });
-  const trace: ProofTrace = { count: 0 };
-  try { return await execute(run, body, 'search', trace); }
-  catch (error) {
-   // Only the policy's refusal of recovery after a validated missing first proof (before any work) escalates;
-   // a failure of the work, the final proof or the cleanup is terminal.
-   const initialRefusal = trace.count === 1 && trace.first !== undefined && trace.first !== 'authenticated';
-   if (!(error instanceof ConnectorError && error.code === 'unauthorized-action' && initialRefusal)) throw error;
-  }
-  return await execute(run, body, 'authentication', { count: 0 });
+  if (run.action !== 'search') return await execute(run, body, 'authentication', deadline);
+  try { return await execute(run, body, 'search', deadline); }
+  catch (error) { if (!(error instanceof InitialSignedOut)) throw error; }
+  return await execute(run, body, 'authentication', deadline);
  } catch (error) { throw mapConnectorError(error, kind); }
 }
 
-/** `auth attach|check|login|setup`: proof, recovery and (for a new binding) consent. */
+/** `auth check|setup|attach|login`: the session check and, when needed, sign-in. */
 export function verifyAccount(run: ConnectorRun): Promise<void> {
- return runConnector(run, (operation, parts) => new HotelRecoveryPolicy(operation, parts.driver, parts.credentials, parts.mode, parts.onConsent).run(async () => undefined), 'account');
+ return runConnector(run, (operation, parts) => new HotelRecoveryPolicy(operation, parts.driver, parts.credentials, parts.mode).run(async () => undefined), 'account');
 }
 
-/** A search: original work runs once inside the policy, after proof and any recovery. */
+/** A search: original work runs once inside the policy, after the session check and any sign-in. */
 export function runWork<T>(run: ConnectorRun, work: (operation: LocalHotelOperation, parts: RunParts) => Promise<T>): Promise<T> {
- return runConnector(run, (operation, parts) => new HotelRecoveryPolicy(operation, parts.driver, parts.credentials, parts.mode, parts.onConsent).run(op => work(op, parts)), 'search');
+ return runConnector(run, (operation, parts) => new HotelRecoveryPolicy(operation, parts.driver, parts.credentials, parts.mode).run(op => work(op, parts)), 'search');
 }
 
 export const withSessions = (seams: ConnectorSeams | undefined, sessions: Sessions | undefined): ConnectorSeams | undefined => sessions ? { ...seams, sessions: seams?.sessions ?? sessions } : seams;

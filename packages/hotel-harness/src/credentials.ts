@@ -18,6 +18,8 @@ class CredentialStoreUnavailable extends HotelError {
 export function credentialStoreUnavailable(error:unknown):CredentialStoreUnavailableReason|undefined{
  return error instanceof CredentialStoreUnavailable?error.reason:undefined;
 }
+/** The fixed stop for a Keychain that could not supply a reserved saved sign-in. */
+export function credentialUnavailableError(reason:CredentialStoreUnavailableReason):HotelError{return new CredentialStoreUnavailable(reason);}
 export function helperFailure(result:AccessorResult):never{
   const code={
     'not-enrolled':'CREDENTIAL_SETUP_REQUIRED','vault-locked':'CREDENTIAL_LOCKED','access-denied':'CREDENTIAL_ACCESS_DENIED',
@@ -69,7 +71,9 @@ export function requireSealedHotelWorker(manifestFile = path.join(os.homedir(),'
 }
 
 /** N5 adapter for N4. Construction only reads public pins; it cannot pair, install,
- * read the worker's private identity, or turn the native failed status into auth. */
+ * read the worker's private identity, or turn the native failed status into auth.
+ * It delivers only the ticket whose ID this operation durably reserved as the profile's
+ * attempt record; the signed worker independently requires the same record. */
 export async function connectorCredentials(options: {
  operation: import('./connector/operation.js').LocalHotelOperation;
  directory: string;
@@ -84,14 +88,16 @@ export async function connectorCredentials(options: {
  const {runAccessor}=await import('../../credential-client/src/client.js');
  const operation=options.operation;
  const access=await receiptAccess(options.directory,options.pinDirectory??workerIdentityDirectory());
- let used=false;
- return {receipts:new ReceiptConsumer(access),invoke:async(ticket,signal,deadline)=>{
+ let used=false,ready:ReturnType<typeof options.document>|undefined;
+ // One owned credential document, resolved before the attempt is reserved where the policy
+ // prepares it; delivery still revalidates it at the connector.
+ const document=()=>ready??=options.document();
+ return {receipts:new ReceiptConsumer(access),prepare:async()=>{if(!options.invokeAccessor)requireSealedHotelWorker();await document();},invoke:async(ticket,signal,deadline)=>{
   liveTicket(ticket);
-  if(used||!operation.suppressed||canonical(ticket.owner)!==canonical(operation.reference.owner)||ticket.provider!==operation.snapshot.source||ticket.expiresAt>deadline)throw new ConnectorError('effect-unknown');
+  if(used||operation.reservedAttempt!==ticket.ticket.id||operation.snapshot.attempt?.attemptId!==ticket.ticket.id||canonical(ticket.owner)!==canonical(operation.reference.owner)||ticket.provider!==operation.snapshot.source||ticket.expiresAt>deadline)throw new ConnectorError('effect-unknown');
   used=true;
-  const dispatch={version:1 as const,ticket,document:await options.document()};
+  const dispatch={version:1 as const,ticket,document:await document()};
   if(signal.aborted||Date.now()>=deadline)throw new ConnectorError('cancelled');
-  if(!options.invokeAccessor)requireSealedHotelWorker();
   publishDispatch(options.directory,dispatch);
   const controller=new AbortController(),abort=()=>controller.abort();
   signal.addEventListener('abort',abort,{once:true});if(signal.aborted)abort();
@@ -102,7 +108,7 @@ export async function connectorCredentials(options: {
    const source=operation.snapshot.source,profile=operation.snapshot.profile;
    const result=await (options.invokeAccessor??((source,profile,signal)=>runAccessor('recover',['recover',source,profile],{signal})))(source,profile,controller.signal);
    if(controller.signal.aborted)throw new ConnectorError('effect-unknown');
-   if(result==='not-enrolled'||result==='vault-locked'||result==='access-denied')return 'credentials-unavailable';
+   if(result==='not-enrolled'||result==='vault-locked'||result==='access-denied')return result;
    if(result!=='failed')throw new ConnectorError('receipt-invalid');
    return 'dispatched'; // N4 now consumes the receipt and obtains a fresh proof.
   }finally{clearTimeout(timer);signal.removeEventListener('abort',abort);abandonDispatch(options.directory,dispatch);}

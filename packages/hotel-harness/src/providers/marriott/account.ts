@@ -8,7 +8,7 @@ import { labelMarriottAccountError } from './errors.js';
 import { marriottAccountMethods,marriottSearchMethods } from './connector-browser.js';
 import { setupMarriottPublicRoute } from './state.js';
 
-/** Engine method lists: public search plus the account proof, human sign-in and consent. */
+/** Engine method lists: public search plus the session proof and explicit login's human sign-in. */
 export const marriottMethods = [...new Set([...marriottSearchMethods,...marriottAccountMethods])] as readonly Method[];
 
 export const marriottAccount = {
@@ -16,13 +16,13 @@ export const marriottAccount = {
   if(options.browserDirectory!==undefined)throw new HotelError('INVALID_INPUT');
   return setupMarriottPublicRoute(profile,options.transportSource,options.transportProfile,options.sessions);
  },
- async connect(profile:string,action:'setup'|'attach'|'check'|'manual',options:AccountOptions):Promise<string>{
+ async connect(profile:string,action:'setup'|'attach'|'check'|'login',options:AccountOptions):Promise<string>{
   validate('marriott',profile);
   const {signal,dispose}=commandSignal(options.signal);
   const driver=new MarriottAccountDriver(options.connector?.marriottTiming);
-  try{await verifyAccount({source:'marriott',profile,action:action==='setup'?'attach':action,methods:marriottMethods,driver:()=>driver,signal,onHumanLogin:options.onHumanLogin,onBinding:()=>{driver.trace.enter('consent');driver.trace.call('consent.request');options.onProgress?.('account-confirmation');},seams:withSessions(options.connector,options.sessions)});}
+  try{await verifyAccount({source:'marriott',profile,action:action==='setup'?'attach':action,methods:marriottMethods,driver:()=>driver,signal,onHumanLogin:options.onHumanLogin,seams:withSessions(options.connector,options.sessions)});}
   catch(error){throw labelMarriottAccountError(error,driver.trace);}
   finally{dispose();}
-  return `Marriott profile ${profile}: account verified; owned tabs closed.`;
+  return `Marriott profile ${profile}: session verified; owned tabs closed.`;
  },
 };

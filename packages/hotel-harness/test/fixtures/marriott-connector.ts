@@ -134,7 +134,7 @@ export async function marriottEngineFixture(t: TestContext, router: Router, opti
         };
         return client;
     };
-    const open = (purpose: LocalOperationOptions['purpose'] = options.bound === false ? 'binding' : 'search') =>
+    const open = (purpose: LocalOperationOptions['purpose'] = 'search') =>
         local.open({connect, purpose, requiredMethods: [...new Set([...marriottSearchMethods, ...marriottAccountMethods])]});
     return {...local, site, open, siteConnect: connect};
 }

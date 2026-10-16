@@ -81,24 +81,24 @@ const expireEach = (t: TestContext) => { const c = clock(t); return Object.assig
 
 test('account check: an expired pending proof is SESSION_UNKNOWN with its last stage, document class and poll count', async t => {
     const h = await hiltonEntry(t, {...pendingHome}, expireEach(t));
-    const before = await h.markers();
+    const before = await h.attempt();
     const error = await hiltonAccount.connect('transport', 'check', {sessions: h.f.sessions, onHumanLogin: () => assert.fail('no human'), connector: h.connector}).then(() => undefined, caught => caught as HotelError);
     assert.equal(error?.code, 'SESSION_UNKNOWN');
     assert.match(error!.step!, steps.expired);
     assert.deepEqual(hiltonAccountErrorDisplay(error!.step).slice(0, 2), ['Stage: initial-expired', 'Account stage: sdk-missing']);
     assert.equal(h.sent.calls.invoked, 0, 'no password dispatch');
-    assert.deepEqual(await h.markers(), before, 'marker bytes unchanged');
+    assert.deepEqual(await h.attempt(), before, 'marker bytes unchanged');
     assert.equal(h.pages.calls.some(call => call.method === 'human.wait'), false);
 });
 
 test('search: an expired initial proof is SESSION_UNKNOWN with the same step, before any catalog or pricing request', async t => {
     const h = await hiltonEntry(t, {...pendingHome}, expireEach(t));
-    const before = await h.markers();
+    const before = await h.attempt();
     await assert.rejects(searchHilton(hiltonQuery, {refresh: true, connector: h.connector}), (error: unknown) => error instanceof HotelError && error.code === 'SESSION_UNKNOWN' && steps.expired.test(error.step!));
     assert.equal(h.pages.catalogRequests.length + h.pages.requests.length, 0);
     assert.equal(h.client.stats.admissions, 1, 'an unknown proof does not escalate');
     assert.equal(h.sent.calls.invoked, 0);
-    assert.deepEqual(await h.markers(), before);
+    assert.deepEqual(await h.attempt(), before);
 });
 
 test('a final proof that expires is labelled final and never initiates recovery', async t => {
@@ -119,7 +119,7 @@ test('a re-proof after the human sign-in is labelled reproof', async t => {
     const h = await hiltonEntry(t, {...pendingHome}, expireEach(t));
     let shown = 0;
     h.pages.onHuman = async () => { shown++; };
-    const error = await hiltonAccount.connect('transport', 'manual', {sessions: h.f.sessions, onHumanLogin: () => undefined, connector: h.connector}).then(() => undefined, caught => caught as HotelError);
+    const error = await hiltonAccount.connect('transport', 'login', {sessions: h.f.sessions, onHumanLogin: () => undefined, connector: h.connector}).then(() => undefined, caught => caught as HotelError);
     assert.equal(shown, 1);
     assert.equal(error?.code, 'SESSION_UNKNOWN');
     assert.match(error!.step!, /^hilton-account-reproof-expired-stage-/);
@@ -153,7 +153,7 @@ test('labels change no call, no result and no error code, and a throwing trace c
         const outcome = action === 'check' ? await hiltonAccount.connect('transport', 'check', {sessions: h.f.sessions, connector: h.connector}).then(value => value, (error: HotelError) => error.code)
             : await searchHilton(hiltonQuery, {refresh: true, connector: h.connector}).then(value => value.hotels.length, (error: HotelError) => error.code);
         expire?.reset();
-        return {outcome, calls: sequence(h.pages.calls), invoked: h.sent.calls.invoked, markers: await h.markers()};
+        return {outcome, calls: sequence(h.pages.calls), invoked: h.sent.calls.invoked, markers: await h.attempt()};
     };
     const cases: [Scenario, 'check' | 'search'][] = [[{}, 'check'], [{}, 'search'], [pendingHome, 'check'], [pendingHome, 'search']];
     const normal = [];
@@ -165,7 +165,7 @@ test('labels change no call, no result and no error code, and a throwing trace c
         assert.deepEqual(broken, normal[index], JSON.stringify(cases[index]));
         assert.equal(broken.invoked, 0);
     }
-    assert.deepEqual(normal.map(value => value.outcome), ['Hilton profile transport: account verified; owned tabs closed.', 1, 'SESSION_UNKNOWN', 'SESSION_UNKNOWN']);
+    assert.deepEqual(normal.map(value => value.outcome), ['Hilton profile transport: session verified; owned tabs closed.', 1, 'SESSION_UNKNOWN', 'SESSION_UNKNOWN']);
 });
 
 test('a pending proof that polls past the 64-capture budget releases each inspection and expires with its own stage', async t => {

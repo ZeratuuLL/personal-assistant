@@ -3,7 +3,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {clearHiltonRecoverySuppression,hiltonRecoverySuppressed,hotelConnectionRoot,suppressHiltonRecovery,type HotelBrowserBinding} from '../src/browser-connection.js';
+import {createHiltonState,type HotelBrowserBinding} from '../../hotel-state/src/hilton.js';
+import {HotelError} from '../src/errors.js';
+// Legacy marker codec (migration input only; the live runtime reads the common attempt record).
+const {clearHiltonRecoverySuppression,hiltonRecoverySuppressed,hotelConnectionRoot,suppressHiltonRecovery}=createHiltonState(code=>new HotelError(code));
 
 function fixture(){
  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'hotel-hilton-suppression-'));fs.chmodSync(directory,0o700);

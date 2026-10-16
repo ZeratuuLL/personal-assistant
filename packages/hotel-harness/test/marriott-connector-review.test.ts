@@ -17,7 +17,7 @@ const q: HotelQuery = {source: 'marriott', profile: 'personal', destination: que
 const httpSuccess = (page: Page) => Object.defineProperty(page.win.performance, 'getEntriesByType', {configurable: true, value: () => [{responseStatus: 200}]});
 type Fixture = Awaited<ReturnType<typeof marriottEngineFixture>>;
 /** An operation whose connector advertises only the given methods. */
-async function openAlone(f: Fixture, requiredMethods: readonly Method[], purpose: 'search' | 'authentication' | 'binding') {
+async function openAlone(f: Fixture, requiredMethods: readonly Method[], purpose: 'search' | 'authentication') {
     const capabilities = [...new Set([...requiredMethods, 'operation.open', 'operation.resume', 'operation.state', 'operation.cancel', 'operation.close'].map(m => methods[m as Method].capability))];
     await f.writeDiscovery({...f.discovery, connector: {...f.discovery.connector, capabilities}});
     return LocalHotelOperation.open({state: f.state, logicVersion: '1.0.0', purpose, requiredMethods, connect: async options => {
@@ -31,19 +31,17 @@ async function openAlone(f: Fixture, requiredMethods: readonly Method[], purpose
         };
     }});
 }
-for (const mode of ['attach', 'check', 'login', 'new-human-binding'] as const) test('account methods alone: ' + mode, async t => {
-    const bound = mode === 'check' || mode === 'login';
-    const f = await marriottEngineFixture(t, () => ({html: '<main><h1>Marriott</h1></main>'}), {bound});
-    if (mode === 'login' || mode === 'new-human-binding') {
+for (const mode of ['check', 'login'] as const) test('account methods alone: ' + mode, async t => {
+    const f = await marriottEngineFixture(t, () => ({html: '<main><h1>Marriott</h1></main>'}), {bound: false});
+    if (mode === 'login') {
         f.site.identity = () => ({status: 200, body: {status: 'FAILURE'}});
         f.site.session = () => ({status: 200, body: {authenticated: false}});
         f.site.onHuman = () => { f.site.identity = () => ({status: 200, body: userDetails(member)}); f.site.session = () => ({status: 200, body: signedIn(consumer)}); };
     }
-    const op = await openAlone(f, marriottAccountMethods, bound ? 'authentication' : 'binding');
-    try { await verifyMarriottAccount(op, {timing: fastTiming, mode: 'manual'}); } finally { await op.close(); }
-    assert.ok((await f.state.snapshot()).binding);
-    assert.equal(f.site.calls.some(c => c.method === 'consent.request'), !bound);
-    assert.equal(f.site.calls.some(c => c.method === 'human.wait'), mode === 'login' || mode === 'new-human-binding');
+    const op = await openAlone(f, marriottAccountMethods, 'authentication');
+    try { await verifyMarriottAccount(op, {timing: fastTiming, mode: 'login'}); } finally { await op.close(); }
+    assert.equal(f.site.calls.some(c => c.method === 'consent.request'), false);
+    assert.equal(f.site.calls.some(c => c.method === 'human.wait'), mode === 'login');
 });
 test('search methods alone: account-proven nightly search', async t => {
     const f = await marriottEngineFixture(t, href => href.startsWith(directHref) ? {html: resultsPage([hotel])} : {html: '<main></main>'});

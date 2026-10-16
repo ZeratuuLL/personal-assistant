@@ -35,7 +35,7 @@ async function stoppedInRooms(t: TestContext, stop: (controller: AbortController
     const h = await hiltonEntry(t, {roomsEnvDelayMs: Infinity, ...scenario}, (method, params) => {
         if (!armed && isRoomsConfiguration(h, method, params)) { armed = true; stop(controller); }
     });
-    const markers = await h.markers();
+    const markers = await h.attempt();
     const error = await failure(searchHilton(hiltonQuery, {refresh: true, signal: controller.signal, connector: h.connector}));
     assert.equal(armed, true, 'stopped during the rooms configuration wait');
     return {h, error, markers};
@@ -49,7 +49,7 @@ test('a cancellation during the rooms configuration keeps LOGIN_CANCELLED and th
     assert.deepEqual(hiltonAccountErrorDisplay(error.step), [], 'not an account step');
     assert.equal(h.pages.requests.length, 0, 'no pricing fetch');
     assert.equal(h.sent.calls.invoked, 0, 'no credential dispatch');
-    assert.deepEqual(await h.markers(), markers, 'suppression unchanged');
+    assert.deepEqual(await h.attempt(), markers, 'suppression unchanged');
 });
 
 test('a cancellation while the rooms read never settles returns at once with the same step; the browser promise is not awaited', async t => {
@@ -77,13 +77,13 @@ test('an operation timeout during the rooms configuration keeps HOTEL_SEARCH_TIM
     // A connector-admitted deadline shorter than the engine's own budget: the operation's deadline is the one that ends.
     const connect = h.connector.connect!;
     h.connector.connect = async options => { const client = await connect(options); const open = client.open.bind(client); client.open = async params => { const reference = await open(params); deadline = reference.deadline = Math.min(reference.deadline, Date.now() + 200000); return reference; }; return client; };
-    const markers = await h.markers();
+    const markers = await h.attempt();
     const error = await failure(searchHilton(hiltonQuery, {refresh: true, connector: h.connector}));
     assert.equal(armed, true);
     assert.equal(error.code, 'HOTEL_SEARCH_TIMEOUT');
     assert.match(error.step ?? '', /^hilton-pricing-hotel-1-reads-\d+-at-rooms-configuration-code-timeout$/);
     assert.equal(h.pages.requests.length, 0); assert.equal(h.sent.calls.invoked, 0);
-    assert.deepEqual(await h.markers(), markers);
+    assert.deepEqual(await h.attempt(), markers);
 });
 
 test('a cancellation before provider work keeps the initial account label; one during the final proof keeps the final label', async t => {
@@ -203,7 +203,7 @@ async function engineStopped(stop: 'cancelled' | 'timeout', close: (stopped: boo
         return real(method, params, options);
     };
     const {source: _source, profile, ...q} = hiltonQuery, diagnostic: HiltonSearchDiagnostic = {};
-    try { return {raw: await searchHiltonPrices(op, {source: 'hilton', profile, action: 'search-prices-v2', expected: {salt, identityDigest: 'c'.repeat(64)}, query: q, maxDistanceKm: 48.28032, name: null, brand: null}, {diagnostic}), diagnostic, op}; } finally { op.close(); }
+    try { return {raw: await searchHiltonPrices(op, {source: 'hilton', profile, action: 'search-prices-v2', query: q, maxDistanceKm: 48.28032, name: null, brand: null}, {diagnostic}), diagnostic, op}; } finally { op.close(); }
 }
 
 test('the engine: a tab.close refused because the operation stopped keeps the stop result, phase and step', async () => {

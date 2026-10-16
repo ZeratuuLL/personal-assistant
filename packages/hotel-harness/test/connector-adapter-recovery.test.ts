@@ -59,7 +59,8 @@ const submitting = (signIn: () => Promise<void> | void, calls = {invoked: 0}) =>
     invoke: async () => { calls.invoked++; await document(); await signIn(); return 'dispatched'; },
     receipts: {consume: async () => 'submitted'} as never,
 })});
-const unavailable = () => async (): Promise<CredentialRecovery> => ({invoke: async () => 'credentials-unavailable', receipts: {consume: async () => 'submitted'} as never});
+const unavailable = () => async (): Promise<CredentialRecovery> => ({invoke: async () => 'not-enrolled', receipts: {consume: async () => 'submitted'} as never});
+const notEnrolled = (error: unknown) => error instanceof HotelError && error.code === 'CREDENTIAL_SETUP_REQUIRED';
 
 // ---- Hilton ---------------------------------------------------------------------------------------
 async function hilton(t: import('node:test').TestContext, scenario: Scenario) {
@@ -78,17 +79,14 @@ test('Hilton: a signed-out search escalates with a fresh driver and recovers wit
     const scenario: Scenario = {signedIn: false}, h = await hilton(t, scenario);
     const sent = submitting(async () => { scenario.signedIn = true; await h.goHome(); });
     const result = await searchHilton(hiltonQuery, {onHumanLogin: () => assert.fail('credentials, not the human'), connector: {assertWorker: noGate, sessions: h.f.sessions, connect: h.client.connect, credentials: sent.credentials}});
-    assert.equal(result.accountContext, 'identity-verified'); assert.ok(result.hotels.length >= 1);
+    assert.equal(result.accountContext, 'session-verified'); assert.ok(result.hotels.length >= 1);
     assert.equal(h.client.stats.admissions, 2, 'search operation, then the authentication operation'); assert.equal(sent.calls.invoked, 1);
     assert.equal(h.pages.calls.some(call => call.method === 'human.wait'), false);
 });
-test('Hilton: when saved credentials are unavailable the human tab finishes the sign-in', async t => {
+test('Hilton: when saved credentials are unavailable an ordinary search stops with that reason, never a human wait', async t => {
     const scenario: Scenario = {signedIn: false}, h = await hilton(t, scenario);
-    h.pages.onHuman = async () => { scenario.signedIn = true; await h.goHome(); };
-    const messages: string[] = [];
-    const result = await searchHilton(hiltonQuery, {onHumanLogin: message => messages.push(message), connector: {assertWorker: noGate, sessions: h.f.sessions, connect: h.client.connect, credentials: unavailable()}});
-    assert.equal(result.accountContext, 'identity-verified');
-    assert.equal(h.pages.calls.filter(call => call.method === 'human.wait').length, 1); assert.equal(messages.length, 1);
+    await assert.rejects(searchHilton(hiltonQuery, {onHumanLogin: () => assert.fail('no human step'), connector: {assertWorker: noGate, sessions: h.f.sessions, connect: h.client.connect, credentials: unavailable()}}), notEnrolled);
+    assert.equal(h.pages.calls.filter(call => call.method === 'human.wait').length, 0);
     assert.equal(h.client.stats.admissions, 2);
 });
 test('Hilton: a final-proof failure leaves no cache entry and the next search goes live', async t => {
@@ -121,14 +119,13 @@ async function ihg(t: import('node:test').TestContext) {
 test('IHG: a signed-out search escalates with a fresh driver and recovers with saved credentials', async t => {
     const h = await ihg(t), sent = submitting(() => h.pages.signInNow());
     const result = await searchIhg(ihgQuery, {onHumanLogin: () => assert.fail('credentials, not the human'), connector: {assertWorker: noGate, sessions: h.f.sessions, connect: h.client.connect, credentials: sent.credentials}});
-    assert.equal(result.accountContext, 'identity-verified'); assert.ok(result.hotels.length >= 1);
+    assert.equal(result.accountContext, 'session-verified'); assert.ok(result.hotels.length >= 1);
     assert.equal(h.client.stats.admissions, 2); assert.equal(sent.calls.invoked, 1); assert.equal(h.pages.humanShown, 0);
 });
-test('IHG: when saved credentials are unavailable the human tab finishes the sign-in', async t => {
+test('IHG: when saved credentials are unavailable an ordinary search stops with that reason, never a human wait', async t => {
     const h = await ihg(t);
-    h.pages.onHuman = async () => h.pages.signInNow();
-    const result = await searchIhg(ihgQuery, {onHumanLogin: () => undefined, connector: {assertWorker: noGate, sessions: h.f.sessions, connect: h.client.connect, credentials: unavailable()}});
-    assert.equal(result.accountContext, 'identity-verified'); assert.equal(h.pages.humanShown, 1); assert.equal(h.client.stats.admissions, 2);
+    await assert.rejects(searchIhg(ihgQuery, {onHumanLogin: () => assert.fail('no human step'), connector: {assertWorker: noGate, sessions: h.f.sessions, connect: h.client.connect, credentials: unavailable()}}), notEnrolled);
+    assert.equal(h.pages.humanShown, 0); assert.equal(h.client.stats.admissions, 2);
 });
 
 // ---- Marriott -------------------------------------------------------------------------------------
@@ -157,26 +154,24 @@ async function marriott(t: import('node:test').TestContext) {
 test('Marriott: a signed-out search escalates with a fresh driver and recovers with saved credentials', async t => {
     const m = await marriott(t), sent = submitting(() => m.signIn());
     const result = await searchMarriott(marriottQuery, {onHumanLogin: () => assert.fail('credentials, not the human'), connector: {assertWorker: noGate, sessions: m.f.sessions, connect: m.client.connect, credentials: sent.credentials, marriottTiming: fastTiming}});
-    assert.equal(result.accountContext, 'identity-verified'); assert.equal(result.hotels[0]!.name, jw.name);
+    assert.equal(result.accountContext, 'session-verified'); assert.equal(result.hotels[0]!.name, jw.name);
     assert.equal(m.client.stats.admissions, 2); assert.equal(sent.calls.invoked, 1);
     assert.equal(m.f.site.calls.some(call => call.method === 'human.wait'), false);
 });
-test('Marriott: when saved credentials are unavailable the human tab finishes the sign-in', async t => {
+test('Marriott: when saved credentials are unavailable an ordinary search stops with that reason, never a human wait', async t => {
     const m = await marriott(t);
-    m.f.site.onHuman = () => m.signIn();
-    const result = await searchMarriott(marriottQuery, {onHumanLogin: () => undefined, connector: {assertWorker: noGate, sessions: m.f.sessions, connect: m.client.connect, credentials: unavailable(), marriottTiming: fastTiming}});
-    assert.equal(result.hotels[0]!.name, jw.name);
-    assert.equal(m.f.site.calls.filter(call => call.method === 'human.wait').length, 1); assert.equal(m.client.stats.admissions, 2);
+    await assert.rejects(searchMarriott(marriottQuery, {onHumanLogin: () => assert.fail('no human step'), connector: {assertWorker: noGate, sessions: m.f.sessions, connect: m.client.connect, credentials: unavailable(), marriottTiming: fastTiming}}), notEnrolled);
+    assert.equal(m.f.site.calls.filter(call => call.method === 'human.wait').length, 0); assert.equal(m.client.stats.admissions, 2);
 });
 
 // ---- escalation scope -----------------------------------------------------------------------------
-test('only the initial missing proof escalates: a final-proof unauthorized-action stays terminal with no second execution', async t => {
+test('only initial signed-out evidence escalates: a final-proof unauthorized-action stays terminal with no second execution', async t => {
     const f = await localFixture(t, 'hilton');
     let proofs = 0, work = 0;
     f.hooks.proof = async (operation, salt) => { if (++proofs === 2) throw new ConnectorError('unauthorized-action'); return f.authenticated(operation, salt); };
     const credentials = async () => assert.fail('terminal: no recovery') as never;
-    await assert.rejects(runWork({source: 'hilton', profile: 'transport', action: 'search', methods: ['human.wait', 'consent.request'], driver: () => f.driver, seams: {assertWorker: noGate, sessions: f.sessions, connect: f.connect, credentials}}, async () => ++work),
-        (error: unknown) => error instanceof HotelError && error.code === 'HOTEL_ACCOUNT_CONNECT_REQUIRED');
+    await assert.rejects(runWork({source: 'hilton', profile: 'transport', action: 'search', methods: ['human.wait'], driver: () => f.driver, seams: {assertWorker: noGate, sessions: f.sessions, connect: f.connect, credentials}}, async () => ++work),
+        (error: unknown) => error instanceof HotelError && error.code === 'UNEXPECTED_RESPONSE');
     assert.equal(work, 1); assert.equal(f.events.filter(event => event === 'admission').length, 1);
 });
 test('unauthorized-action raised by the original work is terminal too', async t => {

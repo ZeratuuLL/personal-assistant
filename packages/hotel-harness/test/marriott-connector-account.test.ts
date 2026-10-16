@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {hotelAccountProof} from '../../browser-extension/src/hotel/proof.js';
+import fs from 'node:fs';
+import path from 'node:path';
+import {authAttemptState} from '../../hotel-state/src/auth-attempt.js';
 import {ConnectorError} from '../src/connector/client.js';
 import type {CredentialRecovery} from '../src/connector/recovery.js';
 import type {ReceiptConsumer} from '../src/connector/receipts.js';
@@ -15,39 +17,33 @@ const home = () => ({html: '<main><h1>Marriott Bonvoy</h1></main>'});
 const driver = () => new MarriottAccountDriver(fastTiming);
 const reads = (calls: {method: string; params: unknown}[]) => calls.filter(call => call.method === 'fetch.read').map(call => (call.params as {endpoint: string}).endpoint);
 const rejects = (promise: Promise<unknown>, code: string) => assert.rejects(promise, (error: unknown) => (error instanceof HotelError || error instanceof ConnectorError) && error.code === code);
+/** Every private byte of the Marriott profile directory (route, legacy binding/markers, attempt record). */
+const privateState = (f: {directory: string}) => Object.fromEntries(fs.readdirSync(f.directory).filter(name => !name.startsWith('.locks')).sort().map(name => [name, fs.statSync(path.join(f.directory, name)).isFile() ? fs.readFileSync(path.join(f.directory, name), 'utf8') : 'dir']));
+const attempt = (f: {directory: string; profile: string}) => authAttemptState.readAuthAttempt(f.directory, 'marriott', f.profile);
 
-test('attach proves the member twice, asks for consent on the observed candidate and binds the connector digest', async t => {
-    const f = await marriottEngineFixture(t, home, {bound: false}), op = await f.open('binding');
+test('a check proves the session from userDetails twice, with no consent and no state write, whatever binding exists', async t => {
+    for (const bound of [true, false]) await t.test(bound ? 'legacy binding' : 'no binding', async child => {
+        const f = await marriottEngineFixture(child, home, {bound}), before = privateState(f), op = await f.open('authentication');
+        try { await verifyMarriottAccount(op, {driver: driver()}); } finally { await op.close(); }
+        // Proof and final proof; each is userDetails twice across the fixed gap. A confirming
+        // userDetails answer never consults the session endpoint.
+        assert.deepEqual(reads(f.site.calls), ['marriott.identity', 'marriott.identity', 'marriott.identity', 'marriott.identity']);
+        assert.equal(f.site.calls.some(call => call.method === 'human.wait' || call.method === 'consent.request'), false);
+        assert.deepEqual(privateState(f), before);
+        assert.ok([...f.site.tabs.values()].every(tab => tab.closed));
+    });
+});
+test('each operation reads with one fresh observation salt, never a saved one', async t => {
+    const f = await marriottEngineFixture(t, home), op = await f.open('authentication');
     try { await verifyMarriottAccount(op, {driver: driver()}); } finally { await op.close(); }
-    const binding = (await f.state.snapshot()).binding!;
-    assert.equal(binding.identityDigest, (await hotelAccountProof(binding.salt, member)).identityDigest);
-    const consent = f.site.calls.find(call => call.method === 'consent.request')!.params as {candidate: {kind: string}; purpose: string; provider: string};
-    assert.deepEqual([consent.provider, consent.purpose, consent.candidate.kind], ['marriott', 'new-account-binding', 'private-result']);
-    // Proof, consent re-proof, settle; each proof is userDetails twice across the fixed gap.
-    // A confirming userDetails answer never consults the session endpoint.
-    assert.deepEqual(reads(f.site.calls).slice(0, 4), ['marriott.identity', 'marriott.identity', 'marriott.identity', 'marriott.identity']);
-    assert.equal(reads(f.site.calls).includes('marriott.session'), false);
-    assert.equal(f.site.calls.some(call => call.method === 'human.wait'), false);
-    assert.ok([...f.site.tabs.values()].every(tab => tab.closed));
+    const salts = new Set(f.site.calls.filter(call => call.method === 'fetch.read').map(call => (call.params as {salt: string}).salt));
+    assert.equal(salts.size, 1); assert.equal(salts.has('b'.repeat(64)), false);
 });
-test('a declined binding confirmation binds nothing', async t => {
-    const f = await marriottEngineFixture(t, home, {bound: false}), op = await f.open('binding');
-    f.site.consent = 'declined';
-    try { await rejects(verifyMarriottAccount(op, {driver: driver()}), 'cancelled'); } finally { await op.close(true); }
-    assert.equal((await f.state.snapshot()).binding, undefined);
-});
-test('check reuses the saved salt, verifies the digest and never rebinds', async t => {
-    const f = await marriottEngineFixture(t, home), before = (await f.state.snapshot()).binding, op = await f.open('authentication');
-    try { await verifyMarriottAccount(op, {driver: driver()}); } finally { await op.close(); }
-    assert.deepEqual((await f.state.snapshot()).binding, before);
-    assert.equal(f.site.calls.some(call => call.method === 'consent.request'), false);
-    for (const call of f.site.calls.filter(value => value.method === 'fetch.read')) assert.equal((call.params as {salt: string}).salt, before!.salt);
-});
-test('another signed-in account is an identity mismatch, not a rebinding', async t => {
-    const f = await marriottEngineFixture(t, home), before = (await f.state.snapshot()).binding, op = await f.open('authentication');
+test('another signed-in member than an old binding names is a valid session', async t => {
+    const f = await marriottEngineFixture(t, home), before = privateState(f), op = await f.open('authentication');
     f.site.identity = () => ({status: 200, body: userDetails('987654321')});
-    try { await rejects(verifyMarriottAccount(op, {driver: driver()}), 'IDENTITY_MISMATCH'); } finally { await op.close(true); }
-    assert.deepEqual((await f.state.snapshot()).binding, before);
+    try { await verifyMarriottAccount(op, {driver: driver()}); } finally { await op.close(); }
+    assert.deepEqual(privateState(f), before);
 });
 test('signed-out sessions go to the owned sign-in tab and need a fresh proof afterwards', async t => {
     const f = await marriottEngineFixture(t, home), op = await f.open('authentication');
@@ -57,7 +53,7 @@ test('signed-out sessions go to the owned sign-in tab and need a fresh proof aft
         f.site.session = () => body === null ? {status: 401, body: {}} : {status: 200, body};
         f.site.onHuman = () => { f.site.identity = () => ({status: 200, body: userDetails(member)}); f.site.session = () => ({status: 200, body: signedIn(consumer)}); };
         const local = body === null ? await f.open('authentication') : op;
-        try { await verifyMarriottAccount(local, {driver: driver(), mode: 'manual'}); } finally { await local.close(); }
+        try { await verifyMarriottAccount(local, {driver: driver(), mode: 'login'}); } finally { await local.close(); }
         const human = f.site.calls.filter(call => call.method === 'tab.create' && (call.params as {route: string}).route === 'marriott.login');
         assert.ok(human.length >= 1); assert.ok(f.site.calls.some(call => call.method === 'human.wait'));
     }
@@ -79,20 +75,20 @@ test('unavailable, inconsistent and refused account reads are finite outcomes', 
         try { await rejects(verifyMarriottAccount(op, {driver: driver()}), code); } finally { await op.close(true); }
     });
 });
-test('a member change across the fixed gap is a changed context', async t => {
+test('two valid positive samples authenticate even when their members differ', async t => {
     const f = await marriottEngineFixture(t, home), op = await f.open('authentication');
     let count = 0;
-    f.site.identity = () => ({status: 200, body: userDetails(++count > 1 ? '987654321' : member)});
-    try { await rejects(verifyMarriottAccount(op, {driver: driver()}), 'SESSION_UNKNOWN'); } finally { await op.close(true); }
-    assert.equal(count, 2);
+    f.site.identity = () => ({status: 200, body: userDetails(++count % 2 === 0 ? '987654321' : member)});
+    try { await verifyMarriottAccount(op, {driver: driver()}); } finally { await op.close(); }
+    assert.equal(count, 4);
 });
 
 // ---- observed live: the session endpoint answers HTTP 500 for an existing browser state -----------
 test('a session read failing with 500 while userDetails confirms the member is authenticated', async t => {
-    const f = await marriottEngineFixture(t, home), before = (await f.state.snapshot()).binding, op = await f.open('authentication');
+    const f = await marriottEngineFixture(t, home), before = privateState(f), op = await f.open('authentication');
     f.site.session = () => ({status: 500, body: {}});
     try { await verifyMarriottAccount(op, {driver: driver()}); } finally { await op.close(); }
-    assert.deepEqual((await f.state.snapshot()).binding, before);
+    assert.deepEqual(privateState(f), before);
     assert.equal(f.site.calls.some(call => call.method === 'human.wait' || call.method === 'consent.request'), false);
     assert.ok(reads(f.site.calls).every(endpoint => endpoint === 'marriott.identity'));
 });
@@ -224,7 +220,7 @@ test('positive proof: exact-string members authenticate from userDetails alone, 
     for (const value of ['00123', 'AB-12x', member]) await t.test(value, async child => {
         const r = await proveOnce(child, 'form', site => { site.identity = () => ({status: 200, body: userDetails(value)}); site.session = () => ({status: 500, body: {}}); });
         assert.equal(r.result.status, 'authenticated');
-        assert.equal(r.result.status === 'authenticated' && r.result.proof.identityDigest, (await hotelAccountProof(salt, value)).identityDigest);
+        assert.deepEqual(Object.keys(r.result).sort(), ['capturedAt', 'owner', 'status'], 'no member value or digest leaves the driver');
         assert.deepEqual(r.endpoints, ['marriott.identity', 'marriott.identity']);
         assert.equal(r.site.calls.some(call => call.method === 'tab.create' && (call.params as {route: string}).route === 'marriott.login'), false);
     });
@@ -273,7 +269,7 @@ test('a page-login signed-out proof recovers through the reused owned sign-in ta
     f.site.identity = () => ({status: 500, body: {}});
     f.site.session = () => ({status: 500, body: {}});
     f.site.onHuman = () => { f.site.identity = () => ({status: 200, body: userDetails(member)}); };
-    try { await verifyMarriottAccount(op, {driver: driver(), mode: 'manual'}); } finally { await op.close(); }
+    try { await verifyMarriottAccount(op, {driver: driver(), mode: 'login'}); } finally { await op.close(); }
     assert.equal(f.site.calls.filter(call => call.method === 'tab.create' && (call.params as {route: string}).route === 'marriott.login').length, 1);
     assert.equal(f.site.calls.filter(call => call.method === 'human.wait').length, 1);
     assert.equal(reads(f.site.calls).includes('marriott.session'), false);
@@ -283,149 +279,136 @@ test('a page-login signed-out proof recovers through the reused owned sign-in ta
 const humanWaits = (calls: {method: string}[]) => calls.filter(call => call.method === 'human.wait').length;
 test('a sign-in tab that redirects because the browser is signed in resolves by a fresh proof, not unauthorized-action', async t => {
     for (const login of ['account', 'redirect'] as const) await t.test(login, async child => {
-        const f = await marriottEngineFixture(child, sitePages(login)), before = (await f.state.snapshot()).binding, op = await f.open('authentication');
+        const f = await marriottEngineFixture(child, sitePages(login)), before = privateState(f), op = await f.open('authentication');
         // The first proof cannot confirm (userDetails 5xx); the browser is in fact signed in.
         let count = 0;
         f.site.identity = () => ++count <= 2 ? {status: 503, body: {}} : {status: 200, body: userDetails(member)};
         f.site.session = () => ({status: 500, body: {}});
-        try { await verifyMarriottAccount(op, {driver: driver(), mode: 'manual'}); } finally { await op.close(); }
-        assert.deepEqual((await f.state.snapshot()).binding, before);
+        try { await verifyMarriottAccount(op, {driver: driver(), mode: 'login'}); } finally { await op.close(); }
+        assert.deepEqual(privateState(f), before);
         assert.equal(humanWaits(f.site.calls), 1, 'the refused presentation was attempted once');
         assert.ok([...f.site.tabs.values()].every(tab => tab.closed));
     });
 });
-test('a redirected sign-in tab without a confirming proof is an explicit unknown, never SIGNED_OUT or a new binding', async t => {
+test('a redirected sign-in tab without a confirming proof is an explicit unknown, never SIGNED_OUT', async t => {
     for (const [login, bound] of [['account', true], ['account', false], ['redirect', true], ['redirect', false]] as const) await t.test(`${login} ${bound ? 'bound' : 'unbound'}`, async child => {
-        const f = await marriottEngineFixture(child, sitePages(login), {bound}), before = (await f.state.snapshot()).binding, op = await f.open(bound ? 'authentication' : 'binding');
+        const f = await marriottEngineFixture(child, sitePages(login), {bound}), before = privateState(f), op = await f.open('authentication');
         f.site.identity = () => ({status: 200, body: {status: 'FAILURE'}});
         f.site.session = () => ({status: 200, body: {authenticated: false}});
-        try { await rejects(verifyMarriottAccount(op, {driver: driver(), mode: 'manual'}), 'SESSION_UNKNOWN'); } finally { await op.close(true); }
-        assert.deepEqual((await f.state.snapshot()).binding, before);
+        try { await rejects(verifyMarriottAccount(op, {driver: driver(), mode: 'login'}), 'SESSION_UNKNOWN'); } finally { await op.close(true); }
+        assert.deepEqual(privateState(f), before);
         assert.equal(f.site.calls.some(call => call.method === 'consent.request'), false);
     });
 });
 
-// ---- N3: the visible Confirm instruction appears when the confirmation page opens ------------
-test('auth attach tells the human to Confirm exactly when the consent page opens, after the proof', async t => {
-    const f = await marriottEngineFixture(t, home, {bound: false});
-    const shown: number[] = [];
+// ---- setup and attach are aliases of the session check: no confirmation step -------------------
+test('auth attach is a session check: no consent, no confirmation progress and no binding', async t => {
+    const f = await marriottEngineFixture(t, home, {bound: false}), before = privateState(f);
     await marriottAccount.connect('personal', 'attach', {sessions: f.sessions, onHumanLogin: () => assert.fail('no human sign-in'),
-        onProgress: event => { assert.equal(event, 'account-confirmation'); shown.push(f.site.calls.length); },
         connector: {assertWorker: () => undefined, connect: f.siteConnect, marriottTiming: fastTiming}});
-    assert.equal(shown.length, 1);
-    const before = f.site.calls.slice(0, shown[0]), next = f.site.calls[shown[0]!]!;
-    assert.equal(next.method, 'consent.request');
-    assert.equal(before.some(call => call.method === 'consent.request'), false);
-    assert.deepEqual(reads(before), ['marriott.identity', 'marriott.identity']);
-    assert.ok((await f.state.snapshot()).binding);
+    assert.equal(f.site.calls.some(call => call.method === 'consent.request'), false);
+    assert.deepEqual(privateState(f), before);
 });
 test('a human sign-in that lands on the account page counts only through the fresh proof after it', async t => {
     for (const after of ['positive', 'other'] as const) await t.test(after, async child => {
-        const f = await marriottEngineFixture(child, sitePages('form')), before = (await f.state.snapshot()).binding, op = await f.open('authentication');
+        const f = await marriottEngineFixture(child, sitePages('form')), before = privateState(f), op = await f.open('authentication');
         f.site.identity = () => ({status: 200, body: {status: 'FAILURE'}});
         f.site.session = () => ({status: 500, body: {}});
         f.site.onHuman = () => {
             void f.site.load(loginTab(f.site)!, accountLanding);
             if (after === 'positive') f.site.identity = () => ({status: 200, body: userDetails(member)});
         };
-        const run = verifyMarriottAccount(op, {driver: driver(), mode: 'manual'});
+        const run = verifyMarriottAccount(op, {driver: driver(), mode: 'login'});
         try { if (after === 'positive') await run; else await rejects(run, 'SESSION_UNKNOWN'); } finally { await op.close(true); }
-        assert.deepEqual((await f.state.snapshot()).binding, before);
+        assert.deepEqual(privateState(f), before);
         assert.equal(humanWaits(f.site.calls), 1);
     });
 });
 
-// ---- N3: the finished product's automatic recovery stays reachable through page-login --------
+// ---- N3: the finished product's automatic sign-in stays reachable through page-login --------
 type Site = Awaited<ReturnType<typeof marriottEngineFixture>>;
 /** A synthetic sealed channel: one dispatch into the owned sign-in document, after which the site
- * signs the browser in and lands on the account page. Records whether a marker was armed. */
-function savedCredentials(f: Site) {
-    const seen = {built: 0, invokes: 0, armed: [] as number[], document: '' as string};
+ * signs the browser in and lands on the account page. Records whether the attempt was reserved. */
+function savedCredentials(f: Site, outcome: 'dispatched' | 'not-enrolled' = 'dispatched') {
+    const seen = {built: 0, invokes: 0, reserved: [] as boolean[], document: '' as string};
     const credentials: NonNullable<ConnectorSeams['credentials']> = async (_operation, _directory, document) => {
         seen.built++;
-        return {invoke: async () => {
+        return {invoke: async ticket => {
             seen.invokes++;
-            seen.armed.push(Object.keys((await f.state.snapshot()).markers).length);
+            seen.reserved.push(attempt(f)?.attemptId === ticket.ticket.id);
             seen.document = (await document()).id;
+            if (outcome !== 'dispatched') return outcome;
             f.site.identity = () => ({status: 200, body: userDetails(member)});
             void f.site.load(loginTab(f.site)!, accountLanding);
             return 'dispatched';
-        }, receipts: {consume: async () => undefined} as unknown as ReceiptConsumer} satisfies CredentialRecovery;
+        }, receipts: {consume: async () => 'submitted'} as unknown as ReceiptConsumer} satisfies CredentialRecovery;
     };
     return {seen, credentials};
 }
 const pageLoginSignedOut = (f: Site) => { f.site.identity = () => ({status: 200, body: {status: 'FAILURE'}}); f.site.session = () => ({status: 500, body: {}}); };
-const connectWith = (f: Site, action: 'attach' | 'check' | 'manual', credentials: NonNullable<ConnectorSeams['credentials']>) =>
-    marriottAccount.connect('personal', action, {sessions: f.sessions, onHumanLogin: () => undefined, onProgress: () => undefined,
+const connectWith = (f: Site, action: 'attach' | 'check' | 'login', credentials: NonNullable<ConnectorSeams['credentials']>) =>
+    marriottAccount.connect('personal', action, {sessions: f.sessions, onHumanLogin: () => undefined,
         connector: {assertWorker: () => undefined, connect: f.siteConnect, marriottTiming: fastTiming, credentials}});
-test('without a marker, a page-login signed-out proof dispatches saved credentials once with its own marker armed', async t => {
-    for (const bound of [true, false]) await t.test(bound ? 'check (bound)' : 'attach (new binding)', async child => {
+test('a page-login signed-out proof dispatches saved credentials once, after reserving its attempt record', async t => {
+    for (const bound of [true, false]) await t.test(bound ? 'check (legacy binding)' : 'attach (no binding)', async child => {
         const f = await marriottEngineFixture(child, sitePages('form'), {bound}), c = savedCredentials(f);
         pageLoginSignedOut(f);
-        assert.deepEqual((await f.state.snapshot()).markers, {});
+        assert.equal(attempt(f), undefined);
         await connectWith(f, bound ? 'check' : 'attach', c.credentials);
-        assert.equal(c.seen.invokes, 1); assert.deepEqual(c.seen.armed, [1], 'the attempt armed its own marker before dispatch');
+        assert.equal(c.seen.invokes, 1); assert.deepEqual(c.seen.reserved, [true], 'the record names the ticket before dispatch');
         assert.equal(humanWaits(f.site.calls), 0);
-        assert.equal(f.site.calls.filter(call => call.method === 'consent.request').length, bound ? 0 : 1);
-        const state = await f.state.snapshot();
-        assert.deepEqual(state.markers, {}, 'verified() cleared the marker after proof');
-        assert.equal(state.binding!.identityDigest, (await hotelAccountProof(state.binding!.salt, member)).identityDigest);
+        assert.equal(f.site.calls.some(call => call.method === 'consent.request'), false);
+        assert.ok(attempt(f), 'a verified sign-in never clears the record');
         // The sealed submission used the owned sign-in tab's document sampled by page-login.
         assert.equal(f.site.calls.filter(call => call.method === 'tab.create' && (call.params as {route: string}).route === 'marriott.login').length, 1);
     });
 });
-test('a pre-existing marker prevents saved credentials: page-login signed-out goes to the owned human tab', async t => {
+test('a recent attempt closes the interval: a check stops plainly, with no password and no human tab', async t => {
     for (const bound of [true, false]) await t.test(bound ? 'bound' : 'unbound', async child => {
         const f = await marriottEngineFixture(child, sitePages('form'), {bound}), c = savedCredentials(f);
         await f.suppress(); pageLoginSignedOut(f);
-        f.site.onHuman = () => { f.site.identity = () => ({status: 200, body: userDetails(member)}); };
-        await connectWith(f, bound ? 'check' : 'attach', c.credentials);
-        assert.equal(c.seen.invokes, 0);
-        assert.equal(humanWaits(f.site.calls), 1);
-        assert.deepEqual((await f.state.snapshot()).markers, {});
+        const before = attempt(f);
+        await assert.rejects(connectWith(f, bound ? 'check' : 'attach', c.credentials), (error: unknown) => error instanceof HotelError && error.code === 'CREDENTIAL_RECOVERY_SUPPRESSED');
+        assert.equal(c.seen.invokes, 0); assert.equal(humanWaits(f.site.calls), 0);
+        assert.deepEqual(attempt(f), before);
     });
 });
-test('explicit manual sign-in never builds or invokes saved credentials', async t => {
+test('explicit login makes its one saved attempt inside the interval and starts a new one', async t => {
     const f = await marriottEngineFixture(t, sitePages('form')), c = savedCredentials(f);
-    pageLoginSignedOut(f);
-    f.site.onHuman = () => { f.site.identity = () => ({status: 200, body: userDetails(member)}); };
-    await connectWith(f, 'manual', c.credentials);
-    assert.equal(c.seen.built, 0); assert.equal(c.seen.invokes, 0);
-    assert.equal(humanWaits(f.site.calls), 1);
+    await f.suppress(); pageLoginSignedOut(f);
+    const before = attempt(f)!;
+    await connectWith(f, 'login', c.credentials);
+    assert.equal(c.seen.invokes, 1); assert.equal(humanWaits(f.site.calls), 0);
+    assert.notEqual(attempt(f)!.attemptId, before.attemptId);
 });
-test('the live path: a signed-in browser attaches through consent alone, with or without a leftover marker', async t => {
-    for (const suppressed of [false, true]) await t.test(suppressed ? 'leftover marker' : 'no marker', async child => {
+test('the live path: a signed-in browser checks through the session alone, with or without a recent attempt', async t => {
+    for (const suppressed of [false, true]) await t.test(suppressed ? 'recent attempt' : 'no attempt', async child => {
         const f = await marriottEngineFixture(child, sitePages('account'), {bound: false}), c = savedCredentials(f);
         if (suppressed) await f.suppress();
+        const before = privateState(f);
         f.site.session = () => ({status: 500, body: {}});
         await connectWith(f, 'attach', c.credentials);
-        assert.equal(c.seen.invokes, 0); assert.equal(humanWaits(f.site.calls), 0);
-        const methods = f.site.calls.map(call => call.method), consent = methods.indexOf('consent.request');
-        assert.equal(methods.filter(method => method === 'consent.request').length, 1);
-        assert.deepEqual(reads(f.site.calls.slice(consent)).slice(0, 2), ['marriott.identity', 'marriott.identity'], 'a matching re-proof follows the Confirm');
-        const state = await f.state.snapshot();
-        assert.deepEqual(state.markers, {});
-        assert.equal(state.binding!.identityDigest, (await hotelAccountProof(state.binding!.salt, member)).identityDigest);
+        assert.equal(c.seen.built, 0); assert.equal(humanWaits(f.site.calls), 0);
+        assert.equal(f.site.calls.some(call => call.method === 'consent.request'), false);
+        assert.deepEqual(privateState(f), before);
     });
 });
 
 // ---- N3 review 2: a redirect during presentation that lets human.wait complete ----------------
-test('a sign-in tab redirected during presentation with a negative proof is SESSION_UNKNOWN, never SIGNED_OUT', async t => {
+test('a login sign-in tab redirected during presentation with a negative proof is SESSION_UNKNOWN, never SIGNED_OUT', async t => {
     for (const [name, identity, session] of [
         ['identity 401', {status: 401, body: {}}, {status: 500, body: {}}],
         ['session false', {status: 200, body: {status: 'FAILURE'}}, {status: 200, body: {authenticated: false}}],
     ] as const) for (const bound of [true, false]) await t.test(`${name} ${bound ? 'bound' : 'unbound'}`, async child => {
-        const f = await marriottEngineFixture(child, sitePages('form'), {bound}), c = savedCredentials(f);
-        await f.suppress();
-        const before = await f.state.snapshot();
+        // Saved credentials are unavailable, so explicit login hands over to the human sign-in.
+        const f = await marriottEngineFixture(child, sitePages('form'), {bound}), c = savedCredentials(f, 'not-enrolled');
         f.site.identity = () => identity; f.site.session = () => session;
         // The lifecycle's presentation race: the tab leaves the sign-in page while being activated, then settles.
         f.site.onHuman = () => { void f.site.load(loginTab(f.site)!, accountLanding); };
         const dispatch = f.site.dispatch.bind(f.site);
         f.site.dispatch = async (method, params) => { const result = await dispatch(method, params); if (method === 'human.wait') await new Promise(resolve => setTimeout(resolve, 20)); return result; };
-        await assert.rejects(connectWith(f, bound ? 'check' : 'attach', c.credentials), (error: unknown) => error instanceof HotelError && error.code === 'SESSION_UNKNOWN');
-        assert.equal(humanWaits(f.site.calls), 1); assert.equal(c.seen.invokes, 0);
-        const after = await f.state.snapshot();
-        assert.deepEqual(after.markers, before.markers); assert.deepEqual(after.binding, before.binding);
+        await assert.rejects(connectWith(f, 'login', c.credentials), (error: unknown) => error instanceof HotelError && error.code === 'SESSION_UNKNOWN');
+        assert.equal(humanWaits(f.site.calls), 1); assert.equal(c.seen.invokes, 1);
+        assert.ok(attempt(f), 'the reserved attempt survives');
     });
 });

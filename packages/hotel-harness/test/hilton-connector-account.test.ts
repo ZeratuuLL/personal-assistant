@@ -15,21 +15,21 @@ async function prove(scenario: Scenario, options: ConstructorParameters<typeof H
     try { return {evidence: await driver.prove(op, salt), op, driver}; } finally { await driver.settle(op); op.close(); }
 }
 
-test('an SDK session proves the member number digest and the captured read is the consent candidate', async () => {
+test('an SDK session proves a signed-in session; no member value or digest leaves the driver', async () => {
     const {evidence, op} = await prove({});
     assert.equal(evidence.status, 'authenticated');
     if (evidence.status !== 'authenticated') return;
-    assert.deepEqual(evidence.proof, {salt, identityDigest: digest(member)});
-    assert.equal(evidence.candidate.kind, 'private-result');
+    assert.deepEqual(Object.keys(evidence).sort(), ['capturedAt', 'owner', 'status']);
+    assert.equal(JSON.stringify(evidence).includes(digest(member)), false);
     assert.deepEqual(evidence.owner, op.reference.owner);
     assert.deepEqual(op.calls.map(c => c.method).slice(0, 3), ['tab.create', 'tab.wait', 'sdk.read']);
     assert.equal(op.closed.length, 1, 'settle closes the owned tab');
 });
-test('without the SDK the native guest read proves the same member digest, with the nested guest id cross-checked', async () => {
+test('without the SDK the native guest read proves the session, with the nested guest id cross-checked', async () => {
     const {evidence, op} = await prove({native: true});
     assert.equal(evidence.status, 'authenticated');
     if (evidence.status !== 'authenticated') return;
-    assert.equal(evidence.proof.identityDigest, digest(member));
+    assert.deepEqual(Object.keys(evidence).sort(), ['capturedAt', 'owner', 'status']);
     assert.equal(op.guestRequests.length, 1);
     assert.equal(op.guestRequests[0]!.variables.guestId, guest, 'the connector bound the cookie guest id');
     assert.ok(op.calls.some(c => c.method === 'sdk.read' && c.params.operation === 'hilton.native-metadata'));
@@ -50,7 +50,7 @@ test('an invalid member number is a stage, not an identity', async () => {
     await assert.rejects(driver.prove(op, salt), (error: unknown) => error instanceof HotelError && error.code === 'SITE_CHANGED' && error.step === 'hilton-account-member-identity-invalid');
     op.close();
 });
-test('each inspection releases every result it read except the authenticated candidate handed to the policy', async () => {
+test('each inspection releases every result it read: classification is the last consumer', async () => {
     const op = new FixtureOperation({native: true}), driver = new HiltonAccountDriver(quick);
     try {
         const evidence = await driver.prove(op, salt);
@@ -59,10 +59,8 @@ test('each inspection releases every result it read except the authenticated can
         const reads = op.calls.filter(c => c.method === 'sdk.read' || c.method === 'fetch.read').length;
         const released = op.calls.filter(c => c.method === 'private.release').map(c => c.params.result);
         assert.equal(reads, 4, 'session, configuration, metadata and guest reads');
-        assert.equal(released.length, reads - 1);
-        assert.equal(released.some(r => r.id === evidence.candidate.id), false);
-        assert.deepEqual([...op.budget.captures.keys()], [evidence.candidate.id], 'only the candidate stays in the ledger');
-        assert.equal((await op.call('private.prove', {result: evidence.candidate})).result.id, evidence.candidate.id);
+        assert.equal(released.length, reads);
+        assert.deepEqual([...op.budget.captures.keys()], [], 'no capture stays in the ledger');
         await assert.rejects(op.call('private.prove', {result: released[0]}), (error: unknown) => error instanceof ConnectorError && error.code === 'ownership-mismatch');
     } finally { await driver.settle(op); op.close(); }
 });

@@ -108,7 +108,7 @@ for (const [name, stallStateMs] of [['', 0], [' (settlement polling stalled)', 3
     assert.equal(settlement.outcome, 'departed');
     assert.equal(settlement.observer['other-auth-count'], 'one'); assert.equal(settlement.observer['other-auth-outcome'], 'response'); assert.equal(settlement.observer['other-auth-http'], '2xx');
     assert.equal(r.driver.submission!.proof, 'authenticated');
-    assert.deepEqual((await f.state.snapshot()).markers, {}, 'only the verified proof clears the attempt marker');
+    assert.ok((await f.state.snapshot()).attempt, 'a verified proof never clears the attempt record');
     // Before the fill the observer was installed on the same owned document that was submitted into.
     const observe = f.site.calls.find(call => call.method === 'network.observe')!.params as {document: {id: string}; endpoint: string};
     assert.deepEqual([observe.document.id, observe.endpoint], [r.seen.document, 'marriott.login-observer']);
@@ -180,18 +180,19 @@ test('N4 re-review: a later answered GET does not hide a pending login POST', as
     assert.equal(r.driver.submission!.settlement!.observer.pending, 'no');
 });
 
-test('N4 rejection and challenge: the notice settles the observation; no replay, suppression stays', async t => {
+test('N4 rejection and challenge: the notice settles the observation; no replay, the attempt record stays', async t => {
     for (const [name, text, notice] of [['rejection', 'The email or password you entered is incorrect.', 'credential-rejected'], ['challenge', 'Verify you are human', 'challenge']] as const) await t.test(name, async child => {
         const f = await marriottEngineFixture(child, pages);
         const r = await run(f, page => {
             login(page, 20);
             setTimeout(() => { page.win.document.querySelector('main')!.insertAdjacentHTML('afterbegin', `<div role="alert">${text}</div>`); }, 60);
         });
-        await assert.rejects(r.result, (error: unknown) => error instanceof HotelError && error.code === 'SESSION_UNKNOWN');
+        // An ordinary check stops plainly after its one attempt; no wrong-password claim, no human wait.
+        await assert.rejects(r.result, (error: unknown) => error instanceof HotelError && error.code === 'LOGIN_UNCONFIRMED');
         assert.equal(r.seen.invokes, 1, 'exactly one submission, never replayed');
         const settlement = r.driver.submission!.settlement!;
         assert.equal(settlement.outcome, 'notice'); assert.equal(settlement.facts['notice-class'], notice);
-        assert.notDeepEqual((await f.state.snapshot()).markers, {}, 'an unverified outcome keeps the attempt marker');
+        assert.ok((await f.state.snapshot()).attempt, 'an unverified outcome keeps the attempt record');
         assert.match(r.summaries[0]!, new RegExp(`notice ${notice}`));
     });
 });
@@ -213,7 +214,7 @@ test('N4 a quiet page is observed for the full bound before the proof, and a not
         const r = await run(f, () => undefined, {mechanical: 'unknown', stage: 'submit'});
         await assert.rejects(r.result);
         assert.equal(r.seen.invokes, 1, 'no replay');
-        assert.notDeepEqual((await f.state.snapshot()).markers, {}, 'unknown keeps the marker');
+        assert.ok((await f.state.snapshot()).attempt, 'unknown keeps the record');
     });
     await t.test('not-submitted', async child => {
         const f = await marriottEngineFixture(child, pages);
@@ -221,7 +222,7 @@ test('N4 a quiet page is observed for the full bound before the proof, and a not
         await assert.rejects(r.result);
         assert.equal(r.driver.submission!.settlement!.outcome, 'not-submitted');
         assert.match(r.summaries[0]!, /receipt not-submitted at readiness; no click to observe/);
-        assert.notDeepEqual((await f.state.snapshot()).markers, {}, 'not-submitted never clears suppression or grants a replay');
+        assert.ok((await f.state.snapshot()).attempt, 'not-submitted never refunds the interval or grants a replay');
         assert.equal(r.seen.invokes, 1);
     });
 });
@@ -243,7 +244,7 @@ test('N4 readiness waits for the single sign-in form on one document before hand
     assert.ok(probes.length >= 2, 'two readiness reads (before the fill and after render) arm the recorder');
 });
 
-test('N4 a form that never becomes ready fails before dispatch, with the marker kept', async t => {
+test('N4 a form that never becomes ready fails before the reservation and before dispatch', async t => {
     const f = await marriottEngineFixture(t, href => new URL(href).pathname.startsWith('/sign-in.mi') ? {html: '<main><h1>Sign In</h1><div role="alert">Your account is locked.</div>' + signIn.slice('<main><h1>Sign In</h1>'.length)} : {html: '<main></main>'});
     routeObservers(f);
     f.site.identity = () => ({status: 200, body: {status: 'FAILURE'}});
@@ -256,7 +257,7 @@ test('N4 a form that never becomes ready fails before dispatch, with the marker 
         (error: unknown) => error instanceof HotelError && error.code === 'SITE_CHANGED' && error.step === 'marriott-account-login-form-unavailable');
     assert.equal(effects, 0, 'nothing was dispatched');
     assert.equal(f.site.calls.some(call => call.method === 'network.observe'), false);
-    assert.notDeepEqual((await f.state.snapshot()).markers, {});
+    assert.equal((await f.state.snapshot()).attempt, undefined, 'readiness failed before the attempt was reserved');
 });
 
 test('N4 cancellation during the settlement ends the run without a proof', async t => {
@@ -272,5 +273,5 @@ test('N4 cancellation during the settlement ends the run without a proof', async
         (error: unknown) => error instanceof ConnectorError || error instanceof HotelError);
     assert.equal(s.seen.invokes, 1);
     assert.equal(after(f, clicked).includes('fetch.read'), false, 'no proof after a cancelled settlement');
-    assert.notDeepEqual((await f.state.snapshot()).markers, {});
+    assert.ok((await f.state.snapshot()).attempt);
 });
