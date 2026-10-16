@@ -31,6 +31,17 @@ function cancellationCoverage(deadlines: string[]): string {
         timed === deadlines.length ? 'cancellation cutoffs are hotel local times as displayed (UTC offset not stated)' :
             'cancellation deadlines are as displayed: dates without a time of day, or hotel local times without a UTC offset';
 }
+/** One `marriott-room-rates` note per run of whole property summaries that fits the result's
+ * 2048-character note bound; a summary is never cut or merged with invented text. */
+function roomRateNotes(summaries:string[]):{code:string;detail:string}[]{
+    const notes:{code:string;detail:string}[]=[];
+    for(const summary of summaries){
+        const last=notes.at(-1);
+        if(last&&last.detail.length+2+summary.length<=2048)last.detail+='; '+summary;
+        else notes.push({code:'marriott-room-rates',detail:summary});
+    }
+    return notes;
+}
 function cashCancellationCoverage(rates:{deadline:string|null}[]):string {
     const deadlines=rates.flatMap(rate=>rate.deadline===null?[]:[rate.deadline]);
     return `${deadlines.length} with displayed free-cancellation terms; ${rates.length-deadlines.length} with cancellation unverified` +
@@ -96,6 +107,6 @@ export function normalizeMarriottPublicPrices(response: MarriottPublicPriceResul
     if(wantsPoints&&!partial&&payments.points.status==='unverified')payments.points.detail=action==='search-public-prices-direct-v1'?`reward-room points attempted for ${attempts.attempted} of ${native.catalog.withinDistance} selected hotel(s)`:`Room points not read: ${payments.points.detail??'unverified'}`;
     if(partial)for(const payment of query.payments){const row=payments[payment];row.detail=`Partial coverage: ${attempts.attempted} of ${native.catalog.withinDistance} selected hotel(s) received detailed attempts${row.detail?`; ${row.detail}`:''}`;}
     const noVerifiedPriceHotels=Math.max(0,attempts.attempted-detailedVerified-attempts.failed);
-    const notes=[{code:'marriott-distance-order',detail:`Provider-reported straight-line distance from the resolved destination was validated in native Distance order across contiguous result pages. Requested dates and occupancy were reverified on every page.${response.page!.documentRead==='replacement'?' Search evidence came from one verified replacement results document; prior document evidence was discarded.':''}`},...(roomSummaries.length?[{code:'marriott-room-rates',detail:roomSummaries.join('; ')}]:[]),...(response.page!.failures.length?[{code:'marriott-card-failures',detail:response.page!.failures.map(f=>`${f.reason} ${f.count}`).join('; ')}]:[])];
+    const notes=[{code:'marriott-distance-order',detail:`Provider-reported straight-line distance from the resolved destination was validated in native Distance order across contiguous result pages. Requested dates and occupancy were reverified on every page.${response.page!.documentRead==='replacement'?' Search evidence came from one verified replacement results document; prior document evidence was discarded.':''}`},...roomRateNotes(roomSummaries),...(response.page!.failures.length?[{code:'marriott-card-failures',detail:response.page!.failures.map(f=>`${f.reason} ${f.count}`).join('; ')}]:[])];
     return { query: structuredClone(query), criteria:retainedCriteria(criteria), capturedAt, hotels, cached: false, paymentCoverage: payments, notes, scan: distanceScanProjection('marriott',{catalog:{...native.catalog},attempts:{...attempts,noVerifiedPrice:noVerifiedPriceHotels},maxDistanceKm:native.maxDistanceKm,catalogPrices:{...native.catalogPrices}}) };
 }

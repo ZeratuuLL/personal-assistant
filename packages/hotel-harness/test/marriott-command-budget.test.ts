@@ -3,9 +3,8 @@ import assert from 'node:assert/strict';
 import {methods, type Method} from '../../browser-extension/src/hotel/connector/contract.js';
 import {observedRoute} from '../../browser-extension/src/hotel/connector/url-policy.js';
 import type {HotelQuery, HotelResult} from '../src/types.js';
-import {collectMarriottConnectorPrices, searchMarriottThroughConnector} from '../src/providers/marriott/connector-search.js';
-import {MarriottAccountDriver} from '../src/providers/marriott/connector-account.js';
-import {HotelRecoveryPolicy} from '../src/connector/recovery.js';
+import {validateHotelResult} from '../src/search.js';
+import {searchMarriottThroughConnector} from '../src/providers/marriott/connector-search.js';
 import {MarriottBrowser, MarriottBudgetStop, marriottCommandBudget, marriottCompletionRecords, marriottTiming, type DocumentHandle, type TabHandle} from '../src/providers/marriott/connector-browser.js';
 import {LocalHotelOperation} from '../src/connector/operation.js';
 import {HotelError} from '../src/errors.js';
@@ -110,14 +109,14 @@ export function meter(site: FakeMarriottSite) {
 /** Fast polls, with windows and budgets wide enough for slow JSDOM reads of 40-card pages
  * under a loaded root gate: waits end on their conditions, not on these bounds. */
 export const roomyTiming = {...fastTiming, settleMs: 15000, navigationMs: 15000, expandMs: 15000, prepareMs: 3000, cashBudgetMs: 1200000, ratesBudgetMs: 1500000, rewardBudgetMs: 1700000};
-async function composed(t: TestContext, router: Router, ready?: Parameters<typeof delayedReadiness>[1], o: {brand?: string; site?: (site: FakeMarriottSite) => void; op?: (op: LocalHotelOperation, site: FakeMarriottSite) => void} = {}) {
+async function composed(t: TestContext, router: Router, ready?: Parameters<typeof delayedReadiness>[1], o: {brand?: string; query?: HotelQuery; site?: (site: FakeMarriottSite) => void; op?: (op: LocalHotelOperation, site: FakeMarriottSite) => void} = {}) {
     const f = await marriottEngineFixture(t, testPages(router)), m = meter(f.site);
     delayedReadiness(f.site, ready);
     o.site?.(f.site);
     const op = await f.open();
     o.op?.(op, f.site);
     let result: HotelResult;
-    try { result = await searchMarriottThroughConnector(op, q, {brand: o.brand ?? 'Courtyard'}, {timing: roomyTiming}); }
+    try { result = await searchMarriottThroughConnector(op, o.query ?? q, {brand: o.brand ?? 'Courtyard'}, {timing: roomyTiming}); }
     finally { await op.close(); }
     return {f, m, op, result};
 }
@@ -127,21 +126,15 @@ async function composed(t: TestContext, router: Router, ready?: Parameters<typeo
 // suites: HOTEL_MARRIOTT_BUDGET_COMPOSED=1. The small composed tests below run in every gate.
 test('a representative ten-hotel enrichment finishes its requested evidence under the collection ceiling', {skip: process.env.HOTEL_MARRIOTT_BUDGET_COMPOSED === '1' ? false : 'opt-in: HOTEL_MARRIOTT_BUDGET_COMPOSED=1'}, async t => {
     // 120 results (40-card pages, two read), the ten nearest Courtyard properties, twelve
-    // rooms of four raw wrappers each, taxes, expansion, points and delayed readiness throughout.
-    // Both account proofs and cleanup run as in an ordinary search; the evidence is the ready
-    // result before normalization (normalizing ten room summaries is scope report B3-F-1).
-    const f = await marriottEngineFixture(t, testPages(budgetSite())), m = meter(f.site);
-    delayedReadiness(f.site);
-    const op = await f.open();
-    let response;
-    try { response = await new HotelRecoveryPolicy(op, new MarriottAccountDriver(roomyTiming)).run(o => collectMarriottConnectorPrices(o, q, {brand: 'Courtyard'}, {timing: roomyTiming})); }
-    finally { await op.close(); }
+    // rooms of four raw wrappers each, taxes, expansion, points and delayed readiness throughout,
+    // through the ordinary session-checked search: both account proofs, cleanup, normalization.
+    const {f, m, op, result} = await composed(t, budgetSite());
     const records = m.calls + 1;
     console.log('B3-F composed: ' + JSON.stringify({records, counted: op.commands, bytes: m.bytes, peakCaptures: m.peakCaptures, methods: Object.fromEntries(m.methods)}));
-    assert.equal(response.status, 'ready');
-    assert.deepEqual(response.attempts, {attempted: 10, noVerifiedPrice: 10, failed: 0, stopReason: 'completed'});
-    assert.equal(response.page!.pagination.page, 2);
-    for (const detail of response.details) assert.deepEqual([detail.rates!.reason, detail.roomPoints!.reason], ['rates-unparsed', 'points-unparsed'], detail.propertyCode);
+    assert.deepEqual(result.scan.attempts, {attempted: 10, noVerifiedPrice: 0, failed: 0, stopReason: 'completed'});
+    assert.equal(result.hotels.length, 10);
+    for (const hotel of result.hotels) assert.ok(hotel.offers.some(offer => offer.providerEvidence?.kind === 'reward-room-points') && hotel.offers.some(offer => offer.cash?.total !== undefined), hotel.name);
+    assert.ok(result.notes.every(note => note.detail.length <= 2048));
     assert.equal(fetched(f.site), 4);
     assert.ok([...f.site.tabs.values()].every(tab => tab.closed));
     assert.ok(op.commands >= records);
@@ -327,4 +320,17 @@ test('a ceiling reached before verified cash is no search result and never a sit
     const c = ceilingAt((method, params) => method === 'document.extract' && params.authority === 'marriott.pagination');
     await assert.rejects(composed(t, smallSite(), undefined, {op: c.op}), (error: unknown) => error instanceof MarriottBudgetStop);
     assert.ok(c.seen.afterStop.every(method => method === 'tab.close'), c.seen.afterStop.join());
+});
+
+test('ten enriched properties normalize: room summaries are split across notes within the 2048-character bound', async t => {
+    const hotel = (i: number): Hotel => ({name: `Courtyard Miami Downtown Brickell Riverfront ${i}`, code: `MIA0${String(i).padStart(2, '0')}`, amount: 150 + i, miles: 0.5 + i / 10, brand: 'Courtyard'});
+    const ten = Array.from({length: 10}, (_, i) => hotel(i + 1));
+    const {result} = await composed(t, budgetSite({pages: [ten], matching: ten}, {perPage: 10, total: 10, rooms: few}), undefined, {query: {...q, payments: ['cash']}});
+    validateHotelResult(result, {...q, payments: ['cash']});
+    assert.equal(result.scan.attempts.attempted, 10);
+    const rooms = result.notes.filter(note => note.code === 'marriott-room-rates');
+    assert.ok(rooms.length >= 2 && rooms.every(note => note.detail.length <= 2048));
+    // Every property's summary appears whole, once, in property order.
+    const summaries = rooms.flatMap(note => note.detail.split('; Courtyard').map((part, i) => i ? 'Courtyard' + part : part));
+    assert.deepEqual(summaries.map(part => part.split(':')[0]), ten.map(value => value.name));
 });
