@@ -15,6 +15,10 @@ for(const account of [null,...hotelAccountStages])for(const reward of [null,...i
 // the error escaped. Closed grammar: connector method and error-code enums only.
 const any=(values:readonly string[])=>'(?:'+values.join('|')+')';
 const searchSuffix=new RegExp('^(?:-at-'+any(Object.keys(methods).map(method=>method.replace('.','-')))+')?-code-'+any(errorCodes)+'$');
+// Results acquisition refusals (B3-I): one fixed, value-free exit label after the
+// results-navigation stage. Closed vocabulary; the window-end exits name the last sample.
+const lastSamples=['none','absent','root','route','observed','timeout','document-changed','document-changed-absent','document-changed-same'];
+const navigationExit=new RegExp('^-exit-(?:'+any(['observe-route','observe-stay','compare-different','replaced','late'])+'|'+any(['no-results-document','unobserved','unsettled'])+'-'+any(lastSamples)+')$');
 export function ihgErrorDisplay(step:string|undefined):string[]{
  if(step==='ihg-host-timeout')return ['Browser connection: request timed out; search stage unavailable.'];
  if(step==='ihg-host-cancelled')return ['Browser connection: request cancelled; search stage unavailable.'];
@@ -26,6 +30,7 @@ export function ihgErrorDisplay(step:string|undefined):string[]{
   const rest=step.slice(prefix.length);
   for(const suffix of suffixes.get(rest)??[])matches.push(['Stage: '+phase,...suffix]);
   if(searchSuffix.test(rest))matches.push(['Stage: '+phase,'Step: '+step]);
+  if(phase==='results-navigation'&&navigationExit.test(rest))matches.push(['Stage: '+phase,'Step: '+step]);
  }
  return matches.length===1?matches[0]!:[];
 }

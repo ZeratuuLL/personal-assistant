@@ -30,3 +30,27 @@ test('IHG display distinguishes host timeouts and rejects arbitrary step text',(
  assert.deepEqual(ihgErrorDisplay('ihg-host-cancelled'),['Browser connection: request cancelled; search stage unavailable.']);
  for(const step of [undefined,'','ihg-unknown','prefix-ihg-offers','ihg-offers-secret','ihg-offers-rewards-secret','ihg-offers-ihg-sdk-error-secret','ihg-offers\nprivate','ihg-offers\u0000','ihg-offers-<script>','ihg-offers-https://example.test/private','ihg-'+ 'x'.repeat(1000),'ihg-host-timeout-secret'])assert.deepEqual(ihgErrorDisplay(step),[]);
 });
+test('IHG display names each results-navigation acquisition exit and rejects tampered ones',()=>{
+ const last=['none','absent','root','route','observed','timeout','document-changed','document-changed-absent','document-changed-same'];
+ const exits=['observe-route','observe-stay','compare-different','replaced','late',...['no-results-document','unobserved','unsettled'].flatMap(prefix=>last.map(sample=>prefix+'-'+sample))];
+ for(const exit of exits){
+  const step='ihg-results-navigation-exit-'+exit;
+  assert.deepEqual(ihgErrorDisplay(step),['Stage: results-navigation','Step: '+step],step);
+ }
+ for(const step of [
+  'ihg-results-navigation-exit-',
+  'ihg-results-navigation-exit-secret',
+  'ihg-results-navigation-exit-unobserved',
+  'ihg-results-navigation-exit-unobserved-',
+  'ihg-results-navigation-exit-unobserved-document-changed-other',
+  'ihg-results-navigation-exit-unobserved-document-changed-absent-Tampa',
+  'ihg-results-navigation-exit-late-https://example.invalid/PrivateHotel?id=8675309',
+  'ihg-results-navigation-exit-compare-different\nInjected: CanaryCity',
+  'ihg-results-navigation-exit-replaced-exit-late',
+  'ihg-results-navigation-exit-no-results-document-equivalent',
+  'ihg-results-navigation-exit-unsettled-qSrt',
+  'ihg-results-request-exit-late',
+  'ihg-property-projection-exit-unobserved-timeout',
+  'ihg-results-navigation-exit-late-code-timeout',
+ ])assert.deepEqual(ihgErrorDisplay(step),[],step);
+});

@@ -10,6 +10,7 @@ import {ConnectorError} from '../../browser-extension/src/hotel/connector/transp
 import type {IhgPriceRequest} from '../../browser-extension/src/hotel/providers/ihg/protocol.js';
 import {HotelError} from '../src/errors.js';
 import {searchIhgConnector, searchIhgPrices} from '../src/providers/ihg/connector-search.js';
+import {ihgErrorDisplay} from '../src/providers/ihg/errors.js';
 import type {HotelQuery} from '../src/types.js';
 import {IhgFixtureOperation, salt, type Scenario} from './fixtures/ihg-connector.js';
 
@@ -422,6 +423,8 @@ test('live 4.3 model: each results-navigation exit names itself, value-free', as
     unmoved.hook = (method, params, options, chrome) => chrome.navigated && method === 'tab.wait' ? chrome.forward(method, params, options).then((state: any) => ({...state, route: 'ihg.search', document: {kind: 'document', id: chrome.root}})) : undefined;
     const root = await failing(unmoved, {navigationWaitMs: 400});
     assert.equal(root.step, 'ihg-results-navigation-exit-no-results-document-root');
+    // Each produced exit is one the CLI's closed display grammar prints.
+    for (const step of [stuck.step, lost.step, root.step]) assert.deepEqual(ihgErrorDisplay(step), ['Stage: results-navigation', 'Step: ' + step], step);
     // The stay in the observed URL is not the requested one.
     const stay = new Chrome({hotels});
     let changed = false;

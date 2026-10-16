@@ -34,11 +34,14 @@ test('IHG search error output prints only a step matching the closed grammar',as
   assert.match(run('SITE_CHANGED','ihg-catalog-destination-request-code-document-changed'),/^IHG SITE_CHANGED: .* Stage: catalog-destination-request\. Step: ihg-catalog-destination-request-code-document-changed\.$/);
   assert.match(run('HOTEL_SEARCH_TIMEOUT','ihg-destination-clarify-at-tab-wait-code-timeout'),/ Stage: destination-clarify\. Step: ihg-destination-clarify-at-tab-wait-code-timeout\.$/);
   assert.match(run('SITE_CHANGED','ihg-results-shape'),/ Stage: results-shape\.$/);
+  // B3-I: the results-navigation acquisition exits, including the timing-dependent bare document-changed form.
+  for(const exit of ['compare-different','unobserved-document-changed','unobserved-document-changed-absent','no-results-document-route','late'])
+   assert.match(run('SITE_CHANGED','ihg-results-navigation-exit-'+exit),new RegExp(' Stage: results-navigation\\. Step: ihg-results-navigation-exit-'+exit+'\\.$'),exit);
   // Destination ambiguity prints only the validated stage, never the raw step.
   const ambiguous=run('DESTINATION_AMBIGUOUS','ihg-destination-selection');
   assert.match(ambiguous,/ Stage: destination-selection\.$/);
   assert.equal(ambiguous.split('ihg-destination-selection').length,1,'the raw step is not appended');
-  const tampered=['ihg-catalog-destination-request-code-secret','ihg-destination-clarify-at-tab-wait-code-timeout-Tampa','ihg-catalog-destination-request-code-https://x',
+  const tampered=['ihg-results-navigation-exit-secret','ihg-results-navigation-exit-unobserved-document-changed-Tampa','ihg-results-navigation-exit-late-https://example.invalid/PrivateHotel?id=8675309','ihg-results-navigation-exit-compare-different\nInjected: CanaryCity','ihg-catalog-destination-request-code-secret','ihg-destination-clarify-at-tab-wait-code-timeout-Tampa','ihg-catalog-destination-request-code-https://x',
    'https://example.invalid/PrivateHotel?destination=CanaryCity&id=8675309','ihg-destination-selection-https://example.invalid/PrivateHotel?id=8675309','ihg-destination-selection\nInjected: CanaryCity'];
   for(const code of ['SITE_CHANGED','DESTINATION_AMBIGUOUS'])for(const step of tampered)
    assert.doesNotMatch(run(code,step),/Stage:|Step:|secret|Tampa|https:|example|PrivateHotel|CanaryCity|8675309|Injected/,code+' '+step);
