@@ -6,7 +6,6 @@ import { LocalHotelOperation,type LocalOperationOptions } from '../connector/ope
 import { HotelRecoveryPolicy,InitialRecovery,InvocationAuth,type AccountDriver,type CredentialRecovery } from '../connector/recovery.js';
 import type { ConsumedReceipt,ReceiptConsumer } from '../connector/receipts.js';
 import { LocalHotelState } from '../connector/state.js';
-import type {LocalStateSnapshot} from '../connector/state.js';
 import { connectorCredentials,requireSealedHotelWorker } from '../credentials.js';
 import { HotelError } from '../errors.js';
 import { Sessions } from '../session.js';
@@ -39,7 +38,6 @@ export interface ConnectorRun {
  seams?: ConnectorSeams;
  /** Shared across all operations for this provider/profile in one top-level invocation. */
  invocation?: InvocationAuth;
- early?: (snapshot: LocalStateSnapshot, directory: string) => Promise<unknown> | unknown;
 }
 export interface RunParts { directory: string; driver: AccountDriver; credentials?: CredentialRecovery; invocation: InvocationAuth }
 
@@ -97,10 +95,6 @@ async function execute<T>(run: ConnectorRun, body: (operation: LocalHotelOperati
  const state = new LocalHotelState(run.source, run.profile, sessions);
  const snapshot = await marked(state.snapshot(), { at: 'lock', phase: 'snapshot' });
  const directory = sessions.ensure(run.source, run.profile);
- if (run.early && purpose === 'search') {
-  const early = await run.early(snapshot, directory);
-  if (early !== undefined) return early as T;
- }
  const driver = typeof run.driver === 'function' ? run.driver(directory) : run.driver;
  const durationMs = deadline - Date.now();
  if (durationMs <= 0) throw new ConnectorError('timeout');

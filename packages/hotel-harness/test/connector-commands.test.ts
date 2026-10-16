@@ -171,7 +171,7 @@ test('Marriott attach and setup only check the session: no consent, no binding, 
 // ---- the Hilton 15-minute cache -----------------------------------------------------------------
 
 const query: HotelQuery = {source: 'hilton', profile: 'transport', destination: 'Miami, FL, United States', checkIn: '2026-11-23', checkOut: '2026-11-26', occupancy: [{adults: 1, childAges: []}], currency: 'USD', payments: ['cash']};
-test('the profile cache serves a repeat without a browser, also inside the attempt interval; refresh goes live', async t => {
+test('the profile cache serves only after current-session authentication; refresh goes live', async t => {
     const f = await localFixture(t, 'hilton', {bound: false});
     const salt = 'b'.repeat(64);
     hiltonState.establishHotelBrowserBinding(f.directory, {version: 1, source: 'hilton', profile: 'transport', extensionId: f.connection.extensionId, establishedAt: 1, salt, identityDigest: createHash('sha256').update(salt + '\0' + member).digest('hex')});
@@ -189,15 +189,15 @@ test('the profile cache serves a repeat without a browser, also inside the attem
     const live = await searchHilton(query, {connector});
     assert.equal(live.cached, false); assert.equal(admissions, 1);
     const again = await searchHilton(query, {connector});
-    assert.equal(again.cached, true); assert.equal(admissions, 1, 'the repeat opened no operation');
+    assert.equal(again.cached, true); assert.equal(admissions, 2, 'the repeat authenticated before reading the cache');
     assert.equal(again.accountProvenance.method, 'profile-historical-capture');
-    // The attempt record is a rate-limit fact, not a cache blocker; a hit never changes it.
+    // The attempt record is evidence only; a hit never changes it.
     await f.suppress();
     const attempt = authAttemptState.readAuthAttempt(f.directory, 'hilton', 'transport');
-    assert.equal((await searchHilton(query, {connector})).cached, true); assert.equal(admissions, 1);
+    assert.equal((await searchHilton(query, {connector})).cached, true); assert.equal(admissions, 3);
     assert.deepEqual(authAttemptState.readAuthAttempt(f.directory, 'hilton', 'transport'), attempt);
     const refreshed = await searchHilton(query, {connector, refresh: true});
-    assert.equal(refreshed.cached, false); assert.equal(admissions, 2);
+    assert.equal(refreshed.cached, false); assert.equal(admissions, 4);
 });
 test('a changed request never reuses another request\'s cache entry; binding files do not matter', async t => {
     const f = await localFixture(t, 'hilton', {bound: false});
@@ -216,7 +216,7 @@ test('a changed request never reuses another request\'s cache entry; binding fil
     };
     const connector = {assertWorker: noGate, sessions: f.sessions, connect};
     await searchHilton(query, {connector}); assert.equal(admissions, 1);
-    assert.equal((await searchHilton(query, {connector})).cached, true); assert.equal(admissions, 1);
+    assert.equal((await searchHilton(query, {connector})).cached, true); assert.equal(admissions, 2);
     for (const [label, change] of [['destination', {destination: 'Miami, FL, USA'}], ['dates', {checkOut: '2026-11-27'}], ['payments', {payments: ['cash', 'points']}]] as const) {
         const seen: number = admissions;
         assert.equal((await searchHilton({...query, ...change} as HotelQuery, {connector})).cached, false, label); assert.equal(admissions, seen + 1, label);
@@ -226,7 +226,7 @@ test('a changed request never reuses another request\'s cache entry; binding fil
     // No account is part of the key: replacing the legacy binding file changes nothing.
     fs.rmSync(path.join(f.bridge, 'account.json')); bind('c'.repeat(64));
     const rebound: number = admissions;
-    assert.equal((await searchHilton(query, {connector})).cached, true, 'binding ignored'); assert.equal(admissions, rebound);
+    assert.equal((await searchHilton(query, {connector})).cached, true, 'binding ignored'); assert.equal(admissions, rebound + 1);
 });
 void identity; void marriottState;
 

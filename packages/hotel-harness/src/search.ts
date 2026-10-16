@@ -52,7 +52,7 @@ export function renderHotels(result: HotelResult, filters: {
     ];
     lines.push('Scan: '+distanceScanSummary(result.scan,result.query.source));
     lines.push(...result.notes.map(note=>`${note.code}: ${note.detail}`));
-    lines.push(`Profile ${result.accountProvenance.profile}; ${result.cached ? 'historical profile capture; no current session check' : result.accountProvenance.method === 'same-source-session-proof' ? 'session verified before and after retrieval' : 'session verified during retrieval'}; member-rate eligibility unverified.`);
+    lines.push(`Profile ${result.accountProvenance.profile}; ${result.cached ? 'current session verified; historical profile capture' : result.accountProvenance.method === 'same-source-session-proof' ? 'session verified before and after retrieval' : 'session verified during retrieval'}; member-rate eligibility unverified.`);
     lines.push('Payments: ' + Object.entries(result.paymentCoverage).map(([kind, coverage]) => `${kind} ${coverage.status}${coverage.detail ? ' (' + coverage.detail + ')' : ''}`).join('; '));
     for (const hotel of rows) {
         lines.push(`\n${hotelName(hotel)} (${hotel.code}) | ${hotelQuoteCapture(hotel,result.cached)}`);

@@ -38,14 +38,10 @@ export async function searchHilton(query:HotelQuery,criteria:SearchCriteria&{ref
  // B2-C: where the work stood if the operation stopped during it (a stop that wins the race keeps that rooms step).
  let work:HiltonSearchDiagnostic|undefined;
  try{
-  const result=await runWork<HotelResult>({source:'hilton',profile:query.profile,action:'search',methods:hiltonMethods,driver:()=>driver=new HiltonAccountDriver(),signal,onHumanLogin,seams:connector,invocation,
-   early:refresh?undefined:(snapshot,directory)=>{
-    const request=priceRequest(query,search);
-    const cached:HiltonProfilePriceResult|undefined=readHiltonCache(directory,hiltonCacheKey(snapshot.connection.extensionId,request),request);
-    return cached?authenticatedHiltonResult(query,cached,search,true):undefined;
-   }},
+  const result=await runWork<HotelResult>({source:'hilton',profile:query.profile,action:'search',methods:hiltonMethods,driver:()=>driver=new HiltonAccountDriver(),signal,onHumanLogin,seams:connector,invocation},
    async (operation,parts)=>{
     const request=priceRequest(query,search),key=hiltonCacheKey(operation.snapshot.connection.extensionId,request);
+    if(!refresh){const cached:HiltonProfilePriceResult|undefined=readHiltonCache(parts.directory,key,request);if(cached)return authenticatedHiltonResult(query,cached,search,true);}
     const value=await searchHiltonConnector(operation,query,search,{cacheDirectory:staging,refresh:true,diagnostic:work={}});
     published=()=>{const raw=readHiltonCache(staging,key,request);if(raw)writeHiltonCache(parts.directory,key,raw);};
     return value;
