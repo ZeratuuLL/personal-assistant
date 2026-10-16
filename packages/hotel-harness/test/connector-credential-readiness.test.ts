@@ -23,7 +23,7 @@ test('a cached Marriott sign-in tab that is still loading is not a credential do
     await lifecycle.ledger.ready;
     const executor = new ComposedExecutor(chrome.api, lifecycle, bundledPrimitiveInjections);
     const owner = {clientId: randomHex(), operationId: randomHex(), epoch: randomHex()};
-    const context = {owner, provider: 'marriott', deadline: Date.now() + 60000, signal: new AbortController().signal, bindHandle() {}, capture() {}, retainPrivateBytes() {}, async report429() {}};
+    const context = {owner, provider: 'marriott', deadline: Date.now() + 60000, signal: new AbortController().signal, bindHandle() {}, capture() {}, retainPrivateBytes() {}, releaseCaptures() {}, async report429() {}};
     t.after(async () => { await executor.settle(owner, Date.now() + 5000); lifecycle.dispose(); chrome.dispose(); });
     let limit = context.deadline;
     const call = (method: string, params: unknown) => executor.execute({protocol: 1, requestId: randomHex(), owner, method, params, deadline: limit} as any, {...context, deadline: limit} as any) as Promise<any>;

@@ -87,6 +87,15 @@ export class FakeMarriottSite {
             this.onHuman?.(); return {ended: 'completed'};
         }
         if (method === 'consent.request') return {consent: {kind: 'consent', id: randomHex()}, nonce: params.nonce, decision: this.consent};
+        if (method === 'private.release') {
+            // As the runtime does: the primitives holding the result release it with its stored policy.
+            for (const page of this.pages) {
+                const fx = page.fixture, context = {...fx.context, releaseCaptures: (ids: readonly string[]) => { for (const id of ids) fx.captures.delete(id); }};
+                try { return await fx.primitive.execute(fx.command('private.release', params), context); }
+                catch (error) { if ((error as {code?: string}).code !== 'ownership-mismatch') throw error; }
+            }
+            throw Object.assign(new Error('unknown result'), {code: 'stale-handle'});
+        }
         const page = this.pages.find(value => value.document && value.document.id === params.document?.id);
         if (!page) throw Object.assign(new Error('unknown document'), {code: 'stale-handle'});
         return page.fixture.execute(method as never, (params.tab ? {...params, tab: page.fixture.tab} : params) as never);
