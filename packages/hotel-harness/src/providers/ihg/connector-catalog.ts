@@ -46,6 +46,9 @@ export async function consumed<T>(op: IhgOperation, result: Handle & {kind: 'pri
     return value;
 }
 
+/** The least window time a repeated configuration poll is sent with. */
+const repeatedPollMinMs = 100;
+
 /** Bounded readiness wait: no provider request until one complete, valid snapshot
  * (0.3: 250 ms polls up to ihgCatalogConfigWaitMs; absent values may wait, malformed
  * ones fail at once). The registered fact `config.readiness` carries that decision.
@@ -59,14 +62,15 @@ export async function consumed<T>(op: IhgOperation, result: Handle & {kind: 'pri
  * The window is absolute for repeated polls: no read starts once it has run out (entry and
  * every re-entry), each repeated poll (after a pending sample or refusal) is clamped to the time
  * left, and its reply arriving after the window, a ready one included, is the window's timeout;
- * its capture is still released. The first poll keeps its own default timeout and is classified
- * as before, whatever its latency. */
+ * its capture is still released. A repeated poll needs at least `repeatedPollMinMs` of the window:
+ * with less left the window has ended (a read with a deadline it cannot meet is never sent). The
+ * first poll keeps its own default timeout and is classified as before, whatever its latency. */
 export async function readConfiguration(op: IhgOperation, document: Handle & {kind: 'document'}, salt: string, waitMs: number, pause: (ms: number) => Promise<void>, phases: {invalid: IhgPricePhase; timeout: IhgPricePhase; lexical: IhgPricePhase}, pending?: (leftMs: number) => Promise<boolean>): Promise<{config: IhgConfiguration} | IhgFailure> {
     const end = Date.now() + waitMs, left = () => end - Date.now();
     let refusal: unknown, lexical = false, polls = 0;
     const expired = (): IhgFailure => ({status: 'site-changed', phase: lexical ? phases.lexical : phases.timeout});
     for (;;) {
-        if (left() <= 0) { if (refusal) throw refusal; return expired(); }
+        if (left() <= 0 || polls > 0 && left() < repeatedPollMinMs) { if (refusal) throw refusal; return expired(); }
         polls++;
         let read: Observation;
         try { read = await op.call('sdk.read', {document, operation: 'ihg.configuration', salt}, polls > 1 ? {timeoutMs: Math.max(1, Math.min(methods['sdk.read'].defaultTimeoutMs, left()))} : undefined); }

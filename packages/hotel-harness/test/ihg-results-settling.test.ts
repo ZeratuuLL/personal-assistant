@@ -79,12 +79,13 @@ async function run(op: Chrome, options: Record<string, unknown> = {}) {
 async function failing(op: Chrome, options: Record<string, unknown> = {}) {
     try { return await searchIhgConnector(op, hotelQuery, {}, {pause: (ms: number) => quick(ms), configWaitMs: 2000, ...options}).then(() => assert.fail('expected a failure'), (error: unknown) => { assert.ok(error instanceof HotelError); return error; }); } finally { op.close(); }
 }
-/** A hook that freezes Chrome and rewrites the page once `when` matches, then publishes after `after` further calls (never when undefined). */
-function lag(when: (method: string, params: any, op: Chrome) => any, change: (href: string) => string, after?: number): Hook & {calls: number} {
-    let page: any, seen = 0;
+/** A hook that freezes Chrome and rewrites the page once `when` matches, then publishes after `after` further calls (never when undefined).
+ * With `restore` the page first returns to its original URL (a transient drift that clears). */
+function lag(when: (method: string, params: any, op: Chrome) => any, change: (href: string) => string, after?: number, restore = false): Hook & {calls: number} {
+    let page: any, seen = 0, original = '';
     const hook = ((method: string, params: any, _options: any, op: Chrome) => {
-        if (!page) { page = when(method, params, op); if (page) { op.freeze(page); op.rewrite(page, change); } return undefined; }
-        if (after !== undefined && ++seen === after) op.publish(page);
+        if (!page) { page = when(method, params, op); if (page) { original = page.win.location.href; op.freeze(page); op.rewrite(page, change); } return undefined; }
+        if (after !== undefined && ++seen === after) { if (restore) op.rewrite(page, () => original); op.publish(page); }
         hook.calls = seen;
         return undefined;
     }) as Hook & {calls: number};
@@ -181,8 +182,15 @@ test('a lag that never clears ends the acquisition window with every call clampe
 
 test('results configuration polling treats a page-pin origin refusal as pending in its window, on the same document only', async () => {
     const atResultsConfig = (method: string, params: any, op: Chrome) => method === 'sdk.read' && params.operation === 'ihg.configuration' && op.resultsPage(params);
+    // B3-U: a reviewed equivalent rewrite is read across, with no refusal at all (Chrome reports it later).
+    const equivalent = new Chrome({hotels});
+    equivalent.hook = lag(atResultsConfig, symmetric, 4);
+    assert.equal((await run(equivalent)).status, 'complete');
+    assert.deepEqual(equivalent.refused.filter(r => r.method === 'sdk.read:ihg.configuration'), [], 'an equivalent rewrite is not refused');
+    assert.equal(equivalent.log.catalogs.length, 1);
+    // A non-equivalent drift (an unregistered key) is refused at the page pin: pending, until it clears.
     const op = new Chrome({hotels});
-    op.hook = lag(atResultsConfig, symmetric, 4);
+    op.hook = lag(atResultsConfig, unregistered, 4, true);
     const raw = await run(op);
     assert.equal(raw.status, 'complete', raw.phase);
     const refusals = op.refused.filter(r => r.method === 'sdk.read:ihg.configuration').map(r => r.code);
@@ -190,7 +198,7 @@ test('results configuration polling treats a page-pin origin refusal as pending 
     assert.equal(op.log.catalogs.length, 1);
     // The window runs out: the refusal stands with its historical value-free label.
     const never = new Chrome({hotels});
-    never.hook = lag(atResultsConfig, symmetric);
+    never.hook = lag(atResultsConfig, unregistered);
     const expired = await failing(never, {configWaitMs: 100});
     // A repeated poll still in flight when the window ends leaves the preceding refusal standing,
     // without the method marker (the method in flight was that poll).
@@ -198,7 +206,7 @@ test('results configuration polling treats a page-pin origin refusal as pending 
     assert.equal(never.log.destinations.length, 1, 'no results-page request');
     // The tab shows another document meanwhile: the refusal stands at once.
     const other = new Chrome({hotels});
-    const pending = lag(atResultsConfig, symmetric);
+    const pending = lag(atResultsConfig, unregistered);
     other.hook = (method, params, options, chrome) => method === 'tab.state' && chrome.navigated ? {tab: params.tab, document: {kind: 'document', id: 'f'.repeat(32)}, route: 'ihg.search', ready: 'complete', owned: true} : pending(method, params, options, chrome);
     const replaced = await failing(other);
     assert.equal(replaced.step, 'ihg-property-projection-at-sdk-read-code-unauthorized-origin');
@@ -244,12 +252,20 @@ test('a capture that rebased the binding ahead of Chrome is settled by an exact 
 test('a one-shot continuation or catalog read refused at the page pin is never retried', async () => {
     for (const [endpoint, step] of [['ihg.destinations', 'ihg-catalog-destination-request-code-unauthorized-origin'], ['ihg.catalog', 'ihg-results-request-code-unauthorized-origin']] as const) {
         const op = new Chrome({hotels});
-        op.hook = lag((method, params, chrome) => method === 'fetch.read' && params.endpoint === endpoint && chrome.resultsPage(params), symmetric, 1);
+        // A non-equivalent drift (an unregistered key) is refused at the page pin.
+        op.hook = lag((method, params, chrome) => method === 'fetch.read' && params.endpoint === endpoint && chrome.resultsPage(params), unregistered, 1, true);
         const error = await failing(op);
         assert.equal(error.step, step);
         assert.equal(op.calls.filter(c => c.method === 'fetch.read' && c.params.endpoint === endpoint && c.params.document.id !== op.root).length, 1, endpoint + ' is attempted once');
         assert.equal(op.log.catalogs.length, 0);
         assert.equal(op.log.offers.length, 0);
+        // B3-U: the same read across a reviewed equivalent rewrite is sent once and the search completes.
+        const equivalent = new Chrome({hotels});
+        equivalent.hook = lag((method, params, chrome) => method === 'fetch.read' && params.endpoint === endpoint && chrome.resultsPage(params), symmetric, 1);
+        const raw = await run(equivalent);
+        assert.equal(raw.status, 'complete', endpoint + ' ' + raw.phase);
+        assert.equal(equivalent.calls.filter(c => c.method === 'fetch.read' && c.params.endpoint === endpoint && c.params.document.id !== equivalent.root).length, 1, endpoint + ' is sent once');
+        assert.equal(equivalent.log.catalogs.length, 1);
     }
 });
 
@@ -342,7 +358,7 @@ test('configuration polling starts no read after its window, clamps each repeate
     // Every repeated configuration poll is clamped to the time left in its window.
     const clamped = new Chrome({hotels});
     const asked: (number | undefined)[] = [];
-    const lagged = lag((method, params, chrome) => method === 'sdk.read' && params.operation === 'ihg.configuration' && chrome.resultsPage(params), symmetric, 4);
+    const lagged = lag((method, params, chrome) => method === 'sdk.read' && params.operation === 'ihg.configuration' && chrome.resultsPage(params), unregistered, 4, true);
     clamped.hook = (method, params, options, chrome) => { if (method === 'sdk.read' && params.operation === 'ihg.configuration' && chrome.resultsPage(params)) asked.push(options?.timeoutMs); return lagged(method, params, options, chrome); };
     assert.equal((await run(clamped, {configWaitMs: 2000})).status, 'complete');
     assert.ok(asked.length >= 2 && asked[0] === undefined && asked.slice(1).every(ms => typeof ms === 'number' && ms >= 1 && ms <= 2000), 'clamped: ' + asked);
@@ -358,11 +374,26 @@ test('configuration polling starts no read after its window, clamps each repeate
         await sleep(options.timeoutMs + 30);
         return reply;
     };
-    const timedOut = await failing(late, {configWaitMs: 100});
+    const timedOut = await failing(late, {configWaitMs: 300});
     assert.equal(timedOut.step, 'ihg-catalog-config-timeout-page', 'the window timeout, not the late ready configuration');
     assert.equal(configReads(late).length, 1, 'one repeated read, no further re-entry');
     const released = late.calls.filter(c => c.method === 'private.release').map(c => c.params.result.id);
     assert.ok(late.calls.some(c => c.method === 'sdk.read' && c.params.document.id !== late.root) && released.length >= 1, 'the late capture is released');
     assert.equal(late.log.destinations.length, 1, 'no results-page request');
     assert.equal(late.log.catalogs.length, 0);
+});
+
+test('a repeated configuration poll is never sent with a deadline it cannot meet', async () => {
+    // A tiny deadline let the executor refuse the read before its own bounded wait subscribed to
+    // the queued capture, leaving that rejection unhandled. Back-to-back polls of a configuration
+    // that never appears: every repeated poll has at least 100 ms of the window.
+    const op = new Chrome({hotels, configure: (win: any) => { win.eval('delete window.IHG_Page'); }} as Scenario);
+    const asked: (number | undefined)[] = [];
+    op.hook = (method, params, options) => { if (method === 'sdk.read' && params.operation === 'ihg.configuration') asked.push(options?.timeoutMs); return undefined; };
+    const raw = await searchIhgPrices(op, request(), {pause: async () => {}, configWaitMs: 400}).finally(() => op.close());
+    assert.equal(raw.status, 'site-changed');
+    assert.equal(raw.phase, 'input-config');
+    assert.ok(asked.length >= 2 && asked[0] === undefined, 'polled: ' + asked);
+    assert.ok(asked.slice(1).every(ms => typeof ms === 'number' && ms >= 95), 'repeated polls: ' + asked);
+    assert.equal(op.log.destinations.length, 0);
 });
