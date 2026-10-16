@@ -79,8 +79,7 @@ export class LocalHotelState {
             if (!isDeepStrictEqual(route, current.route)) throw new HotelError('PROFILE_MISMATCH');
             connection = current.connection;
         }
-        // First read under these locks imports legacy marker history once; afterwards
-        // the common record is authoritative and the old markers stay inert.
+        // The common record only: retired legacy markers are never read or imported.
         const attempt = attempts.readAuthAttempt(directory, this.source, this.profile);
         const discoveryFile = path.join(connectionRoot, connectorSidecarName);
         const discovery = fs.lstatSync(discoveryFile, {throwIfNoEntry: false}) ? privateRead(discoveryFile, 32768) : undefined;
@@ -94,8 +93,9 @@ export class LocalHotelState {
         if (!isDeepStrictEqual(current, expected)) throw new HotelError('PROFILE_MISMATCH');
     }
     /** Durably records one saved-password attempt before any dispatch, under the
-     * target-then-transport locks: exact state revalidation, the interval check
-     * followed by the atomic, flushed record write; timestamps never impose a hold.
+     * target-then-transport locks: exact state revalidation, then the exact
+     * expected-record comparison and the atomic, flushed record write; timestamps never
+     * impose a hold.
      * Nothing ever clears or rolls back the record. */
     async reserve(expected: LocalStateSnapshot, attemptId: string): Promise<LocalStateSnapshot> {
         return this.transaction((directory, current) => {

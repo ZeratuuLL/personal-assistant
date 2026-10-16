@@ -202,8 +202,9 @@ A login on its own is not a price result.
 ## Failure handling
 
 - An access, account or setup failure stops later stays for that source and
-  profile in the same request. Read the actionable error, complete the step it
-  names, then repeat the original request once.
+  profile in the same request. Read the actionable error and complete any setup
+  step it names. Repeating the request afterwards is the user's own choice; never
+  reissue it automatically to obtain another sign-in attempt.
 - `PRICING_UNAVAILABLE` means no verified prices were parsed; it is not proof of
   no availability. `ACCESS_DENIED` is a real provider refusal. `SITE_CHANGED` and
   `SESSION_UNKNOWN` mean an unexpected page or response. None of these justifies

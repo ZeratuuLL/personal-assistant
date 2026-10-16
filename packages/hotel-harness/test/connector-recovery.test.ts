@@ -113,3 +113,28 @@ for (const purpose of ['search', 'authentication'] as const) for (const code of 
     finally { await second.close(true); }
     assert.equal(proofs, 1); assert.equal(humanWaits(f), 0); assert.equal(record(f), undefined);
   });
+
+// F5: once the one human fallback is spent no layer remains; the target stops with the fixed
+// outcome of the fresh evidence that needed recovery, never a malformed-response class.
+for (const [evidence, code] of [['signed-out', 'SIGNED_OUT'], ['unavailable', 'SESSION_UNKNOWN'], ['challenge', 'VERIFICATION_REQUIRED']] as const)
+  test(`a spent human slot stops a later ${evidence} stay with ${code}, and that outcome is latched`, async t => {
+    const f = await localFixture(t, 'ihg'), invocation = new InvocationAuth(), first = await f.open(); let stay = 1;
+    f.hooks.proof = async (operation, salt) => {
+      if (stay === 1) return f.events.includes('human.wait') ? f.authenticated(operation, salt) : {status: 'unavailable'};
+      if (evidence === 'challenge') throw new HotelError('VERIFICATION_REQUIRED');
+      return {status: evidence};
+    };
+    try { await new HotelRecoveryPolicy(first, f.driver, undefined, invocation).run(async () => undefined); }
+    finally { await first.close(); }
+    assert.equal(humanWaits(f), 1);
+    stay = 2;
+    const saved = credentials(f), second = await f.open();
+    let failure: unknown;
+    try { failure = await new HotelRecoveryPolicy(second, f.driver, saved.value, invocation).run(async () => assert.fail()).catch(error => error); }
+    finally { await second.close(true); }
+    assert.ok(failure instanceof HotelError); assert.equal(failure.code, code);
+    assert.equal(saved.invokes(), 0, 'entering the human layer closed the saved layer'); assert.equal(humanWaits(f), 1); assert.equal(record(f), undefined);
+    const third = await f.open();
+    try { await assert.rejects(new HotelRecoveryPolicy(third, f.driver, saved.value, invocation).run(async () => assert.fail()), error => error === failure); }
+    finally { await third.close(true); }
+  });

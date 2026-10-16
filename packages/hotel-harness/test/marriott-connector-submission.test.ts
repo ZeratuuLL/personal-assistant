@@ -219,8 +219,8 @@ test('N4 a quiet page is observed for the full bound before the proof, and a not
         const f = await marriottEngineFixture(child, pages);
         const r = await run(f, () => undefined, {mechanical: 'not-submitted', stage: 'readiness'});
         await assert.rejects(r.result);
-        assert.equal(r.driver.submission?.settlement, undefined, 'no click means no settlement observation');
-        assert.match(r.summaries[0]!, /receipt not-submitted at readiness; no observation/);
+        assert.equal(r.driver.submission!.settlement!.outcome, 'not-submitted');
+        assert.match(r.summaries[0]!, /receipt not-submitted at readiness; no click to observe/);
         assert.ok((await f.state.snapshot()).attempt, 'not-submitted never refunds the invocation slot or grants a replay');
         assert.equal(r.seen.invokes, 1);
     });

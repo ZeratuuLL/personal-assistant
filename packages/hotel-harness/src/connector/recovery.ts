@@ -56,7 +56,9 @@ export class InvocationAuth {
     private saved = false;
     private human = false;
     private terminal: unknown;
-    takeSaved(): boolean { if (this.saved || this.human) return false; this.saved = true; return true; }
+    /** The saved layer is still available: unused, and no human fallback entered yet. */
+    savedOpen(): boolean { return !this.saved && !this.human; }
+    takeSaved(): boolean { if (!this.savedOpen()) return false; this.saved = true; return true; }
     takeHuman(): boolean { if (this.human) return false; this.human = true; return true; }
     fail(error: unknown): void { this.terminal ??= error; }
     assertOpen(): void { if (this.terminal !== undefined) throw this.terminal; }
@@ -83,9 +85,12 @@ export class HotelRecoveryPolicy {
         if (evidence.status !== 'authenticated') throw new HotelError(evidence.status === 'signed-out' ? 'SIGNED_OUT' : 'SESSION_UNKNOWN');
         return evidence;
     }
-    /** The bounded owned-tab human sign-in, then a fresh proof decides. */
-    private async human(salt: string): Promise<Authenticated> {
-        if (this.operation.purpose === 'search' || !this.invocation.takeHuman()) throw new ConnectorError('unauthorized-action');
+    /** The bounded owned-tab human sign-in, then a fresh proof decides. When this invocation
+     * already spent its one human fallback no layer remains: the target stops with the fixed
+     * outcome of the fresh evidence that needed recovery (`exhausted`). */
+    private async human(salt: string, exhausted: HotelError['code']): Promise<Authenticated> {
+        if (this.operation.purpose === 'search') throw new ConnectorError('unauthorized-action');
+        if (!this.invocation.takeHuman()) throw new HotelError(exhausted);
         const tab = await this.operation.outsideLocks(() => this.driver.humanTab(this.operation));
         // Marriott only (Hilton/IHG keep a refused presentation terminal): the connector refuses to
         // present a sign-in tab that already left its sign-in page, and a wait can complete because
@@ -101,13 +106,14 @@ export class HotelRecoveryPolicy {
     }
     /** Positive signed-out evidence under exclusive authentication: at most one saved attempt. */
     private async signIn(salt: string): Promise<Authenticated> {
-        if (!this.credentials) return this.human(salt);
+        // No saved layer left (or none configured): no worker check or credential document.
+        if (!this.credentials || !this.invocation.savedOpen()) return this.human(salt, 'SIGNED_OUT');
         try { await this.operation.outsideLocks(async () => this.credentials!.prepare?.()); }
         catch (error) {
-            if (error instanceof HotelError && ['CREDENTIAL_WORKER_UPDATE_REQUIRED', 'CREDENTIAL_RECOVERY_UNAVAILABLE'].includes(error.code)) return this.human(salt);
+            if (error instanceof HotelError && ['CREDENTIAL_WORKER_UPDATE_REQUIRED', 'CREDENTIAL_RECOVERY_UNAVAILABLE'].includes(error.code)) return this.human(salt, 'SIGNED_OUT');
             throw error;
         }
-        if (!this.invocation.takeSaved()) return this.human(salt);
+        if (!this.invocation.takeSaved()) return this.human(salt, 'SIGNED_OUT');
         const ticket: CredentialTicket = immutableAccountSnapshot({version: 1, owner: this.operation.reference.owner, provider: this.operation.snapshot.source,
             ticket: {kind: 'credential-ticket', id: randomHex()}, actionId: randomHex(), correlationId: randomHex(), expiresAt: this.operation.deadline});
         // From here the slot is spent whatever happens: success, rejection, crash or timeout.
@@ -116,27 +122,30 @@ export class HotelRecoveryPolicy {
         let outcome: Awaited<ReturnType<CredentialRecovery['invoke']>>;
         try { outcome = await this.operation.outsideLocks((signal, end) => this.credentials!.invoke(ticket, signal, end)); }
         catch (error) {
-            if (error instanceof ConnectorError && error.code === 'receipt-invalid') return this.human(salt);
+            if (error instanceof ConnectorError && error.code === 'receipt-invalid') return this.human(salt, 'LOGIN_UNCONFIRMED');
             throw error;
         }
         if (outcome !== 'dispatched') {
             if (outcome !== 'not-enrolled' && outcome !== 'vault-locked' && outcome !== 'access-denied') throw new ConnectorError('receipt-invalid');
-            return this.human(salt);
+            return this.human(salt, 'LOGIN_UNCONFIRMED');
         }
         let mechanical: Awaited<ReturnType<ReceiptConsumer['consume']>>;
         try { mechanical = await this.operation.outsideLocks(() => this.credentials!.receipts.consume(ticket, dispatchedAt, this.operation.deadline)); }
         catch (error) {
-            if (error instanceof ConnectorError && error.code === 'receipt-invalid') return this.human(salt);
+            if (error instanceof ConnectorError && error.code === 'receipt-invalid') return this.human(salt, 'LOGIN_UNCONFIRMED');
             throw error;
         }
-        if (mechanical === 'unknown' || mechanical === 'not-submitted') return this.human(salt);
+        if (mechanical === 'unknown') return this.human(salt, 'LOGIN_UNCONFIRMED');
+        // A not-submitted receipt still reaches the driver (Marriott N4 records its settlement)
+        // before the human layer; it never permits another saved attempt.
         this.driver.submitted?.();
+        if (mechanical === 'not-submitted') return this.human(salt, 'LOGIN_UNCONFIRMED');
         // Only a fresh read-only proof decides; no receipt or worker status authenticates.
         let proof: AccountObservation;
         try { proof = await this.prove(salt); }
-        catch (error) { if (error instanceof HotelError && error.code === 'VERIFICATION_REQUIRED') return this.human(salt); throw error; }
+        catch (error) { if (error instanceof HotelError && error.code === 'VERIFICATION_REQUIRED') return this.human(salt, 'VERIFICATION_REQUIRED'); throw error; }
         if (proof.status === 'authenticated') return proof;
-        return this.human(salt);
+        return this.human(salt, 'LOGIN_UNCONFIRMED');
     }
     async run<T>(work: (operation: LocalHotelOperation) => Promise<T>): Promise<T> {
         if (this.used) throw new ConnectorError('effect-unknown');
@@ -155,11 +164,11 @@ export class HotelRecoveryPolicy {
             catch (error) {
                 if (!(error instanceof HotelError && error.code === 'VERIFICATION_REQUIRED')) throw error;
                 if (this.operation.purpose === 'search') throw new InitialRecovery();
-                proof = await this.human(salt);
+                proof = await this.human(salt, 'VERIFICATION_REQUIRED');
             }
             if (proof.status !== 'authenticated') {
                 if (this.operation.purpose === 'search') throw new InitialRecovery();
-                proof = proof.status === 'signed-out' ? await this.signIn(salt) : await this.human(salt);
+                proof = proof.status === 'signed-out' ? await this.signIn(salt) : await this.human(salt, 'SESSION_UNKNOWN');
             }
             this.authenticated(proof);
             await this.operation.outsideLocks(() => this.driver.settle(this.operation));

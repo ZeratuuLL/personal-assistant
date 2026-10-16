@@ -25,7 +25,7 @@ export interface ConnectorSeams {
 export interface ConnectorRun {
  source: HotelSource;
  profile: string;
- /** `login` is the explicit user-invoked sign-in; every other action is session-first. */
+ /** Every action runs the same three-layer sign-in; `search` alone starts as a shared operation. */
  action: 'search' | 'check' | 'attach' | 'login';
  methods: readonly Method[];
  capabilities?: readonly string[];
