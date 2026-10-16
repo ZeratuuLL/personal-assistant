@@ -130,11 +130,18 @@ export class HotelRecoveryPolicy {
             if (outcome !== 'not-enrolled' && outcome !== 'vault-locked' && outcome !== 'access-denied') throw new ConnectorError('receipt-invalid');
             throw credentialUnavailableError(outcome);
         }
-        try { await this.operation.outsideLocks(() => this.credentials!.receipts.consume(ticket, dispatchedAt, this.operation.deadline)); }
+        let mechanical: Awaited<ReturnType<ReceiptConsumer['consume']>>;
+        try { mechanical = await this.operation.outsideLocks(() => this.credentials!.receipts.consume(ticket, dispatchedAt, this.operation.deadline)); }
         catch (error) {
             // A missing or invalid receipt is terminal for the automated branch; never a replay.
             if (login && error instanceof ConnectorError && error.code === 'receipt-invalid') return this.human(salt);
             throw error;
+        }
+        // An unknown mechanical outcome is terminal for the automated branch as well: an ordinary
+        // command stops before any proof or work; explicit login continues to the human sign-in.
+        if (mechanical === 'unknown') {
+            if (login) return this.human(salt);
+            throw new HotelError('LOGIN_UNCONFIRMED');
         }
         this.driver.submitted?.();
         // Only a fresh read-only proof decides; no receipt or worker status authenticates.

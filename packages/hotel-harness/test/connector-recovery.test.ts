@@ -494,3 +494,17 @@ test('the real sealed adapter: an accessor-invalid result in explicit login cont
     finally {await op.close(true);}
     assert.equal(invokes, 1); assert.equal(humanWaits(f), 1); assert.ok(record(f));
 });
+
+// Review cea6f21 [P2]: an accepted receipt with an unknown mechanical outcome is terminal for an
+// ordinary command even when the session later reads as signed in; explicit login waits for the human.
+for (const mode of ['session-first', 'login'] as const) test(`an unknown signed receipt ${mode === 'login' ? 'hands explicit login to the human sign-in' : 'stops an ordinary command before any proof or work'}`, async t => {
+    const f = await localFixture(t, 'hilton'), op = await f.open(); let reads = 0, work = 0;
+    f.hooks.proof = async (operation, salt) => ++reads === 1 ? {status: 'signed-out'} : f.authenticated(operation, salt);
+    const c = credentialFixture(f, {modify: r => ({...r, mechanical: 'unknown'})});
+    try {
+        const run = new HotelRecoveryPolicy(op, f.driver, c.credentials, mode).run(async () => {work++;});
+        if (mode === 'session-first') { await assert.rejects(run, {code: 'LOGIN_UNCONFIRMED'}); assert.equal(work, 0); assert.equal(reads, 1); assert.equal(humanWaits(f), 0); }
+        else { await run; assert.equal(work, 1); assert.equal(humanWaits(f), 1); }
+        assert.equal(c.invokes(), 1); assert.equal(record(f)?.attemptId, c.ticket().ticket.id);
+    } finally {await op.close(true);}
+});
