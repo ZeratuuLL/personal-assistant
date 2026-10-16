@@ -1,6 +1,6 @@
 import test, {type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
-import type {Method} from '../../browser-extension/src/hotel/connector/contract.js';
+import {methods, type Method} from '../../browser-extension/src/hotel/connector/contract.js';
 import {observedRoute} from '../../browser-extension/src/hotel/connector/url-policy.js';
 import type {HotelQuery, HotelResult} from '../src/types.js';
 import {collectMarriottConnectorPrices, searchMarriottThroughConnector} from '../src/providers/marriott/connector-search.js';
@@ -67,7 +67,8 @@ export function budgetSite(hotels = catalog(), o: {perPage?: number; total?: num
  * from computed style: answer those as the user-agent sheet would, without JSDOM's full
  * cascade (which dominates a 40-card page's per-read cost). A composed run outlasts the
  * fixture's one-minute primitive context, so each page's context lives as long as the run's
- * operation. Everything else is unchanged. */
+ * operation, and a JSDOM read of a 40-card page on a loaded root gate may need the method's
+ * maximum timeout rather than its 2.5 s default. Everything else is unchanged. */
 const unstyled = /^(?:SCRIPT|STYLE|TEMPLATE|HEAD|META|LINK|TITLE|NOSCRIPT)$/;
 export function testPages(router: Router): Router {
     return (href, site) => {
@@ -75,6 +76,8 @@ export function testPages(router: Router): Router {
         if ('redirect' in target) return target;
         return {html: target.html, setup: (page, s) => {
             page.fixture.context.deadline = Date.now() + 1800000;
+            const execute = page.fixture.execute;
+            page.fixture.execute = ((method: Method, params: never) => execute(method, params, methods[method].maxTimeoutMs)) as typeof execute;
             Object.defineProperty(page.win, 'getComputedStyle', {configurable: true, value: (el: HTMLElement) => ({display: el.hasAttribute('hidden') || unstyled.test(el.tagName) ? 'none' : el.style?.display || 'block', visibility: el.style?.visibility || 'visible'})});
             target.setup?.(page, s);
         }};
