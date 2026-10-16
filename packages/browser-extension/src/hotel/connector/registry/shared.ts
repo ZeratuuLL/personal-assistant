@@ -156,6 +156,9 @@ export interface ProviderUrlRules {
     readonly transforms: Readonly<Record<string, UrlTransformHook>>;
     /** By observe source ID, for 'redirect-input' navigation guards. */
     readonly retainedInputGuards: Readonly<Record<string, RetainedInputGuard>>;
+    /** 2.7.1: own routes whose rejected continuity-read pairs carry the value-free
+     * urlRefusalFacts diagnostic. Absent means none. */
+    readonly refusalFactRoutes?: readonly string[];
 }
 export interface ProviderModule {
     readonly provider: Provider;
@@ -285,7 +288,7 @@ export function assertProviderOwnership(modules: ProviderModules): void {
         for (const id of m.wire.retainedPurposes) owned('wire', id);
         if (m.wire.contextProbeFacts.length && !m.wire.publicContext) fail('wire', provider, m.wire.contextProbeFacts[0]!, 'public context');
         const url = m.url;
-        for (const route of [...url.observedRoutes, ...Object.keys(url.observationPaths), ...Object.keys(url.fragments), ...Object.keys(url.presentation)]) ownedRoute('url', route);
+        for (const route of [...url.observedRoutes, ...Object.keys(url.observationPaths), ...Object.keys(url.fragments), ...Object.keys(url.presentation), ...(url.refusalFactRoutes ?? [])]) ownedRoute('url', route);
         for (const [table, recipes] of [['comparisonRecipes', url.comparisonRecipes], ['transformRecipes', url.transformRecipes], ['navigationRecipes', url.navigationRecipes]] as const) for (const [id, rule] of Object.entries(recipes)) {
             for (const route of [...(rule.routes ?? []), ...(rule.route === undefined ? [] : [rule.route])]) ownedRoute(table, route);
             if (rule.source !== undefined && rule.source !== 'current-document') owned(table, rule.source, 'source ownership');

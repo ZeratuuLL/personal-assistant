@@ -6,7 +6,7 @@
  * every route a recipe names belongs to the recipe's provider. */
 import {origins, providers} from './policy-schema.js';
 import {authorities, endpoints, routeAllowed, routeClasses, type RouteClass} from './security-registry.js';
-import {assemble, type ObservedUrlOf, type RetainedInputGuard, type UrlComparisonRule, type UrlObserveSourceRule, type UrlStay, type UrlTransformHook} from './registry/shared.js';
+import {assemble, assembleList, type ObservedUrlOf, type ProviderUrlRules, type RetainedInputGuard, type UrlComparisonRule, type UrlObserveSourceRule, type UrlStay, type UrlTransformHook} from './registry/shared.js';
 import {hilton} from './registry/hilton.js';
 import {ihg, redirectMatches} from './registry/ihg.js';
 import {marriott, transformStay} from './registry/marriott.js';
@@ -127,8 +127,9 @@ export function urlRefusalClass(beforeHref: string, afterHref: string, route: Ro
     } catch { return 'malformed'; }
 }
 
-/** 2.7.1: the routes whose rejected pairs carry the two facts below (IHG results only). */
-export const urlRefusalFactRoutes: readonly RouteClass[] = ['ihg.search'];
+/** 2.7.1: the routes whose rejected pairs carry the two facts below (provider-registered). */
+const factRoutes = (url: ProviderUrlRules): readonly string[] => url.refusalFactRoutes ?? [];
+export const urlRefusalFactRoutes = assembleList('refusalFactRoutes', {hilton: factRoutes(hilton.url), ihg: factRoutes(ihg.url), marriott: factRoutes(marriott.url)}) as readonly RouteClass[];
 export interface UrlRefusalFacts {addedUnregisteredOnly: boolean; registeredSame: boolean}
 /** 2.7.1: two value-free facts about an actually rejected before/after pair, computed by the
  * worker at its failed equivalence check; undefined (unknown) outside urlRefusalFactRoutes.

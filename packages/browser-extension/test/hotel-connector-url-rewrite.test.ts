@@ -11,7 +11,7 @@ import {allCapabilitiesHello, chromeMock, connectionRoot} from './fixtures/hotel
 import {randomHex} from '../src/hotel/connector/transport/wire.js';
 import {ConnectorRuntime} from '../src/hotel/connector/runtime/composition.js';
 import {transportConfigurationFile} from '../src/hotel/connector/runtime/configuration.js';
-import {equivalentObservedUrls, parseObservedUrl, urlComparisonRecipes, urlRefusalClass, urlRefusalClasses, urlRefusalFacts} from '../src/hotel/connector/url-policy.js';
+import {equivalentObservedUrls, parseObservedUrl, urlComparisonRecipes, urlRefusalClass, urlRefusalClasses, urlRefusalFactRoutes, urlRefusalFacts} from '../src/hotel/connector/url-policy.js';
 import {routeAllowed} from '../src/hotel/connector/security-registry.js';
 import {HotelConnectorClient} from '../../hotel-harness/src/connector/client.js';
 
@@ -159,6 +159,8 @@ test('2.7.1: the two pair facts of a rejected IHG results pair; unknown outside 
         // addedUnregisteredOnly implies registeredSame.
         assert.ok(!addedUnregisteredOnly || registeredSame, label);
     }
+    // The provider-owned table (registry/ihg.ts) registers IHG results only.
+    assert.deepEqual(urlRefusalFactRoutes, ['ihg.search']);
     // Another provider's route, or ihg.rooms, carries no facts (unknown, not false).
     assert.equal(urlRefusalFacts(rooms, rooms + '&flow=rooms', 'hilton.rooms'), undefined);
     assert.equal(urlRefusalFacts(results, results + '&y=1', 'ihg.rooms'), undefined);
