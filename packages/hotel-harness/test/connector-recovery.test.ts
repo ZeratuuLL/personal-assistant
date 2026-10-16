@@ -96,3 +96,20 @@ test('a failed auth sequence is latched for later stays in the same invocation',
   finally { await second.close(true); }
   assert.equal(humanWaits(f), 1);
 });
+
+// F1: an auth-stage network or site error at the initial proof is latched like any other
+// failed sequence, under a shared search and under exclusive authentication alike.
+for (const purpose of ['search', 'authentication'] as const) for (const code of ['NETWORK_ERROR', 'SITE_CHANGED'] as const)
+  test(`an initial-proof ${code} under ${purpose} is latched: the next stay stops with the same error and no proof`, async t => {
+    const f = await localFixture(t, 'ihg'), invocation = new InvocationAuth(), first = await f.open({purpose});
+    let proofs = 0;
+    f.hooks.proof = async (operation, salt) => ++proofs === 1 ? (() => { throw new HotelError(code); })() : f.authenticated(operation, salt);
+    let failure: unknown;
+    try { failure = await new HotelRecoveryPolicy(first, f.driver, undefined, invocation).run(async () => assert.fail()).catch(error => error); }
+    finally { await first.close(true); }
+    assert.ok(failure instanceof HotelError); assert.equal(failure.code, code);
+    const second = await f.open();
+    try { await assert.rejects(new HotelRecoveryPolicy(second, f.driver, undefined, invocation).run(async () => assert.fail()), error => error === failure); }
+    finally { await second.close(true); }
+    assert.equal(proofs, 1); assert.equal(humanWaits(f), 0); assert.equal(record(f), undefined);
+  });

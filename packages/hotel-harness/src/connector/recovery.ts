@@ -143,31 +143,36 @@ export class HotelRecoveryPolicy {
         this.used = true;
         this.invocation.assertOpen();
         const salt = randomBytes(32).toString('hex');
-        let proof: AccountObservation;
-        try { proof = await this.prove(salt); }
-        catch (error) {
-            if (error instanceof HotelError && error.code === 'VERIFICATION_REQUIRED') {
+        // Every authentication-stage failure, including a network or site error of the initial
+        // proof, is latched for the rest of the invocation; only the shared escalation is not.
+        const latched = async <V>(step: () => Promise<V>): Promise<V> => {
+            try { return await step(); }
+            catch (error) { if (!(error instanceof InitialRecovery)) this.invocation.fail(error); throw error; }
+        };
+        await latched(async () => {
+            let proof: AccountObservation;
+            try { proof = await this.prove(salt); }
+            catch (error) {
+                if (!(error instanceof HotelError && error.code === 'VERIFICATION_REQUIRED')) throw error;
                 if (this.operation.purpose === 'search') throw new InitialRecovery();
                 proof = await this.human(salt);
-            } else throw error;
-        }
-        try {
+            }
             if (proof.status !== 'authenticated') {
                 if (this.operation.purpose === 'search') throw new InitialRecovery();
                 proof = proof.status === 'signed-out' ? await this.signIn(salt) : await this.human(salt);
             }
             this.authenticated(proof);
-        } catch (error) {
-            if (!(error instanceof InitialRecovery)) this.invocation.fail(error);
-            throw error;
-        }
-        await this.operation.outsideLocks(() => this.driver.settle(this.operation));
-        // No catch around original work or final proof: neither can enter recovery.
+            await this.operation.outsideLocks(() => this.driver.settle(this.operation));
+        });
+        // No catch around original work or final proof: neither can enter recovery. A work
+        // failure is the comparison's to classify; a failed final proof ends this target.
         const value = await this.operation.outsideLocks(() => work(this.operation));
         // The final session may belong to another member than the first: only a signed-in
         // session is required before publishing.
-        this.authenticated(await this.prove(salt));
-        await this.operation.outsideLocks(() => this.driver.settle(this.operation));
+        await latched(async () => {
+            this.authenticated(await this.prove(salt));
+            await this.operation.outsideLocks(() => this.driver.settle(this.operation));
+        });
         return value;
     }
 }

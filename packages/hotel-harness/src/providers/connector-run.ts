@@ -140,6 +140,8 @@ export async function runConnector<T>(run: ConnectorRun, body: (operation: Local
  const deadline = Date.now() + bounds.operationDefaultMs;
  const invocation = run.invocation ?? new InvocationAuth();
  try {
+  // A target whose authentication already failed in this invocation stops before admission.
+  invocation.assertOpen();
   if (run.action !== 'search') return await execute(run, body, 'authentication', deadline, invocation);
   try { return await execute(run, body, 'search', deadline, invocation); }
   catch (error) { if (!(error instanceof InitialRecovery)) throw error; }
