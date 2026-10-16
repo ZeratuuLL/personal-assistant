@@ -6,7 +6,8 @@ import {jsonBytes} from '../schema.js';
 import {ConnectorScheduler, type Purpose, type Site} from './scheduler.js';
 import {ConnectorError, fixedFailure, randomHex, type Lane} from './wire.js';
 
-export interface Peer {id: string; clientId: string; lane: Lane}
+/** `refusalDiagnostic`: the peer's hello opted in to the 2.7.1 error diagnostic (contract.ts acceptsRefusalDiagnostic). */
+export interface Peer {id: string; clientId: string; lane: Lane; refusalDiagnostic?: boolean}
 export interface ExecutionContext {
     owner: OperationOwner; provider: Site; deadline: number; signal: AbortSignal;
     bindHandle(binding: Omit<HandleBinding, 'owner' | 'provider'>): void;
@@ -38,6 +39,11 @@ interface Operation {
 }
 const operationKey = (owner: OperationOwner) => owner.clientId + ':' + owner.operationId;
 const fingerprint = (c: Command) => JSON.stringify([c.method, c.params]);
+/** The wire error for this peer: the closed diagnostic only to a peer that opted in, else code-only. */
+export const peerFailure = (peer: Pick<Peer, 'refusalDiagnostic'>, error: unknown): ReturnType<typeof fixedFailure> => {
+    const failure = fixedFailure(error);
+    return peer.refusalDiagnostic === true ? failure : {code: failure.code};
+};
 const errorReply = (c: Command, error: ErrorCode | ReturnType<typeof fixedFailure>): Reply => ({protocol: 1, requestId: c.requestId, owner: c.owner, method: c.method, ok: false, error: typeof error === 'string' ? {code: error} : error} as Reply);
 const successReply = (c: Command, result: unknown): Reply => ({protocol: 1, requestId: c.requestId, owner: c.owner, method: c.method, ok: true, result} as Reply);
 const operationMethods = Object.keys(methods).filter(m => m.startsWith('operation.')) as Method[];
@@ -96,7 +102,7 @@ export class ConnectorSessions {
     async dispatch(peer: Peer, value: unknown): Promise<Reply> {
         if (!commandSchema.check(value)) throw new ConnectorError(jsonBytes(value) > bounds.commandBytes ? 'oversized' : 'invalid-input');
         const command = structuredClone(value);
-        try { return await this.accept(peer, command); } catch (error) { return errorReply(command, fixedFailure(error)); }
+        try { return await this.accept(peer, command); } catch (error) { return errorReply(command, peerFailure(peer, error)); }
     }
     private async accept(peer: Peer, c: Command): Promise<Reply> {
         if (this.stopped) throw new ConnectorError('effect-unknown');
@@ -150,7 +156,7 @@ export class ConnectorSessions {
                 if (selected.controller.signal.aborted) throw new ConnectorError('cancelled');
                 if (c.method === 'operation.open') return successReply(c, {owner: selected.owner, resumeProof: selected.proof, deadline: selected.deadline});
                 return await this.execute(selected, c, validation.deadline);
-            } catch (error) { return errorReply(c, fixedFailure(error)); }
+            } catch (error) { return errorReply(c, peerFailure(peer, error)); }
         };
         // Serialize all browser primitives per operation (stronger than per-tab).
         // Controls/resume bypass this chain so cancellation can abort pending work.

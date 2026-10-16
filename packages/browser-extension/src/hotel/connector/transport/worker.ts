@@ -1,4 +1,4 @@
-import {bounds, negotiate} from '../contract.js';
+import {acceptsRefusalDiagnostic, bounds, negotiate} from '../contract.js';
 import {readInstallationId, type InstallationStorage} from '../../installation.js';
 import {ConnectorSessions, type Peer} from './session.js';
 import {ConnectorError, clientProofSchema, heartbeatSchema, handshakeMs, parseFrame, prove, randomHex, slotLane,
@@ -92,7 +92,7 @@ export class ConnectorTransport {
                     if (!compatibility.ok) { send({type: 'transport-error', code: compatibility.code}); socket.close(); return; }
                     const proof = await prove(token, 'connector', text);
                     if (!current()) return;
-                    peer = {id: randomHex(), clientId: value.hello.clientId, lane: slotLane(slot)};
+                    peer = {id: randomHex(), clientId: value.hello.clientId, lane: slotLane(slot), refusalDiagnostic: acceptsRefusalDiagnostic(value.hello)};
                     send({type: 'connector-proof', proof}); clearTimeout(timer);
                     heartbeat = setInterval(() => send({type: 'ping'}), 20000);
                     return;

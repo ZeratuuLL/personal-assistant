@@ -44,7 +44,8 @@ async function composed(t: TestContext, before: string) {
             return {tab: f.tab, document: await f.primitive.documentForTab(f.tab, context), route: 'ihg.search', ready: 'complete', owned: true};
         }, settle: (owner, deadline) => f.primitive.settle(owner, deadline)};
     const sessions = new ConnectorSessions(await ConnectorScheduler.create(memoryStore(), 0), executor);
-    const peer = {id: randomHex(), clientId: f.context.owner.clientId, lane: 'ordinary' as const};
+    // A peer whose hello opted in to the diagnostic (contract.ts acceptsRefusalDiagnostic), as LocalHotelOperation's does.
+    const peer = {id: randomHex(), clientId: f.context.owner.clientId, lane: 'ordinary' as const, refusalDiagnostic: true};
     f.setEpoch(sessions.epoch);
     // The host's receipt: a serialized frame, then strict reply validation (transport/host.ts).
     const frames: string[] = [];

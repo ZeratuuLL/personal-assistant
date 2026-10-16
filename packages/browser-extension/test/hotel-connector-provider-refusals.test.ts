@@ -12,7 +12,7 @@ import {ConnectorRuntime} from '../src/hotel/connector/runtime/composition.js';
 import {transportConfigurationFile} from '../src/hotel/connector/runtime/configuration.js';
 import {HotelConnectorClient} from '../../hotel-harness/src/connector/client.js';
 import {RefusalRecorder, refuse, refusalBranches, setRefusalSink, slotAgeBuckets, type RefusalRecord} from '../src/hotel/connector/primitives/refusal-diagnostics.js';
-import {errorCodes, methods} from '../src/hotel/connector/contract.js';
+import {errorCodes, methods, refusalDiagnosticMinor} from '../src/hotel/connector/contract.js';
 import {urlRefusalClasses} from '../src/hotel/connector/url-policy.js';
 
 const build = 'c'.repeat(64);
@@ -47,7 +47,7 @@ function valueFree(seen: RefusalRecord[]) {
     }
 }
 
-async function runtimeFixture(t: TestContext, heldLoading?: (url: string) => boolean) {
+async function runtimeFixture(t: TestContext, heldLoading?: (url: string) => boolean, hello = allCapabilitiesHello()) {
     const root = await connectionRoot(build);
     const chrome = chromeMock({extensionId: root.connection.extensionId, pages, heldLoading});
     Object.assign(chrome.local, root.storage);
@@ -61,7 +61,7 @@ async function runtimeFixture(t: TestContext, heldLoading?: (url: string) => boo
         chrome.dispose(); root.cleanup();
     });
     assert.equal(await runtime.activate(), true);
-    client = await HotelConnectorClient.connect({enabled: true, root: root.root, hello: allCapabilitiesHello(), admissionMs: 8000});
+    client = await HotelConnectorClient.connect({enabled: true, root: root.root, hello, admissionMs: 8000});
     const open = async (provider: 'hilton' | 'ihg', route: 'hilton.rooms' | 'ihg.search', href: string) => {
         if (!references.has(provider)) references.set(provider, await client!.open({provider, purpose: 'search', admissionMs: 5000}));
         const reference = references.get(provider)!;
@@ -148,7 +148,8 @@ test('B2-P recorder: a Hilton pricing fetch on a lagging page records selection-
 
 test('2.7.1 composed runtime: both comparison-rejection paths carry the original class and pair facts across the real transport; no other site or provider does', async t => {
     const seen = records(t);
-    const {open} = await runtimeFixture(t);
+    // New client <-> new connector: the client's hello opts in (minor-1 range; the connector still advertises 1.0).
+    const {open} = await runtimeFixture(t, undefined, {...allCapabilitiesHello(), protocols: [{major: 1, minMinor: 0, maxMinor: refusalDiagnosticMinor}]});
     const {ihgRefusalSuffix} = await import('../../hotel-harness/src/providers/ihg/connector-search.js');
     const {ihgErrorDisplay} = await import('../../hotel-harness/src/providers/ihg/errors.js');
     const failure = (work: Promise<unknown>) => work.then(() => assert.fail('expected a refusal'), (error: any) => error);
@@ -188,6 +189,15 @@ test('2.7.1 composed runtime: both comparison-rejection paths carry the original
     assert.equal(seen.at(-1)!.refusalClass, 'added-key', 'the worker-local class is unchanged');
     for (const error of [first, second, third, fourth]) assert.doesNotMatch(JSON.stringify({...error, message: error.message}), /https?:|Tampa|qSrt|sBR|private-api-key/);
     valueFree(seen);
+});
+
+test('2.7.1 composed runtime: a client that did not opt in receives the code-only refusal, unchanged', async t => {
+    const {open} = await runtimeFixture(t);
+    const page = await open('ihg', 'ihg.search', results);
+    page.rewrite(resultsAdded, true);
+    const error = await page.call('sdk.read', {operation: 'ihg.configuration', salt}).then(() => assert.fail('expected a refusal'), (e: any) => e);
+    assert.equal(error.code, 'document-changed', 'the original code, not a transport failure');
+    assert.equal(error.diagnostic, undefined);
 });
 
 /** One fixed scenario of refusals and successes; returns the codes and Chrome's injection counts. */

@@ -82,6 +82,54 @@ test('2.7.1: a document-changed error may carry only the closed, value-free refu
     assert.deepEqual(fixedFailure(Object.assign(new Error('document-changed'), {code: 'document-changed', diagnostic: full})), {code: 'internal-error'});
 });
 
+test('2.7.1 compatibility: the error diagnostic reaches only a client that opted in; frozen 4068c26 readers keep working both ways', async () => {
+    const {execFileSync} = await import('node:child_process');
+    const {buildSync} = await import('esbuild');
+    const {ConnectorError} = await import('../src/hotel/connector/transport/wire.js');
+    const {peerFailure} = await import('../src/hotel/connector/transport/session.js');
+    // The frozen base contract (before 2.7.1), bundled in memory against today's registry modules.
+    const repository = path.resolve(import.meta.dirname, '../../..'), directory = path.resolve(import.meta.dirname, '../src/hotel/connector');
+    const source = execFileSync('git', ['show', '4068c26:packages/browser-extension/src/hotel/connector/contract.ts'], {cwd: repository, encoding: 'utf8'});
+    assert.doesNotMatch(source, /refusalDiagnostic/);
+    const bundled = buildSync({stdin: {contents: source, resolveDir: directory, sourcefile: 'contract-4068c26.ts', loader: 'ts'}, bundle: true, format: 'esm', platform: 'node', write: false}).outputFiles[0]!.text;
+    const base = await import('data:text/javascript;base64,' + Buffer.from(bundled).toString('base64')) as typeof c;
+    const capabilities = ['hotels.sdk.read.v1'];
+    const connector = {release: '1.0.0', build: 'c'.repeat(64), protocol: c.connectorProtocol, capabilities, registryVersion: 1 as const};
+    const baseHello = {clientId: owner.clientId, logicVersion: '1.0.0', protocols: [{major: 1, minMinor: 0, maxMinor: 0}], requiredCapabilities: capabilities};
+    const newHello = {...baseHello, protocols: [{major: 1, minMinor: 0, maxMinor: c.refusalDiagnosticMinor}]};
+    assert.deepEqual(c.connectorProtocol, {major: 1, minor: 0}, 'the connector still advertises 1.0');
+    const req = command('sdk.read'), diagnostic = {refusalClass: 'added-key', addedUnregisteredOnly: true, registeredSame: true} as const;
+    const reply = (peer: {refusalDiagnostic?: boolean}) => ({protocol: 1, requestId: id, owner, method: 'sdk.read', ok: false as const, error: peerFailure(peer, new ConnectorError('document-changed', diagnostic))});
+    // Base client <-> new connector: negotiates 1.0, has not opted in, receives the code-only error it accepts.
+    assert.deepEqual(base.negotiate(baseHello, connector), {ok: true, protocol: {major: 1, minor: 0}});
+    assert.equal(c.acceptsRefusalDiagnostic(baseHello), false);
+    const toBase = reply({refusalDiagnostic: c.acceptsRefusalDiagnostic(baseHello)});
+    assert.deepEqual(toBase.error, {code: 'document-changed'});
+    assert.equal(base.replyMatchesCommand(toBase, req), true);
+    // (Why the gate exists: the base reader refuses a diagnostic-bearing error.)
+    assert.equal(base.replyMatchesCommand(reply({refusalDiagnostic: true}), req), false);
+    // New client <-> base connector: the opt-in hello is a valid base hello, negotiates 1.0, and the base connector's code-only error is accepted.
+    assert.equal(base.clientHelloSchema.check(newHello), true);
+    assert.deepEqual(base.negotiate(newHello, connector), {ok: true, protocol: {major: 1, minor: 0}});
+    const fromBase = {protocol: 1, requestId: id, owner, method: 'sdk.read', ok: false as const, error: {code: 'document-changed'}};
+    assert.equal(base.replyMatchesCommand(fromBase, req), true);
+    assert.equal(c.replyMatchesCommand(fromBase, req), true);
+    assert.equal(new ConnectorError('document-changed', (fromBase.error as any).diagnostic).diagnostic, undefined);
+    // New <-> new: opted in, so the closed diagnostic crosses.
+    assert.deepEqual(c.negotiate(newHello, connector), {ok: true, protocol: {major: 1, minor: 0}});
+    assert.equal(c.acceptsRefusalDiagnostic(newHello), true);
+    const toNew = reply({refusalDiagnostic: c.acceptsRefusalDiagnostic(newHello)});
+    assert.deepEqual(toNew.error, {code: 'document-changed', diagnostic});
+    assert.equal(c.replyMatchesCommand(toNew, req), true);
+    // The opt-in is a closed reading of the hello: invalid hellos, other majors and ranges without minor 1 do not opt in.
+    for (const hello of [{...newHello, protocols: [{major: 2, minMinor: 0, maxMinor: 1}]}, {...newHello, protocols: [{major: 1, minMinor: 2, maxMinor: 3}]}, {...newHello, extra: true}, null, 'hello'])
+        assert.equal(c.acceptsRefusalDiagnostic(hello), false, JSON.stringify(hello));
+    // Peer-gated export: only refusalDiagnostic === true carries it; codes and other errors are unchanged.
+    for (const peer of [{}, {refusalDiagnostic: false}, {refusalDiagnostic: 'true' as never}]) assert.deepEqual(peerFailure(peer, new ConnectorError('document-changed', diagnostic)), {code: 'document-changed'});
+    assert.deepEqual(peerFailure({refusalDiagnostic: true}, new ConnectorError('timeout')), {code: 'timeout'});
+    assert.deepEqual(peerFailure({refusalDiagnostic: true}, new Error('raw https://www.ihg.com/')), {code: 'internal-error'});
+});
+
 test('private.release: one owned result, a local resource operation with strict schemas and its own capability', () => {
     const policy=c.methods['private.release'];
     assert.equal(policy.capability,'hotels.private.release.v1');

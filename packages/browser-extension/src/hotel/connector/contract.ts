@@ -177,6 +177,15 @@ const capability = s.text(96, 1, /^[a-z][a-z0-9.-]*$/);
 const version = s.text(64, 1, /^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$/);
 export const clientHelloSchema = s.object({clientId: s.id, logicVersion: version, protocols: s.array(s.object({major: s.integer(1, 65535), minMinor: s.integer(0, 65535), maxMinor: s.integer(0, 65535)}), 8, 1), requiredCapabilities: s.array(capability, 96)});
 export const connectorHelloSchema = s.object({release: version, build: s.digest, protocol: s.object({major: s.integer(1, 65535), minor: s.integer(0, 65535)}), capabilities: s.array(capability, 96), registryVersion: s.literal(1)});
+/** 2.7.1: the error-diagnostic opt-in. This is a client opt-in, NOT an advertised version:
+ * connectorProtocol stays 1.0. A client hello whose major-1 range also includes this minor
+ * accepts the optional `diagnostic` field of a `document-changed` error; every other peer
+ * receives the code-only error exactly as before. A pre-2.7.1 connector negotiates such a hello
+ * as 1.0 and sends code-only errors. */
+export const refusalDiagnosticMinor = 1;
+export function acceptsRefusalDiagnostic(hello: unknown): boolean {
+    return clientHelloSchema.check(hello) && hello.protocols.some(p => p.major === connectorProtocol.major && p.minMinor <= refusalDiagnosticMinor && p.maxMinor >= refusalDiagnosticMinor);
+}
 export type Compatibility = {ok: true; protocol: {major: number; minor: number}} | {ok: false; code: 'invalid-input' | 'update-required'};
 /** Pure negotiation. Consumer logicVersion and connector release/build are independent.
  * There is deliberately no installation/reload/update callback or fallback here. */

@@ -1,5 +1,5 @@
 import {isDeepStrictEqual} from 'node:util';
-import {bounds, clientHelloSchema, handleSchema, methods, negotiate, type CapturedObservationPolicy, type Handle, type Method, type Params, type Results} from '../../../browser-extension/src/hotel/connector/contract.js';
+import {bounds, clientHelloSchema, handleSchema, methods, negotiate, refusalDiagnosticMinor, type CapturedObservationPolicy, type Handle, type Method, type Params, type Results} from '../../../browser-extension/src/hotel/connector/contract.js';
 import type {CredentialTicket} from '../../../browser-extension/src/hotel/connector/pairing.js';
 import {randomHex, type ClientHello} from '../../../browser-extension/src/hotel/connector/transport/wire.js';
 import {immutableAccountSnapshot} from '../verified-account-work.js';
@@ -70,7 +70,7 @@ export class LocalHotelOperation {
         this.abortListener = () => this.controller.abort();
         options.signal?.addEventListener('abort', this.abortListener, {once: true});
         if (options.signal?.aborted) this.controller.abort();
-        this.hello = immutableAccountSnapshot({clientId: randomHex(), logicVersion: options.logicVersion, protocols: [{major: 1, minMinor: 0, maxMinor: 0}],
+        this.hello = immutableAccountSnapshot({clientId: randomHex(), logicVersion: options.logicVersion, protocols: [{major: 1, minMinor: 0, maxMinor: refusalDiagnosticMinor}], // minor 1: the 2.7.1 error-diagnostic opt-in, not a version
             requiredCapabilities: [...new Set([...['operation.open', 'operation.resume', 'operation.state', 'operation.cancel', 'operation.close', ...options.requiredMethods].map(method => methods[method as Method].capability), ...options.capabilities ?? []])]});
         if (!clientHelloSchema.check(this.hello)) throw new ConnectorError('invalid-input');
     }

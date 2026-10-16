@@ -73,6 +73,12 @@ handle. Absent fields mean unknown. No other refusal site, method or provider at
 session exports it and when the client receives it, and the strict reply schema
 refuses any other error field. These facts describe only the URL pair. They are
 not acceptance, document continuity or permission to continue.
+The session sends it only to a peer whose client hello opted in: a major-1
+protocol range that also includes minor 1 (`refusalDiagnosticMinor`,
+`acceptsRefusalDiagnostic`). That range is a client opt-in for this error shape,
+not an advertised version. The connector keeps advertising 1.0, every other peer
+receives the code-only error, and a pre-2.7.1 connector negotiates the opted-in
+hello as 1.0.
 
 Cancellation races do not prove that Chrome stopped: the executor tracks the
 underlying injection separately from its deadline and keeps per-tab serialization
