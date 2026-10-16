@@ -246,8 +246,8 @@ export class HiltonAccountDriver implements AccountDriver {
     }
     /** Chrome's view of the owned tab, or undefined when this read-only call timed out before
      * the operation deadline (observed live: a busy loading page). Not evidence either way. */
-    private async tabState(op: HiltonOperation): Promise<TabState | undefined> {
-        try { return await op.call('tab.state', {tab: this.tab!}); }
+    private async tabState(op: HiltonOperation, timeoutMs?: number): Promise<TabState | undefined> {
+        try { return await op.call('tab.state', {tab: this.tab!}, timeoutMs === undefined ? undefined : {timeoutMs}); }
         catch (error) { if (error instanceof ConnectorError && error.code === 'timeout' && op.remaining() > 0) return undefined; throw error; }
     }
     private async sample(op: HiltonOperation, document: DocumentHandle): Promise<'same' | 'changed' | 'unsettled'> {
@@ -262,8 +262,11 @@ export class HiltonAccountDriver implements AccountDriver {
      * Undefined when it completed; otherwise the pending stage (never signed-out evidence). */
     private async documentComplete(op: HiltonOperation, document: DocumentHandle): Promise<HiltonInspection | undefined> {
         const end = Math.min(op.deadline, Date.now() + (this.options.documentCompleteMs ?? 30000));
+        // Every call and pause is clamped to the local end, checked before each one.
         for (;;) {
-            const state = await this.tabState(op);
+            const left = end - Date.now();
+            if (left <= 0) return pending('sdk-false-document-incomplete');
+            const state = await this.tabState(op, Math.min(left, 2500));
             if (state?.document && state.document.id !== document.id) { this.note(trace => trace.replaced()); return pending('document-changing'); }
             if (state?.document && state.ready === 'complete') return undefined;
             const wait = Math.min(500, end - Date.now());
@@ -345,8 +348,10 @@ export class HiltonAccountDriver implements AccountDriver {
             }
             this.note(trace => trace.enter('document-sample'));
             const last = await this.sample(op, document);
-            // An unconfirmed document never keeps its result; a timed-out read is not a change either.
-            if (last === 'unsettled') return pending('document-changing');
+            // A timed-out final read confirms nothing: it discards only an unconfirmed signed-out or
+            // authenticated candidate. A challenge (human), a refusal or an error (terminal) seen on the
+            // pinned document is a stop condition and is kept, never erased by a later observation.
+            if (last === 'unsettled') return inspection.state === 'signed-out' || inspection.state === 'authenticated' ? pending('document-changing') : inspection;
             if (last === 'changed') return changed();
             return inspection;
         } catch (error) {

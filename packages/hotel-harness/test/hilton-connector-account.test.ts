@@ -292,3 +292,16 @@ test('a tab.state timeout at the operation deadline still ends the proof as a ti
         assert.match(driver.trace.step('timeout')!, /^hilton-account-initial-false-sample-at-[a-z-]+-code-timeout-document-complete$/);
     } finally { fixture.deadline = Date.now() + 60000; await driver.settle(fixture); fixture.close(); }
 });
+test('the completeness wait checks its local end before each call and bounds each call by the time left', async t => {
+    const h = await hiltonChrome(t, {held: () => true, onPage: win => win.eval(signedOutSdk)});
+    const bounded: number[] = [];
+    let first = 0, last = 0;
+    const op: HiltonOperation = {...h.op, get deadline() { return h.op.deadline; }, call: (async (method: string, params: any, options: any) => {
+        if (method === 'tab.state' && options?.timeoutMs !== undefined) { bounded.push(options.timeoutMs); first ||= Date.now(); last = Date.now(); }
+        return h.op.call(method as any, params, options);
+    }) as HiltonOperation['call']};
+    const driver = new HiltonAccountDriver({...short, windowMs: 200, documentCompleteMs: 700});
+    assert.equal(await outcome(driver, op), 'unavailable');
+    assert.ok(bounded.length > 1 && bounded.every(ms => ms > 0 && ms <= 700), JSON.stringify(bounded));
+    assert.ok(last - first < 700, 'no call starts after the local end');
+});
