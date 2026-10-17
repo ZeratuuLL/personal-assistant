@@ -207,7 +207,9 @@ test('genuine positive and negative SDK outcomes are retained; an unfinished or 
     assert.match(loading.driver.trace.step()!, /^hilton-account-initial-expired-stage-sdk-false-document-incomplete-document-interactive-polls-\d+$/);
     const empty = await prove({});
     assert.equal(empty.status, 'unavailable');
-    assert.match(empty.driver.trace.step()!, /^hilton-account-initial-expired-stage-native-config-pending-document-complete-polls-\d+$/);
+    // The 1.5 s window ends at a phase edge: either between polls (native config still pending) or with the last bounded
+    // readiness call clamped to the remaining time (tab.wait timeout while the inspection was interrupted). Both are unknown.
+    assert.match(empty.driver.trace.step()!, /^hilton-account-initial-expired(-stage-native-config-pending-document-complete|-at-tab-wait-code-timeout-stage-document-changing-document-complete)-polls-\d+$/);
 });
 test('a cached sign-in tab that is still loading is not a credential document until Chrome reports it complete', async t => {
     const form = '<script id="__NEXT_DATA__" type="application/json">{}</script><form><input type="text" name="username"><input type="password" name="password"><button type="submit">Sign In</button></form>';
