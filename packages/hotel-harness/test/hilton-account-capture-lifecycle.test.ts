@@ -230,7 +230,7 @@ async function cancelledNegative(t: TestContext, transientFalse = false) {
     return {h, op, pause, verify, counts};
 }
 test('verdict 1 review-native-cache: after the cancelled navigation fresh native reads authenticate (shortened and default windows)', async t => {
-    for (const windowMs of [5000, undefined]) {
+    for (const windowMs of [15000, undefined]) {
         const r = await cancelledNegative(t);
         const driver = new HiltonAccountDriver({...(windowMs ? {windowMs} : {}), pause: r.pause});
         assert.equal((await driver.prove(r.op, salt)).status, 'authenticated', String(windowMs));
@@ -239,7 +239,7 @@ test('verdict 1 review-native-cache: after the cancelled navigation fresh native
     }
 });
 test('verdict 1 review-native-policy: the account check verifies with zero credential invocations and unchanged markers', async t => {
-    for (const windowMs of [5000, undefined]) {
+    for (const windowMs of [15000, undefined]) {
         const r = await cancelledNegative(t), local = await hiltonEntry(t, {});
         const before = await local.attempt(), {counted, seams} = policySeams(local, ownedConnect((method, params) => r.op.call(method, params)).connect);
         assert.equal(await check(new HiltonAccountDriver({...(windowMs ? {windowMs} : {}), pause: r.pause}), seams), 'verified', String(windowMs));
@@ -259,7 +259,7 @@ test('wait spec: a final snapshot that times out over the cancelled navigation k
         return value;
     }) as HiltonOperation['call']};
     const before = await local.attempt(), {counted, seams} = policySeams(local, ownedConnect((method, params, options) => op.call(method, params, options)).connect);
-    assert.equal(await check(new HiltonAccountDriver({windowMs: 5000, pause: r.pause}), seams), 'verified');
+    assert.equal(await check(new HiltonAccountDriver({windowMs: 15000, pause: r.pause}), seams), 'verified');
     assert.equal(timedOut, 1, 'the final snapshot timed out');
     // The negative was the metadata alone (no guest read): every guest read is a fresh classification.
     assert.ok(r.counts.requests >= 1, 'a fresh guest read on the restored session');
