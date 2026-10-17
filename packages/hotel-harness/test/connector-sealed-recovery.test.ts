@@ -132,3 +132,17 @@ test('2.8.1 a native profile-busy is a terminal contention failure, not receipt-
         assert.ok(authAttemptState.readAuthAttempt(f.directory, 'ihg', f.profile));
     } finally {await op.close(true);}
 });
+test('2.8.1 an IHG transaction of the owning operation is refused before its target-lock attempt while the native accessor really holds that lock', async t => {
+    const port = await freePort(), f = await localFixture(t, 'ihg', {port, realLocks: true}), op = await f.open(), p = await paired(f.discovery.installationId);
+    const pinDirectory = path.join(f.root, 'pins'); fs.mkdirSync(pinDirectory, {mode: 0o700});
+    const store = fileIdentityStore(pinDirectory); await store.writeIdentity(p.w.local); await store.writePin(p.worker.pin!);
+    f.hooks.proof = async () => ({status: 'signed-out'});
+    let refusal: unknown;
+    // The stand-in native accessor holds the real IHG target lock for its lifetime.
+    const credentials = await connectorCredentials({operation: op, directory: f.directory, pinDirectory, document: async () => ({kind: 'document', id: randomHex()}),
+        invokeAccessor: () => f.sessions.locked('ihg', 'personal', async () => {refusal = await op.revalidate().then(() => 'ran', error => error); return 'failed' as const;})});
+    try {
+        await new HotelRecoveryPolicy(op, f.driver, credentials).run(async () => undefined).catch(() => undefined);
+        assert.equal((refusal as {code?: string})?.code, 'effect-unknown', 'never PROFILE_BUSY from racing the native lock');
+    } finally {await op.close(true);}
+});

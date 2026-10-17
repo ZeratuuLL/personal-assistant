@@ -12,7 +12,7 @@ import {Sessions, validate} from '../session.js';
 import type {HotelSource} from '../sources.js';
 import {immutableAccountSnapshot} from '../verified-account-work.js';
 import {bounds} from '../../../browser-extension/src/hotel/connector/contract.js';
-import {connectorSidecarName} from './client-discovery.js';
+import {connectorSidecarName, readConnectorDiscovery} from './client-discovery.js';
 import {admitCredentialDelivery, type CredentialPermit} from './credential-admission.js';
 
 const error = (code: ConstructorParameters<typeof HotelError>[0]) => new HotelError(code);
@@ -46,6 +46,10 @@ export function assertExternalHotelState(root: string): void {
     }
 }
 
+/** The discovery record of a raw sidecar read, or undefined when absent or unparsable. */
+function sidecarDiscovery(raw: string | undefined): unknown {
+    try {return raw === undefined ? undefined : (JSON.parse(raw) as {discovery?: unknown}).discovery;} catch {return undefined;}
+}
 /** How a transaction meets credential admission: the caller's original absolute deadline and
  * signal bound a Hilton admission wait; `permit` is the owning operation's own admitted permit,
  * reused (never reacquired) by that operation's transactions. */
@@ -71,17 +75,23 @@ export class LocalHotelState {
     }
     private async transaction<T>(work: (directory: string, current: LocalStateSnapshot) => T, admission: StateAdmission = {}): Promise<T> {
         assertExternalHotelState(this.sessions.root);
+        // The owning operation's permit: no transaction (not even a lock attempt) while its
+        // accessor runs and holds the native locks.
+        admission.permit?.permit.use(admission.permit.owner);
         if (this.source !== 'hilton') return this.sessions.locked(this.source, this.profile, async directory => {
             const route = this.source === 'ihg' ? ihg.readIhgOrdinaryRoute(directory, this.profile) : marriott.readMarriottPublicRoute(directory, this.profile);
             const current = this.read(directory, route.transport.profile, route);
             admission.permit?.permit.use(admission.permit.owner, current.connection.port);
             return work(directory, current);
         });
-        // Hilton: the endpoint comes from a privately validated provisional read of its own
-        // connection (a valid discovery's credentialPort equals legacyPort equals this port);
-        // admission precedes the file-lock attempt, and the admitted transaction rereads and
-        // compares that selection. Drift is terminal, never a switch of endpoint.
-        const port = hilton.readHotelProfileConnection(this.sessions.ensure('hilton', this.profile), this.profile).connection.port;
+        // Hilton: the endpoint is the credentialPort of a privately validated, authenticated
+        // provisional connection/discovery pair read before admission; the admitted transaction
+        // rereads and compares that exact selection. Drift is terminal, never a switch of endpoint.
+        const directory = this.sessions.ensure('hilton', this.profile);
+        const {connection} = hilton.readHotelProfileConnection(directory, this.profile);
+        const provisional = await readConnectorDiscovery(hilton.hotelConnectionRoot(directory));
+        if (!isDeepStrictEqual(provisional.connection, connection)) throw new HotelError('PROFILE_MISMATCH');
+        const port = provisional.discovery.credentialPort;
         const own = admission.permit, owner = own?.owner ?? {};
         let permit: CredentialPermit;
         if (own) {own.permit.use(own.owner, port); permit = own.permit;}
@@ -89,7 +99,8 @@ export class LocalHotelState {
         try {
             return await this.sessions.locked(this.source, this.profile, async directory => {
                 const current = this.read(directory, this.profile);
-                permit.use(owner, current.connection.port);
+                if (!isDeepStrictEqual(current.connection, provisional.connection) || !isDeepStrictEqual(sidecarDiscovery(current.discovery), provisional.discovery)) throw new HotelError('PROFILE_MISMATCH');
+                permit.use(owner, port);
                 return work(directory, current);
             });
         } finally {if (!own) permit.release(owner);}

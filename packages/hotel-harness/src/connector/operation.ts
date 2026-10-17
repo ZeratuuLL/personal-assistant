@@ -243,12 +243,16 @@ export class LocalHotelOperation {
      * revalidates state, route, discovery, ownership, cancellation and remaining time under the
      * permit. Admission supplies no session evidence or credential authority. */
     async admitCredential(): Promise<void> {
-        if (this.purpose === 'search' || this.reserved || this.permit || this.referenceValue?.owner.clientId !== this.hello.clientId) throw new ConnectorError('unauthorized-action');
-        this.check();
-        const permit = await admitCredentialDelivery(this.discovery.credentialPort, {owner: this, deadline: this.deadline, signal: this.signal});
-        this.permit = permit;
-        try {await this.revalidate();}
-        catch (error) {this.releaseCredential(); throw error;}
+        // Serialized with this operation's transactions: no earlier transaction can be waiting
+        // for the endpoint this operation is about to own, and none starts until the permit is
+        // stored for reuse.
+        await this.serial(async () => {
+            if (this.purpose === 'search' || this.reserved || this.permit || this.referenceValue?.owner.clientId !== this.hello.clientId) throw new ConnectorError('unauthorized-action');
+            this.check();
+            this.permit = await admitCredentialDelivery(this.discovery.credentialPort, {owner: this, deadline: this.deadline, signal: this.signal});
+            try {await this.revalidateNow();}
+            catch (error) {this.releaseCredential(); throw error;}
+        });
     }
     /** This operation is done with its permit: after native settlement and the required local
      * post-invocation validation, before receipt consumption, fresh proof, provider work or

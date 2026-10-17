@@ -380,3 +380,53 @@ test('B2-C a drift or lock failure in the closing revalidation still wins over t
         await assert.rejects(op.outsideLocks(async () => {mutate(); throw new HotelError('SITE_CHANGED', 'hilton-booking-hotel-1-reads-2');}), {code: 'PROFILE_MISMATCH'});
     } finally {await op.close(true);}
 });
+
+for (const first of ['revalidation', 'admission'] as const) test(`2.8.1 Hilton credential admission and an overlapping ${first === 'revalidation' ? 'earlier revalidation' : 'later revalidation'} on one operation never deadlock`, async t => {
+    const port = await freePort(), f = await localFixture(t, 'hilton', {port}), op = await f.open({durationMs: 20000});
+    const holder = await processHolder(port);
+    const revalidate = f.state.revalidate.bind(f.state);
+    let entered!: () => void;
+    const inState = new Promise<void>(resolve => {entered = resolve;});
+    f.state.revalidate = (async (...args: Parameters<typeof revalidate>) => {entered(); return revalidate(...args);}) as typeof f.state.revalidate;
+    try {
+        let revalidation: Promise<void>, admission: Promise<void>;
+        if (first === 'revalidation') {
+            revalidation = op.revalidate();
+            await inState; // barrier: the earlier transaction is waiting for the endpoint without a permit
+            admission = op.admitCredential();
+        } else {
+            admission = op.admitCredential();
+            revalidation = op.revalidate();
+        }
+        revalidation.catch(() => undefined); admission.catch(() => undefined);
+        await new Promise(resolve => setTimeout(resolve, 200));
+        const started = Date.now();
+        await holder.release();
+        await Promise.all([revalidation, admission]);
+        assert.ok(Date.now() - started < 3000, 'both proceed once the external holder releases');
+        op.releaseCredential();
+    } finally {await holder.release(); await op.close(true);}
+});
+test('2.8.1 a Hilton provisional discovery that does not authenticate is refused before joining admission', async t => {
+    const port = await freePort(), f = await localFixture(t, 'hilton', {port});
+    const file = path.join(f.bridge, connectorSidecarName), value = JSON.parse(fs.readFileSync(file, 'utf8'));
+    value.proof = '0'.repeat(64); fs.writeFileSync(file, JSON.stringify(value), {mode: 0o600});
+    const holder = await processHolder(port);
+    try {
+        const started = Date.now();
+        await assert.rejects(f.open({durationMs: 20000}), {code: 'access-denied'});
+        assert.ok(Date.now() - started < 2000, 'no wait at an endpoint selected by unauthenticated discovery');
+        assert.equal(f.events.includes('connect'), false);
+    } finally {await holder.release();}
+});
+test('2.8.1 independent default fixtures have independent admission endpoints', async t => {
+    const ihg = await localFixture(t, 'ihg'), hilton = await localFixture(t, 'hilton');
+    assert.notEqual(ihg.connection.port, hilton.connection.port);
+    const op = await ihg.open();
+    try {
+        await op.admitCredential();
+        const other = await hilton.open({durationMs: 2000});
+        await other.call('operation.state', {});
+        await other.close();
+    } finally {op.releaseCredential(); await op.close(true);}
+});

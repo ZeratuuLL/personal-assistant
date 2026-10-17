@@ -121,3 +121,22 @@ test('2.8.1 a native start that throws or rejects still settles and releases the
 test('2.8.1 invalid endpoints are refused before any bind', async () => {
     for (const port of [0, 65536, 1.5, Number.NaN]) await assert.rejects(admitCredentialDelivery(port, {owner: {}, deadline: Date.now() + 1000}), {code: 'invalid-input'});
 });
+
+for (const stop of ['cancelled', 'timeout'] as const) test(`2.8.1 a ${stop} newest waiter never lets a later arrival overtake an older waiter`, async () => {
+    const port = await freePort(), a = {}, b = {}, d = {};
+    const holder = await admitCredentialDelivery(port, {owner: a, deadline: Date.now() + 10000});
+    const order: string[] = [];
+    const older = admitCredentialDelivery(port, {owner: b, deadline: Date.now() + 10000}).then(permit => {order.push('older'); return permit;});
+    const controller = new AbortController();
+    const newest = admitCredentialDelivery(port, {owner: {}, deadline: Date.now() + (stop === 'timeout' ? 150 : 10000), signal: controller.signal});
+    if (stop === 'cancelled') setTimeout(() => controller.abort(), 100);
+    await assert.rejects(newest, {code: stop});
+    holder.release(a);
+    const later = admitCredentialDelivery(port, {owner: d, deadline: Date.now() + 10000}).then(permit => {order.push('later'); return permit;});
+    const first = await older;
+    await tick(3 * admissionRetryMs);
+    assert.deepEqual(order, ['older'], 'the later arrival waits behind the surviving older waiter');
+    first.release(b);
+    (await later).release(d);
+    assert.deepEqual(order, ['older', 'later']);
+});

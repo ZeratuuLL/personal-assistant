@@ -32,11 +32,12 @@ export class CredentialPermit {
     get live(): boolean { return !this.#releasing && !!this.#socket; }
     /** Resolves once the UDP endpoint is actually released. */
     get released(): Promise<void> { return this.#closed; }
-    /** Reuse check for a state transaction: same owner, same endpoint, not released, and no
-     * native accessor running (it holds its own native locks until its process closes). */
-    use(owner: object, port: number): void {
+    /** Reuse check for a state transaction: same owner, not released, and no native accessor
+     * running (it holds its own native locks until its process closes). Checked before any
+     * profile-lock attempt; the endpoint (`port`) is compared again after the state read. */
+    use(owner: object, port?: number): void {
         if (!this.live || owner !== this.owner || this.#native) throw new ConnectorError('effect-unknown');
-        if (port !== this.port) throw new HotelError('PROFILE_MISMATCH');
+        if (port !== undefined && port !== this.port) throw new HotelError('PROFILE_MISMATCH');
     }
     /** The one native delivery under this permit. Release waits for `start()`'s promise (the
      * credential client's accessor promise, which settles only on the child's `close`), never
@@ -141,6 +142,8 @@ export async function admitCredentialDelivery(port: number, options: {owner: obj
         }
     } finally {
         leave();
-        if (arrivals.get(port) === tail) arrivals.delete(port);
+        // The chain is dropped only once every predecessor has also left: a cancelled or expired
+        // newest waiter never lets a later arrival overtake an older one still waiting.
+        void tail.then(() => {if (arrivals.get(port) === tail) arrivals.delete(port);});
     }
 }
