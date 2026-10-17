@@ -1,0 +1,691 @@
+// Hilton account proof under the agreed wait specification (hilton-diag/astra-2.md, fable-3.md):
+// bounded `tab.wait complete` for readiness and human-tab preparation, budgeted `tab.state`
+// snapshots at evidence boundaries, explicit never-renewed phase ends. Deadline and cost cases run
+// through the real connector session (hiltonTransport), which enforces each call's timeout.
+// Synthetic pages only (Rule 11).
+import assert from 'node:assert/strict';
+import test, {type TestContext} from 'node:test';
+import {ConnectorError} from '../src/connector/client.js';
+import {HotelRecoveryPolicy, type CredentialRecovery} from '../src/connector/recovery.js';
+import type {LocalHotelOperation} from '../src/connector/operation.js';
+import {verifyAccount} from '../src/providers/connector-run.js';
+import {hiltonMethods} from '../src/providers/hilton/account.js';
+import {delay, HiltonAccountDriver} from '../src/providers/hilton/connector-account.js';
+import type {HiltonOperation} from '../src/providers/hilton/connector-observation.js';
+import {hiltonEntry, hiltonTransport, ownedConnect, signedInSdk, signedOutSdk} from './fixtures/account-diagnostics.js';
+import {FixtureOperation, salt} from './fixtures/hilton-connector.js';
+
+const capped = (ms: number, signal: AbortSignal) => delay(Math.min(ms, 100), signal);
+const outcome = (driver: HiltonAccountDriver, op: HiltonOperation) => driver.prove(op, salt).then(value => value.status, (error: unknown) => error);
+type Transport = Awaited<ReturnType<typeof hiltonTransport>>;
+const sessionReads = (h: Transport) => h.calls.filter(call => call.method === 'sdk.read' && call.params.operation === 'hilton.session' && !call.code);
+/** Wrap an operation: `before` may throw or act before a call, `after` sees its result. */
+const wrap = (op: HiltonOperation, hooks: {before?: (method: string, params: any) => void | Promise<void>; after?: (method: string, params: any, value: any) => void | Promise<void>}): HiltonOperation => ({
+    remaining: () => op.remaining(), get signal() { return op.signal; }, get deadline() { return op.deadline; }, get reference() { return op.reference; },
+    call: (async (method: string, params: any, options: any) => {
+        await hooks.before?.(method, params);
+        const value = await op.call(method as any, params, options);
+        await hooks.after?.(method, params, value);
+        return value;
+    }) as HiltonOperation['call'],
+});
+/** Released results equal delivered results: nothing is held after the proof. */
+const balanced = (h: Transport) => {
+    const delivered = h.calls.filter(call => (call.method === 'sdk.read' || call.method === 'fetch.read') && !call.code).length;
+    assert.equal(h.calls.filter(call => call.method === 'private.release' && !call.code).length, delivered, 'every delivered result was released');
+};
+/** Every phased call carried a positive timeout that ends no later than `end` (plus scheduling slack). */
+const bounded = (h: Transport, end: number, from = 0) => {
+    for (const call of h.calls.slice(from)) {
+        if (call.method === 'private.release' || call.method === 'tab.close') continue;
+        assert.ok(call.timeoutMs !== undefined && call.timeoutMs >= 1 && Number.isInteger(call.timeoutMs), `${call.method} carries a positive integer timeout`);
+        assert.ok(call.at + call.timeoutMs! <= end + 5, `${call.method} ends by the phase end`);
+        assert.ok(call.at < end, `${call.method} started before the phase end`);
+    }
+};
+
+// ---- Cost and transport deadlines ----
+
+test('cost: while Chrome keeps the tab loading the completeness wait only polls the lifecycle; it attaches once per wait after completion', async t => {
+    let h!: Transport, finishedAt = -1, waits: {start: number; end: number}[] = [];
+    h = await hiltonTransport(t, {held: () => true, onPage: (win, _url, id) => { win.eval(signedOutSdk); setTimeout(() => { finishedAt = h.chrome.executed.length; h.chrome.finishLoading(id); }, 2000); }});
+    const op = wrap(h.op, {
+        before: (method, params) => { if (method === 'tab.wait' && params.ready === 'complete') waits.push({start: h.chrome.executed.length, end: -1}); },
+        after: (method, params) => { if (method === 'tab.wait' && params.ready === 'complete') waits.at(-1)!.end = h.chrome.executed.length; },
+    });
+    assert.equal(await outcome(new HiltonAccountDriver({pause: capped}), op), 'signed-out');
+    assert.ok(waits.length >= 1 && finishedAt >= 0);
+    assert.equal(finishedAt, waits[0]!.start, 'no injection while the tab was loading');
+    for (const wait of waits) assert.ok(wait.end - wait.start <= 2, `one attachment per completed wait (${wait.end - wait.start} injections)`);
+    assert.equal(h.stats.maxActive, 1, 'no overlapping connector work');
+});
+test('cost: an attachment slower than 2.5 s but inside the 5 s budget succeeds', async t => {
+    let h!: Transport, slow = false, slowMs = 0;
+    h = await hiltonTransport(t, {held: () => true, onPage: (win, _url, id) => { win.eval(signedOutSdk); setTimeout(() => { slow = true; h.chrome.finishLoading(id); }, 500); },
+        scriptDelayMs: () => { if (!slow) return 0; slow = false; slowMs = 3200; return 3200; }});
+    const driver = new HiltonAccountDriver({pause: capped});
+    assert.equal(await outcome(driver, h.op), 'signed-out');
+    assert.equal(slowMs, 3200, 'the attachment after completion took 3.2 s');
+    const wait = h.calls.find(call => call.method === 'tab.wait' && call.params.ready === 'complete')!;
+    assert.equal(wait.code, undefined, 'the completeness wait succeeded within its 5 s budget');
+    assert.ok(wait.timeoutMs! <= 5000);
+});
+test('cost: a tracked document-targeted injection held past the 5 s cap leaves the sample unsettled; the next injection waits for it', async t => {
+    let h!: Transport, arm = false;
+    h = await hiltonTransport(t, {onPage: win => win.eval(signedOutSdk), scriptDelayMs: script => { if (!arm || !script.documentIds) return 0; arm = false; return 7000; }});
+    // The first counted sample's pinned readiness probe (a documentIds-targeted, tracked injection) is held 7 s.
+    let probes = 0;
+    const op = wrap(h.op, {before: (method, params) => { if (method === 'document.probe' && params.facts.includes('document.ready') && ++probes === 1) arm = true; }});
+    const driver = new HiltonAccountDriver({pause: capped});
+    try {
+        assert.equal(await outcome(driver, op), 'signed-out');
+        const probe = h.calls.find(call => call.method === 'document.probe' && call.params.facts.includes('document.ready'))!;
+        assert.equal(probe.code, 'timeout', 'the probe timed out at its cap');
+        const held = h.injections.findIndex(injection => injection.delayedMs === 7000);
+        assert.ok(held >= 0 && h.injections[held]!.documentTargeted, 'the held injection was document-targeted');
+        assert.ok(h.injections[held]!.end! - h.injections[held]!.start >= 7000, 'Chrome work outlived the request');
+        const next = h.injections[held + 1]!;
+        assert.ok(next && next.start >= h.injections[held]!.end!, 'the next injection started only after the held one finished');
+        const reads = sessionReads(h);
+        assert.equal(new Set(reads.slice(-3).map(call => call.params.document.id)).size, 1, 'the signed-out inspection read one document');
+        assert.equal(reads.length, 1 + 3, 'the unsettled inspection (its probe precedes the sample read) was discarded; a fresh one read three times');
+        balanced(h);
+    } finally { await driver.settle(h.op); }
+    assert.ok(h.calls.some(call => call.method === 'tab.close' && !call.code), 'cleanup closed the owned tab');
+});
+test('fixture: a queued request still times out at its own deadline, like the host request timer', async t => {
+    let h!: Transport, arm = false;
+    h = await hiltonTransport(t, {onPage: win => win.eval(signedOutSdk), scriptDelayMs: script => { if (!arm || !script.documentIds) return 0; arm = false; return 1500; }});
+    const created = await h.op.call('tab.create', {route: 'hilton.home', href: h.home, intentId: 'e'.repeat(32)}, {timeoutMs: 15000});
+    const ready = await h.op.call('tab.wait', {tab: created.tab, ready: 'complete'}, {timeoutMs: 5000});
+    arm = true;
+    const timed = async (work: Promise<unknown>) => { const started = Date.now(); await work.then(() => assert.fail('expected a timeout'), (error: unknown) => assert.ok(error instanceof ConnectorError && error.code === 'timeout')); return Date.now() - started; };
+    assert.ok(await timed(h.op.call('document.probe', {document: ready.document!, facts: ['document.ready']}, {timeoutMs: 200})) < 200 + 100);
+    for (let i = 0; i < 2; i++) assert.ok(await timed(h.op.call('tab.state', {tab: created.tab}, {timeoutMs: 100})) < 100 + 100, 'a queued request ends at its own timeout');
+});
+
+// ---- Hidden navigation: a pinned readiness probe can read the outgoing document; the driver refuses it ----
+
+async function hiddenNavigation(t: TestContext, variant: 'complete-foreign' | 'interactive-complete-dom' | 'visible-pending', candidate: 'signed-out' | 'authenticated' = 'signed-out') {
+    let h!: Transport, probed: unknown, armed = true;
+    h = await hiltonTransport(t, {held: variant === 'interactive-complete-dom' ? () => true : undefined, onPage: win => win.eval(candidate === 'signed-out' ? signedOutSdk : signedInSdk())});
+    const op = wrap(h.op, {after: async (method, params) => {
+        if (!armed || method !== 'sdk.read' || params.operation !== 'hilton.session') return;
+        armed = false;
+        const id = h.tabId();
+        if (variant === 'interactive-complete-dom') h.chrome.setReady(id, 'complete');
+        else h.chrome.navigatePending(id, variant === 'visible-pending' ? h.login : 'https://foreign.example/');
+        // A visible pending navigation refuses the pinned probe itself.
+        const probe = await h.op.call('document.probe', {document: params.document, facts: ['document.ready']}, {timeoutMs: 5000}).catch(() => undefined);
+        probed = probe?.facts.find(fact => fact.id === 'document.ready')?.value;
+    }});
+    const driver = new HiltonAccountDriver({windowMs: 4000, documentCompleteMs: 1500, pause: capped});
+    return {status: await outcome(driver, op), probed, h, op};
+}
+for (const variant of ['complete-foreign', 'interactive-complete-dom', 'visible-pending'] as const) {
+    test(`hidden navigation (${variant}): no negative or positive candidate is published from the outgoing document`, async t => {
+        const run = await hiddenNavigation(t, variant);
+        if (variant !== 'visible-pending') assert.equal(run.probed, 'complete', 'the pinned probe still reads the outgoing document as complete');
+        assert.equal(run.status, 'unavailable', 'unknown, never signed-out or authenticated');
+        balanced(run.h);
+    });
+}
+for (const variant of ['complete-foreign', 'interactive-complete-dom'] as const) {
+    test(`hidden navigation (${variant}): an authenticated candidate is not published either`, async t => {
+        const run = await hiddenNavigation(t, variant, 'authenticated');
+        assert.equal(run.probed, 'complete');
+        assert.equal(run.status, 'unavailable');
+        balanced(run.h);
+    });
+}
+
+// ---- Retained behaviour ----
+
+test('retained: an interactive SDK session proves while Chrome keeps loading; a delayed completion proves signed out with full delays', async t => {
+    const positive = await hiltonTransport(t, {held: () => true, onPage: win => win.eval(signedInSdk())});
+    assert.equal(await outcome(new HiltonAccountDriver({pause: capped}), positive.op), 'authenticated');
+    assert.equal(positive.calls.some(call => call.method === 'tab.wait' && call.params.ready === 'complete'), false, 'no completeness wait for a positive proof');
+    let h!: Transport;
+    h = await hiltonTransport(t, {held: () => true, onPage: (win, _url, id) => { win.eval(signedOutSdk); setTimeout(() => h.chrome.finishLoading(id), 2500); }});
+    const pauses: number[] = [];
+    assert.equal(await outcome(new HiltonAccountDriver({pause: async (ms, signal) => { pauses.push(ms); await capped(ms, signal); }}), h.op), 'signed-out');
+    const reads = sessionReads(h);
+    assert.equal(reads.length, 3); assert.equal(new Set(reads.map(call => call.params.document.id)).size, 1, 'one Chrome document');
+    assert.deepEqual(pauses.filter(ms => ms >= 1500), [1500, 3000], 'two full, ordered stabilization delays');
+    assert.equal(h.calls.at(-1)!.method === 'tab.state' || h.calls.filter(call => call.method === 'tab.state').length === 3, true, 'two counted snapshots and the final snapshot');
+    balanced(h);
+});
+for (const at of ['completeness', 'between-samples', 'before-final'] as const) {
+    test(`retained: a replacement ${at} never combines evidence across handles`, async t => {
+        let h!: Transport, replaced = false, reads = 0;
+        h = await hiltonTransport(t, {held: at === 'completeness' ? () => true : undefined, onPage: win => win.eval(signedOutSdk)});
+        const replace = () => { if (replaced) return; replaced = true; const id = h.tabId(); h.chrome.replaceDocument(id); setTimeout(() => h.chrome.finishLoading(id), 300); };
+        const op = wrap(h.op, {after: (method, params) => {
+            if (method !== 'sdk.read' || params.operation !== 'hilton.session') return;
+            reads++;
+            if (at === 'completeness' && reads === 1) replace();
+            if (at === 'between-samples' && reads === 2) replace();
+            if (at === 'before-final' && reads === 3) replace();
+        }});
+        assert.equal(await outcome(new HiltonAccountDriver({pause: capped}), op), 'signed-out');
+        const documents = sessionReads(h).map(call => call.params.document.id), last = documents.at(-1);
+        assert.ok(replaced);
+        assert.equal(documents.filter(id => id === last).length, 3, 'the signed-out inspection read only the replacement, three times');
+        assert.ok(documents.some(id => id !== last), 'the outgoing document was read before the replacement');
+        balanced(h);
+    });
+}
+test('retained: a missing document or a timed-out final snapshot is inconclusive, never a synthetic native-session change', async () => {
+    for (const mode of ['no-document', 'timeout'] as const) {
+        const fixture = new FixtureOperation({native: true});
+        if (mode === 'no-document') fixture.loading = 1;
+        let timedOut = 0;
+        const op = mode === 'timeout' ? wrap(fixture, {before: method => { if (method === 'tab.state' && !timedOut) { timedOut++; throw new ConnectorError('timeout'); } }}) : fixture;
+        const driver = new HiltonAccountDriver({pause: async () => {}});
+        try {
+            assert.equal(await outcome(driver, op), 'authenticated', mode);
+            assert.equal(fixture.guestRequests.length, 2, `${mode}: the discarded candidate was re-read fresh`);
+        } finally { await driver.settle(fixture); fixture.close(); }
+    }
+});
+
+// ---- Phase and operation deadlines ----
+
+test('deadlines: a proof window shorter than the completeness bound ends the wait at the window, with shrinking timeouts and no renewed end', async t => {
+    const h = await hiltonTransport(t, {held: () => true, onPage: win => win.eval(signedOutSdk)});
+    const driver = new HiltonAccountDriver({windowMs: 3000, documentCompleteMs: 45000, pause: capped});
+    const started = Date.now();
+    assert.equal(await outcome(driver, h.op), 'unavailable');
+    const end = started + 3000;
+    bounded(h, end);
+    const waits = h.calls.filter(call => call.method === 'tab.wait' && call.params.ready === 'complete');
+    assert.ok(waits.length >= 1);
+    for (let i = 1; i < waits.length; i++) assert.ok(waits[i]!.at + waits[i]!.timeoutMs! <= waits[i - 1]!.at + waits[i - 1]!.timeoutMs! + 5000, 'no wait ends after the fixed end');
+    assert.ok(waits.at(-1)!.at + waits.at(-1)!.timeoutMs! <= end + 5, 'the last wait was clamped to the window');
+    assert.match(driver.trace.step()!, /^hilton-account-initial-expired-/);
+    balanced(h);
+});
+test('deadlines: a rejected SDK read stays terminal at phase expiry; delivered results are released', async t => {
+    let reads = 0;
+    const h = await hiltonTransport(t, {onPage: win => win.eval(signedOutSdk),
+        scriptDelayMs: script => script.world === 'MAIN' && JSON.stringify(script.args).includes('hilton.session') && ++reads === 2 ? 4000 : 0});
+    const started = Date.now();
+    const result = await outcome(new HiltonAccountDriver({windowMs: 3000, pause: capped}), h.op);
+    assert.ok(result instanceof ConnectorError && result.code === 'timeout', String(result));
+    assert.equal(h.calls.filter(call => call.method === 'sdk.read' && call.code === 'timeout').length, 1, 'a rejected SDK read is not a readiness timeout');
+    // The read was clamped to the window; the releases then queue behind the 4 s in-flight injection (the honest tail).
+    assert.ok(Date.now() - started < 3000 + 4000 + 1000, 'the proof ended with the window plus the in-flight tail');
+    bounded(h, started + 3000);
+    balanced(h);
+});
+test('deadlines: a stabilization delay that cannot finish inside the window ends the candidate without a shortened delay', async t => {
+    const h = await hiltonTransport(t, {onPage: win => win.eval(signedOutSdk)});
+    const pauses: number[] = [];
+    assert.equal(await outcome(new HiltonAccountDriver({windowMs: 3000, pause: async (ms, signal) => { pauses.push(ms); await capped(ms, signal); }}), h.op), 'unavailable');
+    assert.equal(pauses.includes(3000), false, 'the 3 s delay was never shortened or taken');
+    assert.ok(pauses.includes(1500));
+    assert.equal(sessionReads(h).length, 2, 'no further evidence work after the window could not hold the delay');
+    balanced(h);
+});
+test('deadlines: a successful final snapshot that returns after the window (local revalidation delay) publishes nothing', async t => {
+    const h = await hiltonTransport(t, {onPage: win => win.eval(signedOutSdk)});
+    let states = 0;
+    const op = wrap(h.op, {after: async method => { if (method === 'tab.state' && ++states === 3) await delay(4000, new AbortController().signal); }});
+    assert.equal(await outcome(new HiltonAccountDriver({windowMs: 3500, pause: capped}), op), 'unavailable');
+    assert.equal(states, 3, 'the late result was the final snapshot');
+    balanced(h);
+});
+test('deadlines: operation expiry and cancellation stay terminal, also during the completeness wait', async t => {
+    const expiring = await hiltonTransport(t, {held: () => true, onPage: win => win.eval(signedOutSdk), durationMs: 2500});
+    const error = await outcome(new HiltonAccountDriver({pause: capped}), expiring.op);
+    // At the operation deadline the session ends the operation: an in-flight call reports cancelled, a new one timeout.
+    assert.ok(error instanceof ConnectorError && ['timeout', 'cancelled'].includes(error.code), String(error));
+    assert.ok(Date.now() <= expiring.op.deadline + 1000, 'ended with the operation');
+    bounded(expiring, expiring.op.deadline);
+    const cancelling = await hiltonTransport(t, {held: () => true, onPage: win => win.eval(signedOutSdk)});
+    const op = wrap(cancelling.op, {before: (method, params) => { if (method === 'tab.wait' && params.ready === 'complete') setTimeout(() => cancelling.controller.abort(), 200); }});
+    const cancelled = await outcome(new HiltonAccountDriver({pause: capped}), op);
+    const cleanupFailure = cancelling.calls.find(call => call.method === 'private.release' && call.code);
+    const readFailure = cancelling.calls.find(call => call.method === 'tab.wait' && call.code);
+    assert.ok(cancelled instanceof ConnectorError && cancelled.code === (cleanupFailure?.code ?? readFailure?.code ?? 'cancelled'), String(cancelled));
+    assert.equal(cancelling.controller.signal.aborted, true, 'cancellation occurred; an observed failure is retained with it');
+    balanced(cancelling);
+});
+
+// ---- Indefinite loading: no negative, zero saved attempts, bounded human preparation ----
+
+function policy(local: Awaited<ReturnType<typeof hiltonEntry>>, op: HiltonOperation) {
+    const counted = {invocations: 0, humanWaits: 0, closes: 0};
+    const owned = ownedConnect(async (method, params, options) => { if (method === 'human.wait') { counted.humanWaits++; return {ended: 'completed'}; } return op.call(method, params, options); }).connect;
+    const connect = async (options: any) => {
+        const client: any = await owned(options), cancel = client.cancel.bind(client), finish = client.finish.bind(client);
+        client.cancel = async (...args: any[]) => { counted.closes++; return cancel(...args); };
+        client.finish = async (...args: any[]) => { counted.closes++; return finish(...args); };
+        return client;
+    };
+    const credentials = async (_op: unknown, _directory: unknown, document: () => Promise<unknown>): Promise<CredentialRecovery> => ({
+        invoke: async () => { await document(); counted.invocations++; throw new Error('SYNTHETIC_DISPATCH_STOP'); }, receipts: {consume: async () => 'submitted'} as never});
+    return {counted, seams: {...local.connector, connect, sessions: local.f.sessions, credentials: credentials as never}};
+}
+for (const dom of ['interactive', 'complete'] as const) {
+    test(`indefinite loading with an ${dom} DOM: no negative proof, zero saved attempts, preparation ends within its own budget`, async t => {
+        const h = await hiltonTransport(t, {held: () => true, onPage: (win, _url, id) => { win.eval(signedOutSdk); if (dom === 'complete') h.chrome.setReady(id, 'complete'); }});
+        const local = await hiltonEntry(t, {}), before = await local.attempt();
+        const {counted, seams} = policy(local, h.op);
+        const driver = new HiltonAccountDriver({windowMs: 3000, documentCompleteMs: 1500, humanTabMs: 1500, pause: capped});
+        const result = await verifyAccount({source: 'hilton', profile: 'transport', action: 'check', methods: hiltonMethods, driver: () => driver, signal: new AbortController().signal, seams: seams as never, onHumanLogin: () => {}})
+            .then(() => 'verified', (error: any) => error.code ?? error.message);
+        assert.equal(result, 'LOGIN_TIMEOUT', 'human preparation never settled');
+        assert.equal(counted.invocations, 0, 'no saved submission');
+        assert.deepEqual(await local.attempt(), before, 'no saved reservation');
+        assert.equal(counted.humanWaits, 0, 'no human wait on an unsettled tab');
+        assert.equal(h.calls.some(call => call.method === 'tab.navigate'), false, 'no speculative navigation');
+        assert.equal(counted.closes, 1, 'the operation took its normal cleanup path once (the connector closes owned tabs)');
+    });
+}
+
+// ---- Human-tab preparation ----
+
+async function preparedTab(t: TestContext, route: 'hilton.login' | 'hilton.home', options: Parameters<typeof hiltonTransport>[1] = {}) {
+    const h = await hiltonTransport(t, options);
+    const created = await h.op.call('tab.create', {route, href: route === 'hilton.login' ? h.login : h.home, intentId: 'e'.repeat(32)}, {timeoutMs: 15000});
+    await h.op.call('tab.wait', {tab: created.tab, ready: 'complete'}, {timeoutMs: 5000});
+    const driver = new HiltonAccountDriver({humanTabMs: 3000, pause: capped});
+    (driver as any).tab = created.tab;
+    return {h, driver, tab: created.tab, from: h.calls.length};
+}
+test('human tab: a transient readiness timeout, then the settled login tab is kept as it stands', async t => {
+    const p = await preparedTab(t, 'hilton.login');
+    let failed = 0;
+    const op = wrap(p.h.op, {before: method => { if (method === 'tab.wait' && !failed) { failed++; throw new ConnectorError('timeout'); } }});
+    assert.deepEqual(await p.driver.humanTab(op), p.tab);
+    const calls = p.h.calls.slice(p.from);
+    assert.equal(failed, 1);
+    assert.equal(calls.some(call => call.method === 'tab.navigate'), false, 'the loaded login destination is preserved');
+    assert.equal(calls.some(call => call.method === 'tab.state'), false, 'no raw default-budget tab.state');
+    assert.ok(calls.every(call => call.timeoutMs !== undefined && call.timeoutMs <= 5000));
+    assert.equal(p.driver.trace.phase, 'human-wait');
+});
+test('human tab: a settled non-login route navigates once, then waits for the settled login route', async t => {
+    const p = await preparedTab(t, 'hilton.home');
+    assert.deepEqual(await p.driver.humanTab(p.h.op), p.tab);
+    const navigations = p.h.calls.slice(p.from).filter(call => call.method === 'tab.navigate');
+    assert.equal(navigations.length, 1); assert.equal(navigations[0]!.params.route, 'hilton.login');
+});
+test('human tab: no usable document never triggers navigation; preparation ends at its own budget', async t => {
+    const p = await preparedTab(t, 'hilton.home');
+    const id = p.h.tabId();
+    p.h.chrome.navigatePending(id, 'https://www.hilton.com/en/unregistered/'); p.h.chrome.commit(id);
+    const started = Date.now();
+    await assert.rejects(p.driver.humanTab(p.h.op), (error: unknown) => error instanceof ConnectorError && error.code === 'timeout');
+    assert.ok(Date.now() - started < 3000 + 1000, 'within the preparation budget');
+    assert.equal(p.h.calls.slice(p.from).some(call => call.method === 'tab.navigate'), false);
+});
+test('human tab: authority, operation expiry and cancellation failures surface at once', async t => {
+    const authority = await preparedTab(t, 'hilton.login');
+    let calls = 0;
+    const refusing = wrap(authority.h.op, {before: method => { if (method === 'tab.wait') { calls++; throw new ConnectorError('ownership-mismatch'); } }});
+    await assert.rejects(authority.driver.humanTab(refusing), (error: unknown) => error instanceof ConnectorError && error.code === 'ownership-mismatch');
+    assert.equal(calls, 1, 'not retried as a readiness wait');
+    const expiring = await preparedTab(t, 'hilton.home', {durationMs: 3000});
+    const id = expiring.h.tabId();
+    expiring.h.chrome.navigatePending(id, 'https://www.hilton.com/en/unregistered/'); expiring.h.chrome.commit(id);
+    (expiring.driver as any).options.humanTabMs = 60000;
+    await assert.rejects(expiring.driver.humanTab(expiring.h.op), (error: unknown) => error instanceof ConnectorError && ['timeout', 'cancelled'].includes(error.code));
+    assert.ok(Date.now() <= expiring.h.op.deadline + 1000, 'ended with the operation');
+    const cancelling = await preparedTab(t, 'hilton.login');
+    cancelling.h.controller.abort();
+    await assert.rejects(cancelling.driver.humanTab(cancelling.h.op), (error: unknown) => error instanceof ConnectorError && error.code === 'cancelled');
+});
+
+// ---- Review of a8d9480: cleanup precedence, acceptance after cleanup, late readiness, restored boundaries ----
+
+/** Date.now moves only when a test says so (plus real time). */
+function skew(t: TestContext) {
+    const real = Date.now.bind(Date);
+    let offset = 0;
+    t.mock.method(Date, 'now', () => real() + offset);
+    return (ms: number) => { offset += ms; };
+}
+/** A FixtureOperation behind a wrapper with its own cancellation signal. */
+function fixtureOp(scenario: ConstructorParameters<typeof FixtureOperation>[0], hooks: Parameters<typeof wrap>[1] = {}) {
+    const fixture = new FixtureOperation(scenario), controller = new AbortController();
+    const op = wrap(fixture, hooks);
+    return {fixture, controller, op: {...op, call: op.call, remaining: op.remaining, get deadline() { return fixture.deadline; }, reference: fixture.reference, signal: controller.signal} as HiltonOperation};
+}
+test('review P1: phase expiry never hides a failed capture release; the release failure is terminal', async t => {
+    const advance = skew(t);
+    let reads = 0;
+    const {fixture, op} = fixtureOp({signedIn: false}, {
+        before: method => { if (method === 'private.release') throw new ConnectorError('ownership-mismatch'); },
+        after: method => { if (method === 'sdk.read' && ++reads === 1) advance(3000); },
+    });
+    try {
+        const error = await outcome(new HiltonAccountDriver({windowMs: 2000, pause: async () => {}}), op);
+        assert.ok(error instanceof ConnectorError && error.code === 'ownership-mismatch', String(error));
+    } finally { fixture.close(); }
+});
+for (const candidate of ['authenticated', 'signed-out'] as const) {
+    test(`review P1: a successful cleanup tail past the proof end publishes no ${candidate} evidence`, async t => {
+        const advance = skew(t);
+        let released = 0;
+        const {fixture, op} = fixtureOp({signedIn: candidate === 'authenticated'}, {after: method => { if (method === 'private.release' && ++released === 1) advance(7000); }});
+        const pauses: number[] = [];
+        try {
+            assert.equal(await outcome(new HiltonAccountDriver({windowMs: 6000, pause: async ms => { pauses.push(ms); }}), op), 'unavailable');
+            if (candidate === 'signed-out') assert.deepEqual(pauses.filter(ms => ms >= 1500), [1500, 3000], 'the full stabilization ran before the late cleanup');
+        } finally { fixture.close(); }
+    });
+}
+test('review P1: an observed stop outcome survives a cleanup tail past the proof end', async t => {
+    const advance = skew(t);
+    let released = 0;
+    const {fixture, op} = fixtureOp({heading: 'Access Denied', native: true}, {after: method => { if (method === 'private.release' && ++released === 1) advance(7000); }});
+    try {
+        const error = await outcome(new HiltonAccountDriver({windowMs: 6000, pause: async () => {}}), op);
+        assert.ok(error && (error as {code?: string}).code === 'ACCESS_DENIED', String(error));
+    } finally { fixture.close(); }
+});
+test('review P2: a late successful preparation wait (existing and new login tab) never enters the human wait', async t => {
+    const advance = skew(t);
+    for (const existing of [true, false]) {
+        let waits = 0;
+        const {fixture, op} = fixtureOp({signedIn: false}, {after: method => { if (method === 'tab.wait' && ++waits === 1) advance(3000); }});
+        const driver = new HiltonAccountDriver({humanTabMs: 2000, pause: async () => {}});
+        try {
+            if (existing) (driver as any).tab = (await fixture.call('tab.create', {route: 'hilton.login', href: 'https://www.hilton.com/en/hilton-honors/login/', intentId: 'e'.repeat(32)})).tab;
+            await assert.rejects(driver.humanTab(op), (error: unknown) => error instanceof ConnectorError && error.code === 'timeout', String(existing));
+            assert.notEqual(driver.trace.phase, 'human-wait');
+        } finally { fixture.close(); }
+    }
+});
+test('review P2: a late complete result past a completeness end shorter than the proof end starts no counted sample', async t => {
+    const advance = skew(t);
+    let waits = 0;
+    const {fixture, op} = fixtureOp({signedIn: false}, {after: (method, params) => { if (method === 'tab.wait' && params.ready === 'complete' && ++waits === 1) advance(3000); }});
+    const driver = new HiltonAccountDriver({windowMs: 10000, documentCompleteMs: 1000, pause: async () => {}});
+    try {
+        assert.equal(await outcome(driver, op), 'signed-out');
+        assert.equal(fixture.calls.filter(call => call.method === 'sdk.read').length, 1 + 3, 'the late inspection read once and stopped; a fresh one read three times');
+        assert.equal(driver.trace.polls, 2);
+    } finally { await driver.settle(fixture); fixture.close(); }
+});
+test('restored: a tab.state timeout in the login sample is a pending sample, not a failure', async t => {
+    const loginApp = "document.title='Hilton Honors Login';window.__ENV={DX_GRAPHQL_CLIENT_URI:'/graphql/customer',DX_AUTH_APP_ID_OHW:'fixture-app'};" +
+        "document.body.insertAdjacentHTML('beforeend','<script id=\"__NEXT_DATA__\" type=\"application/json\">{}</script><button type=\"button\">Sign In</button>')";
+    const h = await hiltonTransport(t, {onPage: win => win.eval(loginApp)});
+    let metadata = false, timedOut = 0;
+    const op = wrap(h.op, {
+        before: method => { if (method === 'tab.state' && metadata && !timedOut) { timedOut++; throw new ConnectorError('timeout'); } },
+        after: (method, params) => { if (method === 'sdk.read' && params.operation === 'hilton.native-metadata') metadata = true; },
+    });
+    const driver = new HiltonAccountDriver({windowMs: 12000, pause: capped});
+    const status = await outcome(driver, op);
+    assert.equal(timedOut, 1, 'the login sample snapshot timed out');
+    assert.equal(typeof status, 'string', 'no error escaped: ' + String(status));
+    assert.notEqual(status, 'authenticated');
+    assert.ok(driver.trace.polls > 1, 'the proof kept polling inside its window');
+    balanced(h);
+});
+for (const point of ['read', 'pause', 'final'] as const) for (const stop of ['cancel', 'expire'] as const) {
+    test(`restored: ${stop === 'cancel' ? 'cancellation' : 'operation expiry'} at the counted ${point} boundary stays terminal`, async () => {
+        let reads = 0, states = 0;
+        const box: {fire?: () => void} = {};
+        const {fixture, controller, op} = fixtureOp({signedIn: false}, {
+            before: method => { if (point === 'final' && method === 'tab.state' && ++states === 3) box.fire!(); },
+            after: (method, params) => { if (point === 'read' && method === 'sdk.read' && params.operation === 'hilton.session' && ++reads === 2) box.fire!(); },
+        });
+        box.fire = () => { if (stop === 'cancel') controller.abort(); else fixture.deadline = Date.now() - 1; };
+        let paused = 0;
+        const driver = new HiltonAccountDriver({pause: async ms => { if (point === 'pause' && ms === 3000 && !paused++) box.fire!(); }});
+        try {
+            const error = await outcome(driver, op);
+            assert.ok(error instanceof ConnectorError && error.code === (stop === 'cancel' ? 'cancelled' : 'timeout'), `${point}/${stop}: ${String(error)}`);
+        } finally { fixture.deadline = Date.now() + 60000; await driver.settle(fixture); fixture.close(); }
+    });
+}
+test('policy: after an inconclusive proof a transient preparation timeout still reaches the policy human wait', async t => {
+    let failed = 0, proving = true;
+    const fixture = new FixtureOperation({native: true, signedIn: false});
+    t.after(() => fixture.close());
+    const op = wrap(fixture, {before: (method, params) => { if (!proving && method === 'tab.wait' && params.ready === 'complete' && !failed) { failed++; throw new ConnectorError('timeout'); } }});
+    const local = await hiltonEntry(t, {}), {counted, seams} = policy(local, op);
+    const driver = new HiltonAccountDriver({windowMs: 1500, pause: capped});
+    const humanTab = driver.humanTab.bind(driver);
+    driver.humanTab = async operation => { proving = false; return humanTab(operation); };
+    const result = await verifyAccount({source: 'hilton', profile: 'transport', action: 'check', methods: hiltonMethods, driver: () => driver, signal: new AbortController().signal, seams: seams as never, onHumanLogin: () => {}})
+        .then(() => 'verified', (error: any) => error.code ?? error.message);
+    assert.equal(failed, 1, 'the first preparation wait timed out');
+    assert.equal(counted.humanWaits, 1, 'the policy reached human.wait');
+    assert.equal(counted.invocations, 0);
+    assert.notEqual(result, 'verified');
+});
+
+// ---- Re-review of 15d8727: authority failures and rejection precedence ----
+
+for (const at of ['interactive-readiness', 'complete-readiness', 'counted-snapshot'] as const) {
+    test(`re-review P1: an ownership failure at the ${at} is terminal; no further evidence, reservation or human fallback`, async t => {
+        let failedAt = -1;
+        const fixture = new FixtureOperation({signedIn: false});
+        t.after(() => fixture.close());
+        const fail = (method: string, params: any) => failedAt < 0 && (at === 'interactive-readiness' ? method === 'tab.wait' && params.ready === 'interactive' : at === 'complete-readiness' ? method === 'tab.wait' && params.ready === 'complete' : method === 'tab.state');
+        const op = wrap(fixture, {before: (method, params) => { if (fail(method, params)) { failedAt = fixture.calls.length; throw new ConnectorError('ownership-mismatch'); } }});
+        const direct = await outcome(new HiltonAccountDriver({pause: async () => {}}), op);
+        assert.ok(direct instanceof ConnectorError && direct.code === 'ownership-mismatch', String(direct));
+        assert.equal(fixture.calls.slice(failedAt).some(call => call.method === 'sdk.read' || call.method === 'tab.state' || call.method === 'tab.wait'), false, 'no further evidence work');
+        failedAt = -1;
+        const local = await hiltonEntry(t, {}), before = await local.attempt(), {counted, seams} = policy(local, op);
+        const result = await verifyAccount({source: 'hilton', profile: 'transport', action: 'check', methods: hiltonMethods, driver: () => new HiltonAccountDriver({pause: async () => {}}), signal: new AbortController().signal, seams: seams as never, onHumanLogin: () => {}})
+            .then(() => 'verified', (error: any) => error.code ?? error.message);
+        assert.notEqual(result, 'verified');
+        assert.deepEqual([counted.invocations, counted.humanWaits], [0, 0], 'no saved submission and no human fallback');
+        assert.deepEqual(await local.attempt(), before, 'no saved reservation');
+    });
+}
+for (const skewed of [true, false]) {
+    test(`re-review P1: a parallel login-form refusal wins over a late SDK read's phase expiry${skewed ? '' : ' (control without expiry)'}`, async t => {
+        const advance = skew(t);
+        let sessionReads = 0, refused = 0;
+        const fixture = new FixtureOperation({native: true, signedIn: false});
+        t.after(() => fixture.close());
+        const op = wrap(fixture, {
+            before: (method, params) => {
+                const win = (fixture as any).all.at(-1)?.win;
+                // Hilton's login application on the account route: no SDK, no native session.
+                if (method === 'tab.wait' && params.ready === 'interactive' && win && !win.document.getElementById('app-shell'))
+                    { win.document.title = 'Hilton Honors Login'; win.document.body.insertAdjacentHTML('beforeend', '<script id="app-shell" type="application/json"></script><script id="__NEXT_DATA__" type="application/json">{}</script><button type="button">Sign In</button>'); }
+                if (method === 'document.probe' && params.facts.includes('login.shape')) { refused++; throw new ConnectorError('unauthorized-origin'); }
+            },
+            after: (method, params) => { if (skewed && method === 'sdk.read' && params.operation === 'hilton.session' && ++sessionReads === 2) advance(13000); },
+        });
+        const error = await outcome(new HiltonAccountDriver({windowMs: 12000, pause: async () => {}}), op);
+        assert.equal(refused, 1);
+        assert.ok(error && (error as {code?: string}).code === 'SITE_CHANGED' && (error as {step?: string}).step === 'hilton-account-origin-mismatch', String(error));
+        const delivered = fixture.calls.filter(call => call.method === 'sdk.read').length;
+        assert.equal(fixture.calls.filter(call => call.method === 'private.release').length, delivered, 'every delivered capture was released');
+    });
+}
+
+// ---- Re-review 3: one total precedence for parallel and settled outcomes (table-driven) ----
+
+const sdkKinds = ['ownership', 'origin', 'refusal', 'site', 'network', 'scripting', 'replaced', 'authenticated', 'none'] as const;
+const probeKinds = ['ownership', 'denied', 'challenge', 'network', 'scripting', 'none'] as const;
+type Kind = typeof sdkKinds[number] | typeof probeKinds[number] | 'expiry';
+/** Rank and expected proof result of each outcome, in the agreed order. */
+const ranked: Record<Exclude<Kind, 'none'>, {rank: number; result: string}> = {
+    ownership: {rank: 1, result: 'ownership-mismatch'}, origin: {rank: 1, result: 'SITE_CHANGED'}, refusal: {rank: 1, result: 'ACCESS_DENIED'},
+    denied: {rank: 1, result: 'ACCESS_DENIED'}, challenge: {rank: 1, result: 'VERIFICATION_REQUIRED'}, network: {rank: 3, result: 'NETWORK_ERROR'},
+    site: {rank: 2, result: 'SITE_CHANGED'},
+    scripting: {rank: 4, result: 'unavailable'}, replaced: {rank: 4, result: 'unavailable'}, expiry: {rank: 5, result: 'unavailable'}, authenticated: {rank: 6, result: 'authenticated'},
+};
+const expected = (kinds: Kind[]) => {
+    let best: {rank: number; result: string} | undefined;
+    const stops = kinds.filter(kind => ['ownership', 'origin', 'refusal', 'denied', 'site', 'network'].includes(kind));
+    for (const kind of (stops.length ? stops : kinds)) if (kind !== 'none' && (!best || ranked[kind].rank < best.rank)) best = ranked[kind];
+    return best?.result ?? 'unavailable';
+};
+const loginApp = (win: any) => { win.document.title = 'Hilton Honors Login'; win.document.body.insertAdjacentHTML('beforeend', '<script id="app-shell" type="application/json"></script><script id="__NEXT_DATA__" type="application/json">{}</script><button type="button">Sign In</button>'); };
+const setFact = (facts: {id: string; value: unknown}[], id: string, value: string) => { const fact = facts.find(f => f.id === id); if (fact) fact.value = value; else facts.push({id, value}); };
+
+/** The login sample's parallel SDK read and form probe, each with a chosen outcome, in a chosen
+ * arrival order, optionally with the clock crossing the proof end as the later one arrives. */
+async function pair(t: TestContext, sdk: typeof sdkKinds[number], probe: typeof probeKinds[number], first: 'sdk' | 'probe', expiry: boolean) {
+    const advance = skew(t);
+    const fixture = new FixtureOperation({native: true, signedIn: false});
+    t.after(() => fixture.close());
+    let sessions = 0, probed = false, shaped = false;
+    const late = async (task: 'sdk' | 'probe') => { if (task !== first) { await delay(40, new AbortController().signal); if (expiry) advance(13000); } };
+    const op: HiltonOperation = {
+        remaining: () => fixture.remaining(), signal: fixture.signal, reference: fixture.reference, get deadline() { return fixture.deadline; },
+        call: (async (method: string, params: any, options: any) => {
+            const win = (fixture as any).all.at(-1)?.win;
+            if (method === 'tab.wait' && params.ready === 'interactive' && win && !win.document.getElementById('app-shell')) loginApp(win);
+            if (method === 'sdk.read' && params.operation === 'hilton.session' && ++sessions === 2) {
+                if (['ownership', 'origin', 'network', 'scripting', 'replaced'].includes(sdk)) {
+                    if (first !== 'sdk') await late('sdk');
+                    throw new ConnectorError(({ownership: 'ownership-mismatch', origin: 'unauthorized-origin', network: 'network-error', scripting: 'internal-error', replaced: 'document-changed'} as const)[sdk as 'ownership']);
+                }
+                if (sdk === 'authenticated') win.eval(signedInSdk());
+                const value: any = await fixture.call(method as any, params, options);
+                if (sdk === 'refusal') setFact(value.facts, 'page.refusal', 'true');
+                if (sdk === 'site') setFact(value.facts, 'sdk.error-phase', 'method-before');
+                // The authenticated observation is this read's alone: later inspections see the login app again.
+                if (sdk === 'authenticated') delete win.authClient;
+                await late('sdk');
+                return value;
+            }
+            if (method === 'document.probe' && params.facts.includes('login.shape') && !probed) {
+                probed = true;
+                if (['ownership', 'network', 'scripting'].includes(probe)) {
+                    await late('probe');
+                    throw new ConnectorError(({ownership: 'ownership-mismatch', network: 'network-error', scripting: 'internal-error'} as const)[probe as 'ownership']);
+                }
+                const value: any = await fixture.call(method as any, params, options);
+                if (probe === 'denied' || probe === 'challenge') { setFact(value.facts, 'login.shape', probe); shaped = true; }
+                await late('probe');
+                return value;
+            }
+            return fixture.call(method as any, params, options);
+        }) as HiltonOperation['call'],
+    };
+    const driver = new HiltonAccountDriver({windowMs: 4600, pause: async ms => { advance(ms); }});
+    let result: string = 'unobserved';
+    const prove = driver.prove.bind(driver), counts = {saved: 0, reservations: 0, human: 0};
+    driver.prove = async (operation, salt) => {
+        try { const value = await prove(operation, salt); result = value.status; return value; }
+        catch (error: any) { result = error.code ?? String(error); throw error; }
+    };
+    const local = Object.assign(Object.create(op), {
+        purpose: 'authentication', snapshot: {source: 'hilton'},
+        outsideLocks: (fn: () => unknown) => fn(),
+        reserveAttempt: async () => { counts.reservations++; },
+        waitForHuman: async () => { counts.human++; throw new Error('SYNTHETIC_HUMAN_STOP'); },
+    }) as LocalHotelOperation;
+    await new HotelRecoveryPolicy(local, driver, {
+        invoke: async () => { counts.saved++; throw new Error('SYNTHETIC_SAVED_STOP'); }, receipts: {} as never,
+    }).run(async () => { throw new Error('SYNTHETIC_WORK_STOP'); }).catch(() => {});
+    const want = expected([sdk, probe, ...(expiry ? ['expiry' as const] : [])]);
+    if (!['unavailable', 'authenticated', 'VERIFICATION_REQUIRED'].includes(want))
+        assert.deepEqual(counts, {saved: 0, reservations: 0, human: 0}, 'every terminal pair forbids both recovery layers');
+    if (['ownership', 'origin', 'refusal', 'site', 'network'].includes(sdk) || ['ownership', 'denied', 'challenge', 'network'].includes(probe))
+        assert.deepEqual([counts.saved, counts.reservations], [0, 0], 'any observed stop forbids saved recovery');
+    const delivered = fixture.calls.filter(call => call.method === 'sdk.read' || call.method === 'fetch.read').length;
+    assert.equal(fixture.calls.filter(call => call.method === 'private.release').length, delivered, 'captures are always released');
+    assert.equal(sessions >= 2 && probed, true, 'the login sample ran its pair');
+    void shaped;
+    return {result, op, fixture};
+}
+test('re-review 3: every SDK/probe outcome pair, both arrival orders, with and without phase expiry, follows the total precedence', async t => {
+    const failures: string[] = [];
+    for (const sdk of sdkKinds) for (const probe of probeKinds) for (const first of ['sdk', 'probe'] as const) for (const expiry of [false, true]) {
+        const want = expected([sdk, probe, ...(expiry ? ['expiry' as const] : [])]);
+        const {result} = await pair(t, sdk, probe, first, expiry);
+        if (result !== want) failures.push(`${sdk}+${probe} ${first}-first${expiry ? ' expiry' : ''}: ${result} (want ${want})`);
+        t.mock.restoreAll();
+    }
+    assert.deepEqual(failures, []);
+});
+for (const [sdk, probe, expiry] of [['scripting', 'ownership', false], ['none', 'denied', true]] as const) {
+    test(`re-review 3: policy level, ${sdk} SDK read with ${probe} probe${expiry ? ' and a late SDK across the end' : ''}: no reservation, no saved attempt, no human fallback`, async t => {
+        const {op} = await pair(t, sdk, probe, expiry ? 'probe' : 'sdk', expiry);
+        void op;
+        // Replay the same pair under the recovery policy with a fresh page.
+        t.mock.restoreAll();
+        const advance = skew(t);
+        const fixture = new FixtureOperation({native: true, signedIn: false});
+        t.after(() => fixture.close());
+        let sessions = 0, probed = false;
+        const policyOp = wrap(fixture, {
+            before: async (method, params) => {
+                const win = (fixture as any).all.at(-1)?.win;
+                if (method === 'tab.wait' && params.ready === 'interactive' && win && !win.document.getElementById('app-shell')) loginApp(win);
+                if (sdk === 'scripting' && method === 'sdk.read' && params.operation === 'hilton.session' && ++sessions === 2) throw new ConnectorError('internal-error');
+                if (probe === 'ownership' && method === 'document.probe' && params.facts.includes('login.shape') && !probed) { probed = true; throw new ConnectorError('ownership-mismatch'); }
+            },
+            after: async (method, params, value) => {
+                if (probe === 'denied' && method === 'document.probe' && params.facts.includes('login.shape') && !probed) { probed = true; setFact(value.facts, 'login.shape', 'denied'); }
+                if (expiry && method === 'sdk.read' && params.operation === 'hilton.session' && ++sessions === 2) { await delay(40, new AbortController().signal); advance(13000); }
+            },
+        });
+        const local = await hiltonEntry(t, {}), before = await local.attempt(), {counted, seams} = policy(local, policyOp);
+        const result = await verifyAccount({source: 'hilton', profile: 'transport', action: 'check', methods: hiltonMethods, driver: () => new HiltonAccountDriver({windowMs: 4600, pause: async ms => { advance(ms); }}), signal: new AbortController().signal, seams: seams as never, onHumanLogin: () => {}})
+            .then(() => 'verified', (error: any) => error.code ?? error.message);
+        assert.equal(result, probe === 'ownership' ? 'UNEXPECTED_RESPONSE' : 'ACCESS_DENIED', 'the ownership refusal (reported as an unexpected connector response) or the observed denial ends the command');
+        assert.deepEqual([counted.invocations, counted.humanWaits], [0, 0], 'no saved attempt and no human fallback');
+        assert.deepEqual(await local.attempt(), before, 'no saved reservation');
+    });
+}
+
+// ---- Defect return 4: fail-closed classification and final-continuity precedence ----
+
+const terminalRefusalCodes = ['rate-limited', 'access-denied', 'redirect-refused', 'graphql-rejected', 'guard-failed'] as const;
+for (const code of terminalRefusalCodes) {
+    test(`defect return: rejected ${code} is terminal by default; no reservation or fallback`, async t => {
+        const fixture = new FixtureOperation({signedIn: false});
+        t.after(() => fixture.close());
+        let refused = false;
+        const op = wrap(fixture, {before: (method, params) => {
+            if (!refused && method === 'sdk.read' && params.operation === 'hilton.session') { refused = true; throw new ConnectorError(code); }
+        }});
+        const direct = await outcome(new HiltonAccountDriver({pause: async () => {}}), op);
+        assert.ok(direct instanceof ConnectorError && direct.code === code, String(direct));
+
+        refused = false;
+        const local = await hiltonEntry(t, {}), before = await local.attempt(), {counted, seams} = policy(local, op);
+        const result = await verifyAccount({source: 'hilton', profile: 'transport', action: 'check', methods: hiltonMethods, driver: () => new HiltonAccountDriver({pause: async () => {}}), signal: new AbortController().signal, seams: seams as never, onHumanLogin: () => {}})
+            .then(() => 'verified', (error: any) => error.code ?? error.message);
+        assert.notEqual(result, 'verified');
+        assert.deepEqual([counted.invocations, counted.humanWaits], [0, 0]);
+        assert.deepEqual(await local.attempt(), before, 'a connector refusal never reserves the saved slot');
+        const delivered = fixture.calls.filter(call => call.method === 'sdk.read' || call.method === 'fetch.read').length;
+        assert.equal(fixture.calls.filter(call => call.method === 'private.release').length, delivered, 'all delivered captures were released');
+    });
+}
+
+async function refusalThenFinalReplacement(t: TestContext, policyRun: boolean) {
+    let h!: Transport, replaced = false;
+    h = await hiltonTransport(t, {onPage: win => win.eval(signedOutSdk)});
+    const op = wrap(h.op, {after: (method, params, value) => {
+        if (replaced || method !== 'sdk.read' || params.operation !== 'hilton.session') return;
+        setFact(value.facts, 'page.refusal', 'true');
+        replaced = true;
+        const id = h.tabId();
+        h.chrome.replaceDocument(id);
+        h.chrome.finishLoading(id);
+    }});
+    if (!policyRun) {
+        const result = await outcome(new HiltonAccountDriver({pause: capped}), op);
+        assert.ok(result && (result as {code?: string}).code === 'ACCESS_DENIED', String(result));
+    } else {
+        const local = await hiltonEntry(t, {}), before = await local.attempt(), {counted, seams} = policy(local, op);
+        const result = await verifyAccount({source: 'hilton', profile: 'transport', action: 'check', methods: hiltonMethods, driver: () => new HiltonAccountDriver({pause: capped}), signal: new AbortController().signal, seams: seams as never, onHumanLogin: () => {}})
+            .then(() => 'verified', (error: any) => error.code ?? error.message);
+        assert.equal(result, 'ACCESS_DENIED');
+        assert.deepEqual([counted.invocations, counted.humanWaits], [0, 0], 'the later replacement cannot erase the refusal');
+        assert.deepEqual(await local.attempt(), before, 'zero saved reservations after any observed stop');
+    }
+    assert.equal(replaced, true, 'the final continuity snapshot observed a replacement');
+    balanced(h);
+}
+test('defect return: a refusal survives a successful final snapshot replacement', t => refusalThenFinalReplacement(t, false));
+test('defect return policy: final replacement after refusal makes zero saved reservations and releases every capture', t => refusalThenFinalReplacement(t, true));

@@ -64,7 +64,7 @@ test('each inspection releases every result it read: classification is the last 
         await assert.rejects(op.call('private.prove', {result: released[0]}), (error: unknown) => error instanceof ConnectorError && error.code === 'ownership-mismatch');
     } finally { await driver.settle(op); op.close(); }
 });
-test('a release failure ends the proof instead of becoming another pending poll; an inspection failure is kept over its cleanup failure', async () => {
+test('a release failure ends the proof instead of becoming another pending poll; cleanup failure remains visible even after an inspection failure', async () => {
     const failing = (scenario: Scenario, fail: (method: string, params: any) => string | undefined) => {
         const op = new FixtureOperation(scenario), call = op.call.bind(op);
         op.call = (async (method: any, params: any, options: any) => { const code = fail(method, params); if (code) { op.calls.push({method, params}); throw new ConnectorError(code as never); } return call(method, params, options); }) as typeof op.call;
@@ -75,8 +75,8 @@ test('a release failure ends the proof instead of becoming another pending poll;
     assert.equal(release.calls.filter(c => c.method === 'sdk.read' && c.params.operation === 'hilton.session').length, 1, 'no further poll');
     release.close();
     const both = failing({native: true}, (method, params) => method === 'private.release' ? 'internal-error' : method === 'fetch.read' && params.endpoint === 'hilton.guest' ? 'cancelled' : undefined);
-    await assert.rejects(new HiltonAccountDriver(quick).prove(both, salt), (error: unknown) => error instanceof ConnectorError && error.code === 'cancelled');
-    assert.ok(both.calls.some(c => c.method === 'private.release'), 'cleanup was attempted');
+    await assert.rejects(new HiltonAccountDriver(quick).prove(both, salt), (error: unknown) => error instanceof ConnectorError && error.code === 'internal-error');
+    assert.equal(both.calls.filter(c => c.method === 'private.release').length, 3, 'every delivered capture gets a release attempt despite the failures');
     both.close();
 });
 test('the pending pause doubles from 150 ms to 1.5 s, resets for each proof and is clamped to the window end', async t => {
@@ -168,7 +168,7 @@ test('a same-URL replacement gets a new handle; the old one is refused and the p
     assert.ok(new Set(reads).size >= 2 && reads.at(-1) !== old.id, 'the proof read the replacement document');
     await assert.rejects(h.op.call('sdk.read', {document: old, operation: 'hilton.session', salt}), (error: unknown) => error instanceof ConnectorError);
 });
-test('a hidden foreign destination: the outgoing document is read until commit, then refused; the proof stays unknown', async t => {
+test('a hidden foreign destination: the outgoing document is read until commit, then refused; the ownership refusal is terminal', async t => {
     const h = await hiltonChrome(t, {});
     let old: any, executedAtCommit = -1;
     const op: HiltonOperation = {...h.op, deadline: h.op.deadline, call: (async (method: string, params: any) => {
@@ -183,16 +183,21 @@ test('a hidden foreign destination: the outgoing document is read until commit, 
         return result;
     }) as HiltonOperation['call']};
     const driver = new HiltonAccountDriver(short);
-    assert.equal(await outcome(driver, op), 'unavailable', 'never signed-out or authenticated from missing data');
+    // The owned tab committed a foreign page: the connector's ownership refusal ends the proof, never signed-out or authenticated.
+    const error = await outcome(driver, op);
+    assert.ok(error instanceof ConnectorError && error.code === 'ownership-mismatch', String(error));
     assert.ok(executedAtCommit >= 0);
     assert.equal(h.chrome.executed.slice(executedAtCommit).some(record => /hilton\.session/.test(JSON.stringify(record.args))), false, 'no account read on the foreign document');
     await assert.rejects(h.op.call('sdk.read', {document: old, operation: 'hilton.session', salt}), (error: unknown) => error instanceof ConnectorError);
-    assert.match(driver.trace.step()!, /^hilton-account-initial-expired-/);
+    assert.match(driver.trace.step('ownership-mismatch')!, /^hilton-account-initial-[a-z-]+-code-ownership-mismatch/);
 });
 test('genuine positive and negative SDK outcomes are retained; an unfinished or empty page stays unknown', async t => {
     const prove = async (options: Parameters<typeof hiltonChrome>[1]) => { const h = await hiltonChrome(t, options); const driver = new HiltonAccountDriver(short); return {status: await outcome(driver, h.op), driver}; };
     assert.equal((await prove({onPage: win => win.eval(signedInSdk())})).status, 'authenticated');
-    assert.equal((await prove({onPage: win => win.eval(signedOutSdk)})).status, 'signed-out');
+    // A negative needs the full 1.5 s and 3 s stabilization delays inside the proof window.
+    const long = async (options: Parameters<typeof hiltonChrome>[1]) => outcome(new HiltonAccountDriver({...short, windowMs: 10000}), (await hiltonChrome(t, options)).op);
+    assert.equal(await long({onPage: win => win.eval(signedOutSdk)}), 'signed-out');
+    assert.equal((await prove({onPage: win => win.eval(signedOutSdk)})).status, 'unavailable', 'a 1.5 s window cannot hold the stabilization delays');
     let chrome: Awaited<ReturnType<typeof hiltonChrome>>['chrome'] | undefined;
     const finishing = await hiltonChrome(t, {held: () => true, onPage: (win, _url, id) => { win.eval(signedOutSdk); setTimeout(() => chrome?.finishLoading(id), 300); }});
     chrome = finishing.chrome;
@@ -200,9 +205,12 @@ test('genuine positive and negative SDK outcomes are retained; an unfinished or 
     const loading = await prove({held: () => true, onPage: win => win.eval(signedOutSdk)});
     assert.equal(loading.status, 'unavailable');
     assert.match(loading.driver.trace.step()!, /^hilton-account-initial-expired-stage-sdk-false-document-incomplete-document-interactive-polls-\d+$/);
-    const empty = await prove({});
-    assert.equal(empty.status, 'unavailable');
-    assert.match(empty.driver.trace.step()!, /^hilton-account-initial-expired-stage-native-config-pending-document-complete-polls-\d+$/);
+    // Deterministic window end: the injected pause outlasts the whole window, so the single inspection (all bounded
+    // calls) completes long before the end and the window always ends inside the pause, never inside a bounded call.
+    const emptyDriver = new HiltonAccountDriver({...short, windowMs: 3000, documentCompleteMs: 3000, pause: (_ms, signal) => delay(3200, signal)});
+    const empty = await outcome(emptyDriver, (await hiltonChrome(t, {})).op);
+    assert.equal(empty, 'unavailable');
+    assert.match(emptyDriver.trace.step()!, /^hilton-account-initial-expired-stage-native-config-pending-document-complete-polls-1$/);
 });
 test('a cached sign-in tab that is still loading is not a credential document until Chrome reports it complete', async t => {
     const form = '<script id="__NEXT_DATA__" type="application/json">{}</script><form><input type="text" name="username"><input type="password" name="password"><button type="submit">Sign In</button></form>';
@@ -217,91 +225,4 @@ test('a cached sign-in tab that is still loading is not a credential document un
     h.chrome.finishLoading(id);
     const document = await driver.credentialDocument(h.op, async () => created.tab);
     assert.equal(document.kind, 'document');
-});
-
-// ---- Live acceptance sequences (signed-out session, saved session expired) ----
-/** The same operation with one tab.state call (picked by `when`) failing as a call timeout. */
-const timingOut = (op: HiltonOperation, calls: {method: string; params: any}[], when: (calls: {method: string; params: any}[]) => boolean, after?: () => void): HiltonOperation & {timedOut: number} => {
-    const wrapped = {timedOut: 0, remaining: () => op.remaining(), signal: op.signal, reference: op.reference, get deadline() { return op.deadline; }, call: (async (method: string, params: any, options: any) => {
-        if (method === 'tab.state' && !wrapped.timedOut && when(calls)) { wrapped.timedOut++; calls.push({method, params}); after?.(); throw new ConnectorError('timeout'); }
-        return op.call(method as any, params, options);
-    }) as HiltonOperation['call']};
-    return wrapped;
-};
-test('live: a signed-out page still loading past the counted samples is waited for, then proved signed out on the complete document', async t => {
-    let chrome: Awaited<ReturnType<typeof hiltonChrome>>['chrome'] | undefined;
-    // Completion arrives after the 1.5 s window: before, every inspection ended at sdk-false-document-incomplete.
-    const h = await hiltonChrome(t, {held: () => true, onPage: (win, _url, id) => { win.eval(signedOutSdk); setTimeout(() => chrome?.finishLoading(id), 2500); }});
-    chrome = h.chrome;
-    const driver = new HiltonAccountDriver({...short, documentCompleteMs: 10000});
-    assert.equal(await outcome(driver, h.op), 'signed-out');
-    const reads = sdkReads(h.calls);
-    assert.equal(reads.length, 3, 'the first read, then the 1.5 s and 3 s samples on the complete document');
-    assert.equal(new Set(reads.map(c => c.params.document.id)).size, 1, 'one Chrome document');
-    assert.equal(driver.trace.polls, 1, 'one inspection: incomplete is not a branch change');
-});
-test('live: a page that never completes within the bound stays unknown, never signed out', async t => {
-    const h = await hiltonChrome(t, {held: () => true, onPage: win => win.eval(signedOutSdk)});
-    const driver = new HiltonAccountDriver({...short, documentCompleteMs: 400});
-    assert.equal(await outcome(driver, h.op), 'unavailable');
-    assert.equal(sdkReads(h.calls).length, driver.trace.polls, 'no counted sample read an incomplete document');
-    assert.match(driver.trace.step()!, /^hilton-account-initial-expired-stage-sdk-false-document-incomplete-document-interactive-polls-\d+$/);
-});
-test('live: a tab.state timeout in the login sample is a pending sample, not a search failure', async t => {
-    // Hilton's login application on the account route: no SDK, a Sign In control, an auth configuration and no session cookie.
-    const loginApp = "document.title='Hilton Honors Login';window.__ENV={DX_GRAPHQL_CLIENT_URI:'/graphql/customer',DX_AUTH_APP_ID_OHW:'fixture-app'};" +
-        "document.body.insertAdjacentHTML('beforeend','<script id=\"__NEXT_DATA__\" type=\"application/json\">{}</script><button type=\"button\">Sign In</button>')";
-    const h = await hiltonChrome(t, {onPage: win => win.eval(loginApp)});
-    const op = timingOut(h.op, h.calls, calls => calls.some(c => c.method === 'sdk.read' && c.params.operation === 'hilton.native-metadata'));
-    const driver = new HiltonAccountDriver(short);
-    const status = await outcome(driver, op);
-    assert.equal(op.timedOut, 1, 'the login sample read timed out');
-    assert.equal(typeof status, 'string', 'no error escaped: ' + String(status));
-    assert.notEqual(status, 'authenticated');
-    assert.ok(driver.trace.polls > 1, 'the proof kept polling inside its window');
-    assert.equal(h.calls.some(c => c.method === 'fetch.read'), false, 'no session cookie: no native request');
-});
-test('live: a tab.state timeout in a counted signed-out sample repeats the inspection; signed out needs fresh stable samples', async () => {
-    const fixture = new FixtureOperation({signedIn: false});
-    // The first counted sample's tab.state (after the completeness check) times out.
-    const op = timingOut(fixture, fixture.calls, calls => calls.filter(c => c.method === 'tab.state').length === 1);
-    const driver = new HiltonAccountDriver(quick);
-    try {
-        assert.deepEqual(await driver.prove(op, salt), {status: 'signed-out'});
-        assert.equal(op.timedOut, 1);
-        assert.equal(driver.trace.polls, 2, 'the timed-out inspection was pending; the next one was stable');
-        assert.equal(fixture.calls.filter(c => c.method === 'sdk.read').length, 1 + 3, 'one unsampled read, then a full stable inspection');
-    } finally { await driver.settle(fixture); fixture.close(); }
-});
-test('live: a tab.state timeout in the final document sample never keeps the result and never reads as a change', async () => {
-    const fixture = new FixtureOperation({signedIn: false});
-    // Completeness check, two counted samples, then the final document sample times out.
-    const op = timingOut(fixture, fixture.calls, calls => calls.filter(c => c.method === 'tab.state').length === 3);
-    const driver = new HiltonAccountDriver(quick);
-    try {
-        assert.deepEqual(await driver.prove(op, salt), {status: 'signed-out'});
-        assert.equal(driver.trace.polls, 2, 'the unconfirmed inspection was pending');
-    } finally { await driver.settle(fixture); fixture.close(); }
-});
-test('a tab.state timeout at the operation deadline still ends the proof as a timeout', async () => {
-    const fixture = new FixtureOperation({signedIn: false});
-    const op = timingOut(fixture, fixture.calls, calls => calls.filter(c => c.method === 'tab.state').length === 1, () => { fixture.deadline = Date.now() - 1; });
-    const driver = new HiltonAccountDriver(quick);
-    try {
-        await assert.rejects(driver.prove(op, salt), (error: unknown) => error instanceof ConnectorError && error.code === 'timeout');
-        assert.match(driver.trace.step('timeout')!, /^hilton-account-initial-false-sample-at-[a-z-]+-code-timeout-document-complete$/);
-    } finally { fixture.deadline = Date.now() + 60000; await driver.settle(fixture); fixture.close(); }
-});
-test('the completeness wait checks its local end before each call and bounds each call by the time left', async t => {
-    const h = await hiltonChrome(t, {held: () => true, onPage: win => win.eval(signedOutSdk)});
-    const bounded: number[] = [];
-    let first = 0, last = 0;
-    const op: HiltonOperation = {...h.op, get deadline() { return h.op.deadline; }, call: (async (method: string, params: any, options: any) => {
-        if (method === 'tab.state' && options?.timeoutMs !== undefined) { bounded.push(options.timeoutMs); first ||= Date.now(); last = Date.now(); }
-        return h.op.call(method as any, params, options);
-    }) as HiltonOperation['call']};
-    const driver = new HiltonAccountDriver({...short, windowMs: 200, documentCompleteMs: 700});
-    assert.equal(await outcome(driver, op), 'unavailable');
-    assert.ok(bounded.length > 1 && bounded.every(ms => ms > 0 && ms <= 700), JSON.stringify(bounded));
-    assert.ok(last - first < 700, 'no call starts after the local end');
 });

@@ -91,14 +91,14 @@ test('B1-1: pending inspections past the 64-capture budget keep reading fresh st
     }
 });
 
-test('B1-1: the default 20 s window with absent SDK and configuration stays unavailable with its last stage', async t => {
+test('B1-1: the default 60 s window with absent SDK and configuration stays unavailable with its last stage', async t => {
     for (const absent of ['configuration', 'session'] as const) {
         const c = controlled(t), op = new FixtureOperation({native: true, signedIn: false});
         const stats = watched(op, method => { if (method === 'tab.wait' && absent === 'configuration') for (const page of (op as any).all) delete page.win.__ENV; });
         const driver = new HiltonAccountDriver({pause: async ms => { c.advance(ms); }});
         const started = c.now;
         assert.equal((await driver.prove(op, salt)).status, 'unavailable');
-        assert.ok(c.now - started <= 20000);
+        assert.ok(c.now - started <= 60000);
         assert.deepEqual(stats.errors, []);
         assert.ok(stats.peak <= 3, `one inspection's reads (${stats.peak})`);
         assert.deepEqual(ledgers(op), {n1: 0, n1Bytes: 0, n3: 0}, 'both ledgers and their bytes return to empty');
@@ -113,8 +113,8 @@ test('non-pending parity: outcomes, method sequences and pauses match the baseli
     // Baseline rows recorded by the reviews (b1-r review-label-parity.json, baseline d20e9f2).
     const baseline: Record<string, {scenario: Scenario; result: string; calls: string; pauses: number[]}> = {
         sdk_in: {scenario: {}, result: 'authenticated', calls: 'tab.create:hilton.home tab.wait:interactive sdk.read:hilton.session tab.state tab.close', pauses: []},
-        // Live 4.2 fix: one completeness tab.state before the counted samples (already complete here).
-        sdk_out: {scenario: {signedIn: false}, result: 'signed-out', calls: 'tab.create:hilton.home tab.wait:interactive sdk.read:hilton.session tab.state tab.state document.probe sdk.read:hilton.session tab.state document.probe sdk.read:hilton.session tab.state tab.close', pauses: [1500, 3000]},
+        // Live 4.2 fix: one bounded completeness tab.wait before the counted samples (already complete here).
+        sdk_out: {scenario: {signedIn: false}, result: 'signed-out', calls: 'tab.create:hilton.home tab.wait:interactive sdk.read:hilton.session tab.wait:complete tab.state document.probe sdk.read:hilton.session tab.state document.probe sdk.read:hilton.session tab.state tab.close', pauses: [1500, 3000]},
         native_in: {scenario: {native: true}, result: 'authenticated', calls: 'tab.create:hilton.home tab.wait:interactive sdk.read:hilton.session sdk.read:hilton.configuration sdk.read:hilton.native-metadata fetch.read:hilton.guest tab.state tab.close', pauses: []},
         denied: {scenario: {heading: 'Access Denied'}, result: 'ACCESS_DENIED', calls: 'tab.create:hilton.home tab.wait:interactive sdk.read:hilton.session tab.state tab.close', pauses: []},
         native_mismatch: {scenario: {native: true, onGuest: () => ({data: {guest: {guestId: '999999999999', hhonors: {hhonorsNumber: member}}}})}, result: 'SITE_CHANGED', calls: 'tab.create:hilton.home tab.wait:interactive sdk.read:hilton.session sdk.read:hilton.configuration sdk.read:hilton.native-metadata fetch.read:hilton.guest tab.close', pauses: []},
@@ -178,10 +178,10 @@ test('stage-round-trip-late: sdk-missing, sdk-pending, sdk-missing after a 16 s 
     assert.equal(run.status, 'authenticated');
     assert.ok(run.configurationReads >= 2, 'configuration was read again after the round trip');
 });
-test('slow-create: a 1.2 s tab creation does not push the outer pending pause beyond 20 s', async t => {
+test('slow-create: a 1.2 s tab creation does not push the outer pending pause beyond the 60 s window', async t => {
     const run = await timed(t, 'slow-create');
     assert.equal(run.status, 'unavailable');
-    assert.ok(run.elapsed <= 20000, `returned at ${run.elapsed} ms`);
+    assert.ok(run.elapsed <= 60000, `returned at ${run.elapsed} ms`);
 });
 
 // ---- Verdict 1: a genuine native negative interrupted by a cancelled navigation ----
@@ -230,7 +230,7 @@ async function cancelledNegative(t: TestContext, transientFalse = false) {
     return {h, op, pause, verify, counts};
 }
 test('verdict 1 review-native-cache: after the cancelled navigation fresh native reads authenticate (shortened and default windows)', async t => {
-    for (const windowMs of [5000, undefined]) {
+    for (const windowMs of [15000, undefined]) {
         const r = await cancelledNegative(t);
         const driver = new HiltonAccountDriver({...(windowMs ? {windowMs} : {}), pause: r.pause});
         assert.equal((await driver.prove(r.op, salt)).status, 'authenticated', String(windowMs));
@@ -239,7 +239,7 @@ test('verdict 1 review-native-cache: after the cancelled navigation fresh native
     }
 });
 test('verdict 1 review-native-policy: the account check verifies with zero credential invocations and unchanged markers', async t => {
-    for (const windowMs of [5000, undefined]) {
+    for (const windowMs of [15000, undefined]) {
         const r = await cancelledNegative(t), local = await hiltonEntry(t, {});
         const before = await local.attempt(), {counted, seams} = policySeams(local, ownedConnect((method, params) => r.op.call(method, params)).connect);
         assert.equal(await check(new HiltonAccountDriver({...(windowMs ? {windowMs} : {}), pause: r.pause}), seams), 'verified', String(windowMs));
@@ -247,6 +247,24 @@ test('verdict 1 review-native-policy: the account check verifies with zero crede
         assert.equal(counted.invocations, 0);
         assert.deepEqual(await local.attempt(), before);
     }
+});
+test('wait spec: a final snapshot that times out over the cancelled navigation keeps no old negative; fresh native reads decide', async t => {
+    const r = await cancelledNegative(t), local = await hiltonEntry(t, {});
+    // The final snapshot after the genuine native negative times out locally instead of observing the loading tab.
+    let timedOut = 0, afterNegative = false;
+    const op: HiltonOperation = {...r.op, get deadline() { return r.op.deadline; }, call: (async (method: any, params: any, options: any) => {
+        if (method === 'tab.state' && afterNegative && !timedOut) { timedOut++; throw new ConnectorError('timeout'); }
+        const value: any = await r.op.call(method, params, options);
+        if (method === 'sdk.read' && params.operation === 'hilton.native-metadata') afterNegative = true;
+        return value;
+    }) as HiltonOperation['call']};
+    const before = await local.attempt(), {counted, seams} = policySeams(local, ownedConnect((method, params, options) => op.call(method, params, options)).connect);
+    assert.equal(await check(new HiltonAccountDriver({windowMs: 15000, pause: r.pause}), seams), 'verified');
+    assert.equal(timedOut, 1, 'the final snapshot timed out');
+    // The negative was the metadata alone (no guest read): every guest read is a fresh classification.
+    assert.ok(r.counts.requests >= 1, 'a fresh guest read on the restored session');
+    assert.equal(counted.invocations, 0, 'no saved submission');
+    assert.deepEqual(await local.attempt(), before, 'no saved reservation');
 });
 
 // ---- Verdicts 2 and 3: two proofs, each with its state at 18 s, in one operation ----
@@ -428,13 +446,13 @@ test('a final proof failure never recovers; pre-existing marker bytes survive an
 /** The policy over the Hilton page model. `stage` mutates the page before a call (by method and its
  * running count) and may make that call time out with operation time remaining. */
 async function stopThenTimeout(t: TestContext, scenario: Scenario, stage: (method: string, count: number, win: any) => 'timeout' | void) {
-    const counts = new Map<string, number>(), seen = {humanWaits: 0, loginShape: 0};
+    const counts = new Map<string, number>(), seen = {humanWaits: 0, loginShape: 0, timeouts: 0};
     const h = await hiltonEntry(t, scenario, (method, params) => {
         const count = (counts.get(method) ?? 0) + 1; counts.set(method, count);
         if (method === 'human.wait') seen.humanWaits++;
         if (method === 'document.probe' && params.facts.includes('login.shape')) seen.loginShape++;
         const win = (h.pages as any).all.at(-1)?.win;
-        if (win && stage(method, count, win) === 'timeout') throw new ConnectorError('timeout');
+        if (win && stage(method, count, win) === 'timeout') { seen.timeouts++; throw new ConnectorError('timeout'); }
     });
     const before = await h.attempt(), {counted, seams} = policySeams(h, h.connector.connect, undefined, false);
     const result = await check(new HiltonAccountDriver({pause: async () => {}}), seams);
@@ -451,11 +469,13 @@ const refusal = (then: 'signed-out' | 'authenticated') => (method: string, count
 };
 test('review P1: an SDK refusal followed by a final tab.state timeout stays terminal; a later signed-out page reserves nothing', async t => {
     const run = await stopThenTimeout(t, {signedIn: false}, refusal('signed-out'));
+    assert.equal(run.seen.timeouts, 1, 'the final snapshot timed out');
     assert.equal(run.result, 'ACCESS_DENIED');
     assert.deepEqual([run.invocations, run.reserved, run.seen.humanWaits], [0, false, 0], 'no saved reservation, invocation or human wait');
 });
 test('review P1: an SDK refusal followed by a final tab.state timeout stays terminal; a later SDK positive does not authenticate', async t => {
     const run = await stopThenTimeout(t, {signedIn: false}, refusal('authenticated'));
+    assert.equal(run.seen.timeouts, 1, 'the final snapshot timed out');
     assert.equal(run.result, 'ACCESS_DENIED');
     assert.deepEqual([run.invocations, run.reserved], [0, false]);
 });
@@ -473,6 +493,7 @@ test('review P1: a login-sample challenge followed by a final tab.state timeout 
         }
     });
     assert.equal(run.seen.loginShape, 1, 'the login sample read the challenge');
+    assert.equal(run.seen.timeouts, 1, 'the final snapshot timed out');
     assert.equal(run.invocations, 0, 'no saved invocation');
     assert.equal(run.reserved, false, 'no saved reservation');
     assert.equal(run.seen.humanWaits, 1, 'the challenge went to the human fallback');
