@@ -537,3 +537,25 @@ test('2.10.1 cancellation and operation expiry stay terminal: no lifecycle state
     await assert.rejects(held.client.call(expiring, 'tab.wait', {tab, ready: 'complete'}, {timeoutMs: methods['tab.wait'].maxTimeoutMs * 2}), (error: {code?: string}) => ['timeout', 'cancelled'].includes(error.code ?? ''));
     assert.ok(Date.now() - started < 5000, 'bounded by the original operation deadline');
 });
+
+test('2.10.1 a successful interactive wait records its lifecycle phase with the attachment that answered it (delayed lifecycle reads)', async t => {
+    const {f, client, reference, tabId} = await observedIhg(t, {heldLoading: true});
+    const created = await client.call(reference, 'tab.create', {route: 'ihg.home', href: ihgHome, intentId: randomHex()});
+    while (!f.chrome.documents.has(tabId() ?? -1)) await settle(5);
+    f.chrome.setReady(tabId()!, 'loading');
+    const get = f.chrome.api.tabs.get;
+    f.chrome.api.tabs.get = (async (id: number) => { await settle(80); return get(id); }) as typeof get;
+    const records: RefusalRecord[] = [];
+    setAttachmentSink(record => { records.push(record); }); t.after(() => setAttachmentSink(record => console.info('hotel-connector-attachment ' + JSON.stringify(record))));
+    setTimeout(() => f.chrome.setReady(tabId()!, 'interactive'), 400);
+    const waited = await client.call(reference, 'tab.wait', {tab: created.tab, ready: 'interactive', pollMs: 100});
+    assert.equal(waited.ready, 'interactive'); assert.ok(waited.document);
+    const waits = records.filter(record => record.method === 'tab.wait');
+    const final = waits.at(-1)!;
+    assert.equal(final.lifecycle, 'completed', 'the lifecycle phase that ran is recorded');
+    assert.ok(typeof final.lifecycleMs === 'number' && final.lifecycleMs >= 300, 'it spans the whole wait, delayed reads included');
+    assert.equal(final.attachment, 'completed'); assert.equal(final.readiness, 'completed');
+    assert.equal(waits.filter(record => 'lifecycle' in record).length, 1, 'one record carries the wait\'s lifecycle phase');
+    assert.ok(waits.slice(0, -1).every(record => !('lifecycle' in record) && record.attachment !== undefined), 'earlier polls record only their own attachment');
+    assert.deepEqual(await client.finish(reference), {closed: true, cleanup: 'complete'});
+});
