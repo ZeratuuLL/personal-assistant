@@ -39,6 +39,9 @@ npm run hotel -- compare --source ihg --source hilton --source marriott \
   --check-in 2026-11-23 --check-out 2026-11-26 --adults 2 --payments cash,points
 ```
 
+`compare` searches distinct providers concurrently and each provider's stays one at a
+time; do not start parallel searches or recovery loops yourself.
+
 - Use the full public destination, for example `Miami, FL, USA`. Ambiguous places
   return suggestions; do not guess between them.
 - Flexible dates: `--arrival-from 2026-11-23 --arrival-through 2026-11-25 --nights 2`

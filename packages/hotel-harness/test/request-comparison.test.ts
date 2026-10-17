@@ -74,16 +74,23 @@ test('comparison projects payment capabilities and reports skipped products',asy
  assert.equal(unsupported.outcomes[0]?.status,'unsupported');assert.equal(unsupported.attemptedStays.length,0);assert.match(renderComparison(unsupported),/PAYMENT_UNSUPPORTED/);
 });
 
-test('comparison preserves sequential per-stay failures and exact attempted dates without sampling',async()=>{
+test('comparison preserves distinct-source concurrency, sequential per-source stays and exact attempted dates without sampling',async()=>{
  const request:HotelComparisonRequest={targets:[{source:'ihg',profile:'first'},{source:'hilton',profile:'second'},{source:'marriott',profile:'third'}],destination:query.destination,occupancy:query.occupancy,currency:query.currency,payments:query.payments,stays:{arrivalFrom:'2099-11-23',arrivalThrough:'2099-11-25',nights:2}};
- const events:string[]=[];let active=0;
+ const events:string[]=[];const active=new Map<string,number>();let started=0;
+ let release!:()=>void;const gate=new Promise<void>(resolve=>{release=resolve;});
  const result=await compareHotels(request,{},async q=>{
-  assert.equal(active++,0);events.push(`${q.source}:${q.checkIn}`);await Promise.resolve();active--;
+  assert.equal(active.get(q.source)??0,0);active.set(q.source,1);events.push(`${q.source}:${q.checkIn}`);
+  // Every source's first stay must be in flight before any source may finish.
+  if(q.checkIn==='2099-11-23'&&++started===3)release();
+  if(q.checkIn==='2099-11-23')await gate;
+  await Promise.resolve();active.set(q.source,0);
   if(q.source==='marriott')throw new HotelError('NETWORK_ERROR');
   return resultFixture(q);
  });
  assert.equal(result.outcomes.length,9);assert.equal(result.outcomes.filter(outcome=>outcome.status==='error').length,3);
- assert.deepEqual(events,['ihg:2099-11-23','hilton:2099-11-23','marriott:2099-11-23','ihg:2099-11-24','hilton:2099-11-24','marriott:2099-11-24','ihg:2099-11-25','hilton:2099-11-25','marriott:2099-11-25']);
+ assert.deepEqual(events.slice(0,3),['ihg:2099-11-23','hilton:2099-11-23','marriott:2099-11-23']);
+ for(const source of ['ihg','hilton','marriott'])assert.deepEqual(events.filter(event=>event.startsWith(source)),['2099-11-23','2099-11-24','2099-11-25'].map(date=>`${source}:${date}`));
+ assert.deepEqual(result.outcomes.map(outcome=>outcome.query.source+':'+outcome.query.checkIn),['ihg:2099-11-23','hilton:2099-11-23','marriott:2099-11-23','ihg:2099-11-24','hilton:2099-11-24','marriott:2099-11-24','ihg:2099-11-25','hilton:2099-11-25','marriott:2099-11-25']);
  assert.equal(comparisonJSON(result).outcomes.length,9);assert.match(renderComparison(result),/NETWORK_ERROR/);assert.match(renderComparison(result),/2099-11-25 → 2099-11-27/);
 });
 
@@ -188,3 +195,18 @@ for(const source of ['ihg','hilton','marriott'] as const)for(const options of [{
   await assert.rejects(searchHotels({...query,source},options),(error:unknown)=>error instanceof HotelError&&error.code==='HOTEL_ORDINARY_BROWSER_REQUIRED');
  });
 }
+
+test('a failing or slow source does not block other sources and attempted stays follow planned order',async()=>{
+ const request:HotelComparisonRequest={targets:[{source:'ihg',profile:'first'},{source:'hilton',profile:'second'},{source:'marriott',profile:'third'}],destination:query.destination,occupancy:query.occupancy,currency:query.currency,payments:['cash'],stays:{arrivalFrom:'2099-11-23',arrivalThrough:'2099-11-24',nights:2}};
+ let release!:()=>void;const held=new Promise<void>(resolve=>{release=resolve;});
+ const done:string[]=[];
+ const result=await compareHotels(request,{},async q=>{
+  if(q.source==='ihg'){await held;return resultFixture(q);}
+  if(q.source==='hilton')throw new HotelError('ACCESS_DENIED');
+  const found=resultFixture(q);done.push(q.checkIn);if(done.length===2)release();return found;
+ });
+ // IHG only finished after Marriott's two stays completed.
+ assert.deepEqual(done,['2099-11-23','2099-11-24']);
+ assert.deepEqual(result.outcomes.map(outcome=>outcome.status),['success','error','success','success','not-run','success']);
+ assert.deepEqual(result.attemptedStays.map(stay=>stay.checkIn),['2099-11-23','2099-11-24']);
+});
