@@ -84,7 +84,9 @@ test('R2 Hilton login form diagnostics preserve source shape readiness target an
     const identifier='<form><input type="email" name="email"><button type="submit">Continue</button></form>';
     const cases:[string,string,string,boolean,string?,boolean?][]=[
         [identifier,'identifier-only','continue',true],[form,'combined','sign-in',true],['<form><input type="password"><button type="submit">Sign in</button></form>','password-only','sign-in',true],
-        [identifier+'<input autocomplete="one-time-code">','challenge','none',true],['<h1>Access Denied</h1>'+form,'denied','none',true],[form,'none','none',false,'interactive'],[form,'combined','sign-in',false,'complete',false],
+        [identifier+'<input autocomplete="one-time-code">','challenge','none',true],['<h1>Access Denied</h1>'+form,'denied','none',true],[form,'none','none',false,'loading'],[form,'combined','sign-in',false,'complete',false],
+        // 2.10.1b: interactive is usable; the hydrated-form (React onSubmit) check remains the settle signal.
+        [form,'combined','sign-in',true,'interactive'],[identifier,'identifier-only','continue',true,'interactive'],[form,'combined','sign-in',false,'interactive',false],[identifier,'none','none',false,'loading',false],
         [identifier.replace('<button','<button disabled'),'ambiguous','disabled',true],[identifier+form,'ambiguous','multiple',true],[identifier.replace('</form>','<input type="submit" value="Next"></form>'),'ambiguous','multiple',true],
         [identifier.replace('<form>','<form action="https://other.example/">'),'ambiguous','continue',true],[identifier.replace('<button','<button formaction="https://other.example/"'),'ambiguous','continue',true],
         [identifier.replace('<form>','<form target="_blank">'),'ambiguous','continue',true],[identifier.replace('<button','<button formtarget="_blank"'),'ambiguous','continue',true],
@@ -96,6 +98,9 @@ test('R2 Hilton login form diagnostics preserve source shape readiness target an
         for(const el of f.win.document.querySelectorAll('[data-hidden]'))(el as HTMLElement).style.display='none';
         if(react)for(const form of f.win.document.forms)Object.defineProperty(form,'__reactProps$fixture',{value:{onSubmit(){assert.fail('Do not invoke React')}}});
         const r=await f.execute('document.probe',{document,facts:['login.shape','login.submit','login.settled']});
+        if(ready==='interactive'){const c=primitiveFixture({provider:'hilton',href,html:'<script id="__NEXT_DATA__"></script>'+html});t.after(c.close);const cd=await c.pin();
+            if(react)for(const form of c.win.document.forms)Object.defineProperty(form,'__reactProps$fixture',{value:{onSubmit(){assert.fail('Do not invoke React')}}});
+            Object.defineProperty(c.win.document,'readyState',{value:'complete'});assert.deepEqual(r.facts,(await c.execute('document.probe',{document:cd,facts:['login.shape','login.submit','login.settled']})).facts,'interactive equals complete');}
         assert.equal(fact(r,'login.shape'),shape,html);assert.equal(fact(r,'login.submit'),submit,html);assert.equal(fact(r,'login.settled'),String(settled),html);assert.doesNotMatch(JSON.stringify(r),/PRIVATE|other.example/);
         await assert.rejects(f.execute('public.click',{document,authority:'marriott.find-hotels',node:{kind:'node',id:actionId()},actionId:actionId(),guards:[]}),(e:any)=>e.code==='unauthorized-action');
     }
