@@ -123,10 +123,10 @@ const readCapMs = 5000;
 const capOf = (method: Method) => method === 'tab.state' || method === 'tab.wait' || method === 'document.probe' ? readCapMs : methods[method].defaultTimeoutMs;
 /** A local request timeout of a read with operation and phase time left: not evidence either way. */
 const transient = (error: unknown, op: HiltonOperation) => error instanceof ConnectorError && error.code === 'timeout' && op.remaining() > 0 && !op.signal.aborted;
-/** Ownership, authority, budget, effect and cleanup refusals: explicit terminal stops, never retried. */
-const authority: readonly string[] = ['ownership-mismatch', 'epoch-unknown', 'unauthorized-action', 'unauthorized-origin', 'unauthorized-endpoint', 'unauthorized-projection',
-    'update-required', 'permission-required', 'pairing-required', 'pin-mismatch', 'receipt-invalid', 'invalid-input', 'admission-timeout', 'effect-unknown',
-    'buffer-exhausted', 'cleanup-unconfirmed', 'retained-resource-unresolved'];
+/** The complete retry allowlist for rejected page reads. A future connector code is a stop until it
+ * is deliberately classified here. Local read timeouts are handled separately by `transient`, only
+ * at the readiness/snapshot/probe boundaries where the specification permits them. */
+const retryablePageReadCodes: readonly string[] = ['invalid-result', 'incomplete', 'oversized', 'internal-error'];
 const isStop = (inspection: HiltonInspection) => !['pending', 'signed-out', 'authenticated'].includes(inspection.state);
 
 /** One outcome of a set of parallel or settled work: a thrown error (already classified: terminal or
@@ -369,12 +369,16 @@ export class HiltonAccountDriver implements AccountDriver {
             settleOutcome(decide([{error}, ...(cleanup ? [cleanup] : [])]));
             throw error;
         }
-        await this.release(raw, delivered);
+        let cleanup: Outcome | undefined;
+        await this.release(raw, delivered).catch(error => { cleanup = {error, terminal: true}; });
         // The cleanup tail never extends the acceptance cutoff: a signed-out or authenticated
         // candidate is published only while the operation and the phase are still open. An observed
-        // stop outcome is kept.
-        if (state.state === 'signed-out' || state.state === 'authenticated') this.open(op);
-        return state;
+        // stop outcome is kept. Cleanup, expiry and the inspection result share the same selector.
+        const outcomes: Outcome[] = [{inspection: state}, ...(cleanup ? [cleanup] : [])];
+        if (state.state === 'signed-out' || state.state === 'authenticated') {
+            try { this.open(op); } catch (error) { outcomes.push({error}); }
+        }
+        return settleOutcome(decide(outcomes));
     }
     private async release(op: HiltonOperation, results: PrivateResult[]): Promise<void> {
         for (const result of results.splice(0)) {
@@ -427,15 +431,15 @@ export class HiltonAccountDriver implements AccountDriver {
         let nativeAttempted = false;
         let inspection: HiltonInspection = pending('document-changing');
         const changed = (): HiltonInspection => nativeAttempted && !this.human ? siteChanged('native-session-changed') : pending('document-changing');
-        /** Classify a failure into the total precedence: terminal errors stay errors, page-side
-         * failures become their inspection. */
+        /** Classify a failure into the total precedence. Retry is fail-closed: only the explicit
+         * page-read allowlist becomes pending; every present and future unlisted code is terminal. */
         const classify = (error: unknown): Outcome => {
             if (error instanceof PhaseExpired || !(error instanceof ConnectorError) || error.code === 'cancelled' || error.code === 'timeout') return {error};
             if (error.code === 'unauthorized-origin') return {error: new HotelError('SITE_CHANGED', 'hilton-account-origin-mismatch')};
-            if (authority.includes(error.code)) return {error};
             if (['document-changed', 'stale-handle', 'node-replaced'].includes(error.code)) return {inspection: changed()};
-            if (nativeAttempted || error.code === 'network-error') return {inspection: {state: 'network-error', stage: 'native-request-failed'}};
-            return {inspection: pending('scripting-failure')};
+            if (error.code === 'network-error') return {inspection: {state: 'network-error', stage: 'native-request-failed'}};
+            if (retryablePageReadCodes.includes(error.code)) return {inspection: nativeAttempted ? {state: 'network-error', stage: 'native-request-failed'} : pending('scripting-failure')};
+            return {error};
         };
         try {
             this.note(trace => trace.enter('tab-ready'));
@@ -524,9 +528,11 @@ export class HiltonAccountDriver implements AccountDriver {
             // An unsettled final snapshot confirms nothing: it discards only an unconfirmed signed-out
             // or authenticated candidate. A challenge (human), a refusal or an error (terminal) seen on
             // the pinned document is a stop condition and is kept, never erased by a later observation.
-            if (last === 'unsettled') return isStop(inspection) ? inspection : pending('document-changing');
-            if (last === 'changed') return changed();
-            return inspection;
+            if (last === 'same') return inspection;
+            // A continuity result can invalidate a candidate, but can never erase a previously
+            // observed higher-ranked stop. This is the same selector used for rejected reads,
+            // release failures and phase/operation expiry.
+            return settleOutcome(decide([{inspection}, {inspection: last === 'changed' ? changed() : pending('document-changing')} ]));
         } catch (error) {
             // The failure and what this inspection already observed go through the one precedence:
             // an observed stop outlives a later failure of lower rank; phase expiry discards a
@@ -552,9 +558,12 @@ export class HiltonAccountDriver implements AccountDriver {
             observation = await op.call('fetch.read', {document, endpoint: 'hilton.guest', input: {language: 'en'}, salt});
             this.delivered.push(observation.result);
         } catch (error) {
-            // Terminal stops and phase expiry propagate; any other failure of the guest request is a network error.
-            if (error instanceof PhaseExpired || !(error instanceof ConnectorError) || error.code === 'cancelled' || authority.includes(error.code)) throw error;
-            return {inspection: {state: 'network-error', stage: 'native-request-failed'}, attempted: true};
+            // Only an actual network failure or an explicitly retryable page-read failure is mapped
+            // to the already-terminal native network result. Every other code, including future
+            // connector refusals, propagates as a terminal stop.
+            if (error instanceof ConnectorError && (error.code === 'network-error' || retryablePageReadCodes.includes(error.code)))
+                return {inspection: {state: 'network-error', stage: 'native-request-failed'}, attempted: true};
+            throw error;
         }
         const inspection = interpretNativeRequest(observation);
         return {inspection: this.accept(op, inspection.state === 'pending' ? {state: 'network-error', stage: 'native-request-failed'} : inspection), attempted: true};

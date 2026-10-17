@@ -607,3 +607,57 @@ for (const [sdk, probe, expiry] of [['scripting', 'ownership', false], ['none', 
         assert.deepEqual(await local.attempt(), before, 'no saved reservation');
     });
 }
+
+// ---- Defect return 4: fail-closed classification and final-continuity precedence ----
+
+const terminalRefusalCodes = ['rate-limited', 'access-denied', 'redirect-refused', 'graphql-rejected', 'guard-failed'] as const;
+for (const code of terminalRefusalCodes) {
+    test(`defect return: rejected ${code} is terminal by default; no reservation or fallback`, async t => {
+        const fixture = new FixtureOperation({signedIn: false});
+        t.after(() => fixture.close());
+        let refused = false;
+        const op = wrap(fixture, {before: (method, params) => {
+            if (!refused && method === 'sdk.read' && params.operation === 'hilton.session') { refused = true; throw new ConnectorError(code); }
+        }});
+        const direct = await outcome(new HiltonAccountDriver({pause: async () => {}}), op);
+        assert.ok(direct instanceof ConnectorError && direct.code === code, String(direct));
+
+        refused = false;
+        const local = await hiltonEntry(t, {}), before = await local.attempt(), {counted, seams} = policy(local, op);
+        const result = await verifyAccount({source: 'hilton', profile: 'transport', action: 'check', methods: hiltonMethods, driver: () => new HiltonAccountDriver({pause: async () => {}}), signal: new AbortController().signal, seams: seams as never, onHumanLogin: () => {}})
+            .then(() => 'verified', (error: any) => error.code ?? error.message);
+        assert.notEqual(result, 'verified');
+        assert.deepEqual([counted.invocations, counted.humanWaits], [0, 0]);
+        assert.deepEqual(await local.attempt(), before, 'a connector refusal never reserves the saved slot');
+        const delivered = fixture.calls.filter(call => call.method === 'sdk.read' || call.method === 'fetch.read').length;
+        assert.equal(fixture.calls.filter(call => call.method === 'private.release').length, delivered, 'all delivered captures were released');
+    });
+}
+
+async function refusalThenFinalReplacement(t: TestContext, policyRun: boolean) {
+    let h!: Transport, replaced = false;
+    h = await hiltonTransport(t, {onPage: win => win.eval(signedOutSdk)});
+    const op = wrap(h.op, {after: (method, params, value) => {
+        if (replaced || method !== 'sdk.read' || params.operation !== 'hilton.session') return;
+        setFact(value.facts, 'page.refusal', 'true');
+        replaced = true;
+        const id = h.tabId();
+        h.chrome.replaceDocument(id);
+        h.chrome.finishLoading(id);
+    }});
+    if (!policyRun) {
+        const result = await outcome(new HiltonAccountDriver({pause: capped}), op);
+        assert.ok(result && (result as {code?: string}).code === 'ACCESS_DENIED', String(result));
+    } else {
+        const local = await hiltonEntry(t, {}), before = await local.attempt(), {counted, seams} = policy(local, op);
+        const result = await verifyAccount({source: 'hilton', profile: 'transport', action: 'check', methods: hiltonMethods, driver: () => new HiltonAccountDriver({pause: capped}), signal: new AbortController().signal, seams: seams as never, onHumanLogin: () => {}})
+            .then(() => 'verified', (error: any) => error.code ?? error.message);
+        assert.equal(result, 'ACCESS_DENIED');
+        assert.deepEqual([counted.invocations, counted.humanWaits], [0, 0], 'the later replacement cannot erase the refusal');
+        assert.deepEqual(await local.attempt(), before, 'zero saved reservations after any observed stop');
+    }
+    assert.equal(replaced, true, 'the final continuity snapshot observed a replacement');
+    balanced(h);
+}
+test('defect return: a refusal survives a successful final snapshot replacement', t => refusalThenFinalReplacement(t, false));
+test('defect return policy: final replacement after refusal makes zero saved reservations and releases every capture', t => refusalThenFinalReplacement(t, true));
