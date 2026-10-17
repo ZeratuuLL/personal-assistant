@@ -32,8 +32,28 @@ socket loss does not cancel or release the operation. A replacement listener mus
 explicitly resume with the same client ID, operation tuple and resume proof.
 Commands are never automatically resent. A dispatched action with no certain
 result reports `effect-unknown`; repeating its action ID returns recorded evidence
-or uncertainty without repeating execution. Subsequent browser work waits for the
-actual task to settle, even if its response already timed out.
+or uncertainty without repeating execution. Subsequent commands of that
+operation wait for the uncertain action's actual task to settle, even if its
+response already timed out.
+
+Command retirement (contract 5a). A command's logical lifetime ends at its fixed
+deadline (the request end the client sends), whole-operation cancellation or
+effect uncertainty; there is no request-level cancellation control. Retirement
+never cancels Chrome execution. Logical dispatch stays ordered per operation: a
+command starts once every earlier command has completed or retired, or, for a
+read, yielded while it waits for a per-tab execution fence
+(`ExecutionContext.awaitingFence`). The tail does not join a retired read's raw
+execution; the pending-work registry is separate. Each wait for a turn is bounded
+by the waiting command's own deadline and the operation signal. Handle, capture
+and result publication re-check the deadline, signal and operation state
+synchronously, so a delayed timer never admits a late result; a late reply also
+aborts the command's signal, so its executor discards anything it had accepted.
+Accounting from a retired continuation is allowed until cleanup confirms the
+operation closed, then ignored. Cleanup freezes dispatch and retires logical work,
+then waits for in-flight tasks for at most a quarter of its one absolute deadline
+before executor settlement; only the executor's settlement result confirms that
+physical execution ended. An expired attempt ends at its deadline, so a later
+cleanup makes progress instead of joining it.
 
 N2/N3 provide a connector-owned `PrimitiveExecutor`: advertise only implemented
 capabilities, register owned handles/captured observation policies, account for

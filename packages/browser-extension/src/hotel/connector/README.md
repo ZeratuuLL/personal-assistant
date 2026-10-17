@@ -82,7 +82,19 @@ hello as 1.0.
 
 Cancellation races do not prove that Chrome stopped: the executor tracks the
 underlying injection separately from its deadline and keeps per-tab serialization
-until that work settles. `settle` waits for those injections, stops observers and
+until that work settles (contract 5a). The fence is per tab, not per operation:
+work on another owned tab, `private.release` and `private.prove` never wait for
+it. A caller queued behind a fenced tab waits only within its own deadline and
+signal, releases its operation's dispatch tail while it waits, and its run refuses
+at once if it starts after retirement. `bounded()` subscribes to the started work
+before any deadline or abort check and re-checks both after the race, so neither
+an already-rejected execution nor a late result escapes. Retained bytes are
+charged from shared state plus per-request reservations; a held capture keeps its
+raw-buffer reservation until the injection actually settles, and a capture whose
+request is retired before N1 accepts the reply is discarded by its owner.
+Settlement injections (observer stop, document release, the replacement probe)
+join the same per-tab tracking and never start beside an unsettled injection.
+`settle` waits for those injections, stops observers and
 releases isolated document state, including on retained IHG anchors. The composed
 executor must also call N2 `end` with the same absolute cleanup deadline before
 releasing N1's lease. An uncertain action keeps primitive settlement false across
@@ -90,8 +102,9 @@ retries. Only after N2 proves the uncertain tabs closed may the trusted composit
 hook `confirmClosedTabs` discard that state. It is not a wire operation and must
 never be called merely because cancellation or a deadline occurred.
 
-Synthetic regression tests are `hotel-connector-primitives.test.ts` and
-`hotel-connector-primitives-session.test.ts`. They execute the serialized injection
+Synthetic regression tests are `hotel-connector-primitives.test.ts`,
+`hotel-connector-primitives-session.test.ts` and, composed through the host,
+sessions and executor, `hotel-connector-command-retirement.test.ts`. They execute the serialized injection
 functions with synthetic DOM/network data and exercise N1's actual buffer hooks.
 They do not establish packaged Chrome, installed-provider, booking or credential
 submission acceptance.

@@ -1,0 +1,319 @@
+// 2.10.1d (contract 5a, clause 6; absorbs EXEC-RACE): a command's logical lifetime is
+// separate from Chrome's physical execution. Composed through the real path: fixture CLI
+// host -> worker sessions -> composed executor -> synthetic Chrome. A barrier holds chosen
+// injections' replies indefinitely (Chrome runs them at once and never cancels them); every
+// progress assertion is made while the barrier is still closed, and only then is the held
+// reply delivered, as late success or late rejection. Synthetic Chrome, loopback host and
+// temporary roots only.
+import {isolatedHome} from './fixtures/legacy-install/isolated-home.js';
+import test, {type TestContext} from 'node:test';
+import assert from 'node:assert/strict';
+import {bundledPrimitiveInjections, searchForm, salt} from './fixtures/hotel-primitives.js';
+import {allCapabilitiesHello, chromeMock, connectionRoot} from './fixtures/hotel-connector-runtime.js';
+import {bounded, pause} from '../src/hotel/connector/primitives/common.js';
+import {randomHex} from '../src/hotel/connector/transport/wire.js';
+import {ConnectorRuntime, leaseStorageKey} from '../src/hotel/connector/runtime/composition.js';
+import {transportConfigurationFile} from '../src/hotel/connector/runtime/configuration.js';
+import {HotelConnectorClient} from '../../hotel-harness/src/connector/client.js';
+import type {Handle} from '../src/hotel/connector/contract.js';
+
+const build = 'c'.repeat(64);
+const marriottHome = 'https://www.marriott.com/';
+const ihgHome = 'https://www.ihg.com/hotels/us/en/reservation';
+const pages = (url: string) => url.startsWith(marriottHome) ? '<main><h1>Marriott</h1>' + searchForm + '</main>' : url.startsWith('https://www.ihg.com/') ? '<main><h1>IHG</h1></main>' : undefined;
+const settle = (ms = 50) => new Promise(resolve => setTimeout(resolve, ms));
+type Script = {target: {tabId: number; documentIds?: string[]; frameIds?: number[]}; world: string; func: unknown; args: unknown[]};
+const operation = (script: Script) => (script.args[0] as {operation?: string} | undefined)?.operation;
+const isCapture = (script: Script) => script.func === bundledPrimitiveInjections.capture.marriott;
+const isProbe = (script: Script) => (script.func === bundledPrimitiveInjections.document.marriott || script.func === bundledPrimitiveInjections.document.ihg) && operation(script) === 'document.probe';
+const isClick = (script: Script) => script.func === bundledPrimitiveInjections.document.marriott && operation(script) === 'public.click';
+
+/** A barrier on chosen injections: Chrome runs the script at once, but its reply is withheld
+ * until `deliver` (late success: the real reply) or `fail` (late rejection). */
+function barrier() {
+    let settleWith!: (mode: 'deliver' | 'fail') => void;
+    const opened = new Promise<'deliver' | 'fail'>(resolve => { settleWith = resolve; });
+    return {opened, deliver: () => settleWith('deliver'), fail: () => settleWith('fail')};
+}
+
+async function fixture(t: TestContext) {
+    const root = await connectionRoot(build);
+    const files: Record<string, string> = {[transportConfigurationFile]: root.configuration};
+    const chrome = chromeMock({extensionId: root.connection.extensionId, pages});
+    Object.assign(chrome.local, root.storage);
+    // Provider page behaviour: the identity endpoint answers at once; a submit never navigates.
+    const clicks = new Map<number, number>();
+    chrome.onPage((id, url) => {
+        const win = chrome.documents.get(id)!.dom.window as any;
+        if (!url.startsWith(marriottHome)) return;
+        win.fetch = async () => new win.Response('{}', {headers: {'content-type': 'application/json'}});
+        win.document.addEventListener('submit', (event: Event) => event.preventDefault());
+        win.document.addEventListener('click', () => { clicks.set(id, (clicks.get(id) ?? 0) + 1); });
+    });
+    const held: {script: Script; gate: ReturnType<typeof barrier>}[] = [];
+    let hold: ((script: Script) => boolean) | undefined;
+    let gate = barrier();
+    const scripting = chrome.api.scripting as {executeScript: (script: Script) => Promise<unknown>};
+    const execute = scripting.executeScript.bind(scripting);
+    scripting.executeScript = (script: Script) => {
+        const reply = execute(script);
+        if (!hold?.(script)) return reply;
+        void reply.catch(() => {});
+        const own = gate; held.push({script, gate: own});
+        return own.opened.then(mode => mode === 'fail' ? Promise.reject(new Error('Frame with ID 0 was removed.')) : reply);
+    };
+    const runtime = new ConnectorRuntime(chrome.api, {build, readFile: async name => files[name], socketFactory: root.socketFactory, injections: bundledPrimitiveInjections, requestIntervalMs: 0});
+    const clients: HotelConnectorClient[] = [];
+    // Every rejection is observed: a late result after retirement must never surface unhandled.
+    const unhandled: unknown[] = [];
+    const record = (error: unknown) => { unhandled.push(error); };
+    process.on('unhandledRejection', record);
+    t.after(async () => {
+        process.removeListener('unhandledRejection', record);
+        gate.deliver();
+        for (const client of clients) await client.close().catch(() => {});
+        (await runtime.compose().catch(() => undefined))?.transport.stop();
+        chrome.dispose(); root.cleanup();
+    });
+    assert.equal(await runtime.wake(), true);
+    const connect = async () => { const client = await HotelConnectorClient.connect({enabled: true, root: root.root, hello: allCapabilitiesHello(), admissionMs: 8000}); clients.push(client); return client; };
+    const client = await connect();
+    const leases = () => (chrome.local[leaseStorageKey] as {leases: unknown[]}).leases.length;
+    const sessionOperation = async (operationId: string) => {
+        const composed = (await runtime.compose())!;
+        return [...((composed.sessions as any).operations as Map<string, any>).values()].find(op => op.owner.operationId === operationId);
+    };
+    /** Open a Marriott search operation with two owned, complete tabs and their documents. */
+    const twoTabs = async (durationMs?: number) => {
+        const reference = await client.open({provider: 'marriott', purpose: 'search', admissionMs: 5000, ...(durationMs ? {durationMs} : {})});
+        const tabs: {tab: Handle; document: Handle & {kind: 'document'}; chromeDocument: string}[] = [];
+        for (let i = 0; i < 2; i++) {
+            const created = await client.call(reference, 'tab.create', {route: 'marriott.home', href: marriottHome, intentId: randomHex()});
+            const waited = await client.call(reference, 'tab.wait', {tab: created.tab, ready: 'complete'});
+            assert.ok(waited.document);
+            const id = [...chrome.tabs.keys()].at(-1)!;
+            tabs.push({tab: created.tab, document: waited.document as Handle & {kind: 'document'}, chromeDocument: chrome.documents.get(id)!.id});
+        }
+        return {reference, a: tabs[0]!, b: tabs[1]!};
+    };
+    const on = (chromeDocument: string) => (script: Script) => script.target.documentIds?.[0] === chromeDocument;
+    return {root, chrome, runtime, client, connect, leases, sessionOperation, twoTabs, held, clicks, unhandled, on,
+        hold: (match: ((script: Script) => boolean) | undefined) => { hold = match; },
+        get gate() { return gate; }, regate: () => { gate = barrier(); }};
+}
+type Fixture = Awaited<ReturnType<typeof fixture>>;
+
+type DocumentHandle = Handle & {kind: 'document'};
+const identity = (document: DocumentHandle) => ({document, endpoint: 'marriott.identity' as const, input: {}, salt});
+const probe = (document: DocumentHandle) => ({document, facts: ['document.ready' as const]});
+const elapsed = async <T>(work: Promise<T>) => { const started = Date.now(); const value = await work; return {value, ms: Date.now() - started}; };
+
+/** While a capture on tab A is held and its request retired, everything independent progresses. */
+async function progressWhileHeld(f: Fixture, reference: Awaited<ReturnType<Fixture['twoTabs']>>['reference'], a: {document: DocumentHandle; chromeDocument: string}, b: {document: DocumentHandle}, earlier: Handle & {kind: 'private-result'}) {
+    // Local release of an earlier capture: no injection, no wait for the held renderer work.
+    const scripts = f.chrome.scripts.length;
+    const released = await elapsed(f.client.call(reference, 'private.release', {result: earlier}));
+    assert.deepEqual(released.value, {acknowledged: true}); assert.ok(released.ms < 500, `release is immediate (${released.ms} ms)`);
+    assert.equal(f.chrome.scripts.length, scripts, 'release injects nothing');
+    assert.equal((await f.client.call(reference, 'operation.state', {})).state, 'active');
+    // A same-tab read waits for the fence; it never starts a second injection on A, and while
+    // it waits, a read on the independent tab B is not blocked behind it.
+    const onA = () => f.chrome.scripts.filter(script => script.documentIds?.[0] === a.chromeDocument).length;
+    const beforeA = onA();
+    const queued = elapsed(f.client.call(reference, 'document.probe', probe(a.document), {timeoutMs: 1500}).then(() => 'answered', (error: {code?: string}) => error.code));
+    await settle(50);
+    const independent = await elapsed(f.client.call(reference, 'document.probe', probe(b.document)));
+    assert.equal(independent.value.document.id, b.document.id); assert.ok(independent.ms < 1000, `the independent tab progressed (${independent.ms} ms)`);
+    const expired = await queued;
+    assert.equal(expired.value, 'timeout'); assert.ok(expired.ms < 2500, `the queued same-tab caller expired at its own deadline (${expired.ms} ms)`);
+    assert.equal(onA(), beforeA, 'no second injection on the held tab');
+}
+
+/** After confirmed closure, the old operation's accounting stays empty and nothing is published. */
+async function inertAfterClose(f: Fixture, operationId: string) {
+    const scripts = f.chrome.scripts.length;
+    await settle(100);
+    const op = await f.sessionOperation(operationId);
+    if (op) assert.deepEqual([op.state, op.handles.size, op.captures.size, op.privateBytes, op.captureBytes], ['closed', 0, 0, 0, 0], 'no binding, capture or resurrected byte balance');
+    assert.equal(f.chrome.scripts.length, scripts, 'no next injection from a retired continuation');
+    assert.deepEqual(f.unhandled, [], 'no unhandled rejection');
+}
+
+test('HOME is isolated', () => { assert.ok(isolatedHome); });
+
+test('5a retirement by command deadline: release, independent tab, state and guarded closure progress while the injection is held; late success is inert', async t => {
+    const f = await fixture(t);
+    const {reference, a, b} = await f.twoTabs();
+    const earlier = (await f.client.call(reference, 'fetch.read', identity(a.document))).result;
+    f.hold(script => isCapture(script) && f.on(a.chromeDocument)(script));
+    const retired = await elapsed(f.client.call(reference, 'fetch.read', identity(a.document), {timeoutMs: 400}).then(() => 'answered', (error: {code?: string}) => error.code));
+    assert.equal(retired.value, 'timeout'); assert.ok(retired.ms < 1500, `retired at its own deadline (${retired.ms} ms)`);
+    assert.equal(f.held.length, 1, 'the injection is still held');
+    await progressWhileHeld(f, reference, a, b, earlier);
+    // Guarded owned-tab closure while the raw promise is still pending.
+    const closed = await elapsed(f.client.call(reference, 'operation.close', {}, {timeoutMs: 3000}));
+    assert.deepEqual(closed.value, {closed: true, cleanup: 'complete'}); assert.ok(closed.ms < 3000);
+    assert.equal(f.chrome.tabs.size, 0); assert.equal(f.leases(), 0);
+    // Permitted later same-site admission while the old JavaScript promise is still held.
+    const next = await f.client.open({provider: 'marriott', purpose: 'search', admissionMs: 3000});
+    assert.equal((await f.client.call(next, 'operation.state', {})).state, 'active');
+    assert.deepEqual(await f.client.finish(next), {closed: true, cleanup: 'complete'});
+    f.gate.deliver();
+    await inertAfterClose(f, reference.owner.operationId);
+});
+
+test('5a retirement by the page-end deadline the harness sends: the same progress; late rejection after retirement is inert', async t => {
+    const f = await fixture(t);
+    const {reference, a, b} = await f.twoTabs();
+    const earlier = (await f.client.call(reference, 'fetch.read', identity(a.document))).result;
+    f.hold(script => isCapture(script) && f.on(a.chromeDocument)(script));
+    const pageEnd = Date.now() + 400;
+    const retired = await elapsed(f.client.call({owner: reference.owner, deadline: pageEnd}, 'fetch.read', identity(a.document)).then(() => 'answered', (error: {code?: string}) => error.code));
+    assert.equal(retired.value, 'timeout'); assert.ok(Date.now() - pageEnd < 1000, 'retired at the page end');
+    await progressWhileHeld(f, reference, a, b, earlier);
+    // Late rejection while the operation is still open: no result, no unhandled rejection.
+    f.gate.fail(); await settle(100);
+    assert.deepEqual(f.unhandled, []);
+    // The fence was discharged by actual settlement: tab A reads again, with the operation intact.
+    assert.equal((await f.client.call(reference, 'document.probe', probe(a.document))).document.id, a.document.id);
+    const op = await f.sessionOperation(reference.owner.operationId);
+    assert.equal(op.captures.size, 0, 'the earlier capture stays released; the late one was never published');
+    assert.deepEqual(await f.client.finish(reference), {closed: true, cleanup: 'complete'});
+});
+
+test('5a retirement by whole-operation cancellation: the held request ends cancelled, cleanup closes its tabs, later admission succeeds; late success is inert', async t => {
+    const f = await fixture(t);
+    const {reference, a} = await f.twoTabs();
+    f.hold(script => isCapture(script) && f.on(a.chromeDocument)(script));
+    const pending = f.client.call(reference, 'fetch.read', identity(a.document), {timeoutMs: 8000}).then(() => 'answered', (error: {code?: string}) => error.code);
+    while (!f.held.length) await settle(5);
+    assert.equal((await f.client.call(reference, 'operation.state', {})).state, 'active', 'operation state bypasses the held request');
+    const cancelled = await elapsed(f.client.call(reference, 'operation.cancel', {}, {timeoutMs: 3000}));
+    assert.deepEqual(cancelled.value, {cancelled: true, effects: 'none', cleanup: 'complete'}); assert.ok(cancelled.ms < 3000, `${cancelled.ms} ms`);
+    assert.equal(await pending, 'cancelled');
+    assert.equal(f.chrome.tabs.size, 0); assert.equal(f.leases(), 0);
+    const next = await f.client.open({provider: 'marriott', purpose: 'search', admissionMs: 3000});
+    assert.deepEqual(await f.client.finish(next), {closed: true, cleanup: 'complete'});
+    f.gate.deliver();
+    await inertAfterClose(f, reference.owner.operationId);
+});
+
+test('5a closure refused while held: cleanup-unconfirmed keeps the durable site fence; a later cleanup attempt makes progress', async t => {
+    const f = await fixture(t);
+    const {reference, a} = await f.twoTabs();
+    f.hold(script => isCapture(script) && f.on(a.chromeDocument)(script));
+    await assert.rejects(f.client.call(reference, 'fetch.read', identity(a.document), {timeoutMs: 300}), {code: 'timeout'});
+    const tabs = f.chrome.api.tabs as {remove: (id: number) => Promise<void>};
+    const remove = tabs.remove.bind(tabs);
+    let refuse = true;
+    tabs.remove = async (id: number) => { if (refuse) throw new Error('Tabs cannot be edited right now.'); return remove(id); };
+    assert.deepEqual(await f.client.call(reference, 'operation.close', {}, {timeoutMs: 2000}), {closed: true, cleanup: 'unconfirmed'});
+    assert.equal(f.leases(), 1, 'the site lease stays fenced');
+    await assert.rejects(f.client.open({provider: 'marriott', purpose: 'search', admissionMs: 800}), {code: 'admission-timeout'});
+    // A fresh attempt (wake) is not joined to an expired one: once closure works it confirms,
+    // still while the injection is held.
+    refuse = false;
+    assert.equal(await f.runtime.wake(), true);
+    assert.equal(f.leases(), 0); assert.equal(f.chrome.tabs.size, 0);
+    const next = await f.client.open({provider: 'marriott', purpose: 'search', admissionMs: 3000});
+    assert.deepEqual(await f.client.finish(next), {closed: true, cleanup: 'complete'});
+    f.gate.deliver();
+    await inertAfterClose(f, reference.owner.operationId);
+});
+
+test('5a a retained IHG anchor with a held injection is not discharged by closure: unconfirmed, anchor open, lease kept until real settlement', async t => {
+    const f = await fixture(t);
+    const reference = await f.client.open({provider: 'ihg', purpose: 'search', admissionMs: 5000});
+    const created = await f.client.call(reference, 'tab.create', {route: 'ihg.home', href: ihgHome, intentId: randomHex()});
+    const {document} = await f.client.call(reference, 'tab.wait', {tab: created.tab, ready: 'complete'});
+    assert.ok(document);
+    await f.client.call(reference, 'tab.retain', {tab: created.tab, purpose: 'ihg-anchor'});
+    f.hold(script => isProbe(script));
+    await assert.rejects(f.client.call(reference, 'document.probe', probe(document), {timeoutMs: 300}), {code: 'timeout'});
+    assert.deepEqual(await f.client.call(reference, 'operation.close', {}, {timeoutMs: 1500}), {closed: true, cleanup: 'unconfirmed'});
+    assert.equal(f.chrome.tabs.size, 1, 'the retained anchor stays open'); assert.equal(f.leases(), 1);
+    f.gate.deliver(); await settle(50);
+    assert.equal(await f.runtime.wake(), true);
+    assert.equal(f.leases(), 0, 'actual settlement discharged the fence'); assert.equal(f.chrome.tabs.size, 1);
+    assert.deepEqual(f.unhandled, []);
+});
+
+test('5a an uncertain public effect stays effect-unknown: closure cannot erase it, no later effectful work, the late acknowledgment is never replayed', async t => {
+    const f = await fixture(t);
+    const {reference, a, b} = await f.twoTabs();
+    const node = (await f.client.call(reference, 'document.extract', {document: a.document, authority: 'marriott.find-hotels', selectors: ['button'], fields: ['node']})).rows[0]!.node!;
+    f.hold(script => isClick(script));
+    const actionId = randomHex();
+    await assert.rejects(f.client.call(reference, 'public.click', {document: a.document, node, authority: 'marriott.find-hotels', actionId, guards: []}, {timeoutMs: 400}), {code: 'effect-unknown'});
+    const tabA = [...f.chrome.tabs.keys()][0]!;
+    assert.equal(f.clicks.get(tabA), 1, 'dispatched once');
+    // The action's identity is consumed and the operation stays poisoned for further work.
+    await assert.rejects(f.client.call(reference, 'public.click', {document: a.document, node, authority: 'marriott.find-hotels', actionId, guards: []}, {timeoutMs: 400}), {code: 'effect-unknown'});
+    await assert.rejects(f.client.call(reference, 'document.probe', probe(b.document)), {code: 'effect-unknown'});
+    assert.deepEqual(await f.client.call(reference, 'operation.cancel', {}, {timeoutMs: 3000}), {cancelled: true, effects: 'unknown', cleanup: 'complete'});
+    f.gate.deliver();
+    await inertAfterClose(f, reference.owner.operationId);
+    assert.equal(f.chrome.scripts.filter(script => isClick(script as unknown as Script)).length, 1, 'no action replay');
+});
+
+test('5a socket loss alone keeps ownership: the held operation stays fenced until its own expiry cleanup closes its tabs', async t => {
+    const f = await fixture(t);
+    const {reference, a} = await f.twoTabs(2500);
+    f.hold(script => isCapture(script) && f.on(a.chromeDocument)(script));
+    const pending = f.client.call(reference, 'fetch.read', identity(a.document)).catch(() => {});
+    while (!f.held.length) await settle(5);
+    await f.client.close(); void pending;
+    assert.equal(f.leases(), 1, 'socket loss transfers or releases nothing');
+    const end = reference.deadline + 6000;
+    while ((f.leases() || f.chrome.tabs.size) && Date.now() < end) await settle(50);
+    assert.equal(f.leases(), 0, 'the operation timer cleanup released the lease'); assert.equal(f.chrome.tabs.size, 0);
+    const client = await f.connect();
+    const next = await client.open({provider: 'marriott', purpose: 'search', admissionMs: 3000});
+    assert.deepEqual(await client.finish(next), {closed: true, cleanup: 'complete'});
+    f.gate.deliver();
+    await inertAfterClose(f, reference.owner.operationId);
+});
+
+test('5a a reply that arrives after the deadline while timer callbacks are delayed is retired, not accepted', async t => {
+    const f = await fixture(t);
+    const {reference, a} = await f.twoTabs();
+    f.hold(script => isProbe(script) && f.on(a.chromeDocument)(script));
+    const deadline = Date.now() + 400;
+    // Deliver the real reply from a timer that fires shortly before the deadline and then blocks
+    // the event loop past it: the reply wins the race, but every deadline timer is late.
+    setTimeout(() => { while (Date.now() < deadline + 30) { /* delayed timers */ } f.gate.deliver(); }, 350);
+    await assert.rejects(f.client.call({owner: reference.owner, deadline}, 'document.probe', probe(a.document)), {code: 'timeout'});
+    assert.deepEqual(await f.client.finish(reference), {closed: true, cleanup: 'complete'});
+    assert.deepEqual(f.unhandled, []);
+});
+
+// EXEC-RACE (H-wait verdict-8): bounded() subscribes before any deadline or abort check.
+test('EXEC-RACE bounded(): an expired deadline or aborted signal refuses without leaving the started work unhandled', async () => {
+    const unhandled: unknown[] = [];
+    const record = (error: unknown) => { unhandled.push(error); };
+    process.on('unhandledRejection', record);
+    try {
+        // The window-end read: its execution has already rejected, and the window has ended.
+        const rejected = Promise.reject(new Error('already rejected'));
+        await assert.rejects(bounded(rejected, Date.now() - 1), {code: 'timeout'});
+        // A later rejection of work refused at once is still handled.
+        let reject!: (error: unknown) => void;
+        const later = new Promise((_, b) => { reject = b; });
+        const controller = new AbortController(); controller.abort();
+        await assert.rejects(bounded(later, Date.now() + 1000, controller.signal), {code: 'cancelled'});
+        reject(new Error('late rejection'));
+        await assert.rejects(pause(10, Date.now() - 1), {code: 'timeout'});
+        await settle(20);
+        assert.deepEqual(unhandled, []);
+    } finally { process.removeListener('unhandledRejection', record); }
+});
+
+test('EXEC-RACE bounded(): success after the deadline with the timer callback delayed is a timeout', async () => {
+    const deadline = Date.now() + 40;
+    let resolve!: (value: string) => void;
+    const work = new Promise<string>(a => { resolve = a; });
+    const result = bounded(work, deadline);
+    setTimeout(() => { while (Date.now() < deadline + 10) { /* the deadline timer is now late */ } resolve('late'); }, 20);
+    await assert.rejects(result, {code: 'timeout'});
+    assert.equal(await bounded(Promise.resolve('in time'), Date.now() + 1000), 'in time');
+});

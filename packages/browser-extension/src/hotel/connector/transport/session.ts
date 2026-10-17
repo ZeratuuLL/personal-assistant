@@ -17,6 +17,10 @@ export interface ExecutionContext {
      * or one explicitly retired by private.release (N1 then deletes that binding). */
     releaseCaptures?(ids: readonly string[]): void;
     report429(retryAfterMs?: number): Promise<void>;
+    /** Contract 5a: this command now waits for a per-tab execution fence (an earlier, possibly
+     * retired, injection on its tab has not settled). The operation's dispatch tail no longer
+     * waits for it; it still retires at its own deadline or cancellation. Optional for direct callers. */
+    awaitingFence?(): void;
 }
 /** These callbacks are connector-owned browser code, never supplied by the CLI.
  * settle must confirm that effects have ended and resources are closed/quiesced.
@@ -156,22 +160,35 @@ export class ConnectorSessions {
         const selected = op;
         const entry: RecordEntry = {fingerprint: fingerprint(c), pending: Promise.resolve(undefined as unknown as Reply)};
         op.records.set(c.requestId, entry);
+        // Contract 5a: ordered logical dispatch per operation. A command starts once every
+        // earlier command of this operation has completed, retired (deadline, cancellation)
+        // or, for a read, yielded while waiting for a per-tab execution fence; the tail does
+        // not join a retired read's raw execution (the pending-work registry op.work is
+        // separate). A dispatched action whose outcome is unknown keeps its existing
+        // operation fence: later commands start only after its actual task settles. Every
+        // wait for a turn is bounded by the waiting command's own deadline and the operation
+        // signal: a queued command retires without dispatch.
+        const predecessors = selected.serial;
+        const effect = methods[c.method].cancellation === 'effect-unknown-after-dispatch';
+        let yielded!: () => void;
+        const yieldPoint = new Promise<void>(resolve => { yielded = resolve; });
+        const dispatched: {task?: Promise<unknown>} = {};
         const run = async (): Promise<Reply> => {
             try {
+                await this.turn(predecessors, validation.deadline, selected.controller.signal);
                 await selected.admitted;
                 if (selected.controller.signal.aborted) throw new ConnectorError('cancelled');
                 if (c.method === 'operation.open') return successReply(c, {owner: selected.owner, resumeProof: selected.proof, deadline: selected.deadline});
-                return await this.execute(selected, c, validation.deadline);
+                return await this.execute(selected, c, validation.deadline, dispatched, effect ? undefined : yielded);
             } catch (error) { return errorReply(c, fixedFailure(error)); }
         };
-        // Serialize all browser primitives per operation (stronger than per-tab).
         // Controls/resume bypass this chain so cancellation can abort pending work.
         // A read's reply is not kept for replay: the fingerprint stays, and a
         // repeated request ID is refused instead of answered from memory. While
         // the read runs, a duplicate joins it; once settled, the record holds
         // only the refusal, so no reply body stays reachable from it.
         const read = methods[c.method].cancellation === 'stop-read';
-        const delivery = selected.serial.then(run).then(reply => {
+        const delivery = run().then(reply => {
             const size = jsonBytes(reply);
             if (selected.publicBytes + selected.privateBytes + selected.captureBytes + size + 1024 > bounds.operationBufferedBytes) reply = errorReply(c, 'buffer-exhausted');
             else if (!read) selected.publicBytes += size;
@@ -180,10 +197,28 @@ export class ConnectorSessions {
             return reply;
         });
         entry.pending = delivery;
-        // An uncertain result may be returned before browser execution settles.
-        // Keep later primitives behind the underlying task, not just its reply.
-        selected.serial = delivery.then(() => Promise.allSettled([...selected.work])).catch(() => {});
+        // A retired or uncertain result may be returned before browser execution settles.
+        // Physical exclusion stays with the executor's per-tab fences and the settlement
+        // registry (op.work); the logical tail only orders command starts.
+        const turnEnds = delivery.then(reply => effect && dispatched.task && !reply.ok && reply.error.code === 'effect-unknown' ? Promise.allSettled([dispatched.task]) : undefined);
+        selected.serial = Promise.all([predecessors, Promise.race([turnEnds, yieldPoint])]).then(() => {}, () => {});
         return delivery;
+    }
+    /** Wait for this command's turn in the operation's logical dispatch order, within its own
+     * deadline and the operation signal. */
+    private async turn(previous: Promise<unknown>, deadline: number, signal: AbortSignal): Promise<void> {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        let abort = () => {};
+        try {
+            await Promise.race([previous, new Promise<never>((_, reject) => {
+                timer = setTimeout(() => reject(new ConnectorError('timeout')), Math.max(0, deadline - Date.now()));
+                abort = () => reject(new ConnectorError('cancelled'));
+                signal.addEventListener('abort', abort, {once: true});
+                if (signal.aborted) abort();
+            })]);
+        } finally { clearTimeout(timer); signal.removeEventListener('abort', abort); }
+        if (signal.aborted) throw new ConnectorError('cancelled');
+        if (Date.now() >= deadline) throw new ConnectorError('timeout');
     }
     private open(peer: Peer, c: Command): Operation {
         if (this.seen.has(operationKey(c.owner))) throw new ConnectorError('effect-unknown');
@@ -227,7 +262,7 @@ export class ConnectorSessions {
         }
         for (const child of Object.values(value)) this.assertHandles(op, child, allowRetained);
     }
-    private async execute(op: Operation, c: Command, deadline: number): Promise<Reply> {
+    private async execute(op: Operation, c: Command, deadline: number, dispatched: {task?: Promise<unknown>} = {}, awaitingFence?: () => void): Promise<Reply> {
         if (c.method === 'human.wait' || c.method === 'consent.request') {
             op.humanDeadline ??= Math.min(op.deadline, Date.now() + bounds.humanWaitMs);
             deadline = Math.min(deadline, op.humanDeadline);
@@ -259,14 +294,18 @@ export class ConnectorSessions {
             controller.signal.addEventListener('abort', stop, {once: true});
             timer = setTimeout(() => { reject(new ConnectorError(effect ? 'effect-unknown' : 'timeout')); controller.abort(); }, Math.max(1, deadline - Date.now()));
         });
+        // Contract 5a: a retired command (deadline, cancellation, closed operation) publishes
+        // nothing more. Every publication checks this synchronously, whatever its timer did.
+        const retired = (): ConnectorError | undefined => controller.signal.aborted || op.state !== 'active' ? new ConnectorError('cancelled') : Date.now() >= deadline ? new ConnectorError('timeout') : undefined;
         const task = Promise.resolve().then(() => this.executor.execute(c, {
-            owner: {...op.owner}, provider: op.provider, deadline, signal: controller.signal,
+            owner: {...op.owner}, provider: op.provider, deadline, signal: controller.signal, ...awaitingFence ? {awaitingFence} : {},
             bindHandle: binding => {
-                if (controller.signal.aborted || op.state !== 'active') throw new ConnectorError('cancelled');
+                const refusal = retired(); if (refusal) throw refusal;
                 if (!op.handles.has(binding.handle.id) && op.handles.size >= bounds.handlesPerOperation) throw new ConnectorError('buffer-exhausted');
                 op.handles.set(binding.handle.id, structuredClone({...binding, owner: op.owner, provider: op.provider}));
             },
             capture: policy => {
+                const refusal = retired(); if (refusal) throw refusal;
                 if (!op.captures.has(policy.result.id) && op.captures.size >= bounds.privateResultsPerOperation) throw new ConnectorError('buffer-exhausted');
                 const copy = structuredClone(policy), size = jsonBytes(copy);
                 const prior = op.captures.get(policy.result.id), total = op.captureBytes + size - (prior ? jsonBytes(prior) : 0);
@@ -274,7 +313,9 @@ export class ConnectorSessions {
                 op.captureBytes = total; op.captures.set(policy.result.id, copy);
             },
             releaseCaptures: ids => { for (const id of ids) { const prior = op.captures.get(id); if (prior) { op.captureBytes -= jsonBytes(prior); op.captures.delete(id); } } },
-            retainPrivateBytes: bytes => this.privateBytes(op, bytes), report429: ms => this.scheduler.report429(op.provider, ms),
+            // Accounting stays allowed for a retired command's settling continuation, but nothing
+            // is charged again once cleanup has confirmed the operation closed.
+            retainPrivateBytes: bytes => { if (!op.cleanupComplete) this.privateBytes(op, bytes); }, report429: ms => this.scheduler.report429(op.provider, ms),
         })).then(result => {
             // Inside the underlying task, so before any later command of this operation runs,
             // and even when a timeout or disconnect already lost the reply: a validated release
@@ -282,9 +323,16 @@ export class ConnectorSessions {
             if (c.method === 'private.release' && outputSchemas['private.release'].check(result)) op.handles.delete((c.params as Params<'private.release'>).result.id);
             return result;
         });
-        op.work.add(task); void task.finally(() => op.work.delete(task)).catch(() => {});
+        op.work.add(task); void task.finally(() => op.work.delete(task)).catch(() => {}); dispatched.task = task;
         try {
             const result = await Promise.race([task, interruption]);
+            // A delayed timer never permits late success: retire it here, and abort its signal
+            // so the executor discards anything the late completion had accepted.
+            if (controller.signal.aborted || Date.now() >= deadline) {
+                const cancelled = op.controller.signal.aborted;
+                controller.abort();
+                throw new ConnectorError(effect ? 'effect-unknown' : cancelled ? 'cancelled' : 'timeout');
+            }
             let reply = successReply(c, result);
             if (!replyMatchesCommand(reply, c, op.captures.get((c.params as {result?: Handle}).result?.id ?? ''))) reply = errorReply(c, effect ? 'effect-unknown' : jsonBytes(reply) > methods[c.method].maxOutputBytes ? 'oversized' : 'invalid-result');
             if (action) { action.reply = reply; if (!reply.ok && reply.error.code === 'effect-unknown') op.unknown = true; }
@@ -325,7 +373,13 @@ export class ConnectorSessions {
         // it. Only an attempt that ends unconfirmed is cleared, for a fresh retry.
         op.attempt ??= (async () => {
             try { await op.admitted; } catch { return true; }
-            op.state = 'settling'; await Promise.allSettled([...op.work]);
+            // Dispatch is frozen and logical work retired (state, abort above). Wait for
+            // in-flight execution only within a quarter of the one cleanup deadline: never
+            // unboundedly for a hung injection, so primitive settlement keeps its bounded share
+            // and N2 `end` can still close the owned tabs (what ends a held injection). Settle
+            // alone decides whether physical execution is confirmed ended.
+            op.state = 'settling';
+            await this.settledBy([...op.work], Date.now() + Math.floor(Math.max(0, deadline - Date.now()) / 4));
             if (!await this.executor.settle({...op.owner}, deadline)) return false;
             if (op.leased) await this.scheduler.release(op.owner, op.provider);
             return true;
@@ -344,6 +398,11 @@ export class ConnectorSessions {
             return complete;
         });
         return op.cleanup;
+    }
+    private async settledBy(work: Promise<unknown>[], end: number): Promise<void> {
+        if (!work.length) return;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        await Promise.race([Promise.allSettled(work), new Promise<void>(resolve => { timer = setTimeout(resolve, Math.max(0, end - Date.now())); })]).finally(() => clearTimeout(timer));
     }
     /** Worker shutdown differs from caller cancellation: keep durable fences. */
     stop(): void {

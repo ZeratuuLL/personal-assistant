@@ -9,12 +9,12 @@ import {methods} from '../src/hotel/connector/contract.js';
 import {command, deferred, memoryStore, owner, peer} from './fixtures/hotel-connector-transport.js';
 import {randomHex} from '../src/hotel/connector/transport/wire.js';
 
-function executor(settle: () => Promise<boolean>, work?: Promise<unknown>) {
+function executor(settle: (deadline: number) => Promise<boolean>, work?: Promise<unknown>) {
     const started = deferred<void>();
     const counts = {settles: 0, active: 0, maxActive: 0};
     const value: PrimitiveExecutor = {capabilities: [methods['tab.create'].capability],
         execute: async () => { started.resolve(); await work; throw new Error('synthetic'); },
-        settle: async () => { counts.settles++; counts.active++; counts.maxActive = Math.max(counts.maxActive, counts.active); try { return await settle(); } finally { counts.active--; } }};
+        settle: async (_owner, deadline) => { counts.settles++; counts.active++; counts.maxActive = Math.max(counts.maxActive, counts.active); try { return await settle(deadline); } finally { counts.active--; } }};
     return {value, counts, started: started.promise};
 }
 async function opened(sessions: ConnectorSessions, p = peer(), provider: 'ihg' | 'marriott' = 'ihg', admissionMs?: number) {
@@ -23,9 +23,16 @@ async function opened(sessions: ConnectorSessions, p = peer(), provider: 'ihg' |
     return {o, p, reply};
 }
 
-test('a timed-out cleanup keeps one attempt; a retry joins it, so settle never runs twice at once', async () => {
+// Like the composed executor, this settle confirms only once its in-flight execution has
+// actually ended, and never past its own cleanup deadline (contract 5a).
+const settledBy = (work: Promise<unknown>) => (deadline: number) => new Promise<boolean>(resolve => {
+    const timer = setTimeout(() => resolve(false), Math.max(0, deadline - Date.now()));
+    void work.then(() => { clearTimeout(timer); resolve(true); });
+});
+
+test('a timed-out cleanup is bounded by its own deadline; a later cleanup makes progress, and concurrent retries join it, so settle never runs twice at once', async () => {
     const work = deferred<void>();
-    const f = executor(async () => true, work.promise);
+    const f = executor(settledBy(work.promise), work.promise);
     const sessions = new ConnectorSessions(await ConnectorScheduler.create(memoryStore(), 0), f.value);
     const {o, p, reply} = await opened(sessions);
     assert.equal(reply.ok, true);
@@ -34,10 +41,13 @@ test('a timed-out cleanup keeps one attempt; a retry joins it, so settle never r
     // The close bound expires while the attempt still waits for the in-flight work.
     const closed = await sessions.dispatch(p, command(o, 'operation.close', {}, {timeoutMs: 50}));
     assert.deepEqual(closed.ok && closed.result, {closed: true, cleanup: 'unconfirmed'});
+    // The expired attempt is over: it never awaited the hung work past its deadline.
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(f.counts.active, 0); assert.equal(f.counts.settles, 1);
     const retries = [sessions.retryCleanup(), sessions.retryCleanup()];
     work.resolve();
     await Promise.all(retries);
-    assert.equal(f.counts.maxActive, 1); assert.equal(f.counts.settles, 1, 'the retries joined the running attempt');
+    assert.equal(f.counts.maxActive, 1); assert.equal(f.counts.settles, 2, 'both retries joined one fresh attempt, not the expired one');
     const again = await sessions.dispatch(p, command(o, 'operation.close', {}));
     assert.deepEqual(again.ok && again.result, {closed: true, cleanup: 'complete'});
 });

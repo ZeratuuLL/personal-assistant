@@ -27,7 +27,10 @@ interface DocumentBinding {handle: Handle & {kind: 'document'}; owner: Operation
 interface PrivateCapture {document: string; source: EndpointId | SdkOperation; raw: CapturedRead; observation: Observation; policy: CapturedObservationPolicy; graph?: ReadDocument; redirectInput?: Record<string, unknown>; configurationConsumed?:boolean; bytes: number}
 interface PrivateUrl {document: string; value: ObservedUrl; source: string; sourceHref: string; node?: Handle; stay?: UrlStay; redirectInput?: Record<string, unknown>; consumed?: boolean}
 interface PricingCacheSlot {href:string;scope:string;createdAt:number;expiresAt:number;uses:number;selection?:PricingCacheSelection;pending:boolean}
-interface OperationState {pricingCaches:Map<string,PricingCacheSlot>; owner: OperationOwner; urls: Map<string, PrivateUrl>; captures: Map<string, PrivateCapture>; actions: Map<string, {fingerprint: string; result?: unknown}>; privateBytes: number; handles: Set<string>; unknown: boolean; capturesSerial: Promise<unknown>}
+interface OperationState {pricingCaches:Map<string,PricingCacheSlot>; owner: OperationOwner; urls: Map<string, PrivateUrl>; captures: Map<string, PrivateCapture>; actions: Map<string, {fingerprint: string; result?: unknown}>; privateBytes: number; handles: Set<string>; unknown: boolean;
+    /** Contract 5a: bytes reserved by individual in-flight requests (raw buffers, pending action
+     * observations), each owned by its request until actual disposal; never refunded at a logical timeout. */
+    reservations: Map<symbol, number>}
 /** Marriott N1d: the reply every provider observer (Hilton and Marriott lanes) shares. Fact
  * IDs and values are open strings at the page boundary; network.read's reply check
  * (replyMatchesCommand) admits only registered observer facts and fact values. */
@@ -144,24 +147,51 @@ export class HotelPrimitives implements PrimitiveExecutor {
         let state = this.operations.get(key);
         if (!state) {
             if (this.operations.size >= 128) throw new PrimitiveError('buffer-exhausted');
-            state = {pricingCaches:new Map(), owner: {...context.owner}, urls: new Map(), captures: new Map(), actions: new Map(), privateBytes: 0, handles: new Set(), unknown: false, capturesSerial: Promise.resolve()}; this.operations.set(key, state);
+            state = {pricingCaches:new Map(), owner: {...context.owner}, urls: new Map(), captures: new Map(), actions: new Map(), privateBytes: 0, handles: new Set(), unknown: false, reservations: new Map()}; this.operations.set(key, state);
         }
         return state;
     }
-    private async capturedSerial<T>(op: OperationState, context: ExecutionContext, run: () => Promise<T>): Promise<T> {
-        const work = op.capturesSerial.catch(() => {}).then(() => { checkDeadline(context.deadline, context.signal); return run(); });
-        op.capturesSerial = work;
-        return work;
+    /** Charge N1 with this operation's retained bytes plus every outstanding request
+     * reservation (and `extra`). One short synchronous section computed from the shared
+     * state: a late completion never overwrites a newer total with its own stale view. */
+    private charge(op: OperationState, context: ExecutionContext, extra = 0): void {
+        let reserved = 0;
+        for (const bytes of op.reservations.values()) reserved += bytes;
+        context.retainPrivateBytes(op.privateBytes + reserved + extra);
+    }
+    /** Reserve `bytes` for one request until `release` (its actual disposal). */
+    private reserve(op: OperationState, context: ExecutionContext, bytes: number): {update(bytes: number): void; release(): void} {
+        const token = Symbol('reservation');
+        op.reservations.set(token, bytes);
+        try { this.charge(op, context); } catch (error) { op.reservations.delete(token); throw error; }
+        return {
+            update: next => { const prior = op.reservations.get(token) ?? 0; op.reservations.set(token, next); try { this.charge(op, context); } catch (error) { op.reservations.set(token, prior); throw error; } },
+            release: () => { if (op.reservations.delete(token)) this.charge(op, context); },
+        };
     }
     private bind(context: ExecutionContext, handle: Handle, tab: Handle, document: string): void {
+        // Contract 5a: nothing is published for a retired request, whatever its timer did.
+        checkDeadline(context.deadline, context.signal);
         const op = this.operation(context);
         if (!op.handles.has(handle.id) && op.handles.size >= bounds.handlesPerOperation) throw new PrimitiveError('buffer-exhausted');
         context.bindHandle({handle, tab: tab.id, document, connected: true, quarantined: false}); op.handles.add(handle.id);
     }
-    private async serial<T>(id: number, run: () => Promise<T>): Promise<T> {
+    /** Per-tab physical execution exclusion (contract 5a): one injection at a time per tab,
+     * after every earlier tracked injection on it has actually settled. A caller that must
+     * wait for that fence releases its operation's dispatch tail (`awaitingFence`); callers
+     * bound their own wait, and each `run` re-checks its deadline and signal first. */
+    private async serial<T>(id: number, run: () => Promise<T>, context?: ExecutionContext): Promise<T> {
+        if (this.queues.has(id) || this.inflight.get(id)?.size) context?.awaitingFence?.();
         const previous = this.queues.get(id) ?? Promise.resolve();
-        const work = previous.catch(() => {}).then(async () => { await Promise.allSettled([...(this.inflight.get(id) ?? [])]); return run(); }); this.queues.set(id, work);
-        try { return await work; } finally { if (this.queues.get(id) === work) this.queues.delete(id); }
+        const fence = previous.catch(() => {}).then(async () => { await Promise.allSettled([...(this.inflight.get(id) ?? [])]); });
+        // A run whose caller already retired refuses before doing anything.
+        const work = fence.then(() => { if (context) checkDeadline(context.deadline, context.signal); return run(); });
+        this.queues.set(id, work);
+        void work.catch(() => {}).finally(() => { if (this.queues.get(id) === work) this.queues.delete(id); });
+        // The caller's wait for the fence is bounded by its own deadline and signal; the run
+        // itself bounds its own steps.
+        if (context) await bounded(fence, context.deadline, context.signal);
+        return await work;
     }
     async documentForTab(tab: Handle & {kind: 'tab'}, context: ExecutionContext): Promise<Handle & {kind: 'document'}> {
         return (await this.attachDocument(tab, context)).document;
@@ -201,11 +231,13 @@ export class HotelPrimitives implements PrimitiveExecutor {
             if (!reply.ok) throw new PrimitiveError(reply.code);
             const ready = domReadiness((reply.result as {ready?: unknown} | undefined)?.ready);
             const op = this.operation(context);
+            checkDeadline(context.deadline, context.signal);
             this.releaseReplaced(op, tab, context);
-            context.retainPrivateBytes(op.privateBytes + 32768);
-            this.bind(context, handle, tab, handle.id); op.privateBytes += 32768; this.documents.set(handle.id, binding);
+            this.charge(op, context, 32768);
+            try { this.bind(context, handle, tab, handle.id); } catch (error) { this.charge(op, context); throw error; }
+            op.privateBytes += 32768; this.documents.set(handle.id, binding);
             return ready ? {document: handle, ready} : {document: handle};
-        }), context.deadline, context.signal);
+        }, context), context.deadline, context.signal);
     }
     /** The generic exact-document readiness probe: a documentIds-targeted read of the pinned
      * document that checks top frame and current href and returns only the closed readyState.
@@ -249,10 +281,18 @@ export class HotelPrimitives implements PrimitiveExecutor {
             if (!op.handles.has(id)) throw new PrimitiveError('ownership-mismatch');
             return {acknowledged: true};
         }
-        context.retainPrivateBytes(op.privateBytes - capture.bytes);
+        this.charge(op, context, -capture.bytes);
         op.captures.delete(id); op.privateBytes -= capture.bytes;
         context.releaseCaptures([id]);
         return {acknowledged: true};
+    }
+    /** A capture accepted by a request that was then retired: its owner drops it, with its
+     * bytes and N1's policy copy. Never throws; a capture already released is left alone. */
+    private discard(op: OperationState, id: string, context: ExecutionContext): void {
+        const capture = op.captures.get(id);
+        if (!capture) return;
+        op.captures.delete(id); op.privateBytes -= capture.bytes;
+        try { context.releaseCaptures?.([id]); this.charge(op, context); } catch { /* accounting only */ }
     }
     /** Fixed credential mechanics share N3's tab queue and exact Chrome document.
      * Only connector-owned N5 code receives this port; it is never a wire API. */
@@ -336,14 +376,16 @@ export class HotelPrimitives implements PrimitiveExecutor {
                 // observation even if the provider's data has since changed.
                 result = structuredClone(capture.observation);
             } else if (command.method === 'private.release') {
-                // Behind this operation's in-flight capture work; no document lookup or injection.
-                result = await this.capturedSerial(op, context, async () => this.release(op, p.result.id, context));
+                // Contract 5a: local and immediate under exact ownership. No document lookup,
+                // injection, pacing or wait for unrelated capture or renderer work; an in-flight
+                // capture keeps its own reservation and can never publish after retirement.
+                result = this.release(op, p.result.id, context);
             } else {
                 const observer = p.observer ? this.observers.get(p.observer.id) : undefined;
                 if (p.observer && (!observer || ownerKey(observer.owner) !== ownerKey(context.owner))) throw new PrimitiveError('ownership-mismatch');
                 const binding = observer?.document ?? this.document(p.document, context);
                 frame.document = binding.handle.id;
-                const execution = this.capturedSerial(op, context, () => this.serial(binding.tabId, async () => {
+                const execution = this.serial(binding.tabId, async () => {
                     checkDeadline(context.deadline, context.signal);
                     if (op.unknown) throw new PrimitiveError('effect-unknown');
                     // Replays return the original acknowledgment even though the
@@ -389,8 +431,8 @@ export class HotelPrimitives implements PrimitiveExecutor {
                     if (prior) { if (prior.fingerprint !== fingerprint || prior.result === undefined) throw new PrimitiveError('effect-unknown'); return structuredClone(prior.result); }
                     if (op.actions.size >= bounds.handlesPerOperation) throw new PrimitiveError('buffer-exhausted');
                     const actionBytes = 2 * jsonBytes(command.params) + 512;
-                    context.retainPrivateBytes(op.privateBytes + actionBytes + (p.observe ? 2 * (p.observe.maxBytes ?? bounds.domExportBytes) : 0));
-                    op.privateBytes += actionBytes;
+                    const observation = this.reserve(op, context, actionBytes + (p.observe ? 2 * (p.observe.maxBytes ?? bounds.domExportBytes) : 0));
+                    op.privateBytes += actionBytes; observation.update(p.observe ? 2 * (p.observe.maxBytes ?? bounds.domExportBytes) : 0);
                     const action = {fingerprint, result: undefined as unknown}; op.actions.set(p.actionId, action);
                     try {
                         const performed = await read();
@@ -420,6 +462,8 @@ export class HotelPrimitives implements PrimitiveExecutor {
                             }
                             performed.observation.after = last;
                         }
+                        // A late completion is uncertain, never an acknowledgment (contract 5a).
+                        checkDeadline(context.deadline, context.signal);
                         action.result = {actionId: performed.actionId, effect: performed.effect, document: performed.document}; return performed;
                     } catch (error) {
                         // A definite preflight rejection remains an error, but its
@@ -427,8 +471,8 @@ export class HotelPrimitives implements PrimitiveExecutor {
                         // this operation until N2 cleanup proves quiescence.
                         if (!(error instanceof PrimitiveError) || ['timeout', 'cancelled', 'document-changed', 'internal-error', 'effect-unknown'].includes(error.code)) { op.unknown = true; throw new PrimitiveError('effect-unknown'); }
                         throw error;
-                    } finally { context.retainPrivateBytes(op.privateBytes); }
-                }));
+                    } finally { observation.release(); }
+                }, context);
                 result = await (command.method === 'sdk.read' || command.method === 'fetch.read' || command.method === 'network.observe' ? bounded(execution, context.deadline, context.signal) : execution);
             }
             const reply = {protocol: 1, requestId: command.requestId, owner: command.owner, method: command.method, ok: true, result};
@@ -506,10 +550,10 @@ export class HotelPrimitives implements PrimitiveExecutor {
         const retained: PrivateUrl = {document: binding.handle.id, value, source, sourceHref:entry?.value.href ?? binding.href,
             ...(p.node ? {node:p.node} : {}), ...(command.method === 'url.transform' ? {stay:structuredClone(p.input)} : {}), ...(redirectInput ? {redirectInput:structuredClone(redirectInput)} : {})};
         const bytes = jsonBytes(retained);
-        context.retainPrivateBytes(op.privateBytes + bytes);
+        this.charge(op, context, bytes);
         const handle = opaqueHandle('private-url');
         try { this.bind(context, handle, binding.tab, binding.handle.id); }
-        catch (error) { context.retainPrivateBytes(op.privateBytes); throw error; }
+        catch (error) { this.charge(op, context); throw error; }
         op.urls.set(handle.id, retained); op.privateBytes += bytes;
         const projection = value.public.filter(v => publicValue(v.value));
         return {document: binding.handle, url: handle, route: value.route, public: projection, complete: projection.length === value.public.length, limit: projection.length === value.public.length ? null : 'bytes'};
@@ -524,7 +568,7 @@ export class HotelPrimitives implements PrimitiveExecutor {
         const {authority: linkAuthority} = workerLookups.navigationGuard(p.recipe, entry);
         if (op.actions.size >= bounds.handlesPerOperation) throw new PrimitiveError('buffer-exhausted');
         const bytes = 2 * jsonBytes(command.params) + 512;
-        context.retainPrivateBytes(op.privateBytes + bytes); op.privateBytes += bytes;
+        this.charge(op, context, bytes); op.privateBytes += bytes;
         const action = {fingerprint:JSON.stringify([command.method,command.params]),result:undefined as unknown};
         op.actions.set(p.actionId,action); entry.consumed = true;
         try {
@@ -588,7 +632,7 @@ export class HotelPrimitives implements PrimitiveExecutor {
                     }
                 }
                 if(!pricingSlot){
-                    const bytes=jsonBytes([binding.href,scope])+512;context.retainPrivateBytes(op.privateBytes+bytes);op.privateBytes+=bytes;
+                    const bytes=jsonBytes([binding.href,scope])+512;this.charge(op,context,bytes);op.privateBytes+=bytes;
                     pricingSlot={href:binding.href,scope,createdAt:Date.now(),expiresAt:Math.min(operationDeadline,command.deadline,Date.now()+pricingCache.maxLifetimeMs),uses:0,pending:false};op.pricingCaches.set(binding.handle.id,pricingSlot);
                 }
                 request.fetch.pricingCache=pricingSlot.selection;request.deadline=Math.min(request.deadline,pricingSlot.expiresAt);
@@ -612,7 +656,9 @@ export class HotelPrimitives implements PrimitiveExecutor {
             const projection: Projection = {publicPaths: rule.publicPaths, privatePaths: [], maxEntries: 8, maxTextLength: 128};
             policy = {source: p.operation, projection, identities: rule.identities, facts: rule.facts};
         }
-        context.retainPrivateBytes(op.privateBytes + (request.fetch?.maxBytes ?? 65536) + 32768);
+        // This request's raw buffer stays reserved until the injection actually settles and its
+        // capture is published or disposed (contract 5a), not merely until its logical deadline.
+        const buffer = this.reserve(op, context, (request.fetch?.maxBytes ?? 65536) + 32768);
         try {
             let response: Awaited<ReturnType<typeof captureHotelRead>>;
             try { response = await this.inject(binding, context, 'MAIN', this.injections.capture[binding.provider], [request], true); }
@@ -648,23 +694,24 @@ export class HotelPrimitives implements PrimitiveExecutor {
             await this.rebase(binding, capture.href, context, 'capture-rebase', {method: command.method, source: request.source});
             if (capture.facts.some(f => f.id === 'http.status' && f.value === 429)) await context.report429();
             const rawBytes = jsonBytes(capture);
-            context.retainPrivateBytes(op.privateBytes + rawBytes);
-            try {
-                const handle = opaqueHandle('private-result');
-                const projected = await projectCapture(capture, policy, p.salt, handle);
-                checkDeadline(context.deadline, context.signal);
-                const redirectInput = workerLookups.retainsInput(policy.source) ? structuredClone(p.input) as Record<string, unknown> : undefined;
-                const bytes = rawBytes + jsonBytes(projected.observation) + (redirectInput ? jsonBytes(redirectInput) : 0);
-                // Our retained copy, N1's capture policy/replay copy and pending frame
-                // share the same operation limit; N1 accounts for its own copies.
-                context.retainPrivateBytes(op.privateBytes + bytes);
-                this.bind(context, handle, binding.tab, binding.handle.id);
-                context.capture(projected.policy);
-                op.captures.set(handle.id, {document: binding.handle.id, source: policy.source, raw: capture, graph: policy.graph, ...(redirectInput ? {redirectInput} : {}), ...projected, bytes});
-                op.privateBytes += bytes;
-                return structuredClone(projected.observation);
-            } catch (error) { context.retainPrivateBytes(op.privateBytes); throw error; }
-        } finally { context.retainPrivateBytes(op.privateBytes); }
+            buffer.update(rawBytes);
+            const handle = opaqueHandle('private-result');
+            const projected = await projectCapture(capture, policy, p.salt, handle);
+            checkDeadline(context.deadline, context.signal);
+            const redirectInput = workerLookups.retainsInput(policy.source) ? structuredClone(p.input) as Record<string, unknown> : undefined;
+            const bytes = rawBytes + jsonBytes(projected.observation) + (redirectInput ? jsonBytes(redirectInput) : 0);
+            // Our retained copy, N1's capture policy/replay copy and pending frame
+            // share the same operation limit; N1 accounts for its own copies.
+            buffer.update(bytes);
+            this.bind(context, handle, binding.tab, binding.handle.id);
+            context.capture(projected.policy);
+            op.captures.set(handle.id, {document: binding.handle.id, source: policy.source, raw: capture, graph: policy.graph, ...(redirectInput ? {redirectInput} : {}), ...projected, bytes});
+            op.privateBytes += bytes; buffer.release();
+            // Contract 5a: if this request is retired before N1 accepts its reply, its
+            // connector owner discards the capture; no client release is needed.
+            context.signal.addEventListener('abort', () => this.discard(op, handle.id, context), {once: true});
+            return structuredClone(projected.observation);
+        } finally { buffer.release(); }
     }
     private async network(command: Command, context: ExecutionContext, binding: DocumentBinding, observer?: Observer): Promise<unknown> {
         const p = command.params as Record<string, any>;
@@ -674,18 +721,18 @@ export class HotelPrimitives implements PrimitiveExecutor {
         const key = observer?.key ?? opaqueHandle('observer').id;
         const operation = this.operation(context), observerBytes = bounds.observations * 65536 + 65536;
         if (command.method === 'network.observe') {
-            context.retainPrivateBytes(operation.privateBytes + observerBytes);
-            try { this.bind(context, handle, binding.tab, binding.handle.id); } catch (error) { context.retainPrivateBytes(operation.privateBytes); throw error; }
+            this.charge(operation, context, observerBytes);
+            try { this.bind(context, handle, binding.tab, binding.handle.id); } catch (error) { this.charge(operation, context); throw error; }
             // Keep intent, key and reservation even when Chrome loses its reply
             // after installing the wrapper. Cleanup still owns that observer.
             this.observers.set(handle.id, {owner: {...context.owner}, document: binding, expiresAt, key, bytes: observerBytes});
             operation.privateBytes += observerBytes;
         }
         let reply;
-        try { reply = await this.inject(binding, context, 'MAIN', this.injections.network[binding.provider], [{action: command.method === 'network.observe' ? 'start' : command.method === 'network.stop' ? 'stop' : 'read', key, href: binding.href, expiresAt}], command.method === 'network.observe'); } catch (error) { context.retainPrivateBytes(operation.privateBytes); throw error; }
-        if (!reply.ok) { context.retainPrivateBytes(operation.privateBytes); throw new PrimitiveError(reply.code); }
+        try { reply = await this.inject(binding, context, 'MAIN', this.injections.network[binding.provider], [{action: command.method === 'network.observe' ? 'start' : command.method === 'network.stop' ? 'stop' : 'read', key, href: binding.href, expiresAt}], command.method === 'network.observe'); } catch (error) { this.charge(operation, context); throw error; }
+        if (!reply.ok) { this.charge(operation, context); throw new PrimitiveError(reply.code); }
         if (command.method === 'network.observe') return {observer: handle, expiresAt};
-        if (command.method === 'network.stop') { this.observers.delete(handle.id); operation.privateBytes -= observer!.bytes; context.retainPrivateBytes(operation.privateBytes); return {acknowledged: true}; }
+        if (command.method === 'network.stop') { this.observers.delete(handle.id); operation.privateBytes -= observer!.bytes; this.charge(operation, context); return {acknowledged: true}; }
         return reply.result;
     }
     /** Trusted composition hook, only after N2.end has confirmed closure of all
@@ -701,7 +748,9 @@ export class HotelPrimitives implements PrimitiveExecutor {
     /** True only on positive evidence: the tab shows a different document, or is confirmed missing. */
     private async replaced(tabId: number, documentId: string, deadline: number): Promise<boolean> {
         try {
-            const current = await bounded(this.api.scripting.executeScript({target: {tabId, frameIds: [0]}, injectImmediately: true, world: 'ISOLATED', func: this.injections.probes.pin, args: ['']}), deadline);
+            // Never start a probe after the cleanup deadline or beside an unsettled injection on this tab.
+            if (Date.now() >= deadline || this.inflight.get(tabId)?.size) throw new PrimitiveError('timeout');
+            const current = await bounded(this.track(tabId, this.api.scripting.executeScript({target: {tabId, frameIds: [0]}, injectImmediately: true, world: 'ISOLATED', func: this.injections.probes.pin, args: ['']})), deadline);
             return typeof current[0]?.documentId === 'string' && current[0].documentId !== documentId;
         } catch {
             // Positive evidence only: a confirmed missing tab. Timeout or any other failure is unconfirmed.
@@ -720,7 +769,6 @@ export class HotelPrimitives implements PrimitiveExecutor {
             // (or N2 confirms the tab closed, through confirmClosedTabs).
             for (const tabId of touched ?? []) await bounded(Promise.allSettled([...(this.inflight.get(tabId) ?? [])]), waitEnd);
             if (!state) { this.touched.delete(key); return true; }
-            await bounded(state.capturesSerial.catch(() => {}), waitEnd);
             for (const binding of this.documents.values()) if (ownerKey(binding.owner) === key) {
                 const queue = this.queues.get(binding.tabId); if (queue) await bounded(queue.catch(() => {}), waitEnd);
                 await bounded(Promise.allSettled([...(this.inflight.get(binding.tabId) ?? [])]), waitEnd);
@@ -728,7 +776,7 @@ export class HotelPrimitives implements PrimitiveExecutor {
                     // Observers self-expire. Failed stop must wait for expiry before
                     // cleanup can claim quiescence; a new worker cannot reclaim it.
                     if (Date.now() < observer.expiresAt) {
-                        const response = await bounded(this.api.scripting.executeScript({target: {tabId: binding.tabId, documentIds: [binding.chromeDocument]}, injectImmediately: true, world: 'MAIN', func: this.injections.network[binding.provider], args: [{action: 'stop', key: observer.key, href: binding.href, expiresAt: observer.expiresAt}]}), deadline);
+                        const response = await bounded(this.track(binding.tabId, this.api.scripting.executeScript({target: {tabId: binding.tabId, documentIds: [binding.chromeDocument]}, injectImmediately: true, world: 'MAIN', func: this.injections.network[binding.provider], args: [{action: 'stop', key: observer.key, href: binding.href, expiresAt: observer.expiresAt}]})), deadline);
                         if (!response[0]?.result?.ok) return false;
                     }
                     this.observers.delete(id);
@@ -736,7 +784,7 @@ export class HotelPrimitives implements PrimitiveExecutor {
                 // Observed live: a document the tab has since navigated away from no longer exists;
                 // Chrome rejects the release. Only a document the tab verifiably no longer shows (or a
                 // closed tab) holds no pin; any other rejection stays unconfirmed.
-                const released = await bounded(this.api.scripting.executeScript({target: {tabId: binding.tabId, documentIds: [binding.chromeDocument]}, injectImmediately: true, world: 'ISOLATED', func: this.injections.document[binding.provider], args: [{operation: 'release', owner: key, document: binding.handle, href: binding.href, origin: origins[binding.provider], deadline, params: {}, maxNodes: bounds.domDefaultNodes, maxRows: bounds.documentRows, maxBytes: bounds.domExportBytes}]}), deadline).catch(async (error: unknown) => { if (await this.replaced(binding.tabId, binding.chromeDocument, deadline)) return []; throw error; });
+                const released = await bounded(this.track(binding.tabId, this.api.scripting.executeScript({target: {tabId: binding.tabId, documentIds: [binding.chromeDocument]}, injectImmediately: true, world: 'ISOLATED', func: this.injections.document[binding.provider], args: [{operation: 'release', owner: key, document: binding.handle, href: binding.href, origin: origins[binding.provider], deadline, params: {}, maxNodes: bounds.domDefaultNodes, maxRows: bounds.documentRows, maxBytes: bounds.domExportBytes}]})), deadline).catch(async (error: unknown) => { if (await this.replaced(binding.tabId, binding.chromeDocument, deadline)) return []; throw error; });
                 if (released.length && !released[0]?.result?.ok) return false;
                 if (!state.unknown) this.documents.delete(binding.handle.id);
             }

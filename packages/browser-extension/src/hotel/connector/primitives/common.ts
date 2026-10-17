@@ -22,21 +22,32 @@ export function checkDeadline(deadline: number, signal?: AbortSignal): void {
     if (signal?.aborted) throw new PrimitiveError('cancelled');
     if (Date.now() >= deadline) throw new PrimitiveError('timeout');
 }
+/** Await `work` until `deadline` or `signal` (contract 5a). `work` is subscribed before any
+ * check, so an already-rejected or later-rejecting execution is always handled, even when
+ * this call refuses at once (EXEC-RACE). The deadline and signal are checked again after the
+ * race: a delayed timer callback never turns a late result into success. Nothing here
+ * cancels `work`; its physical settlement is the caller's tracked concern. */
 export async function bounded<T>(work: Promise<T>, deadline: number, signal?: AbortSignal): Promise<T> {
+    const subscribed = Promise.resolve(work);
+    void subscribed.catch(() => {});
     checkDeadline(deadline, signal);
     let timer: ReturnType<typeof setTimeout> | undefined;
     let abort = () => {};
     try {
-        return await Promise.race([work, new Promise<never>((_, reject) => {
+        const value = await Promise.race([subscribed, new Promise<never>((_, reject) => {
             timer = setTimeout(() => reject(new PrimitiveError('timeout')), Math.max(0, deadline - Date.now()));
             abort = () => reject(new PrimitiveError('cancelled'));
             signal?.addEventListener('abort', abort, {once: true});
             if (signal?.aborted) abort();
         })]);
+        checkDeadline(deadline, signal);
+        return value;
     } finally { clearTimeout(timer); signal?.removeEventListener('abort', abort); }
 }
+/** A bounded wait: the timer is started (and so subscribed) before bounded() checks anything. */
 export async function pause(ms: number, deadline: number, signal?: AbortSignal): Promise<void> {
     let timer: ReturnType<typeof setTimeout> | undefined;
-    try { await bounded(new Promise<void>(resolve => { timer = setTimeout(resolve, ms); }), deadline, signal); }
+    const elapsed = new Promise<void>(resolve => { timer = setTimeout(resolve, ms); });
+    try { await bounded(elapsed, deadline, signal); }
     finally { clearTimeout(timer); }
 }
