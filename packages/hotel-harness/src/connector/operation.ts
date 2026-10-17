@@ -263,11 +263,18 @@ export class LocalHotelOperation {
         permit?.release(this);
     }
     /** The single native delivery for the reserved ticket. `start` returns the credential
-     * client's accessor promise; the permit is released only after it settles. No state
-     * transaction of this operation runs under the permit meanwhile. */
+     * client's accessor promise; the permit is released only after it settles. Launch joins this
+     * operation's transaction chain: transactions already in flight finish (and release their
+     * file lock) first, and later ones are refused before any lock attempt while it runs.
+     * Cancellation, deadline and permit lifetime are rechecked at the launch boundary. */
     nativeDelivery<T>(ticketId: string, start: () => Promise<T>): Promise<T> {
         if (!this.permit || !this.reserved || this.reserved !== ticketId) throw new ConnectorError('effect-unknown');
-        return this.permit.native(this, start);
+        let run!: Promise<T>;
+        return this.serial(async () => {
+            this.check();
+            if (!this.permit || this.reserved !== ticketId) throw new ConnectorError('effect-unknown');
+            run = this.permit.native(this, start);
+        }).then(() => run);
     }
     /** Durably reserves this operation's one saved-password attempt under the
      * target lock, after credential admission and before any dispatch. The timestamp never

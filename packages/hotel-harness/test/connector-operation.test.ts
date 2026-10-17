@@ -430,3 +430,34 @@ test('2.8.1 independent default fixtures have independent admission endpoints', 
         await other.close();
     } finally {op.releaseCredential(); await op.close(true);}
 });
+
+for (const source of ['hilton', 'ihg', 'marriott'] as const) test(`2.8.1 ${source} native launch waits for an in-flight transaction of its operation to release the real target lock`, async t => {
+    const port = await freePort(), f = await localFixture(t, source, {port, realLocks: true}), op = await f.open();
+    const target = source === 'hilton' ? 'transport' : 'personal';
+    const locked = f.sessions.locked.bind(f.sessions);
+    let armed = false, held!: () => void, resume!: () => void;
+    const inLock = new Promise<void>(resolve => {held = resolve;}), gate = new Promise<void>(resolve => {resume = resolve;});
+    // Barrier: pause the next state transaction while it holds the real target lock.
+    f.sessions.locked = (async (...[lockSource, lockProfile, work]: Parameters<typeof locked>) => locked(lockSource, lockProfile, async directory => {
+        if (armed && lockSource === source) {armed = false; held(); await gate;}
+        return work(directory);
+    })) as typeof f.sessions.locked;
+    try {
+        await op.admitCredential();
+        const id = randomHex();
+        await op.reserveAttempt({ticket: {kind: 'credential-ticket', id}} as never);
+        armed = true;
+        const overlapping = op.revalidate();
+        await inLock;
+        let launched = false;
+        // The stand-in accessor takes the same real, fail-fast target lock at launch.
+        const native = op.nativeDelivery(id, () => {launched = true; return locked(source, target, async () => 'failed');});
+        await new Promise(resolve => setTimeout(resolve, 200));
+        assert.equal(launched, false, 'no launch while an earlier transaction holds the target lock');
+        resume();
+        await overlapping;
+        assert.equal(await native, 'failed', 'never PROFILE_BUSY from self-contention');
+        assert.equal(launched, true);
+        op.releaseCredential();
+    } finally {resume(); await op.close(true);}
+});
