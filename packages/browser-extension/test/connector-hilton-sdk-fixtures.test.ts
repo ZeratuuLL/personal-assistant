@@ -16,11 +16,17 @@ const captureSource=bundledPrimitiveRecords.find(r=>r.kind==='capture')!.text;
 const capture=new Function('return ('+captureSource+')')() as (request:any)=>Promise<any>;
 const documentSource=bundledPrimitiveRecords.find(r=>r.kind==='document')!.text;
 const seen=new WeakSet(),hash=(x:string)=>createHash('sha256').update(salt+'\0'+x).digest('hex');let sdk=0,shapeCalls=0;
+// 2.10.1b (plan change 9): the connector's Hilton login facts are usable at readyState
+// `interactive`; the legacy oracle still gates on `complete`. An interactive replay must equal
+// the same document probed at `complete`, and only that legacy gate assertion is replaced.
+const usableAtInteractive=new WeakMap<object,object>();
 const answer=(state:string,stage?:string,identity?:string)=>{const r={state,...(stage?{stage}:{}),...(identity?{identity}:{})};seen.add(r);return r};
-const driver:FixtureDriver={names:['hiltonPage','hiltonLoginShape'],assertions:original=>new Proxy(original,{get(target,key){if(key==='deepEqual')return(actual:any,expected:any,...rest:any[])=>target.deepEqual(actual,seen.has(actual)&&expected?.identity?{...expected,identity:hash(expected.identity)}:expected,...rest);return Reflect.get(target,key)}}),dispatch(name,args,context,dom,original,input){
+const driver:FixtureDriver={names:['hiltonPage','hiltonLoginShape'],assertions:original=>new Proxy(original,{get(target,key){if(key==='deepEqual')return(actual:any,expected:any,...rest:any[])=>{if(usableAtInteractive.has(actual)){target.deepEqual(expected,{shape:'none',submit:'none',settled:false},'2.10.1b: only the legacy readyState gate diverges');expected=usableAtInteractive.get(actual)}return target.deepEqual(actual,seen.has(actual)&&expected?.identity?{...expected,identity:hash(expected.identity)}:expected,...rest)};return Reflect.get(target,key)}}),dispatch(name,args,context,dom,original,input){
  if(name==='hiltonLoginShape'){
   shapeCalls++;assert.ok(dom);const kernel=new Function('return ('+documentSource+')')(),document={kind:'document',id:'1'.repeat(32)},base={document,owner:'test',href:dom.window.location.href,origin:'https://www.hilton.com',deadline:Date.now()+30000,maxNodes:bounds.domDefaultNodes,maxRows:bounds.documentRows,maxBytes:bounds.domExportBytes};
-  assert.equal(kernel({...base,operation:'pin',params:{}}).ok,true);const out=kernel({...base,operation:'document.probe',params:{facts:['login.shape','login.submit','login.settled']}});assert.equal(out.ok,true);assert.equal(out.result.complete,true);kernel({...base,operation:'release',params:{}});const f=(id:string)=>out.result.facts.find((f:any)=>f.id===id).value;return {shape:f('login.shape')==='denied'?'access-denied':f('login.shape'),submit:f('login.submit'),settled:f('login.settled')==='true'};
+  const probe=()=>{assert.equal(kernel({...base,operation:'pin',params:{}}).ok,true);const out=kernel({...base,operation:'document.probe',params:{facts:['login.shape','login.submit','login.settled']}});assert.equal(out.ok,true);assert.equal(out.result.complete,true);kernel({...base,operation:'release',params:{}});const f=(id:string)=>out.result.facts.find((f:any)=>f.id===id).value;return {shape:f('login.shape')==='denied'?'access-denied':f('login.shape'),submit:f('login.submit'),settled:f('login.settled')==='true'};};
+  const result=probe();if(dom.window.document.readyState!=='interactive')return result;
+  Object.defineProperty(dom.window.document,'readyState',{value:'complete',configurable:true});const complete=probe();assert.deepEqual(result,complete,'interactive equals complete');usableAtInteractive.set(result,complete);return result;
  }
  sdk++;assert.ok(input);assert.equal(input.binding,'inspect');const options=input.args[1]??{},originalDocument=globalThis.document;
  const bridge=new JSDOM('<!doctype html><html><head></head><body></body></html>');const doc=bridge.window.document;
