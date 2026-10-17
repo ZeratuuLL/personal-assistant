@@ -45,27 +45,34 @@ export async function compareHotels(request:HotelComparisonRequest,options:{head
  const plannedStays=expandStays(request.stays);
  const queries=plannedStays.flatMap(stay=>request.targets.map(target=>{const paymentPlan=comparisonPaymentPlan(target.source,request.payments);return {query:{...target,...stay,destination:request.destination,occupancy:structuredClone(request.occupancy),currency:request.currency,payments:paymentPlan.attempted.length?[...paymentPlan.attempted]:[...paymentPlan.requested]} as HotelQuery,paymentPlan};}));
  queries.forEach(entry=>validateQuery(entry.query));
- const outcomes:HotelComparisonOutcome[]=[];
- const stopped=new Map<string,{code:string;message:string;checkIn:string;checkOut:string}>();
- const attempted=new Map<string,{checkIn:string;checkOut:string}>();
- const invocations=new Map<string,InvocationAuth>();
+ const slots=new Array<HotelComparisonOutcome|undefined>(queries.length);
+ const ran=new Set<number>();
  // Only dated parsing/network errors may leave a later independent date useful.
  // Access, account, setup, cancellation and unsupported capabilities are terminal
  // for this provider in this comparison: never repeat password/mode recovery.
  const mayContinue=new Set(['NETWORK_ERROR','SITE_CHANGED']);
- // Sequential operations preserve the selected profile's lock/session lifecycle.
- for(const entry of queries){
-  const {query,paymentPlan}=entry;
-  if(!paymentPlan.attempted.length){outcomes.push({query,status:'unsupported',paymentPlan,reason:{code:'PAYMENT_UNSUPPORTED',message:new HotelError('PAYMENT_UNSUPPORTED').message}});continue;}
-  const key=query.source+'/'+query.profile,blocked=stopped.get(key);
-  if(blocked){outcomes.push({query,status:'not-run',paymentPlan,reason:{code:blocked.code,message:blocked.message},blockedBy:{checkIn:blocked.checkIn,checkOut:blocked.checkOut}});continue;}
-  attempted.set(query.checkIn+'/'+query.checkOut,{checkIn:query.checkIn,checkOut:query.checkOut});
-  // Each provider validates its own native distance evidence independently.
-  const criteria=request.criteria;
-  const invocation=invocations.get(key)??new InvocationAuth();invocations.set(key,invocation);
-  try{outcomes.push({query,status:'success',paymentPlan,result:await search(query,{...criteria,...options,invocation})});}
-  catch(error){const safe=withConnectorStep(error instanceof HotelError?error:new HotelError('BROWSER_ERROR'));outcomes.push({query,status:'error',paymentPlan,error:{code:safe.code,message:safe.message,step:validatedAccountStep(safe.step)}});if(query.source==='hilton'||!mayContinue.has(safe.code))stopped.set(key,{code:safe.code,message:safe.message,checkIn:query.checkIn,checkOut:query.checkOut});}
- }
+ // One queue per source/profile, in original stay-major order. Distinct sources run concurrently;
+ // stays within a source stay sequential to preserve that profile's lock/session lifecycle.
+ const queues=new Map<string,number[]>();
+ queries.forEach((entry,index)=>{const key=entry.query.source+'/'+entry.query.profile;const queue=queues.get(key);if(queue)queue.push(index);else queues.set(key,[index]);});
+ const runQueue=async(key:string,indices:number[])=>{
+  let blocked:{code:string;message:string;checkIn:string;checkOut:string}|undefined;
+  const invocation=new InvocationAuth();
+  for(const index of indices){
+   const {query,paymentPlan}=queries[index]!;
+   if(!paymentPlan.attempted.length){slots[index]={query,status:'unsupported',paymentPlan,reason:{code:'PAYMENT_UNSUPPORTED',message:new HotelError('PAYMENT_UNSUPPORTED').message}};continue;}
+   if(blocked){slots[index]={query,status:'not-run',paymentPlan,reason:{code:blocked.code,message:blocked.message},blockedBy:{checkIn:blocked.checkIn,checkOut:blocked.checkOut}};continue;}
+   ran.add(index);
+   // Each provider validates its own native distance evidence independently.
+   const criteria=request.criteria;
+   try{slots[index]={query,status:'success',paymentPlan,result:await search(query,{...criteria,...options,invocation})};}
+   catch(error){const safe=withConnectorStep(error instanceof HotelError?error:new HotelError('BROWSER_ERROR'));slots[index]={query,status:'error',paymentPlan,error:{code:safe.code,message:safe.message,step:validatedAccountStep(safe.step)}};if(query.source==='hilton'||!mayContinue.has(safe.code))blocked={code:safe.code,message:safe.message,checkIn:query.checkIn,checkOut:query.checkOut};}
+  }
+ };
+ await Promise.all([...queues].map(([key,indices])=>runQueue(key,indices)));
+ const outcomes=slots as HotelComparisonOutcome[];
+ const attempted=new Map<string,{checkIn:string;checkOut:string}>();
+ queries.forEach((entry,index)=>{if(ran.has(index))attempted.set(entry.query.checkIn+'/'+entry.query.checkOut,{checkIn:entry.query.checkIn,checkOut:entry.query.checkOut});});
  const paymentSummary=request.targets.map(target=>{const plan=comparisonPaymentPlan(target.source,request.payments);return `${target.source} attempted ${plan.attempted.join(', ')||'none'}${plan.unsupported.length?`; unsupported ${plan.unsupported.join(', ')}`:''}`;}).join('; ');
  const distanceProviders=request.targets.map(target=>target.source);
  const defaults=[...new Set(request.targets.map(target=>distanceScanPolicies[target.source].defaultMaxDistanceKm))];
