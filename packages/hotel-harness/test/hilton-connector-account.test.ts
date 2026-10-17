@@ -64,7 +64,7 @@ test('each inspection releases every result it read: classification is the last 
         await assert.rejects(op.call('private.prove', {result: released[0]}), (error: unknown) => error instanceof ConnectorError && error.code === 'ownership-mismatch');
     } finally { await driver.settle(op); op.close(); }
 });
-test('a release failure ends the proof instead of becoming another pending poll; an inspection failure is kept over its cleanup failure', async () => {
+test('a release failure ends the proof instead of becoming another pending poll; cleanup failure remains visible even after an inspection failure', async () => {
     const failing = (scenario: Scenario, fail: (method: string, params: any) => string | undefined) => {
         const op = new FixtureOperation(scenario), call = op.call.bind(op);
         op.call = (async (method: any, params: any, options: any) => { const code = fail(method, params); if (code) { op.calls.push({method, params}); throw new ConnectorError(code as never); } return call(method, params, options); }) as typeof op.call;
@@ -75,8 +75,8 @@ test('a release failure ends the proof instead of becoming another pending poll;
     assert.equal(release.calls.filter(c => c.method === 'sdk.read' && c.params.operation === 'hilton.session').length, 1, 'no further poll');
     release.close();
     const both = failing({native: true}, (method, params) => method === 'private.release' ? 'internal-error' : method === 'fetch.read' && params.endpoint === 'hilton.guest' ? 'cancelled' : undefined);
-    await assert.rejects(new HiltonAccountDriver(quick).prove(both, salt), (error: unknown) => error instanceof ConnectorError && error.code === 'cancelled');
-    assert.ok(both.calls.some(c => c.method === 'private.release'), 'cleanup was attempted');
+    await assert.rejects(new HiltonAccountDriver(quick).prove(both, salt), (error: unknown) => error instanceof ConnectorError && error.code === 'internal-error');
+    assert.equal(both.calls.filter(c => c.method === 'private.release').length, 3, 'every delivered capture gets a release attempt despite the failures');
     both.close();
 });
 test('the pending pause doubles from 150 ms to 1.5 s, resets for each proof and is clamped to the window end', async t => {

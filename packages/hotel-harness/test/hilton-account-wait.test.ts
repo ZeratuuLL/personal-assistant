@@ -6,7 +6,8 @@
 import assert from 'node:assert/strict';
 import test, {type TestContext} from 'node:test';
 import {ConnectorError} from '../src/connector/client.js';
-import type {CredentialRecovery} from '../src/connector/recovery.js';
+import {HotelRecoveryPolicy, type CredentialRecovery} from '../src/connector/recovery.js';
+import type {LocalHotelOperation} from '../src/connector/operation.js';
 import {verifyAccount} from '../src/providers/connector-run.js';
 import {hiltonMethods} from '../src/providers/hilton/account.js';
 import {delay, HiltonAccountDriver} from '../src/providers/hilton/connector-account.js';
@@ -204,12 +205,14 @@ test('deadlines: a proof window shorter than the completeness bound ends the wai
     assert.match(driver.trace.step()!, /^hilton-account-initial-expired-/);
     balanced(h);
 });
-test('deadlines: expiry during a read discards the candidate; delivered results are released', async t => {
+test('deadlines: a rejected SDK read stays terminal at phase expiry; delivered results are released', async t => {
     let reads = 0;
     const h = await hiltonTransport(t, {onPage: win => win.eval(signedOutSdk),
         scriptDelayMs: script => script.world === 'MAIN' && JSON.stringify(script.args).includes('hilton.session') && ++reads === 2 ? 4000 : 0});
     const started = Date.now();
-    assert.equal(await outcome(new HiltonAccountDriver({windowMs: 3000, pause: capped}), h.op), 'unavailable');
+    const result = await outcome(new HiltonAccountDriver({windowMs: 3000, pause: capped}), h.op);
+    assert.ok(result instanceof ConnectorError && result.code === 'timeout', String(result));
+    assert.equal(h.calls.filter(call => call.method === 'sdk.read' && call.code === 'timeout').length, 1, 'a rejected SDK read is not a readiness timeout');
     // The read was clamped to the window; the releases then queue behind the 4 s in-flight injection (the honest tail).
     assert.ok(Date.now() - started < 3000 + 4000 + 1000, 'the proof ended with the window plus the in-flight tail');
     bounded(h, started + 3000);
@@ -242,7 +245,10 @@ test('deadlines: operation expiry and cancellation stay terminal, also during th
     const cancelling = await hiltonTransport(t, {held: () => true, onPage: win => win.eval(signedOutSdk)});
     const op = wrap(cancelling.op, {before: (method, params) => { if (method === 'tab.wait' && params.ready === 'complete') setTimeout(() => cancelling.controller.abort(), 200); }});
     const cancelled = await outcome(new HiltonAccountDriver({pause: capped}), op);
-    assert.ok(cancelled instanceof ConnectorError && cancelled.code === 'cancelled', String(cancelled));
+    const cleanupFailure = cancelling.calls.find(call => call.method === 'private.release' && call.code);
+    const readFailure = cancelling.calls.find(call => call.method === 'tab.wait' && call.code);
+    assert.ok(cancelled instanceof ConnectorError && cancelled.code === (cleanupFailure?.code ?? readFailure?.code ?? 'cancelled'), String(cancelled));
+    assert.equal(cancelling.controller.signal.aborted, true, 'cancellation occurred; an observed failure is retained with it');
     balanced(cancelling);
 });
 
@@ -502,18 +508,20 @@ for (const skewed of [true, false]) {
 
 // ---- Re-review 3: one total precedence for parallel and settled outcomes (table-driven) ----
 
-const sdkKinds = ['ownership', 'origin', 'refusal', 'network', 'scripting', 'replaced', 'authenticated', 'none'] as const;
+const sdkKinds = ['ownership', 'origin', 'refusal', 'site', 'network', 'scripting', 'replaced', 'authenticated', 'none'] as const;
 const probeKinds = ['ownership', 'denied', 'challenge', 'network', 'scripting', 'none'] as const;
 type Kind = typeof sdkKinds[number] | typeof probeKinds[number] | 'expiry';
 /** Rank and expected proof result of each outcome, in the agreed order. */
 const ranked: Record<Exclude<Kind, 'none'>, {rank: number; result: string}> = {
     ownership: {rank: 1, result: 'ownership-mismatch'}, origin: {rank: 1, result: 'SITE_CHANGED'}, refusal: {rank: 1, result: 'ACCESS_DENIED'},
     denied: {rank: 1, result: 'ACCESS_DENIED'}, challenge: {rank: 1, result: 'VERIFICATION_REQUIRED'}, network: {rank: 3, result: 'NETWORK_ERROR'},
+    site: {rank: 2, result: 'SITE_CHANGED'},
     scripting: {rank: 4, result: 'unavailable'}, replaced: {rank: 4, result: 'unavailable'}, expiry: {rank: 5, result: 'unavailable'}, authenticated: {rank: 6, result: 'authenticated'},
 };
 const expected = (kinds: Kind[]) => {
     let best: {rank: number; result: string} | undefined;
-    for (const kind of kinds) if (kind !== 'none' && (!best || ranked[kind].rank < best.rank)) best = ranked[kind];
+    const stops = kinds.filter(kind => ['ownership', 'origin', 'refusal', 'denied', 'site', 'network'].includes(kind));
+    for (const kind of (stops.length ? stops : kinds)) if (kind !== 'none' && (!best || ranked[kind].rank < best.rank)) best = ranked[kind];
     return best?.result ?? 'unavailable';
 };
 const loginApp = (win: any) => { win.document.title = 'Hilton Honors Login'; win.document.body.insertAdjacentHTML('beforeend', '<script id="app-shell" type="application/json"></script><script id="__NEXT_DATA__" type="application/json">{}</script><button type="button">Sign In</button>'); };
@@ -540,6 +548,7 @@ async function pair(t: TestContext, sdk: typeof sdkKinds[number], probe: typeof 
                 if (sdk === 'authenticated') win.eval(signedInSdk());
                 const value: any = await fixture.call(method as any, params, options);
                 if (sdk === 'refusal') setFact(value.facts, 'page.refusal', 'true');
+                if (sdk === 'site') setFact(value.facts, 'sdk.error-phase', 'method-before');
                 // The authenticated observation is this read's alone: later inspections see the login app again.
                 if (sdk === 'authenticated') delete win.authClient;
                 await late('sdk');
@@ -560,7 +569,26 @@ async function pair(t: TestContext, sdk: typeof sdkKinds[number], probe: typeof 
         }) as HiltonOperation['call'],
     };
     const driver = new HiltonAccountDriver({windowMs: 4600, pause: async ms => { advance(ms); }});
-    const result = await driver.prove(op, salt).then(value => value.status, (error: any) => error.code ?? String(error));
+    let result: string = 'unobserved';
+    const prove = driver.prove.bind(driver), counts = {saved: 0, reservations: 0, human: 0};
+    driver.prove = async (operation, salt) => {
+        try { const value = await prove(operation, salt); result = value.status; return value; }
+        catch (error: any) { result = error.code ?? String(error); throw error; }
+    };
+    const local = Object.assign(Object.create(op), {
+        purpose: 'authentication', snapshot: {source: 'hilton'},
+        outsideLocks: (fn: () => unknown) => fn(),
+        reserveAttempt: async () => { counts.reservations++; },
+        waitForHuman: async () => { counts.human++; throw new Error('SYNTHETIC_HUMAN_STOP'); },
+    }) as LocalHotelOperation;
+    await new HotelRecoveryPolicy(local, driver, {
+        invoke: async () => { counts.saved++; throw new Error('SYNTHETIC_SAVED_STOP'); }, receipts: {} as never,
+    }).run(async () => { throw new Error('SYNTHETIC_WORK_STOP'); }).catch(() => {});
+    const want = expected([sdk, probe, ...(expiry ? ['expiry' as const] : [])]);
+    if (!['unavailable', 'authenticated', 'VERIFICATION_REQUIRED'].includes(want))
+        assert.deepEqual(counts, {saved: 0, reservations: 0, human: 0}, 'every terminal pair forbids both recovery layers');
+    if (['ownership', 'origin', 'refusal', 'site', 'network'].includes(sdk) || ['ownership', 'denied', 'challenge', 'network'].includes(probe))
+        assert.deepEqual([counts.saved, counts.reservations], [0, 0], 'any observed stop forbids saved recovery');
     const delivered = fixture.calls.filter(call => call.method === 'sdk.read' || call.method === 'fetch.read').length;
     assert.equal(fixture.calls.filter(call => call.method === 'private.release').length, delivered, 'captures are always released');
     assert.equal(sessions >= 2 && probed, true, 'the login sample ran its pair');
