@@ -205,11 +205,12 @@ test('genuine positive and negative SDK outcomes are retained; an unfinished or 
     const loading = await prove({held: () => true, onPage: win => win.eval(signedOutSdk)});
     assert.equal(loading.status, 'unavailable');
     assert.match(loading.driver.trace.step()!, /^hilton-account-initial-expired-stage-sdk-false-document-incomplete-document-interactive-polls-\d+$/);
-    const empty = await prove({});
-    assert.equal(empty.status, 'unavailable');
-    // The 1.5 s window ends at a phase edge: either between polls (native config still pending) or with the last bounded
-    // readiness call clamped to the remaining time (tab.wait timeout while the inspection was interrupted). Both are unknown.
-    assert.match(empty.driver.trace.step()!, /^hilton-account-initial-expired(-stage-native-config-pending-document-complete|-at-tab-wait-code-timeout-stage-document-changing-document-complete)-polls-\d+$/);
+    // Deterministic window end: the injected pause outlasts the whole window, so the single inspection (all bounded
+    // calls) completes long before the end and the window always ends inside the pause, never inside a bounded call.
+    const emptyDriver = new HiltonAccountDriver({...short, windowMs: 3000, documentCompleteMs: 3000, pause: (_ms, signal) => delay(3200, signal)});
+    const empty = await outcome(emptyDriver, (await hiltonChrome(t, {})).op);
+    assert.equal(empty, 'unavailable');
+    assert.match(emptyDriver.trace.step()!, /^hilton-account-initial-expired-stage-native-config-pending-document-complete-polls-1$/);
 });
 test('a cached sign-in tab that is still loading is not a credential document until Chrome reports it complete', async t => {
     const form = '<script id="__NEXT_DATA__" type="application/json">{}</script><form><input type="text" name="username"><input type="password" name="password"><button type="submit">Sign In</button></form>';
