@@ -73,7 +73,7 @@ export class LocalHotelState {
         validate(source, profile);
         assertExternalHotelState(sessions.root);
     }
-    private async transaction<T>(work: (directory: string, current: LocalStateSnapshot) => T, admission: StateAdmission = {}): Promise<T> {
+    private async transaction<T>(work: (directory: string, current: LocalStateSnapshot) => T, admission: StateAdmission = {}, established = false): Promise<T> {
         assertExternalHotelState(this.sessions.root);
         // The owning operation's permit: no transaction (not even a lock attempt) while its
         // accessor runs and holds the native locks.
@@ -89,7 +89,8 @@ export class LocalHotelState {
         // rereads and compares that exact selection. Drift is terminal, never a switch of endpoint.
         const directory = this.sessions.ensure('hilton', this.profile);
         const {connection} = hilton.readHotelProfileConnection(directory, this.profile);
-        const provisional = await readConnectorDiscovery(hilton.hotelConnectionRoot(directory));
+        // Against an established snapshot, a pair that no longer authenticates is drift.
+        const provisional = await readConnectorDiscovery(hilton.hotelConnectionRoot(directory)).catch(error => {throw established ? new HotelError('PROFILE_MISMATCH') : error;});
         if (!isDeepStrictEqual(provisional.connection, connection)) throw new HotelError('PROFILE_MISMATCH');
         const port = provisional.discovery.credentialPort;
         const own = admission.permit, owner = own?.owner ?? {};
@@ -130,7 +131,7 @@ export class LocalHotelState {
     }
     snapshot(admission?: StateAdmission): Promise<LocalStateSnapshot> { return this.transaction((_directory, current) => current, admission); }
     async revalidate(expected: LocalStateSnapshot, admission?: StateAdmission): Promise<void> {
-        await this.transaction((_directory, current) => this.same(current, expected), admission);
+        await this.transaction((_directory, current) => this.same(current, expected), admission, true);
     }
     private same(current: LocalStateSnapshot, expected: LocalStateSnapshot): void {
         if (!isDeepStrictEqual(current, expected)) throw new HotelError('PROFILE_MISMATCH');
@@ -146,6 +147,6 @@ export class LocalHotelState {
             const reservation = attempts.reserveAuthAttempt(directory, this.source, this.profile, current.attempt, attemptId);
             if (reservation.status !== 'reserved') throw new HotelError('PROFILE_MISMATCH');
             return this.read(directory, current.transportProfile, current.route);
-        }, admission);
+        }, admission, true);
     }
 }
