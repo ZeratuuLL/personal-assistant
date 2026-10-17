@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import {execFileSync, spawn} from 'node:child_process';
+import {createHash} from 'node:crypto';
 import {build} from 'esbuild';
 import {fixture, command, hello} from '../../browser-extension/test/fixtures/hotel-connector-transport.js';
 import {HotelCredentialChannel} from '../../browser-extension/src/hotel/connector/credentials/channel.js';
@@ -14,11 +15,14 @@ import {randomHex} from '../../browser-extension/src/hotel/connector/transport/w
 import {fileIdentityStore, publishDispatch, receiptAccess} from '../src/hotel-credential-channel/store.js';
 import {ReceiptConsumer} from '../../hotel-harness/src/connector/receipts.js';
 import {paired, identityStore, ticket as newTicket} from './fixtures/hotel-channel.js';
-import {hiltonState} from '../../hotel-state/src/hilton.js';
+import {authAttemptState} from '../../hotel-state/src/auth-attempt.js';
 
 // macOS's unchanged native accessor has a macOS-only signed-bundle ABI. Other
 // platforms must run this gate on macOS; they cannot claim native acceptance.
-test('G6 unchanged native accessor ABI runs the signed submission worker and N4 consumes its mechanical receipt', {skip: process.platform !== 'darwin', timeout: 90000}, async t => {
+// The second invocation replaces only the worker bundle with a compatibly re-sealed copy and
+// runs it through the same, unrebuilt test accessor bytes (3.7). Ad-hoc signing here does not
+// establish certificate-backed signer continuity; that is keychain-acceptance.sh's real check.
+test('G6 unchanged native accessor ABI runs the signed submission worker, then a replaced compatible worker, and N4 consumes each mechanical receipt', {skip: process.platform !== 'darwin', timeout: 90000}, async t => {
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'hotel-n5-native-')));
     t.after(() => fs.rmSync(root, {recursive: true, force: true}));
     const home = path.join(root, 'home'), device = path.join(home, 'Library', 'Application Support', 'Personal Assistant');
@@ -40,8 +44,6 @@ test('G6 unchanged native accessor ABI runs the signed submission worker and N4 
     const p = await paired(f.discovery.installationId); store.identity = p.connector.identity; store.pin = p.connector.pin;
     await fileIdentityStore(pinDirectory).writeIdentity(p.w.local); await fileIdentityStore(pinDirectory).writePin(p.worker.pin!);
     for (const name of ['connection.json', 'hotels-connector-v1.json']) fs.copyFileSync(path.join(f.root, name), path.join(bridge, name));
-    const binding = {version: 1 as const, source: 'hilton' as const, profile: 'fixture', extensionId: f.connection.extensionId, salt: 'b'.repeat(64), identityDigest: 'c'.repeat(64), establishedAt: 1};
-    hiltonState.establishHotelBrowserBinding(directory, binding); hiltonState.suppressHiltonRecovery(directory, binding);
     const accessor = path.join(root, 'PersonalAssistantKeychainAccessor.app'), worker = path.join(root, 'PersonalAssistantWorker.app');
     const executable = path.join(accessor, 'Contents', 'MacOS', 'PersonalAssistantKeychainAccessor');
     fs.mkdirSync(path.dirname(executable), {recursive: true, mode: 0o700});
@@ -58,6 +60,14 @@ test('G6 unchanged native accessor ABI runs the signed submission worker and N4 
     write(path.join(workerFiles, 'package.json'), {type: 'module'});
     for (const dependency of ['playwright-core', 'ws']) fs.cpSync(path.join('node_modules', dependency), path.join(workerFiles, 'node_modules', dependency), {recursive: true});
     for (const app of [worker, accessor]) execFileSync('/usr/bin/codesign', ['--force', '--deep', '--sign', '-', app], {stdio: 'pipe'});
+    // Executable, plist and signature bytes of the test accessor, read before and after the worker replacement.
+    const accessorBytes = () => {
+        const hash = createHash('sha256');
+        const walk = (dir: string): void => { for (const name of fs.readdirSync(dir).sort()) { const file = path.join(dir, name), st = fs.lstatSync(file);
+            hash.update(path.relative(accessor, file) + '\0'); if (st.isDirectory()) walk(file); else hash.update(fs.readFileSync(file)); } };
+        walk(accessor); return hash.digest('hex');
+    };
+    const accessorBefore = accessorBytes();
     const transport = new ConnectorTransport({enabled: true, discovery: f.discovery, token: f.connection.token}, f.sessions, f.installation, f.factory, (peer, input) => channel.handle(f.sessions, peer, input));
     t.after(() => transport.stop());
     const client = hello(), host = await createConnectorHost({discovery: f.discovery, token: f.connection.token, slot: 0, hello: client});
@@ -65,7 +75,10 @@ test('G6 unchanged native accessor ABI runs the signed submission worker and N4 
     const challenge = await host.ready(Date.now() + 4000), owner = {clientId: client.clientId, operationId: randomHex(), epoch: challenge.epoch}, deadline = Date.now() + 18000;
     assert.equal((await host.request(command(owner, 'operation.open', {provider: 'hilton', purpose: 'authentication'}, {deadline}))).ok, true);
     assert.equal((await host.request(command(owner, 'tab.create', {route: 'hilton.login', href: 'https://www.hilton.com/en/hilton-honors/login/', intentId: randomHex()}, {deadline}))).ok, true);
-    const ticket = {...newTicket(), owner, expiresAt: deadline}, start = Date.now(); publishDispatch(directory, {version: 1, ticket, document});
+    // AUTH-P: the CLI durably reserves the exact ticket before dispatch; the worker only reads the record.
+    const ticket = {...newTicket(), owner, expiresAt: deadline}, start = Date.now();
+    const reserved = authAttemptState.reserveAuthAttempt(directory, 'hilton', 'fixture', undefined, ticket.ticket.id);
+    assert.equal(reserved.status, 'reserved'); publishDispatch(directory, {version: 1, ticket, document});
     const run = () => new Promise<{code: number | null; text: string}>((resolve, reject) => {
         const child = spawn(executable, [home], {stdio: ['ignore', 'pipe', 'ignore']}); let text = '';
         child.stdout.on('data', chunk => {text += chunk;}); child.on('error', reject); child.on('exit', code => resolve({code, text}));
@@ -73,7 +86,32 @@ test('G6 unchanged native accessor ABI runs the signed submission worker and N4 
     assert.deepEqual(await run(), {code: 0, text: 'signed-worker-native-failed\n'});
     assert.equal(effects, 1);
     assert.equal(await new ReceiptConsumer(await receiptAccess(directory, pinDirectory)).consume(ticket, start, deadline), 'submitted');
-    assert.equal(hiltonState.hiltonRecoverySuppressed(directory, binding), true);
+    assert.deepEqual(authAttemptState.readAuthAttempt(directory, 'hilton', 'fixture'), reserved.attempt);
+
+    // Compatible worker update: changed entry.js, re-sealed with the same ad-hoc mode and identifiers, swapped in whole.
+    const replacement = path.join(root, 'replacement', 'PersonalAssistantWorker.app');
+    fs.cpSync(worker, replacement, {recursive: true});
+    fs.appendFileSync(path.join(replacement, 'Contents', 'Resources', 'worker', 'entry.js'), '\n// compatible worker update\n');
+    execFileSync('/usr/bin/codesign', ['--force', '--deep', '--sign', '-', replacement], {stdio: 'pipe'});
+    const before = fs.readFileSync(path.join(workerFiles, 'entry.js'));
+    fs.rmSync(worker, {recursive: true}); fs.renameSync(replacement, worker);
+    assert.notDeepEqual(fs.readFileSync(path.join(workerFiles, 'entry.js')), before);
+    assert.equal(accessorBytes(), accessorBefore, 'the test accessor is neither rebuilt nor re-signed');
+    // Release the first operation so the second opens without waiting for admission.
+    assert.equal((await host.request(command(owner, 'operation.close', {}, {deadline}))).ok, true);
+    const second = {clientId: client.clientId, operationId: randomHex(), epoch: challenge.epoch}, secondDeadline = Date.now() + 18000;
+    assert.equal((await host.request(command(second, 'operation.open', {provider: 'hilton', purpose: 'authentication'}, {deadline: secondDeadline}))).ok, true);
+    assert.equal((await host.request(command(second, 'tab.create', {route: 'hilton.login', href: 'https://www.hilton.com/en/hilton-honors/login/', intentId: randomHex()}, {deadline: secondDeadline}))).ok, true);
+    // A fresh ticket with its own durable reservation; the consumed first ticket is never replayed.
+    const ticket2 = {...newTicket(), owner: second, expiresAt: secondDeadline}, start2 = Date.now();
+    const reserved2 = authAttemptState.reserveAuthAttempt(directory, 'hilton', 'fixture', reserved.attempt, ticket2.ticket.id);
+    assert.equal(reserved2.status, 'reserved'); publishDispatch(directory, {version: 1, ticket: ticket2, document});
+    assert.deepEqual(await run(), {code: 0, text: 'signed-worker-native-failed\n'});
+    assert.equal(effects, 2);
+    assert.equal(await new ReceiptConsumer(await receiptAccess(directory, pinDirectory)).consume(ticket2, start2, secondDeadline), 'submitted');
+    assert.deepEqual(authAttemptState.readAuthAttempt(directory, 'hilton', 'fixture'), reserved2.attempt);
+    assert.equal(accessorBytes(), accessorBefore);
+
     fs.appendFileSync(path.join(workerFiles, 'entry.js'), '\n// unsealed fixture mutation\n');
-    assert.deepEqual(await run(), {code: 2, text: 'accessor-invalid\n'}); assert.equal(effects, 1);
+    assert.deepEqual(await run(), {code: 2, text: 'accessor-invalid\n'}); assert.equal(effects, 2);
 });
