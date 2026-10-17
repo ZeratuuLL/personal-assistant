@@ -93,7 +93,8 @@ async function execute<T>(run: ConnectorRun, body: (operation: LocalHotelOperati
  const seams = run.seams ?? {};
  const sessions = seams.sessions ?? new Sessions();
  const state = new LocalHotelState(run.source, run.profile, sessions);
- const snapshot = await marked(state.snapshot(), { at: 'lock', phase: 'snapshot' });
+ // The command's original deadline and signal bound a Hilton credential-admission wait here too.
+ const snapshot = await marked(state.snapshot({ deadline, signal: run.signal }), { at: 'lock', phase: 'snapshot' });
  const directory = sessions.ensure(run.source, run.profile);
  const driver = typeof run.driver === 'function' ? run.driver(directory) : run.driver;
  const durationMs = deadline - Date.now();

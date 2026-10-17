@@ -38,7 +38,8 @@ export interface CredentialRecovery {
      * document is ready. Reads no secret and submits nothing. */
     prepare?(): Promise<void>;
     /** Delivers the reserved ticket for this same exclusive browser operation through the
-     * unchanged native ABI, without any CLI file lock. Returns the specific unavailable
+     * unchanged native ABI, without any CLI file lock, under the operation's credential
+     * admission (`LocalHotelOperation.nativeDelivery`). Returns the specific unavailable
      * reason when the Keychain could not supply the credential; never interprets worker
      * status as authentication. */
     invoke(ticket: CredentialTicket, signal: AbortSignal, deadline: number): Promise<'dispatched' | CredentialStoreUnavailableReason>;
@@ -113,18 +114,29 @@ export class HotelRecoveryPolicy {
             if (error instanceof HotelError && ['CREDENTIAL_WORKER_UPDATE_REQUIRED', 'CREDENTIAL_RECOVERY_UNAVAILABLE'].includes(error.code)) return this.human(salt, 'SIGNED_OUT');
             throw error;
         }
-        if (!this.invocation.takeSaved()) return this.human(salt, 'SIGNED_OUT');
-        const ticket: CredentialTicket = immutableAccountSnapshot({version: 1, owner: this.operation.reference.owner, provider: this.operation.snapshot.source,
-            ticket: {kind: 'credential-ticket', id: randomHex()}, actionId: randomHex(), correlationId: randomHex(), expiresAt: this.operation.deadline});
-        // From here the slot is spent whatever happens: success, rejection, crash or timeout.
-        await this.operation.reserveAttempt(ticket);
-        const dispatchedAt = Date.now();
-        let outcome: Awaited<ReturnType<CredentialRecovery['invoke']>>;
-        try { outcome = await this.operation.outsideLocks((signal, end) => this.credentials!.invoke(ticket, signal, end)); }
-        catch (error) {
-            if (error instanceof ConnectorError && error.code === 'receipt-invalid') return this.human(salt, 'LOGIN_UNCONFIRMED');
-            throw error;
-        }
+        // Admission to the one native credential-delivery lane precedes the saved slot, the
+        // ticket and its reservation. It is released after native settlement and the
+        // post-invocation validation, before the receipt, fresh proof or any human fallback.
+        await this.operation.admitCredential();
+        let delivery: {outcome: Awaited<ReturnType<CredentialRecovery['invoke']>>; ticket: CredentialTicket; dispatchedAt: number} | 'closed' | 'receipt-invalid';
+        try {
+            if (!this.invocation.takeSaved()) delivery = 'closed';
+            else {
+                const ticket: CredentialTicket = immutableAccountSnapshot({version: 1, owner: this.operation.reference.owner, provider: this.operation.snapshot.source,
+                    ticket: {kind: 'credential-ticket', id: randomHex()}, actionId: randomHex(), correlationId: randomHex(), expiresAt: this.operation.deadline});
+                // From here the slot is spent whatever happens: success, rejection, crash or timeout.
+                await this.operation.reserveAttempt(ticket);
+                const dispatchedAt = Date.now();
+                try { delivery = {outcome: await this.operation.outsideLocks((signal, end) => this.credentials!.invoke(ticket, signal, end)), ticket, dispatchedAt}; }
+                catch (error) {
+                    if (!(error instanceof ConnectorError && error.code === 'receipt-invalid')) throw error;
+                    delivery = 'receipt-invalid';
+                }
+            }
+        } finally { this.operation.releaseCredential(); }
+        if (delivery === 'closed') return this.human(salt, 'SIGNED_OUT');
+        if (delivery === 'receipt-invalid') return this.human(salt, 'LOGIN_UNCONFIRMED');
+        const {outcome, ticket, dispatchedAt} = delivery;
         if (outcome !== 'dispatched') {
             if (outcome !== 'not-enrolled' && outcome !== 'vault-locked' && outcome !== 'access-denied') throw new ConnectorError('receipt-invalid');
             return this.human(salt, 'LOGIN_UNCONFIRMED');

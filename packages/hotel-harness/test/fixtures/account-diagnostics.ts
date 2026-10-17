@@ -9,9 +9,9 @@ import {ComposedExecutor} from '../../../browser-extension/src/hotel/connector/r
 import {hotelAccountProof} from '../../../browser-extension/src/hotel/proof.js';
 import {randomHex} from '../../../browser-extension/src/hotel/connector/transport/wire.js';
 import {hiltonState} from '../../../hotel-state/src/hilton.js';
+import {authAttemptState} from '../../../hotel-state/src/auth-attempt.js';
 import {ConnectorError} from '../../src/connector/client.js';
 import type {CredentialRecovery} from '../../src/connector/recovery.js';
-import {LocalHotelState} from '../../src/connector/state.js';
 import type {ConnectorSeams} from '../../src/providers/connector-run.js';
 import type {HiltonOperation} from '../../src/providers/hilton/connector-observation.js';
 import type {HotelQuery} from '../../src/types.js';
@@ -75,7 +75,9 @@ export async function hiltonEntry(t: TestContext, scenario: Scenario, hook?: (me
     const client = ownedConnect(async (method, params, options) => { await hook?.(method, params); return pages.call(method, params, options); });
     const sent = countingCredentials();
     const connector: ConnectorSeams = {assertWorker: noGate, sessions: f.sessions, connect: client.connect, credentials: sent.credentials};
-    const attempt = async () => (await new LocalHotelState('hilton', 'transport', f.sessions).snapshot()).attempt;
+    // An observer read of the attempt record, not a state transaction: called from inside a
+    // saved delivery, a Hilton transaction would (correctly) wait for that delivery's admission.
+    const attempt = async () => authAttemptState.readAuthAttempt(f.directory, 'hilton', 'transport');
     return {f, pages, client, sent, connector, attempt};
 }
 

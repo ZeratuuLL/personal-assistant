@@ -15,6 +15,7 @@ import {LocalHotelOperation, type LocalOperationOptions, type OperationClient} f
 import {LocalHotelState} from '../../src/connector/state.js';
 import type {AccountDriver, AccountObservation} from '../../src/connector/recovery.js';
 import {hotelConnectionFixture, writePrivateJSON} from './host.js';
+import {freePort} from './credential-admission.js';
 
 export const identity = {salt: 'b'.repeat(64), identityDigest: 'c'.repeat(64)};
 /** Ruling 6: the one stored 64-hex installation value, shared by discovery, IHG
@@ -33,8 +34,10 @@ export class TrackedSessions extends Sessions {
 }
 /** `bound` writes a legacy account-binding file (default): the profile-session runtime
  * ignores it, so fixtures prove that an old binding changes nothing. */
-export async function localFixture(t: TestContext, source: HotelSource, options: {bound?: boolean; realLocks?: boolean} = {}) {
-    const f = hotelConnectionFixture(t, {sessions: root => options.realLocks ? new Sessions(root) : new TrackedSessions(root)});
+/** `port` selects the connection/credential (admission) endpoint. By default each fixture gets
+ * its own free port; a concurrency scenario shares one by passing it explicitly. */
+export async function localFixture(t: TestContext, source: HotelSource, options: {bound?: boolean; realLocks?: boolean; port?: number} = {}) {
+    const f = hotelConnectionFixture(t, {port: options.port ?? await freePort(), sessions: root => options.realLocks ? new Sessions(root) : new TrackedSessions(root)});
     const profile = source === 'hilton' ? 'transport' : 'personal';
     const directory = f.sessions.ensure(source, profile);
     const bound = options.bound !== false;
