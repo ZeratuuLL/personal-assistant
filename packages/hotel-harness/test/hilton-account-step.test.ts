@@ -128,13 +128,14 @@ test('a re-proof after the human sign-in is labelled reproof', async t => {
 });
 
 test('a timeout keeps the method in flight; a cancellation keeps its code', async t => {
-    const failing = (code: 'timeout' | 'cancelled') => async (method: string) => { if (method === 'tab.wait') throw new ConnectorError(code); };
+    // A readiness wait that times out with time left is only pending; an effect's timeout is terminal.
+    const failing = (code: 'timeout' | 'cancelled', at = code === 'timeout' ? 'tab.create' : 'tab.wait') => async (method: string) => { if (method === at) throw new ConnectorError(code); };
     const account = await hiltonEntry(t, {}, failing('timeout'));
     const error = await hiltonAccount.connect('transport', 'check', {sessions: account.f.sessions, connector: account.connector}).then(() => undefined, caught => caught as HotelError);
     assert.equal(error?.code, 'LOGIN_TIMEOUT');
-    assert.match(error!.step!, /^hilton-account-initial-tab-ready-at-tab-wait-code-timeout(?:-document-[a-z]+)?$/);
+    assert.match(error!.step!, /^hilton-account-initial-tab-create-at-tab-create-code-timeout$/);
     const search = await hiltonEntry(t, {}, failing('timeout'));
-    await assert.rejects(searchHilton(hiltonQuery, {refresh: true, connector: search.connector}), (caught: unknown) => caught instanceof HotelError && caught.code === 'HOTEL_SEARCH_TIMEOUT' && /^hilton-account-initial-tab-ready-at-tab-wait-code-timeout/.test(caught.step!));
+    await assert.rejects(searchHilton(hiltonQuery, {refresh: true, connector: search.connector}), (caught: unknown) => caught instanceof HotelError && caught.code === 'HOTEL_SEARCH_TIMEOUT' && /^hilton-account-initial-tab-create-at-tab-create-code-timeout/.test(caught.step!));
     const cancelled = await hiltonEntry(t, {}, failing('cancelled'));
     await assert.rejects(searchHilton(hiltonQuery, {refresh: true, connector: cancelled.connector}), (caught: unknown) => caught instanceof HotelError && caught.code === 'LOGIN_CANCELLED' && /^hilton-account-initial-tab-ready-at-tab-wait-code-cancelled/.test(caught.step!));
 });

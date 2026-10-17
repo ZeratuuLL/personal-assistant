@@ -6,6 +6,9 @@ import {chromeMock} from '../../../browser-extension/test/fixtures/hotel-connect
 import {bundledPrimitiveInjections} from '../../../browser-extension/test/fixtures/hotel-primitives.js';
 import {HotelTabLifecycle} from '../../../browser-extension/src/hotel/tab-lifecycle.js';
 import {ComposedExecutor} from '../../../browser-extension/src/hotel/connector/runtime/executor.js';
+import {ConnectorSessions, type PrimitiveExecutor} from '../../../browser-extension/src/hotel/connector/transport/session.js';
+import {ConnectorScheduler} from '../../../browser-extension/src/hotel/connector/transport/scheduler.js';
+import {command, memoryStore, owner as sessionOwner, peer} from '../../../browser-extension/test/fixtures/hotel-connector-transport.js';
 import {hotelAccountProof} from '../../../browser-extension/src/hotel/proof.js';
 import {randomHex} from '../../../browser-extension/src/hotel/connector/transport/wire.js';
 import {hiltonState} from '../../../hotel-state/src/hilton.js';
@@ -98,11 +101,17 @@ export async function hiltonChrome(t: TestContext, options: {held?: (url: string
     const owner = {clientId: randomHex(), operationId: randomHex(), epoch: randomHex()};
     const controller = new AbortController();
     const state = {deadline: Date.now() + 60000};
-    const context = () => ({owner, provider: 'hilton', deadline: state.deadline, signal: controller.signal, bindHandle() {}, capture() {}, releaseCaptures() {}, retainPrivateBytes() {}, async report429() {}});
+    const context = (deadline = state.deadline) => ({owner, provider: 'hilton', deadline, signal: controller.signal, bindHandle() {}, capture() {}, releaseCaptures() {}, retainPrivateBytes() {}, async report429() {}});
     t.after(async () => { await executor.settle(owner, Date.now() + 5000).catch(() => undefined); lifecycle.dispose(); chrome.dispose(); });
     const calls: {method: string; params: any}[] = [];
     const op: HiltonOperation = {
-        call: ((method: string, params: unknown) => { calls.push({method, params}); return executor.execute({protocol: 1, requestId: randomHex(), owner, method, params, deadline: state.deadline} as any, context() as any); }) as HiltonOperation['call'],
+        // A call's timeoutMs bounds the executor's deadline, as the session does (no reply race here:
+        // deadline enforcement and cost are tested through hiltonTransport).
+        call: ((method: string, params: unknown, options?: {timeoutMs?: number}) => {
+            calls.push({method, params});
+            const deadline = Math.min(state.deadline, options?.timeoutMs === undefined ? Infinity : Date.now() + options.timeoutMs);
+            return executor.execute({protocol: 1, requestId: randomHex(), owner, method, params, deadline: state.deadline} as any, context(deadline) as any);
+        }) as HiltonOperation['call'],
         remaining: () => state.deadline - Date.now(),
         signal: controller.signal,
         get deadline() { return state.deadline; },
@@ -110,4 +119,50 @@ export async function hiltonChrome(t: TestContext, options: {held?: (url: string
     };
     const tabId = () => [...chrome.tabs.values()].find(tab => tab.url?.startsWith('https://www.hilton.com/') || tab.url === '')!.id!;
     return {chrome, op, calls, state, controller, tabId, home: hiltonHome, login: hiltonLogin};
+}
+
+/** The same Chrome-shaped Hilton tab, reached through the real connector session: every call is a
+ * wire command whose `timeoutMs` and operation deadline the session enforces (resolveDeadline, the
+ * reply race, per-operation serialization behind in-flight work). `scriptDelayMs` delays chosen
+ * Chrome injections; `stats` records concurrent executor work and every call with its timeout. */
+export async function hiltonTransport(t: TestContext, options: {held?: (url: string) => boolean; onPage?: (window: any, url: string, id: number) => void; login?: string;
+    scriptDelayMs?: (script: {world: string; args: unknown[]; documentIds?: string[]}) => number; durationMs?: number} = {}) {
+    const chrome = chromeMock({extensionId: 'a'.repeat(32), heldLoading: options.held,
+        pages: url => url.startsWith(hiltonLogin) ? options.login ?? '<main><h1>Sign In</h1></main>' : url.startsWith('https://www.hilton.com/') ? '<main><h1>My Account</h1></main>' : '<main><h1>Elsewhere</h1></main>'});
+    chrome.onPage((id, url) => options.onPage?.(chrome.documents.get(id)!.dom.window, url, id));
+    const scripting = chrome.api.scripting as any, inject = scripting.executeScript.bind(scripting);
+    scripting.executeScript = async (script: any) => {
+        const ms = options.scriptDelayMs?.({world: script.world, args: script.args ?? [], documentIds: script.target?.documentIds}) ?? 0;
+        if (ms > 0) await new Promise(resolve => setTimeout(resolve, ms));
+        return inject(script);
+    };
+    const lifecycle = new HotelTabLifecycle(chrome.api as any, 'b'.repeat(64), bundledPrimitiveInjections.probes.pin);
+    await lifecycle.ledger.ready;
+    const executor = new ComposedExecutor(chrome.api, lifecycle, bundledPrimitiveInjections);
+    const stats = {active: 0, maxActive: 0};
+    const counted: PrimitiveExecutor = {capabilities: executor.capabilities, settle: (o, deadline) => executor.settle(o, deadline),
+        execute: async (c, context) => { stats.active++; stats.maxActive = Math.max(stats.maxActive, stats.active); try { return await executor.execute(c, context); } finally { stats.active--; } }};
+    const sessions = new ConnectorSessions(await ConnectorScheduler.create(memoryStore(), 0), counted);
+    const p = peer(), o = sessionOwner(sessions, p), durationMs = options.durationMs ?? 120000;
+    const opened = await sessions.dispatch(p, command(o, 'operation.open', {provider: 'hilton', purpose: 'authentication', durationMs}, {deadline: Date.now() + durationMs}));
+    if (!opened.ok) throw new Error(opened.error.code);
+    const deadline = (opened.result as {deadline: number}).deadline;
+    const controller = new AbortController();
+    t.after(async () => { await sessions.dispatch(p, command(o, 'operation.close', {}, {deadline: Date.now() + 10000})).catch(() => undefined); lifecycle.dispose(); chrome.dispose(); });
+    const calls: {method: string; params: any; timeoutMs?: number; at: number; code?: string}[] = [];
+    const op: HiltonOperation = {
+        call: (async (method: any, params: any, callOptions?: {timeoutMs?: number}) => {
+            const call: (typeof calls)[number] = {method, params, timeoutMs: callOptions?.timeoutMs, at: Date.now()};
+            calls.push(call);
+            const reply = await sessions.dispatch(p, command(o, method, params, {deadline, ...(callOptions?.timeoutMs !== undefined ? {timeoutMs: callOptions.timeoutMs} : {})}));
+            if (!reply.ok) { call.code = reply.error.code; throw new ConnectorError(reply.error.code); }
+            return reply.result;
+        }) as HiltonOperation['call'],
+        remaining: () => deadline - Date.now(),
+        signal: controller.signal,
+        deadline,
+        reference: {owner: o},
+    };
+    const tabId = () => [...chrome.tabs.values()].find(tab => tab.url?.startsWith('https://www.hilton.com/') || tab.url === '')!.id!;
+    return {chrome, op, calls, stats, controller, tabId, home: hiltonHome, login: hiltonLogin};
 }
