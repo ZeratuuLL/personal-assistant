@@ -19,7 +19,7 @@ import type {Provider} from '../../src/hotel/connector/policy-schema.js';
 /** Independent copy of the production options (a test asserts hotel-build.mjs still matches). */
 export const productionBuildOptions: BuildOptions = {bundle: true, platform: 'browser', format: 'iife', target: 'chrome120', logLevel: 'silent', absWorkingDir: repositoryRoot};
 export type InjectedKind = 'document' | 'capture' | 'network' | 'inline';
-export type InlineProbe = 'pin' | 'href' | 'same';
+export type InlineProbe = 'pin' | 'href' | 'same' | 'ready';
 export interface BundledInjection {kind: InjectedKind; probe?: InlineProbe; provider: Provider; world: 'MAIN' | 'ISOLATED'; path: string; func: (...args: any[]) => any; text: string; digest: string; bytes: number}
 
 const owner = {clientId: '1'.repeat(32), operationId: '2'.repeat(32), epoch: '3'.repeat(32)};
@@ -75,13 +75,15 @@ export async function observeBundledInjections({executor = bundleExecutor().text
         let step = 'documentForTab';
         const api = {tabs: {get: async () => ({id: 5, url: pages[provider]})}, scripting: {executeScript: async (script: any) => {
             // Classified by dispatch site: the pinning probe targets frameIds; during
-            // url.observe the bounded href read takes no args and the same-document check one.
-            const probe: InlineProbe | undefined = script.target.frameIds ? 'pin' : step === 'url' ? (script.args.length ? 'same' : 'href') : undefined;
+            // url.observe the bounded href read takes no args and the same-document check one;
+            // the existing binding's generic readiness read (2.10.1) is the attachment's documentIds read.
+            const probe: InlineProbe | undefined = script.target.frameIds ? 'pin' : step === 'url' ? (script.args.length ? 'same' : 'href') : step === 'ready' ? 'ready' : undefined;
             const kind: InjectedKind = probe ? 'inline' : script.world === 'MAIN' ? (step === 'capture' ? 'capture' : 'network') : 'document';
             const text = String(script.func.toString());
             records.push({kind, ...(probe ? {probe} : {}), provider, world: script.world, path: step, func: script.func, text, digest: createHash('sha256').update(text).digest('hex'), bytes: Buffer.byteLength(text)});
             if (probe === 'pin' || probe === 'same') return [{documentId: 'harness-document', result: true}];
             if (probe === 'href') return [{documentId: 'harness-document', result: pages[provider]}];
+            if (probe === 'ready') return [{documentId: 'harness-document', result: 'interactive'}];
             return [{documentId: 'harness-document', result: {ok: true, result: {}, handles: []}}];
         }}};
         // Production constructor wiring: no injections argument, so the executor reads the packaged set.
@@ -89,7 +91,9 @@ export async function observeBundledInjections({executor = bundleExecutor().text
         mapping ??= primitive.injections; // structural cross-check only; acceptance inputs are the observed funcs
         const context = {owner: local(owner), provider, deadline: Date.now() + 60000, signal: new AbortController().signal, bindHandle() {}, capture() {}, retainPrivateBytes() {}, report429: async () => {}};
         const execute = (method: string, params: Record<string, unknown>) => primitive.execute(local({protocol: 1, owner, requestId: opaqueHandle('node').id, method, params, deadline: context.deadline}), context).catch((error: any) => { if (process.env.HARNESS_DEBUG) console.log(step, method, error?.code ?? error); });
-        const document = await primitive.documentForTab(opaqueHandle('tab'), context);
+        const tab = opaqueHandle('tab');
+        const document = await primitive.documentForTab(tab, context);
+        step = 'ready'; await primitive.attachDocument(tab, context, {readiness: () => true});
         step = 'document.probe'; await execute('document.probe', {document, facts: ['document.ready']});
         step = 'url'; await execute('url.observe', {document, source: 'current-document'});
         step = 'capture'; await execute(captures[provider].method, {document, ...captures[provider].params});
@@ -119,6 +123,6 @@ export function injectionsFrom(records: BundledInjection[], bundle?: {network: R
         document: Object.freeze({hilton: pick('document', 'hilton'), ihg: pick('document', 'ihg'), marriott: pick('document', 'marriott')}),
         capture: Object.freeze({hilton: pick('capture', 'hilton'), ihg: pick('capture', 'ihg'), marriott: pick('capture', 'marriott')}),
         network: Object.freeze({hilton: network, ihg: network, marriott: marriottNetwork}),
-        probes: Object.freeze({pin: probe('pin'), href: probe('href'), same: probe('same')}),
+        probes: Object.freeze({pin: probe('pin'), href: probe('href'), same: probe('same'), ready: probe('ready')}),
     }) as unknown as PrimitiveInjections;
 }

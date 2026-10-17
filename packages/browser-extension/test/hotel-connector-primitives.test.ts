@@ -474,3 +474,55 @@ test('B1-release: capture/release cycles beyond 64 reads stay bounded; an unrele
     for (let i = 0; i < bounds.privateResultsPerOperation; i++) await run('sdk.read', {document, operation: 'hilton.session', salt});
     await rejectsCode(run('sdk.read', {document, operation: 'hilton.session', salt}), 'buffer-exhausted');
 });
+
+test('2.10.1 attachment: a new binding reports its kernel pin readiness; an existing binding asks only the generic exact-document probe (no DOM walk, no provider hook, no re-pin)', async t => {
+    const f = primitiveFixture(); t.after(f.close);
+    const probes = (f.primitive as unknown as {injections: {probes: Record<string, unknown>; document: Record<string, unknown>}}).injections;
+    const calls: {func: unknown; documentIds?: string[]; frameIds?: number[]; args: unknown[]}[] = [];
+    const original = f.api.scripting.executeScript;
+    f.api.scripting.executeScript = (async (script: any) => { calls.push({func: script.func, documentIds: script.target.documentIds, frameIds: script.target.frameIds, args: script.args}); return original(script); }) as typeof original;
+    let walks = 0;
+    const walker = f.win.document.createTreeWalker.bind(f.win.document);
+    f.win.document.createTreeWalker = ((...args: Parameters<typeof walker>) => { walks++; return walker(...args); }) as typeof walker;
+    const fresh = await f.primitive.attachDocument(f.tab, f.context, {readiness: () => true});
+    assert.equal(fresh.ready, f.win.document.readyState, 'the kernel pin reply, not a second injection');
+    assert.deepEqual(calls.map(c => c.func === probes.probes.pin ? 'pin' : c.func === probes.probes.ready ? 'ready' : c.func === probes.document.marriott ? 'kernel' : 'other'), ['pin', 'kernel']);
+    calls.length = 0; walks = 0;
+    for (let i = 0; i < 3; i++) {
+        const again = await f.primitive.attachDocument(f.tab, f.context, {readiness: () => true});
+        assert.equal(again.document.id, fresh.document.id); assert.equal(again.ready, f.win.document.readyState);
+    }
+    assert.deepEqual(calls.map(c => c.func === probes.probes.pin ? 'pin' : c.func === probes.probes.ready ? 'ready' : 'other'), ['pin', 'ready', 'pin', 'ready', 'pin', 'ready'], 'never the kernel pin on an existing binding');
+    assert.equal(walks, 0, 'the generic readiness probe walks no DOM');
+    for (const call of calls.filter(c => c.func === probes.probes.ready)) { assert.deepEqual(call.documentIds, ['chrome-document-one']); assert.deepEqual(call.args, [searchURL]); }
+    // Without a readiness request an existing binding gets no readiness value at all.
+    calls.length = 0;
+    assert.deepEqual(await f.primitive.attachDocument(f.tab, f.context), {document: fresh.document});
+    assert.deepEqual(calls.map(c => c.func === probes.probes.pin ? 'pin' : 'other'), ['pin']);
+    // Node handles survive repeated observations (document state is never reinitialized).
+    const node = nodeFrom(await f.execute('document.extract', extract(fresh.document)));
+    await f.primitive.attachDocument(f.tab, f.context, {readiness: () => true});
+    assert.ok((await f.execute('document.extract', extract(fresh.document, {root: node}))).rows.length >= 0);
+    assert.equal(walks > 0, true, 'the public read itself does walk (contrast)');
+});
+
+test('2.10.1 attachment refuses a non-closed readiness reply and a replaced document; a timed-out attachment binds nothing late', async t => {
+    const f = primitiveFixture(); t.after(f.close);
+    const document = await f.pin();
+    const original = f.api.scripting.executeScript;
+    // A readiness reply outside the closed set is a refusal, never readiness.
+    const injections = (f.primitive as unknown as {injections: {probes: Record<string, unknown>}}).injections;
+    f.api.scripting.executeScript = (async (script: any) => script.func === injections.probes.ready ? [{documentId: 'chrome-document-one', result: 'bogus'}] : original(script)) as typeof original;
+    await rejectsCode(f.primitive.attachDocument(f.tab, f.context, {readiness: () => true}), 'document-changed');
+    // A slow identity pin: the attachment times out at its own deadline; the late reply binds no handle.
+    let release!: () => void; const held = new Promise<void>(resolve => { release = resolve; });
+    f.replaceDocument();
+    f.api.scripting.executeScript = (async (script: any) => { if (script.target.frameIds) await held; return original(script); }) as typeof original;
+    const bound = f.bindings.size;
+    await rejectsCode(f.primitive.attachDocument(f.tab, {...f.context, deadline: Date.now() + 150}), 'timeout');
+    release(); await new Promise(resolve => setTimeout(resolve, 50));
+    assert.equal(f.bindings.size, bound, 'no late binding after the deadline');
+    // The replaced document gets its own new handle on the next attachment.
+    const next = await f.primitive.attachDocument(f.tab, f.context);
+    assert.notEqual(next.document.id, document.id);
+});

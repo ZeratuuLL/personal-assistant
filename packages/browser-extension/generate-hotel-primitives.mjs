@@ -12,7 +12,7 @@
 // with Object.defineProperty in the worker realm only); no minify and no
 // keepNames in any build that ships these functions.
 //
-// Ruling 7: the generated module, with the three fixed probes as entries, is
+// Ruling 7: the generated module, with the four fixed probes as entries, is
 // built alone into the separately packaged injections script (hotel-build.mjs
 // `packagedInjections`), which the worker loads with one synchronous
 // importScripts. That script defines one frozen, non-writable worker-global; the
@@ -104,8 +104,10 @@ export const probes = Object.freeze({
     pin: {entry: 'documentPinProbe', world: 'ISOLATED', source: 'src/hotel/connector/primitives/probe-page.ts', globals: ['location', 'window']},
     href: {entry: 'currentHrefProbe', world: 'ISOLATED', source: 'src/hotel/connector/primitives/probe-page.ts', globals: ['JSON', 'TextEncoder', 'location', 'top', 'window']},
     same: {entry: 'sameDocumentProbe', world: 'ISOLATED', source: 'src/hotel/connector/primitives/probe-page.ts', globals: ['location', 'top', 'window']},
+    // 2.10.1: the generic exact-document readiness probe (top frame, current href, closed readyState).
+    ready: {entry: 'documentReadyProbe', world: 'ISOLATED', source: 'src/hotel/connector/primitives/probe-page.ts', globals: ['document', 'location', 'window']},
 });
-const probeNames = ['pin', 'href', 'same'];
+const probeNames = ['pin', 'href', 'same', 'ready'];
 
 export class GenerationError extends Error {
     constructor(rule, detail) { super(`hotel primitive generation refused (${rule}): ${detail}`); this.name = 'GenerationError'; this.rule = rule; }

@@ -35,6 +35,43 @@ export type RefusalRecord = Record<string, string | number | boolean>;
 export let refusalSink: ((record: RefusalRecord) => void) | null = record => console.info('hotel-connector-refusal ' + JSON.stringify(record));
 export function setRefusalSink(sink: typeof refusalSink): void { refusalSink = sink; }
 
+/** 2.10.1: closed attachment-timing records, separate from refusal classification. One
+ * record per tab-document attachment the composed executor runs: the phases that actually
+ * ran (absent phases omitted), each a bounded integer elapsed duration and a closed outcome.
+ * A duration identifies time spent awaiting that phase, not why Chrome stalled. No URL,
+ * identifier, page value or wire field; recording never changes execution. */
+export const attachmentPhases = ['lifecycle', 'attachment', 'identity', 'initialization', 'readiness'] as const;
+export type AttachmentPhase = typeof attachmentPhases[number];
+export const attachmentOutcomes = ['completed', 'timeout', 'cancelled', 'failed'] as const;
+export type AttachmentOutcome = typeof attachmentOutcomes[number];
+const maxPhaseMs = 3600000;
+/** The local output for attachment timings. Tests replace it; null switches recording off. */
+export let attachmentSink: ((record: RefusalRecord) => void) | null = record => console.info('hotel-connector-attachment ' + JSON.stringify(record));
+export function setAttachmentSink(sink: typeof attachmentSink): void { attachmentSink = sink; }
+/** Collects the phases of one attachment. `measure` never alters the work's result or error. */
+export class AttachmentTimer {
+    readonly phases: Partial<Record<AttachmentPhase, {ms: number; outcome: AttachmentOutcome}>> = {};
+    private readonly open = new Map<AttachmentPhase, number>();
+    async measure<T>(phase: AttachmentPhase, work: () => Promise<T>): Promise<T> {
+        const start = Date.now();
+        try { this.open.set(phase, start); } catch { /* diagnostics never affect execution */ }
+        try { const value = await work(); this.note(phase, start, 'completed'); return value; }
+        catch (error) {
+            const code = error && typeof error === 'object' ? (error as {code?: unknown}).code : undefined;
+            this.note(phase, start, code === 'timeout' ? 'timeout' : code === 'cancelled' ? 'cancelled' : 'failed');
+            throw error;
+        }
+    }
+    note(phase: AttachmentPhase, start: number, outcome: AttachmentOutcome): void {
+        try { if (this.open.get(phase) === start) this.open.delete(phase); this.phases[phase] = {ms: Date.now() - start, outcome}; } catch { /* diagnostics never affect execution */ }
+    }
+    /** Before recording: a nested phase still awaited when its enclosing attachment ended
+     * (the attachment's bound or cancellation won the race) ends with that outcome. */
+    close(outcome: AttachmentOutcome): void {
+        try { for (const [phase, start] of [...this.open]) this.note(phase, start, outcome); } catch { /* diagnostics never affect execution */ }
+    }
+}
+
 const details = new WeakMap<object, RefusalDetail>();
 /** A PrimitiveError carrying its refusal branch for the recorder. `exported` (2.7.1) is the
  * separate closed diagnostic that crosses the wire; only executor.ts `rebase()` supplies it,
@@ -57,7 +94,9 @@ export class RefusalRecorder {
     static readonly perOperation = 16;
     static readonly operations = 128;
     static readonly documents = 256;
+    static readonly attachmentsPerOperation = 32;
     private readonly written = new Map<string, number>();
+    private readonly attachments = new Map<string, number>();
     private readonly ready = new Map<string, boolean>();
     /** C/runtime/executor.ts attach: whether this document handle was first handed out
      * while its own readyState was `interactive` (the tab still loading). */
@@ -90,6 +129,28 @@ export class RefusalRecorder {
             sink(record);
         } catch { /* diagnostics never affect execution */ }
     }
-    /** The operation ended: forget its record count. */
-    release(owner: string): void { this.written.delete(owner); }
+    /** One closed attachment-timing record (2.10.1). Every field is re-validated here:
+     * registered provider/method IDs, closed phase and outcome labels, and integer
+     * durations clamped to [0, 3600000]; malformed phases are omitted. */
+    attachment(owner: string, frame: {provider?: string; method?: string}, phases: Partial<Record<string, {ms?: unknown; outcome?: unknown}>>): void {
+        try {
+            const sink = attachmentSink;
+            if (!sink) return;
+            const n = this.attachments.get(owner) ?? 0;
+            if (n >= RefusalRecorder.attachmentsPerOperation || (!this.attachments.has(owner) && this.attachments.size >= RefusalRecorder.operations)) return;
+            const record: RefusalRecord = {kind: 'attachment-timing', provider: member(providers, frame?.provider) ?? 'none', method: member(Object.keys(methods), frame?.method) ?? 'none', sequence: n};
+            let present = 0;
+            for (const phase of attachmentPhases) {
+                const value = phases && Object.hasOwn(phases, phase) ? phases[phase] : undefined;
+                const outcome = member(attachmentOutcomes, value?.outcome), ms = value?.ms;
+                if (!outcome || typeof ms !== 'number' || !Number.isFinite(ms)) continue;
+                record[phase + 'Ms'] = Math.min(maxPhaseMs, Math.max(0, Math.round(ms))); record[phase] = outcome; present++;
+            }
+            if (!present) return;
+            this.attachments.set(owner, n + 1);
+            sink(record);
+        } catch { /* diagnostics never affect execution */ }
+    }
+    /** The operation ended: forget its record counts. */
+    release(owner: string): void { this.written.delete(owner); this.attachments.delete(owner); }
 }

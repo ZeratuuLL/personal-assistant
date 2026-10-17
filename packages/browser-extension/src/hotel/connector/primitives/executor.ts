@@ -12,9 +12,9 @@ import {projectCapture, type CapturedRead, type Observation, type ProjectionPoli
 import type {hotelDocumentPrimitive, DocumentRequest} from './document-page.js';
 import type {captureHotelRead, CaptureRequest, PricingCacheSelection} from './capture-page.js';
 import type {NetworkRequest} from './network-page.js';
-import type {documentPinProbe, currentHrefProbe, sameDocumentProbe} from './probe-page.js';
+import type {documentPinProbe, currentHrefProbe, sameDocumentProbe, documentReadyProbe} from './probe-page.js';
 import {packagedInjections} from './packaged-injections.js';
-import {RefusalRecorder, refuse, tagged, type RefusalFrame} from './refusal-diagnostics.js';
+import {RefusalRecorder, refuse, tagged, type AttachmentTimer, type RefusalFrame} from './refusal-diagnostics.js';
 import {LifecycleDeadline, TabLifecycleError, absentTab} from '../../tab-lifecycle-deadline.js';
 import type {HotelBrowserApi} from '../../runtime.js';
 import type {HotelTabLifecycle} from '../../tab-lifecycle.js';
@@ -42,8 +42,14 @@ export interface PrimitiveInjections {
     readonly document: Readonly<Record<Provider, typeof hotelDocumentPrimitive>>;
     readonly capture: Readonly<Record<Provider, typeof captureHotelRead>>;
     readonly network: Readonly<Record<Provider, (request: NetworkRequest) => NetworkObserverReply>>;
-    readonly probes: {readonly pin: typeof documentPinProbe; readonly href: typeof currentHrefProbe; readonly same: typeof sameDocumentProbe};
+    readonly probes: {readonly pin: typeof documentPinProbe; readonly href: typeof currentHrefProbe; readonly same: typeof sameDocumentProbe; readonly ready: typeof documentReadyProbe};
 }
+/** A document's own DOM readiness, as the closed value the packaged probes return. */
+export type DomReadiness = 'loading' | 'interactive' | 'complete';
+const domReadiness = (value: unknown): DomReadiness | undefined => value === 'loading' || value === 'interactive' || value === 'complete' ? value : undefined;
+/** 2.10.1 attachment options. `readiness` decides, per already-bound document, whether this
+ * attachment needs a fresh generic readiness read; `timer` collects closed phase timings. */
+export interface AttachOptions {readiness?(document: string): boolean; timer?: AttachmentTimer}
 
 /** Worker-side provider decisions, as registry lookups. Exported for the
  * differential tests only; the executor below is their sole production caller. */
@@ -125,10 +131,12 @@ export class HotelPrimitives implements PrimitiveExecutor {
     private readonly observers = new Map<string, Observer>();
     private readonly queues = new Map<number, Promise<unknown>>();
     private readonly inflight = new Map<number, Set<Promise<unknown>>>();
+    /** Per operation, every tab it injected into: settle waits for those injections too. */
+    private readonly touched = new Map<string, Set<number>>();
     constructor(private readonly api: HotelBrowserApi, private readonly tabs: Pick<HotelTabLifecycle, 'resolve'> & Partial<Pick<HotelTabLifecycle, 'navigateRegistered'>>,
         capabilities: readonly string[] = primitiveCapabilities, private readonly injections: PrimitiveInjections = packagedInjections()) {
         for (const kind of ['document', 'capture', 'network'] as const) for (const provider of providers) if (typeof injections[kind]?.[provider] !== 'function') throw new TypeError(`missing ${kind} injection`);
-        for (const probe of ['pin', 'href', 'same'] as const) if (typeof injections.probes?.[probe] !== 'function') throw new TypeError(`missing ${probe} probe`);
+        for (const probe of ['pin', 'href', 'same', 'ready'] as const) if (typeof injections.probes?.[probe] !== 'function') throw new TypeError(`missing ${probe} probe`);
         this.capabilities = [...new Set(capabilities.filter(c => [...primitiveCapabilities, ...extendedCapabilities].includes(c) && (c !== methods['url.navigate'].capability || tabs.navigateRegistered)))];
     }
     private operation(context: ExecutionContext): OperationState {
@@ -156,28 +164,69 @@ export class HotelPrimitives implements PrimitiveExecutor {
         try { return await work; } finally { if (this.queues.get(id) === work) this.queues.delete(id); }
     }
     async documentForTab(tab: Handle & {kind: 'tab'}, context: ExecutionContext): Promise<Handle & {kind: 'document'}> {
+        return (await this.attachDocument(tab, context)).document;
+    }
+    /** Pin the tab's current committed provider document (2.10.1). Every nested step runs
+     * under `context.deadline` and `context.signal`; the whole attachment, including the wait
+     * for this tab's earlier in-flight injections, is bounded by it. `ready` is a fresh DOM
+     * readiness of this attachment only: the document kernel's `pin` reply for a newly bound
+     * document, or (only when `options.readiness` asks) the generic exact-document probe
+     * for an existing binding, whose state `pin` must never reinitialize. A late result
+     * neither binds a handle nor publishes readiness. */
+    async attachDocument(tab: Handle & {kind: 'tab'}, context: ExecutionContext, options: AttachOptions = {}): Promise<{document: Handle & {kind: 'document'}; ready?: DomReadiness}> {
         const tabId = await this.tabs.resolve(context.owner, tab, new LifecycleDeadline(context.deadline, context.signal));
-        return this.serial(tabId, async () => {
+        this.touch(context.owner, tabId);
+        const measure = <T>(phase: 'identity' | 'initialization' | 'readiness', work: () => Promise<T>) => options.timer ? options.timer.measure(phase, work) : work();
+        return bounded(this.serial(tabId, async () => {
             checkDeadline(context.deadline, context.signal);
             const tabState = await bounded(this.api.tabs.get(tabId), context.deadline, context.signal);
             const href = tabState.url;
             if (!href || tabState.pendingUrl || !observedRoute(href, context.provider)) throw new PrimitiveError('unauthorized-origin');
-            const probe = await bounded(this.api.scripting.executeScript({target: {tabId, frameIds: [0]}, injectImmediately: true, world: 'ISOLATED',
-                func: this.injections.probes.pin, args: [href]}), context.deadline, context.signal);
+            checkDeadline(context.deadline, context.signal);
+            const probe = await measure('identity', () => bounded(this.track(tabId, this.api.scripting.executeScript({target: {tabId, frameIds: [0]}, injectImmediately: true, world: 'ISOLATED',
+                func: this.injections.probes.pin, args: [href]})), context.deadline, context.signal));
             if (probe.length !== 1 || probe[0]?.result !== true || !probe[0].documentId) throw new PrimitiveError('document-changed');
+            checkDeadline(context.deadline, context.signal);
             const chromeDocument = probe[0].documentId;
             const previous = [...this.documents.values()].find(d => ownerKey(d.owner) === ownerKey(context.owner) && d.tab.id === tab.id && d.chromeDocument === chromeDocument);
-            if (previous) { await this.rebase(previous, href, context); return previous.handle; }
+            if (previous) {
+                await this.rebase(previous, href, context);
+                if (!options.readiness?.(previous.handle.id)) return {document: previous.handle};
+                const ready = await measure('readiness', () => this.readiness(previous, context));
+                return {document: previous.handle, ready};
+            }
             const handle = opaqueHandle('document');
             const binding: DocumentBinding = {handle, owner: {...context.owner}, provider: context.provider, tab, tabId, chromeDocument, href, captures: 0};
-            const reply = await this.page(binding, context, {operation: 'pin', params: {}});
+            const reply = await measure('initialization', () => this.page(binding, context, {operation: 'pin', params: {}}));
             if (!reply.ok) throw new PrimitiveError(reply.code);
+            const ready = domReadiness((reply.result as {ready?: unknown} | undefined)?.ready);
             const op = this.operation(context);
             this.releaseReplaced(op, tab, context);
             context.retainPrivateBytes(op.privateBytes + 32768);
             this.bind(context, handle, tab, handle.id); op.privateBytes += 32768; this.documents.set(handle.id, binding);
-            return handle;
-        });
+            return ready ? {document: handle, ready} : {document: handle};
+        }), context.deadline, context.signal);
+    }
+    /** The generic exact-document readiness probe: a documentIds-targeted read of the pinned
+     * document that checks top frame and current href and returns only the closed readyState.
+     * No DOM walk, provider hook, page text, cookie or identity read. */
+    private async readiness(binding: DocumentBinding, context: ExecutionContext): Promise<DomReadiness> {
+        const value = domReadiness(await this.inject(binding, context, 'ISOLATED', this.injections.probes.ready, [binding.href]));
+        if (!value) throw new PrimitiveError('document-changed');
+        return value;
+    }
+    /** Every injection joins its tab's in-flight set until Chrome settles it: a timeout neither
+     * cancels it nor lets a later attachment or read overlap it (serial waits), and settle
+     * keeps the operation's fence until it settles or the tab's closure is confirmed. */
+    private track<T>(tabId: number, pending: Promise<T>): Promise<T> {
+        const running = this.inflight.get(tabId) ?? new Set<Promise<unknown>>();
+        running.add(pending); this.inflight.set(tabId, running);
+        void pending.finally(() => { running.delete(pending); if (!running.size && this.inflight.get(tabId) === running) this.inflight.delete(tabId); }).catch(() => {});
+        return pending;
+    }
+    private touch(owner: OperationOwner, tabId: number): void {
+        const key = ownerKey(owner), tabs = this.touched.get(key) ?? new Set<number>();
+        tabs.add(tabId); this.touched.set(key, tabs);
     }
     /** The tab now shows a new Chrome document. Every capture input, configuration
      * source, URL observation and pricing slot is usable only on its own document, so
@@ -257,10 +306,8 @@ export class HotelPrimitives implements PrimitiveExecutor {
     }
     private async inject<T>(binding: DocumentBinding, context: ExecutionContext, world: 'MAIN' | 'ISOLATED', func: (...args: any[]) => T | Promise<T>, args: unknown[], waitForCapture = false): Promise<T> {
         await this.current(binding, context);
-        const pending = this.api.scripting.executeScript({target: {tabId: binding.tabId, documentIds: [binding.chromeDocument]}, injectImmediately: true, world, func, args});
-        const running = this.inflight.get(binding.tabId) ?? new Set<Promise<unknown>>();
-        running.add(pending); this.inflight.set(binding.tabId, running);
-        void pending.finally(() => { running.delete(pending); if (!running.size) this.inflight.delete(binding.tabId); }).catch(() => {});
+        this.touch(binding.owner, binding.tabId);
+        const pending = this.track(binding.tabId, this.api.scripting.executeScript({target: {tabId: binding.tabId, documentIds: [binding.chromeDocument]}, injectImmediately: true, world, func, args}));
         const values = await (waitForCapture ? pending : bounded(pending, context.deadline, context.signal));
         if (values.length !== 1 || values[0]?.documentId !== binding.chromeDocument || values[0].result === undefined) throw new PrimitiveError('document-changed');
         checkDeadline(context.deadline, context.signal);
@@ -647,7 +694,7 @@ export class HotelPrimitives implements PrimitiveExecutor {
         const key = ownerKey(owner);
         for (const [id, binding] of this.documents) if (ownerKey(binding.owner) === key) this.documents.delete(id);
         for (const [id, observer] of this.observers) if (ownerKey(observer.owner) === key) this.observers.delete(id);
-        this.operations.delete(key); this.refusals.release(key);
+        this.operations.delete(key); this.touched.delete(key); this.refusals.release(key);
     }
     /** Primitive cleanup only. The composed executor must ALSO await N2.end with
      * this same absolute deadline before releasing N1's site lease. */
@@ -662,14 +709,21 @@ export class HotelPrimitives implements PrimitiveExecutor {
         }
     }
     async settle(owner: OperationOwner, deadline: number): Promise<boolean> {
-        const key = ownerKey(owner), state = this.operations.get(key);
+        const key = ownerKey(owner), state = this.operations.get(key), touched = this.touched.get(key);
         this.refusals.release(key);
-        if (!state) return true;
+        if (!state && !touched) return true;
+        // Earlier work gets at most half of the remaining cleanup budget: unsettled Chrome work
+        // leaves this unconfirmed, and N2 still has time to confirm the owned tabs closed.
+        const waitEnd = Date.now() + Math.floor(Math.max(0, deadline - Date.now()) / 2);
         try {
-            await bounded(state.capturesSerial.catch(() => {}), deadline);
+            // A timed-out pin or readiness injection keeps the fence until Chrome settles it
+            // (or N2 confirms the tab closed, through confirmClosedTabs).
+            for (const tabId of touched ?? []) await bounded(Promise.allSettled([...(this.inflight.get(tabId) ?? [])]), waitEnd);
+            if (!state) { this.touched.delete(key); return true; }
+            await bounded(state.capturesSerial.catch(() => {}), waitEnd);
             for (const binding of this.documents.values()) if (ownerKey(binding.owner) === key) {
-                const queue = this.queues.get(binding.tabId); if (queue) await bounded(queue.catch(() => {}), deadline);
-                await bounded(Promise.allSettled([...(this.inflight.get(binding.tabId) ?? [])]), deadline);
+                const queue = this.queues.get(binding.tabId); if (queue) await bounded(queue.catch(() => {}), waitEnd);
+                await bounded(Promise.allSettled([...(this.inflight.get(binding.tabId) ?? [])]), waitEnd);
                 for (const [id, observer] of this.observers) if (observer.document === binding) {
                     // Observers self-expire. Failed stop must wait for expiry before
                     // cleanup can claim quiescence; a new worker cannot reclaim it.
@@ -689,7 +743,7 @@ export class HotelPrimitives implements PrimitiveExecutor {
             // Actions have no asynchronous page continuation. A timed-out Chrome
             // injection still needs N2 tab closure; report uncertainty to composer.
             if (state.unknown) return false;
-            this.operations.delete(key);
+            this.operations.delete(key); this.touched.delete(key);
             return true;
         } catch { return false; }
     }
