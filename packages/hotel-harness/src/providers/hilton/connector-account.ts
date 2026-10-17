@@ -120,6 +120,8 @@ const readCapMs = 5000;
 const capOf = (method: Method) => method === 'tab.state' || method === 'tab.wait' || method === 'document.probe' ? readCapMs : methods[method].defaultTimeoutMs;
 /** A local request timeout of a read with operation and phase time left: not evidence either way. */
 const transient = (error: unknown, op: HiltonOperation) => error instanceof ConnectorError && error.code === 'timeout' && op.remaining() > 0 && !op.signal.aborted;
+/** Connector failures of a page read that a fresh inspection may retry; every other code ends the proof. */
+const retryable: readonly string[] = ['invalid-result', 'incomplete', 'oversized', 'internal-error'];
 const isStop = (inspection: HiltonInspection) => !['pending', 'signed-out', 'authenticated'].includes(inspection.state);
 
 /** AccountDriver over the registered Hilton reads. It keeps one owned tab and
@@ -412,7 +414,10 @@ export class HiltonAccountDriver implements AccountDriver {
                     if (await this.snapshot(op, document, 'interactive') !== 'same') return pending('document-changing');
                     // Both settle before a failure is mapped, so a delivered read is always released with this inspection.
                     const settled = await Promise.allSettled([this.read(op, document, salt, 'hilton.session'), op.call('document.probe', {document, facts: ['login.shape', 'login.submit', 'login.settled']})] as const);
-                    for (const outcome of settled) if (outcome.status === 'rejected') throw outcome.reason;
+                    // A terminal rejection (an observed refusal or authority failure) wins over the other
+                    // task's nonterminal phase expiry; captures are released by the inspection either way.
+                    const rejected = settled.flatMap(outcome => outcome.status === 'rejected' ? [outcome.reason as unknown] : []);
+                    if (rejected.length) throw rejected.find(reason => !(reason instanceof PhaseExpired)) ?? rejected[0];
                     this.open(op);
                     const [account, probe] = settled.map(outcome => (outcome as PromiseFulfilledResult<unknown>).value) as [Observation, Results<'document.probe'>];
                     const fact = (id: string) => String(probe.facts.find(v => v.id === id)?.value);
@@ -480,8 +485,10 @@ export class HiltonAccountDriver implements AccountDriver {
             if (error.code === 'cancelled') throw error;
             if (error.code === 'unauthorized-origin') throw new HotelError('SITE_CHANGED', 'hilton-account-origin-mismatch');
             if (['document-changed', 'stale-handle', 'node-replaced'].includes(error.code)) return changed();
+            // Only a page-side scripting failure is retried as pending. Ownership, authority, budget,
+            // effect and cleanup refusals are terminal: never retried into later evidence.
+            if (!retryable.includes(error.code) && error.code !== 'network-error') throw error;
             if (nativeAttempted || error.code === 'network-error') return {state: 'network-error', stage: 'native-request-failed'};
-            if (error.code === 'timeout') throw error;
             return pending('scripting-failure');
         }
     }

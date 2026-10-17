@@ -168,7 +168,7 @@ test('a same-URL replacement gets a new handle; the old one is refused and the p
     assert.ok(new Set(reads).size >= 2 && reads.at(-1) !== old.id, 'the proof read the replacement document');
     await assert.rejects(h.op.call('sdk.read', {document: old, operation: 'hilton.session', salt}), (error: unknown) => error instanceof ConnectorError);
 });
-test('a hidden foreign destination: the outgoing document is read until commit, then refused; the proof stays unknown', async t => {
+test('a hidden foreign destination: the outgoing document is read until commit, then refused; the ownership refusal is terminal', async t => {
     const h = await hiltonChrome(t, {});
     let old: any, executedAtCommit = -1;
     const op: HiltonOperation = {...h.op, deadline: h.op.deadline, call: (async (method: string, params: any) => {
@@ -183,11 +183,13 @@ test('a hidden foreign destination: the outgoing document is read until commit, 
         return result;
     }) as HiltonOperation['call']};
     const driver = new HiltonAccountDriver(short);
-    assert.equal(await outcome(driver, op), 'unavailable', 'never signed-out or authenticated from missing data');
+    // The owned tab committed a foreign page: the connector's ownership refusal ends the proof, never signed-out or authenticated.
+    const error = await outcome(driver, op);
+    assert.ok(error instanceof ConnectorError && error.code === 'ownership-mismatch', String(error));
     assert.ok(executedAtCommit >= 0);
     assert.equal(h.chrome.executed.slice(executedAtCommit).some(record => /hilton\.session/.test(JSON.stringify(record.args))), false, 'no account read on the foreign document');
     await assert.rejects(h.op.call('sdk.read', {document: old, operation: 'hilton.session', salt}), (error: unknown) => error instanceof ConnectorError);
-    assert.match(driver.trace.step()!, /^hilton-account-initial-expired-/);
+    assert.match(driver.trace.step('ownership-mismatch')!, /^hilton-account-initial-[a-z-]+-code-ownership-mismatch/);
 });
 test('genuine positive and negative SDK outcomes are retained; an unfinished or empty page stays unknown', async t => {
     const prove = async (options: Parameters<typeof hiltonChrome>[1]) => { const h = await hiltonChrome(t, options); const driver = new HiltonAccountDriver(short); return {status: await outcome(driver, h.op), driver}; };

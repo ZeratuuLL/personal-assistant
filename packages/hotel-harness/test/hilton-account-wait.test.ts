@@ -454,3 +454,48 @@ test('policy: after an inconclusive proof a transient preparation timeout still 
     assert.equal(counted.invocations, 0);
     assert.notEqual(result, 'verified');
 });
+
+// ---- Re-review of 15d8727: authority failures and rejection precedence ----
+
+for (const at of ['interactive-readiness', 'complete-readiness', 'counted-snapshot'] as const) {
+    test(`re-review P1: an ownership failure at the ${at} is terminal; no further evidence, reservation or human fallback`, async t => {
+        let failedAt = -1;
+        const fixture = new FixtureOperation({signedIn: false});
+        t.after(() => fixture.close());
+        const fail = (method: string, params: any) => failedAt < 0 && (at === 'interactive-readiness' ? method === 'tab.wait' && params.ready === 'interactive' : at === 'complete-readiness' ? method === 'tab.wait' && params.ready === 'complete' : method === 'tab.state');
+        const op = wrap(fixture, {before: (method, params) => { if (fail(method, params)) { failedAt = fixture.calls.length; throw new ConnectorError('ownership-mismatch'); } }});
+        const direct = await outcome(new HiltonAccountDriver({pause: async () => {}}), op);
+        assert.ok(direct instanceof ConnectorError && direct.code === 'ownership-mismatch', String(direct));
+        assert.equal(fixture.calls.slice(failedAt).some(call => call.method === 'sdk.read' || call.method === 'tab.state' || call.method === 'tab.wait'), false, 'no further evidence work');
+        failedAt = -1;
+        const local = await hiltonEntry(t, {}), before = await local.attempt(), {counted, seams} = policy(local, op);
+        const result = await verifyAccount({source: 'hilton', profile: 'transport', action: 'check', methods: hiltonMethods, driver: () => new HiltonAccountDriver({pause: async () => {}}), signal: new AbortController().signal, seams: seams as never, onHumanLogin: () => {}})
+            .then(() => 'verified', (error: any) => error.code ?? error.message);
+        assert.notEqual(result, 'verified');
+        assert.deepEqual([counted.invocations, counted.humanWaits], [0, 0], 'no saved submission and no human fallback');
+        assert.deepEqual(await local.attempt(), before, 'no saved reservation');
+    });
+}
+for (const skewed of [true, false]) {
+    test(`re-review P1: a parallel login-form refusal wins over a late SDK read's phase expiry${skewed ? '' : ' (control without expiry)'}`, async t => {
+        const advance = skew(t);
+        let sessionReads = 0, refused = 0;
+        const fixture = new FixtureOperation({native: true, signedIn: false});
+        t.after(() => fixture.close());
+        const op = wrap(fixture, {
+            before: (method, params) => {
+                const win = (fixture as any).all.at(-1)?.win;
+                // Hilton's login application on the account route: no SDK, no native session.
+                if (method === 'tab.wait' && params.ready === 'interactive' && win && !win.document.getElementById('app-shell'))
+                    { win.document.title = 'Hilton Honors Login'; win.document.body.insertAdjacentHTML('beforeend', '<script id="app-shell" type="application/json"></script><script id="__NEXT_DATA__" type="application/json">{}</script><button type="button">Sign In</button>'); }
+                if (method === 'document.probe' && params.facts.includes('login.shape')) { refused++; throw new ConnectorError('unauthorized-origin'); }
+            },
+            after: (method, params) => { if (skewed && method === 'sdk.read' && params.operation === 'hilton.session' && ++sessionReads === 2) advance(13000); },
+        });
+        const error = await outcome(new HiltonAccountDriver({windowMs: 12000, pause: async () => {}}), op);
+        assert.equal(refused, 1);
+        assert.ok(error && (error as {code?: string}).code === 'SITE_CHANGED' && (error as {step?: string}).step === 'hilton-account-origin-mismatch', String(error));
+        const delivered = fixture.calls.filter(call => call.method === 'sdk.read').length;
+        assert.equal(fixture.calls.filter(call => call.method === 'private.release').length, delivered, 'every delivered capture was released');
+    });
+}
