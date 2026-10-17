@@ -106,8 +106,13 @@ export async function connectorCredentials(options: {
    // Exactly the existing native ABI. No ticket, key, receipt path or secret is
    // added to its arguments or environment; worker reads the private rendezvous.
    const source=operation.snapshot.source,profile=operation.snapshot.profile;
-   const result=await (options.invokeAccessor??((source,profile,signal)=>runAccessor('recover',['recover',source,profile],{signal})))(source,profile,controller.signal);
+   // Under the operation's credential admission: the permit is released only when this accessor
+   // promise settles (runAccessor settles on the child's close), never on a race or deadline.
+   const result=await operation.nativeDelivery(ticket.ticket.id,()=>(options.invokeAccessor??((source,profile,signal)=>runAccessor('recover',['recover',source,profile],{signal})))(source,profile,controller.signal));
    if(controller.signal.aborted)throw new ConnectorError('effect-unknown');
+   // Native lock contention is a terminal contention failure, never a receipt problem that
+   // would reach human fallback.
+   if(result==='profile-busy')throw new HotelError('PROFILE_BUSY');
    if(result==='not-enrolled'||result==='vault-locked'||result==='access-denied')return result;
    if(result!=='failed')throw new ConnectorError('receipt-invalid');
    return 'dispatched'; // N4 now consumes the receipt and obtains a fresh proof.

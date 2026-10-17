@@ -11,6 +11,7 @@ import {connectorSidecarName} from '../src/connector/client-discovery.js';
 import {localFixture, TrackedSessions} from './fixtures/connector-operation.js';
 import {fixture as transportFixture} from '../../browser-extension/test/fixtures/hotel-connector-transport.js';
 import {writePrivateJSON} from './fixtures/host.js';
+import {freePort, processHolder} from './fixtures/credential-admission.js';
 import {randomHex} from '../../browser-extension/src/hotel/connector/transport/wire.js';
 import {acceptsRefusalDiagnostic, negotiate} from '../../browser-extension/src/hotel/connector/contract.js';
 
@@ -38,16 +39,137 @@ for (const incompatibility of ['protocol', 'capability']) test(`G1 N4 incompatib
     assert.deepEqual(f.events, []);
     assert.equal(fs.readFileSync(path.join(f.bridge, connectorSidecarName), 'utf8'), before);
 });
-for (const source of ['hilton', 'ihg', 'marriott'] as const) test(`G4/G6 ${source} transactions acquire target then transport and release before admission, human wait and accessor`, async t => {
+for (const source of ['hilton', 'ihg', 'marriott'] as const) test(`2.8.1 G4/G6 ${source} transactions acquire only their own target lock and release before admission, human wait and accessor`, async t => {
     const f = await localFixture(t, source), op = await f.open();
     try {
         await op.waitForHuman({kind: 'tab', id: 'a'.repeat(32)});
         await op.outsideLocks(async () => {f.unlocked(); f.events.push('accessor');});
         const locks = (f.sessions as TrackedSessions).acquisitions;
-        if (source === 'hilton') assert.ok(locks.every(key => key === 'hilton/transport'));
-        else for (let i = 0; i < locks.length; i += 2) assert.deepEqual(locks.slice(i, i + 2), [`${source}/personal`, 'hilton/transport']);
+        assert.ok(locks.length > 0);
+        // Hilton's target is its transport; IHG/Marriott read the transport without its lock.
+        assert.deepEqual(new Set(locks), new Set([`${source}/${f.profile}`]));
         assert.ok(f.events.includes('admission')); assert.ok(f.events.includes('human.wait')); assert.ok(f.events.includes('accessor'));
     } finally {await op.close();}
+});
+for (const source of ['ihg', 'marriott'] as const) {
+    test(`2.8.1 a bare Hilton transport-lock holder no longer blocks ${source} ordinary transactions`, async t => {
+        const f = await localFixture(t, source, {realLocks: true}), op = await f.open();
+        try {
+            await f.sessions.locked('hilton', 'transport', async () => {
+                await op.call('operation.state', {});
+                await op.waitForHuman({kind: 'tab', id: 'a'.repeat(32)});
+                await f.state.snapshot();
+            });
+        } finally {await op.close();}
+    });
+    test(`2.8.1 a real ${source} target-lock holder still fails its transactions at once with PROFILE_BUSY`, async t => {
+        const f = await localFixture(t, source, {realLocks: true}), op = await f.open();
+        try {
+            await f.sessions.locked(source, 'personal', async () => {
+                const started = Date.now();
+                await assert.rejects(op.call('operation.state', {}), {code: 'PROFILE_BUSY'});
+                await assert.rejects(f.state.snapshot(), {code: 'PROFILE_BUSY'});
+                assert.ok(Date.now() - started < 5000);
+            });
+        } finally {await op.close(true);}
+    });
+    test(`2.8.1 ${source} ordinary transactions do not take credential admission`, async t => {
+        const port = await freePort(), f = await localFixture(t, source, {port}), op = await f.open();
+        const holder = await processHolder(port);
+        try {
+            assert.equal(holder.state, 'held');
+            await op.call('operation.state', {});
+            await op.waitForHuman({kind: 'tab', id: 'a'.repeat(32)});
+        } finally {await holder.release(); await op.close();}
+    });
+}
+test('2.8.1 a Hilton transaction waits at admission, before its file-lock attempt, then proceeds after the delivery settles', async t => {
+    const port = await freePort(), f = await localFixture(t, 'hilton', {port}), op = await f.open();
+    const locks = (f.sessions as TrackedSessions).acquisitions;
+    const holder = await processHolder(port);
+    try {
+        assert.equal(holder.state, 'held');
+        const before = locks.length;
+        let done = false;
+        const call = op.call('operation.state', {}).finally(() => {done = true;});
+        await new Promise(resolve => setTimeout(resolve, 300));
+        assert.equal(done, false);
+        assert.equal(locks.length, before, 'no Hilton file-lock attempt while waiting for admission');
+        assert.equal(f.events.includes('operation.state'), false);
+        await holder.release();
+        await call;
+        assert.ok(locks.length > before);
+        assert.ok(f.events.includes('operation.state'));
+    } finally {await holder.release(); await op.close();}
+});
+test('2.8.1 a Hilton transaction meets a native IHG delivery (endpoint and real transport lock held) by waiting, never PROFILE_BUSY, while IHG ordinary work continues', async t => {
+    const port = await freePort(), f = await localFixture(t, 'ihg', {realLocks: true, port});
+    const hilton = await LocalHotelOperation.open({state: new LocalHotelState('hilton', 'transport', f.sessions), logicVersion: '1.0.0', purpose: 'search', requiredMethods: [], connect: f.connect});
+    const ihg = await f.open();
+    const holder = await processHolder(port);
+    try {
+        assert.equal(holder.state, 'held');
+        let release!: () => void;
+        const nativeLocks = new Promise<void>(resolve => {release = resolve;});
+        let locked!: () => void;
+        const nativeHeld = new Promise<void>(resolve => {locked = resolve;});
+        // The stand-in native accessor: the real Hilton transport lock for the delivery's lifetime.
+        const native = f.sessions.locked('hilton', 'transport', async () => {locked(); await nativeLocks;});
+        await nativeHeld;
+        let done = false;
+        const call = hilton.call('operation.state', {}).finally(() => {done = true;});
+        // The other source keeps working during the delivery.
+        await ihg.call('operation.state', {});
+        await ihg.waitForHuman({kind: 'tab', id: 'a'.repeat(32)});
+        assert.equal(done, false);
+        // The accessor exits: native locks first, then the harness permit with the child close.
+        release(); await native;
+        await holder.release();
+        await call;
+    } finally {await holder.release(); await ihg.close(); await hilton.close();}
+});
+test('2.8.1 a Hilton admission wait ends at the original operation deadline or on cancellation, with no file-lock attempt', async t => {
+    for (const stop of ['timeout', 'cancelled'] as const) {
+        const port = await freePort(), f = await localFixture(t, 'hilton', {port}), controller = new AbortController();
+        const op = await f.open({durationMs: 1500, signal: controller.signal}), locks = (f.sessions as TrackedSessions).acquisitions;
+        const holder = await processHolder(port);
+        try {
+            const before = locks.length, started = Date.now();
+            const call = op.call('operation.state', {});
+            call.catch(() => undefined);
+            if (stop === 'cancelled') setTimeout(() => controller.abort(), 200);
+            await assert.rejects(call, {code: stop});
+            assert.ok(Date.now() - started < 2500, 'never extended past the original deadline');
+            assert.equal(locks.length, before);
+            assert.equal(f.events.includes('operation.state'), false);
+        } finally {await holder.release(); await op.close(true);}
+    }
+});
+test('2.8.1 an endpoint repointed while a Hilton transaction waits for admission is terminal drift, not a switch of endpoint', async t => {
+    const port = await freePort(), f = await localFixture(t, 'hilton', {port}), op = await f.open();
+    const holder = await processHolder(port);
+    try {
+        const call = op.call('operation.state', {});
+        call.catch(() => undefined); // asserted below; the rejection may arrive while the holder exits
+        await new Promise(resolve => setTimeout(resolve, 150));
+        const file = path.join(f.bridge, 'connection.json'), value = JSON.parse(fs.readFileSync(file, 'utf8'));
+        value.port = port + 20; fs.writeFileSync(file, JSON.stringify(value), {mode: 0o600});
+        await holder.release();
+        await assert.rejects(call, {code: 'PROFILE_MISMATCH'});
+        assert.equal(f.events.includes('operation.state'), false);
+    } finally {await holder.release(); await op.close(true);}
+});
+test('2.8.1 reservation and native delivery require this operation\'s own admission', async t => {
+    const f = await localFixture(t, 'hilton'), op = await f.open();
+    try {
+        await assert.rejects(op.reserveAttempt({ticket: {kind: 'credential-ticket', id: randomHex()}} as never), {code: 'unauthorized-action'});
+        assert.throws(() => op.nativeDelivery(randomHex(), async () => 'failed'), {code: 'effect-unknown'});
+        await op.admitCredential();
+        await assert.rejects(op.admitCredential(), {code: 'unauthorized-action'}, 'one permit per operation');
+        assert.throws(() => op.nativeDelivery(randomHex(), async () => 'failed'), {code: 'effect-unknown'}, 'no delivery before the exact reservation');
+        op.releaseCredential();
+        await assert.rejects(op.reserveAttempt({ticket: {kind: 'credential-ticket', id: randomHex()}} as never), {code: 'unauthorized-action'}, 'never after release');
+    } finally {await op.close(true);}
 });
 test('G4 real profile locks are available to another transaction during browser admission and human waits', async t => {
     const f = await localFixture(t, 'marriott', {realLocks: true});
@@ -81,7 +203,7 @@ test('B5-1 concurrent calls on one operation never contend with themselves for t
     } finally {await op.close();}
     assert.deepEqual(codes, Array(40).fill('ok'));
 });
-test('B5-1 a real lock held by another holder still fails at once with PROFILE_BUSY', async t => {
+test('B5-1 a real lock held by another holder still fails at once with PROFILE_BUSY (Hilton: after its admission)', async t => {
     const f = await localFixture(t, 'hilton', {realLocks: true}), op = await f.open();
     try {
         let started = 0, ended = 0;

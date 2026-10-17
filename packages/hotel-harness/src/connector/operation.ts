@@ -7,7 +7,8 @@ import {HotelError} from '../errors.js';
 import {HotelConnectorClient, ConnectorError, type OperationReference} from './client.js';
 import {readConnectorDiscovery} from './client-discovery.js';
 import {markBoundary, marked, type ConnectorLockPhase} from './diagnostics.js';
-import {LocalHotelState, type LocalStateSnapshot} from './state.js';
+import {LocalHotelState, type LocalStateSnapshot, type StateAdmission} from './state.js';
+import {admitCredentialDelivery, type CredentialPermit} from './credential-admission.js';
 
 export type OperationClient = Pick<HotelConnectorClient, 'open' | 'call' | 'resume' | 'cancel' | 'finish' | 'close'>;
 export interface LocalOperationOptions {
@@ -56,8 +57,13 @@ export class LocalHotelOperation {
     private reserved?: string;
     private abortListener: () => void;
     /** This operation's local state transactions run one at a time (B5-1). Each is short
-     * and holds the file lock only inside it; another process still meets PROFILE_BUSY. */
+     * and holds only its own source file lock inside it; another holder of that lock still
+     * meets PROFILE_BUSY at once. A Hilton transaction first passes bounded credential
+     * admission, so it may queue there behind a finite native delivery instead of colliding. */
     private transactions: Promise<unknown> = Promise.resolve();
+    /** The credential admission permit this operation owns, from `admitCredential` until
+     * `releaseCredential`. Private: passed explicitly to this operation's own transactions only. */
+    private permit?: CredentialPermit;
     /** B3-F: connector command records this operation may have used (see `commands`). */
     private issued = 0;
     private constructor(private readonly options: LocalOperationOptions) {
@@ -78,7 +84,7 @@ export class LocalHotelOperation {
         const op = new LocalHotelOperation(options);
         try {
             op.check();
-            op.current = await marked(options.state.snapshot(), {at: 'lock', phase: 'snapshot'});
+            op.current = await marked(options.state.snapshot(op.admission()), {at: 'lock', phase: 'snapshot'});
             const read = await readConnectorDiscovery(op.current.connectionRoot);
             if (!isDeepStrictEqual(read.connection, op.current.connection)) throw new HotelError('PROFILE_MISMATCH');
             op.discovery = immutableAccountSnapshot(read.discovery);
@@ -141,10 +147,15 @@ export class LocalHotelOperation {
         this.transactions = run.catch(() => undefined);
         return run;
     }
+    /** The original absolute deadline and signal bound any admission wait; this operation's own
+     * permit, while held, is reused rather than reacquired. */
+    private admission(): StateAdmission {
+        return {deadline: this.deadline, signal: this.signal, ...this.permit ? {permit: {permit: this.permit, owner: this}} : {}};
+    }
     revalidate(phase?: ConnectorLockPhase, method?: Method): Promise<void> { return this.serial(() => this.revalidateNow(phase, method)); }
     private async revalidateNow(phase?: ConnectorLockPhase, method?: Method): Promise<void> {
         this.check();
-        const transaction = this.options.state.revalidate(this.current);
+        const transaction = this.options.state.revalidate(this.current, this.admission());
         await (phase ? marked(transaction, {at: 'lock', phase, ...method ? {method} : {}}) : transaction);
         const read = await readConnectorDiscovery(this.current.connectionRoot);
         if (!isDeepStrictEqual(read.connection, this.current.connection) || !isDeepStrictEqual(read.discovery, this.discovery)) throw new HotelError('PROFILE_MISMATCH');
@@ -225,13 +236,43 @@ export class LocalHotelOperation {
             throw error;
         }
     }
+    /** Admission to the one native credential-delivery lane, before the saved slot is taken,
+     * a ticket is reserved or a dispatch is published. Waits (holding no file lock and keeping
+     * this exclusive provider-site operation) for the endpoint of the validated discovery's
+     * reserved listener, bounded by this operation's original deadline and signal, then
+     * revalidates state, route, discovery, ownership, cancellation and remaining time under the
+     * permit. Admission supplies no session evidence or credential authority. */
+    async admitCredential(): Promise<void> {
+        if (this.purpose === 'search' || this.reserved || this.permit || this.referenceValue?.owner.clientId !== this.hello.clientId) throw new ConnectorError('unauthorized-action');
+        this.check();
+        const permit = await admitCredentialDelivery(this.discovery.credentialPort, {owner: this, deadline: this.deadline, signal: this.signal});
+        this.permit = permit;
+        try {await this.revalidate();}
+        catch (error) {this.releaseCredential(); throw error;}
+    }
+    /** This operation is done with its permit: after native settlement and the required local
+     * post-invocation validation, before receipt consumption, fresh proof, provider work or
+     * human fallback. A still-running accessor keeps the endpoint until its process closes. */
+    releaseCredential(): void {
+        const permit = this.permit;
+        this.permit = undefined;
+        permit?.release(this);
+    }
+    /** The single native delivery for the reserved ticket. `start` returns the credential
+     * client's accessor promise; the permit is released only after it settles. No state
+     * transaction of this operation runs under the permit meanwhile. */
+    nativeDelivery<T>(ticketId: string, start: () => Promise<T>): Promise<T> {
+        if (!this.permit || !this.reserved || this.reserved !== ticketId) throw new ConnectorError('effect-unknown');
+        return this.permit.native(this, start);
+    }
     /** Durably reserves this operation's one saved-password attempt under the
-     * profile locks, before any dispatch. The timestamp never controls eligibility. */
+     * target lock, after credential admission and before any dispatch. The timestamp never
+     * controls eligibility. */
     async reserveAttempt(ticket: CredentialTicket): Promise<void> {
-        if (this.purpose === 'search' || this.reserved) throw new ConnectorError('unauthorized-action');
+        if (this.purpose === 'search' || this.reserved || !this.permit) throw new ConnectorError('unauthorized-action');
         await this.serial(async () => {
             await this.revalidateNow();
-            this.current = await this.options.state.reserve(this.current, ticket.ticket.id);
+            this.current = await this.options.state.reserve(this.current, ticket.ticket.id, this.admission());
             this.reserved = ticket.ticket.id;
             this.issued++; // the one `credentials.submit` the reserved lane sends for this ticket
             this.check();
@@ -258,6 +299,7 @@ export class LocalHotelOperation {
             throw error;
         } finally {
             this.terminal = true;
+            this.releaseCredential();
             this.options.signal?.removeEventListener('abort', this.abortListener);
             await this.client.close();
         }

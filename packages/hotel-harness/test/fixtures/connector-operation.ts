@@ -33,8 +33,10 @@ export class TrackedSessions extends Sessions {
 }
 /** `bound` writes a legacy account-binding file (default): the profile-session runtime
  * ignores it, so fixtures prove that an old binding changes nothing. */
-export async function localFixture(t: TestContext, source: HotelSource, options: {bound?: boolean; realLocks?: boolean} = {}) {
-    const f = hotelConnectionFixture(t, {sessions: root => options.realLocks ? new Sessions(root) : new TrackedSessions(root)});
+/** `port` selects the connection/credential endpoint (default 23456); admission tests that hold
+ * the endpoint pass a free port of their own. */
+export async function localFixture(t: TestContext, source: HotelSource, options: {bound?: boolean; realLocks?: boolean; port?: number} = {}) {
+    const f = hotelConnectionFixture(t, {port: options.port, sessions: root => options.realLocks ? new Sessions(root) : new TrackedSessions(root)});
     const profile = source === 'hilton' ? 'transport' : 'personal';
     const directory = f.sessions.ensure(source, profile);
     const bound = options.bound !== false;

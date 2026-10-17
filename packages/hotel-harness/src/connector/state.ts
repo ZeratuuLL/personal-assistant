@@ -11,7 +11,9 @@ import {HotelError} from '../errors.js';
 import {Sessions, validate} from '../session.js';
 import type {HotelSource} from '../sources.js';
 import {immutableAccountSnapshot} from '../verified-account-work.js';
+import {bounds} from '../../../browser-extension/src/hotel/connector/contract.js';
 import {connectorSidecarName} from './client-discovery.js';
+import {admitCredentialDelivery, type CredentialPermit} from './credential-admission.js';
 
 const error = (code: ConstructorParameters<typeof HotelError>[0]) => new HotelError(code);
 const hilton = createHiltonState(error), ihg = createIhgState(error), marriott = createMarriottState(error), attempts = createAuthAttemptState(error);
@@ -44,23 +46,53 @@ export function assertExternalHotelState(root: string): void {
     }
 }
 
+/** How a transaction meets credential admission: the caller's original absolute deadline and
+ * signal bound a Hilton admission wait; `permit` is the owning operation's own admitted permit,
+ * reused (never reacquired) by that operation's transactions. */
+export interface StateAdmission {
+    deadline?: number;
+    signal?: AbortSignal;
+    permit?: {permit: CredentialPermit; owner: object};
+}
+/** A caller without an operation deadline (a pre-open snapshot) is bounded by one default
+ * operation budget; the operation it opens enforces the request deadline again. */
+const defaultAdmissionMs = bounds.operationDefaultMs;
+
 /** All callbacks inside transactions are synchronous, local codec operations.
- * No browser admission, accessor, human callback or provider engine runs here. */
+ * No browser admission, accessor, human callback or provider engine runs here.
+ * A transaction takes exactly its own `(source, profile)` file lock. IHG/Marriott read the
+ * selected Hilton transport's settings, connection and discovery without its lock; Hilton
+ * first takes credential admission (see credential-admission.ts) so it never collides with a
+ * native delivery that holds the transport lock. */
 export class LocalHotelState {
     constructor(readonly source: HotelSource, readonly profile: string, private readonly sessions = new Sessions()) {
         validate(source, profile);
         assertExternalHotelState(sessions.root);
     }
-    private transaction<T>(work: (directory: string, current: LocalStateSnapshot) => T): Promise<T> {
+    private async transaction<T>(work: (directory: string, current: LocalStateSnapshot) => T, admission: StateAdmission = {}): Promise<T> {
         assertExternalHotelState(this.sessions.root);
-        return this.sessions.locked(this.source, this.profile, async directory => {
-            const route = this.source === 'ihg' ? ihg.readIhgOrdinaryRoute(directory, this.profile) :
-                this.source === 'marriott' ? marriott.readMarriottPublicRoute(directory, this.profile) : undefined;
-            const transportProfile = route?.transport.profile ?? this.profile;
-            const read = () => work(directory, this.read(directory, transportProfile, route));
-            // Hilton's target IS its transport. Never acquire the same lock twice.
-            return this.source === 'hilton' ? read() : this.sessions.locked('hilton', transportProfile, async () => read());
+        if (this.source !== 'hilton') return this.sessions.locked(this.source, this.profile, async directory => {
+            const route = this.source === 'ihg' ? ihg.readIhgOrdinaryRoute(directory, this.profile) : marriott.readMarriottPublicRoute(directory, this.profile);
+            const current = this.read(directory, route.transport.profile, route);
+            admission.permit?.permit.use(admission.permit.owner, current.connection.port);
+            return work(directory, current);
         });
+        // Hilton: the endpoint comes from a privately validated provisional read of its own
+        // connection (a valid discovery's credentialPort equals legacyPort equals this port);
+        // admission precedes the file-lock attempt, and the admitted transaction rereads and
+        // compares that selection. Drift is terminal, never a switch of endpoint.
+        const port = hilton.readHotelProfileConnection(this.sessions.ensure('hilton', this.profile), this.profile).connection.port;
+        const own = admission.permit, owner = own?.owner ?? {};
+        let permit: CredentialPermit;
+        if (own) {own.permit.use(own.owner, port); permit = own.permit;}
+        else permit = await admitCredentialDelivery(port, {owner, deadline: admission.deadline ?? Date.now() + defaultAdmissionMs, signal: admission.signal});
+        try {
+            return await this.sessions.locked(this.source, this.profile, async directory => {
+                const current = this.read(directory, this.profile);
+                permit.use(owner, current.connection.port);
+                return work(directory, current);
+            });
+        } finally {if (!own) permit.release(owner);}
     }
     private read(directory: string, transportProfile: string, route?: Route): LocalStateSnapshot {
         const transportDirectory = this.sessions.directory('hilton', transportProfile);
@@ -85,24 +117,24 @@ export class LocalHotelState {
         const discovery = fs.lstatSync(discoveryFile, {throwIfNoEntry: false}) ? privateRead(discoveryFile, 32768) : undefined;
         return immutableAccountSnapshot({source: this.source, profile: this.profile, transportProfile, connectionRoot, connection, route, discovery, ...attempt ? {attempt} : {}});
     }
-    snapshot(): Promise<LocalStateSnapshot> { return this.transaction((_directory, current) => current); }
-    async revalidate(expected: LocalStateSnapshot): Promise<void> {
-        await this.transaction((_directory, current) => this.same(current, expected));
+    snapshot(admission?: StateAdmission): Promise<LocalStateSnapshot> { return this.transaction((_directory, current) => current, admission); }
+    async revalidate(expected: LocalStateSnapshot, admission?: StateAdmission): Promise<void> {
+        await this.transaction((_directory, current) => this.same(current, expected), admission);
     }
     private same(current: LocalStateSnapshot, expected: LocalStateSnapshot): void {
         if (!isDeepStrictEqual(current, expected)) throw new HotelError('PROFILE_MISMATCH');
     }
     /** Durably records one saved-password attempt before any dispatch, under the
-     * target-then-transport locks: exact state revalidation, then the exact
+     * target lock (Hilton: after admission): exact state revalidation, then the exact
      * expected-record comparison and the atomic, flushed record write; timestamps never
      * impose a hold.
      * Nothing ever clears or rolls back the record. */
-    async reserve(expected: LocalStateSnapshot, attemptId: string): Promise<LocalStateSnapshot> {
+    async reserve(expected: LocalStateSnapshot, attemptId: string, admission?: StateAdmission): Promise<LocalStateSnapshot> {
         return this.transaction((directory, current) => {
             this.same(current, expected);
             const reservation = attempts.reserveAuthAttempt(directory, this.source, this.profile, current.attempt, attemptId);
             if (reservation.status !== 'reserved') throw new HotelError('PROFILE_MISMATCH');
             return this.read(directory, current.transportProfile, current.route);
-        });
+        }, admission);
     }
 }
