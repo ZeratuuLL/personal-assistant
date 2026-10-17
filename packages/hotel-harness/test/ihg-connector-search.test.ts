@@ -4,6 +4,7 @@ import {endpoints} from '../../browser-extension/src/hotel/connector/security-re
 import test from 'node:test';
 import {ihgProfilePriceResultMatchesRequest as ihgPriceResultMatchesRequest, type IhgProfilePriceRequest as IhgPriceRequest} from '../../browser-extension/src/hotel/providers/ihg/protocol.js';
 import {HotelError} from '../src/errors.js';
+import {ConnectorError} from '../../browser-extension/src/hotel/connector/transport/wire.js';
 import {ihgErrorDisplay} from '../src/providers/ihg/errors.js';
 import {searchIhgConnector, searchIhgPrices} from '../src/providers/ihg/connector-search.js';
 import {normalizeIhgHotel, projectIhgPriceResult} from '../src/providers/ihg/normalize.js';
@@ -505,6 +506,28 @@ test('B4: the results page rewriting its own URL before the results request foll
         try {
             await assert.rejects(searchIhgConnector(op, hotelQuery(), {}, fast), (error: unknown) => error instanceof HotelError && error.code === 'SITE_CHANGED' && new RegExp('^ihg-results-request-code-document-changed-url-different-tab-(?:same|absent)-class-' + evidence + '$').test(error.step ?? '') && !/canary|https?:/.test(JSON.stringify({step: error.step, message: error.message})), evidence);
             assert.equal(op.log.catalogs.length, 0);
+        } finally { op.close(); }
+    }
+});
+
+test('2.7.1: an offers refusal without an original class (code-only, or facts without a class) leaves the terminal step unchanged', async () => {
+    for (const [label, strip] of [['code only', () => undefined], ['facts without a class', (d: any) => ({addedUnregisteredOnly: d.addedUnregisteredOnly, registeredSame: d.registeredSame})]] as const) {
+        let rewritten = false, stripped = 0;
+        const op = bound(new IhgFixtureOperation({hotels: [{code: 'MIABC', km: 1}, {code: 'MIABD', km: 2}],
+            rewrite: (method, params: any, href) => { if (rewritten || method !== 'fetch.read' || params.endpoint !== 'ihg.offers') return undefined; rewritten = true; return href + '&qSrt=sBR'; }}));
+        // At the call boundary, deliver the actual refusal as an older connector (code only) or without its class.
+        const call = op.call.bind(op);
+        op.call = (async (method: any, params: any, options: any) => {
+            try { return await call(method, params, options); } catch (error) {
+                if (method === 'fetch.read' && params.endpoint === 'ihg.offers' && error instanceof ConnectorError && error.diagnostic) { stripped++; throw new ConnectorError(error.code, strip(error.diagnostic)); }
+                throw error;
+            }
+        }) as never;
+        try {
+            await assert.rejects(searchIhgConnector(op, hotelQuery(), {}, fast), (error: unknown) => error instanceof HotelError && error.code === 'SITE_CHANGED' && error.step === 'ihg-offers-response-document', label);
+            assert.equal(stripped, 1, label);
+            assert.equal(op.log.offers.length, 0, label);
+            assert.equal(op.closed.length, 1, label);
         } finally { op.close(); }
     }
 });

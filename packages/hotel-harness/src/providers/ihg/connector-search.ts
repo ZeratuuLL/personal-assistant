@@ -309,7 +309,8 @@ export async function searchIhgPrices(operation: IhgOperation, request: IhgPrice
             phase = 'offers';
             if (!await stable()) {
                 terminalStatus = 'site-changed'; terminalPhase = 'offers-response-document'; stopReason = 'site-changed';
-                if (offersRefusal) { suffix = '-code-document-changed'; refusal = offersRefusal; }
+                // Only an original class changes the step; without one it stays exactly as before.
+                if (ihgRefusalSuffix(offersRefusal)) { suffix = '-code-document-changed'; refusal = offersRefusal; }
                 break;
             }
             offersRefusal = undefined;
