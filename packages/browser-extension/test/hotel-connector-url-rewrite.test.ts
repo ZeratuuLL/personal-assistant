@@ -11,7 +11,7 @@ import {allCapabilitiesHello, chromeMock, connectionRoot} from './fixtures/hotel
 import {randomHex} from '../src/hotel/connector/transport/wire.js';
 import {ConnectorRuntime} from '../src/hotel/connector/runtime/composition.js';
 import {transportConfigurationFile} from '../src/hotel/connector/runtime/configuration.js';
-import {equivalentObservedUrls, parseObservedUrl, urlComparisonRecipes, urlRefusalClass, urlRefusalClasses} from '../src/hotel/connector/url-policy.js';
+import {equivalentObservedUrls, parseObservedUrl, urlComparisonRecipes, urlRefusalClass, urlRefusalClasses, urlRefusalFactRoutes, urlRefusalFacts} from '../src/hotel/connector/url-policy.js';
 import {routeAllowed} from '../src/hotel/connector/security-registry.js';
 import {HotelConnectorClient} from '../../hotel-harness/src/connector/client.js';
 
@@ -121,6 +121,51 @@ test('B4-labels: the pure refusal classifier returns one closed, value-free clas
     }
     assert.equal(urlRefusalClass(undefined as never, null as never, 'ihg.search'), 'malformed');
     assert.equal(new Set(urlRefusalClasses).size, 10);
+});
+
+test('2.7.1: the two pair facts of a rejected IHG results pair; unknown outside ihg.search', () => {
+    // x, y are synthetic unregistered names, not claimed live parameters.
+    const opaque = results + '&x=a&x=b', pm = results + '&setPMCookies=true', missing = results.replace('&qChld=0', '');
+    const rows: [string, string, string | null, boolean, boolean][] = [
+        // before, after, existing class, addedUnregisteredOnly, registeredSame
+        [results, results + '&y=1', 'added-key', true, true],
+        [results, results + '&y=1&y=2', 'added-key', true, true], // a new opaque name with duplicate values
+        [results, results + '&y=1&z=', 'added-key', true, true],
+        [opaque, opaque + '&y=1', 'added-key', true, true], // unchanged pre-existing opaque duplicates
+        [results, results + '&y=1&setPMCookies=true', 'added-key', true, true], // with the approved singleton presentation addition
+        [results, reversed(results) + '&y=1', 'added-key', true, true], // reordered distinct keys keep every value list
+        [results, set(results, 'qAdlt', '1') + '&y=1', 'added-key', false, false], // added plus changed stay
+        [opaque, opaque.replace('&x=a&x=b', '') + '&y=1', 'added-key', false, true], // added plus removed opaque key
+        [opaque, opaque.replace('x=a&x=b', 'x=a') + '&y=1', 'added-key', false, true], // added plus a value removed from a present key
+        [opaque, opaque + '&x=c', 'changed-value', false, true], // a value added to an already-present key
+        [opaque, opaque.replace('x=a&x=b', 'x=b&x=a'), 'reordered-duplicate', false, true], // reordered opaque duplicates
+        [opaque, opaque.replace('x=a&x=b', 'x=b&x=a') + '&y=1', 'added-key', false, true],
+        [results, results + '&qRms=1', 'changed-value', false, false], // a duplicated registered key
+        [results, results + '&qRms=1&y=1', 'added-key', false, false],
+        [results, results + '&y=1&setPMCookies=false', 'added-key', false, false], // invalid presentation
+        [results, results + '&setPMCookies=false', 'added-key', false, false],
+        [pm, results, 'removed-key', false, true], // removal of setPMCookies=true alone: not an opaque-only failure
+        [pm, results + '&y=1', 'added-key', false, true], // its removal plus an opaque addition: not opaque-only either
+        [missing, missing + '&y=1', 'added-key', false, false], // the same required stay key missing in both
+        [results, results.replace('&qChld=0', '') + '&y=1', 'added-key', false, false],
+        [results, results + '&y=%FF', 'malformed', false, false], [results, results + '&y=' + 'a'.repeat(8192), 'malformed', false, false], [results, 'not a url', 'malformed', false, false],
+        [results, results.replace('hotel-search', 'select-roomrate') + '&y=1', 'path', false, false], [results, results + '#top', 'fragment', false, false],
+    ];
+    for (const [before, after, refusalClass, addedUnregisteredOnly, registeredSame] of rows) {
+        const label = before.slice(100) + ' -> ' + after.slice(100, 260);
+        assert.equal(equivalentObservedUrls(before, after, 'ihg.search'), false, label);
+        assert.equal(urlRefusalClass(before, after, 'ihg.search'), refusalClass, label);
+        assert.deepEqual(urlRefusalFacts(before, after, 'ihg.search'), {addedUnregisteredOnly, registeredSame}, label);
+        // addedUnregisteredOnly implies registeredSame.
+        assert.ok(!addedUnregisteredOnly || registeredSame, label);
+    }
+    // The provider-owned table (registry/ihg.ts) registers IHG results only.
+    assert.deepEqual(urlRefusalFactRoutes, ['ihg.search']);
+    // Another provider's route, or ihg.rooms, carries no facts (unknown, not false).
+    assert.equal(urlRefusalFacts(rooms, rooms + '&flow=rooms', 'hilton.rooms'), undefined);
+    assert.equal(urlRefusalFacts(results, results + '&y=1', 'ihg.rooms'), undefined);
+    // Never throws, never carries a key, value or URL.
+    for (const after of [undefined, null, 42, '', 'x'.repeat(9000)] as never[]) assert.deepEqual(urlRefusalFacts(results, after, 'ihg.search'), {addedUnregisteredOnly: false, registeredSame: false});
 });
 
 const build = 'c'.repeat(64);

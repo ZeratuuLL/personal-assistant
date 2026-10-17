@@ -12,6 +12,7 @@ import {localFixture, TrackedSessions} from './fixtures/connector-operation.js';
 import {fixture as transportFixture} from '../../browser-extension/test/fixtures/hotel-connector-transport.js';
 import {writePrivateJSON} from './fixtures/host.js';
 import {randomHex} from '../../browser-extension/src/hotel/connector/transport/wire.js';
+import {acceptsRefusalDiagnostic, negotiate} from '../../browser-extension/src/hotel/connector/contract.js';
 
 for (const version of ['1.0.0', '2.4.1']) test(`G1 N4 CLI logic ${version} uses the same connector without modifying installation or state`, async t => {
     const f = await localFixture(t, 'hilton');
@@ -21,6 +22,10 @@ for (const version of ['1.0.0', '2.4.1']) test(`G1 N4 CLI logic ${version} uses 
     await op.close();
     assert.deepEqual(files.map(file => fs.readFileSync(file, 'utf8')), before);
     assert.equal(op.hello.logicVersion, version);
+    // 2.7.1: the ordinary-lane hello opts in to the error diagnostic and still negotiates the 1.0 connector.
+    assert.deepEqual(op.hello.protocols, [{major: 1, minMinor: 0, maxMinor: 1}]);
+    assert.equal(acceptsRefusalDiagnostic(op.hello), true);
+    assert.deepEqual(negotiate(op.hello, f.discovery.connector), {ok: true, protocol: {major: 1, minor: 0}});
     assert.deepEqual(fs.readdirSync(path.join(f.bridge, 'extension')), []);
 });
 for (const incompatibility of ['protocol', 'capability']) test(`G1 N4 incompatible ${incompatibility} stops before admission without installation`, async t => {

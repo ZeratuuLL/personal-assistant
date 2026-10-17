@@ -159,6 +159,8 @@ export const ihg = {
         // The redirect URL is a private capture path, read only here (C0b F6).
         observeSources: {'ihg.redirect': {provider: 'ihg', route: 'ihg.search', kind: 'captured-result', endpoint: 'ihg.redirect', path: ['redirectURL'], retainInputOn2xx: true}},
         transforms: {}, retainedInputGuards: {'ihg.redirect': redirectMatches},
+        // 2.7.1: the results-read refusal diagnostic (class and pair facts) covers search results only.
+        refusalFactRoutes: ['ihg.search'],
     },
     worker: {
         // The public root admits only its registered sources and the redirect navigation.

@@ -72,3 +72,27 @@ test('IHG display names the classified document-changed refusal of a results rea
   'ihg-property-projection-at-sdk-read-code-document-changed-tab-same-url-different',
  ])assert.deepEqual(ihgErrorDisplay(step),[],step);
 });
+test('2.7.1: IHG display accepts the original refusal class only after the URL/tab samples or directly after -code-document-changed',()=>{
+ const classes=['added-key','removed-key','changed-value','reordered-duplicate','path','origin','fragment','pending-navigation','document-replaced','malformed'];
+ for(const at of ['','-at-sdk-read','-at-fetch-read'])for(const cls of classes)for(const added of ['yes','no','unknown'])for(const registered of ['same','not-established','unknown'])for(const samples of ['','-url-different-tab-same','-url-equal-tab-absent']){
+  const step='ihg-catalog-destination-request'+at+'-code-document-changed'+samples+'-class-'+cls+'-added-only-'+added+'-registered-'+registered;
+  assert.deepEqual(ihgErrorDisplay(step),['Stage: catalog-destination-request','Step: '+step],step);
+ }
+ for(const step of [
+  // Wrong position, order or code.
+  'ihg-catalog-destination-request-code-document-changed-class-added-key-added-only-yes-registered-same-url-different-tab-same',
+  'ihg-catalog-destination-request-class-added-key-added-only-yes-registered-same-code-document-changed',
+  'ihg-catalog-destination-request-code-timeout-class-added-key-added-only-yes-registered-same',
+  'ihg-results-navigation-exit-late-class-added-key-added-only-yes-registered-same',
+  'ihg-catalog-destination-request-code-document-changed-class-added-key-added-only-yes-registered-same-class-added-key-added-only-yes-registered-same',
+  // Partial, open or tampered values.
+  'ihg-catalog-destination-request-code-document-changed-class-added-key',
+  'ihg-catalog-destination-request-code-document-changed-class-added-key-added-only-yes',
+  'ihg-catalog-destination-request-code-document-changed-class-qSrt-added-only-yes-registered-same',
+  'ihg-catalog-destination-request-code-document-changed-class-added-key-added-only-true-registered-same',
+  'ihg-catalog-destination-request-code-document-changed-class-added-key-added-only-yes-registered-changed',
+  'ihg-catalog-destination-request-code-document-changed-class-added-key-added-only-yes-registered-same-qSrt',
+  'ihg-catalog-destination-request-code-document-changed-class-added-key-added-only-yes-registered-same\nInjected: CanaryCity',
+  'ihg-catalog-destination-request-code-document-changed-class-https://example.invalid/?qSrt=sBR-added-only-yes-registered-same',
+ ])assert.deepEqual(ihgErrorDisplay(step),[],step);
+});

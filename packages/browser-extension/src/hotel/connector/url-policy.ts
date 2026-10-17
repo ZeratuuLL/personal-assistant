@@ -6,7 +6,7 @@
  * every route a recipe names belongs to the recipe's provider. */
 import {origins, providers} from './policy-schema.js';
 import {authorities, endpoints, routeAllowed, routeClasses, type RouteClass} from './security-registry.js';
-import {assemble, type ObservedUrlOf, type RetainedInputGuard, type UrlComparisonRule, type UrlObserveSourceRule, type UrlStay, type UrlTransformHook} from './registry/shared.js';
+import {assemble, assembleList, type ObservedUrlOf, type ProviderUrlRules, type RetainedInputGuard, type UrlComparisonRule, type UrlObserveSourceRule, type UrlStay, type UrlTransformHook} from './registry/shared.js';
 import {hilton} from './registry/hilton.js';
 import {ihg, redirectMatches} from './registry/ihg.js';
 import {marriott, transformStay} from './registry/marriott.js';
@@ -125,6 +125,48 @@ export function urlRefusalClass(beforeHref: string, afterHref: string, route: Ro
         }
         return reordered ? 'reordered-duplicate' : 'malformed';
     } catch { return 'malformed'; }
+}
+
+/** 2.7.1: the routes whose rejected pairs carry the two facts below (provider-registered). */
+const factRoutes = (url: ProviderUrlRules): readonly string[] => url.refusalFactRoutes ?? [];
+export const urlRefusalFactRoutes = assembleList('refusalFactRoutes', {hilton: factRoutes(hilton.url), ihg: factRoutes(ihg.url), marriott: factRoutes(marriott.url)}) as readonly RouteClass[];
+export interface UrlRefusalFacts {addedUnregisteredOnly: boolean; registeredSame: boolean}
+/** 2.7.1: two value-free facts about an actually rejected before/after pair, computed by the
+ * worker at its failed equivalence check; undefined (unknown) outside urlRefusalFactRoutes.
+ * Pure and non-throwing; a pair it cannot establish yields false, never an exception.
+ * - registeredSame: both pass the route's observed parser with the same origin and path, and
+ *   each contains every registered stay key exactly once with identical decoded values.
+ *   Presentation keys are excluded from the equality (the parser still validates them). False
+ *   means only that this complete predicate failed, not which condition or that a stay changed.
+ * - addedUnregisteredOnly: registeredSame, the same fragment, every key of `before` keeps its
+ *   ordered decoded value list, and `after` adds one or more key names that are neither stay
+ *   nor presentation keys; the only other addition allowed is the route's approved forward
+ *   presentation rule (addedAfter, setPMCookies=true). Precedence-based `added-key` is not this.
+ * Neither fact says anything about document continuity or grants permission to continue. */
+export function urlRefusalFacts(beforeHref: string, afterHref: string, route: RouteClass): UrlRefusalFacts | undefined {
+    if (!urlRefusalFactRoutes.includes(route)) return undefined;
+    const no: UrlRefusalFacts = {addedUnregisteredOnly: false, registeredSame: false};
+    try {
+        const before = parseObservedUrl(route, beforeHref), after = parseObservedUrl(route, afterHref);
+        if (!before || !after || before.origin !== after.origin || before.pathname !== after.pathname) return no;
+        const stay = routeClasses[route].query as readonly string[], fixed = presentation[route] ?? {};
+        const recipe = Object.entries(urlComparisonRecipes).find(([, r]) => (r.routes as readonly string[]).includes(route));
+        const rule = recipe ? comparisonRules[recipe[0]] : undefined;
+        const lists = (url: ObservedUrl) => {
+            const result = new Map<string, string[]>();
+            for (const {key, value} of url.segments) { const vs = result.get(key) ?? []; vs.push(value); result.set(key, vs); }
+            for (const key of rule?.ignore ?? []) result.delete(key);
+            return result;
+        };
+        const a = lists(before), b = lists(after);
+        const registeredSame = stay.every(key => a.get(key)?.length === 1 && b.get(key)?.length === 1 && a.get(key)![0] === b.get(key)![0]);
+        if (!registeredSame) return no;
+        const kept = [...a].every(([key, values]) => JSON.stringify(values) === JSON.stringify(b.get(key)));
+        const added = [...b.keys()].filter(key => !a.has(key));
+        const opaque = added.filter(key => !stay.includes(key) && !Object.hasOwn(fixed, key));
+        const approved = added.every(key => !Object.hasOwn(fixed, key) || !!rule && Object.hasOwn(rule.addedAfter, key) && JSON.stringify(b.get(key)) === JSON.stringify([rule.addedAfter[key]]));
+        return {registeredSame, addedUnregisteredOnly: before.fragment === after.fragment && kept && opaque.length > 0 && approved};
+    } catch { return no; }
 }
 
 export const urlTransformRecipes = assemble('urlTransformRecipes', tables('transformRecipes'));

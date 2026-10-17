@@ -468,7 +468,8 @@ test('ihg-rewrite-1: a results read refused document-changed names its cause, va
         assert.deepEqual(ihgErrorDisplay(error.step), ['Stage: property-projection', 'Step: ' + error.step], error.step);
         return error.step!;
     };
-    const step = (cause: string) => new RegExp('^ihg-property-projection(?:-at-sdk-read)?-code-document-changed-url-' + cause + '$');
+    // 2.7.1: the worker's refresh rejected the pinned/Chrome pair; its class and facts follow.
+    const step = (cause: string) => new RegExp('^ihg-property-projection(?:-at-sdk-read)?-code-document-changed-url-' + cause + '-class-added-key-added-only-yes-registered-same$');
     // The page rewrote its own URL non-equivalently (an unregistered key) and Chrome reports it.
     assert.match(await classified((page, op) => { op.rewrite(page, unregistered); op.publish(page); }), step('different-tab-absent'));
     // The page did not move; Chrome reports another URL (its side moved: a URL the page does not show).
@@ -484,11 +485,11 @@ test('ihg-rewrite-1: the optional classification never costs the step or the cle
         override remaining() { if (Date.now() >= this.deadline) throw new ConnectorError('timeout'); return super.remaining(); }
     }
     const atContinuation = (method: string, params: any, op: Chrome) => method === 'fetch.read' && params.endpoint === 'ihg.destinations' && op.resultsPage(params);
-    const scenario = async (refuse: (op: Expiring) => void, diagnosticHook?: Hook) => {
+    const scenario = async (refuse: (op: Expiring) => void, diagnosticHook?: Hook, original = () => new ConnectorError('document-changed')) => {
         const op = new Expiring({hotels});
         let refused = false, closedLeft: number | undefined, diagnosticCalls = 0;
         op.hook = async (method, params, options, chrome) => {
-            if (!refused && atContinuation(method, params, chrome)) { refused = true; refuse(op); throw new ConnectorError('document-changed'); }
+            if (!refused && atContinuation(method, params, chrome)) { refused = true; refuse(op); throw original(); }
             if (refused && method === 'tab.close') closedLeft = op.deadline - Date.now();
             if (refused && (method === 'url.compare' || method === 'tab.state')) diagnosticCalls++;
             if (refused && method !== 'tab.close') return diagnosticHook?.(method, params, options, chrome);
@@ -524,4 +525,26 @@ test('ihg-rewrite-1: the optional classification never costs the step or the cle
     const classified = await scenario(() => undefined);
     assert.match(classified.step!, /^-code-document-changed-url-(equal|equivalent|different)-tab-(same|absent|other)$/);
     assert.equal(classified.closes, 1);
+    // 2.7.1: the original error's own class needs no read. It follows the samples when they ran,
+    // and directly follows -code-document-changed when they were skipped or ran out.
+    const diagnosed = () => new ConnectorError('document-changed', {refusalClass: 'added-key', addedUnregisteredOnly: true, registeredSame: true});
+    const evidence = '-class-added-key-added-only-yes-registered-same';
+    const sampled = await scenario(() => undefined, undefined, diagnosed);
+    assert.match(sampled.step!, new RegExp('^-code-document-changed-url-(equal|equivalent|different)-tab-(same|absent|other)' + evidence + '$'));
+    for (const skipped of [await scenario(op => { op.deadline = Date.now() - 1; }, undefined, diagnosed), await scenario(op => { op.deadline = Date.now() + 60; }, undefined, diagnosed)]) {
+        assert.equal(skipped.step, '-code-document-changed' + evidence);
+        assert.equal(skipped.diagnosticCalls, 0);
+        assert.equal(skipped.closes, 1);
+        assert.deepEqual(ihgErrorDisplay('ihg-catalog-destination-request' + skipped.step), ['Stage: catalog-destination-request', 'Step: ihg-catalog-destination-request' + skipped.step]);
+    }
+    const ranOut = await scenario(op => { op.deadline = Date.now() + 10000 + 400; }, async (method, _params, options) => {
+        if (method !== 'tab.state') return undefined;
+        await sleep(options.timeoutMs);
+        throw new ConnectorError('timeout');
+    }, diagnosed);
+    assert.equal(ranOut.step, '-code-document-changed' + evidence);
+    assert.equal(ranOut.closes, 1);
+    // Absent facts stay unknown; a missing original class leaves the step as it was (above).
+    const partial = await scenario(op => { op.deadline = Date.now() + 60; }, undefined, () => new ConnectorError('document-changed', {refusalClass: 'removed-key'}));
+    assert.equal(partial.step, '-code-document-changed-class-removed-key-added-only-unknown-registered-unknown');
 });

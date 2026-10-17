@@ -1,4 +1,5 @@
 import { errorCodes,methods } from '../../../../browser-extension/src/hotel/connector/contract.js';
+import { urlRefusalClasses } from '../../../../browser-extension/src/hotel/connector/url-policy.js';
 import { ihgPricePhases,ihgRewardStatuses } from '../../../../browser-extension/src/hotel/providers/ihg/protocol.js';
 import { hotelAccountStages } from '../../../../browser-extension/src/hotel/protocol.js';
 import { HotelError } from '../../errors.js';
@@ -15,8 +16,11 @@ for(const account of [null,...hotelAccountStages])for(const reward of [null,...i
 // the error escaped. Closed grammar: connector method and error-code enums only.
 const any=(values:readonly string[])=>'(?:'+values.join('|')+')';
 // A results read refused document-changed may carry its value-free classification
-// (ihg-rewrite-1): the url.compare relation and the tab.state document.
-const searchSuffix=new RegExp('^(?:-at-'+any(Object.keys(methods).map(method=>method.replace('.','-')))+')?(?:-code-'+any(errorCodes)+'|-code-document-changed-url-'+any(['equal','equivalent','different'])+'-tab-'+any(['same','absent','other'])+')$');
+// (ihg-rewrite-1): the url.compare relation and the tab.state document. Then (2.7.1) the
+// original refusal's class and pair facts, in exactly one of two positions: after that
+// classification, or directly after -code-document-changed.
+const refusalClass='-class-'+any(urlRefusalClasses)+'-added-only-'+any(['yes','no','unknown'])+'-registered-'+any(['same','not-established','unknown']);
+const searchSuffix=new RegExp('^(?:-at-'+any(Object.keys(methods).map(method=>method.replace('.','-')))+')?(?:-code-'+any(errorCodes)+'|-code-document-changed(?:-url-'+any(['equal','equivalent','different'])+'-tab-'+any(['same','absent','other'])+')?(?:'+refusalClass+')?)$');
 // Results acquisition refusals (B3-I): one fixed, value-free exit label after the
 // results-navigation stage. Closed vocabulary; the window-end exits name the last sample.
 const lastSamples=['none','absent','root','route','observed','timeout','document-changed','document-changed-absent','document-changed-same'];

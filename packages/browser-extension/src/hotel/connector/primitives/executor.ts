@@ -4,7 +4,7 @@ import {authorities, configurationContinuations, endpoints, sdkOperations, priva
 import {origins, providers, type EndpointClass, type Projection, type Provider} from '../policy-schema.js';
 import {readDocuments, readDocumentPolicies, type GraphOperation} from '../graphql-registry.js';
 import {validateReadDocument, type ReadDocument} from '../graphql-policy.js';
-import {parseObservedUrl, observedRoute, equivalentObservedUrls, transformObservedUrl, retainedInputMatches, urlRefusalClass, urlComparisonRecipes, urlNavigationRecipes, urlObserveSources, urlTransformRecipes, type ObservedUrl, type UrlStay} from '../url-policy.js';
+import {parseObservedUrl, observedRoute, equivalentObservedUrls, transformObservedUrl, retainedInputMatches, urlRefusalClass, urlRefusalFacts, urlRefusalFactRoutes, urlComparisonRecipes, urlNavigationRecipes, urlObserveSources, urlTransformRecipes, type ObservedUrl, type UrlStay} from '../url-policy.js';
 import type {PricingCacheRule, UrlObserveSourceRule} from '../registry/shared.js';
 import {jsonBytes} from '../schema.js';
 import {PrimitiveError, publicValue, opaqueHandle, ownerKey, atPath, bounded, checkDeadline, pause} from './common.js';
@@ -221,10 +221,20 @@ export class HotelPrimitives implements PrimitiveExecutor {
         const id = await this.tabs.resolve(context.owner, binding.tab, new LifecycleDeadline(context.deadline, context.signal));
         if (id !== binding.tabId) throw new PrimitiveError('stale-handle');
     }
-    private async rebase(binding: DocumentBinding, href: string, context: ExecutionContext, branch: 'rebase-inequivalent' | 'capture-rebase' = 'rebase-inequivalent'): Promise<void> {
+    /** `read` names the registered read whose refresh or post-capture rebase this is. Only
+     * this failed equivalence check of an actual before/after pair, for a registered
+     * continuity read (readContinuitySources) on a urlRefusalFactRoutes binding, attaches the
+     * closed wire diagnostic (2.7.1); every other refusal site carries none. */
+    private async rebase(binding: DocumentBinding, href: string, context: ExecutionContext, branch: 'rebase-inequivalent' | 'capture-rebase' = 'rebase-inequivalent', read?: {method?: string; source?: string}): Promise<void> {
         if (binding.href === href) return;
         const route = observedRoute(binding.href, binding.provider);
-        if (!route || !equivalentObservedUrls(binding.href, href, route)) throw refuse('document-changed', {branch, refusalClass: route ? urlRefusalClass(binding.href, href, route) ?? undefined : undefined});
+        if (!route || !equivalentObservedUrls(binding.href, href, route)) {
+            const refusalClass = route ? urlRefusalClass(binding.href, href, route) ?? undefined : undefined;
+            const continuity = read?.source && Object.hasOwn(readContinuitySources, read.source) ? readContinuitySources[read.source] : undefined;
+            const exported = route && continuity && urlRefusalFactRoutes.includes(route) && continuity.method === read!.method && continuity.route === route
+                ? {...refusalClass ? {refusalClass} : {}, ...urlRefusalFacts(binding.href, href, route)} : undefined;
+            throw refuse('document-changed', {branch, refusalClass}, exported);
+        }
         const reply = await this.page(binding, context, {operation: 'rebase', href, params: {previousHref: binding.href}});
         if (!reply.ok) throw new PrimitiveError(reply.code);
         binding.href = href;
@@ -242,7 +252,7 @@ export class HotelPrimitives implements PrimitiveExecutor {
         if (!tab.url) throw refuse('document-changed', {branch: 'refresh-no-url'});
         if (tab.pendingUrl) throw refuse('document-changed', {branch: 'refresh-pending'});
         const before = binding.href;
-        await this.rebase(binding, tab.url, context);
+        await this.rebase(binding, tab.url, context, 'rebase-inequivalent', frame);
         frame.tabUrlRebased = binding.href !== before;
     }
     private async inject<T>(binding: DocumentBinding, context: ExecutionContext, world: 'MAIN' | 'ISOLATED', func: (...args: any[]) => T | Promise<T>, args: unknown[], waitForCapture = false): Promise<T> {
@@ -380,7 +390,8 @@ export class HotelPrimitives implements PrimitiveExecutor {
             if (!replyMatchesCommand(reply, command, captured)) throw new PrimitiveError('invalid-result');
             return result;
         } catch (error) {
-            const fixed = error instanceof PrimitiveError || error instanceof TabLifecycleError || error instanceof ConnectorError ? new ConnectorError(error.code) : new ConnectorError('internal-error');
+            // Only a code and, revalidated, rebase()'s closed diagnostic (2.7.1) leave the executor.
+            const fixed = error instanceof PrimitiveError || error instanceof TabLifecycleError || error instanceof ConnectorError ? new ConnectorError(error.code, error instanceof ConnectorError ? error.diagnostic : undefined) : new ConnectorError('internal-error');
             this.refusals.record(ownerKey(context.owner), frame, error, fixed.code);
             throw fixed;
         }
@@ -587,7 +598,7 @@ export class HotelPrimitives implements PrimitiveExecutor {
                     if (tab.pendingUrl || tab.url !== capture.href) throw refuse('document-changed', {branch: 'capture-rebase', reply});
                 }
             }
-            await this.rebase(binding, capture.href, context, 'capture-rebase');
+            await this.rebase(binding, capture.href, context, 'capture-rebase', {method: command.method, source: request.source});
             if (capture.facts.some(f => f.id === 'http.status' && f.value === 429)) await context.report429();
             const rawBytes = jsonBytes(capture);
             context.retainPrivateBytes(op.privateBytes + rawBytes);

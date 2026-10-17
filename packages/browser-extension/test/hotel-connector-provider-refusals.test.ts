@@ -12,7 +12,7 @@ import {ConnectorRuntime} from '../src/hotel/connector/runtime/composition.js';
 import {transportConfigurationFile} from '../src/hotel/connector/runtime/configuration.js';
 import {HotelConnectorClient} from '../../hotel-harness/src/connector/client.js';
 import {RefusalRecorder, refuse, refusalBranches, setRefusalSink, slotAgeBuckets, type RefusalRecord} from '../src/hotel/connector/primitives/refusal-diagnostics.js';
-import {errorCodes, methods} from '../src/hotel/connector/contract.js';
+import {errorCodes, methods, refusalDiagnosticMinor} from '../src/hotel/connector/contract.js';
 import {urlRefusalClasses} from '../src/hotel/connector/url-policy.js';
 
 const build = 'c'.repeat(64);
@@ -21,6 +21,7 @@ const results = 'https://www.ihg.com/hotels/us/en/find-hotels/hotel-search?qDest
 // B3-U: an equivalent rewrite while Chrome lags is no longer a refusal for a registered read, so the
 // page-pin refusal triggers below use a non-equivalent lagging rewrite (an added key).
 const roomsAdded = rooms + '&flow=rooms', resultsAdded = results + '&qSrt=sBR';
+const set = (href: string, key: string, value: string) => { const u = new URL(href); u.searchParams.set(key, value); return u.href; };
 const reversed = (href: string) => href.split('?')[0] + '?' + href.split('?')[1]!.split('&').reverse().join('&');
 const pages = (url: string) => /^https:\/\/www\.(hilton|ihg)\.com\//.test(url) ? '<main><h1>Results</h1></main>' : undefined;
 const availability = {arrivalDate: '2026-11-04', departureDate: '2026-11-06', ctyhocn: 'TPAHHHX', language: 'en', numAdults: 2, numChildren: 0, numRooms: 1, displayCurrency: 'USD', specialRates: {hhonors: false}, knownGuest: true, modifyingReservation: false, childAges: null, adjoiningRoomStay: false};
@@ -46,7 +47,7 @@ function valueFree(seen: RefusalRecord[]) {
     }
 }
 
-async function runtimeFixture(t: TestContext, heldLoading?: (url: string) => boolean) {
+async function runtimeFixture(t: TestContext, heldLoading?: (url: string) => boolean, hello = allCapabilitiesHello()) {
     const root = await connectionRoot(build);
     const chrome = chromeMock({extensionId: root.connection.extensionId, pages, heldLoading});
     Object.assign(chrome.local, root.storage);
@@ -60,7 +61,7 @@ async function runtimeFixture(t: TestContext, heldLoading?: (url: string) => boo
         chrome.dispose(); root.cleanup();
     });
     assert.equal(await runtime.activate(), true);
-    client = await HotelConnectorClient.connect({enabled: true, root: root.root, hello: allCapabilitiesHello(), admissionMs: 8000});
+    client = await HotelConnectorClient.connect({enabled: true, root: root.root, hello, admissionMs: 8000});
     const open = async (provider: 'hilton' | 'ihg', route: 'hilton.rooms' | 'ihg.search', href: string) => {
         if (!references.has(provider)) references.set(provider, await client!.open({provider, purpose: 'search', admissionMs: 5000}));
         const reference = references.get(provider)!;
@@ -143,6 +144,60 @@ test('B2-P recorder: a Hilton pricing fetch on a lagging page records selection-
     assert.deepEqual(pick(seen[1], 'provider', 'method', 'source', 'branch', 'code', 'reply', 'selectionPresent', 'hrefChangedSinceSlot', 'slotUses', 'captureIndex', 'sequence'),
         {...common, branch: 'slot-pending', code: 'unauthorized-endpoint', reply: 'absent', selectionPresent: false, hrefChangedSinceSlot: false, slotUses: 1, captureIndex: 2, sequence: 1});
     valueFree(seen);
+});
+
+test('2.7.1 composed runtime: both comparison-rejection paths carry the original class and pair facts across the real transport; no other site or provider does', async t => {
+    const seen = records(t);
+    // New client <-> new connector: the client's hello opts in (minor-1 range; the connector still advertises 1.0).
+    const {open} = await runtimeFixture(t, undefined, {...allCapabilitiesHello(), protocols: [{major: 1, minMinor: 0, maxMinor: refusalDiagnosticMinor}]});
+    const {ihgRefusalSuffix} = await import('../../hotel-harness/src/providers/ihg/connector-search.js');
+    const {ihgErrorDisplay} = await import('../../hotel-harness/src/providers/ihg/errors.js');
+    const failure = (work: Promise<unknown>) => work.then(() => assert.fail('expected a refusal'), (error: any) => error);
+    const config = `window.APIGEE_ENDPOINT='https://apis.ihg.com/'; window.APIGEE_APIKEY_VALUE='private-api-key'; window.IHG_Page={Data:{brand:'6c',language:'en',country:'us',locale:'en_US'}};`;
+    const addition = {refusalClass: 'added-key', addedUnregisteredOnly: true, registeredSame: true};
+    // Refresh (rebase-inequivalent): the page adds an unregistered key and Chrome reports it.
+    const refreshed = await open('ihg', 'ihg.search', results);
+    refreshed.rewrite(resultsAdded, true);
+    const first = await failure(refreshed.call('sdk.read', {operation: 'ihg.configuration', salt}));
+    assert.equal(first.code, 'document-changed');
+    assert.deepEqual(first.diagnostic, addition);
+    assert.equal(seen.at(-1)!.branch, 'rebase-inequivalent');
+    // Post-capture (capture-rebase): the page moves during the read while Chrome lags.
+    const captured = await open('ihg', 'ihg.search', results);
+    captured.win().eval(config);
+    let fetches = 0;
+    captured.win().fetch = (async () => { fetches++; captured.rewrite(set(results, 'qAdlt', '1') + '&qSrt=sBR', false); return new Response('[]', {headers: {'content-type': 'application/json'}}); }) as never;
+    const second = await failure(captured.call('fetch.read', {endpoint: 'ihg.destinations', input: {destination: 'Tampa', chainCode: '6c'}, salt}));
+    assert.equal(fetches, 1);
+    assert.equal(second.code, 'document-changed');
+    assert.deepEqual(second.diagnostic, {refusalClass: 'added-key', addedUnregisteredOnly: false, registeredSame: false});
+    assert.equal(seen.at(-1)!.branch, 'capture-rebase');
+    for (const [error, suffix] of [[first, '-class-added-key-added-only-yes-registered-same'], [second, '-class-added-key-added-only-no-registered-not-established']]) {
+        const step = 'ihg-catalog-destination-request-code-document-changed' + ihgRefusalSuffix(error);
+        assert.equal(step, 'ihg-catalog-destination-request-code-document-changed' + suffix);
+        assert.deepEqual(ihgErrorDisplay(step), ['Stage: catalog-destination-request', 'Step: ' + step]);
+    }
+    // The same pair on a non-read method, and another provider's rejected pair, carry none.
+    const probed = await open('ihg', 'ihg.search', results);
+    probed.rewrite(resultsAdded, true);
+    const third = await failure(probed.call('document.probe', {facts: ['document.ready']}));
+    assert.equal(third.code, 'document-changed'); assert.equal(third.diagnostic, undefined);
+    const hilton = await open('hilton', 'hilton.rooms', rooms);
+    hilton.rewrite(roomsAdded, true);
+    const fourth = await failure(hilton.call('fetch.read', {endpoint: 'hilton.catalog', input: catalog, salt}));
+    assert.equal(fourth.code, 'document-changed'); assert.equal(fourth.diagnostic, undefined);
+    assert.equal(seen.at(-1)!.refusalClass, 'added-key', 'the worker-local class is unchanged');
+    for (const error of [first, second, third, fourth]) assert.doesNotMatch(JSON.stringify({...error, message: error.message}), /https?:|Tampa|qSrt|sBR|private-api-key/);
+    valueFree(seen);
+});
+
+test('2.7.1 composed runtime: a client that did not opt in receives the code-only refusal, unchanged', async t => {
+    const {open} = await runtimeFixture(t);
+    const page = await open('ihg', 'ihg.search', results);
+    page.rewrite(resultsAdded, true);
+    const error = await page.call('sdk.read', {operation: 'ihg.configuration', salt}).then(() => assert.fail('expected a refusal'), (e: any) => e);
+    assert.equal(error.code, 'document-changed', 'the original code, not a transport failure');
+    assert.equal(error.diagnostic, undefined);
 });
 
 /** One fixed scenario of refusals and successes; returns the codes and Chrome's injection counts. */

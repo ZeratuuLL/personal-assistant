@@ -140,3 +140,50 @@ test('B1-release: through real ConnectorSessions a release frees both ledgers, d
     await refused('private.prove', {result: late.result});
     assert.equal(n1.captures.has(late.result.id), false);
 });
+
+test('2.7.1: a pending read joined after a resume by a peer that did not opt in delivers that peer the code-only error', async t => {
+    const {frozenBaseContract} = await import('./fixtures/frozen-contract.js');
+    const {replyMatchesCommand} = await import('../src/hotel/connector/contract.js');
+    const base = await frozenBaseContract();
+    const results = 'https://www.ihg.com/hotels/us/en/find-hotels/hotel-search?qDest=Tampa%2C%20FL&qCiD=4&qCoD=6&qCiMy=102026&qCoMy=102026&qAdlt=2&qRms=1&qChld=0&qRtP=6CBARC';
+    const f = primitiveFixture({href: results, provider: 'ihg', html: '<main></main>', extended: true}); t.after(f.close);
+    const executor: PrimitiveExecutor = {capabilities: [...f.primitive.capabilities, methods['tab.create'].capability],
+        async execute(command, context) {
+            if (command.method !== 'tab.create') return f.primitive.execute(command, context);
+            context.bindHandle({handle: f.tab, connected: true, quarantined: false});
+            return {tab: f.tab, document: await f.primitive.documentForTab(f.tab, context), route: 'ihg.search', ready: 'complete', owned: true};
+        }, settle: (owner, deadline) => f.primitive.settle(owner, deadline)};
+    const sessions = new ConnectorSessions(await ConnectorScheduler.create(memoryStore(), 0), executor);
+    f.setEpoch(sessions.epoch);
+    const opted = {id: '4'.repeat(32), clientId: f.context.owner.clientId, lane: 'ordinary' as const, refusalDiagnostic: true};
+    const older = {id: '5'.repeat(32), clientId: f.context.owner.clientId, lane: 'ordinary' as const, refusalDiagnostic: false};
+    const opened = await sessions.dispatch(opted, f.command('operation.open', {provider: 'ihg', purpose: 'search'}));
+    assert.equal(opened.ok, true); if (!opened.ok) return;
+    const created = await sessions.dispatch(opted, f.command('tab.create', {route: 'ihg.search', href: results, intentId: '6'.repeat(32)}));
+    assert.equal(created.ok, true); if (!created.ok) return;
+    // Hold Chrome's tab read, then report an unregistered-key addition (the actual refresh comparison refusal).
+    let release!: () => void; const held = new Promise<void>(resolve => { release = resolve; });
+    f.api.tabs.get = (async () => { await held; return {id: 5, url: results + '&qSrt=sBR'}; }) as never;
+    const read = f.command('sdk.read', {document: (created.result as any).document, operation: 'ihg.configuration', salt});
+    let executions = 0; const execute = executor.execute; executor.execute = (command, context) => { if (command.method === 'sdk.read') executions++; return execute(command, context); };
+    const first = sessions.dispatch(opted, read);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    // The same client resumes with a hello that did not opt in, and joins the pending read.
+    const resumed = await sessions.dispatch(older, f.command('operation.resume', {resumeProof: (opened.result as any).resumeProof}));
+    assert.equal(resumed.ok, true);
+    const joined = sessions.dispatch(older, read);
+    release();
+    const [toOpted, toOlder] = await Promise.all([first, joined]);
+    assert.equal(executions, 1, 'the joined read is not executed again');
+    assert.deepEqual(toOpted.ok ? null : toOpted.error, {code: 'document-changed', diagnostic: {refusalClass: 'added-key', addedUnregisteredOnly: true, registeredSame: true}});
+    assert.deepEqual(toOlder.ok ? null : toOlder.error, {code: 'document-changed'});
+    // The frozen pre-2.7.1 reader accepts what the non-opted-in receiver gets.
+    const wire = JSON.parse(JSON.stringify(toOlder));
+    assert.equal(base.replyMatchesCommand(wire, read), true);
+    assert.equal(replyMatchesCommand(wire, read), true);
+    assert.equal(base.replyMatchesCommand(JSON.parse(JSON.stringify(toOpted)), read), false, 'the opted-in reply is not for an older reader');
+    // The completed read keeps its existing replay refusal for either peer.
+    const replay = await sessions.dispatch(older, read);
+    assert.deepEqual(replay.ok ? null : replay.error, {code: 'invalid-input'});
+    assert.equal(executions, 1);
+});

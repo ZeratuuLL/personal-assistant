@@ -14,6 +14,10 @@ are never replayed. A cancelled admission keeps its listener until N1 returns th
 bounded admission result, then cancels that exact owner; missing responses remain
 uncertain until the connector settles its operation. Always close the operation
 in a `finally` block. An unconfirmed cleanup is a failure, not a released lease.
+A refused call throws `ConnectorError` with the fixed code. An IHG results-read
+`document-changed` refusal may also carry the connector's closed `diagnostic`, which
+`client.ts` revalidates on receipt (see the connector README). It is value-free
+evidence for the IHG step suffix only, never a reason to retry or continue.
 
 `LocalHotelState` uses short target-then-transport transactions. Hilton acquires
 its single shared target/transport lock once. Route selection happens under the
