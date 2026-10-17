@@ -5,6 +5,7 @@ import type {TestContext} from 'node:test';
 import {chromeMock} from '../../../browser-extension/test/fixtures/hotel-connector-runtime.js';
 import {bundledPrimitiveInjections} from '../../../browser-extension/test/fixtures/hotel-primitives.js';
 import {HotelTabLifecycle} from '../../../browser-extension/src/hotel/tab-lifecycle.js';
+import {methods} from '../../../browser-extension/src/hotel/connector/contract.js';
 import {ComposedExecutor} from '../../../browser-extension/src/hotel/connector/runtime/executor.js';
 import {ConnectorSessions, type PrimitiveExecutor} from '../../../browser-extension/src/hotel/connector/transport/session.js';
 import {ConnectorScheduler} from '../../../browser-extension/src/hotel/connector/transport/scheduler.js';
@@ -123,18 +124,26 @@ export async function hiltonChrome(t: TestContext, options: {held?: (url: string
 
 /** The same Chrome-shaped Hilton tab, reached through the real connector session: every call is a
  * wire command whose `timeoutMs` and operation deadline the session enforces (resolveDeadline, the
- * reply race, per-operation serialization behind in-flight work). `scriptDelayMs` delays chosen
- * Chrome injections; `stats` records concurrent executor work and every call with its timeout. */
+ * reply race, per-operation serialization behind in-flight work). Like the host's request timer
+ * (transport/host.ts), the caller's reply also times out at min(deadline, now + timeoutMs) while the
+ * request waits in a queue; the dispatched work is retained, never abandoned, and drained at
+ * teardown. `scriptDelayMs` delays chosen Chrome injections; `injections` logs each one's targeting
+ * and start/end; `stats` records concurrent executor work and every call with its timeout. */
 export async function hiltonTransport(t: TestContext, options: {held?: (url: string) => boolean; onPage?: (window: any, url: string, id: number) => void; login?: string;
     scriptDelayMs?: (script: {world: string; args: unknown[]; documentIds?: string[]}) => number; durationMs?: number} = {}) {
     const chrome = chromeMock({extensionId: 'a'.repeat(32), heldLoading: options.held,
         pages: url => url.startsWith(hiltonLogin) ? options.login ?? '<main><h1>Sign In</h1></main>' : url.startsWith('https://www.hilton.com/') ? '<main><h1>My Account</h1></main>' : '<main><h1>Elsewhere</h1></main>'});
     chrome.onPage((id, url) => options.onPage?.(chrome.documents.get(id)!.dom.window, url, id));
     const scripting = chrome.api.scripting as any, inject = scripting.executeScript.bind(scripting);
+    const injections: {world: string; documentTargeted: boolean; delayedMs: number; start: number; end?: number}[] = [];
     scripting.executeScript = async (script: any) => {
         const ms = options.scriptDelayMs?.({world: script.world, args: script.args ?? [], documentIds: script.target?.documentIds}) ?? 0;
-        if (ms > 0) await new Promise(resolve => setTimeout(resolve, ms));
-        return inject(script);
+        const record: (typeof injections)[number] = {world: script.world, documentTargeted: !!script.target?.documentIds, delayedMs: ms, start: Date.now()};
+        injections.push(record);
+        try {
+            if (ms > 0) await new Promise(resolve => setTimeout(resolve, ms));
+            return await inject(script);
+        } finally { record.end = Date.now(); }
     };
     const lifecycle = new HotelTabLifecycle(chrome.api as any, 'b'.repeat(64), bundledPrimitiveInjections.probes.pin);
     await lifecycle.ledger.ready;
@@ -148,13 +157,23 @@ export async function hiltonTransport(t: TestContext, options: {held?: (url: str
     if (!opened.ok) throw new Error(opened.error.code);
     const deadline = (opened.result as {deadline: number}).deadline;
     const controller = new AbortController();
-    t.after(async () => { await sessions.dispatch(p, command(o, 'operation.close', {}, {deadline: Date.now() + 10000})).catch(() => undefined); lifecycle.dispose(); chrome.dispose(); });
+    const outstanding = new Set<Promise<unknown>>();
+    t.after(async () => {
+        await Promise.allSettled([...outstanding]);
+        await sessions.dispatch(p, command(o, 'operation.close', {}, {deadline: Date.now() + 10000})).catch(() => undefined); lifecycle.dispose(); chrome.dispose();
+    });
     const calls: {method: string; params: any; timeoutMs?: number; at: number; code?: string}[] = [];
     const op: HiltonOperation = {
         call: (async (method: any, params: any, callOptions?: {timeoutMs?: number}) => {
             const call: (typeof calls)[number] = {method, params, timeoutMs: callOptions?.timeoutMs, at: Date.now()};
             calls.push(call);
-            const reply = await sessions.dispatch(p, command(o, method, params, {deadline, ...(callOptions?.timeoutMs !== undefined ? {timeoutMs: callOptions.timeoutMs} : {})}));
+            const dispatched = sessions.dispatch(p, command(o, method, params, {deadline, ...(callOptions?.timeoutMs !== undefined ? {timeoutMs: callOptions.timeoutMs} : {})}));
+            outstanding.add(dispatched); void dispatched.finally(() => outstanding.delete(dispatched)).catch(() => {});
+            const end = Math.min(deadline, Date.now() + (callOptions?.timeoutMs ?? methods[method as keyof typeof methods].defaultTimeoutMs));
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            const timedOut = new Promise<'timeout'>(resolve => { timer = setTimeout(() => resolve('timeout'), Math.max(1, end - Date.now())); });
+            const reply = await Promise.race([dispatched, timedOut]).finally(() => clearTimeout(timer));
+            if (reply === 'timeout') { call.code = 'timeout'; throw new ConnectorError(methods[method as keyof typeof methods].cancellation === 'effect-unknown-after-dispatch' ? 'effect-unknown' : 'timeout'); }
             if (!reply.ok) { call.code = reply.error.code; throw new ConnectorError(reply.error.code); }
             return reply.result;
         }) as HiltonOperation['call'],
@@ -164,5 +183,5 @@ export async function hiltonTransport(t: TestContext, options: {held?: (url: str
         reference: {owner: o},
     };
     const tabId = () => [...chrome.tabs.values()].find(tab => tab.url?.startsWith('https://www.hilton.com/') || tab.url === '')!.id!;
-    return {chrome, op, calls, stats, controller, tabId, home: hiltonHome, login: hiltonLogin};
+    return {chrome, op, calls, stats, injections, controller, tabId, home: hiltonHome, login: hiltonLogin};
 }

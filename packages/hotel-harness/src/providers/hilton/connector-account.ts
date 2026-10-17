@@ -203,6 +203,7 @@ export class HiltonAccountDriver implements AccountDriver {
             let state: TabState | undefined;
             try { state = await op.call('tab.wait', {tab: this.tab!, ready: 'complete', pollMs: 500}); }
             catch (error) { if (!transient(error, op)) throw error; }
+            this.open(op);
             if (state?.document && state.ready === 'complete' && (!route || state.route === route)) return state;
             await this.hold(op, 500);
         }
@@ -252,6 +253,7 @@ export class HiltonAccountDriver implements AccountDriver {
                 let state: TabState | undefined;
                 try { state = await op.call('tab.wait', {tab, ready: 'complete', pollMs: 500}); }
                 catch (error) { if (!transient(error, op)) throw error; }
+                this.open(op);
                 if (state?.document && state.ready === 'complete' && state.route === 'hilton.login') {
                     // login.settled reads React props from the isolated world, where real Chrome
                     // never exposes them (observed live: always false). The fixed submission's own
@@ -322,8 +324,18 @@ export class HiltonAccountDriver implements AccountDriver {
         const delivered: PrivateResult[] = this.delivered = [];
         let state: HiltonInspection;
         try { state = await this.inspect(op, salt); }
-        catch (error) { await this.release(raw, delivered).catch(() => {}); throw error; }
+        catch (error) {
+            // Phase expiry is not terminal, so a failed release is: it is never hidden behind an
+            // ordinary unavailable proof. A genuinely terminal inspection error keeps its precedence.
+            if (error instanceof PhaseExpired) await this.release(raw, delivered);
+            else await this.release(raw, delivered).catch(() => {});
+            throw error;
+        }
         await this.release(raw, delivered);
+        // The cleanup tail never extends the acceptance cutoff: a signed-out or authenticated
+        // candidate is published only while the operation and the phase are still open. An observed
+        // stop outcome is kept.
+        if (state.state === 'signed-out' || state.state === 'authenticated') this.open(op);
         return state;
     }
     private async release(op: HiltonOperation, results: PrivateResult[]): Promise<void> {
@@ -363,6 +375,7 @@ export class HiltonAccountDriver implements AccountDriver {
                 let state: TabState | undefined;
                 try { state = await wait.call('tab.wait', {tab: this.tab!, ready: 'complete', pollMs: 500}); }
                 catch (error) { if (!transient(error, wait)) throw error; }
+                this.open(wait);
                 if (state?.document && state.document.id !== document.id) { this.note(trace => trace.replaced()); return pending('document-changing'); }
                 if (state?.document && state.ready === 'complete') return undefined;
                 await this.hold(wait, 500);
