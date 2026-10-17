@@ -11,7 +11,7 @@ import {randomHex} from '../src/hotel/connector/transport/wire.js';
 import {ConnectorRuntime} from '../src/hotel/connector/runtime/composition.js';
 import {transportConfigurationFile} from '../src/hotel/connector/runtime/configuration.js';
 import {HotelConnectorClient} from '../../hotel-harness/src/connector/client.js';
-import {RefusalRecorder, refuse, refusalBranches, setRefusalSink, slotAgeBuckets, type RefusalRecord} from '../src/hotel/connector/primitives/refusal-diagnostics.js';
+import {AttachmentTimer, RefusalRecorder, attachmentOutcomes, attachmentPhases, refuse, refusalBranches, setAttachmentSink, setRefusalSink, slotAgeBuckets, type RefusalRecord} from '../src/hotel/connector/primitives/refusal-diagnostics.js';
 import {errorCodes, methods, refusalDiagnosticMinor} from '../src/hotel/connector/contract.js';
 import {urlRefusalClasses} from '../src/hotel/connector/url-policy.js';
 
@@ -283,4 +283,51 @@ test('B2-P recorder: malicious diagnostic inputs cannot escape the closed fields
             assert.ok(!('slotAge' in r) || (slotAgeBuckets as readonly string[]).includes(r.slotAge as string));
         }
     } finally { setRefusalSink(record => console.info('hotel-connector-refusal ' + JSON.stringify(record))); }
+});
+
+test('2.10.1 attachment-timing records: closed fields, absent phases omitted, bounded durations, per-operation cap, hostile values and sink failure never change execution', async t => {
+    const seen: RefusalRecord[] = [];
+    const restore = () => setAttachmentSink(record => console.info('hotel-connector-attachment ' + JSON.stringify(record)));
+    t.after(restore);
+    setAttachmentSink(record => { seen.push(record); });
+    const recorder = new RefusalRecorder(), canary = 'https://www.ihg.com/private?token=abc';
+    recorder.attachment('op', {provider: 'ihg', method: 'tab.state'}, {lifecycle: {ms: 12.6, outcome: 'completed'}, identity: {ms: 2500, outcome: 'timeout'}});
+    assert.deepEqual(seen[0], {kind: 'attachment-timing', provider: 'ihg', method: 'tab.state', sequence: 0, lifecycleMs: 13, lifecycle: 'completed', identityMs: 2500, identity: 'timeout'});
+    // Hostile values: unregistered provider/method, URLs, unknown phases/outcomes, negative/huge/non-finite durations.
+    recorder.attachment('op', {provider: canary, method: canary}, {lifecycle: {ms: -5, outcome: 'completed'}, readiness: {ms: 1e12, outcome: 'cancelled'},
+        identity: {ms: Number.NaN, outcome: 'timeout'}, initialization: {ms: 3, outcome: canary}, [canary]: {ms: 1, outcome: 'completed'}} as never);
+    assert.deepEqual(seen[1], {kind: 'attachment-timing', provider: 'none', method: 'none', sequence: 1, lifecycleMs: 0, lifecycle: 'completed', readinessMs: 3600000, readiness: 'cancelled'});
+    assert.doesNotMatch(JSON.stringify(seen), /token|https?:/);
+    for (const record of seen) for (const key of Object.keys(record)) assert.ok(['kind', 'provider', 'method', 'sequence', ...attachmentPhases.flatMap(p => [p, p + 'Ms'])].includes(key), key);
+    for (const record of seen) for (const phase of attachmentPhases) if (phase in record) assert.ok((attachmentOutcomes as readonly string[]).includes(record[phase] as string));
+    // No phase at all: nothing recorded (and no count consumed).
+    recorder.attachment('op', {provider: 'ihg', method: 'tab.state'}, {});
+    assert.equal(seen.length, 2);
+    // A fixed per-operation cap and a bounded operation count: the cap drops diagnostics only.
+    for (let i = 0; i < 100; i++) recorder.attachment('op', {provider: 'ihg', method: 'tab.wait'}, {lifecycle: {ms: 1, outcome: 'completed'}});
+    assert.equal(seen.length, RefusalRecorder.attachmentsPerOperation);
+    for (let i = 0; i < RefusalRecorder.operations + 10; i++) recorder.attachment('op-' + i, {provider: 'hilton', method: 'tab.state'}, {lifecycle: {ms: 1, outcome: 'completed'}});
+    assert.ok(seen.length <= RefusalRecorder.attachmentsPerOperation + RefusalRecorder.operations);
+    recorder.release('op');
+    const before = seen.length;
+    recorder.attachment('op', {provider: 'ihg', method: 'tab.state'}, {lifecycle: {ms: 1, outcome: 'completed'}});
+    assert.equal(seen.length, before + 1, 'a released operation\'s count and slot are forgotten');
+    recorder.attachment('op-extra', {provider: 'ihg', method: 'tab.state'}, {lifecycle: {ms: 1, outcome: 'completed'}});
+    assert.equal(seen.length, before + 1, 'the operation bound still holds');
+    // Sink failure and a malformed phases argument never throw.
+    setAttachmentSink(() => { throw new Error(canary); });
+    assert.doesNotThrow(() => new RefusalRecorder().attachment('x', {provider: 'ihg', method: 'tab.state'}, {lifecycle: {ms: 1, outcome: 'completed'}}));
+    assert.doesNotThrow(() => new RefusalRecorder().attachment('x', null as never, null as never));
+    setAttachmentSink(null);
+    assert.doesNotThrow(() => new RefusalRecorder().attachment('x', {provider: 'ihg', method: 'tab.state'}, {lifecycle: {ms: 1, outcome: 'completed'}}));
+    // The timer measures without altering the work's value or error, and closes still-open nested phases.
+    const timer = new AttachmentTimer();
+    assert.equal(await timer.measure('lifecycle', async () => 7), 7);
+    const failure = Object.assign(new Error('x'), {code: 'cancelled'});
+    await assert.rejects(timer.measure('readiness', async () => { throw failure; }), error => error === failure);
+    void timer.measure('identity', () => new Promise(() => {}));
+    timer.close('timeout');
+    assert.deepEqual(Object.fromEntries(Object.entries(timer.phases).map(([k, v]) => [k, v!.outcome])), {lifecycle: 'completed', readiness: 'cancelled', identity: 'timeout'});
+    for (const value of Object.values(timer.phases)) assert.ok(Number.isSafeInteger(value!.ms) && value!.ms >= 0);
+    restore();
 });

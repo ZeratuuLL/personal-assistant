@@ -9,7 +9,7 @@ export interface KindSpec {
     entries: Record<string, EntrySpec>; providers: Record<'hilton' | 'ihg' | 'marriott', string>;
 }
 export interface ProbeSpec {entry: string; world: 'ISOLATED'; source: string; globals: readonly string[]}
-export type ProbeName = 'pin' | 'href' | 'same';
+export type ProbeName = 'pin' | 'href' | 'same' | 'ready';
 export interface GeneratedEntry {kind: string; probe?: ProbeName; text: string; digest: string; bytes: number; free?: string[]; globals?: string[]}
 export interface GenerationResult {inputDigest: string; entries: Record<string, GeneratedEntry>; files: Record<'injections.mjs' | 'injections.d.mts', string>}
 export declare const packageDirectory: string;

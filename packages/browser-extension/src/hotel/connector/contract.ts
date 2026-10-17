@@ -171,8 +171,20 @@ export const methods = Object.fromEntries((Object.keys(inputSchemas) as Method[]
     lane: method === 'credentials.submit' ? 'credential' : 'ordinary',
     lease: ['credentials.submit', 'consent.request', 'human.wait', 'network.observe', 'network.read', 'network.stop'].includes(method) ? 'exclusive-auth' : 'site-sequence', errors: errorCodes,
 }])) as Record<Method, MethodPolicy>;
-export const extendedCapabilities = ['hotels.dom-24000.v1', 'hotels.ihg-offers-4m.v1'] as const;
+export const extendedCapabilities = ['hotels.dom-24000.v1', 'hotels.ihg-offers-4m.v1', 'hotels.tab-observation-budget.v1'] as const;
 export const connectorCapabilities = [...Object.values(methods).map(v => v.capability), ...extendedCapabilities];
+/** 2.10.1: the larger explicit observation budgets a client may request only after it
+ * negotiated `hotels.tab-observation-budget.v1` (a required capability of the new harness).
+ * `tab.state` and public `document.probe` stay snapshots with a 60 s maximum; `tab.wait` may
+ * use the remaining original operation budget. These are bounds, not a promise that a
+ * renderer answers within them. Omitted-timeout defaults (`methods[...].defaultTimeoutMs`)
+ * and every other method's maximum are unchanged. */
+export const tabObservationBudget = {capability: extendedCapabilities[2], maxTimeoutMs: {'tab.state': 60000, 'document.probe': 60000, 'tab.wait': bounds.operationMaxMs}} as const;
+/** The largest explicit timeout `method` accepts under `capabilities`. */
+export function maxTimeoutMs(method: Method, capabilities: readonly string[]): number {
+    const extended = (tabObservationBudget.maxTimeoutMs as Partial<Record<Method, number>>)[method];
+    return extended !== undefined && capabilities.includes(tabObservationBudget.capability) ? extended : methods[method].maxTimeoutMs;
+}
 const capability = s.text(96, 1, /^[a-z][a-z0-9.-]*$/);
 const version = s.text(64, 1, /^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$/);
 export const clientHelloSchema = s.object({clientId: s.id, logicVersion: version, protocols: s.array(s.object({major: s.integer(1, 65535), minMinor: s.integer(0, 65535), maxMinor: s.integer(0, 65535)}), 8, 1), requiredCapabilities: s.array(capability, 96)});
@@ -193,7 +205,7 @@ export function negotiate(client: unknown, connector: unknown): Compatibility {
     if (!clientHelloSchema.check(client) || !connectorHelloSchema.check(connector) || client.protocols.some(p => p.minMinor > p.maxMinor)) return {ok: false, code: 'invalid-input'};
     return client.protocols.some(p => p.major === connector.protocol.major && p.minMinor <= connector.protocol.minor && p.maxMinor >= connector.protocol.minor) && client.requiredCapabilities.every(c => connector.capabilities.includes(c)) ? {ok: true, protocol: connector.protocol} : {ok: false, code: 'update-required'};
 }
-export const commandSchema = s.bounded(s.object({protocol: s.literal(1), requestId: s.id, owner: ownerSchema, method: keys(inputSchemas), deadline: s.timestamp, timeoutMs: s.optional(s.integer(1, bounds.humanWaitMs)), params: s.schema<unknown>(() => true)}), bounds.commandBytes);
+export const commandSchema = s.bounded(s.object({protocol: s.literal(1), requestId: s.id, owner: ownerSchema, method: keys(inputSchemas), deadline: s.timestamp, timeoutMs: s.optional(s.integer(1, bounds.operationMaxMs)), params: s.schema<unknown>(() => true)}), bounds.commandBytes);
 export type Command = s.Infer<typeof commandSchema>;
 export const replySchema = s.bounded(s.union(
     s.object({protocol: s.literal(1), requestId: s.id, owner: ownerSchema, method: keys(inputSchemas), ok: s.literal(true), result: s.schema<unknown>(() => true)}),
@@ -208,8 +220,8 @@ export interface ValidationContext {capabilities: readonly string[]; provider: '
 export type Validation = {ok: true; deadline: number} | {ok: false; code: ErrorCode};
 /** The operation deadline is fixed at admission, not renewed on socket reconnect,
  * polling or human progress. Nested cleanup calls receive the same absolute end. */
-export function resolveDeadline(method: Method, now: number, operationDeadline: number, requestDeadline: number, timeoutMs = methods[method].defaultTimeoutMs): number | null {
-    if (![now, operationDeadline, requestDeadline, timeoutMs].every(Number.isSafeInteger) || now < 0 || timeoutMs < 1 || timeoutMs > methods[method].maxTimeoutMs) return null;
+export function resolveDeadline(method: Method, now: number, operationDeadline: number, requestDeadline: number, timeoutMs = methods[method].defaultTimeoutMs, maximumMs = methods[method].maxTimeoutMs): number | null {
+    if (![now, operationDeadline, requestDeadline, timeoutMs].every(Number.isSafeInteger) || now < 0 || timeoutMs < 1 || timeoutMs > maximumMs) return null;
     const end = Math.min(operationDeadline, requestDeadline, now + timeoutMs); return end > now ? end : null;
 }
 export function validateCommand(value: unknown, context: ValidationContext): Validation {
@@ -217,7 +229,9 @@ export function validateCommand(value: unknown, context: ValidationContext): Val
     if (!commandSchema.check(value) || !inputSchemas[value.method].check(value.params)) return fail('invalid-input');
     const policy = methods[value.method], p = value.params as Record<string, any>;
     if (value.owner.clientId !== context.owner.clientId || value.owner.operationId !== context.owner.operationId || value.owner.epoch !== context.owner.epoch) return fail('ownership-mismatch');
-    if (value.timeoutMs !== undefined && value.timeoutMs > policy.maxTimeoutMs) return fail('invalid-input');
+    // A budget above the legacy maximum needs the negotiated observation-budget capability.
+    const maximum = maxTimeoutMs(value.method, context.capabilities);
+    if (value.timeoutMs !== undefined && value.timeoutMs > maximum) return fail(value.timeoutMs <= maxTimeoutMs(value.method, [tabObservationBudget.capability]) ? 'update-required' : 'invalid-input');
     if (!context.capabilities.includes(policy.capability)) return fail('update-required');
     if (policy.lane !== context.lane || policy.lease === 'exclusive-auth' && context.lease !== 'exclusive-auth') return fail('unauthorized-action');
     if ((p.maxNodes > bounds.domDefaultNodes || p.observe?.maxNodes > bounds.domDefaultNodes) && !context.capabilities.includes(extendedCapabilities[0])) return fail('update-required');
@@ -259,7 +273,7 @@ export function validateCommand(value: unknown, context: ValidationContext): Val
     if (value.method === 'network.observe' && endpoints[p.endpoint as EndpointId].provider !== context.provider) return fail('unauthorized-endpoint');
     if (value.method === 'credentials.submit' && (credentialRecipes[context.provider].id !== p.recipe || p.expiresAt <= context.now || p.expiresAt > Math.min(context.operationDeadline, value.deadline))) return fail('invalid-input');
     const timeout = resolveLimits(value).timeoutMs;
-    const deadline = resolveDeadline(value.method, context.now, context.operationDeadline, value.deadline, timeout);
+    const deadline = resolveDeadline(value.method, context.now, context.operationDeadline, value.deadline, timeout, maximum);
     return deadline === null ? fail(value.deadline <= context.now || context.operationDeadline <= context.now ? 'timeout' : 'invalid-input') : {ok: true, deadline};
 }
 /** Success validates its method's shape and full frame budget. Export policy is
@@ -289,7 +303,9 @@ export function resolveLimits(command: Command): ResolvedLimits {
     const rule = command.method === 'fetch.read' ? endpoints[p.endpoint as EndpointId] as EndpointClass : null;
     const sdkRule = command.method === 'sdk.read' ? sdkOperations[p.operation as SdkOperation] : null;
     const defaultTimeout = rule?.timeoutMs ?? sdkRule?.timeoutMs ?? policy.defaultTimeoutMs;
-    const maximumTimeout = Math.min(policy.maxTimeoutMs, rule?.maxTimeoutMs ?? sdkRule?.maxTimeoutMs ?? policy.maxTimeoutMs);
+    // validateCommand already refused a budget above this peer's negotiated maximum.
+    const policyMaximum = maxTimeoutMs(command.method, [tabObservationBudget.capability]);
+    const maximumTimeout = Math.min(policyMaximum, rule?.maxTimeoutMs ?? sdkRule?.maxTimeoutMs ?? policyMaximum);
     return {timeoutMs: Math.min(command.timeoutMs ?? defaultTimeout, maximumTimeout, command.method === 'human.wait' ? p.durationMs ?? bounds.humanWaitMs : Infinity), maxOutputBytes: policy.maxOutputBytes, maxNodes: p.maxNodes ?? bounds.domDefaultNodes, maxRows: p.maxRows ?? bounds.documentRows, maxDomBytes: p.maxBytes ?? bounds.domExportBytes, maxBodyBytes: rule ? p.maxBodyBytes ?? rule.defaultBodyBytes : null, pollMs: p.pollMs ?? bounds.pollDefaultMs};
 }
 export type ConnectorProtocolVersion = typeof connectorProtocol;

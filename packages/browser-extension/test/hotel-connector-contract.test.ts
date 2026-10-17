@@ -35,7 +35,7 @@ test('G1: every fixed primitive has strict inputs, outputs, errors, capability a
         assert.equal(c.validateCommand({...req,unexpected:true},ctx).ok,false,method);
         assert.deepEqual(c.validateCommand(req,{...ctx,capabilities:[]}),{ok:false,code:'update-required'},method);
         assert.deepEqual(c.validateCommand({...req,deadline:ctx.now},ctx),{ok:false,code:method==='credentials.submit'?'invalid-input':'timeout'},method);
-        assert.equal(c.validateCommand({...req,timeoutMs:c.methods[method].maxTimeoutMs+1},ctx).ok,false,method);
+        assert.equal(c.validateCommand({...req,timeoutMs:c.maxTimeoutMs(method,ctx.capabilities)+1},ctx).ok,false,method);
         const error={...reply(method),ok:false,result:undefined,error:{code:'internal-error'}};
         delete (error as any).result;
         assert.equal(c.validReply(error),true);
@@ -427,4 +427,54 @@ test('the DOM export cap includes its wire envelope at 512 KiB', () => {
     assert.equal(s.jsonBytes(frame),c.bounds.domExportBytes);
     assert.equal(c.validReply(frame),true);
     last.text+='x';assert.equal(c.validReply(frame),false);
+});
+
+test('2.10.1: hotels.tab-observation-budget.v1 negotiates larger explicit tab.state/document.probe/tab.wait budgets; omitted-timeout defaults are unchanged', () => {
+    const budget = c.tabObservationBudget;
+    assert.equal(budget.capability, 'hotels.tab-observation-budget.v1');
+    assert.ok(c.connectorCapabilities.includes(budget.capability) && (c.extendedCapabilities as readonly string[]).includes(budget.capability));
+    assert.deepEqual(budget.maxTimeoutMs, {'tab.state': 60000, 'document.probe': 60000, 'tab.wait': c.bounds.operationMaxMs});
+    // Legacy wire defaults and maxima stay exactly as before for every peer.
+    assert.deepEqual([c.methods['tab.state'].defaultTimeoutMs, c.methods['tab.state'].maxTimeoutMs], [2500, 10000]);
+    assert.deepEqual([c.methods['document.probe'].defaultTimeoutMs, c.methods['document.probe'].maxTimeoutMs], [2500, 10000]);
+    assert.deepEqual([c.methods['tab.wait'].defaultTimeoutMs, c.methods['tab.wait'].maxTimeoutMs], [30000, 60000]);
+    const without = c.connectorCapabilities.filter(v => v !== budget.capability);
+    const at = (method: c.Method, timeoutMs: number | undefined, capabilities: readonly string[], operationDeadline = 10000 + c.bounds.operationMaxMs) => {
+        const req = {...command(method), deadline: operationDeadline, ...(timeoutMs === undefined ? {} : {timeoutMs})};
+        if (timeoutMs === undefined) delete (req as {timeoutMs?: number}).timeoutMs;
+        return c.validateCommand(req, {...context(method), capabilities, operationDeadline});
+    };
+    for (const [method, legacy, extended, defaulted] of [['tab.state', 10000, 60000, 2500], ['document.probe', 10000, 60000, 2500], ['tab.wait', 60000, c.bounds.operationMaxMs, 30000]] as const) {
+        // Omitted timeout: the legacy default, with or without the capability (no global 10 s default).
+        assert.deepEqual(at(method, undefined, c.connectorCapabilities), {ok: true, deadline: 10000 + defaulted}, method);
+        assert.deepEqual(at(method, undefined, without), {ok: true, deadline: 10000 + defaulted}, method);
+        // Legacy maximum: accepted either way; above it only with the capability.
+        assert.deepEqual(at(method, legacy, without), {ok: true, deadline: 10000 + legacy}, method);
+        assert.deepEqual(at(method, legacy + 1, without), {ok: false, code: 'update-required'}, method + ' needs the negotiated capability');
+        assert.deepEqual(at(method, extended, c.connectorCapabilities), {ok: true, deadline: 10000 + extended}, method);
+        assert.deepEqual(at(method, extended + 1, c.connectorCapabilities), {ok: false, code: 'invalid-input'}, method + ' above the negotiated maximum');
+        // Still capped by the original operation deadline: a bound, never a renewal.
+        assert.deepEqual(at(method, extended, c.connectorCapabilities, 10000 + 5000), {ok: true, deadline: 10000 + 5000}, method);
+        assert.equal(c.maxTimeoutMs(method, without), legacy); assert.equal(c.maxTimeoutMs(method, c.connectorCapabilities), extended);
+        assert.equal(c.resolveLimits({...command(method), timeoutMs: extended}).timeoutMs, extended, method);
+        assert.equal(c.resolveLimits(command(method)).timeoutMs, defaulted, method);
+    }
+    // No other method receives a larger timeout.
+    for (const method of Object.keys(c.methods) as c.Method[]) if (!Object.hasOwn(budget.maxTimeoutMs, method)) assert.equal(c.maxTimeoutMs(method, c.connectorCapabilities), c.methods[method].maxTimeoutMs, method);
+    assert.equal(at('tab.state', 3 * 60000, c.connectorCapabilities).ok, false);
+    // The command schema admits an operation-length wait; nothing longer.
+    assert.equal(c.commandSchema.check({...command('tab.wait'), timeoutMs: c.bounds.operationMaxMs}), true);
+    assert.equal(c.commandSchema.check({...command('tab.wait'), timeoutMs: c.bounds.operationMaxMs + 1}), false);
+    // Old and new peers: a client requiring the capability refuses an installation without it;
+    // an older client (not requiring it) negotiates with the new installation unchanged.
+    const hello = (required: string[]) => ({clientId: owner.clientId, logicVersion: '1.0.0', protocols: [{major: 1, minMinor: 0, maxMinor: 0}], requiredCapabilities: required});
+    const connector = (capabilities: string[]) => ({release: '1.0.0', build: 'b'.repeat(64), protocol: {major: 1, minor: 0}, capabilities, registryVersion: 1 as const});
+    assert.deepEqual(c.negotiate(hello([...c.connectorCapabilities]), connector(without)), {ok: false, code: 'update-required'});
+    assert.deepEqual(c.negotiate(hello(without), connector([...c.connectorCapabilities])), {ok: true, protocol: {major: 1, minor: 0}});
+    assert.deepEqual(c.negotiate(hello([...c.connectorCapabilities]), connector([...c.connectorCapabilities])), {ok: true, protocol: {major: 1, minor: 0}});
+    // Strict results are unchanged: a timed-out attachment returns the plain tab state (document null).
+    const tab = {kind: 'tab', id: 'a'.repeat(32)};
+    assert.equal(c.outputSchemas['tab.state'].check({tab, document: null, route: null, ready: 'loading', owned: true}), true);
+    assert.equal(c.outputSchemas['tab.state'].check({tab, document: null, route: null, ready: 'loading', owned: true, pending: true}), false);
+    assert.equal(c.outputSchemas['tab.state'].check({tab, document: null, route: null, ready: 'loading', owned: false}), false);
 });

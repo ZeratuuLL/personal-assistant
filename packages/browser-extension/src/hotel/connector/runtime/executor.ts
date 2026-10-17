@@ -11,26 +11,39 @@
  * while Chrome still reports loading, once a newly committed document itself reports
  * readyState `interactive` (`ready: 'interactive'`).
  *
+ * Attachment (2.10.1) is optional and separate from the lifecycle step. The lifecycle
+ * result (create/navigate/adopt/state/wait) is authoritative; the document attachment
+ * runs within the same command deadline minus a transport reserve, and when only the
+ * attachment runs out of time the actually acquired lifecycle state is returned with
+ * `document: null`. A lifecycle step that fails or times out keeps its own error.
+ *
  * Settlement (C/README.md): primitives settle first (pending injections, observers,
  * isolated document state), then N2 `end` with the same absolute deadline. Only when
  * `end` confirms every owned tab closed may an uncertain primitive state be
  * discarded through the trusted `confirmClosedTabs` hook. */
-import {errorCodes, extendedCapabilities, methods, type Command, type Handle, type OperationOwner, type Params, type Results} from '../contract.js';
+import {errorCodes, extendedCapabilities, methods, type Command, type Handle, type Method, type OperationOwner, type Params, type Results} from '../contract.js';
 import type {Provider} from '../policy-schema.js';
 import {HotelPrimitives, primitiveCapabilities, type PrimitiveInjections} from '../primitives/executor.js';
 import {HotelCredentialChannel} from '../credentials/channel.js';
 import {HotelFixedSubmission} from '../credentials/submission.js';
 import {connectorIdentityStore} from '../credentials/bootstrap.js';
 import type {ExecutionContext, PrimitiveExecutor} from '../transport/session.js';
-import {ConnectorError, randomHex} from '../transport/wire.js';
+import {ConnectorError} from '../transport/wire.js';
 import {HotelTabLifecycle} from '../../tab-lifecycle.js';
 import {LifecycleDeadline} from '../../tab-lifecycle-deadline.js';
 import type {HotelBrowserApi} from '../../runtime.js';
 import type {RuntimeApi} from './api.js';
 import {requestConsent} from './consent.js';
+import {AttachmentTimer} from '../primitives/refusal-diagnostics.js';
+import {ownerKey as primitiveOwnerKey} from '../primitives/common.js';
 
 export const composedMethods = ['tab.create', 'tab.navigate', 'tab.state', 'tab.wait', 'tab.retain', 'tab.adopt', 'tab.close', 'human.wait', 'consent.request'] as const;
 const ownerKey = (owner: OperationOwner) => owner.clientId + ':' + owner.operationId + ':' + owner.epoch;
+/** The part of a command's remaining budget kept back from an optional attachment so its
+ * lifecycle result still reaches the client before the transport deadline: a quarter of
+ * the remaining time, at most 1 s. */
+export const attachmentReserveMaxMs = 1000;
+const attachmentEnd = (deadline: number, now = Date.now()) => deadline - Math.min(attachmentReserveMaxMs, Math.floor(Math.max(0, deadline - now) / 4));
 const fixed = (error: unknown): ConnectorError => {
     if (error instanceof ConnectorError) return error;
     const code = (error as {code?: unknown} | null)?.code;
@@ -66,18 +79,24 @@ export class ComposedExecutor implements PrimitiveExecutor {
             if (!this.registered.has(key)) { await this.lifecycle.register(owner, context.provider, deadline); this.registered.add(key); }
             switch (command.method) {
                 case 'credentials.submit': return await this.channel.execute(command, context);
-                case 'tab.create': return await this.attach(await this.lifecycle.create(owner, command.params as Params<'tab.create'>, deadline), context);
-                case 'tab.navigate': return await this.attach(await this.lifecycle.navigate(owner, command.params as Params<'tab.navigate'>, deadline), context);
-                case 'tab.state': return await this.attach(await this.lifecycle.state(owner, (command.params as Params<'tab.state'>).tab, deadline), context);
+                case 'tab.create': return await this.observed(command.method, context, () => this.lifecycle.create(owner, command.params as Params<'tab.create'>, deadline));
+                case 'tab.navigate': return await this.observed(command.method, context, () => this.lifecycle.navigate(owner, command.params as Params<'tab.navigate'>, deadline));
+                case 'tab.state': return await this.observed(command.method, context, () => this.lifecycle.state(owner, (command.params as Params<'tab.state'>).tab, deadline));
                 case 'tab.wait': {
-                    const state = await this.lifecycle.wait(owner, command.params as Params<'tab.wait'>, deadline, async current => {
-                        const attached = await this.attach(current, context);
-                        return attached.ready === 'interactive' ? attached : undefined;
-                    });
-                    return state.ready === 'complete' ? await this.attach(state, context) : state;
+                    // Lifecycle polling; an interactive wait attaches (serialized, never overlapping)
+                    // only while Chrome reports loading, a complete wait only once at the end.
+                    // The successful poll's attachment timing is recorded once, together with the
+                    // whole wait's lifecycle phase (see observed()).
+                    let interactive: AttachmentTimer | undefined;
+                    return await this.observed(command.method, context, () => this.lifecycle.wait(owner, command.params as Params<'tab.wait'>, deadline, async current => {
+                        const timer = new AttachmentTimer();
+                        const attached = await this.attach(current, context, command.method, timer, result => result.ready === 'interactive');
+                        if (attached.ready !== 'interactive') return undefined;
+                        interactive = timer; return attached;
+                    }), state => state.ready === 'complete' || state.document !== null, () => interactive);
                 }
                 case 'tab.retain': return await this.lifecycle.retain(owner, (command.params as Params<'tab.retain'>).tab, deadline);
-                case 'tab.adopt': return await this.attach(await this.lifecycle.adopt(owner, (command.params as Params<'tab.adopt'>).resource, deadline), context);
+                case 'tab.adopt': return await this.observed(command.method, context, () => this.lifecycle.adopt(owner, (command.params as Params<'tab.adopt'>).resource, deadline));
                 case 'tab.close': return await this.lifecycle.close(owner, (command.params as Params<'tab.close'>).tab, deadline);
                 case 'human.wait': return {ended: await this.lifecycle.humanWait(owner, command.params as Params<'human.wait'>, deadline)} satisfies Results<'human.wait'>;
                 case 'consent.request': return await requestConsent(this.api, command.params as Params<'consent.request'>, context);
@@ -85,36 +104,71 @@ export class ComposedExecutor implements PrimitiveExecutor {
             }
         } catch (error) { throw fixed(error); }
     }
+    /** Run one lifecycle step (its own errors, including a read timeout, propagate unchanged),
+     * then the optional attachment of its authoritative result when `attachable` says so.
+     * Records one closed timing record per attachment (or per failed lifecycle step). */
+    private async observed(method: Method, context: ExecutionContext, lifecycle: () => Promise<Results<'tab.state'>>,
+        attachable: (state: Results<'tab.state'>) => boolean = () => true, attachedTimer?: () => AttachmentTimer | undefined): Promise<Results<'tab.state'>> {
+        const timer = new AttachmentTimer();
+        let state: Results<'tab.state'>;
+        try { state = await timer.measure('lifecycle', lifecycle); }
+        catch (error) { this.record(context, method, timer); throw error; }
+        if (state.document !== null || !attachable(state)) {
+            // An interactive wait already attached inside its poll: one record joins that
+            // attachment's phases with this lifecycle phase. A loading wait result is final.
+            if (state.document === null) context.bindHandle({handle: state.tab, tab: state.tab.id, connected: true, quarantined: false});
+            const attached = state.document !== null ? attachedTimer?.() : undefined;
+            if (attached) { if (timer.phases.lifecycle) attached.phases.lifecycle = timer.phases.lifecycle; this.record(context, method, attached); }
+            else this.record(context, method, timer);
+            return state;
+        }
+        return this.attach(state, context, method, timer);
+    }
+    private record(context: ExecutionContext, method: Method, timer: AttachmentTimer): void {
+        try { this.primitives.refusals.attachment(primitiveOwnerKey(context.owner), {provider: context.provider, method}, timer.phases); } catch { /* diagnostics never affect execution */ }
+    }
     /** Bind the owned tab handle in this context, then pin its exact Chrome document:
      * once Chrome reports the tab complete, or while it reports loading, once the
      * pinned document is a newly committed one whose own `document.readyState` is
-     * `interactive`. */
-    private async attach(state: Results<'tab.state'>, context: ExecutionContext): Promise<Results<'tab.state'>> {
+     * `interactive`. Optional: the attachment's own timeout returns `state` without a
+     * document; cancellation and every other failure keep their existing outcome. */
+    private async attach(state: Results<'tab.state'>, context: ExecutionContext, method: Method, timer = new AttachmentTimer(),
+        deferred?: (result: Results<'tab.state'>) => boolean): Promise<Results<'tab.state'>> {
+        let result: Results<'tab.state'> | undefined;
         context.bindHandle({handle: state.tab, tab: state.tab.id, connected: true, quarantined: false});
+        const key = ownerKey(context.owner) + ':' + state.tab.id;
+        const attachment = {...context, deadline: attachmentEnd(context.deadline)};
         try {
             // N3 pins the committed provider-origin document (packaged pin probe; Chrome
             // reports its documentId) and refuses a pending navigation or foreign page.
-            const document = await this.primitives.documentForTab(state.tab as Handle & {kind: 'tab'}, context);
-            const key = ownerKey(context.owner) + ':' + state.tab.id;
-            if (state.ready === 'complete') { this.settled.set(key, document.id); this.primitives.refusals.documentReady(document.id, false); return {...state, document}; }
-            // Chrome reports loading. Without the tabs permission a pending navigation to a
+            // Chrome reports loading: without the tabs permission a pending navigation to a
             // foreign destination is hidden while the outgoing document stays current, so a
             // missing pendingUrl proves nothing. Positive commit evidence instead: the
             // document is not the one the tab showed when Chrome last reported it complete,
             // and its own readyState is still `interactive` (it is mid-load itself; a complete
-            // DOM under a loading tab may be navigating away). Asked through the
-            // documentIds-targeted read of the pinned document (a replacement fails it).
-            if (this.settled.get(key) === document.id) return state;
-            const probe = await this.primitives.execute({protocol: 1, requestId: randomHex(), owner: context.owner, method: 'document.probe', deadline: context.deadline,
-                params: {document, facts: ['document.ready']}}, context) as Results<'document.probe'>;
-            const ready = probe.facts.find(fact => fact.id === 'document.ready')?.value;
+            // DOM under a loading tab may be navigating away). A newly bound document's
+            // readiness is the document kernel's own `pin` reply; an existing binding asks the
+            // generic exact-document readiness probe (a replacement fails it). Never a
+            // previous attachment's readiness.
+            const {document, ready} = await timer.measure('attachment', () => this.primitives.attachDocument(state.tab as Handle & {kind: 'tab'}, attachment,
+                {timer, readiness: id => state.ready !== 'complete' && this.settled.get(key) !== id}));
+            if (state.ready === 'complete') { this.settled.set(key, document.id); this.primitives.refusals.documentReady(document.id, false); return result = {...state, document}; }
+            if (this.settled.get(key) === document.id) return result = state;
             // B2-P diagnostics only: whether this document handle was first handed out at `interactive`.
             if (ready === 'interactive') this.primitives.refusals.documentReady(document.id, true);
-            return ready === 'interactive' ? {...state, ready: 'interactive', document} : state;
+            return result = ready === 'interactive' ? {...state, ready: 'interactive', document} : state;
         } catch (error) {
+            const code = fixed(error).code;
             // An unregistered page, a pending navigation or a mid-replacement has no document yet.
-            if (['unauthorized-origin', 'document-changed'].includes(fixed(error).code)) return state;
+            if (['unauthorized-origin', 'document-changed'].includes(code)) return state;
+            // Only the attachment's own bound ran out (not the command's deadline or a
+            // cancellation): inconclusive observation, the lifecycle state without a document.
+            if (code === 'timeout' && !context.signal.aborted && Date.now() < context.deadline) return state;
             throw error;
+        } finally {
+            timer.close(timer.phases.attachment?.outcome ?? 'failed');
+            // A deferred (successful interactive-wait) attachment is recorded by observed() with its lifecycle phase.
+            if (!(result && deferred?.(result))) this.record(context, method, timer);
         }
     }
     async settle(owner: OperationOwner, deadline: number): Promise<boolean> {

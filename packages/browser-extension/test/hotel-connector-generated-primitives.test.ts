@@ -1,5 +1,5 @@
 // C1b-1 (revised exit, Ruling 7): the connector's injected page functions, the
-// three fixed probes included, are generated at build time
+// four fixed probes included, are generated at build time
 // (generate-hotel-primitives.mjs), built alone into the separately packaged
 // injections script through the shared production helper (hotel-build.mjs),
 // loaded as importScripts does and constructor-wired into HotelPrimitives,
@@ -26,7 +26,7 @@ import {bundleExecutor, bundleInjections, observeBundledInjections, productionBu
 const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
 const kinds = ['document', 'capture', 'network'] as const;
 type Kind = typeof kinds[number];
-const probes = ['pin', 'href', 'same'] as const;
+const probes = ['pin', 'href', 'same', 'ready'] as const;
 const legacy = {document: ['document-page', 'hotelDocumentPrimitive'], capture: ['capture-page', 'captureHotelRead'], network: ['network-page', 'hotelNetworkObservation']} as const;
 
 /** C1b-1 exit digests: sha256 of the serialized function text, pinned by C1b-D
@@ -51,11 +51,13 @@ const pinned = {
  * network entry. Hilton and IHG keep hotelNetworkObservation. */
 const marriottNetwork = {entry: 'marriottLoginObservation', digest: 'f7a8e9bab88b93c1ab516ee633cbaa5168606ca939f7baa2f4bbe5cee9ed05ad', bytes: 16381} as const;
 const networkEntry = (provider: Provider) => provider === 'marriott' ? marriottNetwork.entry : legacy.network[1];
-/** Ruling 7 probe pins: the reviewed 901fbd2 executor-bundle dispatch texts (ruling7/b.md). */
+/** Ruling 7 probe pins: the reviewed 901fbd2 executor-bundle dispatch texts (ruling7/b.md).
+ * 2.10.1 adds the generic exact-document readiness probe; the other entries are unchanged. */
 const probePins: Record<InlineProbe, {entry: string; text: string; digest: string; bytes: number}> = {
     pin: {entry: 'documentPinProbe', text: '(expected) => window === window.top && location.href === expected', digest: '4e397ec93b6e76da9041e7ae76e48be9bdb69b482b5e9e2aca10772b3919fe8c', bytes: 65},
     href: {entry: 'currentHrefProbe', text: '() => {\n    if (window !== top || location.href.length > 8192 || new TextEncoder().encode(JSON.stringify(location.href)).length > 32768) return null;\n    return location.href;\n  }', digest: '9208873abdf286bc812e7495dfc2884026376ee53ffef963b880961d2ff75e56', bytes: 179},
     same: {entry: 'sameDocumentProbe', text: '(href) => window === top && location.href === href', digest: '457c2962d54b585df08c14ba59b3d28ae20a644812c94d7879a9688381963e2b', bytes: 50},
+    ready: {entry: 'documentReadyProbe', text: '(expected) => {\n    if (window !== window.top || location.href !== expected) return null;\n    const ready = document.readyState;\n    return ready === "loading" || ready === "interactive" || ready === "complete" ? ready : null;\n  }', digest: 'e6c3dda35ee89116563080e130bb4c860b65854428f3804f95003225c49df434', bytes: 230},
 };
 
 /** Independent copy of the C1b-D §2 global-reference baselines (network adds its
@@ -65,7 +67,7 @@ const baselines: Record<Kind, string[]> = {
     capture: 'AbortController Array Date Error JSON Math Number Object Promise Reflect Set String Symbol TextDecoder TextEncoder URL addEventListener clearTimeout crypto decodeURIComponent document fetch getComputedStyle location removeEventListener sessionStorage setTimeout window'.split(' '),
     network: 'Array Date HTMLInputElement JSON Map Math Number Object Promise Reflect Request Set String TextDecoder TextEncoder URL WeakMap XMLHttpRequest clearTimeout document globalThis location setTimeout window'.split(' '),
 };
-const probeBaselines: Record<InlineProbe, string[]> = {pin: ['location', 'window'], href: ['JSON', 'TextEncoder', 'location', 'top', 'window'], same: ['location', 'top', 'window']};
+const probeBaselines: Record<InlineProbe, string[]> = {pin: ['location', 'window'], href: ['JSON', 'TextEncoder', 'location', 'top', 'window'], same: ['location', 'top', 'window'], ready: ['document', 'location', 'window']};
 const allowedFree: Record<Kind, string[]> = {document: [], capture: ['APIGEE_APIKEY_VALUE', 'APIGEE_ENDPOINT'], network: []};
 const helperPattern = /\b__(?:name|defProp|export|toESM|require|commonJS|esm|copyProps|getOwnPropNames|publicField|async|spreadValues|objRest)\b|\brequire\(|\bmodule\.exports\b|\bexports\./;
 const entries = (records: BundledInjection[], kind: Kind) => records.filter(r => r.kind === kind);
@@ -246,7 +248,10 @@ test('dispatch observation: every function the executor supplies to executeScrip
     }
     for (const probe of probes) {
         const observed = records.filter(r => r.kind === 'inline' && r.probe === probe);
-        assert.deepEqual(observed.map(r => `${r.provider}:${r.path}:${r.world}`), providers.map(p => `${p}:${probe === 'pin' ? 'documentForTab' : 'url'}:ISOLATED`), probe);
+        // The pinning probe runs in every attachment (the new binding and the existing one); the
+        // generic readiness probe only in the existing binding's attachment (2.10.1).
+        const sites = probe === 'pin' ? ['documentForTab', 'ready'] : probe === 'ready' ? ['ready'] : ['url'];
+        assert.deepEqual(observed.map(r => `${r.provider}:${r.path}:${r.world}`), providers.flatMap(p => sites.map(site => `${p}:${site}:ISOLATED`)), probe);
         assert.equal(new Set(observed.map(r => r.func)).size, 1, `${probe}: one packaged probe`);
         assert.equal(bundledPrimitiveInjections.probes[probe], observed[0]!.func);
     }
@@ -296,6 +301,8 @@ test('fixtures execute the observed texts in fresh realms', async () => {
         assert.equal(run(probe('pin'))(dom.window.location.href), true); assert.equal(run(probe('pin'))('https://www.hilton.com/other'), false);
         assert.equal(run(probe('href'))(), dom.window.location.href);
         assert.equal(run(probe('same'))(dom.window.location.href), true); assert.equal(run(probe('same'))('https://www.hilton.com/'), false);
+        // 2.10.1: the closed readiness of the exact current document, null for another href.
+        assert.equal(run(probe('ready'))(dom.window.location.href), dom.window.document.readyState); assert.equal(run(probe('ready'))('https://www.hilton.com/other'), null);
     } finally { dom.window.close(); }
 });
 

@@ -31,7 +31,10 @@ export interface ChromeMockOptions {extensionId: string; pages?: Pages; /** Navi
     /** Heavy pages: the navigation commits and its document exists, but Chrome keeps the tab
      * status `loading` (optional resources stream) while `document.readyState` is `interactive`,
      * until `finishLoading`. */ heldLoading?(url: string): boolean;
-    /** Set false to model a Chrome without runtime.getContexts (default: present). */ extensionContexts?: boolean}
+    /** Set false to model a Chrome without runtime.getContexts (default: present). */ extensionContexts?: boolean;
+    /** 2.10.1: a slow (or never-settling) renderer. The injection is recorded as attempted, then
+     * waits for the returned promise before Chrome runs it; Chrome never cancels it. */ scriptDelay?(script: {world: string; func: (...args: any[]) => unknown; args: unknown[]; frameIds?: number[]; documentIds?: string[]}): Promise<void> | void;
+    /** Commit every navigation synchronously, inside tabs.create/tabs.update (default: after navigationMs). */ syncCommit?: boolean}
 
 export function chromeMock(options: ChromeMockOptions) {
     const {extensionId} = options;
@@ -87,6 +90,7 @@ export function chromeMock(options: ChromeMockOptions) {
             pending.delete(tab.id!); committed.set(tab.id!, target!); tab.status = held ? 'loading' : 'complete'; page(tab.id!, target!, held ? 'interactive' : undefined);
         };
         if (hold) commits.set(tab.id!, commit);
+        else if (options.syncCommit) commit();
         else setTimeout(commit, options.navigationMs ?? 15);
     };
     const api = {
@@ -130,6 +134,7 @@ export function chromeMock(options: ChromeMockOptions) {
                 options.beforeScript?.(script);
                 const record: ScriptRecord = {tabId: script.target.tabId, world: script.world, func: script.func, text, frameIds: script.target.frameIds, documentIds: script.target.documentIds, args: script.args};
                 scripts.push(record);
+                if (options.scriptDelay) await options.scriptDelay({world: script.world, func: script.func, args: script.args, frameIds: script.target.frameIds, documentIds: script.target.documentIds});
                 if (!tabs.has(script.target.tabId)) throw absent(script.target.tabId);
                 const current = documents.get(script.target.tabId);
                 // Real Chrome rejects a document the tab no longer shows, before running anything.

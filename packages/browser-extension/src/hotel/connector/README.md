@@ -8,8 +8,8 @@ functions remain migration inputs.
 `primitives/executor.ts` exports `HotelPrimitives`, which implements N1's `PrimitiveExecutor` for document reads, sanitized
 snapshots, registered SDK/fetch observations, stored proofs, public actions and
 bounded waits/scrolling. Compose it with N2's tab executor and N5's credential
-executor. After an N2 create/adopt/state operation, `documentForTab` resolves the
-owned tab and pins Chrome's exact document ID. Bind N2's tab handle in the same
+executor. After an N2 create/adopt/state operation, `documentForTab` (or
+`attachDocument`, below) resolves the owned tab and pins Chrome's exact document ID. Bind N2's tab handle in the same
 execution context before returning the combined tab/document result. The lifecycle
 and session adapters must share the admitted operation owner/epoch; a numeric tab
 ID, URL or marker cannot establish ownership.
@@ -95,6 +95,55 @@ Synthetic regression tests are `hotel-connector-primitives.test.ts` and
 functions with synthetic DOM/network data and exercise N1's actual buffer hooks.
 They do not establish packaged Chrome, installed-provider, booking or credential
 submission acceptance.
+
+## Tab observation and attachment
+
+Tab state is information, not provider or session policy. `tab.state` is a
+snapshot and `tab.wait` a readiness wait. The composed executor
+(`runtime/executor.ts`) first runs the lifecycle step (create, navigate, adopt,
+state or wait). Its result is authoritative, and its own failure or read timeout
+propagates unchanged. Document attachment is a separate, optional step under the
+same command deadline, less a transport reserve of a quarter of the remaining time
+(at most 1 s). If only the attachment's bound runs out, the executor returns the
+acquired lifecycle state with `document: null`. That result is inconclusive and
+proves no replacement or route departure. Slow attachment therefore never turns a
+completed navigation into `effect-unknown`. Cancellation, command or operation
+expiry, ownership and every other failure keep their existing outcome.
+
+`attachDocument` runs every nested step under the caller's deadline and signal,
+including the wait for the tab's earlier in-flight injections. The identity pin,
+the document kernel's `pin` and the readiness probe join the per-tab in-flight set.
+A timeout does not cancel Chrome execution. A later attachment or read waits for
+that work instead of overlapping it, and a late result binds no handle. `settle`
+spends at most half of its budget waiting for earlier work. If that work is still
+unsettled, it reports cleanup unconfirmed, so N2 can still confirm closure of the
+owned tabs.
+
+Readiness while Chrome reports loading is positive commit evidence only. The
+document must not be the one last seen with the tab complete, and its own
+`readyState` must be `interactive`. A complete DOM under a loading tab is not
+evidence. A newly bound document uses the readiness in the kernel's `pin` reply.
+An existing binding is asked through the fixed packaged probe `documentReadyProbe`.
+It is a documentIds-targeted read that checks the top frame and current href and
+returns only the closed `readyState`. It reads no DOM tree, provider hook, page
+text, cookie or identity, and it never re-runs the state-initializing `pin`. A
+readiness value is never reused from an earlier attachment. A complete wait polls
+lifecycle only and attaches once.
+
+Omitted timeouts keep the wire defaults: 2.5 s for `tab.state` and
+`document.probe`, and 30 s for `tab.wait`. A client that negotiated
+`hotels.tab-observation-budget.v1` may explicitly request up to 60 s for those
+snapshots, and up to the operation maximum for `tab.wait`. These bounds are listed
+in `tabObservationBudget` and `maxTimeoutMs()`. Each remains capped by the original
+operation deadline. Public `document.probe` keeps its facts, traversal, refusals
+and evidence semantics.
+
+Each attachment writes one worker-local, value-free timing record through
+`attachmentSink`. The record holds the phases that actually ran: lifecycle,
+attachment, identity, initialization and readiness. Each phase has a bounded
+integer duration and a closed outcome label. Records are capped per operation, and
+a full cap drops diagnostics, not work. A duration shows time spent waiting on a
+phase. It does not explain why Chrome stalled.
 
 ## Registry ownership
 
