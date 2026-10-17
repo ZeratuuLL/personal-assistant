@@ -113,16 +113,43 @@ export interface HiltonAccountOptions {
 class PhaseExpired extends Error {
     constructor(readonly end: number) { super('phase-expired'); }
 }
-type Phased = HiltonOperation & {readonly end: number};
+/** An operation bounded by a fixed phase end; `expired` is set once the phase ended any evidence
+ * work, after which no further inspection starts. */
+type Phased = HiltonOperation & {readonly end: number; expired: boolean};
+const expire = (op: Phased): PhaseExpired => { op.expired = true; return new PhaseExpired(op.end); };
 /** Per-call request caps. Readiness, snapshots and readiness probes get an explicit 5 s; other
  * reads and effects keep their method default. All are reduced by the phase and operation time left. */
 const readCapMs = 5000;
 const capOf = (method: Method) => method === 'tab.state' || method === 'tab.wait' || method === 'document.probe' ? readCapMs : methods[method].defaultTimeoutMs;
 /** A local request timeout of a read with operation and phase time left: not evidence either way. */
 const transient = (error: unknown, op: HiltonOperation) => error instanceof ConnectorError && error.code === 'timeout' && op.remaining() > 0 && !op.signal.aborted;
-/** Connector failures of a page read that a fresh inspection may retry; every other code ends the proof. */
-const retryable: readonly string[] = ['invalid-result', 'incomplete', 'oversized', 'internal-error'];
+/** Ownership, authority, budget, effect and cleanup refusals: explicit terminal stops, never retried. */
+const authority: readonly string[] = ['ownership-mismatch', 'epoch-unknown', 'unauthorized-action', 'unauthorized-origin', 'unauthorized-endpoint', 'unauthorized-projection',
+    'update-required', 'permission-required', 'pairing-required', 'pin-mismatch', 'receipt-invalid', 'invalid-input', 'admission-timeout', 'effect-unknown',
+    'buffer-exhausted', 'cleanup-unconfirmed', 'retained-resource-unresolved'];
 const isStop = (inspection: HiltonInspection) => !['pending', 'signed-out', 'authenticated'].includes(inspection.state);
+
+/** One outcome of a set of parallel or settled work: a thrown error (already classified: terminal or
+ * phase expiry; `terminal` marks a cleanup failure) or a classified inspection. */
+type Outcome = {error: unknown; terminal?: true} | {inspection: HiltonInspection};
+/** The total precedence, lower wins; equal ranks keep the earlier outcome, so neither arrival order
+ * nor the clock decides between ranks:
+ *   1. explicit terminal stops: cancellation, operation expiry, ownership/authority/budget/effect/
+ *      cleanup refusals, origin mismatch, access denied, challenge;
+ *   2. observed provider refusals (a changed or refused site);
+ *   3. network errors;
+ *   4. retryable scripting failures and other inconclusive (pending) states;
+ *   5. phase expiry;
+ *   6. unconfirmed signed-out or authenticated candidates. */
+const rank = (outcome: Outcome): number => {
+    if ('inspection' in outcome) {
+        const state = outcome.inspection.state;
+        return state === 'access-denied' || state === 'challenge' ? 1 : state === 'site-changed' ? 2 : state === 'network-error' ? 3 : state === 'pending' ? 4 : 6;
+    }
+    return !outcome.terminal && outcome.error instanceof PhaseExpired ? 5 : 1;
+};
+const decide = (outcomes: readonly Outcome[]): Outcome => outcomes.reduce((best, outcome) => rank(outcome) < rank(best) ? outcome : best);
+const settleOutcome = (outcome: Outcome): HiltonInspection => { if ('inspection' in outcome) return outcome.inspection; throw outcome.error; };
 
 /** AccountDriver over the registered Hilton reads. It keeps one owned tab and
  * closes it in `settle`; a human sign-in leaves the tab on the login route and the
@@ -141,7 +168,7 @@ export class HiltonAccountDriver implements AccountDriver {
     private pause(op: HiltonOperation, ms: number) { return (this.options.pause ?? delay)(ms, op.signal); }
     /** A full stabilization delay inside the phase, or the phase ends: never a shortened delay. */
     private async hold(op: Phased, ms: number): Promise<void> {
-        if (Date.now() + ms > op.end) throw new PhaseExpired(op.end);
+        if (Date.now() + ms > op.end) throw expire(op);
         await this.pause(op, ms);
     }
     /** Diagnostics only: a failing trace never changes a call, a result or an error. */
@@ -170,32 +197,40 @@ export class HiltonAccountDriver implements AccountDriver {
         const check = () => {
             if (op.signal.aborted) throw new ConnectorError('cancelled');
             if (op.remaining() <= 0) throw new ConnectorError('timeout');
-            if (end - Date.now() < 1) throw new PhaseExpired(end);
+            if (end - Date.now() < 1) throw expire(phase);
         };
-        return {
+        const phase: Phased = {
             call: async <M extends Method>(method: M, params: Params<M>, options?: {timeoutMs?: number}): Promise<Results<M>> => {
                 check();
                 const timeoutMs = Math.floor(Math.min(options?.timeoutMs ?? capOf(method), capOf(method), end - Date.now(), op.remaining()));
-                if (timeoutMs < 1) throw new PhaseExpired(end);
+                if (timeoutMs < 1) throw expire(phase);
                 try { return await op.call(method, params, {timeoutMs}); }
                 catch (error) {
                     if (op.signal.aborted) throw new ConnectorError('cancelled');
-                    if (error instanceof ConnectorError && error.code === 'timeout' && op.remaining() > 0 && Date.now() >= end) throw new PhaseExpired(end);
+                    if (error instanceof ConnectorError && error.code === 'timeout' && op.remaining() > 0 && Date.now() >= end) throw expire(phase);
                     throw error;
                 }
             },
             end,
+            expired: false,
             remaining: () => op.remaining(),
             get signal() { return op.signal; },
             get deadline() { return op.deadline; },
             get reference() { return op.reference; },
         };
+        return phase;
     }
     /** After an awaited evidence call, before its result is accepted: the phase is still open. */
     private open(op: Phased): void {
         if (op.signal.aborted) throw new ConnectorError('cancelled');
         if (op.remaining() <= 0) throw new ConnectorError('timeout');
-        if (Date.now() >= op.end) throw new PhaseExpired(op.end);
+        if (Date.now() >= op.end) throw expire(op);
+    }
+    /** Accept a classified read: an observed stop (ranks 1-3) stands whatever the clock; anything
+     * weaker is accepted only while the operation and the phase are open. */
+    private accept(op: Phased, inspection: HiltonInspection): HiltonInspection {
+        if (rank({inspection}) > 3) this.open(op);
+        return inspection;
     }
     /** A settled, complete owned tab with a usable document (optionally on `route`). Bounded
      * `tab.wait complete` calls poll the lifecycle without attaching until Chrome reports complete;
@@ -287,7 +322,7 @@ export class HiltonAccountDriver implements AccountDriver {
             if (!this.tab) { this.note(trace => trace.enter('tab-create')); this.tab = (await tabCreate(op, 'hilton.home', hiltonHomeURL)).tab; }
             // A document that already gave a proof is never read again: later proofs start on a fresh account document.
             else if (!this.human || this.proven) { this.note(trace => trace.enter('tab-navigate')); await tabNavigate(op, this.tab, 'hilton.home', hiltonHomeURL); }
-            while (Date.now() < end) {
+            while (Date.now() < end && !op.expired) {
                 const state = await this.inspection(operation, op, salt);
                 this.note(trace => trace.poll());
                 if (state.state === 'authenticated') { this.proven = true; return {status: 'authenticated', owner: op.reference.owner, capturedAt: state.observation.capturedAt}; }
@@ -303,7 +338,7 @@ export class HiltonAccountDriver implements AccountDriver {
                 // Pending pause: 150 ms doubling to 1.5 s, reset each proof, clamped to the remaining
                 // window so it never waits past the proof or operation end.
                 const wait = Math.min(backoff, end - Date.now());
-                if (wait <= 0) break;
+                if (wait <= 0 || op.expired) break;
                 this.note(trace => trace.enter('pause'));
                 await this.pause(op, wait);
                 backoff = Math.min(1500, backoff * 2);
@@ -327,10 +362,11 @@ export class HiltonAccountDriver implements AccountDriver {
         let state: HiltonInspection;
         try { state = await this.inspect(op, salt); }
         catch (error) {
-            // Phase expiry is not terminal, so a failed release is: it is never hidden behind an
-            // ordinary unavailable proof. A genuinely terminal inspection error keeps its precedence.
-            if (error instanceof PhaseExpired) await this.release(raw, delivered);
-            else await this.release(raw, delivered).catch(() => {});
+            // Captures are always released; a failed release is a terminal stop, so it wins over
+            // phase expiry, and an equally terminal inspection error keeps its precedence.
+            let cleanup: Outcome | undefined;
+            await this.release(raw, delivered).catch(failure => { cleanup = {error: failure, terminal: true}; });
+            settleOutcome(decide([{error}, ...(cleanup ? [cleanup] : [])]));
             throw error;
         }
         await this.release(raw, delivered);
@@ -346,10 +382,10 @@ export class HiltonAccountDriver implements AccountDriver {
             catch (error) { this.note(trace => { trace.call('private.release'); trace.failed(error); }); throw error; }
         }
     }
+    /** A delivered read is recorded for release; its classification decides acceptance (accept()). */
     private async read(op: Phased, document: DocumentHandle, salt: string, operation: Params<'sdk.read'>['operation']) {
         const observation = await op.call('sdk.read', {document, operation, salt});
         this.delivered.push(observation.result);
-        this.open(op);
         return observation;
     }
     /** A budgeted Chrome snapshot at an evidence boundary. `same`: the pinned handle at the readiness
@@ -391,15 +427,26 @@ export class HiltonAccountDriver implements AccountDriver {
         let nativeAttempted = false;
         let inspection: HiltonInspection = pending('document-changing');
         const changed = (): HiltonInspection => nativeAttempted && !this.human ? siteChanged('native-session-changed') : pending('document-changing');
+        /** Classify a failure into the total precedence: terminal errors stay errors, page-side
+         * failures become their inspection. */
+        const classify = (error: unknown): Outcome => {
+            if (error instanceof PhaseExpired || !(error instanceof ConnectorError) || error.code === 'cancelled' || error.code === 'timeout') return {error};
+            if (error.code === 'unauthorized-origin') return {error: new HotelError('SITE_CHANGED', 'hilton-account-origin-mismatch')};
+            if (authority.includes(error.code)) return {error};
+            if (['document-changed', 'stale-handle', 'node-replaced'].includes(error.code)) return {inspection: changed()};
+            if (nativeAttempted || error.code === 'network-error') return {inspection: {state: 'network-error', stage: 'native-request-failed'}};
+            return {inspection: pending('scripting-failure')};
+        };
         try {
             this.note(trace => trace.enter('tab-ready'));
             let first: TabState;
             try { first = await tabReady(op, this.tab!, 'interactive'); }
             catch (error) { if (transient(error, op)) return pending('document-changing'); throw error; }
+            this.open(op);
             if (!first.document || first.ready === 'loading' || first.ready === 'unavailable') return pending('document-changing');
             const document = first.document;
             this.note(trace => trace.enter('session-read'));
-            inspection = interpretSession(await this.read(op, document, salt, 'hilton.session'));
+            inspection = this.accept(op, interpretSession(await this.read(op, document, salt, 'hilton.session')));
             if (inspection.state === 'pending' && ['sdk-missing', 'sdk-missing-login-app', 'sdk-missing-login-page', 'sdk-missing-app-shell'].includes(inspection.stage)) {
                 const sdk = inspection;
                 this.note(trace => trace.enter('native-read'));
@@ -412,20 +459,23 @@ export class HiltonAccountDriver implements AccountDriver {
             if (inspection.state === 'pending' && inspection.stage === 'sdk-missing-login-app') {
                 const sampleLogin = async (): Promise<HiltonInspection | {state: 'eligible'; shape: string}> => {
                     if (await this.snapshot(op, document, 'interactive') !== 'same') return pending('document-changing');
-                    // Both settle before a failure is mapped, so a delivered read is always released with this inspection.
-                    const settled = await Promise.allSettled([this.read(op, document, salt, 'hilton.session'), op.call('document.probe', {document, facts: ['login.shape', 'login.submit', 'login.settled']})] as const);
-                    // A terminal rejection (an observed refusal or authority failure) wins over the other
-                    // task's nonterminal phase expiry; captures are released by the inspection either way.
-                    const rejected = settled.flatMap(outcome => outcome.status === 'rejected' ? [outcome.reason as unknown] : []);
-                    if (rejected.length) throw rejected.find(reason => !(reason instanceof PhaseExpired)) ?? rejected[0];
-                    this.open(op);
-                    const [account, probe] = settled.map(outcome => (outcome as PromiseFulfilledResult<unknown>).value) as [Observation, Results<'document.probe'>];
-                    const fact = (id: string) => String(probe.facts.find(v => v.id === id)?.value);
+                    // Both settle before anything is decided, so a delivered read is always released with
+                    // this inspection. Every outcome of the pair, plus the phase and operation check, goes
+                    // through the one precedence: arrival order and the clock never choose.
+                    const [read, form] = await Promise.allSettled([this.read(op, document, salt, 'hilton.session'), op.call('document.probe', {document, facts: ['login.shape', 'login.submit', 'login.settled']})] as const);
+                    const outcomes: Outcome[] = [];
+                    if (read.status === 'rejected') outcomes.push(classify(read.reason));
+                    else {
+                        const next = interpretSession(read.value);
+                        if (next.state !== 'pending' || next.stage !== 'sdk-missing-login-app') outcomes.push({inspection: next});
+                    }
+                    const fact = (id: string) => form.status === 'fulfilled' ? String(form.value.facts.find(v => v.id === id)?.value) : 'unobserved';
+                    if (form.status === 'rejected') outcomes.push(classify(form.reason));
+                    else if (fact('login.shape') === 'denied') outcomes.push({inspection: {state: 'access-denied'}});
+                    else if (fact('login.shape') === 'challenge') outcomes.push({inspection: {state: 'challenge', stage: 'sdk-missing-login-challenge'}});
+                    try { this.open(op); } catch (error) { outcomes.push(classify(error)); }
+                    if (outcomes.length) return settleOutcome(decide(outcomes));
                     const shape = fact('login.shape');
-                    if (shape === 'denied') return {state: 'access-denied'};
-                    if (shape === 'challenge') return {state: 'challenge', stage: 'sdk-missing-login-challenge'};
-                    const next = interpretSession(account);
-                    if (next.state !== 'pending' || next.stage !== 'sdk-missing-login-app') return next;
                     return fact('login.settled') === 'true' && ['identifier-only', 'combined', 'password-only'].includes(shape) ? {state: 'eligible', shape} : pending('sdk-missing-login-app');
                 };
                 // The first counted sample is delayed from the initial pin; the second must match.
@@ -454,7 +504,7 @@ export class HiltonAccountDriver implements AccountDriver {
                     catch (error) { if (transient(error, op)) return pending('document-changing'); throw error; }
                     this.open(op);
                     if (ready.facts.find(v => v.id === 'document.ready')?.value !== 'complete') return pending('sdk-false-document-incomplete');
-                    return interpretSession(await this.read(op, document, salt, 'hilton.session'));
+                    return this.accept(op, interpretSession(await this.read(op, document, salt, 'hilton.session')));
                 };
                 this.note(trace => trace.enter('false-sample'));
                 // Incomplete is not a branch change: wait for completeness before the counted samples.
@@ -478,22 +528,14 @@ export class HiltonAccountDriver implements AccountDriver {
             if (last === 'changed') return changed();
             return inspection;
         } catch (error) {
-            // Phase expiry ends the proof: an observed stop condition is kept; any candidate is discarded
-            // and no further evidence work starts.
-            if (error instanceof PhaseExpired) { if (isStop(inspection)) return inspection; const stage = inspection.state === 'pending' ? inspection.stage : undefined; this.note(trace => { trace.poll(); if (stage) trace.inspected(stage); }); throw error; }
-            if (!(error instanceof ConnectorError)) throw error;
-            if (error.code === 'cancelled') throw error;
-            if (error.code === 'unauthorized-origin') throw new HotelError('SITE_CHANGED', 'hilton-account-origin-mismatch');
-            if (['document-changed', 'stale-handle', 'node-replaced'].includes(error.code)) return changed();
-            // Only a page-side scripting failure is retried as pending. Ownership, authority, budget,
-            // effect and cleanup refusals are terminal: never retried into later evidence.
-            if (!retryable.includes(error.code) && error.code !== 'network-error') throw error;
-            if (nativeAttempted || error.code === 'network-error') return {state: 'network-error', stage: 'native-request-failed'};
-            return pending('scripting-failure');
+            // The failure and what this inspection already observed go through the one precedence:
+            // an observed stop outlives a later failure of lower rank; phase expiry discards a
+            // candidate and ends the proof (the phase is marked expired).
+            return settleOutcome(decide([classify(error), {inspection}]));
         }
     }
     private async nativeInspect(op: Phased, document: DocumentHandle, salt: string, original: HiltonInspection): Promise<{inspection: HiltonInspection; attempted: boolean}> {
-        const passive = (inspection: HiltonInspection) => ({inspection, attempted: false});
+        const passive = (inspection: HiltonInspection) => ({inspection: this.accept(op, inspection), attempted: false});
         if (this.human && this.nativeDocuments.has(document.id)) return passive(pending('native-awaiting-login'));
         if (this.human && this.humanNativeChecks >= 2) return passive(pending('native-human-check-limit'));
         const config = await this.read(op, document, salt, 'hilton.configuration');
@@ -502,18 +544,19 @@ export class HiltonAccountDriver implements AccountDriver {
         if (!['auth', 'guests', 'search'].includes(kind)) return passive(this.human ? original : siteChanged('native-config-unsupported'));
         const metadata = interpretNativeMetadata(await this.read(op, document, salt, 'hilton.native-metadata'));
         if (metadata !== 'request') return passive(metadata);
+        this.open(op);
         this.nativeDocuments.add(document.id);
         if (this.human) this.humanNativeChecks++;
+        let observation: Observation;
         try {
-            const observation = await op.call('fetch.read', {document, endpoint: 'hilton.guest', input: {language: 'en'}, salt});
+            observation = await op.call('fetch.read', {document, endpoint: 'hilton.guest', input: {language: 'en'}, salt});
             this.delivered.push(observation.result);
-            this.open(op);
-            const inspection = interpretNativeRequest(observation);
-            return {inspection: inspection.state === 'pending' ? {state: 'network-error', stage: 'native-request-failed'} : inspection, attempted: true};
         } catch (error) {
-            if (error instanceof PhaseExpired) throw error;
-            if (error instanceof ConnectorError && error.code === 'cancelled') throw error;
+            // Terminal stops and phase expiry propagate; any other failure of the guest request is a network error.
+            if (error instanceof PhaseExpired || !(error instanceof ConnectorError) || error.code === 'cancelled' || authority.includes(error.code)) throw error;
             return {inspection: {state: 'network-error', stage: 'native-request-failed'}, attempted: true};
         }
+        const inspection = interpretNativeRequest(observation);
+        return {inspection: this.accept(op, inspection.state === 'pending' ? {state: 'network-error', stage: 'native-request-failed'} : inspection), attempted: true};
     }
 }

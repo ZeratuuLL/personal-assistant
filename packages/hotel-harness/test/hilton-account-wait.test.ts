@@ -499,3 +499,111 @@ for (const skewed of [true, false]) {
         assert.equal(fixture.calls.filter(call => call.method === 'private.release').length, delivered, 'every delivered capture was released');
     });
 }
+
+// ---- Re-review 3: one total precedence for parallel and settled outcomes (table-driven) ----
+
+const sdkKinds = ['ownership', 'origin', 'refusal', 'network', 'scripting', 'replaced', 'authenticated', 'none'] as const;
+const probeKinds = ['ownership', 'denied', 'challenge', 'network', 'scripting', 'none'] as const;
+type Kind = typeof sdkKinds[number] | typeof probeKinds[number] | 'expiry';
+/** Rank and expected proof result of each outcome, in the agreed order. */
+const ranked: Record<Exclude<Kind, 'none'>, {rank: number; result: string}> = {
+    ownership: {rank: 1, result: 'ownership-mismatch'}, origin: {rank: 1, result: 'SITE_CHANGED'}, refusal: {rank: 1, result: 'ACCESS_DENIED'},
+    denied: {rank: 1, result: 'ACCESS_DENIED'}, challenge: {rank: 1, result: 'VERIFICATION_REQUIRED'}, network: {rank: 3, result: 'NETWORK_ERROR'},
+    scripting: {rank: 4, result: 'unavailable'}, replaced: {rank: 4, result: 'unavailable'}, expiry: {rank: 5, result: 'unavailable'}, authenticated: {rank: 6, result: 'authenticated'},
+};
+const expected = (kinds: Kind[]) => {
+    let best: {rank: number; result: string} | undefined;
+    for (const kind of kinds) if (kind !== 'none' && (!best || ranked[kind].rank < best.rank)) best = ranked[kind];
+    return best?.result ?? 'unavailable';
+};
+const loginApp = (win: any) => { win.document.title = 'Hilton Honors Login'; win.document.body.insertAdjacentHTML('beforeend', '<script id="app-shell" type="application/json"></script><script id="__NEXT_DATA__" type="application/json">{}</script><button type="button">Sign In</button>'); };
+const setFact = (facts: {id: string; value: unknown}[], id: string, value: string) => { const fact = facts.find(f => f.id === id); if (fact) fact.value = value; else facts.push({id, value}); };
+
+/** The login sample's parallel SDK read and form probe, each with a chosen outcome, in a chosen
+ * arrival order, optionally with the clock crossing the proof end as the later one arrives. */
+async function pair(t: TestContext, sdk: typeof sdkKinds[number], probe: typeof probeKinds[number], first: 'sdk' | 'probe', expiry: boolean) {
+    const advance = skew(t);
+    const fixture = new FixtureOperation({native: true, signedIn: false});
+    t.after(() => fixture.close());
+    let sessions = 0, probed = false, shaped = false;
+    const late = async (task: 'sdk' | 'probe') => { if (task !== first) { await delay(40, new AbortController().signal); if (expiry) advance(13000); } };
+    const op: HiltonOperation = {
+        remaining: () => fixture.remaining(), signal: fixture.signal, reference: fixture.reference, get deadline() { return fixture.deadline; },
+        call: (async (method: string, params: any, options: any) => {
+            const win = (fixture as any).all.at(-1)?.win;
+            if (method === 'tab.wait' && params.ready === 'interactive' && win && !win.document.getElementById('app-shell')) loginApp(win);
+            if (method === 'sdk.read' && params.operation === 'hilton.session' && ++sessions === 2) {
+                if (['ownership', 'origin', 'network', 'scripting', 'replaced'].includes(sdk)) {
+                    if (first !== 'sdk') await late('sdk');
+                    throw new ConnectorError(({ownership: 'ownership-mismatch', origin: 'unauthorized-origin', network: 'network-error', scripting: 'internal-error', replaced: 'document-changed'} as const)[sdk as 'ownership']);
+                }
+                if (sdk === 'authenticated') win.eval(signedInSdk());
+                const value: any = await fixture.call(method as any, params, options);
+                if (sdk === 'refusal') setFact(value.facts, 'page.refusal', 'true');
+                // The authenticated observation is this read's alone: later inspections see the login app again.
+                if (sdk === 'authenticated') delete win.authClient;
+                await late('sdk');
+                return value;
+            }
+            if (method === 'document.probe' && params.facts.includes('login.shape') && !probed) {
+                probed = true;
+                if (['ownership', 'network', 'scripting'].includes(probe)) {
+                    await late('probe');
+                    throw new ConnectorError(({ownership: 'ownership-mismatch', network: 'network-error', scripting: 'internal-error'} as const)[probe as 'ownership']);
+                }
+                const value: any = await fixture.call(method as any, params, options);
+                if (probe === 'denied' || probe === 'challenge') { setFact(value.facts, 'login.shape', probe); shaped = true; }
+                await late('probe');
+                return value;
+            }
+            return fixture.call(method as any, params, options);
+        }) as HiltonOperation['call'],
+    };
+    const driver = new HiltonAccountDriver({windowMs: 4600, pause: async ms => { advance(ms); }});
+    const result = await driver.prove(op, salt).then(value => value.status, (error: any) => error.code ?? String(error));
+    const delivered = fixture.calls.filter(call => call.method === 'sdk.read' || call.method === 'fetch.read').length;
+    assert.equal(fixture.calls.filter(call => call.method === 'private.release').length, delivered, 'captures are always released');
+    assert.equal(sessions >= 2 && probed, true, 'the login sample ran its pair');
+    void shaped;
+    return {result, op, fixture};
+}
+test('re-review 3: every SDK/probe outcome pair, both arrival orders, with and without phase expiry, follows the total precedence', async t => {
+    const failures: string[] = [];
+    for (const sdk of sdkKinds) for (const probe of probeKinds) for (const first of ['sdk', 'probe'] as const) for (const expiry of [false, true]) {
+        const want = expected([sdk, probe, ...(expiry ? ['expiry' as const] : [])]);
+        const {result} = await pair(t, sdk, probe, first, expiry);
+        if (result !== want) failures.push(`${sdk}+${probe} ${first}-first${expiry ? ' expiry' : ''}: ${result} (want ${want})`);
+        t.mock.restoreAll();
+    }
+    assert.deepEqual(failures, []);
+});
+for (const [sdk, probe, expiry] of [['scripting', 'ownership', false], ['none', 'denied', true]] as const) {
+    test(`re-review 3: policy level, ${sdk} SDK read with ${probe} probe${expiry ? ' and a late SDK across the end' : ''}: no reservation, no saved attempt, no human fallback`, async t => {
+        const {op} = await pair(t, sdk, probe, expiry ? 'probe' : 'sdk', expiry);
+        void op;
+        // Replay the same pair under the recovery policy with a fresh page.
+        t.mock.restoreAll();
+        const advance = skew(t);
+        const fixture = new FixtureOperation({native: true, signedIn: false});
+        t.after(() => fixture.close());
+        let sessions = 0, probed = false;
+        const policyOp = wrap(fixture, {
+            before: async (method, params) => {
+                const win = (fixture as any).all.at(-1)?.win;
+                if (method === 'tab.wait' && params.ready === 'interactive' && win && !win.document.getElementById('app-shell')) loginApp(win);
+                if (sdk === 'scripting' && method === 'sdk.read' && params.operation === 'hilton.session' && ++sessions === 2) throw new ConnectorError('internal-error');
+                if (probe === 'ownership' && method === 'document.probe' && params.facts.includes('login.shape') && !probed) { probed = true; throw new ConnectorError('ownership-mismatch'); }
+            },
+            after: async (method, params, value) => {
+                if (probe === 'denied' && method === 'document.probe' && params.facts.includes('login.shape') && !probed) { probed = true; setFact(value.facts, 'login.shape', 'denied'); }
+                if (expiry && method === 'sdk.read' && params.operation === 'hilton.session' && ++sessions === 2) { await delay(40, new AbortController().signal); advance(13000); }
+            },
+        });
+        const local = await hiltonEntry(t, {}), before = await local.attempt(), {counted, seams} = policy(local, policyOp);
+        const result = await verifyAccount({source: 'hilton', profile: 'transport', action: 'check', methods: hiltonMethods, driver: () => new HiltonAccountDriver({windowMs: 4600, pause: async ms => { advance(ms); }}), signal: new AbortController().signal, seams: seams as never, onHumanLogin: () => {}})
+            .then(() => 'verified', (error: any) => error.code ?? error.message);
+        assert.equal(result, probe === 'ownership' ? 'UNEXPECTED_RESPONSE' : 'ACCESS_DENIED', 'the ownership refusal (reported as an unexpected connector response) or the observed denial ends the command');
+        assert.deepEqual([counted.invocations, counted.humanWaits], [0, 0], 'no saved attempt and no human fallback');
+        assert.deepEqual(await local.attempt(), before, 'no saved reservation');
+    });
+}
