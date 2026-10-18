@@ -227,6 +227,10 @@ test('deadlines: a held SDK read is retired at the page end; delivered results a
     assert.ok(pageTimedOut(result), String(result));
     assert.ok(Date.now() - started < 3000 + 4000 + 1000, 'the proof ended with the page plus the in-flight tail');
     bounded(h, started + 3000);
+    // The held read was retired at the page end without waiting for Chrome; once its injection
+    // settles, a capture it still delivered has been released too (contract 5a owns the remainder).
+    for (let i = 0; i < 200 && h.injections.some(injection => injection.end === undefined); i++) await delay(50, new AbortController().signal);
+    await delay(100, new AbortController().signal);
     balanced(h);
 });
 test('deadlines: a stabilization delay that cannot finish inside the page step ends it without a shortened delay', async t => {
