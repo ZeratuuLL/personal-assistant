@@ -90,7 +90,8 @@ at once if it starts after retirement. `bounded()` subscribes to the started wor
 before any deadline or abort check and re-checks both after the race, so neither
 an already-rejected execution nor a late result escapes. Retained bytes are
 charged from shared state plus per-request reservations; a held capture keeps its
-raw-buffer reservation until the injection actually settles, and a capture whose
+raw-buffer reservation, and a timed-out action its observation reservation, until
+the injection actually settles, and a capture whose
 request is retired before N1 accepts the reply is discarded by its owner.
 Settlement injections (observer stop, document release, the replacement probe)
 join the same per-tab tracking and never start beside an unsettled injection.

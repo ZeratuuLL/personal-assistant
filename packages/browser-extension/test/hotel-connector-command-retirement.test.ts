@@ -16,11 +16,15 @@ import {ConnectorRuntime, leaseStorageKey} from '../src/hotel/connector/runtime/
 import {transportConfigurationFile} from '../src/hotel/connector/runtime/configuration.js';
 import {HotelConnectorClient} from '../../hotel-harness/src/connector/client.js';
 import type {Handle} from '../src/hotel/connector/contract.js';
+import {seal, sign} from '../src/hotel/connector/credentials/crypto.js';
+import {paired} from '../../credential-worker/test/fixtures/hotel-channel.js';
 
 const build = 'c'.repeat(64);
 const marriottHome = 'https://www.marriott.com/';
 const ihgHome = 'https://www.ihg.com/hotels/us/en/reservation';
-const pages = (url: string) => url.startsWith(marriottHome) ? '<main><h1>Marriott</h1>' + searchForm + '</main>' : url.startsWith('https://www.ihg.com/') ? '<main><h1>IHG</h1></main>' : undefined;
+const marriottRooms = 'https://www.marriott.com/reservation/rateListMenu.mi?propertyCode=MIAAA&fromDate=2026-11-23&toDate=2026-11-25&numAdultsPerRoom=2&roomCount=1';
+const roomPage = '<header class="search-header"><input type="text" role="textbox" readonly aria-label="Dates" value="2026-11-23 to 2026-11-25"><input type="text" role="textbox" readonly aria-label="Rooms &amp; Guests" value="1 Room, 2 Adults"></header><h1 id="hotel-heading" data-marsha="MIAAA">Public Hotel</h1><section class="room-card"><h2>King Room</h2><span class="price">USD 100 cash</span><button type="button" data-testid="rate-button" aria-expanded="false">View Rates</button></section>';
+const pages = (url: string) => url.startsWith(marriottRooms) ? roomPage : url.startsWith(marriottHome) ? '<main><h1>Marriott</h1>' + searchForm + '</main>' : url.startsWith('https://www.ihg.com/') ? '<main><h1>IHG</h1></main>' : undefined;
 const settle = (ms = 50) => new Promise(resolve => setTimeout(resolve, ms));
 type Script = {target: {tabId: number; documentIds?: string[]; frameIds?: number[]}; world: string; func: unknown; args: unknown[]};
 const operation = (script: Script) => (script.args[0] as {operation?: string} | undefined)?.operation;
@@ -316,4 +320,121 @@ test('EXEC-RACE bounded(): success after the deadline with the timer callback de
     setTimeout(() => { while (Date.now() < deadline + 10) { /* the deadline timer is now late */ } resolve('late'); }, 20);
     await assert.rejects(result, {code: 'timeout'});
     assert.equal(await bounded(Promise.resolve('in time'), Date.now() + 1000), 'in time');
+});
+
+// Review findings (command-retirement-r verdict): each is a regression through the composed path.
+
+test('5a a credential submission still held in Chrome is not discharged by owned-tab closure: cleanup-unconfirmed, lease kept until it actually settles', async t => {
+    const f = await fixture(t);
+    const p = await paired();
+    f.chrome.local['hotel-credential-identity-v1'] = p.connector.identity; f.chrome.local['hotel-credential-pin-v1'] = p.connector.pin;
+    const reference = await f.client.open({provider: 'ihg', purpose: 'authentication', admissionMs: 5000});
+    const created = await f.client.call(reference, 'tab.create', {route: 'ihg.home', href: ihgHome, intentId: randomHex()});
+    const {document} = await f.client.call(reference, 'tab.wait', {tab: created.tab, ready: 'complete'});
+    assert.ok(document);
+    const composed = (await f.runtime.compose())!;
+    const peer = {id: randomHex(), clientId: reference.owner.clientId, lane: 'credential' as const};
+    const ticket = {version: 1 as const, owner: reference.owner, ticket: {kind: 'credential-ticket' as const, id: randomHex()}, provider: 'ihg' as const, actionId: randomHex(), correlationId: randomHex(), expiresAt: Date.now() + 20000};
+    const body = {type: 'credential-hello' as const, ticket, document, workerKeyId: p.w.local.identity.keyId, connectorKeyId: p.c.local.identity.keyId, nonce: randomHex(32)};
+    const offer = await composed.executor.channel.handle(composed.sessions, peer, {...body, signature: await sign(p.w.local, 'hello', body)});
+    const envelope = await seal(p.w.local, p.worker.pin!, offer as never, {username: 'fixture-user', password: 'fixture-password'});
+    f.hold(script => script.world === 'MAIN' && script.args[1] === 'fill-submit');
+    const submission = composed.executor.channel.handle(composed.sessions, peer, envelope).then(() => 'acknowledged', (error: {code?: string}) => error.code);
+    while (!f.held.length) await settle(5);
+    const cancelled = await f.client.call(reference, 'operation.cancel', {}, {timeoutMs: 1500});
+    assert.deepEqual(cancelled, {cancelled: true, effects: 'unknown', cleanup: 'unconfirmed'});
+    assert.equal(await submission, 'effect-unknown');
+    assert.equal(f.chrome.tabs.size, 0, 'the owned tab closure itself was confirmed');
+    assert.equal(f.leases(), 1, 'closure does not discharge the pending credential delivery');
+    f.gate.deliver(); await settle(100);
+    assert.equal(await f.runtime.wake(), true);
+    assert.equal(f.leases(), 0, 'actual settlement of the submission discharges it');
+    assert.deepEqual(f.unhandled, []);
+});
+
+test('5a an uncertain click keeps the operation fence on every effect path: a navigation of another tab is refused while the click is held', async t => {
+    const f = await fixture(t);
+    const {reference, a, b} = await f.twoTabs();
+    const node = (await f.client.call(reference, 'document.extract', {document: a.document, authority: 'marriott.find-hotels', selectors: ['button'], fields: ['node']})).rows[0]!.node!;
+    f.hold(script => isClick(script));
+    await assert.rejects(f.client.call(reference, 'public.click', {document: a.document, node, authority: 'marriott.find-hotels', actionId: randomHex(), guards: []}, {timeoutMs: 200}), {code: 'effect-unknown'});
+    assert.equal(f.held.length, 1, 'the click is still held');
+    const tabB = [...f.chrome.tabs.keys()][1]!;
+    await assert.rejects(f.client.call(reference, 'tab.navigate', {tab: b.tab as Handle & {kind: 'tab'}, route: 'marriott.home', href: marriottHome, actionId: randomHex()}, {timeoutMs: 1000}), {code: 'effect-unknown'});
+    await settle(100);
+    assert.equal(f.chrome.documents.get(tabB)!.id, b.chromeDocument, "B's document is unchanged");
+    // Local release/state stay available; after the click settles effects stay refused (no replay).
+    assert.equal((await f.client.call(reference, 'operation.state', {})).state, 'active');
+    f.gate.deliver(); await settle(50);
+    await assert.rejects(f.client.call(reference, 'tab.navigate', {tab: b.tab as Handle & {kind: 'tab'}, route: 'marriott.home', href: marriottHome, actionId: randomHex()}, {timeoutMs: 1000}), {code: 'effect-unknown'});
+    assert.equal(f.chrome.documents.get(tabB)!.id, b.chromeDocument);
+    assert.deepEqual(await f.client.call(reference, 'operation.cancel', {}, {timeoutMs: 3000}), {cancelled: true, effects: 'unknown', cleanup: 'complete'});
+    assert.deepEqual(f.unhandled, []);
+});
+
+test('5a an action queued behind a retired read yields the dispatch tail; never dispatched, it is refused at its deadline with nothing uncertain and its identity unconsumed', async t => {
+    const f = await fixture(t);
+    const {reference, a, b} = await f.twoTabs();
+    const earlier = (await f.client.call(reference, 'fetch.read', identity(a.document))).result;
+    const node = (await f.client.call(reference, 'document.extract', {document: a.document, authority: 'marriott.find-hotels', selectors: ['button'], fields: ['node']})).rows[0]!.node!;
+    f.hold(script => isCapture(script) && f.on(a.chromeDocument)(script));
+    await assert.rejects(f.client.call(reference, 'fetch.read', identity(a.document), {timeoutMs: 150}), {code: 'timeout'});
+    const actionId = randomHex();
+    const click = {document: a.document, node, authority: 'marriott.find-hotels' as const, actionId, guards: []};
+    const queued = elapsed(f.client.call(reference, 'public.click', click, {timeoutMs: 1200}).then(() => 'answered', (error: {code?: string}) => error.code));
+    await settle(50);
+    const independent = await elapsed(f.client.call(reference, 'document.probe', probe(b.document), {timeoutMs: 400}));
+    assert.equal(independent.value.document.id, b.document.id); assert.ok(independent.ms < 400, `the independent read progressed (${independent.ms} ms)`);
+    assert.deepEqual(await f.client.call(reference, 'private.release', {result: earlier}, {timeoutMs: 400}), {acknowledged: true});
+    // The CLI host's own timer conservatively reports an unanswered effect as effect-unknown; the
+    // connector refused it before dispatch: nothing uncertain, the action identity not consumed.
+    const expired = await queued;
+    assert.equal(expired.value, 'effect-unknown'); assert.ok(expired.ms < 2000);
+    await settle(50);
+    const op = await f.sessionOperation(reference.owner.operationId);
+    assert.deepEqual([op.unknown, op.effects, op.actions.has(actionId)], [false, false, false]);
+    assert.equal(f.chrome.scripts.filter(script => isClick(script as unknown as Script)).length, 0, 'zero click injections');
+    // Once the held read settles, the same action identity dispatches exactly once.
+    f.gate.deliver(); await settle(50);
+    assert.equal((await f.client.call(reference, 'public.click', click)).effect, 'performed');
+    assert.equal(f.chrome.scripts.filter(script => isClick(script as unknown as Script)).length, 1);
+    assert.deepEqual(await f.client.call(reference, 'operation.close', {}, {timeoutMs: 3000}), {closed: true, cleanup: 'complete'});
+    assert.deepEqual(f.unhandled, []);
+});
+
+test('5a a held action observation keeps its byte reservation charged after the logical timeout until Chrome settles', async t => {
+    const f = await fixture(t);
+    const reference = await f.client.open({provider: 'marriott', purpose: 'search', admissionMs: 5000});
+    const created = await f.client.call(reference, 'tab.create', {route: 'marriott.rooms', href: marriottRooms, intentId: randomHex()});
+    const {document} = await f.client.call(reference, 'tab.wait', {tab: created.tab, ready: 'complete'});
+    assert.ok(document);
+    const root = (await f.client.call(reference, 'document.extract', {document, authority: 'marriott.room-rates', selectors: ['.room-card'], fields: ['text', 'node']})).rows[0]!.node!;
+    const node = (await f.client.call(reference, 'document.extract', {document, authority: 'marriott.rate-expand', selectors: ['button'], fields: ['node']})).rows[0]!.node!;
+    const before = (await f.sessionOperation(reference.owner.operationId)).privateBytes as number;
+    f.hold(script => script.func === bundledPrimitiveInjections.document.marriott && operation(script) === 'public.click');
+    await assert.rejects(f.client.call(reference, 'public.click', {document, node, authority: 'marriott.rate-expand', actionId: randomHex(), guards: [{kind: 'text-equals', value: 'View Rates'}],
+        observe: {root, authority: 'marriott.room-rates', selectors: ['.room-card'], maxBytes: 500000, waitMs: 1500}}, {timeoutMs: 500}), {code: 'effect-unknown'});
+    await settle(50);
+    assert.equal(f.held.length, 1, 'the click reply is still held');
+    const held = (await f.sessionOperation(reference.owner.operationId)).privateBytes as number;
+    assert.ok(held - before >= 1000000, `the pending observation stays charged (${held - before} bytes)`);
+    f.gate.deliver(); await settle(100);
+    const settled = (await f.sessionOperation(reference.owner.operationId)).privateBytes as number;
+    assert.ok(held - settled >= 1000000, `refunded only at actual settlement (${held - settled} bytes)`);
+    assert.deepEqual(await f.client.call(reference, 'operation.cancel', {}, {timeoutMs: 3000}), {cancelled: true, effects: 'unknown', cleanup: 'complete'});
+    assert.deepEqual(f.unhandled, []);
+});
+
+test('5a private.prove is local: it neither waits for site pacing nor fails on a cooldown', async t => {
+    const f = await fixture(t);
+    const {reference, a} = await f.twoTabs();
+    const captured = (await f.client.call(reference, 'fetch.read', identity(a.document))).result;
+    const composed = (await f.runtime.compose())!;
+    await composed.sessions.scheduler.report429('marriott', 2000);
+    // The CLI validates a proof against the capture policy it was handed with the capture.
+    const policy = structuredClone((await f.sessionOperation(reference.owner.operationId)).captures.get(captured.id));
+    const proof = await elapsed(f.client.call(reference, 'private.prove', {result: captured}, {timeoutMs: 200, capture: policy}));
+    assert.equal(proof.value.result.id, captured.id); assert.ok(proof.ms < 200, `${proof.ms} ms`);
+    assert.deepEqual(await f.client.call(reference, 'private.release', {result: captured}, {timeoutMs: 200}), {acknowledged: true});
+    assert.deepEqual(await f.client.call(reference, 'operation.close', {}, {timeoutMs: 3000}), {closed: true, cleanup: 'complete'});
 });

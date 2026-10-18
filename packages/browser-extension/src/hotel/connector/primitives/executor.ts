@@ -179,13 +179,14 @@ export class HotelPrimitives implements PrimitiveExecutor {
     /** Per-tab physical execution exclusion (contract 5a): one injection at a time per tab,
      * after every earlier tracked injection on it has actually settled. A caller that must
      * wait for that fence releases its operation's dispatch tail (`awaitingFence`); callers
-     * bound their own wait, and each `run` re-checks its deadline and signal first. */
+     * bound their own wait, and each `run` re-checks its deadline and signal first, then
+     * reports, synchronously, that it may now reach Chrome (`admitted`). */
     private async serial<T>(id: number, run: () => Promise<T>, context?: ExecutionContext): Promise<T> {
         if (this.queues.has(id) || this.inflight.get(id)?.size) context?.awaitingFence?.();
         const previous = this.queues.get(id) ?? Promise.resolve();
         const fence = previous.catch(() => {}).then(async () => { await Promise.allSettled([...(this.inflight.get(id) ?? [])]); });
         // A run whose caller already retired refuses before doing anything.
-        const work = fence.then(() => { if (context) checkDeadline(context.deadline, context.signal); return run(); });
+        const work = fence.then(() => { if (context) { checkDeadline(context.deadline, context.signal); context.admitted?.(); } return run(); });
         this.queues.set(id, work);
         void work.catch(() => {}).finally(() => { if (this.queues.get(id) === work) this.queues.delete(id); });
         // The caller's wait for the fence is bounded by its own deadline and signal; the run
@@ -214,7 +215,7 @@ export class HotelPrimitives implements PrimitiveExecutor {
             if (!href || tabState.pendingUrl || !observedRoute(href, context.provider)) throw new PrimitiveError('unauthorized-origin');
             checkDeadline(context.deadline, context.signal);
             const probe = await measure('identity', () => bounded(this.track(tabId, this.api.scripting.executeScript({target: {tabId, frameIds: [0]}, injectImmediately: true, world: 'ISOLATED',
-                func: this.injections.probes.pin, args: [href]})), context.deadline, context.signal));
+                func: this.injections.probes.pin, args: [href]}), context), context.deadline, context.signal));
             if (probe.length !== 1 || probe[0]?.result !== true || !probe[0].documentId) throw new PrimitiveError('document-changed');
             checkDeadline(context.deadline, context.signal);
             const chromeDocument = probe[0].documentId;
@@ -250,9 +251,11 @@ export class HotelPrimitives implements PrimitiveExecutor {
     /** Every injection joins its tab's in-flight set until Chrome settles it: a timeout neither
      * cancels it nor lets a later attachment or read overlap it (serial waits), and settle
      * keeps the operation's fence until it settles or the tab's closure is confirmed. */
-    private track<T>(tabId: number, pending: Promise<T>): Promise<T> {
+    private track<T>(tabId: number, pending: Promise<T>, context?: ExecutionContext): Promise<T> {
         const running = this.inflight.get(tabId) ?? new Set<Promise<unknown>>();
         running.add(pending); this.inflight.set(tabId, running);
+        // The command's own raw work, for N1's uncertain-action fence.
+        context?.physical?.(pending);
         void pending.finally(() => { running.delete(pending); if (!running.size && this.inflight.get(tabId) === running) this.inflight.delete(tabId); }).catch(() => {});
         return pending;
     }
@@ -347,7 +350,7 @@ export class HotelPrimitives implements PrimitiveExecutor {
     private async inject<T>(binding: DocumentBinding, context: ExecutionContext, world: 'MAIN' | 'ISOLATED', func: (...args: any[]) => T | Promise<T>, args: unknown[], waitForCapture = false): Promise<T> {
         await this.current(binding, context);
         this.touch(binding.owner, binding.tabId);
-        const pending = this.track(binding.tabId, this.api.scripting.executeScript({target: {tabId: binding.tabId, documentIds: [binding.chromeDocument]}, injectImmediately: true, world, func, args}));
+        const pending = this.track(binding.tabId, this.api.scripting.executeScript({target: {tabId: binding.tabId, documentIds: [binding.chromeDocument]}, injectImmediately: true, world, func, args}), context);
         const values = await (waitForCapture ? pending : bounded(pending, context.deadline, context.signal));
         if (values.length !== 1 || values[0]?.documentId !== binding.chromeDocument || values[0].result === undefined) throw new PrimitiveError('document-changed');
         checkDeadline(context.deadline, context.signal);
@@ -387,7 +390,7 @@ export class HotelPrimitives implements PrimitiveExecutor {
                 frame.document = binding.handle.id;
                 const execution = this.serial(binding.tabId, async () => {
                     checkDeadline(context.deadline, context.signal);
-                    if (op.unknown) throw new PrimitiveError('effect-unknown');
+                    if (op.unknown || methods[command.method].cancellation === 'effect-unknown-after-dispatch' && context.uncertain?.()) throw new PrimitiveError('effect-unknown');
                     // Replays return the original acknowledgment even though the
                     // successful effect necessarily invalidated its source pin.
                     if (command.method === 'url.navigate') {
@@ -471,7 +474,14 @@ export class HotelPrimitives implements PrimitiveExecutor {
                         // this operation until N2 cleanup proves quiescence.
                         if (!(error instanceof PrimitiveError) || ['timeout', 'cancelled', 'document-changed', 'internal-error', 'effect-unknown'].includes(error.code)) { op.unknown = true; throw new PrimitiveError('effect-unknown'); }
                         throw error;
-                    } finally { observation.release(); }
+                    } finally {
+                        // Contract 5a: the observation reservation belongs to the raw work, not to
+                        // the logical deadline. While this action's injection (serialized on the tab)
+                        // is still pending in Chrome, its possible before/after reply stays charged.
+                        const raw = [...(this.inflight.get(binding.tabId) ?? [])];
+                        if (raw.length) void Promise.allSettled(raw).then(() => { try { observation.release(); } catch { /* accounting only */ } });
+                        else observation.release();
+                    }
                 }, context);
                 result = await (command.method === 'sdk.read' || command.method === 'fetch.read' || command.method === 'network.observe' ? bounded(execution, context.deadline, context.signal) : execution);
             }
@@ -580,7 +590,7 @@ export class HotelPrimitives implements PrimitiveExecutor {
                     params:{href:entry.value.href,actionId:p.actionId,...(entry.node ? {node:entry.node} : {})},
                     ...(entry.node ? {authority:linkAuthority!,rule:authorities[linkAuthority!]} : {}),
                     maxNodes:bounds.domDefaultNodes,maxRows:bounds.documentRows,maxBytes:bounds.domExportBytes};
-                const response = await this.api.scripting.executeScript({target:{tabId,documentIds:[binding.chromeDocument]},injectImmediately:true,world:'ISOLATED',func:this.injections.document[binding.provider],args:[request]});
+                const response = await this.track(tabId,this.api.scripting.executeScript({target:{tabId,documentIds:[binding.chromeDocument]},injectImmediately:true,world:'ISOLATED',func:this.injections.document[binding.provider],args:[request]}),context);
                 if (response.length !== 1 || response[0]?.documentId !== binding.chromeDocument || !response[0].result?.ok) throw new PrimitiveError('effect-unknown');
             },new LifecycleDeadline(context.deadline,context.signal));
             action.result = {actionId:p.actionId,effect:'performed',document:binding.handle};
