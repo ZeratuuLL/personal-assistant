@@ -122,9 +122,16 @@ export class HotelTabLifecycle {
     /** Provenance probe: the packaged ISOLATED pin probe (never a worker-defined function).
      * It returns only whether the top frame shows `expected`; Chrome reports which document
      * ran it. No page data is read. */
+    /** Contract 5a: composition registers every raw probe injection with the executor's per-tab
+     * physical tracking, so no other injection on that tab starts until Chrome settles it. */
+    probeInjected?: (tabId: number, pending: Promise<unknown>) => void;
     private probe(target: {tabId: number; frameIds?: number[]; documentIds?: string[]}, expected: string, deadline: LifecycleDeadline) {
         const pin = this.pin ?? packagedInjections().probes.pin;
-        return deadline.call(() => this.api.scripting.executeScript({target, world: 'ISOLATED', injectImmediately: true, func: pin, args: [expected]}));
+        return deadline.call(() => {
+            const pending = this.api.scripting.executeScript({target, world: 'ISOLATED', injectImmediately: true, func: pin, args: [expected]});
+            this.probeInjected?.(target.tabId, pending);
+            return pending;
+        });
     }
     /** Extension contexts are visible to the extension without the tabs permission
      * (chrome.runtime.getContexts, Chrome 116+). Absent API or evidence is not proof. */

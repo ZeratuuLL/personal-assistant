@@ -63,6 +63,8 @@ export class ComposedExecutor implements PrimitiveExecutor {
             resolve: (owner, handle, deadline) => lifecycle.resolve(this.ledgerOwner(owner), handle, deadline),
             navigateRegistered: (owner, handle, target, dispatch, deadline) => lifecycle.navigateRegistered(this.ledgerOwner(owner), handle, target, dispatch, deadline),
         }, [...primitiveCapabilities, ...extendedCapabilities], injections);
+        // Contract 5a: every lifecycle probe injection joins N3's per-tab physical tracking.
+        lifecycle.probeInjected = (tabId, pending) => this.primitives.trackInjection(tabId, pending);
         this.channel = new HotelCredentialChannel(connectorIdentityStore(api.storage.local), new HotelFixedSubmission(browser, this.primitives));
         this.capabilities = [...new Set([...this.primitives.capabilities, ...this.channel.capabilities, ...composedMethods.map(method => methods[method].capability)])];
     }
@@ -95,7 +97,9 @@ export class ComposedExecutor implements PrimitiveExecutor {
                         interactive = timer; return attached;
                     }), state => state.ready === 'complete' || state.document !== null, () => interactive);
                 }
-                case 'tab.retain': return await this.lifecycle.retain(owner, (command.params as Params<'tab.retain'>).tab, deadline);
+                // The provenance pin injects into the tab: it runs inside N3's per-tab fence.
+                case 'tab.retain': { const tab = (command.params as Params<'tab.retain'>).tab as Handle & {kind: 'tab'};
+                    return await this.primitives.fenced(tab, context, () => this.lifecycle.retain(owner, tab, deadline)); }
                 case 'tab.adopt': return await this.observed(command.method, context, () => this.lifecycle.adopt(owner, (command.params as Params<'tab.adopt'>).resource, deadline));
                 case 'tab.close': return await this.lifecycle.close(owner, (command.params as Params<'tab.close'>).tab, deadline);
                 case 'human.wait': return {ended: await this.lifecycle.humanWait(owner, command.params as Params<'human.wait'>, deadline)} satisfies Results<'human.wait'>;

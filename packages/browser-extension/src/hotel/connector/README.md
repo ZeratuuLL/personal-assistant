@@ -95,6 +95,9 @@ the injection actually settles, and a capture whose
 request is retired before N1 accepts the reply is discarded by its owner.
 Settlement injections (observer stop, document release, the replacement probe)
 join the same per-tab tracking and never start beside an unsettled injection.
+So does N2's `tab.retain` provenance pin: the composed executor runs `tab.retain`
+inside N3's per-tab fence (`fenced`), and every lifecycle probe injection is
+registered with that tracking (`probeInjected` → `trackInjection`).
 `settle` waits for those injections, stops observers and
 releases isolated document state, including on retained IHG anchors. The composed
 executor must also call N2 `end` with the same absolute cleanup deadline before

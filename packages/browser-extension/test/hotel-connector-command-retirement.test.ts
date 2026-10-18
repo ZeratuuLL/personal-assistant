@@ -441,3 +441,41 @@ test('5a private.prove is local: it neither waits for site pacing nor fails on a
     assert.deepEqual(await f.client.call(reference, 'private.release', {result: captured}, {timeoutMs: 200}), {acknowledged: true});
     assert.deepEqual(await f.client.call(reference, 'operation.close', {}, {timeoutMs: 3000}), {closed: true, cleanup: 'complete'});
 });
+
+/** An owned IHG tab with its pinned document. */
+async function ihgTab(f: Fixture) {
+    const reference = await f.client.open({provider: 'ihg', purpose: 'search', admissionMs: 5000});
+    const created = await f.client.call(reference, 'tab.create', {route: 'ihg.home', href: ihgHome, intentId: randomHex()});
+    const {document} = await f.client.call(reference, 'tab.wait', {tab: created.tab, ready: 'complete'});
+    assert.ok(document);
+    return {reference, tab: created.tab as Handle & {kind: 'tab'}, document: document as DocumentHandle};
+}
+const isPin = (script: Script) => script.func === bundledPrimitiveInjections.probes.pin;
+
+test('5a tab.retain runs inside the per-tab fence: no provenance pin starts beside a held, retired read on that tab', async t => {
+    const f = await fixture(t);
+    const {reference, tab, document} = await ihgTab(f);
+    f.hold(script => isProbe(script));
+    await assert.rejects(f.client.call(reference, 'document.probe', probe(document), {timeoutMs: 150}), {code: 'timeout'});
+    const pins = f.chrome.scripts.filter(script => isPin(script as unknown as Script)).length;
+    await assert.rejects(f.client.call(reference, 'tab.retain', {tab, purpose: 'ihg-anchor'}, {timeoutMs: 400}), {code: 'timeout'});
+    assert.equal(f.chrome.scripts.filter(script => isPin(script as unknown as Script)).length, pins, 'no pin injection while the read is held');
+    f.gate.deliver(); await settle(50);
+    assert.equal((await f.client.call(reference, 'tab.retain', {tab, purpose: 'ihg-anchor'})).resource.kind, 'retained-resource');
+    assert.equal(f.chrome.scripts.filter(script => isPin(script as unknown as Script)).length, pins + 1);
+    assert.deepEqual(f.unhandled, []);
+});
+
+test('5a a held tab.retain provenance pin fences the tab: no later injection starts on it until Chrome settles the pin', async t => {
+    const f = await fixture(t);
+    const {reference, tab, document} = await ihgTab(f);
+    f.hold(script => isPin(script));
+    await assert.rejects(f.client.call(reference, 'tab.retain', {tab, purpose: 'ihg-anchor'}, {timeoutMs: 300}));
+    assert.equal(f.held.length, 1, 'the provenance pin is still held');
+    const scripts = f.chrome.scripts.length;
+    await assert.rejects(f.client.call(reference, 'document.probe', probe(document), {timeoutMs: 300}), {code: 'timeout'});
+    assert.equal(f.chrome.scripts.length, scripts, 'no injection beside the held pin');
+    f.hold(undefined); f.gate.deliver(); await settle(50);
+    assert.equal((await f.client.call(reference, 'document.probe', probe(document))).document.id, document.id);
+    assert.deepEqual(f.unhandled, []);
+});

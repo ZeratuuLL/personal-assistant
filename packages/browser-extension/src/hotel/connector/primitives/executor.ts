@@ -297,6 +297,17 @@ export class HotelPrimitives implements PrimitiveExecutor {
         op.captures.delete(id); op.privateBytes -= capture.bytes;
         try { context.releaseCaptures?.([id]); this.charge(op, context); } catch { /* accounting only */ }
     }
+    /** Contract 5a: an N2 lifecycle step that injects into an owned tab (tab.retain's provenance
+     * pin) runs inside this tab's execution fence: after every earlier tracked injection on it
+     * has settled, with its own waits bounded by the command. Its raw probe injections are
+     * registered through `trackInjection`, so later injections wait for them too. */
+    async fenced<T>(tab: Handle & {kind: 'tab'}, context: ExecutionContext, run: () => Promise<T>): Promise<T> {
+        const tabId = await this.tabs.resolve(context.owner, tab, new LifecycleDeadline(context.deadline, context.signal));
+        this.touch(context.owner, tabId);
+        return bounded(this.serial(tabId, run, context), context.deadline, context.signal);
+    }
+    /** Trusted composition hook: a raw lifecycle injection joins this tab's in-flight set. */
+    trackInjection(tabId: number, pending: Promise<unknown>): void { this.track(tabId, pending); }
     /** Fixed credential mechanics share N3's tab queue and exact Chrome document.
      * Only connector-owned N5 code receives this port; it is never a wire API. */
     credentialDocument<T>(handle: Handle, context: ExecutionContext, run: (document: {tabId: number; chromeDocument: string; href: string}) => Promise<T>): Promise<T> {
