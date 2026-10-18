@@ -57,11 +57,14 @@ interface CommandState {
     readonly effect: boolean;
     /** private.release / private.prove: local and immediate, outside the dispatch order. */
     readonly local: boolean;
-    /** Monotonic. `queued`: nothing has reached Chrome and no fence was reported. `fenced`: the
-     * command reported a wait for a per-tab fence (or waits for the uncertain-action fence) and
-     * has still reached no browser code. `dispatched`: admitted to Chrome or raw work started;
-     * a later fence wait (an optional attachment behind a retired read) never leaves it. */
-    phase: 'queued' | 'fenced' | 'dispatched';
+    /** Monotonic. `queued`: the executor reported nothing yet (a direct executor may never report;
+     * its retired effect stays conservatively uncertain). `fenced`: the command reported a wait
+     * for a per-tab fence (or waits for the uncertain-action fence), nothing reached Chrome.
+     * `admitted`: the fence admitted its read-only preflight, nothing reached Chrome yet.
+     * `dispatched`: the effect-dispatch boundary was crossed (`dispatching`), the only evidence
+     * that an effect was sent; a later fence wait (an optional attachment behind a retired read)
+     * never leaves it. */
+    phase: 'queued' | 'fenced' | 'admitted' | 'dispatched';
     /** A dispatched effect whose outcome is unknown. */
     uncertain: boolean;
     /** An effect refused at its dispatch boundary because the operation had become uncertain
@@ -394,7 +397,10 @@ export class ConnectorSessions {
             awaitingFence: () => { if (record.phase === 'queued') record.phase = 'fenced'; yielded(); },
             // The fence passed: read-only preflight may run. An effect already known to be
             // uncertain is refused before that preflight.
-            admitted: () => { if (record.effect && record.phase !== 'dispatched' && op.unknown) refuse(); },
+            admitted: () => {
+                if (record.effect && record.phase !== 'dispatched' && op.unknown) refuse();
+                if (record.phase === 'queued' || record.phase === 'fenced') record.phase = 'admitted';
+            },
             // The effect-dispatch boundary: synchronous, immediately before the one Chrome call
             // that performs the effect, after every asynchronous preflight. An operation made
             // uncertain meanwhile refuses the effect here; only here does an effect become
@@ -445,12 +451,14 @@ export class ConnectorSessions {
             return reply;
         } catch (error) {
             if (record.effect) {
-                if (record.phase !== 'dispatched') {
-                    // Positively never dispatched: the effect-dispatch boundary was not crossed
-                    // (refused there, or retired or refused while still waiting for a fence or in
-                    // its read-only preflight). The action identity is returned and nothing new is
-                    // uncertain; a refusal is effect-unknown, a retirement keeps its own code and a
-                    // definite preflight refusal its own.
+                // Positively never dispatched: refused at the boundary, or the executor reported a
+                // fence wait or an admission (so it uses the dispatch protocol) and then failed or
+                // retired before crossing the boundary, without itself reporting uncertainty. The
+                // action identity is returned and nothing new is uncertain; a refusal is
+                // effect-unknown, a retirement keeps its own code and a definite preflight refusal
+                // its own. An executor that reported nothing keeps the conservative effect-unknown.
+                const reported = error instanceof ConnectorError && error.code === 'effect-unknown';
+                if (record.refused || ((record.phase === 'fenced' || record.phase === 'admitted') && !reported)) {
                     const retired = controller.signal.aborted || op.state !== 'active' || Date.now() >= deadline;
                     controller.abort();
                     if (action && op.actions.get(actionId!) === action) op.actions.delete(actionId!);

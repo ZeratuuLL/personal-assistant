@@ -647,7 +647,7 @@ export class HotelPrimitives implements PrimitiveExecutor {
         this.charge(op, context, bytes); op.privateBytes += bytes;
         const action = {fingerprint:JSON.stringify([command.method,command.params]),result:undefined as unknown};
         op.actions.set(p.actionId,action); entry.consumed = true;
-        let refused = false, dispatched = false;
+        let refused = false;
         try {
             await this.tabs.navigateRegistered(context.owner,binding.tab,{recipe:p.recipe,href:entry.value.href,sourceHref:binding.href},async tabId => {
                 // No this.inject/current here: N2 holds its ledger transaction.
@@ -660,19 +660,18 @@ export class HotelPrimitives implements PrimitiveExecutor {
                 // The effect-dispatch boundary (contract 5a), synchronously before the one injection
                 // that navigates, after N2's asynchronous preflight.
                 try { context.dispatching?.(); } catch (error) { refused = true; throw error; }
-                dispatched = true;
                 const response = await this.track(tabId,this.api.scripting.executeScript({target:{tabId,documentIds:[binding.chromeDocument]},injectImmediately:true,world:'ISOLATED',func:this.injections.document[binding.provider],args:[request]}),context);
                 if (response.length !== 1 || response[0]?.documentId !== binding.chromeDocument || !response[0].result?.ok) throw new PrimitiveError('effect-unknown');
             },new LifecycleDeadline(context.deadline,context.signal));
             action.result = {actionId:p.actionId,effect:'performed',document:binding.handle};
             return structuredClone(action.result);
         } catch (error) {
-            // The navigating injection never started (refused at the dispatch boundary, or N2's
-            // preflight failed or was retired): nothing reached Chrome, so the action identity and
+            // Refused at the dispatch boundary: nothing reached Chrome, so the action identity and
             // its record bytes are returned and nothing new is uncertain (the URL stays consumed).
-            if (!dispatched) {
+            // A retirement inside N2's transaction keeps the conservative handling below.
+            if (refused) {
                 if (op.actions.get(p.actionId) === action) { op.actions.delete(p.actionId); op.privateBytes -= bytes; try { this.charge(op, context); } catch { /* accounting only */ } }
-                throw refused ? new EffectRefused() : error;
+                throw new EffectRefused();
             }
             // N2 never retries uncertain dispatch; the URL stays consumed even
             // after a definite preflight refusal.

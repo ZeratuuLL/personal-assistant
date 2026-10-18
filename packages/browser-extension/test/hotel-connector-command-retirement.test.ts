@@ -785,9 +785,10 @@ test('5a (r5-1) an action retired during its read-only preflight is never dispat
     const actionId = randomHex();
     const click = f.client.call({owner: reference.owner, deadline: Date.now() + 350}, 'public.click', {document: a.document, node: nodeA, authority: 'marriott.find-hotels', actionId, guards: []}).then(() => 'clicked', (error: {code?: string}) => error.code);
     const op = await f.sessionOperation(reference.owner.operationId);
+    // The per-tab fence admits it at once into its read-only preflight (phase admitted, never fenced), where the held read keeps it.
     let record: {phase: string} | undefined;
-    while (!(record = [...op.commands].find((command: {method: string}) => command.method === 'public.click'))) await settle(5);
-    assert.equal(record.phase, 'queued', 'admitted straight into its preflight, never fenced');
+    while ((record = [...op.commands].find((command: {method: string}) => command.method === 'public.click'))?.phase !== 'admitted') await settle(5);
+    assert.equal(record!.phase, 'admitted');
     assert.ok(['timeout', 'effect-unknown'].includes((await click)!), 'the host reports its own end conservatively; the worker state decides');
     await settle(50);
     assert.deepEqual([op.unknown, op.effects, op.actions.has(actionId)], [false, false, false], 'never dispatched: nothing uncertain, the identity returned');

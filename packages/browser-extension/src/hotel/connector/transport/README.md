@@ -50,26 +50,30 @@ permission is derived from those records, never from a snapshot of shared state.
 A record holds only flags and value-free settlement tokens (one for the task, one
 per raw Chrome promise while it is pending): never a result or a raw reply, so a
 polling command retains no historical responses outside the operation's byte
-budget. A record's phase is monotonic: `queued` (nothing reached Chrome), `fenced`
-(the executor reported a wait for a per-tab execution fence or for an uncertain
-action, `ExecutionContext.awaitingFence`, still nothing reached Chrome),
-`dispatched` (`ExecutionContext.admitted` or raw work reported; a later fence
-wait, such as an optional attachment queued behind a retired read, never leaves
-it). Uncertainty is checked before pacing, again after that asynchronous wait,
-when the per-tab fence admits the command's read-only preflight (`admitted`),
-and finally at the effect-dispatch boundary (`dispatching`: synchronous,
-immediately before the one Chrome call that performs the effect, after every
-asynchronous preflight such as a tab read, a ledger write or a document
-rebase). Only that boundary marks a command dispatched, and crossing it is the
-only evidence that an effect was sent: an effect that fails or retires before
-it, whether at one of these checks, while waiting for a fence or during its
-read-only preflight, is positively never dispatched; its action ID is returned
-and nothing new becomes uncertain (`effect-unknown` for a refusal, timeout or
-cancellation for a retirement, a definite preflight refusal's own code
-otherwise). An effect that fails or retires after it is `effect-unknown`, and
-the raw work it started (an injection, or N2's `tabs.update` registered by the
-composed executor's `dispatchEffect` hook) keeps its settlement fence until
-Chrome settles it. Known effects are recorded by a
+budget. A record's phase is monotonic: `queued` (the executor reported nothing),
+`fenced` (it reported a wait for a per-tab execution fence or for an uncertain
+action, `ExecutionContext.awaitingFence`), `admitted` (the fence admitted its
+read-only preflight, `ExecutionContext.admitted`), `dispatched` (the
+effect-dispatch boundary was crossed, `ExecutionContext.dispatching`; a later
+fence wait, such as an optional attachment queued behind a retired read, never
+leaves it). Uncertainty is checked before pacing, again after that asynchronous
+wait, at admission, and finally at the effect-dispatch boundary (`dispatching`:
+synchronous, immediately before the one Chrome call that performs the effect,
+after every asynchronous preflight such as a tab read, a ledger write or a
+document rebase). Only that boundary marks a command dispatched, and crossing it
+is the only evidence that an effect was sent. An effect refused at any of these
+checks, or one whose executor reported a fence wait or admission and then failed
+or retired before the boundary without itself reporting uncertainty, is
+positively never dispatched: its action ID is returned and nothing new becomes
+uncertain (`effect-unknown` for a refusal, timeout or cancellation for a
+retirement, a definite preflight refusal's own code otherwise). An executor that
+reported nothing (a direct executor outside this protocol) keeps the
+conservative `effect-unknown` for a retired effect, as does a navigation that
+N2 retires inside its transaction after the ledger checkpoint. An effect that
+fails or retires after the boundary is `effect-unknown`, and the raw work it
+started (an injection, or N2's `tabs.update` registered by the composed
+executor's `dispatchEffect` hook) keeps its settlement fence until Chrome
+settles it. Known effects are recorded by a
 command's own dispatch and never rolled back. Logical dispatch stays ordered per
 operation: a command starts once every earlier command has completed, retired or
 yielded while it waits for a fence; the order never joins a retired command's raw
