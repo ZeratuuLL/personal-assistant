@@ -13,7 +13,6 @@ import {spawn} from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import test, {after, before} from 'node:test';
-import {hotelAccountProof} from '../../browser-extension/src/hotel/proof.js';
 import {ConnectorRuntime} from '../../browser-extension/src/hotel/connector/runtime/composition.js';
 import {transportConfigurationFile} from '../../browser-extension/src/hotel/connector/runtime/configuration.js';
 import {randomHex} from '../../browser-extension/src/hotel/connector/transport/wire.js';
@@ -21,18 +20,16 @@ import {bundledPrimitiveInjections} from '../../browser-extension/test/fixtures/
 import {chromeMock, connectionRoot} from '../../browser-extension/test/fixtures/hotel-connector-runtime.js';
 import {ownedTabLedgerKey} from '../../browser-extension/src/hotel/owned-tab-ledger.js';
 import {hiltonState} from '../../hotel-state/src/hilton.js';
-import {ihgState} from '../../hotel-state/src/ihg.js';
 import {hotelConnectionRoot} from '../src/browser-connection.js';
 import {connectorSidecarName} from '../src/connector/client-discovery.js';
 import {setupIhgOrdinaryRoute} from '../src/providers/ihg/account.js';
 import {ihgAnchorReferenceName} from '../src/providers/ihg/connector-anchor.js';
 import {Sessions} from '../src/session.js';
-import {member} from './fixtures/hilton-connector.js';
-import {IhgFixtureOperation, uid} from './fixtures/ihg-connector.js';
+import {IhgFixtureOperation} from './fixtures/ihg-connector.js';
 
 const build = 'c'.repeat(64), cliPath = path.resolve('packages/hotel-harness/src/cli.ts');
 const profilesRoot = path.join(isolatedHome, 'Library', 'Application Support', 'Personal Assistant', 'browser-profiles');
-const salt = 'a'.repeat(64), humanURL = 'https://www.ihg.com/hotels/us/en/reservation';
+const humanURL = 'https://www.ihg.com/hotels/us/en/reservation';
 const ihgRoute = (href: string) => { const p = new URL(href).pathname; return p === '/' ? 'ihg.public-root' : p === '/hotels/us/en/reservation' ? 'ihg.home' : p === '/hotels/us/en/find-hotels/hotel-search' ? 'ihg.search' : 'ihg.rooms'; };
 
 let chrome: ReturnType<typeof chromeMock>, root: Awaited<ReturnType<typeof connectionRoot>>, runtime: ConnectorRuntime, reference: string;
@@ -60,10 +57,8 @@ before(async () => {
     fs.mkdirSync(path.join(bridge, 'extension'), {recursive: true, mode: 0o700});
     for (const name of ['connection.json', connectorSidecarName]) { fs.copyFileSync(path.join(root.root, name), path.join(bridge, name)); fs.chmodSync(path.join(bridge, name), 0o600); }
     hiltonState.writeHotelBrowserSettings(hilton, {version: 2, source: 'hilton', profile: 'transport'});
-    hiltonState.establishHotelBrowserBinding(hilton, {version: 1, source: 'hilton', profile: 'transport', extensionId: root.connection.extensionId, establishedAt: 1, ...await hotelAccountProof(salt, member)});
     await setupIhgOrdinaryRoute('personal', 'hilton', 'transport', sessions);
     const ihg = sessions.ensure('ihg', 'personal');
-    ihgState.writeIhgBinding(ihg, {version: 1, source: 'ihg', profile: 'personal', connectionDigest: ihgState.fingerprint(root.connection), installationId: root.installationId, establishedAt: 1, ...await hotelAccountProof(salt, uid)});
     reference = path.join(ihg, ihgAnchorReferenceName);
     chrome = chromeMock({extensionId: root.connection.extensionId, pages: () => '<main></main>'});
     Object.assign(chrome.local, root.storage);

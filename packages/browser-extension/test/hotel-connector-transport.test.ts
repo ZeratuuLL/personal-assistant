@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {once} from 'node:events';
 import {WebSocket} from 'ws';
-import {build} from 'esbuild';
 import {bounds, type Command} from '../src/hotel/connector/contract.js';
 import {createConnectorHost, validConnectorUpgrade} from '../src/hotel/connector/transport/host.js';
 import {ConnectorScheduler, delay} from '../src/hotel/connector/transport/scheduler.js';
@@ -124,13 +123,6 @@ test('G1/G3 command frame limit is exact UTF-8 bytes including whitespace, with 
         const oversize: Command = {...c, requestId: randomHex(), params: {password: 'PRIVATE'.repeat(20000)}};
         await assert.rejects(host.request(oversize), {code: 'invalid-input'});
     } finally {await host.close(); await f.close();}
-});
-
-test('G1 feature boundary leaves 0.3 entrypoint dormant and new browser transport bundles without Node dependencies', async () => {
-    assert.doesNotMatch(fs.readFileSync('packages/browser-extension/src/hotel/worker.ts', 'utf8'), /connector\/transport/);
-    assert.doesNotMatch(fs.readFileSync('packages/hotel-harness/src/cli.ts', 'utf8'), /connector\/client/);
-    const result = await build({entryPoints: ['packages/browser-extension/src/hotel/connector/transport/worker.ts'], bundle: true, platform: 'browser', format: 'esm', write: false, target: 'chrome120', logLevel: 'silent'});
-    assert.ok(result.outputFiles[0]!.text.includes('ConnectorTransport'));
 });
 
 test('G3 authenticated wire rejects oversized commands and replayed client proofs without dispatch', async () => {

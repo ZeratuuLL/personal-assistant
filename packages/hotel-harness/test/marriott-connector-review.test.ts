@@ -32,7 +32,7 @@ async function openAlone(f: Fixture, requiredMethods: readonly Method[], purpose
     }});
 }
 for (const mode of ['check', 'login'] as const) test('account methods alone: ' + mode, async t => {
-    const f = await marriottEngineFixture(t, () => ({html: '<main><h1>Marriott</h1></main>'}), {bound: false});
+    const f = await marriottEngineFixture(t, () => ({html: '<main><h1>Marriott</h1></main>'}));
     if (mode === 'login') {
         f.site.identity = () => ({status: 200, body: {status: 'FAILURE'}});
         f.site.session = () => ({status: 200, body: {authenticated: false}});

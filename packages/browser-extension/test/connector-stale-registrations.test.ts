@@ -5,48 +5,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as c from '../src/hotel/connector/contract.js';
-import {authorities, endpoints} from '../src/hotel/connector/security-registry.js';
+import {endpoints} from '../src/hotel/connector/security-registry.js';
 import {publicPathAllowed, type EndpointClass} from '../src/hotel/connector/policy-schema.js';
-import {primitiveFixture, searchURL, searchForm, salt} from './fixtures/hotel-primitives.js';
+import {primitiveFixture, salt} from './fixtures/hotel-primitives.js';
 import {owner, id, handle} from './fixtures/hotel-connector-wire.js';
 
 const command = (method: c.Method, params: unknown): c.Command => ({protocol: 1, requestId: id, owner, method, deadline: 1000000, params});
 const context = (method: c.Method, provider: 'ihg' | 'marriott'): c.ValidationContext => ({capabilities: c.connectorCapabilities, provider, now: 10000, operationDeadline: 1000000, owner, lane: c.methods[method].lane, lease: c.methods[method].lease});
 const reply = (method: c.Method, result: unknown) => ({protocol: 1, requestId: id, owner, method, ok: true as const, result});
 
-const cards = searchForm + '<div class="results-summary">2 hotels sorted by distance</div>'
-    + '<div class="property-card" data-marsha="MIAAA"><h2>Public Miami Hotel</h2><span class="price">USD 125</span><a href="/search/availabilityCalendar.mi?propertyCode=MIAAA">View Rates</a></div>'
-    + '<div class="property-card" data-marsha="MIABB"><h2>Second Miami Hotel</h2><a href="https://www.marriott.com/search/availabilityCalendar.mi?propertyCode=MIABB">View Rates</a></div>';
-/** Run one marriott.catalog extract; `restore` puts the removed href registration back into the injected rule. */
-async function catalogRows(restore: boolean, selectors: string[]) {
-    const f = primitiveFixture({html: cards, href: searchURL});
-    const execute = f.api.scripting.executeScript.bind(f.api.scripting);
-    let restored = 0;
-    f.api.scripting.executeScript = (async (script: any) => {
-        const request = script.args?.[0];
-        if (restore && request?.authority === 'marriott.catalog' && request.rule) { request.rule = {...request.rule, attributes: ['href', ...request.rule.attributes]}; restored++; }
-        return execute(script);
-    }) as typeof f.api.scripting.executeScript;
-    const document = await f.pin();
-    const result = await f.execute('document.extract', {document, authority: 'marriott.catalog', selectors, fields: ['text', 'attributes']});
-    assert.equal(restored > 0, restore, 'the removed registration reached the injected primitive');
-    return {...result, document: undefined};
-}
-
-test('F6: marriott.catalog no longer registers href; extracted rows are unchanged and href rows are refused', async () => {
-    assert.ok(!(authorities['marriott.catalog'].attributes as readonly string[]).includes('href'));
-    for (const selectors of [['.property-card'], ['.property-card a'], ['.property-card a[href]']]) {
-        const current = await catalogRows(false, selectors), restored = await catalogRows(true, selectors);
-        assert.deepEqual(current, restored, 'restoring the removed registration changes nothing ' + selectors);
-        assert.ok(current.rows.every((row: any) => (row.attributes ?? []).every((a: any) => a.name !== 'href')));
-    }
-    const rows = (await catalogRows(false, ['.property-card'])).rows;
-    assert.deepEqual(rows.map((row: any) => row.attributes), [[{name: 'data-marsha', value: 'MIAAA'}], [{name: 'data-marsha', value: 'MIABB'}]]);
-    const request = command('document.extract', {document: handle('document'), authority: 'marriott.catalog', selectors: ['.property-card'], fields: ['attributes']});
-    const result = (attributes: unknown) => ({document: handle('document'), rows: [{attributes}], visitedNodes: 10, complete: true, limit: null});
-    assert.equal(c.replyMatchesCommand(reply('document.extract', result([{name: 'data-marsha', value: 'MIAAA'}])), request), true);
-    for (const value of ['View Rates', 'MIAAA', 'availabilityCalendar']) assert.equal(c.replyMatchesCommand(reply('document.extract', result([{name: 'href', value}])), request), false, value);
-});
 
 const redirectInput = {path: 'hotelsearchresults', destination: 'Miami', localeCode: 'en', regionCode: 'us', brandCode: '6c', checkInDate: '3', checkInMonthYear: '102026', checkOutDate: '5', checkOutMonthYear: '102026', numberOfAdults: '2', numberOfChildren: '0', numberOfRooms: '1', rateCode: '6CBARC', qRtP: '6CBARC', corporateNumber: '', _pmid: '', radius: '30', brands: '', sortOrder: ''};
 const redirectHref = 'https://www.ihg.com/hotels/us/en/find-hotels/hotel-search?qDest=Miami&qCiD=03&qCoD=5&qCiMy=102026&qCoMy=102026&qAdlt=2&qChld=0&qRms=1&qRtP=6CBARC';

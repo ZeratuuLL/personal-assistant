@@ -5,10 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import {hotelAccountProof} from '../../browser-extension/src/hotel/proof.js';
 import {randomHex} from '../../browser-extension/src/hotel/connector/transport/wire.js';
-import {hiltonState} from '../../hotel-state/src/hilton.js';
-import {ihgState} from '../../hotel-state/src/ihg.js';
 import {ConnectorError} from '../src/connector/client.js';
 import type {CredentialRecovery} from '../src/connector/recovery.js';
 import {HotelError} from '../src/errors.js';
@@ -19,9 +16,9 @@ import {searchMarriottThroughConnector} from '../src/providers/marriott/connecto
 import {runWork, type ConnectorSeams} from '../src/providers/connector-run.js';
 import type {HotelQuery} from '../src/types.js';
 import type {Router as MarriottRouter} from './fixtures/marriott-connector.js';
-import {identity, legacyInstallationId, localFixture} from './fixtures/connector-operation.js';
-import {FixtureOperation, member, type Scenario} from './fixtures/hilton-connector.js';
-import {IhgFixtureOperation, uid} from './fixtures/ihg-connector.js';
+import {localFixture} from './fixtures/connector-operation.js';
+import {FixtureOperation, type Scenario} from './fixtures/hilton-connector.js';
+import {IhgFixtureOperation} from './fixtures/ihg-connector.js';
 import {consumer, directHref, expandable, fastTiming, marriottEngineFixture, member as marriottMember, paginate, pointsForm, resultsPage, roomsPage, signedIn, userDetails, type Hotel, type Page, type RoomCard, type Router} from './fixtures/marriott-connector.js';
 import {observedRoomRows} from './marriott-room-rows.fixture.js';
 
@@ -63,8 +60,7 @@ const unavailable = () => async (): Promise<CredentialRecovery> => ({invoke: asy
 
 // ---- Hilton ---------------------------------------------------------------------------------------
 async function hilton(t: import('node:test').TestContext, scenario: Scenario) {
-    const f = await localFixture(t, 'hilton', {bound: false});
-    hiltonState.establishHotelBrowserBinding(f.directory, {version: 1, source: 'hilton', profile: 'transport', extensionId: f.connection.extensionId, establishedAt: 1, ...await hotelAccountProof(identity.salt, member)});
+    const f = await localFixture(t, 'hilton');
     const pages = new FixtureOperation(scenario);
     t.after(() => pages.close());
     const client = ownedConnect((method, params, options) => pages.call(method, params, options));
@@ -109,8 +105,7 @@ test('Hilton: a final-proof failure leaves no cache entry and the next search go
 
 // ---- IHG ------------------------------------------------------------------------------------------
 async function ihg(t: import('node:test').TestContext) {
-    const f = await localFixture(t, 'ihg', {bound: false});
-    ihgState.writeIhgBinding(f.directory, {version: 1, source: 'ihg', profile: f.profile, connectionDigest: ihgState.fingerprint(f.connection), installationId: legacyInstallationId, establishedAt: 1, ...await hotelAccountProof(identity.salt, uid)});
+    const f = await localFixture(t, 'ihg');
     const pages = new IhgFixtureOperation({account: 'signed-out'});
     t.after(() => pages.close());
     const client = ownedConnect((method, params, options) => pages.call(method, params, options), () => pages.beginOperation());

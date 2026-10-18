@@ -12,7 +12,7 @@ import {assemble, assembleList, assertProviderOwnership, sharedFidelityLimits, s
 import {hilton} from './registry/hilton.js';
 import {ihg} from './registry/ihg.js';
 import {marriott} from './registry/marriott.js';
-export {factValues, mandatoryExclusionDefinitions, schedulingDefaults} from './registry/shared.js';
+export {factValues} from './registry/shared.js';
 export {pricingCache as hiltonPricingCache, originalOperationNames as hiltonOriginalOperationNames} from './registry/hilton.js';
 export {loginShapeFields as marriottLoginShapeFields} from './registry/marriott.js';
 import {signInLandings as marriottSignInLandings} from './registry/marriott.js';
@@ -22,7 +22,6 @@ assertProviderOwnership(modules);
 const tables = <K extends keyof ProviderModules[Provider]>(key: K) => ({hilton: hilton[key], ihg: ihg[key], marriott: marriott[key]}) as {hilton: typeof hilton[K]; ihg: typeof ihg[K]; marriott: typeof marriott[K]};
 
 export const registryVersion = 1 as const;
-export const fixedExtensionPages = ['staging', 'consent', 'sign-in', 'update'] as const;
 export const routeClasses = assemble('routeClasses', tables('routes'));
 /** Human sign-in wait completion only (never a route, pin or navigation target). */
 export const signInLandings: Readonly<Record<Provider, readonly string[]>> = {hilton: [], ihg: [], marriott: marriottSignInLandings};

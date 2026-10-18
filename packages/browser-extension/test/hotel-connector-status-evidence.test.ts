@@ -8,7 +8,7 @@ import {endpoints,type EndpointId} from '../src/hotel/connector/security-registr
 // Native readers: Hilton account-page:381–383, search-page:118–119,447–454;
 // IHG search-page:325–327,425–427,650–651,698–699,875–883;
 // Marriott account-page:136–142. These statuses are not body evidence.
-const ihg=fixtureDeclarations(new URL('./hotel-connector-provider-compatibility.test.ts',import.meta.url),['ihgInputs'],{ihgOfferInput}).ihgInputs;
+const ihg=fixtureDeclarations(new URL('./fixtures/provider-page-declarations/hotel-connector-provider-compatibility.ts',import.meta.url),['ihgInputs'],{ihgOfferInput}).ihgInputs;
 const shop={ctyhocn:'MIAAA',arrivalDate:'2026-11-23',departureDate:'2026-11-26',language:'en'};
 const inputs:Partial<Record<EndpointId,any>>={...ihg,'hilton.guest':{language:'en'},'hilton.catalog':{address:'Miami',language:'en',placeId:null,queryLimit:150},'hilton.availability':shop,'hilton.rooms':shop,'hilton.payment':shop,'marriott.session':{},'marriott.session-plain':{},'marriott.identity':{}};
 function fixture(endpoint:EndpointId){

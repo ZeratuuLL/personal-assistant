@@ -189,9 +189,8 @@ test('B5-2: after a deliberate upgrade completes, the first ordinary operation i
     assert.match(f.out.at(-1)!, /^Upgraded to release 1\.0\.1 for profile dev-test\.$/);
     const completed = Date.now();
     // An ordinary bound Hilton profile on the upgraded root, with the real profile locks.
-    const sessions = new Sessions(f.profilesRoot), directory = sessions.directory('hilton', f.profile), connection = readDeviceConnection(f.root);
+    const sessions = new Sessions(f.profilesRoot), directory = sessions.directory('hilton', f.profile);
     hiltonState.writeHotelBrowserSettings(directory, {version: 2, source: 'hilton', profile: f.profile});
-    hiltonState.establishHotelBrowserBinding(directory, {version: 1, source: 'hilton', profile: f.profile, extensionId: connection.extensionId, establishedAt: 1, salt: 'b'.repeat(64), identityDigest: 'c'.repeat(64)});
     const admissions: number[] = [];
     const op = await LocalHotelOperation.open({state: new LocalHotelState('hilton', f.profile, sessions), logicVersion: '1.0.0', purpose: 'search', requiredMethods: ['tab.create'],
         connect: async options => {

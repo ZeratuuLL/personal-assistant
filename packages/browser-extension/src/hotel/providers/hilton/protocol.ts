@@ -1,6 +1,5 @@
 import { hotelAccountStages, type HotelAccountStage } from '../../protocol.js';
 import { exactKeys } from '../../../protocol.js';
-import { validProof, type AccountProof } from '../../../account-protocol.js';
 import { hiltonCatalogFailureReasons, hiltonCatalogContinuityReasons, hiltonCatalogLandings, type HiltonCatalogLanding, type HiltonCatalogFailureReason, type HiltonCatalogHotel, type HiltonCatalogProgress } from './search-page.js';
 import { distanceScanPolicies, validDistanceScanFacts, type DistanceScanFacts } from '../../distance-scan.js';
 export type HiltonPriceQuery = Omit<HiltonNativePriceInput, 'ctyhocn' | 'timeoutMs'> & {
@@ -15,10 +14,6 @@ export interface HiltonProfilePriceRequest {
     maxDistanceKm: number;
     name: string | null;
     brand: string | null;
-}
-/** Legacy 0.3 envelope: the profile request plus the bound account expectation. */
-export interface HiltonPriceRequest extends HiltonProfilePriceRequest {
-    expected: AccountProof;
 }
 export interface HiltonPricedHotel extends HiltonCatalogHotel {
     prices: HiltonNativePriceResult;
@@ -52,12 +47,8 @@ export interface HiltonProfilePriceResult {
     catalogFailure?: HiltonCatalogFailureReason | null;
     catalogLanding?: HiltonCatalogLanding | null;
 }
-/** Legacy 0.3 result: the profile result plus the account proof it echoed. */
-export interface HiltonPriceResult extends HiltonProfilePriceResult {
-    proof: AccountProof;
-}
 export const priceResponseLimit = 256 * 1024;
-export const hiltonMaxDistanceKm = distanceScanPolicies.hilton.maxDistanceKm;
+const hiltonMaxDistanceKm = distanceScanPolicies.hilton.maxDistanceKm;
 export const defaultHiltonMaxDistanceKm = distanceScanPolicies.hilton.defaultMaxDistanceKm;
 // Property code grammar at the catalog, result and native price boundaries: letters
 // and digits with interior hyphens (for example LION-HF, observed live 2026-10-11).
@@ -68,10 +59,6 @@ const priceText = (v: unknown, n: number): v is string => typeof v === 'string' 
 // and each one-room cash strategy may make two further payment-total reads after a
 // final guarantee rejects a candidate of unknown refundability.
 export function nativeRequestBound(q: HiltonPriceQuery): number { const one = q.occupancy.length === 1, cash = q.payments.includes('cash') ? 2 : 0, strategies = cash + (q.payments.some(p => p === 'points' || p === 'cash_points') ? 1 : 0); return strategies * (2 * q.occupancy.length + 1 + (one ? 2 : 0)) + (one ? cash * 2 : 0) + (q.payments.includes('cash_points') ? 1 : 0) + (q.payments.includes('points') ? 1 : 0); }
-const withoutKey = <K extends string>(v: Record<string, unknown>, key: K) => { const { [key]: _omitted, ...rest } = v; return rest; };
-export function validHiltonPriceRequest(v: unknown): v is HiltonPriceRequest {
-    return exactKeys(v, ['source', 'profile', 'action', 'expected', 'query', 'maxDistanceKm', 'name', 'brand']) && validProof(v.expected) && validHiltonProfilePriceRequest(withoutKey(v, 'expected'));
-}
 export function validHiltonProfilePriceRequest(v: unknown): v is HiltonProfilePriceRequest {
     if (!exactKeys(v, ['source', 'profile', 'action', 'query', 'maxDistanceKm', 'name', 'brand']) || v.source !== 'hilton' || v.action !== 'search-prices-v2' || typeof v.profile !== 'string' || !/^[a-z0-9_-]{1,32}$/.test(v.profile) || typeof v.maxDistanceKm !== 'number' || !Number.isFinite(v.maxDistanceKm) || v.maxDistanceKm <= 0 || v.maxDistanceKm > hiltonMaxDistanceKm || v.name !== null && !priceText(v.name, 128) || v.brand !== null && !priceText(v.brand, 128))
         return false;
@@ -85,13 +72,7 @@ export function validHiltonProfilePriceRequest(v: unknown): v is HiltonProfilePr
 export function emptyProfilePriceResult(req: HiltonProfilePriceRequest, status: HiltonProfilePriceResult['status'], phase: HiltonProfilePriceResult['phase'] = 'initialization'): HiltonProfilePriceResult {
     return { kind: 'hotel-prices-v2', status, phase, query: req.query, observedAt: Date.now(), resolvedDestination: null, hotels: [], scan: { catalog: { hotels: 0, matching: 0, withinDistance: 0, distanceUnknown: 0, extent: 'provider-defined', stopReason: 'completed' }, attempts: { attempted: 0, noVerifiedPrice: 0, failed: 0, stopReason: 'completed' }, maxDistanceKm: req.maxDistanceKm }, requestCount: 0, bounded: true, nativeFailure: null, accountStage: null, catalogProgress: null, catalogFailure: null };
 }
-export function priceResultMatchesRequest(v: unknown, req: HiltonPriceRequest): v is HiltonPriceResult {
-    if (!validHiltonPriceRequest(req) || !v || typeof v !== 'object' || !Object.hasOwn(v, 'proof') || JSON.stringify((v as Record<string, unknown>).proof) !== JSON.stringify(req.expected))
-        return false;
-    return profilePriceResultMatchesRequest(withoutKey(v as Record<string, unknown>, 'proof'), withoutKey(req as unknown as Record<string, unknown>, 'expected') as unknown as HiltonProfilePriceRequest);
-}
-/** The shared result validation for the current profile envelope (and, through the legacy
- * wrapper above, the 0.3 one): query, coverage, price and capture-count checks. */
+/** Result validation for the profile envelope: query, coverage, price and capture-count checks. */
 export function profilePriceResultMatchesRequest(v: unknown, req: HiltonProfilePriceRequest): v is HiltonProfilePriceResult {
     const base = ['kind', 'status', 'phase', 'query', 'observedAt', 'resolvedDestination', 'hotels', 'scan', 'requestCount', 'bounded', 'nativeFailure', 'accountStage'];
     const budgetFailures = v && typeof v === 'object' && 'resultBudgetFailures' in v ? v.resultBudgetFailures : [];

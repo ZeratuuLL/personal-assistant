@@ -8,9 +8,7 @@ import {attachPrimitiveFixture} from '../../../browser-extension/test/fixtures/h
 import {ConnectorError} from '../../src/connector/client.js';
 import type {LocalOperationOptions, OperationClient} from '../../src/connector/operation.js';
 import {marriottAccountMethods, marriottSearchMethods, type MarriottTiming} from '../../src/providers/marriott/connector-browser.js';
-import {localFixture, identity} from './connector-operation.js';
-import {marriottState} from '../../../hotel-state/src/marriott.js';
-import {hotelAccountProof} from '../../../browser-extension/src/hotel/proof.js';
+import {localFixture} from './connector-operation.js';
 
 /** A fake owned-tab browser for engine runs. Every document is a real JSDOM page
  * driven through the bundled `HotelPrimitives` (`attachPrimitiveFixture`), so
@@ -125,10 +123,8 @@ export const fastTiming: MarriottTiming = {pollMs: 5, settleMs: 2000, accountGap
 
 /** A local operation (real LocalHotelOperation, real state files) whose client
  * dispatches to the fake browser; errors keep the connector's fixed codes. */
-export async function marriottEngineFixture(t: TestContext, router: Router, options: {bound?: boolean} = {}) {
-    const local = await localFixture(t, 'marriott', {bound: false});
-    // Bound to the fake site's member number: the connector's own salted digest.
-    if (options.bound !== false) marriottState.establish(local.directory, local.profile, marriottState.read(local.directory, local.profile), await hotelAccountProof(identity.salt, member));
+export async function marriottEngineFixture(t: TestContext, router: Router) {
+    const local = await localFixture(t, 'marriott');
     const site = new FakeMarriottSite(router);
     t.after(() => site.closeAll());
     const connect: NonNullable<LocalOperationOptions['connect']> = async connectOptions => {

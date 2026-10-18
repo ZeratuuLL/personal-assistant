@@ -36,7 +36,6 @@ const explanations = {
   CREDENTIAL_NOT_ENROLLED:'No saved credentials are enrolled for this source/profile. Run hotel auth enroll with the same source and profile to save them in Keychain.',
   CREDENTIAL_SETUP_REQUIRED:'Saved credentials for this source/profile are not available: shared Keychain support or enrollment needs setup. Run npm run setup:credentials, then hotel auth enroll for this source/profile.',
   KEYCHAIN_ACCESSOR_UPDATE_REQUIRED:'The native Keychain Accessor needs a deliberate upgrade; routine npm run setup:credentials preserves it. Follow the native upgrade instructions in packages/credential-accessor/README.md.',
-  IHG_WORKER_UPDATE_REQUIRED:'IHG saved-credential recovery needs the signed credential worker built for the installed IHG extension account protocol. Run npm run setup:credentials (the Keychain Accessor is preserved), then repeat the command. No saved credential was read and the old worker was not invoked.',
   CREDENTIAL_MIGRATION_REQUIRED:'This credential still uses the previous Keychain name. Run hotel auth migrate for this source/profile once.',
   CREDENTIAL_MIGRATION_INCOMPLETE:'Both the previous and current Keychain records exist. Run hotel auth migrate for this source/profile to verify and finish the migration.',
   CREDENTIAL_MIGRATION_CONFLICT:'The previous and current Keychain records differ. They were preserved; update the intended credential through native enrollment.',

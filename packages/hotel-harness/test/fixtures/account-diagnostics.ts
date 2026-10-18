@@ -10,16 +10,14 @@ import {ComposedExecutor} from '../../../browser-extension/src/hotel/connector/r
 import {ConnectorSessions, type PrimitiveExecutor} from '../../../browser-extension/src/hotel/connector/transport/session.js';
 import {ConnectorScheduler} from '../../../browser-extension/src/hotel/connector/transport/scheduler.js';
 import {command, memoryStore, owner as sessionOwner, peer} from '../../../browser-extension/test/fixtures/hotel-connector-transport.js';
-import {hotelAccountProof} from '../../../browser-extension/src/hotel/proof.js';
 import {randomHex} from '../../../browser-extension/src/hotel/connector/transport/wire.js';
-import {hiltonState} from '../../../hotel-state/src/hilton.js';
 import {authAttemptState} from '../../../hotel-state/src/auth-attempt.js';
 import {ConnectorError} from '../../src/connector/client.js';
 import type {CredentialRecovery} from '../../src/connector/recovery.js';
 import type {ConnectorSeams} from '../../src/providers/connector-run.js';
 import type {HiltonOperation} from '../../src/providers/hilton/connector-observation.js';
 import type {HotelQuery} from '../../src/types.js';
-import {identity, localFixture} from './connector-operation.js';
+import {localFixture} from './connector-operation.js';
 import {FixtureOperation, member, type Scenario} from './hilton-connector.js';
 
 export const noGate = () => undefined;
@@ -72,8 +70,7 @@ export function clock(t: TestContext) {
 
 /** The Hilton account and search entrypoints over the Hilton page model, bound to `member`. */
 export async function hiltonEntry(t: TestContext, scenario: Scenario, hook?: (method: string, params: any) => void | Promise<void>) {
-    const f = await localFixture(t, 'hilton', {bound: false});
-    hiltonState.establishHotelBrowserBinding(f.directory, {version: 1, source: 'hilton', profile: 'transport', extensionId: f.connection.extensionId, establishedAt: 1, ...await hotelAccountProof(identity.salt, member)});
+    const f = await localFixture(t, 'hilton');
     const pages = new FixtureOperation(scenario);
     t.after(() => pages.close());
     const client = ownedConnect(async (method, params, options) => { await hook?.(method, params); return pages.call(method, params, options); });

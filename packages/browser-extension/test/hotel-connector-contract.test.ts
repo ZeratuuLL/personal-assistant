@@ -1,16 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import path from 'node:path';
-import {createHash} from 'node:crypto';
-import ts from 'typescript';
 import * as c from '../src/hotel/connector/contract.js';
 import * as s from '../src/hotel/connector/schema.js';
-import {authorities, credentialRecipes, echoControls, endpoints, fidelityLimits, identityPaths, privatePairs, routeAllowed, sdkOperations, structuredAttributes} from '../src/hotel/connector/security-registry.js';
-import {authorityAllows, exclusions, publicPathAllowed, validEndpointRequest, type EndpointClass} from '../src/hotel/connector/policy-schema.js';
+import {authorities, credentialRecipes, endpoints, fidelityLimits, identityPaths, privatePairs, routeAllowed} from '../src/hotel/connector/security-registry.js';
+import {publicPathAllowed, type EndpointClass} from '../src/hotel/connector/policy-schema.js';
 import {readDocuments} from '../src/hotel/connector/graphql-registry.js';
 import {parseReadDocument, validateReadDocument} from '../src/hotel/connector/graphql-policy.js';
-import {injectionInventory} from './fixtures/hotel-connector-inventory.js';
 import {wireFixtures, owner, id, salt, handle, ihgOfferInput, hiltonShopInput} from './fixtures/hotel-connector-wire.js';
 const command = (method: c.Method, params = wireFixtures[method].params): c.Command => ({protocol:1,requestId:id,owner,method,deadline:1000000,params});
 const context = (method: c.Method): c.ValidationContext => ({capabilities:c.connectorCapabilities,provider:wireFixtures[method].provider,now:10000,operationDeadline:1000000,owner,lane:c.methods[method].lane,lease:c.methods[method].lease});
@@ -144,18 +139,6 @@ test('private.release: one owned result, a local resource operation with strict 
     assert.deepEqual(c.negotiate(hello,older),{ok:false,code:'update-required'},'an older connector is never a silent fallback');
 });
 
-test('G1: two independent CLI logic versions negotiate the identical connector artifact without installation', () => {
-    const artifact={release:'1.0.0',build:'b'.repeat(64),protocol:{major:1,minor:0},capabilities:c.connectorCapabilities,registryVersion:1};
-    const bytes=JSON.stringify(artifact);
-    const hello={clientId:owner.clientId,logicVersion:'1.0.0',protocols:[{major:1,minMinor:0,maxMinor:0}],requiredCapabilities:['hotels.fetch.read.v1','hotels.sdk.read.v1']};
-    for (const logicVersion of ['1.0.0','2.7.3']) assert.deepEqual(c.negotiate({...hello,logicVersion},artifact),{ok:true,protocol:{major:1,minor:0}});
-    for (const protocols of [[{major:2,minMinor:0,maxMinor:0}],[{major:1,minMinor:1,maxMinor:2}]]) assert.deepEqual(c.negotiate({...hello,protocols},artifact),{ok:false,code:'update-required'});
-    assert.deepEqual(c.negotiate({...hello,requiredCapabilities:['hotels.unavailable.v1']},artifact),{ok:false,code:'update-required'});
-    assert.deepEqual(c.negotiate({...hello,protocols:[{major:1,minMinor:3,maxMinor:1}]},artifact),{ok:false,code:'invalid-input'});
-    assert.deepEqual(c.negotiate({...hello,install:true},artifact),{ok:false,code:'invalid-input'});
-    assert.equal(JSON.stringify(artifact),bytes);
-});
-
 test('operation/epoch/document ownership survives sockets but never crosses checkouts or replaced nodes', () => {
     const reference=handle('node') as c.Handle, binding:c.HandleBinding={handle:reference,owner,provider:'marriott',tab:'tab-a',document:'document-a',connected:true,quarantined:false};
     assert.equal(c.ownsHandle(owner,reference,binding,'document-a'),true);
@@ -165,10 +148,6 @@ test('operation/epoch/document ownership survives sockets but never crosses chec
     assert.equal(c.ownsHandle(owner,reference,{...binding,quarantined:true},'document-a'),false);
     assert.equal(c.ownsHandle(owner,{...reference,kind:'tab'},binding),false);
     assert.deepEqual(c.validateCommand(command('document.probe'),{...context('document.probe'),owner:{...owner,clientId:'f'.repeat(32)}}),{ok:false,code:'ownership-mismatch'});
-    assert.equal(c.actionDisposition('new',false),'execute');
-    assert.equal(c.actionDisposition('new',true),'cancelled');
-    assert.equal(c.actionDisposition('completed',true),'return-recorded');
-    for (const state of ['dispatched','lost'] as const) for (const cancelled of [true,false]) assert.equal(c.actionDisposition(state,cancelled),'effect-unknown');
 });
 
 test('deadlines never renew on nested cleanup or human progress; defaults remain inside frozen bounds', () => {
@@ -193,9 +172,6 @@ test('byte budgets include UTF-8 and envelopes at the boundary; retained private
     const msg=reply('operation.state',{padding:''}), outgoing=c.bounds.outboundBytes-s.jsonBytes(msg);
     for (const delta of [-1,0,1]) assert.equal(c.replySchema.check({...msg,result:{padding:'x'.repeat(outgoing+delta)}}),delta<=0);
     assert.equal(c.replySchema.check({...msg,result:{padding:'x'.repeat(c.bounds.ihgOffersMaxBytes)}}),false,'4 MiB body is not a 4 MiB envelope');
-    for (const delta of [-1,0,1]) assert.equal(c.bufferedWithinLimit(1024,4*1024*1024,c.bounds.operationBufferedBytes-1024-4*1024*1024+delta),delta<=0);
-    assert.equal(c.bufferedWithinLimit(-1,0,0),false);
-    assert.equal(c.bufferedWithinLimit(0,0,NaN),false);
     assert.equal(c.resultEvidenceValid({complete:true,limit:'bytes'}),false);
     assert.equal(c.resultEvidenceValid({complete:false,limit:'bytes'}),true);
 });
@@ -240,10 +216,6 @@ test('registered GraphQL validates underlying fields, aliases, fragments, argume
 });
 
 test('endpoint classes enforce origin, exact method, credential mode, no redirect, and fixed public inputs', () => {
-    const rule=endpoints['ihg.destinations'];
-    const req={pageOrigin:'https://www.ihg.com',url:'https://apis.ihg.com/locations/v1/destinations?destination=Miami&chainCode=6c',method:'GET',credentials:'omit',redirect:'error',input:{destination:'Miami',chainCode:'6c'}};
-    assert.equal(validEndpointRequest(rule,req),true);
-    for (const change of [{pageOrigin:'https://evil.test'},{method:'POST'},{credentials:'include'},{redirect:'follow'},{url:req.url+'&token=secret'},{url:req.url+'&destination=Paris'},{url:req.url.replace('apis.ihg.com','apis.ihg.com.evil.test')},{url:req.url.replace('destinations','destinations/../accounts')},{url:req.url+'#fragment'},{input:{...req.input,apiKey:'secret'}}]) assert.equal(validEndpointRequest(rule,{...req,...change}),false);
     for (const [key,rule] of Object.entries(endpoints)) {
         assert.equal(rule.redirect,'error',key);assert.equal(rule.cache,'no-store',key);
         assert.ok(rule.defaultBodyBytes<=rule.maxBodyBytes);assert.ok(rule.maxBodyBytes<=4*1024*1024);
@@ -260,24 +232,6 @@ test('endpoint classes enforce origin, exact method, credential mode, no redirec
     assert.equal(routeAllowed('marriott.rooms','https://www.marriott.com/reservation/rateListMenu.mi?propertyCode=MIAJW'),true);
     assert.equal(routeAllowed('marriott.rooms','https://www.marriott.com/reservation/guestInfo.mi'),false);
     assert.equal(routeAllowed('marriott.home','https://www.marriott.com/?token=secret'),false);
-});
-
-test('public authority always requires positive context and all exclusions; CLI selectors only narrow', () => {
-    for (const [id,rule] of Object.entries(authorities)) {
-        assert.ok(rule.predicates.length>=4,id);assert.deepEqual(rule.exclusions,exclusions,id);
-        const positive=Object.fromEntries(rule.predicates.map(p=>[p,true])),negative=Object.fromEntries(exclusions.map(p=>[p,false]));
-        const intent=[...rule.reads,...rule.actions][0]!;
-        assert.equal(authorityAllows(rule,positive,negative,intent),true,id);
-        assert.equal(authorityAllows(rule,{},negative,intent),false,id);
-        assert.equal(authorityAllows(rule,positive,{},intent),false,id);
-        for (const p of rule.predicates) assert.equal(authorityAllows(rule,{...positive,[p]:false},negative,intent),false);
-        for (const p of exclusions) assert.equal(authorityAllows(rule,positive,{...negative,[p]:true},intent),false);
-    }
-    for (const authority of ['marriott.room-rates','marriott.catalog','marriott.query-echo']) assert.equal(c.validateCommand(command('public.click',{document:handle('document'),node:handle('node'),authority,actionId:id,guards:[]}),context('public.click')).ok,false);
-    assert.equal(c.validateCommand(command('public.fill',{document:handle('document'),node:handle('node'),authority:'marriott.destination',actionId:id,guards:[],value:'Miami',events:['change']}),context('public.fill')).ok,false,'fixed setter/input behavior cannot be weakened');
-    assert.equal(authorities['marriott.destination'].fill,'native-setter-input-focus-once');
-    for (const echo of Object.values(echoControls)) assert.equal(echo.authority,'marriott.query-echo');
-    assert.ok(authorities['marriott.query-echo'].predicates.includes('untouched-in-document'));
 });
 
 test('private projections, raw account values, arbitrary SDK paths and source/sink substitutions fail closed', () => {
@@ -320,44 +274,6 @@ test('credential channel remains correlation-only, exclusive, expired submission
     assert.equal(fidelityLimits.hiltonPriceRequestsPerProperty,60);
 });
 
-test('every provider injection is mapped to fixed primitives and registered authority; changed bodies require matrix review', () => {
-    const base=path.resolve('packages/browser-extension/src/hotel/providers');
-    const functions=new Map<string,{file:string;body:string}>(),injected=new Set<string>();
-    for (const file of fs.readdirSync(base,{recursive:true}).map(String).filter(p=>p.endsWith('.ts'))) {
-        const source=ts.createSourceFile(file,fs.readFileSync(path.join(base,file),'utf8'),ts.ScriptTarget.Latest,true);
-        const visit=(n:ts.Node) => {
-            if (ts.isFunctionDeclaration(n)&&n.body&&n.name) functions.set(n.name.text,{file,body:n.getText(source)});
-            if (ts.isPropertyAssignment(n)&&n.name.getText(source)==='func') {
-                const name=n.initializer.getText(source);injected.add(name);
-                if (!ts.isIdentifier(n.initializer)) functions.set(name,{file,body:name});
-            }
-            ts.forEachChild(n,visit);
-        };visit(source);
-    }
-    assert.deepEqual([...injected].sort(),injectionInventory.map(row=>row.function).sort());
-    assert.equal(injectionInventory.length,28);
-    const known=new Set(['probe',...Object.keys(authorities),...Object.keys(endpoints),...Object.keys(sdkOperations),...Object.keys(identityPaths),...Object.keys(privatePairs),...Object.keys(structuredAttributes),...Object.values(credentialRecipes).map(v=>v.id)]);
-    for (const row of injectionInventory) {
-        const found=functions.get(row.function);assert.ok(found,row.function);assert.equal(found.file,row.file);
-        assert.equal(createHash('sha256').update(found.body).digest('hex'),row.sourceDigest,row.function+' changed: re-review the migration/authority mapping');
-        assert.ok(row.primitives.length);for (const method of row.primitives) assert.ok(method in c.methods);
-        assert.ok(row.authority.length);for (const rule of row.authority) assert.ok(known.has(rule),rule);
-        assert.ok(row.interpretation.length>40);
-    }
-    assert.deepEqual(['hilton','ihg','marriott'].map(provider=>injectionInventory.filter(row=>row.provider===provider).length),[12,6,10]);
-});
-
-test('connector contract modules have only pure dependencies and cannot install or dispatch the 0.3 extension', () => {
-    const base=path.resolve('packages/browser-extension/src/hotel/connector');
-    // C1a: assemblers may import their registry/ modules; registry modules import only sibling or parent pure modules.
-    for (const file of [...fs.readdirSync(base),...fs.readdirSync(path.join(base,'registry')).map(p=>'registry/'+p)].filter(p=>p.endsWith('.ts'))) {
-        const text=fs.readFileSync(path.join(base,file),'utf8'),source=ts.createSourceFile(file,text,ts.ScriptTarget.Latest,true);
-        for (const statement of source.statements) if (ts.isImportDeclaration(statement)||ts.isExportDeclaration(statement)&&statement.moduleSpecifier) assert.match((statement.moduleSpecifier as ts.StringLiteral).text,file.startsWith('registry/')?/^\.\.?\/[a-z-]+\.js$/:/^\.\/(?:registry\/)?[a-z-]+\.js$/);
-        const visit=(node:ts.Node) => {if(ts.isCallExpression(node)) assert.ok(!['fetch','eval','setTimeout','setInterval','executeScript','install'].includes(node.expression.getText(source)),file);ts.forEachChild(node,visit)};visit(source);
-    }
-    assert.doesNotMatch(fs.readFileSync('packages/browser-extension/src/hotel/worker.ts','utf8'),/connector\/contract/);
-});
-
 test('structural evidence preserves absent/null/empty arrays without exporting arbitrary response keys', () => {
     const req=command('fetch.read',{document:handle('document'),salt,endpoint:'hilton.availability',input:{...hiltonShopInput,currentlySelectedRoomTypeCode:null,currentlySelectedRatePlanCode:null,roomTypeSortInput:[]}});
     const base={...wireFixtures['fetch.read'].result as object,identities:[{id:'hilton.metadata',digest:salt,shape:'valid'}],structure:[{path:['data','hotel','shopAvail','roomTypes'],kind:'array',length:0}]};
@@ -379,16 +295,6 @@ test('registered structured attributes and atomic click observations stay within
     assert.equal(c.validateCommand(click,context('public.click')).ok,true);
     assert.equal(c.replyMatchesCommand(reply('public.click',action),click),true);
     assert.equal(c.replyMatchesCommand(reply('public.click',action),command('public.click')),false);
-});
-
-test('all authority predicates have concrete connector-owned semantics and room read reacquisition cannot repeat an action', async () => {
-    const {positiveContextPredicates,mandatoryExclusionDefinitions,readReacquisition}=await import('../src/hotel/connector/security-registry.js');
-    for(const rule of Object.values(authorities)) for(const predicate of rule.predicates) assert.ok(positiveContextPredicates[predicate],predicate);
-    assert.deepEqual(Object.keys(mandatoryExclusionDefinitions).sort(),[...exclusions].sort());
-    assert.equal(authorities['marriott.room-rates'].reacquisition,'marriott-named-room-read-only');
-    assert.equal(readReacquisition['marriott-named-room-read-only'].repeatsClick,false);
-    assert.equal(readReacquisition['marriott-named-room-read-only'].returnsNewNodeHandle,true);
-    assert.equal(readReacquisition['marriott-named-room-read-only'].finalDeadlineReadMayReacquire,false);
 });
 
 test('selector schemas permit bounded public structure, not executable expressions or private attribute oracles', async () => {

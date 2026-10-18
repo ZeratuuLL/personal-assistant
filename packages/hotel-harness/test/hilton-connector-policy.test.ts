@@ -1,24 +1,19 @@
 import assert from 'node:assert/strict';
-import {createHash} from 'node:crypto';
 import test, {type TestContext} from 'node:test';
 import {randomHex} from '../../browser-extension/src/hotel/connector/transport/wire.js';
-import {hiltonState} from '../../hotel-state/src/hilton.js';
 import {HotelRecoveryPolicy, InitialRecovery} from '../src/connector/recovery.js';
 import {HiltonAccountDriver, hiltonAccountMethods} from '../src/providers/hilton/connector-account.js';
 import {hiltonSearchMethods, searchHiltonConnector} from '../src/providers/hilton/connector-search.js';
 import {HotelError} from '../src/errors.js';
 import type {HotelQuery} from '../src/types.js';
 import {localFixture} from './fixtures/connector-operation.js';
-import {FixtureOperation, member, salt as pageSalt, type Scenario} from './fixtures/hilton-connector.js';
+import {FixtureOperation, salt as pageSalt, type Scenario} from './fixtures/hilton-connector.js';
 
 // The engine under the real LocalHotelOperation and HotelRecoveryPolicy: session proofs
-// before and after the work, over fixture pages. Legacy binding files are ignored.
+// before and after the work, over fixture pages.
 const query: HotelQuery = {source: 'hilton', profile: 'transport', destination: 'Miami, FL, United States', checkIn: '2026-11-23', checkOut: '2026-11-26', occupancy: [{adults: 1, childAges: []}], currency: 'USD', payments: ['cash']};
-const salt = 'b'.repeat(64);
-const digestOf = (value: string) => createHash('sha256').update(salt + '\0' + value).digest('hex');
-async function harness(t: TestContext, scenario: Scenario, boundTo: string | null = member, purpose: 'search' | 'authentication' = 'search') {
-    const f = await localFixture(t, 'hilton', {bound: false});
-    if (boundTo !== null) hiltonState.establishHotelBrowserBinding(f.directory, {version: 1, source: 'hilton', profile: 'transport', extensionId: f.connection.extensionId, establishedAt: 1, salt, identityDigest: digestOf(boundTo)});
+async function harness(t: TestContext, scenario: Scenario, purpose: 'search' | 'authentication' = 'search') {
+    const f = await localFixture(t, 'hilton');
     const pages = new FixtureOperation(scenario);
     t.after(() => pages.close());
     const connect = async (options: {hello: {clientId: string}}) => {
@@ -51,15 +46,6 @@ test('a search proves the signed-in session, runs the engine once and proves aga
         const tabs = pages.calls.filter(c => c.method === 'tab.create').map(c => c.params.route);
         assert.deepEqual(tabs, ['hilton.home', 'hilton.search', 'hilton.home'], 'proof, search work, final proof');
         assert.equal(pages.closed.length, 3);
-        assert.equal(JSON.stringify(result).includes(salt), false);
-    } finally { await op.close(); }
-});
-test('a session of another member than an old binding names still searches: no member is compared', async t => {
-    const {pages, open} = await harness(t, {}, '111122223333');
-    const op = await open();
-    try {
-        const result = await new HotelRecoveryPolicy(op, new HiltonAccountDriver(quick), undefined).run(work => searchHiltonConnector(work as any, query, {}));
-        assert.equal(result.hotels[0]!.offers.length, 2); assert.ok(pages.requests.length > 0);
     } finally { await op.close(); }
 });
 test('a signed-out shared search escalates before any catalog request or human tab', async t => {
@@ -73,7 +59,7 @@ test('a signed-out shared search escalates before any catalog request or human t
 });
 test('an explicit login presents the login route, waits for the human and proves the fresh page', async t => {
     const scenario: Scenario = {signedIn: false};
-    const {pages, open} = await harness(t, scenario, member, 'authentication');
+    const {pages, open} = await harness(t, scenario, 'authentication');
     pages.onHuman = async tab => {
         scenario.signedIn = true;
         await pages.call('tab.navigate', {tab: tab as any, route: 'hilton.home', href: 'https://www.hilton.com/en/hilton-honors/guest/my-account/', actionId: randomHex()});

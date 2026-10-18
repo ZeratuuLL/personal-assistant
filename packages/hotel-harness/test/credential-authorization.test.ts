@@ -3,9 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {spawn,spawnSync} from 'node:child_process';
+import {spawn} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
-import {hotelProtocolVersion,hotelHiltonRecovery,hotelIhgRecovery,ihgWorkerExtensionMarker,hotelMarriottRecovery} from '../../browser-extension/src/hotel/compatibility.mjs';
 
 const cli=fileURLToPath(new URL('../src/cli.ts',import.meta.url));
 const clientModule=new URL('../../credential-client/src/client.ts',import.meta.url).href;
@@ -39,11 +38,6 @@ process.stdout.end(reply.output,()=>{
  const quote=(value:string)=>"'"+value.replaceAll("'","'\\''")+"'";
  fs.writeFileSync(executable,`#!/bin/sh\nexec ${quote(process.execPath)} ${quote(script)} "$@"\n`,{mode:0o700});
  return {
-  supportRecovery:(source:'hilton'|'marriott')=>{
-   const manifest=path.join(support,'PersonalAssistantWorker.app','Contents','Resources','worker','manifest.json');
-   fs.mkdirSync(path.dirname(manifest),{recursive:true});
-   fs.writeFileSync(manifest,JSON.stringify({recovery:[source],hotelProtocol:hotelProtocolVersion,...(source==='hilton'?{hotelHiltonRecovery:'ordinary-extension-v14'}:{hotelMarriottRecovery:'ordinary-extension-v6'})}));
-  },
   calls:():Invocation[]=>fs.existsSync(log)?fs.readFileSync(log,'utf8').trim().split('\n').map(line=>JSON.parse(line) as Invocation):[],
   run:(args:string[])=>new Promise<{stdout:string;stderr:string;exit:number|null}>((resolve,reject)=>{
    const child=spawn(process.execPath,['--import','tsx',...args],{
@@ -116,7 +110,6 @@ test('migration rejects malformed or unsuccessful success output',async t=>{
 
 test('verifyAccess rejects non-status operations and non-boolean values before spawning',async t=>{
  const fake=fixture(t,[]);
- fake.supportRecovery('hilton');
  const result=await fake.run(invokeScript(`
 const cases=[
  ...['migrate','enroll','recover'].flatMap(operation=>[true,false].map(verifyAccess=>({operation,verifyAccess}))),
@@ -136,7 +129,7 @@ console.log(JSON.stringify(results));
 test('explicit IHG migration delegates fresh-process verification to the accessor',async t=>{
  const fake=fixture(t,[enrolled]);
  const result=await fake.run(['--input-type=module','-e',`import {hotelCredentials} from ${JSON.stringify(hotelModule)};
-console.log(await hotelCredentials('migrate','ihg',${JSON.stringify(profile)},()=>{},()=>{}));`]);
+console.log(await hotelCredentials('migrate','ihg',${JSON.stringify(profile)}));`]);
  assert.equal(result.exit,0,result.stderr);assert.equal(result.stderr,'');assert.equal(result.stdout,'enrolled\n');
  assert.deepEqual(fake.calls().map(call=>call.argv),expectedCalls('ihg'));
 });
@@ -149,7 +142,6 @@ test('shared client preserves exact arguments for ordinary status, enrollment an
   {operation:'recover',options:{},result:'authenticated'},
  ];
  const fake=fixture(t,invocations.map(({result})=>({output:result+'\n',exit:0})));
- fake.supportRecovery('hilton');
  const result=await fake.run(invokeScript(`
 const results=[];
 for(const {operation,options} of ${JSON.stringify(invocations)}){
@@ -160,80 +152,4 @@ console.log(JSON.stringify(results));
  assert.equal(result.exit,0,result.stderr);assert.equal(result.stderr,'');
  assert.deepEqual(JSON.parse(result.stdout),invocations.map(({result})=>result));
  assert.deepEqual(fake.calls().map(call=>call.argv),invocations.map(({operation})=>[operation,'hilton',profile]));
-});
-
-test('Marriott recovery reaches the shared accessor only with the current ordinary-extension manifest',async t=>{
- const fake=fixture(t,[{output:'authenticated\n',exit:0}]);
- fake.supportRecovery('marriott');
- const result=await fake.run(invokeScript(`
-console.log(await callCredentialAccessor('recover','marriott',${JSON.stringify(profile)},directory('marriott')));
-`));
- assert.equal(result.exit,0,result.stderr);assert.equal(result.stderr,'');assert.equal(result.stdout,'authenticated\n');
- assert.deepEqual(fake.calls().map(call=>call.argv),[['recover','marriott',profile]]);
-});
-
-test('hotel recovery has one manifest owner with compatibility, option and ownership precedence',async t=>{
- const fake=fixture(t,[]);
- const result=await fake.run(invokeScript(`
-import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import {hotelCredentials} from ${JSON.stringify(hotelModule)};
-const manifestFile=path.join(os.homedir(),'Library','Application Support','Personal Assistant','PersonalAssistantWorker.app','Contents','Resources','worker','manifest.json');
-fs.mkdirSync(path.dirname(manifestFile),{recursive:true});
-const originalRead=fs.readFileSync,originalStat=fs.lstatSync;
-let reads=0,foreign=false;
-fs.readFileSync=function(file,...args){if(file===manifestFile)reads++;return originalRead.call(this,file,...args);};
-fs.lstatSync=function(file,...args){const stat=originalStat.call(this,file,...args);if(file===manifestFile&&foreign)Object.defineProperty(stat,'uid',{value:-1});return stat;};
-const markers={hilton:{hotelHiltonRecovery:'ordinary-extension-v14'},ihg:{hotelIhgRecovery:'ordinary-extension-v2',hotelIhgAccount:${JSON.stringify(ihgWorkerExtensionMarker)}},marriott:{hotelMarriottRecovery:'ordinary-extension-v6'}};
-for(const source of ['hilton','ihg','marriott']){
- const current={hotelProtocol:${JSON.stringify(hotelProtocolVersion)},recovery:[source],...markers[source]};
- const missing=source==='hilton'?'CREDENTIAL_WORKER_UPDATE_REQUIRED':'CREDENTIAL_RECOVERY_UNAVAILABLE';
- const update=source==='ihg'?'IHG_WORKER_UPDATE_REQUIRED':'CREDENTIAL_WORKER_UPDATE_REQUIRED';
- for(const scenario of ['missing','malformed','wrong-protocol','foreign-missing','foreign-current','current-options',...(source==='ihg'?['stale','foreign-stale']:[])]){
-  foreign=scenario.startsWith('foreign-');
-  let manifest={...current};
-  if(scenario==='wrong-protocol'||scenario==='foreign-missing')manifest.hotelProtocol='stale';
-  if(scenario==='stale'||scenario==='foreign-stale')manifest.hotelIhgAccount='stale';
-  fs.writeFileSync(manifestFile,scenario==='malformed'?'{':JSON.stringify(manifest));
-  if(scenario==='missing')fs.unlinkSync(manifestFile);
-  reads=0;
-  const expected=scenario.includes('stale')?'IHG_WORKER_UPDATE_REQUIRED':scenario==='foreign-current'?update:scenario==='current-options'?'INVALID_INPUT':missing;
-  const options=scenario==='foreign-current'?{}:{verifyAccess:true};
-  await assert.rejects(hotelCredentials('recover',source,${JSON.stringify(profile)},undefined,undefined,options),{code:expected},source+' '+scenario);
-  assert.equal(reads,scenario==='missing'?0:1,source+' '+scenario+' reads');
- }
- // Even a foreign owner is checked after the old client option boundary.
- foreign=true;fs.writeFileSync(manifestFile,JSON.stringify(current));
- await assert.rejects(hotelCredentials('recover',source,${JSON.stringify(profile)},undefined,undefined,{verifyAccess:true}),{code:'INVALID_INPUT'});
-}
-console.log('PASS');
-`));
- assert.equal(result.exit,0,result.stderr);assert.equal(result.stderr,'');assert.equal(result.stdout,'PASS\n');
- assert.deepEqual(fake.calls(),[]);
-});
-
-test('generated worker manifest is accepted by the client and stale contracts fail before spawn',async t=>{
- const built=spawnSync(process.execPath,['packages/credential-worker/build.mjs'],{encoding:'utf8',timeout:60000});
- assert.equal(built.error,undefined);assert.equal(built.status,0,built.stderr);
- const manifest=JSON.parse(fs.readFileSync(path.resolve('dist/credential-worker/manifest.json'),'utf8'));
- assert.deepEqual(manifest,{sources:['alaska','delta','united','marriott','hilton','ihg'],recovery:['alaska','delta','united','hilton','ihg','marriott'],hotelCredentialChannel:1,hotelProtocol:hotelProtocolVersion,hotelHiltonRecovery,hotelIhgRecovery,hotelIhgAccount:ihgWorkerExtensionMarker,hotelMarriottRecovery,accessorProtocol:{minimum:3,maximum:3}});
- const fake=fixture(t,Array.from({length:3},()=>({output:'authenticated\n',exit:0})));
- const result=await fake.run(invokeScript(`
-import assert from 'node:assert/strict';
-import fs from 'node:fs';
-const file=path.join(os.homedir(),'Library','Application Support','Personal Assistant','PersonalAssistantWorker.app','Contents','Resources','worker','manifest.json');
-fs.mkdirSync(path.dirname(file),{recursive:true});
-const manifest=${JSON.stringify(manifest)};
-for(const source of ['hilton','ihg','marriott']){
- fs.writeFileSync(file,JSON.stringify(manifest));
- assert.equal(await callCredentialAccessor('recover',source,${JSON.stringify(profile)},directory(source)),'authenticated');
- for(const patch of [{hotelProtocol:0},{recovery:[]},{[source==='hilton'?'hotelHiltonRecovery':source==='ihg'?'hotelIhgRecovery':'hotelMarriottRecovery']:'stale'},...(source==='ihg'?[{hotelIhgAccount:'stale'}]:[])]){
-  fs.writeFileSync(file,JSON.stringify({...manifest,...patch}));
-  await assert.rejects(callCredentialAccessor('recover',source,${JSON.stringify(profile)},directory(source)),{code:'KEYCHAIN_WORKER_UPDATE_REQUIRED',workerInstallReason:'hotelIhgAccount' in patch?'ihg-account-stale':'missing-capability'});
- }
-}
-console.log('PASS');
-`));
- assert.equal(result.exit,0,result.stderr);assert.equal(result.stderr,'');assert.equal(result.stdout,'PASS\n');
- assert.deepEqual(fake.calls().map(call=>call.argv),['hilton','ihg','marriott'].map(source=>['recover',source,profile]));
 });

@@ -1,38 +1,7 @@
 import { exactKeys } from '../../../protocol.js';
 import { distanceScanPolicies, validAttemptCoverage, validCatalogCoverage, type AttemptCoverage } from '../../distance-scan.js';
-import { hotelFailures, type HotelBrowserFailure } from '../../protocol.js';
 import { validMarriottPriceUrlChange, type MarriottPriceUrlChange, validMarriottPublicQuery, type MarriottPublicQuery } from './query.js';
 import { validMarriottRoomName, validMarriottRoomRows } from './room-rates-page.js';
-export interface MarriottDestinationEvidence {
-    relationships: {
-        owner: 'input' | 'combobox';
-        attribute: 'aria-controls' | 'aria-owns' | 'aria-activedescendant' | 'list';
-        status: 'malformed' | 'unresolved' | 'excluded' | 'mismatched' | 'resolved';
-        ids: string[];
-    }[];
-    options: {
-        id: string;
-        label: string;
-    }[];
-    scopeStatus: 'captured' | 'unresolved' | 'too-large' | 'excluded' | 'ambiguous';
-    catalogCount: number;
-    formControls: {
-        kind: 'destination' | 'date-opener' | 'submit';
-        tag: 'input' | 'button';
-        role: 'textbox' | 'searchbox' | 'combobox' | 'button' | null;
-        id: string | null;
-        label: string | null;
-    }[];
-    candidates: {
-        tag: 'input' | 'button' | 'a' | 'li' | 'div' | 'span' | 'option';
-        role: 'option' | 'button' | 'link' | 'menuitem' | null;
-        id: string | null;
-        label: string;
-        affordance: 'option' | 'button' | 'link';
-        relation: 'document-appeared' | 'aria-target' | 'scope-descendant';
-        appeared: boolean;
-    }[];
-}
 export const marriottDestinationDiagnosticStages = ['initial-pin', 'pre-fill-pin', 'page-execution', 'input-readiness', 'opener-click', 'focus', 'pre-fill-reacquisition', 'refocus', 'fill', 'input-event', 'input-reacquisition', 'catalog-read', 'final-pin', 'result-validation'] as const;
 export const marriottDestinationDiagnosticReasons = ['origin-mismatch', 'url-changed', 'document-changed', 'document-not-ready', 'document-unavailable', 'invalid-input', 'input-missing', 'input-ambiguous', 'input-hidden', 'input-disabled', 'input-readonly', 'input-aria-disabled', 'context-account', 'context-history', 'context-footer', 'context-auth-form', 'context-sensitive-control', 'context-oversized', 'ancestor-limit', 'input-detached', 'input-changed', 'dom-limit', 'refusal-marker-limit', 'catalog-limit', 'baseline-limit', 'evidence-limit', 'setter-unavailable', 'script-failed', 'page-result-invalid', 'unexpected-exception'] as const;
 export type MarriottDestinationDiagnosticStage = typeof marriottDestinationDiagnosticStages[number];
@@ -50,36 +19,6 @@ export const safeMarriottText = (value: unknown, max: number): value is string =
 // The public hotel brand suffix is not account membership data (in-flight
 // e50a232). Only property names use it; all other text keeps safeMarriottText.
 export const safeMarriottPropertyName = (value: unknown): value is string => typeof value === 'string' && value.length <= 256 && safeMarriottText(value.replace(/, a Member of Design Hotels(?:™)?$/i, ''), 256);
-export type MarriottNativeSelectionReason = 'no-option' | 'ambiguous' | 'option-unusable' | 'post-click';
-const selectionReasons = ['no-option', 'ambiguous', 'option-unusable', 'post-click'];
-export interface MarriottNativeSelectionEvidence {
-    reason: 'input-unavailable' | 'catalog-invalid' | 'value-mismatch' | 'catalog-not-dismissed';
-    acceptedDestination: string | null;
-}
-// Match the serialized page's narrower export guards, including sign-out,
-// registration and checkout words not covered by safeMarriottText alone.
-const accountContext = /[\w.+-]+@[\w.-]+\.[a-z]{2,}|bearer\s|(?:api[_-]?key|token|secret|authorization)\s*[:=]|(?:access|refresh|session)[_-]?token|eyJ[A-Za-z0-9_-]{16}|account|profile|password|passcode|credential|username|email|authenticat|sign[\s_-]?(?:in|out)|log[\s_-]?(?:in|out)|register|enroll|member|loyalty|confirmation|payment|receipt|checkout/i;
-const historyContext = /recent|history|saved/i;
-export function validMarriottNativeSelectionEvidence(value: unknown): value is MarriottNativeSelectionEvidence {
-    if (!exactKeys(value, ['reason', 'acceptedDestination']) || typeof value.reason !== 'string' || !['input-unavailable', 'catalog-invalid', 'value-mismatch', 'catalog-not-dismissed'].includes(value.reason))
-        return false;
-    return value.acceptedDestination === null || value.reason === 'value-mismatch' && safeMarriottText(value.acceptedDestination, 160) && !accountContext.test(value.acceptedDestination) && !historyContext.test(value.acceptedDestination);
-}
-export interface MarriottNativeSearchPageResult {
-    outcome: HotelBrowserFailure | 'challenge' | 'rate-limited' | 'selection-verified' | 'selection-unverified' | 'submission-acknowledged';
-    diagnostic: MarriottDestinationDiagnostic | null;
-    selectionReason: MarriottNativeSelectionReason | null;
-    selectionEvidence: MarriottNativeSelectionEvidence | null;
-}
-export function validMarriottNativeSearchPageResult(value: unknown, mode: 'select' | 'submit'): value is MarriottNativeSearchPageResult {
-    if (!exactKeys(value, ['outcome', 'diagnostic', 'selectionReason', 'selectionEvidence']) || typeof value.outcome !== 'string' || ![...hotelFailures, 'challenge', 'rate-limited', ...(mode === 'select' ? ['selection-verified', 'selection-unverified'] : ['submission-acknowledged'])].includes(value.outcome))
-        return false;
-    if (value.outcome === 'selection-unverified' ? typeof value.selectionReason !== 'string' || !selectionReasons.includes(value.selectionReason) : value.selectionReason !== null)
-        return false;
-    if (value.outcome === 'selection-unverified' && value.selectionReason === 'post-click' ? !validMarriottNativeSelectionEvidence(value.selectionEvidence) : value.selectionEvidence !== null)
-        return false;
-    return value.outcome === 'site-changed' ? validMarriottDestinationDiagnostic(value.diagnostic) : value.diagnostic === null;
-}
 // v39 preserves explicit catalog-price failures and rejects recaptured property drift.
 // Stale extensions must fail capability negotiation before opening a provider tab.
 export const marriottPublicPriceVersion = 39, marriottPublicPriceLimit = 128 * 1024;
@@ -164,27 +103,6 @@ export function validMarriottRoomPointsPart(v: unknown): v is MarriottRoomPoints
         return false;
     return v.reason === 'points-unparsed' ? room.change === 'changed' : ['unchanged', 'unstable'].includes(String(room.change));
 }
-// A finite class of an already-read Marriott landing pathname; nothing else leaves.
-export function marriottRateLandingPath(href: string): typeof marriottRateLandingPaths[number] {
-    let path: string;
-    try {
-        path = new URL(href).pathname;
-    }
-    catch {
-        return 'other';
-    }
-    if (path === '/search/availabilityCalendar.mi')
-        return 'availability-calendar';
-    if (path === '/search/findHotels.mi')
-        return 'search-results';
-    if (/sign-?in|log-?in/i.test(path))
-        return 'sign-in';
-    if (/^\/reservation\//i.test(path))
-        return 'reservation';
-    if (/^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?hotels\//i.test(path))
-        return 'property';
-    return path.startsWith('/search/') ? 'search' : 'other';
-}
 export function validMarriottRatesPart(v: unknown): v is MarriottRatesPart {
     const withRoom = typeof v === 'object' && v !== null && Object.hasOwn(v, 'room');
     if (!exactKeys(v, ['status', 'reason', 'landing', ...(withRoom ? ['room'] : [])]) || v.status !== 'unverified' || !marriottRateReasons.includes(v.reason as never))
@@ -214,10 +132,6 @@ export function validMarriottRatesPart(v: unknown): v is MarriottRatesPart {
         }).pathClass === 'sign-in';
     return landing === null;
 }
-export type MarriottPublicSelection = MarriottNativeSearchPageResult & {
-    optionLabel: string | null;
-    choices: string[];
-};
 export const marriottCardFailures = ['name-missing', 'name-ambiguous', 'rate-ambiguous', 'private-context', 'ancestor-limit', 'invalid-rate'] as const;
 export interface MarriottPublicProperty {
     name: string;
@@ -273,15 +187,6 @@ export interface MarriottPublicPricePage {
     coverage: MarriottCatalogCoverage;
     observedAt: number;
 }
-export function marriottPublicStaticShellCandidate(page: MarriottPublicPricePage): boolean {
-    const r = page.readiness;
-    return page.status === 'query-unverified' && page.destinationProof === 'missing' && !page.ratesParsed && page.candidateCount === 0 && page.propertyCount === 0 && page.properties.length === 0 && page.failures.length === 0 && page.initialResponseStatus !== null && typeof page.initialResponseStatus === 'number' && page.initialResponseStatus >= 200 && page.initialResponseStatus < 300 && r.destination === 'absent' && r.destinationHint === null && r.rateHint === null && r.wait === 'not-needed' && r.waitMs === 0 && r.passes === 1;
-}
-export function marriottPublicStaticShell(page: MarriottPublicPricePage): boolean {
-    const r = page.readiness;
-    const noHints = r.destinationHint === false && r.rateHint === false || r.destinationHint === null && r.rateHint === null;
-    return page.status === 'query-unverified' && page.destinationProof === 'missing' && !page.ratesParsed && page.candidateCount === 0 && page.propertyCount === 0 && page.properties.length === 0 && page.failures.length === 0 && page.initialResponseStatus !== null && typeof page.initialResponseStatus === 'number' && page.initialResponseStatus >= 200 && page.initialResponseStatus < 300 && r.destination === 'absent' && noHints && r.wait === 'expired' && r.waitMs >= 7000 && r.passes === 2 && r.window === 'short';
-}
 export const marriottPublicPriceStages = ['initialize', 'open-home', 'initial-document', 'select-execution', 'pre-submit-pin', 'submit-execution', 'default-settle', 'requested-navigation', 'requested-settle', 'direct-navigation', 'direct-settle', 'price-read', 'result-validation', 'cleanup'] as const;
 export const marriottDirectSettlingStates = ['pending-navigation', 'document-loading', 'awaiting-stability', 'read-timeout', 'tab-unavailable'] as const;
 export interface MarriottDirectSettlingDiagnostic {
@@ -290,14 +195,6 @@ export interface MarriottDirectSettlingDiagnostic {
 export const marriottPriceReadPhases = ['pre-pin', 'execution', 'page-invalid', 'post-pin'] as const;
 export const marriottPricePinReasons = ['document-unavailable', 'document-not-ready', 'origin-mismatch', 'url-changed', 'script-failed', 'document-changed'] as const;
 export type MarriottPricePageRead = Pick<MarriottPublicPricePage, 'status' | 'ratesParsed' | 'candidateCount' | 'propertyCount' | 'readiness' | 'initialResponseStatus' | 'documentRead'>;
-export interface MarriottPriceHints {
-    state: 'sampled' | 'context-changed';
-    destinationHint: boolean;
-    rateHint: boolean;
-}
-export function validMarriottPriceHints(v: unknown): v is MarriottPriceHints {
-    return exactKeys(v, ['state', 'destinationHint', 'rateHint']) && ['sampled', 'context-changed'].includes(String(v.state)) && typeof v.destinationHint === 'boolean' && typeof v.rateHint === 'boolean' && (v.state !== 'context-changed' || v.destinationHint === false && v.rateHint === false);
-}
 export type MarriottPriceInitialRead = MarriottPricePageRead & {
     destinationProof: MarriottDestinationProof | null;
 };
@@ -395,12 +292,6 @@ export interface MarriottPropertyDetail {
     propertyCode: string;
     rates?: MarriottRatesPart;
     roomPoints?: MarriottRoomPointsPart;
-}
-export function validMarriottPublicSelection(v: unknown): v is MarriottPublicSelection {
-    if (!exactKeys(v, ['outcome', 'diagnostic', 'selectionReason', 'selectionEvidence', 'optionLabel', 'choices']))
-        return false;
-    const { optionLabel, choices, ...native } = v;
-    return validMarriottNativeSearchPageResult(native, 'select') && (optionLabel === null || safeMarriottText(optionLabel, 160)) && Array.isArray(choices) && choices.length <= 12 && choices.every(x => safeMarriottText(x, 160)) && new Set(choices).size === choices.length && (v.outcome !== 'selection-verified' || optionLabel !== null && choices.length === 1 && choices[0] === optionLabel);
 }
 export function validMarriottPublicPriceRequest(v: unknown): v is MarriottPublicPriceRequest {
     const rates = typeof v === 'object' && v !== null && Object.hasOwn(v, 'rates'), roomPoints = typeof v === 'object' && v !== null && Object.hasOwn(v, 'roomPoints');

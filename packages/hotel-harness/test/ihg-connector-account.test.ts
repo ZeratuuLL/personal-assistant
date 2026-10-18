@@ -1,12 +1,8 @@
 import assert from 'node:assert/strict';
-import {createHash} from 'node:crypto';
 import test from 'node:test';
-import {salt} from '../../browser-extension/test/fixtures/hotel-primitives.js';
-import {engineAccount, legacyAccount} from './fixtures/ihg-legacy.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import {ConnectorError, randomHex} from '../../browser-extension/src/hotel/connector/transport/wire.js';
-import {ihgState} from '../../hotel-state/src/ihg.js';
 import {HotelRecoveryPolicy, InitialRecovery} from '../src/connector/recovery.js';
 import {HotelError} from '../src/errors.js';
 import {IhgAccountDriver, ihgAccountMethods} from '../src/providers/ihg/connector-account.js';
@@ -14,64 +10,15 @@ import {IhgAnchorStore, ihgAnchorReferenceName} from '../src/providers/ihg/conne
 import {ihgSearchMethods, searchIhgConnector} from '../src/providers/ihg/connector-search.js';
 import type {HotelQuery} from '../src/types.js';
 import {localFixture, legacyInstallationId} from './fixtures/connector-operation.js';
-import {IhgFixtureOperation, uid, type Scenario} from './fixtures/ihg-connector.js';
+import {IhgFixtureOperation, type Scenario} from './fixtures/ihg-connector.js';
 import type {TestContext} from 'node:test';
-
-const digest = (uid: string) => createHash('sha256').update(salt + '\0' + uid).digest('hex');
-const nativeIn = '<a class="logIn-link login-signin" role="button" aria-haspopup="dialog">Sign In</a>', nativeOut = '<a class="logIn-link logOut login-signout">Sign Out</a>';
-const header = (inner: string) => `<header class="site-header">${inner}</header>`;
-const signedIn = header(nativeOut), signedOut = header(nativeIn), both = header(nativeIn + nativeOut);
-const fallbackIn = '<a class="logIn-link logIn-block login-signin" role="button" aria-label="Account Home"><span>Sign in</span><span hidden>Sign in</span><span hidden>PRIVATE Jane</span></a>';
-const fallback = header(fallbackIn);
-const answer = (response: unknown) => (w: any) => { w.gigya = {accounts: {getAccountInfo(options: any) { options.callback(response); }}}; };
-const registered = (uid = 'UID-1') => answer({errorCode: 0, isRegistered: true, UID: uid});
-const unregistered = answer({errorCode: 0, isRegistered: false});
-
-// Each case is a page the 0.3 `ihgAccountPage('inspect')` read; the engine reads the same page
-// through `sdk.read ihg.account` and must reach the same state, stage and identity.
-const cases: [string, string, (w: any) => void][] = [
-    ['signed in with a registered identity', signedIn, registered()],
-    ['signed out with an unregistered answer', signedOut, unregistered],
-    ['an SDK identity beside a stable Sign In is never a session', signedOut, registered('UID-2')],
-    ['the post-sign-out Account Home fallback', fallback, registered('UID-3')],
-    ['a sign-in and sign-out pair conflicts', both, registered()],
-    ['a registered identity without any header is unverified', '<main>Shell</main>', registered()],
-    ['a password field is signed out', '<input type="password" value="PRIVATE">', registered()],
-    ['a password field beside a sign-out is a conflict', '<div role="dialog"><input type="password"></div>' + signedIn, registered()],
-    ['no SDK while the document is loading', signedOut, w => { Object.defineProperty(w.document, 'readyState', {get: () => 'loading', configurable: true}); }],
-    ['no SDK once the document is complete', signedOut, w => { Object.defineProperty(w.document, 'readyState', {get: () => 'complete', configurable: true}); }],
-    ['an SDK without accounts', signedOut, w => { w.gigya = {accounts: {}}; }],
-    ['an accounts method that is not callable', signedOut, w => { w.gigya = {accounts: {getAccountInfo: 'x'}}; }],
-    ['unauthorized with a Sign In is signed out', signedOut, answer({errorCode: 403005})],
-    ['unauthorized with a sign-out control is invalid', signedIn, answer({errorCode: 403005})],
-    ['an unrecognized error code', signedIn, answer({errorCode: 500})],
-    ['a registered flag that is missing', signedIn, answer({errorCode: 0, UID: 'UID-1'})],
-    ['an empty identity', signedIn, answer({errorCode: 0, isRegistered: true, UID: ''})],
-    ['an identity over 256 characters', signedIn, answer({errorCode: 0, isRegistered: true, UID: 'u'.repeat(257)})],
-    ['a refusal heading', '<h1>Access Denied</h1>' + signedIn, registered()],
-    ['a verification challenge', '<h2>Verify you are human</h2>' + signedIn, registered()],
-    ['the SDK is replaced during the read', signedIn, w => { const accounts = {getAccountInfo(options: any) { w.gigya = {accounts: {getAccountInfo() {}}}; options.callback({errorCode: 0, isRegistered: true, UID: 'UID-1'}); }}; w.gigya = {accounts}; }],
-    ['the header changes during the read', signedOut, w => { w.gigya = {accounts: {getAccountInfo(options: any) { w.document.querySelector('header')!.innerHTML = nativeOut; options.callback({errorCode: 0, isRegistered: true, UID: 'UID-1'}); }}}; }],
-    ['a password field appears during the read', signedOut, w => { w.gigya = {accounts: {getAccountInfo(options: any) { w.document.body.insertAdjacentHTML('beforeend', '<input type="password">'); options.callback({errorCode: 0, isRegistered: true, UID: 'UID-1'}); }}}; }],
-];
-for (const [name, html, setup] of cases) test(`engine and 0.3 account page agree: ${name}`, async () => {
-    const legacy = await legacyAccount(html, setup) as {state: string; stage?: string; identity?: string};
-    const engine = await engineAccount(html, setup);
-    // The engine classifies the session only: the UID shape is read, its digest never leaves.
-    const expected = {state: legacy.state, ...legacy.stage ? {stage: legacy.stage} : {}};
-    if (process.env.IHG_PARITY_TRACE) console.log(name, '=>', JSON.stringify(expected));
-    assert.deepEqual(engine, expected);
-});
 
 // The driver under the real LocalHotelOperation and HotelRecoveryPolicy over fixture pages.
 
 const query: HotelQuery = {source: 'ihg', profile: 'personal', destination: 'Miami', checkIn: '2026-11-23', checkOut: '2026-11-25', occupancy: [{adults: 2, childAges: []}], currency: 'USD', payments: ['cash']};
-const bsalt = 'b'.repeat(64);
-const digestOf = (value: string) => createHash('sha256').update(bsalt + '\0' + value).digest('hex');
 const quick = {pause: async () => {}};
-async function harness(t: TestContext, scenario: Scenario, options: {boundTo?: string | null; purpose?: 'search' | 'authentication'; pages?: IhgFixtureOperation} = {}) {
-    const f = await localFixture(t, 'ihg', {bound: false});
-    if (options.boundTo !== null) ihgState.writeIhgBinding(f.directory, {version: 1, source: 'ihg', profile: 'personal', connectionDigest: ihgState.fingerprint(f.connection), installationId: legacyInstallationId, establishedAt: 1, salt: bsalt, identityDigest: digestOf(options.boundTo ?? uid)});
+async function harness(t: TestContext, scenario: Scenario, options: {purpose?: 'search' | 'authentication'; pages?: IhgFixtureOperation} = {}) {
+    const f = await localFixture(t, 'ihg');
     const pages = options.pages ?? new IhgFixtureOperation(scenario);
     t.after(() => pages.close());
     const connect = async (connection: {hello: {clientId: string}}) => {
@@ -102,7 +49,6 @@ test('a search proves the signed-in session, runs the engine once and proves aga
         assert.equal(pages.calls.filter(c => c.method === 'tab.retain').length, 2, 'the session anchor is retained after each proof');
         assert.equal(pages.closed.length, 1, 'only the search tab is closed');
         assert.equal(fs.statSync(reference).mode & 0o777, 0o600);
-        assert.equal(JSON.stringify(result).includes(bsalt), false);
     } finally { await op.close(); }
 });
 test('the next operation adopts the retained anchor instead of creating a tab', async t => {
@@ -200,14 +146,6 @@ test('an unresolved anchor is terminal: no second anchor and no search', async t
         assert.equal(first.pages.calls.filter(c => c.method === 'tab.create').length, creates + 1, 'one refused attempt, nothing created');
     } finally { await op.close(); }
 });
-test('a session of another member than an old binding names still searches: no UID is compared', async t => {
-    const {pages, open, anchors} = await harness(t, {uid: 'OTHER-MEMBER'});
-    const op = await open();
-    try {
-        const result = await search(op, new IhgAccountDriver({...quick, anchors: anchors()}));
-        assert.equal(result.hotels.length, 1); assert.ok(pages.log.destinations.length > 0);
-    } finally { await op.close(); }
-});
 test('a lapsed site session is restored once through the native Sign In control', async t => {
     const {pages, open, anchors} = await harness(t, {account: 'signed-out', onSignIn: page => page.signIn()});
     const op = await open();
@@ -271,10 +209,9 @@ test('refusals stay terminal while a shared challenge requests exclusive recover
 });
 
 test('ihgAccountMethods negotiates alone through the real policy for check and for login', async t => {
-    const attach = await harness(t, {}, {boundTo: null, purpose: 'authentication'});
+    const attach = await harness(t, {}, {purpose: 'authentication'});
     let op = await attach.open('authentication', ihgAccountMethods);
     try { await new HotelRecoveryPolicy(op, new IhgAccountDriver({...quick, anchors: attach.anchors()}), undefined).run(async () => 1); } finally { await op.close(); }
-    assert.equal(ihgState.readIhgBinding(attach.f.directory, 'personal'), undefined, 'no binding is written');
     assert.equal((ihgAccountMethods as readonly string[]).includes('consent.request'), false);
     const login = await harness(t, {account: 'signed-out'}, {purpose: 'authentication'});
     login.pages.onHuman = async () => { login.pages.signInNow(); };
@@ -294,15 +231,13 @@ test('the human is handed the ihg.home tab and no click is made by the engine', 
 });
 
 test('a Sign In click that leaves ihg.home is recovered: back on home, the human is waited on there', async t => {
-    for (const binding of ['legacy binding', 'no binding'] as const) {
-        const {pages, open, anchors} = await harness(t, {account: 'signed-out', signInNavigates: true}, binding === 'no binding' ? {boundTo: null, purpose: 'authentication'} : {purpose: 'authentication'});
-        pages.onHuman = async () => { pages.signInNow(); };
-        const op = await open();
-        try {
-            assert.equal(await new HotelRecoveryPolicy(op, new IhgAccountDriver({...quick, anchors: anchors()}), undefined).run(async () => 1), 1);
-            assert.equal(pages.humanShown, 1, binding);
-            assert.equal(pages.log.clicks, 1, 'only the silent restore clicks');
-            assert.ok(pages.calls.some(c => c.method === 'tab.navigate' && c.params.route === 'ihg.home'));
-        } finally { await op.close(); }
-    }
+    const {pages, open, anchors} = await harness(t, {account: 'signed-out', signInNavigates: true}, {purpose: 'authentication'});
+    pages.onHuman = async () => { pages.signInNow(); };
+    const op = await open();
+    try {
+        assert.equal(await new HotelRecoveryPolicy(op, new IhgAccountDriver({...quick, anchors: anchors()}), undefined).run(async () => 1), 1);
+        assert.equal(pages.humanShown, 1);
+        assert.equal(pages.log.clicks, 1, 'only the silent restore clicks');
+        assert.ok(pages.calls.some(c => c.method === 'tab.navigate' && c.params.route === 'ihg.home'));
+    } finally { await op.close(); }
 });

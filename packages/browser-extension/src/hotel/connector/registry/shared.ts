@@ -36,20 +36,6 @@ export const sharedPositiveContextPredicates: Readonly<Record<typeof sharedAutho
     'owned-current-document': 'Resolve operation-owned tab and exact document handles in the current epoch; href/route still agrees.',
     'visible-connected': 'Original node is connected, has layout rects and no hidden, inert, aria-hidden, display:none or visibility:hidden ancestor.',
 };
-export const mandatoryExclusionDefinitions: Readonly<Record<typeof exclusions[number], string>> = {
-    'sensitive-control': 'Password/email/tel/textarea, sensitive names and autocomplete (username, password, OTP, payment/card, person/address); native query echo recipes are the only input-value exports.',
-    'credential-form': 'Sensitive controls in actual associated forms (including form= outside ancestry) or referenced labels; never export credential values or actuate credential submission through public classes.',
-    'account-profile': 'Private account/profile/member identity content or mutation controls. Fixed value-free account probes and the specifically registered public sign-in entry are separate authority.',
-    'payment-booking': 'Payment/booking/guest-information/confirmation/receipt/checkout controls or private regions. Public cash/points rates, cancellation and tax labels alone are not private payment data.',
-    'saved-history': 'Recent searches, browsing history, saved destinations/properties and account-personalized content.',
-    'script-style-template': 'Script/style/template/noscript/iframe/SVG islands, hidden JSON, inline handlers, source markup and arbitrary attributes; only structuredAttributes projections are permitted.',
-    'hidden-inert': 'Hidden/inert/aria-hidden descendants and ancestors, computed display/visibility, including hidden text reached by textContent or labels.',
-    'foreign-frame': 'Any non-top or unregistered-origin context, including iframe and cross-origin labels/links.',
-    'private-descendant': 'Recurse only through individually authorized descendants; reject a requested aggregate containing private content, never concatenate raw ancestor textContent.',
-    'unbounded-ancestor': 'Over 64 ancestor levels, traversal/export budget exhaustion or unclassifiable context; report incomplete rather than assuming public.',
-    'private-text': 'Reject secret-like token/credential/bearer/JWT/email/account-identifier text; account sources and paths are never public, even if text appears innocuous.',
-};
-export const schedulingDefaults = {ordinaryListenerSlots: 8, credentialLanes: 1, activeSiteSequences: 1, admission: 'fifo-per-site', exclusiveAuth: 'wait-for-all-same-site-leases', minimumReadIntervalMs: 250, throttleCooldownMs: 30000, maxThrottleCooldownMs: 120000, preemption: false} as const;
 export const sharedFidelityLimits = {humanWaitMs: 900000} as const;
 
 /** URL stay input used by registered URL transformation recipes. */

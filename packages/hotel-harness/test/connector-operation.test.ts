@@ -17,7 +17,7 @@ import {acceptsRefusalDiagnostic, negotiate} from '../../browser-extension/src/h
 
 for (const version of ['1.0.0', '2.4.1']) test(`G1 N4 CLI logic ${version} uses the same connector without modifying installation or state`, async t => {
     const f = await localFixture(t, 'hilton');
-    const files = ['connection.json', 'hotel.json', 'account.json', connectorSidecarName].map(name => path.join(f.bridge, name));
+    const files = ['connection.json', 'hotel.json', connectorSidecarName].map(name => path.join(f.bridge, name));
     const before = files.map(file => fs.readFileSync(file, 'utf8'));
     const op = await f.open({logicVersion: version});
     await op.close();

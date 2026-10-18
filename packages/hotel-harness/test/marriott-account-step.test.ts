@@ -69,8 +69,8 @@ test('a malformed account step or a tampered trace collapses to no step', () => 
  assert.equal(trace.step(), undefined);
 });
 
-async function connect(t: import('node:test').TestContext, action: 'attach' | 'check' | 'login', options: { bound?: boolean; timing?: typeof fastTiming; configure?: (f: Awaited<ReturnType<typeof marriottEngineFixture>>) => void } = {}) {
- const f = await marriottEngineFixture(t, pages, { bound: options.bound });
+async function connect(t: import('node:test').TestContext, action: 'attach' | 'check' | 'login', options: { timing?: typeof fastTiming; configure?: (f: Awaited<ReturnType<typeof marriottEngineFixture>>) => void } = {}) {
+ const f = await marriottEngineFixture(t, pages);
  options.configure?.(f);
  const progress: string[] = [];
  // No enrolled credential: an explicit login's one saved attempt hands over to the human sign-in.
@@ -110,11 +110,11 @@ test('the second identity read and the re-proof are told apart', async t => {
  assert.equal(error.code, 'ACCESS_DENIED');
  assert.equal(error.step, prefix + 'identity-2-at-fetch-read-http-4xx-identity-success-member-string');
  count = 0;
- const reproof = await connect(t, 'attach', { bound: false, configure: f => { f.site.identity = () => ++count === 3 ? { status: 403, body: {} } : { status: 200, body: userDetails(member) }; } });
+ const reproof = await connect(t, 'attach', { configure: f => { f.site.identity = () => ++count === 3 ? { status: 403, body: {} } : { status: 200, body: userDetails(member) }; } });
  assert.equal(reproof.error.step, prefix + 'reproof-identity-1-at-fetch-read-http-4xx');
 });
 test('no binding is required; a failure before the driver runs carries no Marriott step', async t => {
- assert.equal((await connect(t, 'check', { bound: false })).error, undefined);
+ assert.equal((await connect(t, 'check')).error, undefined);
  const { error } = await connect(t, 'check', { configure: f => fs.rmSync(path.join(f.directory, '.marriott-public-route.json')) });
  assert.ok(error instanceof HotelError);
  assert.equal(error.step, undefined);

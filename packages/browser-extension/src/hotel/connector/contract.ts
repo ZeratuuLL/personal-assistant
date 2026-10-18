@@ -292,19 +292,9 @@ export function validateCommand(value: unknown, context: ValidationContext): Val
 export function validReply(value: unknown): boolean {
     return replySchema.check(value) && (!value.ok || outputSchemas[value.method].check(value.result) && s.jsonBytes(value) <= methods[value.method].maxOutputBytes);
 }
-export function bufferedWithinLimit(publicBytes: number, retainedPrivateBytes: number, pendingFrameBytes: number): boolean {
-    return [publicBytes, retainedPrivateBytes, pendingFrameBytes].every(n => Number.isSafeInteger(n) && n >= 0) && publicBytes + retainedPrivateBytes + pendingFrameBytes <= bounds.operationBufferedBytes;
-}
 export function resultEvidenceValid(value: {complete: boolean; limit: string | null}): boolean { return value.complete === (value.limit === null); }
 export function publicObservationValid(value: unknown, projection: Projection, identities: readonly string[], facts: readonly string[]): boolean {
     return observation.check(value) && resultEvidenceValid(value) && value.structure.every(v => structuralPathAllowed(projection, v.path) && (v.length === undefined || v.kind === 'array')) && value.public.length <= projection.maxEntries && value.public.every(c => publicPathAllowed(projection, c.path) && (typeof c.value !== 'string' || c.value.length <= projection.maxTextLength)) && value.identities.length === identities.length && new Set(value.identities.map(i => i.id)).size === identities.length && value.identities.every(i => identities.includes(i.id) && (i.shape === 'valid' ? i.digest !== null : i.digest === null)) && value.facts.every(f => facts.includes(f.id));
-}
-/** Pure action uncertainty decision; implementations must serialize per tab and
- * retain action IDs across reconnects. Never repeat a dispatched effect. */
-export function actionDisposition(state: 'new' | 'completed' | 'dispatched' | 'lost', cancelled: boolean): 'execute' | 'return-recorded' | 'cancelled' | 'effect-unknown' {
-    if (state === 'completed') return 'return-recorded';
-    if (state === 'dispatched' || state === 'lost') return 'effect-unknown';
-    return cancelled ? 'cancelled' : 'execute';
 }
 
 export interface ResolvedLimits {timeoutMs: number; maxOutputBytes: number; maxNodes: number; maxRows: number; maxDomBytes: number; maxBodyBytes: number | null; pollMs: number}
