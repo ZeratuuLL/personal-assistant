@@ -315,13 +315,18 @@ export class HiltonAccountDriver implements AccountDriver {
                     try {
                         const probe = await op.call('document.probe', {document: state.document, facts: ['login.shape', 'login.submit']});
                         const fact = (id: string) => String(probe.facts.find(v => v.id === id)?.value);
+                        // A restrictive shape is a stop whatever the submit control reads (the seam vetoed it).
+                        if (fact('login.shape') === 'challenge') { this.live(op); op.page.complete(); throw new HotelError('VERIFICATION_REQUIRED', 'hilton-account-sdk-missing-login-challenge'); }
+                        if (fact('login.shape') === 'denied') throw new HotelError('ACCESS_DENIED', 'hilton-account');
                         shape = fact('login.submit') === 'sign-in' ? fact('login.shape') : 'pending';
                     } catch (error) { if (!transient(error, op)) throw error; }
                     this.live(op);
+                    // A counted combined-form candidate that is lost or contradicted keeps the saved veto.
+                    if (previous !== undefined && !(shape === 'combined' && previous === state.document.id)) op.page.restrict();
                     if (shape === 'combined') op.page.usable();
                     if (shape === 'combined' && previous === state.document.id) return state.document as Handle & {kind: 'document'};
                     previous = shape === 'combined' ? state.document.id : undefined;
-                } else previous = undefined;
+                } else { if (previous !== undefined) op.page.restrict(); previous = undefined; }
                 await this.hold(op, 750);
             }
         }, true);

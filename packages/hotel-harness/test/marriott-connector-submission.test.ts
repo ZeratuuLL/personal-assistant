@@ -282,7 +282,8 @@ test('N4 a form that never becomes ready fails before the reservation and before
     const s = sealed(f, () => { effects++; });
     await assert.rejects(verifyAccount({source: 'marriott', profile: 'personal', action: 'check', methods: marriottMethods, driver: () => driver, onHumanLogin: () => undefined, onSubmission: () => undefined,
         seams: {sessions: f.sessions, assertWorker: () => undefined, connect: f.siteConnect, marriottTiming: fastTiming, credentials: s.credentials}}),
-        (error: unknown) => error instanceof HotelError && error.code === 'HOTEL_PAGE_TIMEOUT' && /^page-credential-preparation-[a-z]+-timeout$/.test(error.step ?? ''));
+        // A restrictive (account-locked) notice is a terminal stop of credential preparation, never a form.
+        (error: unknown) => error instanceof HotelError && error.code === 'ACCESS_DENIED');
     assert.equal(effects, 0, 'nothing was dispatched');
     assert.equal(f.site.calls.some(call => call.method === 'network.observe'), false);
     assert.equal((await f.state.snapshot()).attempt, undefined, 'readiness failed before the attempt was reserved');

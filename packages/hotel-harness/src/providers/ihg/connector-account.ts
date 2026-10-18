@@ -265,7 +265,7 @@ export class IhgAccountDriver implements AccountDriver {
         // failure is then reported.
         const release = async () => {
             let failure: {error: unknown} | undefined;
-            for (const result of delivered.splice(0)) if (!op.signal.aborted) { try { await op.call('private.release', {result}); } catch (error) { failure ??= {error}; } }
+            for (const result of delivered.splice(0)) { try { await op.call('private.release', {result}); } catch (error) { failure ??= {error}; } }
             if (failure) throw failure.error;
         };
         let inspected: Inspected;
@@ -283,7 +283,10 @@ export class IhgAccountDriver implements AccountDriver {
      * or meets a contradictory sample sets the saved veto (contract 4b). */
     private async classify(op: IhgOperation, page: PageGuard, salt: string, delivered: Observation['result'][]): Promise<Inspected> {
         const changed = pending('document-changing');
+        // From the first signed-out read on, the read is a counted candidate: losing its continuity,
+        // a failed continuity check or a contradictory second read keeps the saved veto.
         let candidate = false;
+        const lost = (state: IhgInspection): Inspected => { if (candidate) page.restrict(); return {state}; };
         try {
             const first = await tabReady(op, this.tab!, 'interactive');
             if (!first.document || first.ready === 'loading' || first.ready === 'unavailable') return {state: changed};
@@ -291,26 +294,28 @@ export class IhgAccountDriver implements AccountDriver {
             const one = await read();
             if (isStop(one)) { page.restrict(); return {state: one, document}; }
             if (one.state !== 'pending') page.usable();
-            if (await this.sample(op, document) === 'changed') return {state: changed};
+            candidate = one.state === 'signed-out';
+            if (await this.sample(op, document) === 'changed') return lost(changed);
             if (one.state !== 'signed-out') return {state: one, document};
-            candidate = true;
             const unconfirmed = pending('ihg-signed-out-unconfirmed');
             await page.hold(1500, (wait, signal) => this.sleep(wait, signal), op.signal);
-            if (await this.sample(op, document) === 'changed') { page.restrict(); return {state: unconfirmed}; }
+            if (await this.sample(op, document) === 'changed') return lost(unconfirmed);
             const two = await read();
             if (isStop(two)) { page.restrict(); return {state: two, document}; }
-            if (await this.sample(op, document) === 'changed') { page.restrict(); return {state: unconfirmed}; }
+            if (await this.sample(op, document) === 'changed') return lost(unconfirmed);
             if (two.state === 'signed-out' && two.stage === one.stage) return {state: two, document};
             page.restrict();
             return {state: two.state === 'pending' || two.state === 'signed-out' ? unconfirmed : two, document};
         } catch (error) {
             if (candidate) page.restrict();
             if (!(error instanceof ConnectorError)) throw error;
-            if (error.code === 'cancelled' || error.code === 'timeout') throw error;
             if (error.code === 'unauthorized-origin') throw new HotelError('SITE_CHANGED', 'ihg-account-origin-mismatch');
             if (['document-changed', 'stale-handle', 'node-replaced'].includes(error.code)) return {state: changed};
             if (error.code === 'network-error') return {state: {state: 'network-error', stage: 'ihg-identity-timeout'}};
-            return {state: pending('scripting-failure')};
+            // The closed retry allowlist for rejected page reads. Cancellation, timeouts, ownership,
+            // authority, effect and every other failure stay terminal.
+            if (['invalid-result', 'incomplete', 'oversized', 'internal-error'].includes(error.code)) return {state: pending('scripting-failure')};
+            throw error;
         }
     }
 }

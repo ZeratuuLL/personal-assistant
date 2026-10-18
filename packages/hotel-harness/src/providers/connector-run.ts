@@ -6,6 +6,7 @@ import { LocalHotelOperation,type LocalOperationOptions } from '../connector/ope
 import { HotelRecoveryPolicy,InitialRecovery,InvocationAuth,type AccountDriver,type CredentialRecovery } from '../connector/recovery.js';
 import type { ConsumedReceipt,ReceiptConsumer } from '../connector/receipts.js';
 import { LocalHotelState } from '../connector/state.js';
+import { currentPage } from '../connector/page-budget.js';
 import { connectorCredentials,requireSealedHotelWorker } from '../credentials.js';
 import { HotelError } from '../errors.js';
 import { Sessions } from '../session.js';
@@ -72,6 +73,16 @@ function lazyCredentials(operation: LocalHotelOperation, directory: string, huma
  const document = () => resolved ??= credentialDocument(operation, humanTab, ready);
  const get = () => real ??= (seams.credentials ?? ((op, dir, doc) => connectorCredentials({ operation: op, directory: dir, document: doc })))(operation, directory, document);
  return { prepare: async () => { (seams.assertWorker ?? requireSealedHotelWorker)(); const credentials = await get(); await credentials.prepare?.(); await document(); },
+  // After admission: the prepared document must still be the tab's current exact document.
+  validate: async () => {
+   const prepared = await document(), page = currentPage();
+   try { await (page ? page.call(operation, 'document.probe', { document: prepared, facts: ['document.same'] }) : operation.call('document.probe', { document: prepared, facts: ['document.same'] })); }
+   catch (error) {
+    if (!(error instanceof ConnectorError && ['document-changed', 'stale-handle', 'node-replaced', 'unauthorized-origin'].includes(error.code))) throw error;
+    page?.restrict();
+    throw new HotelError('SITE_CHANGED', 'credential-document');
+   }
+  },
   invoke: async (ticket, signal, deadline) => (await get()).invoke(ticket, signal, deadline),
   receipts: { consume: async (ticket: Parameters<ReceiptConsumer['consume']>[0], dispatchedAt: number, deadline: number) => {
    // The policy still receives mechanics only; the driver also sees the signed stage.
@@ -97,17 +108,18 @@ async function execute<T>(run: ConnectorRun, body: (operation: LocalHotelOperati
  if (durationMs <= 0) throw new ConnectorError('timeout');
  // 4c: the IHG and Marriott account paths read the guarded unregistered-page fact (`observeUnregistered`).
  const capabilities = run.source === 'hilton' ? run.capabilities : [...new Set([...run.capabilities ?? [], tabUnregisteredObservation.capability])];
- const operation = await LocalHotelOperation.open({ state, logicVersion: hotelLogicVersion, purpose, requiredMethods: run.methods, capabilities, durationMs, signal: run.signal, connect: seams.connect });
+ // The final prepared-document validation of credential preparation reads `document.probe`.
+ const requiredMethods: readonly Method[] = purpose === 'authentication' ? [...new Set<Method>([...run.methods, 'document.probe'])] : run.methods;
+ const operation = await LocalHotelOperation.open({ state, logicVersion: hotelLogicVersion, purpose, requiredMethods, capabilities, durationMs, signal: run.signal, connect: seams.connect });
  let result: T;
  try {
   const prove = driver.prove.bind(driver);
   const traced = driver as AccountDriver & SubmissionTrace;
   const report = run.onSubmission ?? (summary => console.error(summary));
+  // The submission line is reported whether the proof after it returned or stopped (e.g. a challenge).
   driver.prove = async (op, salt) => {
-   const observation = await prove(op, salt);
-   const summary = traced.takeSubmissionSummary?.();
-   if (summary) report(summary);
-   return observation;
+   try { return await prove(op, salt); }
+   finally { const summary = traced.takeSubmissionSummary?.(); if (summary) report(summary); }
   };
   const humanTab = driver.humanTab.bind(driver);
   const notify = run.onHumanLogin ?? (message => console.error(message));

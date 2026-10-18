@@ -23,6 +23,10 @@ export type MarriottSignedOutReason = 'page-login' | 'identity-401' | 'session';
 const fact = (observation: Observation, id: string) => observation.facts.find(value => value.id === id)?.value;
 const contextCodes = ['document-changed', 'unauthorized-origin', 'stale-handle'];
 type ObserverHandle = Handle & {kind: 'observer'};
+/** A restrictive sign-in notice is a stop, never optional-form absence (the page seam has already
+ * set the saved veto): a challenge is the completed human-required outcome, a refusal is terminal. */
+const noticeStop = (notice: unknown): HotelError | undefined => notice === 'challenge' ? new HotelError('VERIFICATION_REQUIRED') :
+    ['access-denied', 'locked', 'rate-limited'].includes(String(notice)) ? new HotelError('ACCESS_DENIED') : undefined;
 type ProbeFact = Params<'document.probe'>['facts'][number];
 /** Before the fill (and again after render): the single sign-in form the fixed fill resolves,
  * with no notice. Reading a recorder fact arms the page's event recorder for this document. */
@@ -91,7 +95,12 @@ export class MarriottAccountDriver implements AccountDriver {
         const delivered: PrivateResult[] = this.delivered = [];
         let result: AccountObservation;
         try { result = await this.proof(op, page, salt); page.complete(); }
-        catch (error) { await this.release(op, delivered).catch(() => {}); throw error; }
+        catch (error) {
+            // A classified challenge completes the proof (a human-required outcome) before the release.
+            if (error instanceof HotelError && error.code === 'VERIFICATION_REQUIRED' && page.state === 'open') { try { page.complete(); } catch { /* the page end governs */ } }
+            await this.release(op, delivered).catch(() => {});
+            throw error;
+        }
         try { await this.release(op, delivered); } catch (error) { page.cleanupFailed(error); throw error; }
         return result;
     }
@@ -127,9 +136,13 @@ export class MarriottAccountDriver implements AccountDriver {
             for (;;) {
                 const state = await this.loginReady(browser, tab);
                 const document = state !== 'unregistered' && state.route === 'marriott.login' && state.document ? state.document as DocumentHandle : undefined;
-                if (!document) throw new HotelError('SITE_CHANGED', 'marriott-account-login-form-unavailable');
+                if (!document) { if (previous !== undefined) page.restrict(); throw new HotelError('SITE_CHANGED', 'marriott-account-login-form-unavailable'); }
                 const facts = await this.probe(browser, document, readinessFacts);
+                const stop = noticeStop(facts?.['notice-class']);
+                if (stop) { if (stop.code === 'VERIFICATION_REQUIRED') page.complete(); throw stop; }
                 const ready = !!facts && facts.forms === 'one' && facts.passwords === 'one' && facts['notice-class'] === 'none' && ['ready', 'submit-disabled'].includes(facts.reason!);
+                // A counted form candidate that is lost or contradicted keeps the saved veto.
+                if (previous !== undefined && !(ready && previous === document.id)) page.restrict();
                 if (ready) page.usable();
                 if (ready && previous === document.id) {
                     const observer = (await browser.call('network.observe', {document, endpoint: 'marriott.login-observer', durationMs: 30000})).observer as ObserverHandle;
@@ -280,6 +293,9 @@ export class MarriottAccountDriver implements AccountDriver {
             throw error;
         }
         const value = (id: string) => facts.find(item => item.id === id)?.value;
+        // Restrictive notices are classified before form absence or independent negative evidence.
+        const stop = noticeStop(value('marriott.login-shape.notice-class'));
+        if (stop) throw stop;
         const form = value('marriott.login-shape.forms') === 'one' && value('marriott.login-shape.passwords') === 'one' && value('marriott.login-shape.notice-class') === 'none';
         if (previous && !form) page.restrict();
         return form ? state.document as DocumentHandle : null;

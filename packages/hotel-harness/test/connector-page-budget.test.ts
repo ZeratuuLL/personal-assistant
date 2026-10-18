@@ -204,7 +204,7 @@ test('records are closed, bounded and value-free', async t => {
     const records = pageRecords();
     assert.equal(records.length, 64);
     for (const record of records) {
-        assert.deepEqual(Object.keys(record).sort(), ['elapsedMs', 'kind', 'outcome', 'provider', 'replacements', 'targetMiss']);
+        assert.deepEqual(Object.keys(record).sort(), ['elapsedMs', 'kind', 'outcome', 'provider', 'replacements', 'tailMs', 'targetMiss']);
         assert.ok(Number.isSafeInteger(record.elapsedMs));
     }
     assert.doesNotMatch(JSON.stringify(records), /https?:|@|[0-9a-f]{32}/, 'no URL, identifier or value');

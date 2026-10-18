@@ -93,8 +93,15 @@ a diagnostic target. Nested helpers reuse the current guard (`inPage`); nothing 
 provider call passes the guard's seam (`PageGuard.call`, or `bind` for a whole operation view): it
 checks cancellation, operation expiry and the end before dispatch and after the reply, sends the end
 as the request deadline, rejects a late result (a delivered capture still gets its release attempt)
-and sets the saved veto when an evidence read is rejected, before any provider catch. Cleanup methods
-keep their own bounds. The provider completes the step explicitly (`complete()`) after its evidence
+and sets the saved veto when an evidence read is rejected, or when a timely result carries a
+restrictive page fact (a challenge or refusal, including Hilton's restrictive `login.shape` and
+Marriott's challenge/denial/lock/rate-limit notice), at that member's own boundary, before any
+sibling is joined or a provider catch runs. Providers still classify such a fact as a stop, never as
+absence. Other asynchronous operation methods (for example IHG anchor adoption) are bounded by the
+same end through `bind`/`bounded`. Cleanup methods keep their own bounds. Credential preparation ends
+with a final prepared-context validation under the admitted permit (`CredentialRecovery.validate`:
+the prepared document is still the tab's current exact document) before reservation; a counted
+form candidate that is lost or contradicted during preparation keeps the veto. The provider completes the step explicitly (`complete()`) after its evidence
 and before its mandatory capture release; a return without completion is not accepted, and a
 recorded release failure supersedes the result. At the end unresolved work is `HOTEL_PAGE_TIMEOUT`
 with step `page-<kind>-<phase>-timeout` (`load`, `usable` or `evidence`), which selects neither

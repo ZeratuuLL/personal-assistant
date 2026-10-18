@@ -52,6 +52,10 @@ export interface CredentialRecovery {
      * status as authentication. */
     invoke(ticket: CredentialTicket, signal: AbortSignal, deadline: number): Promise<'dispatched' | CredentialStoreUnavailableReason>;
     receipts: ReceiptConsumer;
+    /** Final prepared-context validation under the admitted permit, inside the preparation page step
+     * and before reservation: the prepared credential document is still the current exact document.
+     * Throws (and vetoes) when it is not; it never re-prepares or refunds anything. */
+    validate?(): Promise<void>;
 }
 /** The narrow escalation signal: shared admission could not positively prove a session.
  * Only this reopens the command as exclusive authentication after confirmed cleanup. */
@@ -186,7 +190,7 @@ export class HotelRecoveryPolicy {
                     throw error;
                 }
                 await this.operation.admitCredential(guard.end);
-                try { guard.complete(); } catch (error) { this.operation.releaseCredential(); throw error; }
+                try { await this.credentials!.validate?.(); guard.complete(); } catch (error) { this.operation.releaseCredential(); throw error; }
                 return true as const;
             });
         } catch (error) {

@@ -47,6 +47,18 @@ export const pageCleanupMethods: readonly Method[] = ['private.release', 'tab.cl
  * ordinary loading, afterwards the provider records the lost continuity itself. */
 const evidenceMethods: readonly Method[] = ['sdk.read', 'fetch.read', 'document.probe', 'document.extract', 'network.observe', 'network.read'];
 const contextCodes: readonly string[] = ['document-changed', 'stale-handle', 'node-replaced'];
+/** Restrictive page facts (contract 4b): an observed challenge or refusal sets the saved veto at the
+ * boundary of the call that returned it, before any sibling is awaited and whatever the provider later
+ * makes of the page (it is never absence). Provider code still classifies the outcome itself. */
+const restrictiveFacts: Readonly<Record<string, readonly string[]>> = {
+    'page.challenge': ['true'], 'page.refusal': ['true'], 'login.shape': ['challenge', 'denied'],
+    'marriott.login-shape.notice-class': ['challenge', 'access-denied', 'locked', 'rate-limited'],
+};
+export const restrictiveFact = (id: string, value: unknown): boolean => restrictiveFacts[id]?.includes(String(value)) ?? false;
+const restrictive = (value: unknown): boolean => {
+    const facts = value && typeof value === 'object' ? (value as {facts?: unknown}).facts : undefined;
+    return Array.isArray(facts) && facts.some(fact => fact && typeof fact === 'object' && restrictiveFact(String((fact as {id?: unknown}).id), (fact as {value?: unknown}).value));
+};
 
 /** What the guard needs from an operation: LocalHotelOperation and the provider fixtures both
  * satisfy it. `end` is the absolute request end (LocalHotelOperation sends it as the command
@@ -77,7 +89,8 @@ export type PageOutcome = 'completed' | 'page-timeout' | 'operation-timeout' | '
  * milestones are absent, never estimated. */
 export interface PageRecord {
     provider: PageProvider; kind: PageKind; outcome: PageOutcome; phase?: PagePhase;
-    elapsedMs: number; targetMiss: boolean; interactiveMs?: number; usableMs?: number; replacements: number;
+    /** To completion or cutoff; the cleanup/reporting tail after it is `tailMs`, kept apart. */
+    elapsedMs: number; tailMs: number; targetMiss: boolean; interactiveMs?: number; usableMs?: number; replacements: number;
 }
 
 const scope = new AsyncLocalStorage<PageGuard>();
@@ -235,6 +248,7 @@ export class PageGuard {
                 await release(value);
                 throw cause;
             }
+            if (restrictive(value)) this.restrict();
             this.observe(value);
             return value;
         } catch (error) {
@@ -250,22 +264,42 @@ export class PageGuard {
         if (!value || typeof value !== 'object' || !('ready' in value)) return;
         const state = value as {ready?: unknown; document?: {id?: unknown} | null};
         if (!state.document || typeof state.document.id !== 'string') return;
-        if (!this.documents.has(state.document.id)) { if (this.documents.size) this.replaced = Math.min(9999, this.replaced + 1); this.documents.add(state.document.id); }
+        if (!this.documents.has(state.document.id)) {
+            // A replacement starts a new timing segment: milestones never compare different documents.
+            if (this.documents.size) { this.replaced = Math.min(9999, this.replaced + 1); this.interactiveAt = undefined; this.usableAt = undefined; }
+            this.documents.add(state.document.id);
+        }
         if (state.ready === 'interactive' || state.ready === 'complete') this.interactiveAt ??= this.elapsed();
     }
-    /** An operation view whose every call passes this guard. */
+    /** Any other awaited page work (for example a lifecycle acquisition that issues its own calls):
+     * the same checks before and after, and it retires at the fixed end or on a stop. */
+    async bounded<T>(work: () => Promise<T>): Promise<T> {
+        this.live();
+        this.unresolved++;
+        try {
+            const value = await this.race(work());
+            this.live();
+            return value;
+        } finally { this.unresolved--; }
+    }
+    /** An operation view whose every call passes this guard and whose other asynchronous methods are
+     * bounded by it. */
     bind<T extends PageCallTarget>(op: T): T {
         const guard = this;
         return new Proxy(op, {get(target, key, receiver) {
             if (key === 'call') return (method: Method, params: Params<Method>, options?: {timeoutMs?: number}) => guard.call(target, method, params, options);
             const value = Reflect.get(target, key, receiver);
-            return typeof value === 'function' ? value.bind(target) : value;
+            if (typeof value !== 'function') return value;
+            return (...args: unknown[]) => {
+                const result = value.apply(target, args);
+                return result instanceof Promise ? guard.bounded(() => result) : result;
+            };
         }});
     }
     record(outcome: PageOutcome): PageRecord {
-        const elapsedMs = Math.min(3600000, this.finishedAt ?? this.elapsed());
+        const now = this.elapsed(), elapsedMs = Math.min(3600000, this.finishedAt ?? now);
         return {provider: this.provider, kind: this.kind, outcome, ...outcome === 'page-timeout' ? {phase: this.phase()} : {},
-            elapsedMs, targetMiss: (this.usableAt ?? elapsedMs) >= pageTargetMs,
+            elapsedMs, tailMs: Math.min(3600000, Math.max(0, now - elapsedMs)), targetMiss: (this.usableAt ?? elapsedMs) >= pageTargetMs,
             ...this.interactiveAt !== undefined ? {interactiveMs: Math.min(3600000, this.interactiveAt)} : {},
             ...this.usableAt !== undefined ? {usableMs: Math.min(3600000, this.usableAt)} : {}, replacements: this.replaced};
     }

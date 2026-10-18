@@ -108,6 +108,8 @@ export class FakeMarriottSite {
         }
         const page = this.pages.find(value => value.document && value.document.id === params.document?.id);
         if (!page) throw Object.assign(new Error('unknown document'), {code: 'stale-handle'});
+        // As the connector's exact-document check: a document its tab has left is refused.
+        if (page.tab.page !== page) throw Object.assign(new Error('departed document'), {code: 'document-changed'});
         return page.fixture.execute(method as never, (params.tab ? {...params, tab: page.fixture.tab} : params) as never);
     }
     open(): Page[] { return this.pages; }
