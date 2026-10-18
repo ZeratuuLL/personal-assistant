@@ -326,7 +326,7 @@ async function preparedTab(t: TestContext, route: 'hilton.login' | 'hilton.home'
     const created = await h.op.call('tab.create', {route, href: route === 'hilton.login' ? h.login : h.home, intentId: 'e'.repeat(32)}, {timeoutMs: 15000});
     await h.op.call('tab.wait', {tab: created.tab, ready: 'complete'}, {timeoutMs: 5000});
     const driver = new HiltonAccountDriver({pause: capped});
-    (driver as any).tab = created.tab;
+    (driver as any).tab = created.tab; (driver as any).loginIntent = route === 'hilton.login';
     return {h, driver, tab: created.tab, from: h.calls.length};
 }
 test('human tab: a transient readiness timeout, then the settled login tab is kept as it stands', async t => {
@@ -346,6 +346,20 @@ test('human tab: a settled non-login route navigates once, then waits for the se
     assert.deepEqual(await p.driver.humanTab(p.h.op), p.tab);
     const navigations = p.h.calls.slice(p.from).filter(call => call.method === 'tab.navigate');
     assert.equal(navigations.length, 1); assert.equal(navigations[0]!.params.route, 'hilton.login');
+});
+test('human tab: the account page redirected to the login page (live 2026-10-18) is navigated to the login intent, and human.wait presents it', async t => {
+    // Live: the proof's account tab (intent hilton.home) landed on Hilton's login page; tab.state
+    // reported hilton.login, the driver kept the tab, and human.wait refused it (unauthorized-action).
+    const p = await preparedTab(t, 'hilton.home');
+    const id = p.h.tabId();
+    p.h.chrome.navigatePending(id, p.h.login + '?forwardPageURI=%2Fen%2Fhilton-honors%2Fguest%2Fmy-account%2F'); p.h.chrome.commit(id);
+    while ((await p.h.op.call('tab.state', {tab: p.tab})).route !== 'hilton.login') await delay(5, new AbortController().signal);
+    assert.deepEqual(await p.driver.humanTab(p.h.op), p.tab);
+    const navigations = p.h.calls.slice(p.from).filter(call => call.method === 'tab.navigate');
+    assert.equal(navigations.length, 1); assert.equal(navigations[0]!.params.route, 'hilton.login');
+    // The human signs in: the tab settles on the account route and the wait completes.
+    setTimeout(() => { void p.h.chrome.api.tabs.update(id, {url: p.h.home}); }, 300);
+    assert.deepEqual(await p.h.op.call('human.wait', {tab: p.tab, purpose: 'sign-in', durationMs: 10000}, {timeoutMs: 10000}), {ended: 'completed'});
 });
 test('human tab: no usable document never triggers navigation; preparation ends at its page end', async t => {
     shortPages(t, 3000);

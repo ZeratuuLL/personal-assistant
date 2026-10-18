@@ -69,7 +69,7 @@ export async function credentialDocument(operation: LocalHotelOperation, humanTa
 // The sign-in tab is the document the sealed credential channel submits into. The signed
 // worker is checked only when this saved-credential branch is taken, before any reservation.
 function lazyCredentials(operation: LocalHotelOperation, directory: string, humanTab: AccountDriver['humanTab'], seams: ConnectorSeams, ready?: AccountDriver['credentialDocument'], onReceipt?: SubmissionTrace['receipt']): CredentialRecovery {
- let real: Promise<CredentialRecovery> | undefined, resolved: Promise<Handle & { kind: 'document' }> | undefined;
+ let real: Promise<CredentialRecovery> | undefined, resolved: Promise<Handle & { kind: 'document' }> | undefined, stage: ConsumedReceipt['stage'];
  const document = () => resolved ??= credentialDocument(operation, humanTab, ready);
  const get = () => real ??= (seams.credentials ?? ((op, dir, doc) => connectorCredentials({ operation: op, directory: dir, document: doc })))(operation, directory, document);
  return { prepare: async () => { (seams.assertWorker ?? requireSealedHotelWorker)(); const credentials = await get(); await credentials.prepare?.(); await document(); },
@@ -79,7 +79,7 @@ function lazyCredentials(operation: LocalHotelOperation, directory: string, huma
    try { await (page ? page.call(operation, 'document.probe', { document: prepared, facts: ['document.same'] }) : operation.call('document.probe', { document: prepared, facts: ['document.same'] })); }
    catch (error) {
     if (!(error instanceof ConnectorError && ['document-changed', 'stale-handle', 'node-replaced', 'unauthorized-origin'].includes(error.code))) throw error;
-    page?.restrict();
+    page?.restrict('credential-document-changed');
     throw new HotelError('SITE_CHANGED', 'credential-document');
    }
   },
@@ -89,9 +89,11 @@ function lazyCredentials(operation: LocalHotelOperation, directory: string, huma
    const receipts = (await get()).receipts;
    const value: ConsumedReceipt | undefined = typeof receipts.consumeReceipt === 'function' ? await receipts.consumeReceipt(ticket, dispatchedAt, deadline)
     : await receipts.consume(ticket, dispatchedAt, deadline).then(mechanical => mechanical === undefined ? undefined : { mechanical });
+   stage = value?.stage;
    onReceipt?.(value);
    return value?.mechanical;
-  } } as unknown as ReceiptConsumer };
+  } } as unknown as ReceiptConsumer,
+  lastStage: () => stage };
 }
 
 async function execute<T>(run: ConnectorRun, body: (operation: LocalHotelOperation, parts: RunParts) => Promise<T>, purpose: 'search' | 'authentication', deadline: number, invocation: InvocationAuth): Promise<T> {

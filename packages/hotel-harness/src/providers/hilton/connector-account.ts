@@ -198,6 +198,11 @@ class InspectionOutcomes {
 export class HiltonAccountDriver implements AccountDriver {
     private tab: (Handle & {kind: 'tab'}) | undefined;
     private human = false;
+    /** The owned tab's intent route is the login route (this driver created or navigated it there).
+     * `tab.state` reports the route the visible URL satisfies (2.10.1c), so the site's own
+     * account→login redirect reads `hilton.login` while the intent stays `hilton.home`, and
+     * `human.wait` presents only a tab whose intent is the login route. */
+    private loginIntent = false;
     private proven = false;
     private readonly nativeDocuments = new Set<string>();
     private humanNativeChecks = 0;
@@ -272,11 +277,12 @@ export class HiltonAccountDriver implements AccountDriver {
             this.note(trace => trace.enter('human-tab'));
             this.human = true;
             // human.wait presents only the login route without a pending navigation.
-            if (!this.tab) { this.tab = (await tabCreate(op, 'hilton.login', hiltonLoginURL)).tab; await this.readyTab(op, 'hilton.login'); return this.waiting(this.tab); }
-            // Decide only on an observed state. A loaded login form and any forward destination the
-            // site selected are kept; another route navigates once.
+            if (!this.tab) { this.tab = (await tabCreate(op, 'hilton.login', hiltonLoginURL)).tab; this.loginIntent = true; await this.readyTab(op, 'hilton.login'); return this.waiting(this.tab); }
+            // Decide only on an observed state. A login form this driver opened (and anything the site
+            // shows after a submission there) is kept; any other tab navigates once, including the
+            // account page the site redirected to its login page (observed live: refused by human.wait).
             const state = await this.readyTab(op);
-            if (state.route !== 'hilton.login') { await tabNavigate(op, this.tab, 'hilton.login', hiltonLoginURL); await this.readyTab(op, 'hilton.login'); }
+            if (!this.loginIntent || state.route !== 'hilton.login') { await tabNavigate(op, this.tab, 'hilton.login', hiltonLoginURL); this.loginIntent = true; await this.readyTab(op, 'hilton.login'); }
             return this.waiting(this.tab);
         }, true);
     }
@@ -289,7 +295,7 @@ export class HiltonAccountDriver implements AccountDriver {
         const tab = this.tab;
         this.tab = undefined;
         // The human sign-in is over once its proof is settled; later proofs are ordinary.
-        this.human = false; this.proven = false; this.humanNativeChecks = 0; this.nativeDocuments.clear();
+        this.human = false; this.loginIntent = false; this.proven = false; this.humanNativeChecks = 0; this.nativeDocuments.clear();
         if (tab) await op.call('tab.close', {tab});
         this.note(trace => trace.settledOnce());
     }
@@ -323,11 +329,11 @@ export class HiltonAccountDriver implements AccountDriver {
                     } catch (error) { if (!transient(error, op)) throw error; }
                     this.live(op);
                     // A counted combined-form candidate that is lost or contradicted keeps the saved veto.
-                    if (previous !== undefined && !(shape === 'combined' && previous === state.document.id)) op.page.restrict();
+                    if (previous !== undefined && !(shape === 'combined' && previous === state.document.id)) op.page.restrict('sample-contradicted');
                     if (shape === 'combined') op.page.usable();
                     if (shape === 'combined' && previous === state.document.id) return state.document as Handle & {kind: 'document'};
                     previous = shape === 'combined' ? state.document.id : undefined;
-                } else { if (previous !== undefined) op.page.restrict(); previous = undefined; }
+                } else { if (previous !== undefined) op.page.restrict('candidate-continuity-lost'); previous = undefined; }
                 await this.hold(op, 750);
                 return undefined;
             };
@@ -344,9 +350,9 @@ export class HiltonAccountDriver implements AccountDriver {
             this.note(trace => trace.beginProof());
             let backoff = 150;
             try {
-                if (!this.tab) { this.note(trace => trace.enter('tab-create')); this.tab = (await tabCreate(op, 'hilton.home', hiltonHomeURL)).tab; }
+                if (!this.tab) { this.note(trace => trace.enter('tab-create')); this.loginIntent = false; this.tab = (await tabCreate(op, 'hilton.home', hiltonHomeURL)).tab; }
                 // A document that already gave a proof is never read again: later proofs start on a fresh account document.
-                else if (!this.human || this.proven) { this.note(trace => trace.enter('tab-navigate')); await tabNavigate(op, this.tab, 'hilton.home', hiltonHomeURL); }
+                else if (!this.human || this.proven) { this.note(trace => trace.enter('tab-navigate')); this.loginIntent = false; await tabNavigate(op, this.tab, 'hilton.home', hiltonHomeURL); }
                 for (;;) {
                     const state = await this.inspection(operation, op, salt);
                     this.note(trace => trace.poll());
@@ -472,7 +478,7 @@ export class HiltonAccountDriver implements AccountDriver {
                 let formStop: HiltonInspection | undefined;
                 if (form.status === 'rejected') outcomes.failure(form.reason);
                 else if (fact('login.shape') === 'denied') formStop = outcomes.observe({state: 'access-denied'});
-                else if (fact('login.shape') === 'challenge') { op.page.restrict(); formStop = outcomes.observe({state: 'challenge', stage: 'sdk-missing-login-challenge'}); }
+                else if (fact('login.shape') === 'challenge') { op.page.restrict('challenge'); formStop = outcomes.observe({state: 'challenge', stage: 'sdk-missing-login-challenge'}); }
                 this.live(op);
                 if (read.status === 'rejected' || form.status === 'rejected') throw new InspectionInterrupted();
                 if (formStop) return formStop;
@@ -491,8 +497,8 @@ export class HiltonAccountDriver implements AccountDriver {
                 op.page.usable();
                 let two: Awaited<ReturnType<typeof sampleLogin>>;
                 try { await this.hold(op, 1500); two = await sampleLogin(); }
-                catch (error) { op.page.restrict(); throw error; }
-                if (two.state !== 'eligible' || two.shape !== one.shape) op.page.restrict();
+                catch (error) { op.page.restrict('sample-failed'); throw error; }
+                if (two.state !== 'eligible' || two.shape !== one.shape) op.page.restrict('sample-contradicted');
                 inspection = two.state !== 'eligible' ? two : two.shape !== one.shape ? pending('sdk-missing-login-app') :
                     {state: 'signed-out', stage: two.shape === 'identifier-only' ? 'sdk-missing-stable-identifier-form' : two.shape === 'password-only' ? 'sdk-missing-stable-password-form' : 'sdk-missing-stable-login-form'};
             }
@@ -515,18 +521,18 @@ export class HiltonAccountDriver implements AccountDriver {
                     if (next.state !== 'signed-out') { inspection = next; stable = false; break; }
                     if (next.stage !== branch) { inspection = pending('sdk-false-branch-changed'); stable = false; break; }
                 }
-            } catch (error) { op.page.restrict(); throw error; }
+            } catch (error) { op.page.restrict('sample-failed'); throw error; }
             if (stable) inspection = {state: 'signed-out', stage: branch === 'sdk-false-password-field' ? 'sdk-false-stable-password-field' : 'sdk-false-stable-signin-control'};
-            else op.page.restrict();
+            else op.page.restrict('sample-contradicted');
         }
         this.note(trace => trace.enter('document-sample'));
         outcomes.observe(inspection);
         const candidate = inspection.state === 'signed-out' || inspection.state === 'authenticated';
         let last: Awaited<ReturnType<HiltonAccountDriver['snapshot']>>;
         try { last = await this.snapshot(op, document, outcomes); }
-        catch (error) { if (candidate) op.page.restrict(); throw error; }
+        catch (error) { if (candidate) op.page.restrict('sample-failed'); throw error; }
         // Continuity can invalidate a candidate, never erase a stop already in the ledger.
-        if (last !== 'same') { if (candidate) op.page.restrict(); outcomes.interrupt(last === 'changed' ? outcomes.changed() : pending('document-changing')); }
+        if (last !== 'same') { if (candidate) op.page.restrict('candidate-continuity-lost'); outcomes.interrupt(last === 'changed' ? outcomes.changed() : pending('document-changing')); }
         else outcomes.confirm(inspection);
         return inspection;
     }

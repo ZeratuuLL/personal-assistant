@@ -249,7 +249,7 @@ export class IhgAccountDriver implements AccountDriver {
         const probe = await op.call('document.probe', {document, facts: ['page.refusal', 'page.challenge', 'page.password-visible', 'ihg.header']});
         const fact = (id: string) => String(probe.facts.find(v => v.id === id)?.value);
         if (fact('page.refusal') === 'true') throw new HotelError('ACCESS_DENIED', 'ihg-account');
-        if (fact('page.challenge') === 'true') { page.restrict(); page.complete(); throw new HotelError('VERIFICATION_REQUIRED', 'ihg-account-ihg-human-verification'); }
+        if (fact('page.challenge') === 'true') { page.restrict('challenge'); page.complete(); throw new HotelError('VERIFICATION_REQUIRED', 'ihg-account-ihg-human-verification'); }
         if (fact('page.password-visible') === 'true' || ['sign-out', 'conflict'].includes(fact('ihg.header'))) return;
         const entries = await op.call('document.extract', {document, authority: 'ihg.sign-in-entry', selectors: ['a'], fields: ['node']});
         const node = entries.rows[0]?.node;
@@ -293,7 +293,7 @@ export class IhgAccountDriver implements AccountDriver {
             if (!first.document || first.ready === 'loading' || first.ready === 'unavailable') return {state: changed};
             const document = first.document, read = async () => { const observation = await op.call('sdk.read', {document, operation: 'ihg.account', salt}); delivered.push(observation.result); return interpretAccount(observation); };
             const one = await read();
-            if (isStop(one)) { page.restrict(); return {state: one, document}; }
+            if (isStop(one)) { page.restrict('provider-stop'); return {state: one, document}; }
             // Ordinary loading before a candidate exists: a changed sample is no restriction.
             if (one.state === 'pending') return await this.sample(op, document) === 'changed' ? {state: changed} : {state: one, document};
             page.usable();
@@ -304,10 +304,10 @@ export class IhgAccountDriver implements AccountDriver {
                 await page.hold(1500, (wait, signal) => this.sleep(wait, signal), op.signal);
                 if (await this.sample(op, document) === 'changed') return {state: unconfirmed};
                 const two = await read();
-                if (isStop(two)) { page.restrict(); return {state: two, document}; }
+                if (isStop(two)) { page.restrict('provider-stop'); return {state: two, document}; }
                 if (await this.sample(op, document) === 'changed') return {state: unconfirmed};
                 if (two.state === 'signed-out' && two.stage === one.stage) return {state: two, document};
-                page.restrict();
+                page.restrict('sample-contradicted');
                 return {state: two.state === 'pending' || two.state === 'signed-out' ? unconfirmed : two, document};
             });
         } catch (error) {

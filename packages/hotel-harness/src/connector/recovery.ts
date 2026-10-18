@@ -9,6 +9,8 @@ import {ConnectorError} from './client.js';
 import {LocalHotelOperation} from './operation.js';
 import {ReceiptConsumer} from './receipts.js';
 import {PageGuard, withPage, type PageKind} from './page-budget.js';
+import {recordPath, type HumanReason, type PathRecord, type PathStep, type SavedOutcome, type VetoCause} from './path-records.js';
+import type {SubmissionStage} from '../../../browser-extension/src/hotel/connector/contract.js';
 
 /** Provider drivers interpret the connector's atomic observations. Throw fixed errors for
  * malformed, refused or incomplete evidence; never turn exceptions into missing sessions.
@@ -55,6 +57,8 @@ export interface CredentialRecovery {
      * and before reservation: the prepared credential document is still the current exact document.
      * Throws (and vetoes) when it is not; it never re-prepares or refunds anything. */
     validate?(): Promise<void>;
+    /** Diagnostics only: the signed submission stage of the last consumed receipt, if any. */
+    lastStage?(): SubmissionStage | undefined;
 }
 /** The narrow escalation signal: shared admission could not positively prove a session.
  * Only this reopens the command as exclusive authentication after confirmed cleanup. */
@@ -88,6 +92,8 @@ export class InvocationAuth {
     takeSaved(): boolean { if (!this.savedOpen()) return false; this.saved = true; return true; }
     takeHuman(): boolean { if (this.human) return false; this.human = true; return true; }
     veto(): void { this.vetoed = true; }
+    /** Diagnostics only: why the saved layer is closed, if it is. */
+    savedClosedBy(): 'used' | 'human-entered' | 'vetoed' | undefined { return this.saved ? 'used' : this.human ? 'human-entered' : this.vetoed ? 'vetoed' : undefined; }
     get savedVeto(): boolean { return this.vetoed; }
     fail(error: unknown): void { this.terminal ??= error; }
     assertOpen(): void { if (this.terminal !== undefined) throw this.terminal; }
@@ -105,8 +111,18 @@ export class HotelRecoveryPolicy {
     private used = false;
     constructor(private readonly operation: LocalHotelOperation, private readonly driver: AccountDriver, private readonly credentials: CredentialRecovery | undefined = undefined, private readonly invocation = new InvocationAuth()) {}
     private guard(kind: PageKind): PageGuard {
-        return new PageGuard({kind, provider: this.operation.snapshot.source, operationEnd: this.operation.deadline, onRestrict: () => this.invocation.veto()});
+        return new PageGuard({kind, provider: this.operation.snapshot.source, operationEnd: this.operation.deadline, onRestrict: cause => this.veto(cause, kind)});
     }
+    /** Value-free path diagnostics; recording never changes an outcome. */
+    private note(record: PathStep): void {
+        try { recordPath({provider: this.operation.snapshot.source, purpose: this.operation.purpose, ...record} as PathRecord); } catch { /* diagnostics only */ }
+    }
+    /** The monotone saved veto; its first cause is recorded. */
+    private veto(cause: VetoCause, kind?: PageKind): void {
+        if (!this.invocation.savedVeto) this.note({step: 'veto', cause, ...kind ? {kind} : {}});
+        this.invocation.veto();
+    }
+    private saved(outcome: SavedOutcome, stage?: SubmissionStage): void { this.note({step: 'saved', outcome, ...stage ? {stage} : {}}); }
     /** One page step of this policy, bounded by the operation as well. The step itself never
      * starts after the end. */
     private page<T>(guard: PageGuard, step: (guard: PageGuard) => Promise<T>): Promise<T> {
@@ -120,17 +136,23 @@ export class HotelRecoveryPolicy {
         let evidence: AccountObservation;
         try { evidence = await this.page(guard, () => this.driver.prove(this.operation, salt)); }
         catch (error) {
-            if (challenged(error) && guard.state === 'completed') { this.invocation.veto(); return {status: 'human-required', code: 'VERIFICATION_REQUIRED'}; }
+            if (challenged(error) && guard.state === 'completed') {
+                this.note({step: 'proof', kind: guard.kind, verdict: 'challenge', reason: 'challenge'});
+                this.veto('proof-challenge', guard.kind);
+                return {status: 'human-required', code: 'VERIFICATION_REQUIRED'};
+            }
             throw error;
         }
         if (!evidence || typeof evidence !== 'object') throw new HotelError('UNEXPECTED_RESPONSE');
-        if (evidence.status === 'authenticated') return evidence;
+        if (evidence.status === 'authenticated') { this.note({step: 'proof', kind: guard.kind, verdict: 'authenticated', reason: 'session'}); return evidence; }
         if (evidence.status === 'signed-out') {
-            if (evidence.savedEligible === false) this.invocation.veto();
+            this.note({step: 'proof', kind: guard.kind, verdict: 'signed-out', reason: evidence.savedEligible === false ? 'saved-ineligible' : 'saved-eligible'});
+            if (evidence.savedEligible === false) this.veto('signed-out-ineligible', guard.kind);
             return {status: 'signed-out'};
         }
         if (!['unavailable', 'context-changed'].includes(evidence.status)) throw new HotelError('UNEXPECTED_RESPONSE');
-        this.invocation.veto();
+        this.note({step: 'proof', kind: guard.kind, verdict: 'unknown', reason: evidence.status});
+        this.veto('proof-unknown', guard.kind);
         return {status: 'human-required', code: 'SESSION_UNKNOWN'};
     }
     private authenticated(evidence: Outcome): Authenticated {
@@ -143,6 +165,7 @@ export class HotelRecoveryPolicy {
     private async human(salt: string, exhausted: HotelError['code']): Promise<Authenticated> {
         if (this.operation.purpose === 'search') throw new ConnectorError('unauthorized-action');
         if (!this.invocation.takeHuman()) throw new HotelError(exhausted);
+        this.note({step: 'human', reason: exhausted as HumanReason});
         const marriott = this.operation.snapshot.source === 'marriott';
         // Human preparation is its own page step after the legitimate selection above; the slot stays
         // consumed whatever happens. A positively non-presentable Marriott route (4c) is completed
@@ -168,7 +191,10 @@ export class HotelRecoveryPolicy {
     /** Positive signed-out evidence under exclusive authentication: at most one saved attempt. */
     private async signIn(salt: string): Promise<Authenticated> {
         // No saved layer left (vetoed, used, or none configured): no worker check or credential document.
-        if (!this.credentials || !this.invocation.savedOpen()) return this.human(salt, 'SIGNED_OUT');
+        if (!this.credentials || !this.invocation.savedOpen()) {
+            this.saved(!this.credentials ? 'skipped-no-credentials' : `skipped-${this.invocation.savedClosedBy() ?? 'vetoed'}`);
+            return this.human(salt, 'SIGNED_OUT');
+        }
         // Credential preparation is one page step: worker and document preparation (nested human-tab
         // preparation included), delivery admission and its final prepared-context validation, all
         // before reservation. The lane is no session evidence; it is released on every path after it.
@@ -188,12 +214,13 @@ export class HotelRecoveryPolicy {
             });
         } catch (error) {
             this.operation.releaseCredential();
-            if (error instanceof HotelError && ['CREDENTIAL_WORKER_UPDATE_REQUIRED', 'CREDENTIAL_RECOVERY_UNAVAILABLE'].includes(error.code)) return this.human(salt, 'SIGNED_OUT');
+            if (error instanceof HotelError && ['CREDENTIAL_WORKER_UPDATE_REQUIRED', 'CREDENTIAL_RECOVERY_UNAVAILABLE'].includes(error.code)) { this.saved('preparation-unavailable'); return this.human(salt, 'SIGNED_OUT'); }
             throw error;
         }
         if (prepared !== true) {
-            if (prepared.status === 'authenticated') return prepared;
-            this.invocation.veto();
+            if (prepared.status === 'authenticated') { this.saved('preparation-authenticated'); return prepared; }
+            this.saved('preparation-human-required');
+            this.veto('preparation-human-required', 'credential-preparation');
             return this.human(salt, prepared.code);
         }
         let delivery: {outcome: Awaited<ReturnType<CredentialRecovery['invoke']>>; ticket: CredentialTicket; dispatchedAt: number} | 'closed' | 'receipt-invalid';
@@ -216,21 +243,28 @@ export class HotelRecoveryPolicy {
                 }
             }
         } finally { this.operation.releaseCredential(); }
-        if (delivery === 'closed') return this.human(salt, 'SIGNED_OUT');
-        if (delivery === 'receipt-invalid') return this.human(salt, 'LOGIN_UNCONFIRMED');
+        if (delivery === 'closed') { this.saved('closed-at-reservation'); return this.human(salt, 'SIGNED_OUT'); }
+        if (delivery === 'receipt-invalid') { this.saved('receipt-invalid'); return this.human(salt, 'LOGIN_UNCONFIRMED'); }
         const {outcome, ticket, dispatchedAt} = delivery;
         if (outcome !== 'dispatched') {
             if (outcome !== 'not-enrolled' && outcome !== 'vault-locked' && outcome !== 'access-denied') throw new ConnectorError('receipt-invalid');
+            this.saved(`store-${outcome}`);
             return this.human(salt, 'LOGIN_UNCONFIRMED');
         }
         // Native dispatch and receipt handling keep their own mechanical bounds: not page loading.
         let mechanical: Awaited<ReturnType<ReceiptConsumer['consume']>>;
         try { mechanical = await this.operation.outsideLocks(() => this.credentials!.receipts.consume(ticket, dispatchedAt, this.operation.deadline)); }
         catch (error) {
-            if (error instanceof ConnectorError && error.code === 'receipt-invalid') return this.human(salt, 'LOGIN_UNCONFIRMED');
+            if (error instanceof ConnectorError && error.code === 'receipt-invalid') { this.saved('receipt-invalid'); return this.human(salt, 'LOGIN_UNCONFIRMED'); }
             throw error;
         }
-        if (mechanical === 'unknown') return this.human(salt, 'LOGIN_UNCONFIRMED');
+        const stage = (() => { try { return this.credentials!.lastStage?.(); } catch { return undefined; } })();
+        this.saved(mechanical === 'submitted' ? 'submitted' : mechanical === 'not-submitted' ? 'not-submitted' : 'receipt-unknown', stage);
+        // Observed live (2026-10-18, Hilton): a successful sign-in leaves the login page during the
+        // connector's post-click observation, so the signed receipt is `unknown` at stage `observe`:
+        // the click ran and only its observation failed. As for a submitted receipt, only the fresh
+        // post-submit proof decides. Any other unknown receipt goes directly to the human layer.
+        if (mechanical === 'unknown' && stage !== 'observe') return this.human(salt, 'LOGIN_UNCONFIRMED');
         // The post-submit page step begins at the authenticated receipt's consumption, immediately
         // before `submitted()`: in-place settlement and the fresh proof share its one end.
         const settled = this.guard('post-submit');
