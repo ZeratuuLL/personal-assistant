@@ -46,7 +46,6 @@ export const wireFixtures: Record<Method, {provider: 'hilton' | 'ihg' | 'marriot
     'private.release': {provider:'hilton', params:{result}, result:ack},
     'public.click': {provider:'marriott', params:effect, result:action},
     'public.fill': {provider:'marriott', params:{...effect,authority:'marriott.destination',value:'Miami'}, result:action},
-    'consent.request': {provider:'marriott', params:{provider:'marriott',candidate:result,purpose:'new-account-binding',nonce:id}, result:{consent:handle('consent'),nonce:id,decision:'confirmed'}},
     'human.wait': {provider:'marriott', params:{tab,purpose:'sign-in'}, result:{ended:'completed'}},
     'credentials.submit': {provider:'marriott', params:{document,ticket:handle('credential-ticket'),actionId:id,expiresAt:20000,recipe:'marriott.sign-in'}, result:{actionId:id,mechanical:'submitted',receiptId:id}},
 };

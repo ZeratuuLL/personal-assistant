@@ -39,7 +39,6 @@ for (const mode of ['check', 'login'] as const) test('account methods alone: ' +
     }
     const op = await openAlone(f, marriottAccountMethods, 'authentication');
     try { await verifyMarriottAccount(op, {timing: fastTiming}); } finally { await op.close(); }
-    assert.equal(f.site.calls.some(c => c.method === 'consent.request'), false);
     assert.equal(f.site.calls.some(c => c.method === 'human.wait'), mode === 'login');
 });
 test('search methods alone: account-proven nightly search', async t => {

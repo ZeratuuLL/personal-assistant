@@ -27,13 +27,13 @@ test('G4 queued cancellation and bounded excess admission do not consume a lease
     const s = await ConnectorScheduler.create(memoryStore(), 0), first = leaseOwner(), abort = new AbortController();
     try {
         await s.acquire(first, 'marriott', 'search', Date.now() + 3000, signal());
-        const wait = assert.rejects(s.acquire(leaseOwner(), 'marriott', 'binding', Date.now() + 3000, abort.signal), {code: 'cancelled'}); abort.abort(); await wait;
+        const wait = assert.rejects(s.acquire(leaseOwner(), 'marriott', 'authentication', Date.now() + 3000, abort.signal), {code: 'cancelled'}); abort.abort(); await wait;
         await assert.rejects(s.acquire(leaseOwner(), 'marriott', 'search', Date.now() + 25, signal()), {code: 'admission-timeout'});
         const controllers = Array.from({length: 128}, () => new AbortController());
         const waits = controllers.map(c => assert.rejects(s.acquire(leaseOwner(), 'marriott', 'search', Date.now() + 3000, c.signal), {code: 'cancelled'}));
         await assert.rejects(s.acquire(leaseOwner(), 'marriott', 'search', Date.now() + 3000, signal()), {code: 'buffer-exhausted'});
         controllers.forEach(c => c.abort()); await Promise.all(waits); await s.release(first, 'marriott');
-        await s.acquire(leaseOwner(), 'marriott', 'binding', Date.now() + 3000, signal());
+        await s.acquire(leaseOwner(), 'marriott', 'authentication', Date.now() + 3000, signal());
     } finally {s.stop();}
 });
 
@@ -58,10 +58,10 @@ test('G4 worker restart fences previous leases until trusted lifecycle quiescenc
     const s = await ConnectorScheduler.create(store, 0);
     try {
         assert.equal(await s.settleRecovered('hilton', async o => {assert.deepEqual(o, prior); return false;}), false);
-        await assert.rejects(s.acquire(leaseOwner(), 'hilton', 'binding', Date.now() + 25, signal()), {code: 'admission-timeout'});
+        await assert.rejects(s.acquire(leaseOwner(), 'hilton', 'authentication', Date.now() + 25, signal()), {code: 'admission-timeout'});
         await s.acquire(leaseOwner(), 'ihg', 'search', Date.now() + 3000, signal());
         assert.equal(await s.settleRecovered('hilton', async () => true), true);
-        await s.acquire(leaseOwner(), 'hilton', 'binding', Date.now() + 3000, signal());
+        await s.acquire(leaseOwner(), 'hilton', 'authentication', Date.now() + 3000, signal());
     } finally {s.stop();}
     await assert.rejects(ConnectorScheduler.create({async read() {return {version: 999};}, async write() {}}), {code: 'epoch-unknown'});
 });
@@ -73,7 +73,7 @@ test('G4 journal failure prevents dispatch and release remains fenced while pers
     try {
         await s.acquire(a, 'hilton', 'search', Date.now() + 3000, signal()); block = true;
         const release = s.release(a, 'hilton'); let granted = false;
-        const next = s.acquire(leaseOwner(), 'hilton', 'binding', Date.now() + 3000, signal()).then(() => {granted = true;});
+        const next = s.acquire(leaseOwner(), 'hilton', 'authentication', Date.now() + 3000, signal()).then(() => {granted = true;});
         await delay(10); assert.equal(granted, false); gate.resolve(); await release; await next;
     } finally {s.stop();}
     const failed = await ConnectorScheduler.create({async read() {return undefined;}, async write() {throw Error('PRIVATE');}}, 0);
@@ -132,7 +132,7 @@ test('G4 cancellation retains exclusivity until active work and resource cleanup
     try {
         const op = await open(sessions, p);
         const running = sessions.dispatch(p, command(op.owner, 'tab.create', {route: 'marriott.home', href: 'https://www.marriott.com/', intentId: randomHex()})); await begun.promise;
-        let granted = false; const queued = open(sessions, other, {purpose: 'binding'}).then(v => {granted = true; return v;});
+        let granted = false; const queued = open(sessions, other, {purpose: 'authentication'}).then(v => {granted = true; return v;});
         const cancel = sessions.dispatch(p, command(op.owner, 'operation.cancel'));
         await running; await delay(10); assert.equal(granted, false);
         task.resolve({}); await delay(10); assert.equal(granted, false);

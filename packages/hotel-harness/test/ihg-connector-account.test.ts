@@ -210,7 +210,6 @@ test('ihgAccountMethods negotiates alone through the real policy for check and f
     const attach = await harness(t, {}, {purpose: 'authentication'});
     let op = await attach.open('authentication', ihgAccountMethods);
     try { await new HotelRecoveryPolicy(op, new IhgAccountDriver({...quick, anchors: attach.anchors()}), undefined).run(async () => 1); } finally { await op.close(); }
-    assert.equal((ihgAccountMethods as readonly string[]).includes('consent.request'), false);
     const login = await harness(t, {account: 'signed-out'}, {purpose: 'authentication'});
     login.pages.onHuman = async () => { login.pages.signInNow(); };
     op = await login.open('authentication', ihgAccountMethods);

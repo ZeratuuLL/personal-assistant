@@ -28,7 +28,6 @@ export class FakeMarriottSite {
     readonly fetches: string[] = [];
     session: () => Json = () => ({status: 200, body: signedIn(consumer)});
     identity: () => Json = () => ({status: 200, body: userDetails(member)});
-    consent: 'confirmed' | 'declined' = 'confirmed';
     onHuman?: () => void;
     private pages: Page[] = [];
     constructor(readonly router: Router) {}
@@ -86,7 +85,6 @@ export class FakeMarriottSite {
             if (new URL(tab.page!.win.location.href).pathname !== '/sign-in.mi') throw Object.assign(new Error('departed'), {code: 'unauthorized-action'});
             this.onHuman?.(); return {ended: 'completed'};
         }
-        if (method === 'consent.request') return {consent: {kind: 'consent', id: randomHex()}, nonce: params.nonce, decision: this.consent};
         if (method === 'private.release') {
             // As the runtime does: the primitives holding the result release it with its stored policy.
             for (const page of this.pages) {

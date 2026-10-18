@@ -344,7 +344,7 @@ export class ConnectorSessions {
         for (const child of Object.values(value)) this.assertHandles(op, child, allowRetained);
     }
     private async execute(op: Operation, c: Command, deadline: number, record: CommandState, yielded: () => void): Promise<Reply> {
-        if (c.method === 'human.wait' || c.method === 'consent.request') {
+        if (c.method === 'human.wait') {
             op.humanDeadline ??= Math.min(op.deadline, Date.now() + bounds.humanWaitMs);
             deadline = Math.min(deadline, op.humanDeadline);
         }

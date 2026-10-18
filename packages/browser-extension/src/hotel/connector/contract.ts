@@ -46,7 +46,7 @@ export const errorSchema = s.union(s.object({code: s.enumeration(errorCodes)}),
 /** No exception message, URL, provider error body or dynamic diagnostic fields. */
 export const ownerSchema = s.object({clientId: s.id, operationId: s.id, epoch: s.id});
 export type OperationOwner = s.Infer<typeof ownerSchema>;
-export const handleKinds = ['tab', 'document', 'node', 'private-url', 'private-result', 'observer', 'retained-resource', 'consent', 'credential-ticket'] as const;
+export const handleKinds = ['tab', 'document', 'node', 'private-url', 'private-result', 'observer', 'retained-resource', 'credential-ticket'] as const;
 export type HandleKind = typeof handleKinds[number];
 export const handleSchema = s.object({kind: s.enumeration(handleKinds), id: s.id});
 export type Handle = s.Infer<typeof handleSchema>;
@@ -99,7 +99,7 @@ const observedTabState = s.schema<s.Infer<typeof observedTabShape>>(v => observe
 const actionResult = s.object({actionId: s.id, effect: s.enumeration(['performed', 'not-performed']), document, observation: s.optional(s.object({before: domResult, after: domResult}))});
 const operationState = s.object({state: s.enumeration(['queued', 'active', 'cancelling', 'settling', 'closed']), deadline: s.timestamp, creationStopped: s.boolean});
 export const inputSchemas = {
-    'operation.open': s.object({provider: providerSchema, purpose: s.enumeration(['search', 'authentication', 'binding']), durationMs: s.optional(s.integer(1, bounds.operationMaxMs)), admissionMs: s.optional(s.integer(1, bounds.admissionMaxMs))}),
+    'operation.open': s.object({provider: providerSchema, purpose: s.enumeration(['search', 'authentication']), durationMs: s.optional(s.integer(1, bounds.operationMaxMs)), admissionMs: s.optional(s.integer(1, bounds.admissionMaxMs))}),
     'operation.resume': s.object({resumeProof: s.digest}),
     'operation.state': empty, 'operation.cancel': empty, 'operation.close': empty,
     'tab.create': s.object({route, href: s.cleanText(8192, 1), intentId: s.id}),
@@ -130,7 +130,6 @@ export const inputSchemas = {
     'private.release': s.object({result: privateResult}),
     'public.click': s.object({...effect, observe: s.optional(s.object({root: node, authority, selectors: s.array(selector, bounds.selectors, 1), ...domLimits, waitMs: s.integer(1, 8000)}))}),
     'public.fill': s.object({...effect, value: s.publicText(160, 1)}),
-    'consent.request': s.object({provider: providerSchema, candidate: privateResult, purpose: s.literal('new-account-binding'), nonce: s.id}),
     'human.wait': s.object({tab, purpose: s.literal('sign-in'), durationMs: s.optional(s.integer(1, bounds.humanWaitMs))}),
     // Ordinary traffic can only reference the privately paired, sealed worker delivery.
     'credentials.submit': s.object({document, ticket: handle('credential-ticket'), actionId: s.id, expiresAt: s.timestamp, recipe: s.enumeration(Object.values(credentialRecipes).map(v => v.id))}),
@@ -154,7 +153,6 @@ export const outputSchemas = {
     'network.observe': s.object({observer: handle('observer'), expiresAt: s.timestamp}),
     'network.read': s.object({facts: s.array(fact, 32), result: s.nullable(privateResult), ...evidence}), 'network.stop': ack,
     'public.click': actionResult, 'public.fill': actionResult,
-    'consent.request': s.object({consent: handle('consent'), nonce: s.id, decision: s.enumeration(['confirmed', 'declined'])}),
     'human.wait': s.object({ended: s.enumeration(['completed', 'closed'])}),
     'credentials.submit': s.object({actionId: s.id, mechanical: s.enumeration(['submitted', 'not-submitted', 'unknown']), receiptId: s.id, stage: s.optional(s.enumeration(submissionStages))}),
 } as const satisfies {[K in Method]: s.Schema<unknown>};
@@ -162,12 +160,12 @@ export type Results<M extends Method> = s.Infer<typeof outputSchemas[M]>;
 export type Params<M extends Method> = s.Infer<typeof inputSchemas[M]>;
 export interface MethodPolicy {capability: string; defaultTimeoutMs: number; maxTimeoutMs: number; maxOutputBytes: number; cancellation: 'stop-read' | 'settle-resources' | 'effect-unknown-after-dispatch'; lane: 'ordinary' | 'credential'; lease: 'site-sequence' | 'exclusive-auth'; errors: typeof errorCodes}
 const effectMethods: readonly Method[] = ['tab.navigate', 'url.navigate', 'document.scroll', 'public.click', 'public.fill', 'credentials.submit'];
-const resourceMethods: readonly Method[] = ['operation.open', 'operation.cancel', 'operation.close', 'tab.create', 'tab.close', 'tab.retain', 'tab.adopt', 'consent.request', 'human.wait', 'network.observe', 'network.stop', 'private.release'];
+const resourceMethods: readonly Method[] = ['operation.open', 'operation.cancel', 'operation.close', 'tab.create', 'tab.close', 'tab.retain', 'tab.adopt', 'human.wait', 'network.observe', 'network.stop', 'private.release'];
 const timeouts: Partial<Record<Method, [number, number]>> = {
     'operation.open': [45000, 120000], 'operation.close': [10000, 30000], 'operation.cancel': [10000, 30000],
     'tab.create': [15000, 30000], 'tab.navigate': [15000, 30000], 'tab.wait': [30000, 60000], 'tab.close': [10000, 30000],
     'document.wait': [10000, 30000], 'sdk.read': [11500, 15000], 'fetch.read': [20000, 70000],
-    'network.observe': [2500, 5000], 'consent.request': [900000, 900000], 'human.wait': [900000, 900000],
+    'network.observe': [2500, 5000], 'human.wait': [900000, 900000],
     'credentials.submit': [15000, 30000], 'public.fill': [5000, 10000], 'public.click': [10000, 15000],
 };
 export const methods = Object.fromEntries((Object.keys(inputSchemas) as Method[]).map(method => [method, {
@@ -175,7 +173,7 @@ export const methods = Object.fromEntries((Object.keys(inputSchemas) as Method[]
     maxOutputBytes: ['document.extract', 'document.snapshot', 'public.click'].includes(method) ? bounds.domExportBytes : ['fetch.read', 'sdk.read', 'private.prove'].includes(method) ? bounds.outboundBytes : 16384,
     cancellation: effectMethods.includes(method) ? 'effect-unknown-after-dispatch' : resourceMethods.includes(method) ? 'settle-resources' : 'stop-read',
     lane: method === 'credentials.submit' ? 'credential' : 'ordinary',
-    lease: ['credentials.submit', 'consent.request', 'human.wait', 'network.observe', 'network.read', 'network.stop'].includes(method) ? 'exclusive-auth' : 'site-sequence', errors: errorCodes,
+    lease: ['credentials.submit', 'human.wait', 'network.observe', 'network.read', 'network.stop'].includes(method) ? 'exclusive-auth' : 'site-sequence', errors: errorCodes,
 }])) as Record<Method, MethodPolicy>;
 export const extendedCapabilities = ['hotels.dom-24000.v1', 'hotels.ihg-offers-4m.v1', 'hotels.tab-observation-budget.v1', 'hotels.tab-unregistered-observation.v1'] as const;
 export const connectorCapabilities = [...Object.values(methods).map(v => v.capability), ...extendedCapabilities];
@@ -321,7 +319,6 @@ export function replyMatchesCommand(value: unknown, command: Command, capture?: 
     if (result.document && params.document && result.document.id !== params.document.id) return false;
     if (result.actionId && result.actionId !== params.actionId) return false;
     if (Object.hasOwn(result, 'complete') && !resultEvidenceValid(result as any)) return false;
-    if (value.method === 'consent.request' && result.nonce !== params.nonce) return false;
     // 2.10.1c: the location fact only answers a request that asked for it; a complete wait stays complete.
     if (result.pageDisposition !== undefined && (params.observeUnregistered !== true || value.method === 'tab.wait' && params.ready === 'complete' && result.ready !== 'complete')) return false;
     if (value.method === 'operation.open' && (result.owner.clientId !== command.owner.clientId || result.owner.operationId !== command.owner.operationId || result.owner.epoch !== command.owner.epoch || result.deadline > command.deadline)) return false;

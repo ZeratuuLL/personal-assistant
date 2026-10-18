@@ -7,8 +7,8 @@ is deliberately absent from the 0.3 worker/build entry point and public CLI rout
 `ConnectorTransport` connects to eight ordinary listeners and one reserved
 credential listener. `ConnectorSessions` owns logical operations independently of
 these sockets. `ConnectorScheduler` admits one sequence per provider site, in FIFO
-order, with concurrent progress on other sites. Authentication and binding use the
-same queue and wait for existing leases to finish. Waiting for a free OS listener
+order, with concurrent progress on other sites. Authentication uses the same queue
+and waits for existing leases to finish. Waiting for a free OS listener
 is bounded by the CLI admission deadline; site admission fairness starts once the
 connector receives the operation. No file lock is acquired or held here.
 

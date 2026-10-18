@@ -47,7 +47,6 @@ for (const source of ['hilton', 'ihg', 'marriott'] as const) for (const fault of
             }
             assert.equal(invocation, 1);
             assert.ok(authAttemptState.readAuthAttempt(f.directory, source, f.profile), 'no outcome clears the record');
-            assert.equal(f.events.includes('consent.request'), false);
         } finally {await op.close(true);}
     });
 

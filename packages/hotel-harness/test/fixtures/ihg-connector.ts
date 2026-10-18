@@ -8,7 +8,7 @@ import type {RetainedReference} from '../../src/connector/operation.js';
 
 // Source-shaped IHG pages and provider responses over the real HotelPrimitives (JSDOM
 // documents, serialized injections, projection and policy). No browser, network,
-// credential or device state is touched. tab.*, human.wait and consent.request are
+// credential or device state is touched. tab.* and human.wait are
 // modelled here; R-compose implements them in the real worker.
 export const uid = 'SYNTHETIC_UID_0001', salt = 'a'.repeat(64);
 export const owner = {clientId: '1'.repeat(32), operationId: '2'.repeat(32), epoch: '3'.repeat(32)} satisfies OperationOwner;
@@ -101,7 +101,6 @@ export class IhgFixtureOperation implements IhgAccountOperation {
     waitDefaultMs: number = methods['tab.wait'].defaultTimeoutMs;
     onHuman?: (tab: Handle) => Promise<void>;
     humanShown = 0;
-    consent: 'confirmed' | 'declined' = 'confirmed';
     /** The user finishes signing in (the next account read sees the session). */
     signInNow() { this.signedIn = true; }
     private readonly tabs = new Map<string, TabEntry>();
@@ -222,7 +221,6 @@ export class IhgFixtureOperation implements IhgAccountOperation {
             this.anchor.claimed = true; this.anchor.operation = this.operation;
             return this.state(this.anchor.id, entry) as any;
         }
-        if (method === 'consent.request') return {nonce: p.nonce, decision: this.consent, consent: {kind: 'consent', id: randomHex()}} as any;
         if (method === 'human.wait') {
             // The real lifecycle presents a sign-in tab only on the ihg.home route.
             const shown = this.tabs.get(p.tab.id);
