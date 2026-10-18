@@ -259,3 +259,43 @@ test('seam: the outer step work retires at the fixed end whatever it awaits; a b
     assert.throws(() => page.bind(op).adopt(), (caught: unknown) => caught instanceof HotelError && caught.code === 'ACCESS_DENIED', 'no method runs on a stopped guard');
     assert.equal(s.seen.length, 1);
 });
+
+// ---- Round-3 review (run/page-guard-r/verdict-3.md) ----
+
+test('round 3 finding 1: a held IHG adoption never dispatches after page retirement even when the wall clock rolls back', async t => {
+    shortPages(t, 100);
+    const f = await localFixture(t, 'ihg'), op = await f.open();
+    const real = Date.now.bind(Date);
+    let rolledBack = false;
+    // While adoption's pre-call revalidation is held, the wall clock rolls back 10 s; the monotonic clock keeps running.
+    const hold = holdRevalidation(f, () => true);
+    const revalidate = f.state.revalidate;
+    f.state.revalidate = (async (expected: never, admission?: never) => { if (!rolledBack) { rolledBack = true; t.mock.method(Date, 'now', () => real() - 10000); } return revalidate(expected, admission); }) as typeof f.state.revalidate;
+    try {
+        const reference = {installationId: op.installationId, epoch: randomHex(), provider: 'ihg', purpose: 'ihg-anchor', resource: {kind: 'retained-resource', id: randomHex()}} as const;
+        const anchors = {read: () => reference, write() {}, clear() {}} as unknown as IhgAnchorStore;
+        const page = new PageGuard({kind: 'initial-proof', provider: 'ihg', operationEnd: op.deadline});
+        const error = await Promise.race([withPage(page, () => new IhgAccountDriver({anchors, pause: async () => {}}).prove(op, salt)).then(() => undefined, (caught: unknown) => caught), sleep(1500).then(() => 'pending' as const)]);
+        assert.ok(timedOut(error), String(error));
+        assert.equal(rolledBack, true); assert.equal(hold.heldOnce(), true);
+        assert.equal(f.events.includes('tab.adopt'), false, 'nothing dispatched before the end');
+        hold.release();
+        await sleep(150);
+        assert.equal(page.state, 'stopped');
+        assert.equal(f.events.includes('tab.adopt'), false, 'the released continuation dispatched nothing after retirement, despite the rolled-back wall clock');
+    } finally { hold.release(); t.mock.restoreAll(); await op.close(true); }
+});
+
+test('round 3 finding 2: a Marriott identity read refused for its origin is terminal, never a completed context change or human-selection authority', async t => {
+    const f = await marriottEngineFixture(t, href => new URL(href).pathname === '/sign-in.mi' ? {html: signIn} : {html: home});
+    const dispatch = f.site.dispatch.bind(f.site);
+    let refused = false;
+    // The first identity read is refused by the connector's origin authority check; every later observation is authenticated.
+    f.site.dispatch = async (method, params) => { if (method === 'fetch.read' && !refused) { refused = true; throw Object.assign(new Error('origin'), {code: 'unauthorized-origin'}); } return dispatch(method, params); };
+    const invocation = new InvocationAuth();
+    const result = await marriottCheck(f, invocation);
+    assert.equal(refused, true);
+    assert.equal(result, 'SITE_CHANGED');
+    assert.equal(f.site.calls.some(c => c.method === 'human.wait'), false, 'no human layer over an authority failure');
+    assert.equal(invocation.takeHuman(), true, 'the human slot was never consumed');
+});

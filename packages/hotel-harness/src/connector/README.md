@@ -101,7 +101,11 @@ absence. The seam enforces four further rules so no provider path can relax them
 (an evidence read, `tab.state` or `tab.wait`) refused for a terminal reason (network, authority,
 ownership, access, effect uncertainty, cleanup, cancellation or the operation's own end) forbids
 completing the step: it stops with that failure, never a completed unknown or a human-selection
-authority (Marriott's `fetch` also throws `NETWORK_ERROR` itself). A counted candidate is declared
+authority (Marriott's `fetch` also throws `NETWORK_ERROR` and, for an origin refusal of a required
+account read, `SITE_CHANGED` itself: that refusal is the connector's authority check failing, not a 4c
+landing fact; the seam keeps `unauthorized-origin` out of its terminal list only because IHG's
+accepted results settling treats a page-pin origin refusal during navigation as a narrower
+already-authorized inconclusive read). A counted candidate is declared
 with `counted(document, work)` (IHG's first classified account read, authenticated or signed-out;
 the first ready sign-in form of Hilton and Marriott credential preparation): while `work` runs,
 every tab observation must show that document at interactive-or-better readiness and no read may be

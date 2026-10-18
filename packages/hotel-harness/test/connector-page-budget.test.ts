@@ -195,7 +195,14 @@ test('the call seam sends the fixed end, clamps a caller timeout, and leaves cle
     await assert.rejects(page.call(op, 'tab.state', {} as never), timedOut);
     await page.call(op, 'private.release', {result} as never);
     assert.deepEqual(seen.map(entry => entry.method), ['tab.state', 'private.release'], 'nothing is dispatched after the end except cleanup');
-    assert.deepEqual(seen[0]!.options, {timeoutMs: 1500, end: page.end});
+    const sent = seen[0]!.options as {timeoutMs?: number; end?: number; retired?: () => boolean};
+    assert.deepEqual([sent.timeoutMs, sent.end], [1500, page.end]);
+    // The guard's own retirement travels with the request for the dispatch point: it reads the monotonic
+    // end, so the wall clock cannot be rolled back past it.
+    assert.equal(typeof sent.retired, 'function');
+    assert.equal(sent.retired!(), true, 'retired at the end');
+    clock.rollback(60000);
+    assert.equal(sent.retired!(), true, 'a wall rollback cannot un-retire it');
 });
 
 test('records are closed, bounded and value-free', async t => {

@@ -74,7 +74,10 @@ const restrictive = (value: unknown): boolean => {
  * satisfy it. `end` is the absolute request end (LocalHotelOperation sends it as the command
  * deadline); an operation that ignores it is still bounded by the guard's own race. */
 export interface PageCallTarget {
-    call<M extends Method>(method: M, params: Params<M>, options?: {timeoutMs?: number; end?: number}): Promise<Results<M>>;
+    /** `end`: the absolute request end. `retired`: the guard's own retirement (its stopped state or
+     * its monotonic end), for the operation to consult at its actual dispatch point after any
+     * asynchronous pre-call validation; a wall-clock rollback cannot pass it. */
+    call<M extends Method>(method: M, params: Params<M>, options?: {timeoutMs?: number; end?: number; retired?: () => boolean}): Promise<Results<M>>;
     /** The operation's own cancellation and original deadline, checked around every call. */
     readonly signal?: AbortSignal;
     remaining?(): number;
@@ -293,7 +296,7 @@ export class PageGuard {
             return attempt;
         };
         try {
-            const request = op.call(method, params, {...timeoutMs === undefined ? {} : {timeoutMs}, end: this.end});
+            const request = op.call(method, params, {...timeoutMs === undefined ? {} : {timeoutMs}, end: this.end, retired: () => this.state !== 'open' || this.expired()});
             const value = await this.race(request, late => { void release(late); });
             try { operationLive(op); } catch (error) { await release(value); throw error; }
             if (this.state !== 'open' || this.expired()) {

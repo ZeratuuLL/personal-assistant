@@ -200,7 +200,7 @@ export class LocalHotelOperation {
     /** `end` (contract 4b): the page step's fixed absolute end. It is sent as this command's request
      * deadline, capped by the operation's own, so the connector retires the command there; it never
      * renews or extends either deadline. */
-    async call<M extends Method>(method: M, params: Params<M>, options: {timeoutMs?: number; capture?: CapturedObservationPolicy; end?: number} = {}): Promise<Results<M>> {
+    async call<M extends Method>(method: M, params: Params<M>, options: {timeoutMs?: number; capture?: CapturedObservationPolicy; end?: number; retired?: () => boolean} = {}): Promise<Results<M>> {
         // A method outside the negotiated list (account confirmation included) fails locally.
         if (!this.hello.requiredCapabilities.includes(methods[method].capability)) throw new ConnectorError('update-required');
         if (method === 'credentials.submit') throw new ConnectorError('unauthorized-action'); // N5 reserved lane only.
@@ -208,12 +208,13 @@ export class LocalHotelOperation {
         if (method.startsWith('operation.') && method !== 'operation.state') throw new ConnectorError('unauthorized-action');
         if (method === 'tab.create' && this.retainedUnresolved) throw new ConnectorError('retained-resource-unresolved');
         this.issued++;
-        const {end, ...rest} = options;
+        const {end, retired, ...rest} = options;
         if (end !== undefined && !Number.isSafeInteger(end)) throw new ConnectorError('invalid-input');
         return this.remote(method, () => {
-            // Checked at the dispatch point itself, after the pre-call revalidation: a continuation held
-            // there finds the end passed and dispatches nothing (contract 4b: no late action).
-            if (end !== undefined && Date.now() >= end) throw new ConnectorError('timeout');
+            // Checked at the dispatch point itself, after the pre-call revalidation, with the page guard's
+            // own retirement and monotonic end (`retired`), never the wall clock alone: a continuation held
+            // there dispatches nothing after the end, even across a wall-clock rollback (contract 4b).
+            if (retired?.() || end !== undefined && Date.now() >= end) throw new ConnectorError('timeout');
             return this.client.call(end === undefined ? this.referenceValue : {owner: this.referenceValue.owner, deadline: Math.min(end, this.referenceValue.deadline)}, method, params, rest);
         });
     }

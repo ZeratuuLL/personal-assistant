@@ -21,7 +21,9 @@ type Session = {kind: 'ok'; observation: Observation} | {kind: 'signed-out' | 'u
 type LoginSample = DocumentHandle | null | 'context-changed' | 'failed';
 export type MarriottSignedOutReason = 'page-login' | 'identity-401' | 'session';
 const fact = (observation: Observation, id: string) => observation.facts.find(value => value.id === id)?.value;
-const contextCodes = ['document-changed', 'unauthorized-origin', 'stale-handle'];
+/** A changed context of the owned tab. An origin refusal (`unauthorized-origin`) is not one: it is the
+ * connector's authority check failing, never a positive 4c landing fact, so it stays terminal. */
+const contextCodes = ['document-changed', 'stale-handle'];
 type ObserverHandle = Handle & {kind: 'observer'};
 /** A restrictive sign-in notice is a stop, never optional-form absence (the page seam has already
  * set the saved veto): a challenge is the completed human-required outcome, a refusal is terminal. */
@@ -345,8 +347,10 @@ export class MarriottAccountDriver implements AccountDriver {
         catch (error) {
             if (!(error instanceof ConnectorError)) throw error;
             if (contextCodes.includes(error.code)) return {kind: 'context-changed'};
-            // A network failure keeps its terminal meaning (contract 4b): never a completed unknown.
+            // A network failure or an origin authority refusal of a required read keeps its terminal
+            // meaning (contract 4b): never a completed unknown or context change.
             if (error.code === 'network-error') throw new HotelError('NETWORK_ERROR');
+            if (error.code === 'unauthorized-origin') throw new HotelError('SITE_CHANGED');
             if (['oversized', 'redirect-refused', 'internal-error', 'incomplete'].includes(error.code)) return {kind: 'unavailable'};
             throw error;
         }
