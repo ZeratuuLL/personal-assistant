@@ -39,6 +39,15 @@ const balanced = (h: Transport) => {
     const delivered = h.calls.filter(call => (call.method === 'sdk.read' || call.method === 'fetch.read') && !call.code).length;
     assert.equal(h.calls.filter(call => call.method === 'private.release' && !call.code).length, delivered, 'every delivered result was released');
 };
+/** A result the fixture delivers only after the step retired still gets its release attempt, a little
+ * later: wait (bounded) until the delivered and released counts meet before `balanced` asserts them. */
+const settledReleases = async (h: Transport, ms = 2000): Promise<void> => {
+    const count = (method: (name: string) => boolean) => h.calls.filter(call => method(call.method) && !call.code).length;
+    for (const until = Date.now() + ms; Date.now() < until;) {
+        if (count(name => name === 'sdk.read' || name === 'fetch.read') === count(name => name === 'private.release')) return;
+        await new Promise<void>(resolve => setTimeout(resolve, 10));
+    }
+};
 /** Every page call carried a positive timeout that ends no later than `end` (plus scheduling slack). */
 const bounded = (h: Transport, end: number, from = 0) => {
     for (const call of h.calls.slice(from)) {
@@ -217,6 +226,7 @@ test('deadlines: a page that never answers ends at the fixed page end, with ever
     assert.ok(Date.now() - started < 3000 + 1000, 'ended at the page end');
     bounded(h, started + 3000);
     assert.match(driver.trace.step()!, /^hilton-account-initial-expired-/);
+    await settledReleases(h);
     balanced(h);
 });
 test('deadlines: a held SDK read is retired at the page end; delivered results are released', async t => {

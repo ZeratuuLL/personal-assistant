@@ -196,7 +196,10 @@ test('a pending proof that polls past the 64-capture budget releases each inspec
         driver: () => driver = new HiltonAccountDriver({pause: async ms => { c.skip(ms); }})}).then(() => undefined, caught => labelHiltonAccountError(caught, driver?.trace) as HotelError);
     assert.equal(error?.code, 'HOTEL_PAGE_TIMEOUT');
     assert.equal(error!.step, 'page-initial-proof-usable-timeout');
-    assert.match(driver!.trace.step()!, /^hilton-account-initial-expired-stage-sdk-missing(?:-app-shell)?-document-complete-polls-\d+$/, 'the driver trace keeps the last stage');
+    // The expired label keeps the last stage. Whether it also names a read is timing-dependent: a read
+    // whose pre-call revalidation carries the clock past the page end is refused at its dispatch point
+    // (`timeout`), and the trace keeps that method and code in the expiry. The outcome above is the same.
+    assert.match(driver!.trace.step()!, /^hilton-account-initial-expired(?:-at-sdk-read-code-timeout)?-stage-sdk-missing(?:-app-shell)?-document-complete-polls-\d+$/, 'the driver trace keeps the last stage');
     assert.ok(reads > 64, `${reads} reads`);
     assert.ok(peak <= 3, `at most one inspection's captures were held (${peak})`);
     assert.equal(h.pages.budget.captures.size, 0);
