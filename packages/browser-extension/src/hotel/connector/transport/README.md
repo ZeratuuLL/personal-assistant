@@ -37,7 +37,8 @@ further effect of that operation, on any tab or dispatch path (N3 actions, N2
 `tab.navigate`, credential submission), is refused with `effect-unknown`. Until
 the uncertain action's actual work settles (its executor task and every raw Chrome
 injection it started, reported through `ExecutionContext.physical`), other
-commands are refused too, except the local `private.release` and `private.prove`.
+commands wait for it within their own deadline, except the local `private.release`
+and `private.prove`.
 
 Command retirement (contract 5a). A command's logical lifetime ends at its fixed
 deadline (the request end the client sends), whole-operation cancellation or

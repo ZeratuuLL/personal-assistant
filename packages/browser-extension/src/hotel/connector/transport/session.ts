@@ -49,9 +49,10 @@ interface Operation {
     work: Set<Promise<unknown>>; serial: Promise<unknown>;
     /** Actual credential-submission tasks: owned-tab closure never discharges them (contract 5a). */
     credentials: Set<Promise<unknown>>;
-    /** Uncertain actions whose actual work (executor task and raw Chrome work) has not settled.
-     * While any remains, later non-local commands are refused (the operation fence). */
-    unsettled: number; cleanup?: Promise<boolean>; attempt?: Promise<boolean>; cleanupComplete: boolean;
+    /** Once an action is uncertain: the actual settlement (executor task and raw Chrome work) of
+     * every uncertain action. Later non-local commands wait for it within their own deadline
+     * (the operation fence); never rejects. */
+    uncertain?: Promise<unknown>; cleanup?: Promise<boolean>; attempt?: Promise<boolean>; cleanupComplete: boolean;
     publicBytes: number; privateBytes: number; captureBytes: number; unknown: boolean; effects: boolean;
     humanDeadline?: number;
 }
@@ -180,7 +181,7 @@ export class ConnectorSessions {
         // dispatched); the tail does not join a retired read's raw execution (the pending-work
         // registry op.work is separate). A dispatched action whose outcome is unknown keeps
         // its existing operation fence: further effects are refused, and later non-local
-        // commands are refused until its actual Chrome work settles (op.unsettled). Every wait
+        // commands start only after its actual Chrome work settles (op.uncertain). Every wait
         // for a turn is bounded by the waiting command's own deadline and the operation
         // signal: a queued command retires without dispatch.
         const predecessors = selected.serial;
@@ -194,8 +195,8 @@ export class ConnectorSessions {
                 await selected.admitted;
                 if (selected.controller.signal.aborted) throw new ConnectorError('cancelled');
                 if (c.method === 'operation.open') return successReply(c, {owner: selected.owner, resumeProof: selected.proof, deadline: selected.deadline});
-                // Local release/proof never depend on renderer work.
-                if (selected.unsettled && !local) throw new ConnectorError('effect-unknown');
+                // Local release/proof never wait for renderer work; a further effect is refused instead.
+                if (selected.uncertain && !effect && !local) await this.turn(selected.uncertain, validation.deadline, selected.controller.signal);
                 return await this.execute(selected, c, validation.deadline, yielded);
             } catch (error) { return errorReply(c, fixedFailure(error)); }
         };
@@ -216,7 +217,7 @@ export class ConnectorSessions {
         entry.pending = delivery;
         // A retired or uncertain result may be returned before browser execution settles.
         // Physical exclusion stays with the executor's per-tab fences, the settlement registry
-        // (op.work) and the uncertain-action fence (op.unsettled, set before this reply is
+        // (op.work) and the uncertain-action fence (op.uncertain, set before this reply is
         // delivered); the logical tail only orders command starts.
         selected.serial = Promise.all([predecessors, Promise.race([delivery, yieldPoint])]).then(() => {}, () => {});
         return delivery;
@@ -249,7 +250,7 @@ export class ConnectorSessions {
         const controller = new AbortController();
         const op: Operation = {owner: {...c.owner}, provider: p.provider, purpose: p.purpose, deadline, proof: randomHex(32), peers: new Map([[peer.lane, peer.id]]),
             state: 'queued', controller, admitted: Promise.resolve(), leased: false, timer: setTimeout(() => { void this.finish(op, Date.now() + bounds.cleanupDefaultMs); }, Math.max(1, deadline - now)),
-            records: new Map(), actions: new Map(), handles: new Map(), captures: new Map(), work: new Set(), credentials: new Set(), unsettled: 0, serial: Promise.resolve(), cleanupComplete: false, publicBytes: 0, privateBytes: 0, captureBytes: 0, unknown: false, effects: false};
+            records: new Map(), actions: new Map(), handles: new Map(), captures: new Map(), work: new Set(), credentials: new Set(), serial: Promise.resolve(), cleanupComplete: false, publicBytes: 0, privateBytes: 0, captureBytes: 0, unknown: false, effects: false};
         this.operations.set(operationKey(c.owner), op);
         this.seen.add(operationKey(c.owner));
         const admissionDeadline = Math.min(validation.deadline, now + (p.admissionMs ?? bounds.admissionDefaultMs));
@@ -355,13 +356,7 @@ export class ConnectorSessions {
         });
         op.work.add(task); void task.finally(() => op.work.delete(task)).catch(() => {});
         if (c.method === 'credentials.submit') { op.credentials.add(task); void task.finally(() => op.credentials.delete(task)).catch(() => {}); }
-        let poisoned = false;
-        const poison = () => {
-            op.unknown = true;
-            if (poisoned) return;
-            poisoned = true; op.unsettled++;
-            void Promise.allSettled([task, ...physical]).then(() => { op.unsettled--; });
-        };
+        const poison = () => { op.unknown = true; op.uncertain = Promise.allSettled([op.uncertain, task, ...physical]); };
         try {
             const result = await Promise.race([task, interruption]);
             // A delayed timer never permits late success: retire it here, and abort its signal

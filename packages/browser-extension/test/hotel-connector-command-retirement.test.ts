@@ -253,7 +253,10 @@ test('5a an uncertain public effect stays effect-unknown: closure cannot erase i
     assert.equal(f.clicks.get(tabA), 1, 'dispatched once');
     // The action's identity is consumed and the operation stays poisoned for further work.
     await assert.rejects(f.client.call(reference, 'public.click', {document: a.document, node, authority: 'marriott.find-hotels', actionId, guards: []}, {timeoutMs: 400}), {code: 'effect-unknown'});
-    await assert.rejects(f.client.call(reference, 'document.probe', probe(b.document)), {code: 'effect-unknown'});
+    // Later reads wait for the click's actual settlement (the operation fence), then refuse.
+    const scripts = f.chrome.scripts.length;
+    await assert.rejects(f.client.call(reference, 'document.probe', probe(b.document), {timeoutMs: 300}), {code: 'timeout'});
+    assert.equal(f.chrome.scripts.length, scripts, 'nothing ran beside the held click');
     assert.deepEqual(await f.client.call(reference, 'operation.cancel', {}, {timeoutMs: 3000}), {cancelled: true, effects: 'unknown', cleanup: 'complete'});
     f.gate.deliver();
     await inertAfterClose(f, reference.owner.operationId);
