@@ -79,21 +79,3 @@ export interface SubmissionReceipt {
     workerStatus: 'failed';
     signature: string;
 }
-export interface BridgeChallenge {
-    version: 1;
-    listenerSlot: number;
-    clientId: string;
-    connectorNonce: string;
-    clientNonce: string;
-    transcriptDigest: string;
-    proof: string; // HMAC of the domain-separated transcript; never the device token.
-}
-export interface ConnectorDiscoverySidecar {
-    version: 1;
-    installationId: string;
-    release: string;
-    build: string;
-    ordinaryListeners: readonly {slot: number; port: number}[]; // exactly eight, loopback only
-    credentialListener: {port: number};
-    // Deliberately excludes endpoint pins and the unchanged v2 port/token record.
-}

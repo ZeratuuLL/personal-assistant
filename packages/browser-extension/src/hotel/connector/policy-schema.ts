@@ -20,9 +20,6 @@ export interface AuthorityClass {
     readonly reacquisition: 'never' | 'marriott-destination-before-first-write-once' | 'marriott-named-room-read-only';
     readonly fill?: 'native-setter-input-focus-once';
 }
-export function authorityAllows(rule: AuthorityClass, facts: Readonly<Record<string, boolean>>, exclusions_: Readonly<Record<string, boolean>>, intent: 'text' | 'attributes' | 'node' | 'echo' | 'click' | 'fill' | 'scroll'): boolean {
-    return rule.predicates.length > 0 && rule.predicates.every(p => facts[p] === true) && exclusions.every(p => rule.exclusions.includes(p) && exclusions_[p] === false) && [...rule.reads, ...rule.actions].includes(intent);
-}
 export const pathSchema = s.array(s.union(s.text(96, 1, /^[A-Za-z_][A-Za-z_0-9-]*$/), s.integer(0, 23999)), 32, 1);
 export type DataPath = s.Infer<typeof pathSchema>;
 export interface Projection {
@@ -83,15 +80,6 @@ export interface EndpointClass {
     readonly projection: Projection;
     readonly identities: readonly string[];
     readonly facts: readonly string[];
-}
-export function validEndpointRequest(rule: EndpointClass, request: {pageOrigin: string; url: string; method: string; credentials: string; redirect: string; input: unknown}): boolean {
-    try {
-        const u = new URL(request.url);
-        return rule.mode === 'fetch' && request.pageOrigin === rule.pageOrigin && u.origin === rule.origin && u.pathname === rule.path && !u.username && !u.password && !u.hash && u.href.length <= 8192 &&
-            request.method === rule.method && request.credentials === rule.credentials && request.redirect === 'error' &&
-            [...u.searchParams.keys()].every(k => rule.queryKeys.includes(k) && u.searchParams.getAll(k).length === 1) &&
-            Object.entries(rule.fixedQuery).every(([k, v]) => u.searchParams.get(k) === v) && rule.input.check(request.input);
-    } catch { return false; }
 }
 
 /** Value-free shapes can name only registered paths or their ancestors, never

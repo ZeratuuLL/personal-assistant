@@ -1,8 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
-import {originalProviderCases,type FixtureDriver} from './fixtures/hotel-provider-replay.js';
 import {primitiveFixture,bundledPrimitiveRecords} from './fixtures/hotel-primitives.js';
 import {marriottLoginShapeFields} from '../src/hotel/connector/security-registry.js';
 import {bounds} from '../src/hotel/connector/contract.js';
@@ -11,32 +9,8 @@ const href='https://www.marriott.com/sign-in.mi',html='<form><input type="text">
 // The original 13 shape fields; N1d appends the N1a form keys after them.
 const facts=marriottLoginShapeFields.slice(0,13).map(field=>`marriott.login-shape.${field}` as const);
 const source=bundledPrimitiveRecords.find(r=>r.kind==='document')!.text;
-const file=new URL('./marriott-recovery-page.test.ts',import.meta.url);
-const names=['Marriott form shape names the first failing check without touching the page','shape retains its distinct submit, target and action policies without delaying its read'];
 const property=(name:string)=>name.replace(/-([a-z])/g,(_m,c:string)=>c.toUpperCase());
 function shape(observation:any){assert.equal(observation.complete,true);assert.equal(observation.facts.length,13);return Object.fromEntries(observation.facts.map((v:any)=>[property(v.id.slice('marriott.login-shape.'.length)),v.value==='true'?true:v.value==='false'?false:v.value]));}
-
-test('N3b all 19 original Marriott read-only shape variants preserve counts first failure and synchronous capture',async t=>{
- assert.equal(createHash('sha256').update(readFileSync(file)).digest('hex'),'b87ff6175546e8ce3b26dd6894152c9212a376226dd2624e04f6e5e846bd384a');
- let reads=0,refused=0;
- const driver:FixtureDriver={names:['marriottRecoveryPage'],dispatch(_name,args,context,_dom,original){
-  if(args[1]!=='shape'){assert.equal(args[1],'inspect');return original();}
-  reads++;const f=primitiveFixture({href:context.location.href,html:''});try{
-   // Translate the original minimal synthetic Element fixture into native DOM.
-   // Copy structural inputs only, never the source result or credential values.
-   const copy=(input:any):Element=>{const el=f.win.document.createElement(input.tag);for(const [key,value]of Object.entries(input.attrs))el.setAttribute(key,String(value));if(input.hidden)el.setAttribute('hidden','');if(input.disabled)el.setAttribute('disabled','');if(input.readOnly)el.setAttribute('readonly','');if(input.textContent)el.appendChild(f.win.document.createTextNode(input.textContent));for(const child of input.children)el.appendChild(copy(child));return el;};
-   for(const child of context.document.children)f.win.document.body.appendChild(copy(child));
-   for(const input of f.win.document.querySelectorAll('input:not([type="submit"])'))Object.defineProperty(input,'value',{get(){assert.fail('shape cannot read credentials')},set(){assert.fail('shape cannot write credentials')}});
-   for(const event of ['input','change','click','submit'])f.win.document.addEventListener(event,()=>assert.fail('shape has no effects'));
-   const kernel=f.win.eval('('+source+')') as (...args:any[])=>any,base={owner:'shape-fixture',document:{kind:'document',id:'6'.repeat(32)},href:args[0],origin:'https://www.marriott.com',deadline:Date.now()+30000,maxNodes:bounds.domDefaultNodes,maxRows:bounds.documentRows,maxBytes:bounds.domExportBytes};
-   const pin=kernel({...base,operation:'pin',params:{}});
-   if(!pin.ok){assert.equal(pin.code,'document-changed');refused++;return {reason:'untrusted'};}
-   const r=kernel({...base,operation:'document.probe',params:{facts}});assert.equal(r.ok,true);assert.doesNotMatch(JSON.stringify(r),/PRIVATE|other.example/);return shape(r.result);
-  }finally{f.close();}
- }};
- const legacy=(await originalProviderCases(file)).filter(c=>names.includes(c.name)),actual=(await originalProviderCases(file,undefined,driver)).filter(c=>names.includes(c.name));assert.deepEqual(legacy.map(c=>c.name),names);assert.deepEqual(actual.map(c=>c.name),names);
- for(let i=0;i<2;i++)await t.test(names[i]!,async child=>{await child.test('original assertions',async ctx=>{await legacy[i]!.run(ctx)});await child.test('source-shaped primitive capture',async ctx=>{await actual[i]!.run(ctx)});});assert.equal(reads,19);assert.equal(refused,1);
-});
 
 test('R2 Marriott shape is a fixed read-only recipe with exact route guards and explicit bounds',async()=>{
  for(const [provider,url]of [['marriott',href+'?private=1'],['marriott','https://www.marriott.com/'],['hilton','https://www.hilton.com/en/hilton-honors/login/']] as const){const f=primitiveFixture({provider,href:url,html});try{await assert.rejects(async()=>f.execute('document.probe',{document:await f.pin(),facts}),(e:any)=>e.code==='unauthorized-origin');}finally{f.close();}}

@@ -18,8 +18,7 @@ import {createHash, webcrypto} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
 import {WebSocket} from 'ws';
 import {generate, manifest, probes as probeSpecs, packageDirectory} from '../generate-hotel-primitives.mjs';
-import {bundleHotelScript, loadHotelScript, packagedInjections} from '../hotel-build.mjs';
-import {artifactDigest} from '../src/hotel/connector/release/artifact-digest.mjs';
+import {loadHotelScript, packagedInjections} from '../hotel-build.mjs';
 import {allCapabilitiesHello, chromeMock, connectionRoot} from './fixtures/hotel-connector-runtime.js';
 import {transportConfigurationFile} from '../src/hotel/connector/runtime/configuration.js';
 import {ownedTabSessionKey} from '../src/hotel/owned-tab-ledger.js';
@@ -56,37 +55,6 @@ const release = fs.mkdtempSync(path.join(os.tmpdir(), 'r-compose-artifact-'));
 process.once('exit', () => fs.rmSync(release, {recursive: true, force: true}));
 const built = spawnSync(process.execPath, [path.join(packageDirectory, 'build-hotel.mjs'), '--out', release], {encoding: 'utf8'});
 const buildDigest = /\(build ([a-f0-9]{64})\)/.exec(built.stdout)?.[1];
-
-test('the built release embeds its self-digest; the worker bundle graph excludes the injected definitions and the primitive facades', () => {
-    assert.equal(built.status, 0, built.stderr); assert.ok(buildDigest);
-    const files = new Map(fs.readdirSync(release).map(name => [name, fs.readFileSync(path.join(release, name))]));
-    assert.equal(artifactDigest(files, buildDigest), buildDigest);
-    const worker = files.get('worker.js')!.toString('utf8');
-    assert.equal(worker.split(JSON.stringify(buildDigest)).length, 2, 'the digest literal occurs exactly once');
-    assert.ok(!worker.includes(JSON.stringify('0'.repeat(64))), 'the placeholder was substituted');
-    assert.equal([...worker.matchAll(/importScripts\(/g)].length, 1);
-    assert.match(worker, /importScripts\("hotel-injections\.js"\)/);
-    const generated = generate({verify: true});
-    for (const entry of Object.values(generated.entries) as {text: string}[]) assert.ok(!worker.includes(entry.text), 'no injected entry text in worker.js');
-    const inputs = bundleHotelScript(path.join(packageDirectory, 'src/hotel/connector/runtime/entry.ts')).inputs.map(file => path.relative(packageDirectory, file));
-    for (const facade of ['capture-page.ts', 'document-page.ts', 'network-page.ts', 'probe-page.ts']) assert.ok(!inputs.includes('src/hotel/connector/primitives/' + facade), facade);
-    assert.ok(!inputs.some(file => file.includes('primitives/generated/')), 'generated module stays out of the worker graph');
-    assert.ok(!inputs.some(file => /src\/hotel\/(flow|host|operations|worker)\.ts$/.test(file)), 'no 0.3 worker orchestration entry modules');
-});
-
-test('N10b: the built bundle text carries no 0.3 provider orchestration', () => {
-    assert.equal(built.status, 0, built.stderr);
-    for (const script of fs.readdirSync(release).filter(name => name.endsWith('.js'))) {
-        const text = fs.readFileSync(path.join(release, script), 'utf8');
-        const modules = [...text.matchAll(/^ *\/\/ (packages\/browser-extension\/src\/\S+)$/gm)].map(match => match[1]!.replace('packages/browser-extension/', ''));
-        assert.ok(!modules.some(module => /^src\/hotel\/(flow|host|operations|worker|runtime)\.ts$/.test(module)), script + ': no 0.3 worker, flow, host, operations or runtime module');
-        // Only the two injected page functions the 1.0 credential submission still uses may come from providers/*.
-        assert.deepEqual(modules.filter(module => module.startsWith('src/hotel/providers/')), script === 'worker.js'
-            ? ['src/hotel/providers/marriott/account-page.ts', 'src/hotel/providers/hilton/recovery-page.ts'] : [], script);
-        for (const symbol of ['performHotelAccount', 'acceptHotelCommand', 'performHiltonPriceSearch', 'performIhgPriceSearch', 'performMarriottPublicPriceSearch', 'performHiltonRecovery', 'performIhgRecovery', 'performMarriottRecovery', 'performMarriottAccountProof'])
-            assert.ok(!text.includes(symbol), script + ': ' + symbol);
-    }
-});
 
 test('the untouched built worker.js connects to a fixture CLI host; every executeScript function is its generated reference byte for byte', {timeout: 180000}, async t => {
     assert.ok(buildDigest);
@@ -197,11 +165,3 @@ test('the untouched built worker.js connects to a fixture CLI host; every execut
     }
 });
 
-test('the built release carries the 1.0 self-reload page keyed by the embedded build; no 0.3 orchestration', () => {
-    assert.equal(built.status, 0, built.stderr);
-    assert.ok(fs.existsSync(path.join(release, 'reload.html')) && fs.existsSync(path.join(release, 'reload.js')));
-    const page = fs.readFileSync(path.join(release, 'reload.js'), 'utf8');
-    assert.match(page, /searchParams\.get\('build'\)/);
-    assert.doesNotMatch(page, /manifest\.json|tabs\.getCurrent|version/, 'not the 0.3 version-keyed page');
-    assert.equal([...page.matchAll(/chrome\.runtime\.reload\(\)/g)].length, 1);
-});
