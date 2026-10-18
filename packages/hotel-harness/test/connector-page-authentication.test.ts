@@ -20,7 +20,6 @@ import {fastTiming, marriottEngineFixture, member as marriottMember, userDetails
 import {localFixture} from './fixtures/connector-operation.js';
 import {FixtureOperation, salt} from './fixtures/hilton-connector.js';
 import {IhgFixtureOperation} from './fixtures/ihg-connector.js';
-import {freePort, processHolder} from './fixtures/credential-admission.js';
 import {pageClock, shortPages} from './fixtures/page-guard.js';
 
 type Fixture = Awaited<ReturnType<typeof localFixture>>;
@@ -33,7 +32,7 @@ const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, m
 /** A sealed-channel double: one dispatch (optionally slow), then a signed receipt with the given mechanics. */
 function sealed(f: Fixture, options: {dispatchMs?: number; prepare?: () => Promise<void>; onDispatch?: () => void} = {}) {
     let receipt: unknown, taken = false, invokes = 0;
-    const access: ReceiptAccess = {workerKeyId: 'worker', connectorKeyId: 'connector', verify: async () => true, async take() { if (taken) return undefined; taken = true; return receipt; }};
+    const access: ReceiptAccess = {async take() { if (taken) return undefined; taken = true; return receipt; }};
     const credentials: CredentialRecovery = {receipts: new ReceiptConsumer(access),
         async prepare() { await options.prepare?.(); },
         async invoke(ticket: CredentialTicket) {
@@ -131,21 +130,6 @@ test('A2/A4: an unfinished proof ends at its page end and selects neither layer;
 });
 
 // ---- A6 and the credential-preparation and post-submit page boundaries ----
-
-test('A6: credential admission that outlasts the preparation page end stops the operation; the slot stays unused, nothing late follows', async t => {
-    shortPages(t, 800);
-    const port = await freePort(), f = await localFixture(t, 'ihg', {port}), invocation = new InvocationAuth(), c = sealed(f);
-    f.hooks.proof = async () => ({status: 'signed-out'});
-    const op = await f.open(), holder = await processHolder(port);
-    try {
-        const error = await rejection(new HotelRecoveryPolicy(op, f.driver, c.credentials, invocation).run(async () => assert.fail('no work')));
-        assert.ok(timedOut(error) && (error as HotelError).step!.startsWith('page-credential-preparation-'), String(error));
-        assert.equal(invocation.savedOpen(), true, 'the saved slot was never taken');
-        assert.equal(record(f), undefined, 'no reservation'); assert.equal(humanWaits(f), 0);
-        await holder.release(); await sleep(200);
-        assert.equal(c.invokes(), 0, 'no late dispatch after the holder releases');
-    } finally { await holder.release(); await op.close(true); }
-});
 
 test('A6: a mechanical delivery longer than a page step is not page loading; the post-submit step starts at receipt consumption', async t => {
     shortPages(t, 400);

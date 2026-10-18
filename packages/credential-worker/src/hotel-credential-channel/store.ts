@@ -4,7 +4,7 @@ import os from 'node:os';
 import {randomBytes} from 'node:crypto';
 import {privateRead} from '../../../browser-extension/src/install.js';
 import {ConnectorError} from '../../../browser-extension/src/hotel/connector/transport/wire.js';
-import {canonical, documentSchema, pinSchema, receiptSchema, ticketSchema, unsigned, validIdentity, verify, type IdentityStore} from '../../../browser-extension/src/hotel/connector/credentials/crypto.js';
+import {canonical, documentSchema, pinSchema, receiptSchema, ticketSchema, validIdentity, type IdentityStore} from '../../../browser-extension/src/hotel/connector/credentials/crypto.js';
 import * as s from '../../../browser-extension/src/hotel/connector/schema.js';
 import type {CredentialTicket, EndpointPin, SubmissionReceipt} from '../../../browser-extension/src/hotel/connector/pairing.js';
 import type {ReceiptAccess} from '../../../hotel-harness/src/connector/receipts.js';
@@ -77,9 +77,11 @@ export function writeSubmissionReceipt(directory: string, ticket: CredentialTick
     if (!ticketSchema.check(ticket) || !receiptSchema.check(receipt) || receipt.ticketId !== ticket.ticket.id || canonical(receipt.owner) !== canonical(ticket.owner) || receipt.actionId !== ticket.actionId || receipt.provider !== ticket.provider) throw new ConnectorError('receipt-invalid');
     atomicJson(directory, receiptName(ticket), receipt, true);
 }
+/** The harness's durable receipt reader. Reading the worker pin first keeps an unpaired worker from
+ * reaching an attempt reservation (`pairing-required`/`pin-mismatch`). */
 export async function receiptAccess(directory: string, pinDirectory: string): Promise<ReceiptAccess> {
-    const pin = await readWorkerPin(pinDirectory);
-    return {workerKeyId: pin.local.keyId, connectorKeyId: pin.peer.keyId,
+    await readWorkerPin(pinDirectory);
+    return {
         take: async ticket => {
             if (!ticketSchema.check(ticket)) throw new ConnectorError('receipt-invalid');
             // Atomic durable exclusive claim BEFORE reading. Malformed/missing
@@ -87,10 +89,5 @@ export async function receiptAccess(directory: string, pinDirectory: string): Pr
             try { atomicJson(directory, receiptName(ticket) + '.consumed', {consumed: true}, true); }
             catch { throw new ConnectorError('receipt-invalid'); }
             return readJson(directory, receiptName(ticket));
-        },
-        verify: async receipt => {
-            const current = await readWorkerPin(pinDirectory);
-            if (canonical(current) !== canonical(pin)) return false;
-            return receiptSchema.check(receipt) && await verify(pin.local, 'receipt', unsigned(receipt), receipt.signature);
         }};
 }

@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { renderComparison,type HotelComparisonResult } from '../src/comparison.js';
 import { offerEligibility,rankHotels,renderOffer,validateOffer } from '../src/offers.js';
-import { filterHotels,hotelJSON,renderHotels,validateHotelResult } from '../src/search.js';
+import { hotelJSON,renderHotels,validateHotelResult } from '../src/search.js';
+import { hotelDisplayOrder } from '../src/hotel-display.js';
 import type { HotelOffer,HotelOption,HotelQuery,HotelResult,SearchCriteria } from '../src/types.js';
 import { coverageFixture,resultFixture } from './fixtures/result.js';
 const query:HotelQuery={source:'ihg',profile:'synthetic',destination:'Miami',checkIn:'2099-11-23',checkOut:'2099-11-25',occupancy:[{adults:2,childAges:[]}],currency:'USD',payments:['cash','points']};
@@ -52,7 +53,7 @@ test('points-only ranks within its loyalty program and presentation cannot leak 
  for(const property of [a,b])property.offers=selectedOffers(q,property);
  assert.equal(rankHotels([a,b],q)[0]?.code,'LOW');
  const result=resultFixture(q,[a,b],'2099-10-01T00:00:00Z');
- assert.equal(filterHotels(result,{limit:1})[0]?.code,'LOW');
+ assert.equal(hotelDisplayOrder(result,{limit:1})[0]?.code,'LOW');
  const projected=hotelJSON(result,{limit:1});assert.equal(Object.hasOwn(projected.hotels[0]!, 'rooms'),false);assert.equal(projected.hotels[0]?.offers?.length,1);assert.equal(projected.hotels[0]?.offers?.[0]?.payment,'points');
  assert.equal(a.offers[0]!.points!.amount,40000,'projection does not mutate canonical offers');
 });

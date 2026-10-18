@@ -43,7 +43,6 @@ function ownedConnect(dispatch: (method: any, params: any, options: any) => Prom
                 if ((method === 'tab.create' || method === 'tab.adopt') && result?.tab?.id) mine.add(result.tab.id);
                 return result;
             },
-            async resume() { return {state: 'active', deadline: reference.deadline, creationStopped: false}; },
             async cancel() { return {cancelled: true, effects: 'none', cleanup: 'complete'}; },
             async finish() { return {closed: true, cleanup: 'complete'}; },
             async close() {},

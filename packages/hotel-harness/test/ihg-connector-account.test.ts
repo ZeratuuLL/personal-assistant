@@ -9,7 +9,7 @@ import {IhgAccountDriver, ihgAccountMethods} from '../src/providers/ihg/connecto
 import {IhgAnchorStore, ihgAnchorReferenceName} from '../src/providers/ihg/connector-anchor.js';
 import {ihgSearchMethods, searchIhgConnector} from '../src/providers/ihg/connector-search.js';
 import type {HotelQuery} from '../src/types.js';
-import {localFixture, legacyInstallationId} from './fixtures/connector-operation.js';
+import {localFixture} from './fixtures/connector-operation.js';
 import {IhgFixtureOperation, type Scenario} from './fixtures/ihg-connector.js';
 import type {TestContext} from 'node:test';
 
@@ -26,7 +26,6 @@ async function harness(t: TestContext, scenario: Scenario, options: {purpose?: '
         return {
             async open(params: {durationMs?: number}) { reference.deadline = Date.now() + (params.durationMs ?? 60000); return reference; },
             call: async (_reference: unknown, method: any, params: any, callOptions: any) => pages.call(method, params, callOptions),
-            async resume() { return {state: 'active', deadline: reference.deadline, creationStopped: false}; },
             async cancel() { return {cancelled: true, effects: 'none', cleanup: 'complete'}; },
             async finish() { return {closed: true, cleanup: 'complete'}; },
             async close() {},
@@ -66,7 +65,7 @@ test('the next operation adopts the retained anchor instead of creating a tab', 
 });
 test('a local reference the ledger no longer holds is dropped and the same command creates one fresh tab', async t => {
     const first = await harness(t, {});
-    const stale = {installationId: legacyInstallationId, epoch: first.f.epoch, provider: 'ihg' as const, purpose: 'ihg-anchor' as const, resource: {kind: 'retained-resource' as const, id: randomHex()}};
+    const stale = {provider: 'ihg' as const, purpose: 'ihg-anchor' as const, resource: {kind: 'retained-resource' as const, id: randomHex()}};
     first.anchors().write(stale);
     const op = await first.open();
     try {
@@ -127,7 +126,7 @@ test('an uncertain adoption result never creates a tab; a navigation failure aft
 test('an unresolved anchor is terminal: no second anchor and no search', async t => {
     // The ledger refuses adoption, then refuses the one creation that lets it decide.
     const adopt = await harness(t, {anchor: 'unresolved'});
-    adopt.anchors().write({installationId: legacyInstallationId, epoch: adopt.f.epoch, provider: 'ihg', purpose: 'ihg-anchor', resource: {kind: 'retained-resource', id: randomHex()}});
+    adopt.anchors().write({provider: 'ihg', purpose: 'ihg-anchor', resource: {kind: 'retained-resource', id: randomHex()}});
     let op = await adopt.open();
     try {
         await assert.rejects(search(op, new IhgAccountDriver({...quick, anchors: adopt.anchors()})), {code: 'retained-resource-unresolved'});
@@ -194,7 +193,6 @@ test('review cea6f21 [P1]: an IHG challenge in explicit login enters the bounded
         const ref = {owner: {clientId: hello.clientId, operationId: randomHex(), epoch: f.epoch}, resumeProof: 'f'.repeat(64), deadline: 0};
         return {async open(params: {durationMs?: number}) { pages.beginOperation(); ref.deadline = Date.now() + params.durationMs!; return ref; },
             call: async (_: unknown, method: any, params: any, options: any) => pages.call(method, params, options),
-            async resume() { return {state: 'active', deadline: ref.deadline, creationStopped: false}; },
             async cancel() { return {cancelled: true, effects: 'none', cleanup: 'complete'}; }, async finish() { return {closed: true, cleanup: 'complete'}; }, async close() {}} as any;
     };
     await ihgAccount.connect('personal', 'login', {sessions: f.sessions, onHumanLogin: () => notices++, connector: {connect, assertWorker: () => {}, credentials: async () => { sent++; throw Error('unexpected saved attempt'); }}});

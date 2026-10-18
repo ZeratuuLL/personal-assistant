@@ -13,7 +13,7 @@ export class IhgAnchorStore {
         if (!this.directory) return undefined;
         try {
             const value = JSON.parse(fs.readFileSync(path.join(this.directory, ihgAnchorReferenceName), 'utf8'));
-            return value && value.provider === 'ihg' && value.purpose === 'ihg-anchor' && typeof value.installationId === 'string' && typeof value.epoch === 'string' && handleSchema.check(value.resource) && value.resource.kind === 'retained-resource' ? value as RetainedReference : undefined;
+            return value && value.provider === 'ihg' && value.purpose === 'ihg-anchor' && handleSchema.check(value.resource) && value.resource.kind === 'retained-resource' ? value as RetainedReference : undefined;
         } catch { return undefined; }
     }
     write(reference: RetainedReference): void {

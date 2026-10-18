@@ -1,6 +1,5 @@
 import {randomBytes} from 'node:crypto';
-import {isDeepStrictEqual} from 'node:util';
-import {ownerSchema, type Handle, type OperationOwner, type Params} from '../../../browser-extension/src/hotel/connector/contract.js';
+import {type Handle, type OperationOwner, type Params} from '../../../browser-extension/src/hotel/connector/contract.js';
 import type {CredentialTicket} from '../../../browser-extension/src/hotel/connector/pairing.js';
 import {randomHex} from '../../../browser-extension/src/hotel/connector/transport/wire.js';
 import type {CredentialStoreUnavailableReason} from '../credentials.js';
@@ -47,12 +46,12 @@ export interface CredentialRecovery {
     prepare?(): Promise<void>;
     /** Delivers the reserved ticket for this same exclusive browser operation through the
      * unchanged native ABI, without any CLI file lock, under the operation's credential
-     * admission (`LocalHotelOperation.nativeDelivery`). Returns the specific unavailable
+     * lane (`LocalHotelOperation.nativeDelivery`). Returns the specific unavailable
      * reason when the Keychain could not supply the credential; never interprets worker
      * status as authentication. */
     invoke(ticket: CredentialTicket, signal: AbortSignal, deadline: number): Promise<'dispatched' | CredentialStoreUnavailableReason>;
     receipts: ReceiptConsumer;
-    /** Final prepared-context validation under the admitted permit, inside the preparation page step
+    /** Final prepared-context validation under the credential lane, inside the preparation page step
      * and before reservation: the prepared credential document is still the current exact document.
      * Throws (and vetoes) when it is not; it never re-prepares or refunds anything. */
     validate?(): Promise<void>;
@@ -108,33 +107,24 @@ export class HotelRecoveryPolicy {
     private guard(kind: PageKind): PageGuard {
         return new PageGuard({kind, provider: this.operation.snapshot.source, operationEnd: this.operation.deadline, onRestrict: () => this.invocation.veto()});
     }
-    /** One page step of this policy. The operation's own state revalidation around the step is page
-     * work too (contract 4b: pre-call validation is inside the step), so it runs inside the guard and
-     * retires with it at the fixed end; a completed step's closing revalidation still runs under the
-     * operation's end. The step itself never starts after the end. */
+    /** One page step of this policy, bounded by the operation as well. The step itself never
+     * starts after the end. */
     private page<T>(guard: PageGuard, step: (guard: PageGuard) => Promise<T>): Promise<T> {
-        // The provider's own classification reaches the guard before the closing revalidation, so a
-        // retiring step reports it rather than the page end it was recorded after.
         return withPage(guard, g => this.operation.outsideLocks(() => { g.live(); return step(g).catch((error: unknown) => { g.classified(error); throw error; }); }));
-    }
-    private validated(evidence: Authenticated, start: number): Authenticated {
-        if (!ownerSchema.check(evidence.owner) || !isDeepStrictEqual(evidence.owner, this.operation.reference.owner) ||
-            !Number.isSafeInteger(evidence.capturedAt) || evidence.capturedAt < start || evidence.capturedAt > Math.min(Date.now(), this.operation.deadline)) throw new HotelError('UNEXPECTED_RESPONSE');
-        return immutableAccountSnapshot({status: 'authenticated', owner: evidence.owner, capturedAt: evidence.capturedAt});
     }
     /** One proof page step. Only a timely completed outcome leaves it; a challenge counts only when
      * the provider completed the step before throwing it. Completed unknowns and challenges set the
      * saved veto. */
     private async prove(salt: string, kind: PageKind | PageGuard): Promise<Outcome> {
         const guard = kind instanceof PageGuard ? kind : this.guard(kind);
-        let start = Date.now(), evidence: AccountObservation;
-        try { evidence = await this.page(guard, () => { start = Date.now(); return this.driver.prove(this.operation, salt); }); }
+        let evidence: AccountObservation;
+        try { evidence = await this.page(guard, () => this.driver.prove(this.operation, salt)); }
         catch (error) {
             if (challenged(error) && guard.state === 'completed') { this.invocation.veto(); return {status: 'human-required', code: 'VERIFICATION_REQUIRED'}; }
             throw error;
         }
         if (!evidence || typeof evidence !== 'object') throw new HotelError('UNEXPECTED_RESPONSE');
-        if (evidence.status === 'authenticated') return this.validated(evidence, start);
+        if (evidence.status === 'authenticated') return evidence;
         if (evidence.status === 'signed-out') {
             if (evidence.savedEligible === false) this.invocation.veto();
             return {status: 'signed-out'};
@@ -181,14 +171,11 @@ export class HotelRecoveryPolicy {
         if (!this.credentials || !this.invocation.savedOpen()) return this.human(salt, 'SIGNED_OUT');
         // Credential preparation is one page step: worker and document preparation (nested human-tab
         // preparation included), delivery admission and its final prepared-context validation, all
-        // before reservation. Lane admission is no session evidence. The permit is released on every
-        // path after it, as before.
+        // before reservation. The lane is no session evidence; it is released on every path after it.
         const preparation = this.guard('credential-preparation');
         let prepared: true | PreparedOutcome['outcome'];
-        let start = Date.now();
         try {
             prepared = await this.page(preparation, async guard => {
-                start = Date.now();
                 try { await this.credentials!.prepare?.(); }
                 catch (error) {
                     if (error instanceof PreparedOutcome && guard.state === 'completed') return error.outcome;
@@ -205,7 +192,7 @@ export class HotelRecoveryPolicy {
             throw error;
         }
         if (prepared !== true) {
-            if (prepared.status === 'authenticated') return this.validated(prepared, start);
+            if (prepared.status === 'authenticated') return prepared;
             this.invocation.veto();
             return this.human(salt, prepared.code);
         }

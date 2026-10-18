@@ -21,7 +21,6 @@ async function harness(t: TestContext, scenario: Scenario, purpose: 'search' | '
         return {
             async open(params: {durationMs?: number}) { reference.deadline = Date.now() + (params.durationMs ?? 60000); return reference; },
             call: async (_reference: unknown, method: any, params: any, options: any) => pages.call(method, params, options),
-            async resume() { return {state: 'active', deadline: reference.deadline, creationStopped: false}; },
             async cancel() { return {cancelled: true, effects: 'none', cleanup: 'complete'}; },
             async finish() { return {closed: true, cleanup: 'complete'}; },
             async close() {},

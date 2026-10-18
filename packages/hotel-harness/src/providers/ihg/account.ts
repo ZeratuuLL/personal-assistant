@@ -32,10 +32,10 @@ export const ihgAccount = {
   if(options.browserDirectory!==undefined)throw new HotelError('INVALID_INPUT');
   return setupIhgOrdinaryRoute(profile,options.transportSource,options.transportProfile,options.sessions);
  },
- async connect(profile:string,action:'setup'|'attach'|'check'|'login',options:AccountOptions):Promise<string>{
+ async connect(profile:string,action:'check'|'login',options:AccountOptions):Promise<string>{
   validate('ihg',profile);
   const {signal,dispose}=commandSignal(options.signal);
-  try{await verifyAccount({source:'ihg',profile,action:action==='setup'?'attach':action,methods:ihgMethods,capabilities:ihgCapabilities,driver:directory=>new IhgAccountDriver({anchors:new IhgAnchorStore(directory)}),signal,onHumanLogin:options.onHumanLogin,seams:withSessions(options.connector,options.sessions)});}
+  try{await verifyAccount({source:'ihg',profile,action,methods:ihgMethods,capabilities:ihgCapabilities,driver:directory=>new IhgAccountDriver({anchors:new IhgAnchorStore(directory)}),signal,onHumanLogin:options.onHumanLogin,seams:withSessions(options.connector,options.sessions)});}
   finally{dispose();}
   return `IHG profile ${profile}: session verified; transient tabs closed; one inactive session anchor retained.`;
  },

@@ -93,7 +93,6 @@ export interface Log {destinations: SentRequest[]; redirects: SentRequest[]; cat
 export class IhgFixtureOperation implements IhgAccountOperation {
     readonly signal = new AbortController().signal;
     readonly reference = {owner};
-    readonly installationId = 'd'.repeat(64);
     readonly log: Log = {destinations: [], redirects: [], catalogs: [], offers: [], clicks: 0, accountReads: 0};
     readonly calls: {method: string; params: any}[] = [];
     readonly closed: string[] = [];
@@ -193,7 +192,7 @@ export class IhgFixtureOperation implements IhgAccountOperation {
     }
     async retain(tab: Handle & {kind: 'tab'}): Promise<RetainedReference> {
         const {resource} = await this.call('tab.retain', {tab, purpose: 'ihg-anchor'});
-        return {installationId: this.installationId, epoch: owner.epoch, provider: 'ihg', purpose: 'ihg-anchor', resource};
+        return {provider: 'ihg', purpose: 'ihg-anchor', resource};
     }
     async adopt(reference: RetainedReference): Promise<Results<'tab.adopt'>> { return this.call('tab.adopt', {resource: reference.resource, purpose: 'ihg-anchor'}); }
     async call<M extends Method>(method: M, params: Params<M>, options: {timeoutMs?: number} = {}): Promise<Results<M>> {

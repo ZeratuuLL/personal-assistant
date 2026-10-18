@@ -12,7 +12,6 @@ interface HotelProviderDefinitionShape {
     name: string;
     label: string;
     loyaltyProgram: string;
-    accountLoginUrl: string;
     capabilities: HotelCapabilities;
     distanceScan: DistanceScanPolicy;
     offerEvidence: OfferEvidenceHook;
@@ -25,7 +24,6 @@ export const hotelProviderDefinitions = {
     ihg: defineProvider({
         ...hotelSourceCatalog.ihg,
         loyaltyProgram: loyaltyPrograms.ihg,
-        accountLoginUrl: 'https://www.ihg.com/rewardsclub/us/en/sign-in',
         capabilities: hotelCapabilities.ihg,
         distanceScan: distanceScanPolicies.ihg,
         offerEvidence:noProviderEvidence,
@@ -33,7 +31,6 @@ export const hotelProviderDefinitions = {
     hilton: defineProvider({
         ...hotelSourceCatalog.hilton,
         loyaltyProgram: loyaltyPrograms.hilton,
-        accountLoginUrl: 'https://www.hilton.com/en/hilton-honors/login/',
         capabilities: hotelCapabilities.hilton,
         distanceScan: distanceScanPolicies.hilton,
         offerEvidence:noProviderEvidence,
@@ -41,7 +38,6 @@ export const hotelProviderDefinitions = {
     marriott: defineProvider({
         ...hotelSourceCatalog.marriott,
         loyaltyProgram: loyaltyPrograms.marriott,
-        accountLoginUrl: 'https://www.marriott.com/sign-in.mi',
         capabilities: hotelCapabilities.marriott,
         distanceScan: distanceScanPolicies.marriott,
         offerEvidence:{valid:validMarriottOfferEvidence,present:presentMarriottOfferEvidence},

@@ -40,7 +40,6 @@ export function ownedConnect(dispatch: Dispatch) {
                 if (method === 'tab.create' && result?.tab?.id) mine.add(result.tab.id);
                 return result;
             },
-            async resume() { return {state: 'active', deadline: reference.deadline, creationStopped: false}; },
             async cancel() { return {cancelled: true, effects: 'none', cleanup: 'complete'}; },
             async finish() { return {closed: true, cleanup: 'complete'}; },
             async close() {},

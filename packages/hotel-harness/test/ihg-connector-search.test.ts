@@ -14,7 +14,8 @@ import {authenticatedFixture} from './fixtures/result.js';
 import {IhgFixtureOperation, json, keyCanary, offersPayload, resolvedLabel, salt, type Scenario} from './fixtures/ihg-connector.js';
 import {compareHotels, renderComparison} from '../src/comparison.js';
 import {hotelJSON} from '../src/search.js';
-import {scanBudgetUnverified, scanTruncated} from '../src/distance-scan.js';
+import {scanBudgetUnverified} from '../src/distance-scan.js';
+import {distanceScanIsTruncated, distanceScanPolicies} from '../src/distance-core.js';
 
 const hotelQuery = (payments: HotelQuery['payments'] = ['cash'], change: Partial<HotelQuery> = {}): HotelQuery => ({source: 'ihg', profile: 'synthetic', destination: 'Miami', checkIn: '2026-11-23', checkOut: '2026-11-25', occupancy: [{adults: 2, childAges: []}], currency: 'USD', payments, ...change});
 const request = (change: Partial<IhgPriceRequest> = {}, payments: IhgPriceRequest['query']['payments'] = ['cash']): IhgPriceRequest =>
@@ -406,7 +407,7 @@ test('multi-property projection normalizes and ranks every returned hotel and ag
     const query = hotelQuery(), projected = projectIhgPriceResult(query, raw);
     assert.equal(projected.hotels.length, 27);
     assert.equal(Object.hasOwn(projected.scan, 'scanLimit'), false);
-    assert.equal(scanTruncated(projected.scan, 'ihg'), false);
+    assert.equal(distanceScanIsTruncated(projected.scan, distanceScanPolicies.ihg), false);
     const failing = await run({hotels: hotels.slice(0, 3), offers: (_r, code, index) => index === 2 ? offersPayload({code, extra: h => { delete h.propertyCurrency; }}) : undefined});
     const evidence = projectIhgPriceResult(query, failing.raw);
     assert.equal(evidence.hotels.length, 2);

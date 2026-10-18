@@ -1,13 +1,10 @@
-import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { promisify } from 'node:util';
 import { BridgeError } from '../../browser-extension/src/errors.js';
 import { ConnectorError } from './connector/client.js';
 import { readConnectorDiscovery } from './connector/client-discovery.js';
 import { attachConnectorStep,boundaryStep } from './connector/diagnostics.js';
 import { readDeviceConnection } from '../../browser-extension/src/install.js';
-import { hotelAccountLoginURL } from './account-routes.js';
 import { HotelError } from './errors.js';
 import {createHiltonState} from '../../hotel-state/src/hilton.js';
 import { Sessions,validate } from './session.js';
@@ -33,7 +30,6 @@ export function mapConnectorError(error:unknown,kind:'search'|'account'):HotelEr
  return mapped===error?attachConnectorStep(mapped,boundaryStep(error)):mapped;
 }
 
-const exec=promisify(execFile);
 function mapError(error:unknown):HotelError {
  if(error instanceof HotelError)return error;
  if(error&&typeof error==='object'&&'code' in error&&['EPERM','EACCES'].includes(String(error.code)))return new HotelError('HOTEL_LOCAL_ACCESS_DENIED');
@@ -64,17 +60,6 @@ export async function hotelConnectorSetup(source:HotelSource,profile:string,opti
   writeHotelBrowserSettings(directory,{version:2,source,profile});
   return {installed:true,release,text:`Hotels connector ${release} is installed for ${source}/${profile}. Settings recorded; nothing was installed or changed. Then run: npm run hotel -- auth check --source ${source} --profile ${profile}`};
  });}catch(error){throw mapError(error);}
-}
-type VisibleBrowserOpen=(url:string)=>Promise<void>;
-const openEverydayChrome:VisibleBrowserOpen=async url=>{
- await exec('/usr/bin/open',['-a','Google Chrome',url],{timeout:15000,maxBuffer:64*1024});
-};
-export async function openHotelBrowser(source:HotelSource,profile:string,_sessions=new Sessions(),open:VisibleBrowserOpen=openEverydayChrome):Promise<string>{
- validate(source,profile);
- if(process.platform!=='darwin')throw new HotelError('HOTEL_BROWSER_OPEN_UNSUPPORTED','platform');
- const url=hotelAccountLoginURL(source);
- try{await open(url);}catch{throw new HotelError('BROWSER_ERROR','everyday-chrome-open');}
- return url;
 }
 
 // Developer discovery selects an existing installation; it says nothing about a signed-in session.

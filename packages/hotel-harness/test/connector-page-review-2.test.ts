@@ -10,16 +10,14 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type {Method, Params, Results} from '../../browser-extension/src/hotel/connector/contract.js';
 import {ConnectorError, randomHex} from '../../browser-extension/src/hotel/connector/transport/wire.js';
-import {admitCredentialDelivery} from '../src/connector/credential-admission.js';
 import {PageGuard, withPage, type PageCallTarget} from '../src/connector/page-budget.js';
-import {HotelRecoveryPolicy, InvocationAuth, type CredentialRecovery} from '../src/connector/recovery.js';
+import {InvocationAuth, type CredentialRecovery} from '../src/connector/recovery.js';
 import {HotelError} from '../src/errors.js';
 import {verifyAccount} from '../src/providers/connector-run.js';
 import {IhgAccountDriver} from '../src/providers/ihg/connector-account.js';
 import type {IhgAnchorStore} from '../src/providers/ihg/connector-anchor.js';
 import {marriottMethods} from '../src/providers/marriott/account.js';
 import {MarriottAccountDriver} from '../src/providers/marriott/connector-account.js';
-import {localFixture} from './fixtures/connector-operation.js';
 import {fastTiming, marriottEngineFixture} from './fixtures/marriott-connector.js';
 import {salt} from './fixtures/hilton-connector.js';
 import {IhgFixtureOperation} from './fixtures/ihg-connector.js';
@@ -29,24 +27,12 @@ const signIn = '<main><h1>Sign In</h1><form action="/sign-in.mi" method="post"><
 const home = '<main><h1>Marriott Bonvoy</h1></main>';
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 const timedOut = (error: unknown) => error instanceof HotelError && error.code === 'HOTEL_PAGE_TIMEOUT';
-type Fixture = Awaited<ReturnType<typeof localFixture>>;
 /** A provider step inside an explicit page whose restrictions (saved-veto writes) are counted. */
 async function counted<T>(provider: 'hilton' | 'ihg' | 'marriott', work: (page: PageGuard) => Promise<T>, kind: 'initial-proof' | 'credential-preparation' = 'initial-proof') {
     let restrictions = 0;
     const page = new PageGuard({kind, provider, operationEnd: Number.MAX_SAFE_INTEGER, onRestrict: () => { restrictions++; }});
     const value = await withPage(page, async guard => { const v = await work(guard); if (guard.state === 'open') guard.complete(); return v; }).catch((error: unknown) => error);
     return {value, restrictions: () => restrictions};
-}
-/** Holds the local state revalidation that `when` selects until `release` is called. */
-function holdRevalidation(f: Fixture, when: (admission: {permit?: unknown} | undefined) => boolean) {
-    let release!: () => void, held = false;
-    const gate = new Promise<void>(resolve => { release = resolve; });
-    const revalidate = f.state.revalidate.bind(f.state);
-    f.state.revalidate = (async (expected: never, admission?: never) => {
-        if (!held && when(admission)) { held = true; await gate; }
-        return revalidate(expected, admission);
-    }) as typeof f.state.revalidate;
-    return {release, heldOnce: () => held};
 }
 /** A sealed-channel double that only counts dispatches (no password exists). */
 function dispatches() {
@@ -101,56 +87,6 @@ test('finding 2: Marriott preparation restricts an inconclusive readiness sample
     assert.equal((value as {kind?: string}).kind, 'document', 'the later stable pair still prepares the document');
     assert.ok(restrictions() >= 1, 'the lost sample of the counted candidate keeps the saved veto');
     await marriott.settle(op).catch(() => undefined);
-});
-
-test('finding 3: an IHG adoption held before dispatch never dispatches after the page end (real operation, real driver)', async t => {
-    shortPages(t, 80);
-    const f = await localFixture(t, 'ihg'), op = await f.open();
-    const hold = holdRevalidation(f, () => true);
-    try {
-        const reference = {installationId: op.installationId, epoch: randomHex(), provider: 'ihg', purpose: 'ihg-anchor', resource: {kind: 'retained-resource', id: randomHex()}} as const;
-        const anchors = {read: () => reference, write() {}, clear() {}} as unknown as IhgAnchorStore;
-        const driver = new IhgAccountDriver({anchors, pause: async () => {}});
-        const started = Date.now();
-        const error = await withPage(new PageGuard({kind: 'initial-proof', provider: 'ihg', operationEnd: op.deadline}), () => driver.prove(op, salt)).then(() => undefined, (caught: unknown) => caught);
-        assert.ok(timedOut(error), String(error));
-        assert.ok(Date.now() - started < 250, `retired at the page end (${Date.now() - started} ms)`);
-        assert.equal(hold.heldOnce(), true, 'the adoption was held in its pre-call revalidation');
-        assert.equal(f.events.includes('tab.adopt'), false, 'nothing dispatched before the end');
-        hold.release();
-        await sleep(150);
-        assert.equal(f.events.includes('tab.adopt'), false, 'the released continuation dispatched nothing after the end');
-    } finally { hold.release(); await op.close(true); }
-});
-
-test('finding 4: credential admission\'s post-permit validation and the step\'s pre-call validation retire at the page end; the permit is released and nothing dispatches late', async t => {
-    shortPages(t, 80);
-    for (const held of ['post-permit', 'pre-call'] as const) {
-        const f = await localFixture(t, 'ihg'), invocation = new InvocationAuth(), c = dispatches();
-        f.hooks.proof = async () => ({status: 'signed-out'});
-        const op = await f.open();
-        const hold = holdRevalidation(f, admission => held === 'post-permit' ? admission?.permit !== undefined : true);
-        try {
-            const started = Date.now();
-            // A policy still pending well after the 80 ms cap has not retired at the page end.
-            const error = await Promise.race([new HotelRecoveryPolicy(op, f.driver, c.credentials, invocation).run(async () => assert.fail('no work')).then(() => undefined, (caught: unknown) => caught), sleep(1500).then(() => 'pending' as const)]);
-            const elapsed = Date.now() - started;
-            assert.notEqual(error, 'pending', `${held}: the policy remained pending at ${elapsed} ms instead of retiring at the page end`);
-            assert.ok(timedOut(error), `${held}: ${String(error)}`);
-            assert.ok((error as HotelError).step!.startsWith(held === 'post-permit' ? 'page-credential-preparation-' : 'page-initial-proof-'), (error as HotelError).step);
-            assert.ok(elapsed < 250, `${held}: retired at the page end (${elapsed} ms), not when the hold released`);
-            assert.equal(hold.heldOnce(), true);
-            hold.release();
-            await sleep(150);
-            assert.equal(c.seen.invokes, 0, 'no late dispatch');
-            assert.equal(invocation.savedOpen(), true, 'the saved slot was never taken');
-            if (held === 'post-permit') {
-                assert.equal(f.events.includes('human.wait'), false);
-                const permit = await admitCredentialDelivery(f.discovery.credentialPort, {owner: {}, deadline: Date.now() + 1000});
-                permit.release(permit['owner' as never] as never);
-            } else assert.equal(f.events.includes('proof'), false, 'the step never started after the end');
-        } finally { hold.release(); await op.close(true); }
-    }
 });
 
 test('finding 5: a Marriott challenge whose capture release fails is a cleanup failure, never a completed human-required outcome', async t => {
@@ -261,30 +197,6 @@ test('seam: the outer step work retires at the fixed end whatever it awaits; a b
 });
 
 // ---- Round-3 review (run/page-guard-r/verdict-3.md) ----
-
-test('round 3 finding 1: a held IHG adoption never dispatches after page retirement even when the wall clock rolls back', async t => {
-    shortPages(t, 100);
-    const f = await localFixture(t, 'ihg'), op = await f.open();
-    const real = Date.now.bind(Date);
-    let rolledBack = false;
-    // While adoption's pre-call revalidation is held, the wall clock rolls back 10 s; the monotonic clock keeps running.
-    const hold = holdRevalidation(f, () => true);
-    const revalidate = f.state.revalidate;
-    f.state.revalidate = (async (expected: never, admission?: never) => { if (!rolledBack) { rolledBack = true; t.mock.method(Date, 'now', () => real() - 10000); } return revalidate(expected, admission); }) as typeof f.state.revalidate;
-    try {
-        const reference = {installationId: op.installationId, epoch: randomHex(), provider: 'ihg', purpose: 'ihg-anchor', resource: {kind: 'retained-resource', id: randomHex()}} as const;
-        const anchors = {read: () => reference, write() {}, clear() {}} as unknown as IhgAnchorStore;
-        const page = new PageGuard({kind: 'initial-proof', provider: 'ihg', operationEnd: op.deadline});
-        const error = await Promise.race([withPage(page, () => new IhgAccountDriver({anchors, pause: async () => {}}).prove(op, salt)).then(() => undefined, (caught: unknown) => caught), sleep(1500).then(() => 'pending' as const)]);
-        assert.ok(timedOut(error), String(error));
-        assert.equal(rolledBack, true); assert.equal(hold.heldOnce(), true);
-        assert.equal(f.events.includes('tab.adopt'), false, 'nothing dispatched before the end');
-        hold.release();
-        await sleep(150);
-        assert.equal(page.state, 'stopped');
-        assert.equal(f.events.includes('tab.adopt'), false, 'the released continuation dispatched nothing after retirement, despite the rolled-back wall clock');
-    } finally { hold.release(); t.mock.restoreAll(); await op.close(true); }
-});
 
 test('round 3 finding 2: a Marriott identity read refused for its origin is terminal, never a completed context change or human-selection authority', async t => {
     const f = await marriottEngineFixture(t, href => new URL(href).pathname === '/sign-in.mi' ? {html: signIn} : {html: home});

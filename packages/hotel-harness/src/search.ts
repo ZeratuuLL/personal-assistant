@@ -1,6 +1,5 @@
-import { hotelDisplayOrder, hotelName, projectedHotels } from './hotel-display.js';
+import { hotelName, projectedHotels } from './hotel-display.js';
 import { HotelError } from './errors.js';
-import { refuseManagedHotelBrowser } from './ordinary-only.js';
 import { hotelProvider } from './providers/index.js';
 import { validateCommonResult } from './result.js';
 import { budgetUnverifiedLine, renderOffers } from './offers.js';
@@ -18,13 +17,6 @@ export function validateHotelResult(value: unknown, query: HotelQuery): asserts 
 }
 export function hotelQuoteCapture(hotel:HotelOption,cached:boolean):string {
     return hotel.offers.length?`${cached?'Cached':'Live'} quotes ${hotel.roomsCapturedAt}`:'No verified offers captured; availability remains unverified';
-}
-export function filterHotels(result: HotelResult, filters: {
-    name?: string;
-    brand?: string;
-    limit?: number;
-}): HotelOption[] {
-    return hotelDisplayOrder(result, filters);
 }
 export function renderScanCoverage(scan:ScanCoverage,source:HotelQuery['source']):string {
     return distanceScanSummary(scan,source);
@@ -76,19 +68,15 @@ export function renderHotels(result: HotelResult, filters: {
     return lines.join('\n');
 }
 export async function searchHotels(query: HotelQuery, options: SearchCriteria & {
-    headed?: boolean;
-    background?: boolean;
     refresh?: boolean;
     signal?: AbortSignal;
     invocation?: InvocationAuth;
 } = {}): Promise<HotelResult> {
-    if (options.headed !== undefined || options.background !== undefined)
-        refuseManagedHotelBrowser('hotel-search');
     validateQuery(query);
     validateCriteria(options);
     const provider = hotelProvider(query.source);
     provider.assertQuerySupported(query);
-    const { signal, headed, background, refresh, invocation, ...criteria } = options;
+    const { signal, refresh, invocation, ...criteria } = options;
     const result = await provider.search(query, criteria, { signal, refresh, invocation });
     validateHotelResult(result, query);
     return result;

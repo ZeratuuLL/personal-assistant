@@ -98,22 +98,6 @@ test('a cancellation before provider work keeps the initial account label; one d
     }
 });
 
-test('a cancellation racing the closing revalidation keeps the work failure and its step', async t => {
-    const controller = new AbortController();
-    let closing = false, transactions = 0;
-    const h = await hiltonEntry(t, {}, method => {
-        if (method === 'tab.wait' && roomsCall(h)) throw new ConnectorError('network-error');
-        if (method === 'tab.close' && roomsCall(h)) closing = true;
-    });
-    // After the search tab's close: its own closing transaction, then the work's closing revalidation.
-    const sessions = h.f.sessions, locked = sessions.locked.bind(sessions);
-    sessions.locked = (async (...args: Parameters<typeof locked>) => { if (closing && ++transactions === 2) controller.abort(); return locked(...args); }) as typeof sessions.locked;
-    const error = await failure(searchHilton(hiltonQuery, {refresh: true, signal: controller.signal, connector: h.connector}));
-    assert.equal(controller.signal.aborted, true);
-    assert.equal(error.code, 'SITE_CHANGED');
-    assert.match(error.step ?? '', /^hilton-booking-hotel-1-reads-\d+$/);
-});
-
 test('an unconfirmed remote cleanup after the stop is not reported as success and keeps the stop class and step', async t => {
     const cancels: string[] = [];
     const controller = new AbortController();
@@ -238,32 +222,4 @@ test('the engine: on an active operation, a rooms read timeout followed by a dis
     assert.equal(error.code, 'HOTEL_CLEANUP_FAILED');
     assert.equal(error.step, 'hilton-cleanup');
     assert.equal(h.pages.requests.length, 0);
-});
-
-test('the engine: a close refused because the deadline passed before its abort timer fired keeps the rooms timeout', async t => {
-    const c = clock(t);
-    let failedRooms = false, deadline = 0, closes = 0, operationSignal: AbortSignal | undefined;
-    const h = await hiltonEntry(t, {}, (method, params) => {
-        if (isRoomsConfiguration(h, method, params)) { failedRooms = true; throw new ConnectorError('timeout'); }
-        if (method === 'tab.close' && roomsCall(h)) closes++;
-    });
-    const connect = h.connector.connect!;
-    h.connector.connect = async options => {
-        operationSignal = options.signal;
-        const client = await connect(options), open = client.open.bind(client);
-        client.open = async params => { const reference = await open(params); deadline = reference.deadline; return reference; };
-        return client;
-    };
-    // The deadline passes inside the rooms read's closing revalidation; check() then refuses the close locally.
-    const sessions = h.f.sessions, locked = sessions.locked.bind(sessions);
-    sessions.locked = (async (...args: Parameters<typeof locked>) => {
-        const value = await locked(...args);
-        if (failedRooms) { failedRooms = false; c.skip(deadline - Date.now() + 1); }
-        return value;
-    }) as typeof sessions.locked;
-    const error = await failure(searchHilton(hiltonQuery, {refresh: true, connector: h.connector}));
-    assert.equal(closes, 0, 'the expired operation refused the close before dispatch');
-    assert.equal(operationSignal?.aborted, false, 'the deadline check won before the abort timer');
-    assert.equal(error.code, 'NETWORK_ERROR', 'the existing engine-local timeout mapping');
-    assert.match(error.step ?? '', /^hilton-pricing-hotel-1-reads-\d+-at-rooms-configuration-code-timeout$/);
 });

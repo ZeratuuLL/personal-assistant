@@ -31,7 +31,7 @@ export interface HotelProvider {
     validateEvidence(evidence: HotelPriceEvidence, query: HotelQuery): void;
     account: {
         setupConnection(profile: string, options: ConnectionOptions): Promise<string>;
-        connect(profile: string, action: 'setup' | 'attach' | 'check' | 'login', options: AccountOptions): Promise<string>;
+        connect(profile: string, action: 'check' | 'login', options: AccountOptions): Promise<string>;
     };
 }
 export type HotelProviderAdapter = Omit<HotelProvider, 'source' | 'label' | 'capabilities'>;

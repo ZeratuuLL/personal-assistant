@@ -27,7 +27,7 @@ export interface ConnectorRun {
  source: HotelSource;
  profile: string;
  /** Every action runs the same three-layer sign-in; `search` alone starts as a shared operation. */
- action: 'search' | 'check' | 'attach' | 'login';
+ action: 'search' | 'check' | 'login';
  methods: readonly Method[];
  capabilities?: readonly string[];
  driver: AccountDriver | ((directory: string) => AccountDriver);
@@ -100,7 +100,7 @@ async function execute<T>(run: ConnectorRun, body: (operation: LocalHotelOperati
  const seams = run.seams ?? {};
  const sessions = seams.sessions ?? new Sessions();
  const state = new LocalHotelState(run.source, run.profile, sessions);
- // The command's original deadline and signal bound a Hilton credential-admission wait here too.
+ // The command's original deadline and signal bound a Hilton credential-lane wait here too.
  const snapshot = await marked(state.snapshot({ deadline, signal: run.signal }), { at: 'lock', phase: 'snapshot' });
  const directory = sessions.ensure(run.source, run.profile);
  const driver = typeof run.driver === 'function' ? run.driver(directory) : run.driver;
@@ -160,7 +160,7 @@ export async function runConnector<T>(run: ConnectorRun, body: (operation: Local
  } catch (error) { throw mapConnectorError(error, kind); }
 }
 
-/** `auth check|setup|attach|login`: the session check and, when needed, sign-in. */
+/** `auth check|login`: the session check and, when needed, sign-in. */
 export function verifyAccount(run: ConnectorRun): Promise<void> {
  return runConnector(run, (operation, parts) => new HotelRecoveryPolicy(operation, parts.driver, parts.credentials, parts.invocation).run(async () => undefined), 'account');
 }

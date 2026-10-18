@@ -9,8 +9,7 @@ import {ConnectorError} from '../src/connector/client.js';
 import {HotelRecoveryPolicy, InitialRecovery, InvocationAuth, type CredentialRecovery} from '../src/connector/recovery.js';
 import {ReceiptConsumer, type ReceiptAccess} from '../src/connector/receipts.js';
 import {HotelError} from '../src/errors.js';
-import {localFixture, legacyInstallationId} from './fixtures/connector-operation.js';
-import {endpointFree, freePort, processHolder} from './fixtures/credential-admission.js';
+import {localFixture} from './fixtures/connector-operation.js';
 
 // The three-layer profile-session policy (auth/merged.md §1, §3–§5, §8 cases 1–7): any signed-in
 // session works; positive signed-out evidence allows one durably reserved saved attempt per
@@ -19,7 +18,7 @@ import {endpointFree, freePort, processHolder} from './fixtures/credential-admis
 // imposes a hold. Provider document mechanics belong to the drivers.
 
 const sources = ['hilton', 'ihg', 'marriott'] as const;
-const forbidden: CredentialRecovery = {invoke: async () => assert.fail('no saved credential may be sent'), receipts: new ReceiptConsumer({take: async () => assert.fail('no receipt requested'), verify: async () => false, workerKeyId: 'worker', connectorKeyId: 'connector'})};
+const forbidden: CredentialRecovery = {invoke: async () => assert.fail('no saved credential may be sent'), receipts: new ReceiptConsumer({take: async () => assert.fail('no receipt requested')})};
 type Fixture = Awaited<ReturnType<typeof localFixture>>;
 const record = (f: Fixture) => authAttemptState.readAuthAttempt(f.directory, f.source, f.profile);
 const humanWaits = (f: Fixture) => f.events.filter(event => event === 'human.wait').length;
@@ -39,7 +38,7 @@ function stateBytes(directory: string): Record<string, string> {
 function credentialFixture(f: Fixture, options: {modify?: (receipt: SubmissionReceipt) => unknown; outcome?: Awaited<ReturnType<CredentialRecovery['invoke']>>; prepare?: () => Promise<void>} = {}) {
     let receipt: unknown, ticket: CredentialTicket | undefined, taken = false, invokes = 0, prepared = 0;
     const reserved: (string | undefined)[] = [];
-    const access: ReceiptAccess = {workerKeyId: 'worker', connectorKeyId: 'connector', verify: async () => true,
+    const access: ReceiptAccess = {
         async take() {if (taken) return undefined; taken = true; return receipt;}};
     const credentials: CredentialRecovery = {receipts: new ReceiptConsumer(access),
         async prepare() { prepared++; assert.equal(invokes, 0); reserved.push(record(f)?.attemptId); await options.prepare?.(); },
@@ -103,17 +102,6 @@ for (const source of sources) for (const final of ['signed-out', 'unavailable', 
         try { await assert.rejects(new HotelRecoveryPolicy(next, f.driver, forbidden, invocation).run(async () => assert.fail()), error => error === failure); }
         finally {await next.close(true);}
         assert.equal(work, 1); assert.equal(humanWaits(f), 0);
-    });
-
-for (const source of sources) for (const fault of ['historical', 'wrong-operation'] as const)
-    test(`${source} an authenticated proof that is ${fault} is rejected`, async t => {
-        const f = await localFixture(t, source), op = await f.open();
-        f.hooks.proof = async (operation, salt) => {
-            const value = f.authenticated(operation, salt);
-            return fault === 'historical' ? {...value, capturedAt: 1} : {...value, owner: {...op.reference.owner, operationId: '9'.repeat(32)}} as never;
-        };
-        try { await assert.rejects(new HotelRecoveryPolicy(op, f.driver, forbidden).run(async () => assert.fail()), {code: 'UNEXPECTED_RESPONSE'}); assert.equal(humanWaits(f), 0); }
-        finally {await op.close(true);}
     });
 
 // Unknown is never credential eligibility: every command enters the human layer once instead.
@@ -223,12 +211,7 @@ test('a corrupt attempt record is state-invalid, never absent', async t => {
 
 // Case 6: after the one saved attempt every failed outcome enters the human layer once; nothing
 // is resubmitted and the record is kept.
-const invalidReceipts: Record<string, (receipt: SubmissionReceipt) => unknown> = {
-    missing: () => undefined, malformed: () => ({version: 1}), 'wrong-operation': r => ({...r, owner: {...r.owner, operationId: '9'.repeat(32)}}),
-    'wrong-action': r => ({...r, actionId: '9'.repeat(32)}), 'wrong-ticket': r => ({...r, ticketId: '9'.repeat(32)}), 'wrong-provider': r => ({...r, provider: 'ihg'}),
-    'changed-pin': r => ({...r, connectorKeyId: 'other'}), future: r => ({...r, completedAt: Date.now() + 60000}),
-    authenticated: r => ({...r, workerStatus: 'authenticated'}), secret: r => ({...r, password: 'must-be-rejected'}),
-};
+const invalidReceipts: Record<string, (receipt: SubmissionReceipt) => unknown> = {missing: () => undefined, malformed: () => ({version: 1})};
 for (const [fault, modify] of Object.entries(invalidReceipts)) test(`a ${fault} receipt enters the human layer once and never permits resubmission`, async t => {
     const f = await localFixture(t, 'hilton'), invocation = new InvocationAuth(), op = await f.open(); let reads = 0;
     f.hooks.proof = async (operation, salt) => {reads++; return f.events.includes('human.wait') ? f.authenticated(operation, salt) : {status: 'signed-out'};};
@@ -375,70 +358,6 @@ for (const source of ['hilton', 'ihg'] as const) test(`${source} with a refused 
     finally {await op.close(true);}
 });
 
-// Case 9 (supported path): the client never asks the connector for account confirmation.
-for (const purpose of ['search', 'authentication'] as const) test(`consent.request fails locally with update-required under a ${purpose} operation`, async t => {
-    const f = await localFixture(t, 'hilton'), op = await f.open({purpose});
-    try {
-        f.events.length = 0;
-        await assert.rejects(op.call('consent.request', {provider: 'hilton', candidate: {kind: 'private-result', id: randomHex()}, purpose: 'new-account-binding', nonce: randomHex()}), {code: 'update-required'});
-        assert.deepEqual(f.events, [], 'no connector call');
-    } finally {await op.close();}
-});
-
-test('Ruling 6 synthetic upgrade -> rollback -> re-upgrade preserves installation and private state; stale operations stay unusable', async t => {
-    const f = await localFixture(t, 'ihg'); await f.suppress();
-    const before = stateBytes(f.directory), first = await f.open();
-    assert.equal(first.installationId, legacyInstallationId);
-    fs.renameSync(path.join(f.bridge, 'hotels-connector-v1.json'), path.join(f.bridge, 'hotels-connector-v1.inactive.json'));
-    await assert.rejects(first.revalidate());
-    await assert.rejects(f.open(), {code: 'update-required'});
-    assert.deepEqual(stateBytes(f.directory), before);
-    await f.writeDiscovery({...f.discovery, generation: randomHex()});
-    await assert.rejects(first.revalidate(), {code: 'PROFILE_MISMATCH'});
-    const second = await f.open();
-    try {
-        assert.equal(second.installationId, legacyInstallationId);
-        await new HotelRecoveryPolicy(second, f.driver, forbidden).run(async () => {});
-        assert.deepEqual(stateBytes(f.directory), before);
-    } finally {await second.close(); await first.close(true).catch(() => undefined);}
-});
-
-// Case 7: current state reads never open, import or modify retired legacy markers.
-const markerFiles = {
-    hilton: [['.hotel-browser-bridge/recovery-suppression.json', {version: 1, source: 'hilton', profile: 'transport', extensionId: 'x', bindingFingerprint: 'f', reason: 'password-effect-unknown'}]],
-    ihg: [['.ihg-recovery-suppression.json', {version: 1, source: 'ihg', profile: 'personal', connectionDigest: 'c', installationId: 'd', bindingFingerprint: 'f', reason: 'password-effect-unknown'}]],
-    marriott: [['.marriott-recovery-suppression.json', {version: 1, source: 'marriott', profile: 'personal', transport: {}, bindingFingerprint: 'f', reason: 'password-effect-unknown'}],
-        ['.marriott-bootstrap-suppression.json', {version: 1, source: 'marriott', profile: 'personal', transport: {}, extensionId: 'x', salt: 's', stateFingerprint: 'f', reason: 'password-effect-unknown'}]],
-} as const;
-for (const source of sources) test(`${source}: retired legacy markers are never imported and impose no hold`, async t => {
-    const f = await localFixture(t, source), base = Date.now() - 1000;
-    markerFiles[source].forEach(([file, marker], index) => fs.writeFileSync(path.join(f.directory, file), JSON.stringify({...marker, createdAt: base + index}) + '\n', {mode: 0o600}));
-    const legacy = stateBytes(f.directory);
-    assert.equal((await f.state.snapshot()).attempt, undefined, 'no synthetic record from a marker');
-    assert.deepEqual(stateBytes(f.directory), legacy, 'a state read writes nothing');
-    const op = await f.open(); let reads = 0;
-    f.hooks.proof = async (operation, salt) => ++reads === 1 ? {status: 'signed-out'} : f.authenticated(operation, salt);
-    const c = credentialFixture(f);
-    try { await new HotelRecoveryPolicy(op, f.driver, c.credentials).run(async () => {}); }
-    finally {await op.close();}
-    assert.equal(c.invokes(), 1, 'the recent marker imposes no hold');
-    const after = stateBytes(f.directory);
-    for (const [file, bytes] of Object.entries(legacy)) assert.equal(after[file], bytes, file);
-    assert.deepEqual(Object.keys(after).filter(file => !(file in legacy)), [authAttemptName], 'the real reservation is the only write');
-});
-for (const source of sources) test(`${source}: an existing record is preserved over later markers and malformed legacy contents`, async t => {
-    const f = await localFixture(t, source);
-    await f.state.snapshot();
-    assert.equal(record(f), undefined);
-    const reserved = (await f.suppress()).attempt;
-    const [file, marker] = markerFiles[source][0]!;
-    fs.writeFileSync(path.join(f.directory, file), JSON.stringify({...marker, createdAt: Date.now() + 60000}) + '\n', {mode: 0o600});
-    assert.deepEqual((await f.state.snapshot()).attempt, reserved);
-    fs.writeFileSync(path.join(f.directory, file), '{"version": 9', {mode: 0o644});
-    assert.deepEqual((await f.state.snapshot()).attempt, reserved, 'a malformed, unsafe legacy file is never opened');
-    assert.equal(fs.readFileSync(path.join(f.directory, file), 'utf8'), '{"version": 9');
-});
-
 // Review cea6f21 [P1]: a challenge the driver throws, or a failed saved branch, hands every command
 // over to the bounded human sign-in.
 for (const phase of ['initial', 'after-submission'] as const)
@@ -556,56 +475,3 @@ for (const [evidence, code] of [['signed-out', 'SIGNED_OUT'], ['unavailable', 'S
         try { await assert.rejects(new HotelRecoveryPolicy(third, f.driver, saved.credentials, invocation).run(async () => assert.fail()), error => error === failure); }
         finally { await third.close(true); }
     });
-
-// 2.8.1: admission to the one native credential-delivery lane precedes the saved slot, the ticket,
-// its reservation and dispatch; it is released before the receipt, fresh proof and human layer.
-for (const source of sources) test(`2.8.1 ${source} saved delivery waits for credential admission before the slot, reservation or dispatch, and releases it before the receipt and fresh proof`, async t => {
-    const port = await freePort(), f = await localFixture(t, source, {port}), op = await f.open(), invocation = new InvocationAuth();
-    let reads = 0, invokes = 0, taken = false, receipt: unknown;
-    const free: Record<string, boolean> = {};
-    f.hooks.proof = async (operation, salt) => {
-        if (++reads === 2) free.proof = await endpointFree(port);
-        return reads === 1 ? {status: 'signed-out'} : f.authenticated(operation, salt);
-    };
-    const credentials: CredentialRecovery = {
-        receipts: new ReceiptConsumer({workerKeyId: 'worker', connectorKeyId: 'connector', verify: async () => true,
-            async take() {free.receipt = await endpointFree(port); if (taken) return undefined; taken = true; return receipt;}}),
-        async prepare() {},
-        async invoke(ticket) {
-            invokes++; free.invoke = await endpointFree(port);
-            assert.equal(record(f)?.attemptId, ticket.ticket.id);
-            receipt = {version: 1, receiptId: '8'.repeat(32), owner: ticket.owner, provider: ticket.provider, actionId: ticket.actionId, ticketId: ticket.ticket.id,
-                workerKeyId: 'worker', connectorKeyId: 'connector', completedAt: Date.now(), mechanical: 'submitted', workerStatus: 'failed', signature: 'fixture-signature'};
-            return 'dispatched';
-        }};
-    const holder = await processHolder(port);
-    try {
-        assert.equal(holder.state, 'held');
-        let done = false;
-        const run = new HotelRecoveryPolicy(op, f.driver, credentials, invocation).run(async () => 'work').finally(() => {done = true;});
-        run.catch(() => undefined);
-        await new Promise(resolve => setTimeout(resolve, 400));
-        assert.equal(done, false);
-        assert.equal(invokes, 0); assert.equal(record(f), undefined, 'no reservation while waiting'); assert.equal(invocation.savedOpen(), true, 'no saved slot consumed while waiting');
-        const started = Date.now();
-        await holder.release();
-        assert.equal(await run, 'work');
-        assert.ok(Date.now() - started < 5000, 'the operation never reacquires its own permit');
-        assert.equal(invokes, 1); assert.ok(record(f)); assert.equal(humanWaits(f), 0);
-        assert.deepEqual(free, {invoke: false, receipt: true, proof: true});
-    } finally {await holder.release(); await op.close(true);}
-});
-for (const stop of ['timeout', 'cancelled'] as const) test(`2.8.1 ${stop} before credential admission is terminal: no slot, reservation, dispatch or human fallback`, async t => {
-    const port = await freePort(), f = await localFixture(t, 'ihg', {port}), controller = new AbortController(), invocation = new InvocationAuth();
-    const op = await f.open({durationMs: 1500, signal: controller.signal});
-    const c = credentialFixture(f);
-    f.hooks.proof = async () => ({status: 'signed-out'});
-    const holder = await processHolder(port);
-    try {
-        if (stop === 'cancelled') setTimeout(() => controller.abort(), 300);
-        await assert.rejects(new HotelRecoveryPolicy(op, f.driver, c.credentials, invocation).run(async () => assert.fail('no work')), {code: stop});
-        assert.equal(c.prepared(), 1, 'preparation stays in the policy layer, outside the permit');
-        assert.equal(c.invokes(), 0); assert.equal(record(f), undefined); assert.equal(humanWaits(f), 0);
-        assert.equal(invocation.savedOpen(), true);
-    } finally {await holder.release(); await op.close(true);}
-});

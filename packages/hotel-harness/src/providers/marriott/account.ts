@@ -16,11 +16,11 @@ export const marriottAccount = {
   if(options.browserDirectory!==undefined)throw new HotelError('INVALID_INPUT');
   return setupMarriottPublicRoute(profile,options.transportSource,options.transportProfile,options.sessions);
  },
- async connect(profile:string,action:'setup'|'attach'|'check'|'login',options:AccountOptions):Promise<string>{
+ async connect(profile:string,action:'check'|'login',options:AccountOptions):Promise<string>{
   validate('marriott',profile);
   const {signal,dispose}=commandSignal(options.signal);
   const driver=new MarriottAccountDriver(options.connector?.marriottTiming);
-  try{await verifyAccount({source:'marriott',profile,action:action==='setup'?'attach':action,methods:marriottMethods,driver:()=>driver,signal,onHumanLogin:options.onHumanLogin,seams:withSessions(options.connector,options.sessions)});}
+  try{await verifyAccount({source:'marriott',profile,action,methods:marriottMethods,driver:()=>driver,signal,onHumanLogin:options.onHumanLogin,seams:withSessions(options.connector,options.sessions)});}
   catch(error){throw labelMarriottAccountError(error,driver.trace);}
   finally{dispose();}
   return `Marriott profile ${profile}: session verified; owned tabs closed.`;

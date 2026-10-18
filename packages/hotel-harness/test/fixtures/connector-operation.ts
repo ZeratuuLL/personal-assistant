@@ -63,7 +63,6 @@ export async function localFixture(t: TestContext, source: HotelSource, options:
                     method === 'tab.adopt' || method === 'tab.create' ? {tab: {kind: 'tab', id: randomHex()}, document: null, route: null, ready: 'loading', owned: true} : {confirmed: true};
                 return result as never;
             },
-            async resume() {await event('resume'); return {state: 'active', deadline: reference.deadline, creationStopped: false};},
             async cancel() {await event('cancel'); return {cancelled: true, effects: 'unknown', cleanup: 'complete'};},
             async finish() {await event('finish'); return {closed: true, cleanup: 'complete'};},
             async close() {await event('disconnect');},

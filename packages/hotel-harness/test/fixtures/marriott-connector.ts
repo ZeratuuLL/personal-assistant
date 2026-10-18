@@ -135,7 +135,6 @@ export async function marriottEngineFixture(t: TestContext, router: Router) {
                 try { return await site.dispatch(method, params) as never; }
                 catch (error) { throw error && typeof error === 'object' && 'code' in error && typeof error.code === 'string' ? new ConnectorError(error.code as never) : error; }
             },
-            async resume() { return {state: 'active', deadline, creationStopped: false}; },
             async cancel() { return {cancelled: true, effects: 'unknown', cleanup: 'complete'}; },
             async finish() { return {closed: true, cleanup: 'complete'}; },
             async close() {},
