@@ -365,7 +365,7 @@ test('G8 SDK sparse and undefined array slots consume the private copy budget', 
     }
 });
 
-test('G8 cross-tab captures retain reservations and serialization after caller timeout', async t => {
+test('G8 cross-tab captures: a timed-out capture keeps its reservation and its tab fence, but another owned tab is not serialized behind it (5a)', async t => {
     const f = primitiveFixture({href: 'https://www.marriott.com/', html: ''}); t.after(f.close);
     const firstDocument = await f.pin(), secondDocument = await f.primitive.documentForTab(f.addTab(), f.context);
     let finish: (() => void) | undefined, calls = 0;
@@ -373,11 +373,17 @@ test('G8 cross-tab captures retain reservations and serialization after caller t
     const pending = f.execute('fetch.read', {document: firstDocument, endpoint: 'marriott.identity', input: {}, salt}, 100);
     while (!finish) await new Promise(resolve => setTimeout(resolve, 1));
     const reservation = f.bytes; assert.ok(reservation >= 65536);
-    await rejectsCode(pending, 'timeout'); assert.equal(f.bytes, reservation);
-    const second = f.execute('fetch.read', {document: secondDocument, endpoint: 'marriott.identity', input: {}, salt}, 1000);
-    await new Promise(resolve => setTimeout(resolve, 20)); assert.equal(calls, 1); assert.equal(f.bytes, reservation);
+    await rejectsCode(pending, 'timeout'); assert.equal(f.bytes, reservation, 'not refunded at the logical timeout');
+    // The other owned tab progresses while the first raw capture is still held.
+    assert.equal((await f.execute('fetch.read', {document: secondDocument, endpoint: 'marriott.identity', input: {}, salt}, 1000)).complete, true); assert.equal(calls, 2);
+    const both = f.bytes; assert.ok(both > reservation, 'the second capture is retained beside the first reservation');
+    // The first tab stays fenced: a same-tab read queued behind it expires at its own deadline without injecting.
+    const injected = f.injections;
+    await rejectsCode(f.execute('document.probe', {document: firstDocument, facts: ['document.ready']}, 60), 'timeout');
+    assert.equal(f.injections, injected, 'no second injection on the fenced tab');
     assert.equal(await f.primitive.settle(f.context.owner, Date.now() + 20), false);
-    finish(); assert.equal((await second).complete, true); assert.equal(calls, 2);
+    finish(); await new Promise(resolve => setTimeout(resolve, 20));
+    assert.ok(both - f.bytes >= 65536, 'the late capture is disposed on settlement, never published');
     assert.equal(await f.primitive.settle(f.context.owner, Date.now() + 1000), true);
 });
 

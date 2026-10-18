@@ -82,7 +82,43 @@ hello as 1.0.
 
 Cancellation races do not prove that Chrome stopped: the executor tracks the
 underlying injection separately from its deadline and keeps per-tab serialization
-until that work settles. `settle` waits for those injections, stops observers and
+until that work settles (contract 5a). The fence is per tab, not per operation:
+work on another owned tab, `private.release` and `private.prove` never wait for
+it. A caller queued behind a fenced tab waits only within its own deadline and
+signal, releases its operation's dispatch tail while it waits, and its run refuses
+at once if it starts after retirement. `bounded()` subscribes to the started work
+before any deadline or abort check and re-checks both after the race, so neither
+an already-rejected execution nor a late result escapes. Retained bytes are
+charged from shared state plus per-request reservations; a held capture keeps its
+raw-buffer reservation, and a timed-out action its observation reservation, until
+the injection actually settles, and a capture whose
+request is retired before N1 accepts the reply is discarded by its owner.
+Settlement injections (observer stop, document release, the replacement probe)
+join the same per-tab tracking and never start beside an unsettled injection.
+So do N2's probe injections: the composed executor runs `tab.retain` inside N3's
+per-tab fence (`fenced`, taken before N2's serialized ledger transaction), and
+every lifecycle probe is admitted through `injectProbe` → `injectLifecycle` as
+the requesting command's own work. Inside a fence that command holds the probe is
+tracked; elsewhere it may start only on an unfenced tab, because a probe running
+inside the ledger transaction cannot wait without stalling every other lifecycle
+step: a fenced tab refuses it and N2 reports the anchor unresolved, so a second
+cross-epoch recovery never overlaps a held one. A recovery probe into a tab the
+operation does not own is held as foreign: closure of the operation's own tabs
+does not end it, so only its actual settlement discharges the fence
+(`confirmClosedTabs` returns false until then). An uncertain action refuses every
+further effect; a read waits for the action's actual settlement and then runs.
+The refusal is enforced at the real effect: synchronously before the one
+injection that performs a public action, scroll or registered navigation (after
+`refresh`/`current` and N2's ledger preflight), before the fixed credential
+mechanics start, and, through N2's `dispatchEffect` hook, before `tabs.update`
+in `tab.navigate`, whose raw promise the hook registers as the command's
+physical work. A refusal there reaches no browser code, and so does a public
+action whose read-only preflight fails or retires before its effect injection
+starts: N3 returns the action identity and its record bytes and marks nothing
+uncertain. A registered navigation that fails or retires inside N2's
+transaction keeps N3's conservative uncertainty, and N2 still treats a failure
+after its ledger checkpoint as a stop of that operation's creation.
+`settle` waits for those injections, stops observers and
 releases isolated document state, including on retained IHG anchors. The composed
 executor must also call N2 `end` with the same absolute cleanup deadline before
 releasing N1's lease. An uncertain action keeps primitive settlement false across
@@ -90,8 +126,9 @@ retries. Only after N2 proves the uncertain tabs closed may the trusted composit
 hook `confirmClosedTabs` discard that state. It is not a wire operation and must
 never be called merely because cancellation or a deadline occurred.
 
-Synthetic regression tests are `hotel-connector-primitives.test.ts` and
-`hotel-connector-primitives-session.test.ts`. They execute the serialized injection
+Synthetic regression tests are `hotel-connector-primitives.test.ts`,
+`hotel-connector-primitives-session.test.ts` and, composed through the host,
+sessions and executor, `hotel-connector-command-retirement.test.ts`. They execute the serialized injection
 functions with synthetic DOM/network data and exercise N1's actual buffer hooks.
 They do not establish packaged Chrome, installed-provider, booking or credential
 submission acceptance.

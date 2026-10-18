@@ -122,9 +122,20 @@ export class HotelTabLifecycle {
     /** Provenance probe: the packaged ISOLATED pin probe (never a worker-defined function).
      * It returns only whether the top frame shows `expected`; Chrome reports which document
      * ran it. No page data is read. */
+    /** Contract 5a: composition admits every raw probe injection through the executor's per-tab
+     * physical fence and tracking under the command's deadline, so it never starts beside an
+     * unsettled injection on that tab and the command's settlement waits for it. */
+    injectProbe?: <T>(tabId: number, deadline: LifecycleDeadline, start: () => Promise<T>) => Promise<T>;
+    /** Contract 5a: composition performs the one Chrome call that is this transaction's effect
+     * (`tabs.update` in `navigate`): synchronously before it, after the asynchronous preflight, it
+     * revalidates the requesting command's authority (a throw reaches no browser code), and it
+     * registers the raw promise as that command's physical work, so the command's settlement
+     * fence lasts until Chrome settles it. */
+    dispatchEffect?: <T>(deadline: LifecycleDeadline, start: () => Promise<T>) => Promise<T>;
     private probe(target: {tabId: number; frameIds?: number[]; documentIds?: string[]}, expected: string, deadline: LifecycleDeadline) {
         const pin = this.pin ?? packagedInjections().probes.pin;
-        return deadline.call(() => this.api.scripting.executeScript({target, world: 'ISOLATED', injectImmediately: true, func: pin, args: [expected]}));
+        const start = () => this.api.scripting.executeScript({target, world: 'ISOLATED', injectImmediately: true, func: pin, args: [expected]});
+        return deadline.call(() => this.injectProbe ? this.injectProbe(target.tabId, deadline, start) : start());
     }
     /** Extension contexts are visible to the extension without the tabs permission
      * (chrome.runtime.getContexts, Chrome 116+). Absent API or evidence is not proof. */
@@ -650,7 +661,8 @@ export class HotelTabLifecycle {
             item.stage = 'ledger-recorded';
             try {
                 await save();
-                await deadline.call(() => this.api.tabs.update(item.tabId!, {url: params.href}));
+                const update = () => this.api.tabs.update(item.tabId!, {url: params.href});
+                await deadline.call(() => this.dispatchEffect ? this.dispatchEffect(deadline, update) : update());
                 check();
                 item.route = params.route; item.stage = 'navigated';
                 await save();
