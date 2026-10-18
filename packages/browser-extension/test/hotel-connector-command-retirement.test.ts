@@ -459,7 +459,9 @@ test('5a tab.retain runs inside the per-tab fence: no provenance pin starts besi
     f.hold(script => isProbe(script));
     await assert.rejects(f.client.call(reference, 'document.probe', probe(document), {timeoutMs: 150}), {code: 'timeout'});
     const pins = f.chrome.scripts.filter(script => isPin(script as unknown as Script)).length;
-    await assert.rejects(f.client.call(reference, 'tab.retain', {tab, purpose: 'ihg-anchor'}, {timeoutMs: 400}), {code: 'timeout'});
+    // The fixed request end is the worker's retirement point as well as the host's: once the host
+    // has reported it, the worker can no longer admit the retired attempt when the barrier opens.
+    await assert.rejects(f.client.call({owner: reference.owner, deadline: Date.now() + 400}, 'tab.retain', {tab, purpose: 'ihg-anchor'}), {code: 'timeout'});
     assert.equal(f.chrome.scripts.filter(script => isPin(script as unknown as Script)).length, pins, 'no pin injection while the read is held');
     f.gate.deliver(); await settle(50);
     assert.equal((await f.client.call(reference, 'tab.retain', {tab, purpose: 'ihg-anchor'})).resource.kind, 'retained-resource');
@@ -631,5 +633,67 @@ test('5a (r2-6) a read queued behind an uncertain action proceeds once the actio
     await assert.rejects(f.client.call(reference, 'public.click', {document: a.document, node, authority: 'marriott.find-hotels', actionId: randomHex(), guards: []}, {timeoutMs: 400}), {code: 'effect-unknown'});
     assert.equal(f.chrome.scripts.filter(script => isClick(script as unknown as Script)).length, 1, 'no further effect');
     assert.deepEqual(await f.client.call(reference, 'operation.cancel', {}, {timeoutMs: 3000}), {cancelled: true, effects: 'unknown', cleanup: 'complete'});
+    assert.deepEqual(f.unhandled, []);
+});
+
+// Re-review findings (command-retirement-r verdict-3): uncertainty at the dispatch boundary; value-free records.
+
+test('5a (r3-1) an effect waiting for pacing is refused at its dispatch once a yielded action became uncertain meanwhile: nothing reaches Chrome beside the pending action', async t => {
+    const f = await fixture(t);
+    const {reference, a, b} = await f.twoTabs();
+    const node = (await f.client.call(reference, 'document.extract', {document: a.document, authority: 'marriott.find-hotels', selectors: ['button'], fields: ['node']})).rows[0]!.node!;
+    f.hold(script => isCapture(script) && f.on(a.chromeDocument)(script));
+    await assert.rejects(f.client.call(reference, 'fetch.read', identity(a.document), {timeoutMs: 150}), {code: 'timeout'});
+    const fetchGate = f.held[0]!.gate;
+    f.regate(); f.hold(script => isClick(script));
+    // A click with a fixed end, queued behind the held read: it yields the dispatch order while fenced.
+    const click = f.client.call({owner: reference.owner, deadline: Date.now() + 1000}, 'public.click', {document: a.document, node, authority: 'marriott.find-hotels', actionId: randomHex(), guards: []}).then(() => 'answered', (error: {code?: string}) => error.code);
+    const op = await f.sessionOperation(reference.owner.operationId);
+    while (![...op.commands].some((command: {method: string; phase: string}) => command.method === 'public.click' && command.phase === 'fenced')) await settle(5);
+    // An outstanding pacing reservation: the navigation passes the first uncertainty check, then waits for the grant.
+    await (await f.runtime.compose())!.sessions.scheduler.report429('marriott', 1600);
+    const tabB = [...f.chrome.tabs.keys()][1]!, actionId = randomHex();
+    const navigation = elapsed(f.client.call(reference, 'tab.navigate', {tab: b.tab as Handle & {kind: 'tab'}, route: 'marriott.home', href: marriottHome, actionId}, {timeoutMs: 3000}).then(() => 'navigated', (error: {code?: string}) => error.code));
+    await settle(100);
+    // The old read settles: the click dispatches (its reply held) and is uncertain at its end, before the grant.
+    fetchGate.deliver();
+    assert.equal(await click, 'effect-unknown');
+    await settle(50);
+    assert.equal(op.unknown, true); assert.equal(f.chrome.documents.get(tabB)!.id, b.chromeDocument);
+    const refused = await navigation;
+    assert.equal(refused.value, 'effect-unknown', 'refused at its dispatch after the pacing grant');
+    assert.ok(refused.ms >= 1200, `the refusal came after the pacing grant, not from the check before it (${refused.ms} ms)`);
+    await settle(100);
+    assert.equal(f.chrome.documents.get(tabB)!.id, b.chromeDocument, 'B keeps its document while the click is still pending');
+    assert.equal(op.actions.has(actionId), false, 'the navigation identity is not consumed');
+    assert.equal([...op.commands].filter((command: {uncertain: boolean}) => command.uncertain).length, 1, 'only the click is uncertain');
+    f.gate.deliver();
+    assert.deepEqual(await f.client.call(reference, 'operation.cancel', {}, {timeoutMs: 3000}), {cancelled: true, effects: 'unknown', cleanup: 'complete'});
+    await inertAfterClose(f, reference.owner.operationId);
+});
+
+test('5a (r3-2) a polling command\'s record keeps settlement tokens only: completed raw replies are never retained outside the byte budget', async t => {
+    const f = await fixture(t);
+    const {reference, a} = await f.twoTabs();
+    let polls = 0;
+    f.hold(script => script.func === bundledPrimitiveInjections.document.marriott && operation(script) === 'document.wait' && ++polls === 6);
+    const op = await f.sessionOperation(reference.owner.operationId);
+    // Never satisfied (the button stays present), so every poll is a fresh raw injection until the sixth is held.
+    const waited = f.client.call(reference, 'document.wait', {document: a.document, authority: 'marriott.find-hotels', selectors: ['button'], state: 'absent', pollMs: 100}, {timeoutMs: 1500}).then(() => 'answered', (error: {code?: string}) => error.code);
+    while (!f.held.length) await settle(5);
+    assert.equal(polls, 6);
+    const record = [...op.commands].find((command: {method: string}) => command.method === 'document.wait');
+    assert.ok(record, 'the command is recorded until its raw work settles');
+    assert.equal(record.pending.size, 1, 'five completed replies left nothing behind; only the held injection is tracked');
+    assert.ok(['answered', 'timeout'].includes((await waited)!), 'the wait ends at its own deadline');
+    await settle(50);
+    assert.equal(record.done, true); assert.equal(await record.task, undefined, 'the task token carries no result');
+    assert.equal(record.pending.size, 1, 'the held reply stays tracked until Chrome settles it');
+    const [token] = [...record.pending];
+    f.gate.deliver();
+    assert.equal(await token, undefined, 'a settled token carries no reply');
+    await settle(50);
+    assert.equal(op.commands.has(record), false, 'the record is dropped on real settlement');
+    assert.deepEqual(await f.client.call(reference, 'operation.close', {}, {timeoutMs: 3000}), {closed: true, cleanup: 'complete'});
     assert.deepEqual(f.unhandled, []);
 });
