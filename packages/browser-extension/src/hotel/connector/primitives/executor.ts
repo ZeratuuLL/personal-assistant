@@ -4,7 +4,7 @@ import {authorities, configurationContinuations, endpoints, sdkOperations, priva
 import {origins, providers, type EndpointClass, type Projection, type Provider} from '../policy-schema.js';
 import {readDocuments, readDocumentPolicies, type GraphOperation} from '../graphql-registry.js';
 import {validateReadDocument, type ReadDocument} from '../graphql-policy.js';
-import {parseObservedUrl, observedRoute, equivalentObservedUrls, transformObservedUrl, retainedInputMatches, urlRefusalClass, urlRefusalFacts, urlRefusalFactRoutes, urlComparisonRecipes, urlNavigationRecipes, urlObserveSources, urlTransformRecipes, type ObservedUrl, type UrlStay} from '../url-policy.js';
+import {parseObservedUrl, observedRoute, unregisteredPath, equivalentObservedUrls, transformObservedUrl, retainedInputMatches, urlRefusalClass, urlRefusalFacts, urlRefusalFactRoutes, urlComparisonRecipes, urlNavigationRecipes, urlObserveSources, urlTransformRecipes, type ObservedUrl, type UrlStay} from '../url-policy.js';
 import type {PricingCacheRule, UrlObserveSourceRule} from '../registry/shared.js';
 import {jsonBytes} from '../schema.js';
 import {PrimitiveError, publicValue, opaqueHandle, ownerKey, atPath, bounded, checkDeadline, pause} from './common.js';
@@ -34,7 +34,10 @@ interface PricingCacheSlot {href:string;scope:string;createdAt:number;expiresAt:
 interface OperationState {pricingCaches:Map<string,PricingCacheSlot>; owner: OperationOwner; urls: Map<string, PrivateUrl>; captures: Map<string, PrivateCapture>; actions: Map<string, {fingerprint: string; result?: unknown}>; privateBytes: number; handles: Set<string>; unknown: boolean;
     /** Contract 5a: bytes reserved by individual in-flight requests (raw buffers, pending action
      * observations), each owned by its request until actual disposal; never refunded at a logical timeout. */
-    reservations: Map<symbol, number>}
+    reservations: Map<symbol, number>;
+    /** 2.10.1c: per owned tab handle, the Chrome document last observed with the tab complete
+     * (registered or unregistered observation). Private; never a harness handle. */
+    lastComplete: Map<string, string>}
 /** Marriott N1d: the reply every provider observer (Hilton and Marriott lanes) shares. Fact
  * IDs and values are open strings at the page boundary; network.read's reply check
  * (replyMatchesCommand) admits only registered observer facts and fact values. */
@@ -159,7 +162,7 @@ export class HotelPrimitives implements PrimitiveExecutor {
         let state = this.operations.get(key);
         if (!state) {
             if (this.operations.size >= 128) throw new PrimitiveError('buffer-exhausted');
-            state = {pricingCaches:new Map(), owner: {...context.owner}, urls: new Map(), captures: new Map(), actions: new Map(), privateBytes: 0, handles: new Set(), unknown: false, reservations: new Map()}; this.operations.set(key, state);
+            state = {pricingCaches:new Map(), owner: {...context.owner}, urls: new Map(), captures: new Map(), actions: new Map(), privateBytes: 0, handles: new Set(), unknown: false, reservations: new Map(), lastComplete: new Map()}; this.operations.set(key, state);
         }
         return state;
     }
@@ -251,6 +254,55 @@ export class HotelPrimitives implements PrimitiveExecutor {
             try { this.bind(context, handle, tab, handle.id); } catch (error) { this.charge(op, context); throw error; }
             op.privateBytes += 32768; this.documents.set(handle.id, binding);
             return ready ? {document: handle, ready} : {document: handle};
+        }, context), context.deadline, context.signal);
+    }
+    /** 2.10.1c: record the Chrome document of `document` as the one `tab` showed when Chrome
+     * last reported it complete (the composition calls this for a complete attachment). */
+    noteComplete(context: ExecutionContext, tab: Handle, document: Handle): void {
+        const binding = this.documents.get(document.id);
+        if (binding && ownerKey(binding.owner) === ownerKey(context.owner)) this.operation(context).lastComplete.set(tab.id, binding.chromeDocument);
+    }
+    /** 2.10.1c (contract 4c): guarded observation of an owned tab on an unregistered path of the
+     * operation provider's permitted origin. Only the fixed generic pin and exact-document
+     * readiness probes run (per-tab fence, tracked, under the caller's deadline); no provider
+     * kernel, DOM walk, SDK, fetch, control, cookie or identity read, and no handle is issued.
+     * Under Chrome loading only a newly committed document (not the one last observed complete)
+     * at DOM `interactive` qualifies; with Chrome complete, DOM `complete`. Document continuity
+     * (a fresh pin), ownership, then the URL and pending state of a final Chrome sample are
+     * rechecked before the answer. Undefined is no fact (inconclusive). */
+    async observeUnregistered(tab: Handle & {kind: 'tab'}, context: ExecutionContext, chromeLoading: boolean): Promise<'interactive' | 'complete' | undefined> {
+        const deadline = () => new LifecycleDeadline(context.deadline, context.signal);
+        const tabId = await this.tabs.resolve(context.owner, tab, deadline());
+        this.touch(context.owner, tabId);
+        // A Chrome refusal of a probe is inconclusive; the deadline and cancellation stay terminal.
+        const probe = async (target: {tabId: number; frameIds?: number[]; documentIds?: string[]}, func: (expected: string) => unknown, href: string) => {
+            try { return await bounded(this.track(tabId, this.api.scripting.executeScript({target, injectImmediately: true, world: 'ISOLATED', func, args: [href]}), context), context.deadline, context.signal); }
+            catch (error) { if (error instanceof PrimitiveError) throw error; return null; }
+        };
+        return bounded(this.serial(tabId, async () => {
+            const shown = await bounded(this.api.tabs.get(tabId), context.deadline, context.signal);
+            const href = shown.url;
+            if (!href || shown.pendingUrl || !unregisteredPath(href, context.provider)) return undefined;
+            const loading = chromeLoading || shown.status !== 'complete';
+            const pinned = await probe({tabId, frameIds: [0]}, this.injections.probes.pin, href);
+            const chromeDocument = pinned?.length === 1 && pinned[0]?.result === true ? pinned[0].documentId : undefined;
+            if (typeof chromeDocument !== 'string' || !chromeDocument) return undefined;
+            const read = await probe({tabId, documentIds: [chromeDocument]}, this.injections.probes.ready, href);
+            const ready = read?.length === 1 && read[0]?.documentId === chromeDocument ? domReadiness(read[0].result) : undefined;
+            const op = this.operation(context);
+            const qualified = loading ? ready === 'interactive' && op.lastComplete.get(tab.id) !== chromeDocument ? ready : undefined : ready === 'complete' ? ready : undefined;
+            if (!qualified) return undefined;
+            // Before publication, in this order: the readiness answer still belongs to the current top
+            // document (a same-URL replacement fails the fresh pin), the tab is still owned, and the
+            // LAST Chrome sample shows the same visible URL, nothing pending and a consistent status.
+            const repinned = await probe({tabId, frameIds: [0]}, this.injections.probes.pin, href);
+            if (repinned?.length !== 1 || repinned[0]?.result !== true || repinned[0].documentId !== chromeDocument) return undefined;
+            if (await this.tabs.resolve(context.owner, tab, deadline()) !== tabId) return undefined;
+            const after = await bounded(this.api.tabs.get(tabId), context.deadline, context.signal);
+            if (after.url !== href || after.pendingUrl || !loading && after.status !== 'complete') return undefined;
+            checkDeadline(context.deadline, context.signal);
+            if (qualified === 'complete') op.lastComplete.set(tab.id, chromeDocument);
+            return qualified;
         }, context), context.deadline, context.signal);
     }
     /** The generic exact-document readiness probe: a documentIds-targeted read of the pinned

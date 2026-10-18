@@ -2,7 +2,7 @@ import type { HotelBrowserApi, HotelTab } from './runtime.js';
 import { HotelTabLedger, sameTabOwner, type DurableTabIntent, type TabLedgerState, type TabOperation } from './owned-tab-ledger.js';
 import { bounds, inputSchemas, ownerSchema, retainedResourceAdmissible, type Handle, type OperationOwner, type Params, type Results } from './connector/contract.js';
 import { origins, type Provider } from './connector/policy-schema.js';
-import { routeAllowed, routeClasses, signInLanding } from './connector/security-registry.js';
+import { routeAllowed, routeClasses, signInLanding, type RouteClass } from './connector/security-registry.js';
 import { LifecycleDeadline, TabLifecycleError, absentTab, lifecycleId } from './tab-lifecycle-deadline.js';
 import { record } from './connector/schema.js';
 import {observedRoute, parseObservedUrl, urlNavigationRecipes} from './connector/url-policy.js';
@@ -197,10 +197,13 @@ export class HotelTabLifecycle {
     }
     private publicState(item: DurableTabIntent, tab: HotelTab): Results<'tab.state'> {
         // N3 owns document identity; a tab URL or identical markup is never a document proof.
-        return {tab: {...item.tab!, kind: 'tab'}, document: null,
-            // Classified by the rule url.observe/url.navigate use, so a URL accepted during navigation is never null here.
-            route: tab.url && (routeAllowed(item.route, tab.url) || parseObservedUrl(item.route, tab.url)) ? item.route : null,
-            ready: tab.status === 'complete' ? 'complete' : 'loading', owned: true};
+        // Classified by the rule url.observe/url.navigate use, so a URL accepted during navigation is never null here.
+        // 2.10.1c current route: the intent's route first, then any other registered route of the
+        // operation's provider that the visible URL satisfies, else null. Null is never positive
+        // unregistered-page evidence (a registered path with a rejected query or fragment is null too).
+        const satisfies = (route: RouteClass) => !!tab.url && (routeAllowed(route, tab.url) || !!parseObservedUrl(route, tab.url));
+        const route = satisfies(item.route) ? item.route : (Object.keys(routeClasses) as RouteClass[]).find(other => routeClasses[other].provider === item.provider && satisfies(other)) ?? null;
+        return {tab: {...item.tab!, kind: 'tab'}, document: null, route, ready: tab.status === 'complete' ? 'complete' : 'loading', owned: true};
     }
     async create(owner: OperationOwner, params: Params<'tab.create'>, deadline: LifecycleDeadline): Promise<Results<'tab.create'>> {
         if (!inputSchemas['tab.create'].check(params)) throw new TabLifecycleError('invalid-input');
@@ -681,7 +684,9 @@ export class HotelTabLifecycle {
      * `interactive` wait asks `interactive` (the composition, which owns document
      * identity) whether a newly committed document's DOM is interactive, and
      * returns its answer. Without it, both levels wait for `complete`. The
-     * absolute deadline bounds the wait. */
+     * absolute deadline bounds the wait. 2.10.1c: the callback's answer may also be
+     * the composition's explicit, separately guarded `pageDisposition: 'unregistered'`
+     * result (document and route null); it ends the interactive wait as returned. */
     async wait(owner: OperationOwner, params: Params<'tab.wait'>, deadline: LifecycleDeadline,
         interactive?: (current: Results<'tab.state'>) => Promise<Results<'tab.state'> | undefined>): Promise<Results<'tab.wait'>> {
         if (!inputSchemas['tab.wait'].check(params)) throw new TabLifecycleError('invalid-input');

@@ -114,19 +114,26 @@ export class ComposedExecutor implements PrimitiveExecutor {
                 // tab never relabels it as never dispatched.
                 case 'tab.navigate': context.admitted?.();
                     return await this.observed(command.method, context, () => this.lifecycle.navigate(owner, command.params as Params<'tab.navigate'>, deadline));
-                case 'tab.state': return await this.observed(command.method, context, () => this.lifecycle.state(owner, (command.params as Params<'tab.state'>).tab, deadline));
+                case 'tab.state': {
+                    const params = command.params as Params<'tab.state'>;
+                    return await this.observed(command.method, context, () => this.lifecycle.state(owner, params.tab, deadline), undefined, undefined, params.observeUnregistered === true);
+                }
                 case 'tab.wait': {
                     // Lifecycle polling; an interactive wait attaches (serialized, never overlapping)
                     // only while Chrome reports loading, a complete wait only once at the end.
                     // The successful poll's attachment timing is recorded once, together with the
                     // whole wait's lifecycle phase (see observed()).
+                    // 2.10.1c: an opted-in interactive wait also ends on the explicit, separately
+                    // guarded unregistered-page disposition (never on a null route or document).
                     let interactive: AttachmentTimer | undefined;
-                    return await this.observed(command.method, context, () => this.lifecycle.wait(owner, command.params as Params<'tab.wait'>, deadline, async current => {
+                    const params = command.params as Params<'tab.wait'>, observe = params.observeUnregistered === true;
+                    return await this.observed(command.method, context, () => this.lifecycle.wait(owner, params, deadline, async current => {
                         const timer = new AttachmentTimer();
                         const attached = await this.attach(current, context, command.method, timer, result => result.ready === 'interactive');
-                        if (attached.ready !== 'interactive') return undefined;
-                        interactive = timer; return attached;
-                    }), state => state.ready === 'complete' || state.document !== null, () => interactive);
+                        if (attached.ready === 'interactive') { interactive = timer; return attached; }
+                        const observed = observe ? await this.unregistered(attached, context) : attached;
+                        return observed.pageDisposition === 'unregistered' ? observed : undefined;
+                    }), state => state.ready === 'complete' || state.document !== null, () => interactive, observe);
                 }
                 // The provenance pin injects into the tab: it runs inside N3's per-tab fence.
                 case 'tab.retain': { const tab = (command.params as Params<'tab.retain'>).tab as Handle & {kind: 'tab'};
@@ -143,12 +150,12 @@ export class ComposedExecutor implements PrimitiveExecutor {
      * then the optional attachment of its authoritative result when `attachable` says so.
      * Records one closed timing record per attachment (or per failed lifecycle step). */
     private async observed(method: Method, context: ExecutionContext, lifecycle: () => Promise<Results<'tab.state'>>,
-        attachable: (state: Results<'tab.state'>) => boolean = () => true, attachedTimer?: () => AttachmentTimer | undefined): Promise<Results<'tab.state'>> {
+        attachable: (state: Results<'tab.state'>) => boolean = () => true, attachedTimer?: () => AttachmentTimer | undefined, observe = false): Promise<Results<'tab.state'>> {
         const timer = new AttachmentTimer();
         let state: Results<'tab.state'>;
         try { state = await timer.measure('lifecycle', lifecycle); }
         catch (error) { this.record(context, method, timer); throw error; }
-        if (state.document !== null || !attachable(state)) {
+        if (state.document !== null || state.pageDisposition !== undefined || !attachable(state)) {
             // An interactive wait already attached inside its poll: one record joins that
             // attachment's phases with this lifecycle phase. A loading wait result is final.
             if (state.document === null) context.bindHandle({handle: state.tab, tab: state.tab.id, connected: true, quarantined: false});
@@ -157,7 +164,24 @@ export class ComposedExecutor implements PrimitiveExecutor {
             else this.record(context, method, timer);
             return state;
         }
-        return this.attach(state, context, method, timer);
+        const attached = await this.attach(state, context, method, timer);
+        return observe ? this.unregistered(attached, context) : attached;
+    }
+    /** 2.10.1c (contract 4c): only for a request that opted in, and only when the attachment
+     * found no registered document and the tab satisfies no registered route, the separately
+     * guarded location observation (fixed generic pin and readiness probes, under the same
+     * command deadline minus the transport reserve). Its proof adds the closed disposition;
+     * anything inconclusive, including the attachment-style bound running out, returns the
+     * lifecycle state unchanged. Cancellation and the command deadline stay terminal. */
+    private async unregistered(state: Results<'tab.state'>, context: ExecutionContext): Promise<Results<'tab.state'>> {
+        if (state.document !== null || state.route !== null || state.ready === 'unavailable') return state;
+        try {
+            const ready = await this.primitives.observeUnregistered(state.tab as Handle & {kind: 'tab'}, {...context, deadline: attachmentEnd(context.deadline)}, state.ready !== 'complete');
+            return ready ? {...state, document: null, route: null, ready, pageDisposition: 'unregistered'} : state;
+        } catch (error) {
+            if (fixed(error).code === 'timeout' && !context.signal.aborted && Date.now() < context.deadline) return state;
+            throw error;
+        }
     }
     private record(context: ExecutionContext, method: Method, timer: AttachmentTimer): void {
         try { this.primitives.refusals.attachment(primitiveOwnerKey(context.owner), {provider: context.provider, method}, timer.phases); } catch { /* diagnostics never affect execution */ }
@@ -187,7 +211,7 @@ export class ComposedExecutor implements PrimitiveExecutor {
             // previous attachment's readiness.
             const {document, ready} = await timer.measure('attachment', () => this.primitives.attachDocument(state.tab as Handle & {kind: 'tab'}, attachment,
                 {timer, readiness: id => state.ready !== 'complete' && this.settled.get(key) !== id}));
-            if (state.ready === 'complete') { this.settled.set(key, document.id); this.primitives.refusals.documentReady(document.id, false); return result = {...state, document}; }
+            if (state.ready === 'complete') { this.settled.set(key, document.id); this.primitives.noteComplete(context, state.tab, document); this.primitives.refusals.documentReady(document.id, false); return result = {...state, document}; }
             if (this.settled.get(key) === document.id) return result = state;
             // B2-P diagnostics only: whether this document handle was first handed out at `interactive`.
             if (ready === 'interactive') this.primitives.refusals.documentReady(document.id, true);
