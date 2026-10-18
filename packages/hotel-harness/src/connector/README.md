@@ -73,13 +73,48 @@ the credential document and signed worker are prepared, then
 `LocalHotelOperation.reserveAttempt` atomically writes the record with the ticket ID
 and flushes it before dispatch. The record is never cleared, refunded or extended:
 not by success, cache hits, `--refresh`, setup or enrollment. Unknown or changed
-context is never credential eligibility and enters the human layer directly. Every
+context is never credential eligibility; it sets the saved veto and, once completed, enters the
+human layer directly. Every
 live command, including `auth login`, uses the same bounded human fallback after an
 unavailable or failed saved branch, and only a fresh proof after it decides. Cancellation, deadline,
 ownership and cleanup failures stay terminal. Account-resource cleanup must succeed
 before original work and before publishing. Retrieval and final-proof errors cannot
 reopen recovery. Historical cache results are never session observations. The client
 never sends `consent.request` (it fails locally with `update-required`).
+
+Page steps (contract 4b, `page-budget.ts`). Every automated page step of the account path runs
+under one shared `PageGuard`: initial, final and post-human proofs; credential preparation
+(worker and document preparation, nested human-tab preparation, delivery admission and its final
+validation, all before reservation); post-submit settlement plus its fresh proof, starting at
+authenticated receipt consumption immediately before `submitted()`; and human-tab preparation after
+the human slot is taken. The step's one fixed end is the earliest of origin + 20,000 ms, the original
+operation end and a genuine enclosing end, checked on a wall and a monotonic clock; 10,000 ms is only
+a diagnostic target. Nested helpers reuse the current guard (`inPage`); nothing renews it. Every
+provider call passes the guard's seam (`PageGuard.call`, or `bind` for a whole operation view): it
+checks cancellation, operation expiry and the end before dispatch and after the reply, sends the end
+as the request deadline, rejects a late result (a delivered capture still gets its release attempt)
+and sets the saved veto when an evidence read is rejected, before any provider catch. Cleanup methods
+keep their own bounds. The provider completes the step explicitly (`complete()`) after its evidence
+and before its mandatory capture release; a return without completion is not accepted, and a
+recorded release failure supersedes the result. At the end unresolved work is `HOTEL_PAGE_TIMEOUT`
+with step `page-<kind>-<phase>-timeout` (`load`, `usable` or `evidence`), which selects neither
+recovery layer; a stop the provider classified from results received before the end stays the
+reported cause. Automated account waits use interactive-or-better documents and never request
+Chrome `complete`; providers keep their own stability gaps, exact-document and continuity checks.
+Closed, value-free page records (kind, outcome, durations, target miss, replacements) are kept in
+memory for the failure diagnostic only. Native dispatch, receipt handling, the human window and
+cleanup are not page loading.
+
+`InvocationAuth.savedVeto` is monotone for the invocation: a challenge, a completed unknown or
+context change, a failed required evidence read, contradictory samples, a counted candidate's lost
+continuity or a credential-ineligible negative sets it, and no later proof, handoff or stay clears
+it. The saved layer requires a fresh positive stable signed-out outcome, no veto, an open slot and
+successful credential preparation; slot and veto are rechecked immediately before reservation. A
+completed nonauthenticated outcome without saved authority may take the one human slot; a page
+timeout, pending observation or uncompleted challenge never does. Credential preparation may also
+end in a typed `PreparedOutcome` (a fresh authenticated proof, which skips delivery, or a completed
+human-required outcome). Marriott's positively observed non-presentable sign-in route
+(`HumanTabUnavailable`, 4c) goes straight to the fresh proof without presentation.
 
 Human observation uses one operation-wide 15-minute window, retained across
 reconnect. The CLI waits on an owned tab handle, not a fill pin or recognized form.
@@ -131,10 +166,10 @@ Integration points:
   required methods up front so incompatibility fails before browser admission. The
   Hilton historical cache is read only inside authenticated work and retains its original capture time.
 
-Run the synthetic policy, locking, deadline and receipt tests with:
+Run the synthetic policy, locking, deadline, page-step and receipt tests with:
 
 ```bash
-node --import tsx --test packages/hotel-harness/test/connector-operation.test.ts packages/hotel-harness/test/connector-recovery.test.ts packages/hotel-harness/test/connector-credential-admission.test.ts
+node --import tsx --test packages/hotel-harness/test/connector-operation.test.ts packages/hotel-harness/test/connector-recovery.test.ts packages/hotel-harness/test/connector-credential-admission.test.ts packages/hotel-harness/test/connector-page-budget.test.ts packages/hotel-harness/test/connector-page-authentication.test.ts
 ```
 
 Fixtures use isolated private temporary state and synthetic browser/accessor

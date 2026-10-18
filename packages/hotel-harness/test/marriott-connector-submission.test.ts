@@ -203,6 +203,25 @@ test('N4 rejection and challenge: the notice settles the observation; no replay,
     });
 });
 
+test('4c/A9: a pending navigation after the click is not departure; only the positive unregistered landing settles the submission', async t => {
+    const f = await marriottEngineFixture(t, pages);
+    let pending = false, departedAt = 0, clickAt = 0;
+    const state = f.site.state.bind(f.site);
+    // Chrome shows the sign-in tab mid-navigation: no committed URL, no document, no route.
+    f.site.state = ((tab: never, observe?: boolean) => { const value = state(tab, observe); return pending && value.route === 'marriott.login' ? {...value, route: null, document: null} : value; }) as never;
+    const r = await run(f, page => {
+        clickAt = Date.now(); pending = true;
+        setTimeout(() => { pending = false; signedIn(f); departedAt = Date.now(); void f.site.load(page.tab, accountLanding); }, 800);
+    });
+    let proofAt = 0;
+    const dispatch = f.site.dispatch.bind(f.site);
+    f.site.dispatch = async (method, params) => { if (method === 'fetch.read' && clickAt && !proofAt) proofAt = Date.now(); return dispatch(method, params); };
+    await r.result;
+    assert.equal(r.driver.submission!.settlement!.outcome, 'departed');
+    assert.equal(r.driver.submission!.settlement!.route, 'unregistered', 'the positive 4c disposition, never the pending gap');
+    assert.ok(departedAt > 0 && proofAt >= departedAt, 'no account proof started during the pending navigation');
+});
+
 test('N4 a quiet page never permits the proof (quiet expiry is the post-submit page timeout), and a not-submitted receipt is not observed', async t => {
     await t.test('quiet', async child => {
         shortPages(child, 1500);
