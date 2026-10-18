@@ -286,7 +286,9 @@ test('a sign-in tab that redirects because the browser is signed in resolves by 
         f.site.session = () => ({status: 500, body: {}});
         try { await verifyMarriottAccount(op, {driver: driver()}); } finally { await op.close(); }
         assert.deepEqual(privateState(f), before);
-        assert.equal(humanWaits(f.site.calls), 1, 'the refused presentation was attempted once');
+        // 4c: a positively observed unregistered landing is the typed non-presentable branch (no wait);
+        // a registered other route is still offered once and refused at presentation.
+        assert.equal(humanWaits(f.site.calls), login === 'account' ? 0 : 1, 'presentation only for a registered route');
         assert.ok([...f.site.tabs.values()].every(tab => tab.closed));
     });
 });

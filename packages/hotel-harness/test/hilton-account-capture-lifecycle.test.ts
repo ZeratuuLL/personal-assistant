@@ -19,6 +19,9 @@ import {Sessions} from '../src/session.js';
 import {hiltonChrome, hiltonEntry, ownedConnect, signedInSdk} from './fixtures/account-diagnostics.js';
 import {localFixture} from './fixtures/connector-operation.js';
 import {cookie, FixtureOperation, guest, member, salt, type Scenario} from './fixtures/hilton-connector.js';
+import {shortPages} from './fixtures/page-guard.js';
+import {pageSeams, pageStepMs} from '../src/connector/page-budget.js';
+import {HotelError} from '../src/errors.js';
 
 const env = "window.__ENV={APP_NAME:'dx_shop_search_app',DX_GRAPHQL_CLIENT_URI:'/graphql/customer',BROWSER_DX_GQL_URI:'/graphql/customer',DX_AUTH_API_CUSTOMER_APP_ID:'fixture-app'}";
 const loginForm = '<script id="__NEXT_DATA__" type="application/json">{}</script><form><input type="text" name="username"><input type="password" name="password"><button type="submit">Sign In</button></form>';
@@ -65,9 +68,11 @@ function policySeams(h: Awaited<ReturnType<typeof hiltonEntry>>, connect = h.con
 const check = (driver: HiltonAccountDriver, seams: object, action: 'check' | 'login' = 'check') =>
     verifyAccount({source: 'hilton', profile: 'transport', action, methods: hiltonMethods, driver: () => driver, signal: new AbortController().signal, seams: seams as never, onHumanLogin: () => {}}).then(() => 'verified', (error: any) => error.code ?? error.message);
 
-// ---- Original B1-1 budget probes and the default 20 s window ----
+// ---- Original B1-1 budget probes and the shared 20 s page step (contract 4b) ----
 
 test('B1-1: pending inspections past the 64-capture budget keep reading fresh state and hold at most one inspection', async t => {
+    // A test-only long page step: the claim is the capture budget across many inspections.
+    shortPages(t, 600000);
     for (const [path, inspections] of [['native', 30], ['native', 70], ['sdk-pending', 70]] as const) {
         const c = controlled(t), op = new FixtureOperation({native: true, signedIn: false});
         let waits = 0;
@@ -79,7 +84,7 @@ test('B1-1: pending inspections past the 64-capture budget keep reading fresh st
                 if (waits >= inspections) page.win.eval(signedInSdk());
             }
         });
-        const driver = new HiltonAccountDriver({windowMs: 600000, pause: async ms => { c.advance(ms); }});
+        const driver = new HiltonAccountDriver({pause: async ms => { c.advance(ms); }});
         const evidence = await driver.prove(op, salt);
         assert.equal(evidence.status, 'authenticated', `${path} ${inspections}`);
         assert.ok(waits >= inspections);
@@ -91,14 +96,15 @@ test('B1-1: pending inspections past the 64-capture budget keep reading fresh st
     }
 });
 
-test('B1-1: the default 60 s window with absent SDK and configuration stays unavailable with its last stage', async t => {
+test('B1-1: the default 20 s page step with absent SDK and configuration ends in the page timeout with its last stage', async t => {
     for (const absent of ['configuration', 'session'] as const) {
         const c = controlled(t), op = new FixtureOperation({native: true, signedIn: false});
         const stats = watched(op, method => { if (method === 'tab.wait' && absent === 'configuration') for (const page of (op as any).all) delete page.win.__ENV; });
         const driver = new HiltonAccountDriver({pause: async ms => { c.advance(ms); }});
         const started = c.now;
-        assert.equal((await driver.prove(op, salt)).status, 'unavailable');
-        assert.ok(c.now - started <= 60000);
+        const error = await driver.prove(op, salt).then(() => undefined, (caught: unknown) => caught);
+        assert.ok(error instanceof HotelError && error.code === 'HOTEL_PAGE_TIMEOUT', String(error));
+        assert.ok(c.now - started <= 20000);
         assert.deepEqual(stats.errors, []);
         assert.ok(stats.peak <= 3, `one inspection's reads (${stats.peak})`);
         assert.deepEqual(ledgers(op), {n1: 0, n1Bytes: 0, n3: 0}, 'both ledgers and their bytes return to empty');
@@ -113,8 +119,8 @@ test('non-pending parity: outcomes, method sequences and pauses match the baseli
     // Baseline rows recorded by the reviews (b1-r review-label-parity.json, baseline d20e9f2).
     const baseline: Record<string, {scenario: Scenario; result: string; calls: string; pauses: number[]}> = {
         sdk_in: {scenario: {}, result: 'authenticated', calls: 'tab.create:hilton.home tab.wait:interactive sdk.read:hilton.session tab.state tab.close', pauses: []},
-        // Live 4.2 fix: one bounded completeness tab.wait before the counted samples (already complete here).
-        sdk_out: {scenario: {signedIn: false}, result: 'signed-out', calls: 'tab.create:hilton.home tab.wait:interactive sdk.read:hilton.session tab.wait:complete tab.state document.probe sdk.read:hilton.session tab.state document.probe sdk.read:hilton.session tab.state tab.close', pauses: [1500, 3000]},
+        // Contract 4b: no completeness wait or probe; the SDK-false samples read the current interactive document.
+        sdk_out: {scenario: {signedIn: false}, result: 'signed-out', calls: 'tab.create:hilton.home tab.wait:interactive sdk.read:hilton.session tab.state sdk.read:hilton.session tab.state sdk.read:hilton.session tab.state tab.close', pauses: [1500, 3000]},
         native_in: {scenario: {native: true}, result: 'authenticated', calls: 'tab.create:hilton.home tab.wait:interactive sdk.read:hilton.session sdk.read:hilton.configuration sdk.read:hilton.native-metadata fetch.read:hilton.guest tab.state tab.close', pauses: []},
         denied: {scenario: {heading: 'Access Denied'}, result: 'ACCESS_DENIED', calls: 'tab.create:hilton.home tab.wait:interactive sdk.read:hilton.session tab.state tab.close', pauses: []},
         native_mismatch: {scenario: {native: true, onGuest: () => ({data: {guest: {guestId: '999999999999', hhonors: {hhonorsNumber: member}}}})}, result: 'SITE_CHANGED', calls: 'tab.create:hilton.home tab.wait:interactive sdk.read:hilton.session sdk.read:hilton.configuration sdk.read:hilton.native-metadata fetch.read:hilton.guest tab.close', pauses: []},
@@ -138,7 +144,7 @@ test('non-pending parity: outcomes, method sequences and pauses match the baseli
 // ---- Late SDK arrival, extended window, round trip and slow creation ----
 
 /** A native-pending page whose SDK (or native state) changes on the controlled clock. */
-async function timed(t: TestContext, mode: 'late-sdk' | 'late-sdk-31s' | 'stage-round-trip-late' | 'slow-create') {
+async function timed(t: TestContext, mode: 'late-sdk' | 'late-sdk-21s' | 'stage-round-trip-late' | 'slow-create') {
     const c = controlled(t), op = new FixtureOperation({native: true, signedIn: false});
     let start = c.now, polls = 0, documents = new Set<string>();
     const stats = watched(op, (method, params) => {
@@ -150,38 +156,40 @@ async function timed(t: TestContext, mode: 'late-sdk' | 'late-sdk-31s' | 'stage-
                 if (polls === 2) page.win.eval('window.authClient={getIsLoggedIn:()=>false}');
                 if (polls === 3) { delete page.win.authClient; page.win.document.cookie = cookie(); }
             }
-            if (mode === 'late-sdk' && c.now - start >= 18000 || mode === 'late-sdk-31s' && c.now - start >= 31000) page.win.eval(signedInSdk());
+            if (mode === 'late-sdk' && c.now - start >= 18000 || mode === 'late-sdk-21s' && c.now - start >= 21000) page.win.eval(signedInSdk());
         }
     }, method => {
         if (method === 'tab.create' && mode === 'stage-round-trip-late') c.advance(16000);
         if (method === 'tab.create' && mode === 'slow-create') c.advance(1200);
     });
-    const driver = new HiltonAccountDriver({...(mode === 'late-sdk-31s' ? {windowMs: 45000} : {}), pause: async ms => { c.advance(ms); }});
+    const driver = new HiltonAccountDriver({pause: async ms => { c.advance(ms); }});
     start = c.now;
-    const status = await driver.prove(op, salt).then(value => value.status);
+    const status = await driver.prove(op, salt).then(value => value.status as string, (error: unknown) => error instanceof HotelError ? error.code : String(error));
     const result = {status, elapsed: c.now - start, documents: documents.size, stats, configurationReads: op.calls.filter(call => call.params?.operation === 'hilton.configuration').length};
     await driver.settle(op); op.close();
     return result;
 }
-test('an SDK arriving at 18 s, and after 31 s in the extended 45 s fixture, authenticates on the same Chrome document', async t => {
-    for (const mode of ['late-sdk', 'late-sdk-31s'] as const) {
-        const run = await timed(t, mode);
-        assert.equal(run.status, 'authenticated', mode);
-        assert.equal(run.documents, 1, 'one Chrome document');
-        assert.ok(run.elapsed >= (mode === 'late-sdk' ? 18000 : 31000) && run.elapsed <= (mode === 'late-sdk' ? 20000 : 45000), `${mode} at ${run.elapsed}`);
-        assert.ok(run.stats.peak <= 7); assert.deepEqual(run.stats.errors, []);
-        t.mock.restoreAll();
-    }
+test('an SDK arriving at 18 s authenticates on the same Chrome document inside the 20 s page step; one arriving at 21 s is past it', async t => {
+    const late = await timed(t, 'late-sdk');
+    assert.equal(late.status, 'authenticated');
+    assert.equal(late.documents, 1, 'one Chrome document');
+    assert.ok(late.elapsed >= 18000 && late.elapsed < 20000, `at ${late.elapsed}`);
+    assert.ok(late.stats.peak <= 7); assert.deepEqual(late.stats.errors, []);
+    t.mock.restoreAll();
+    const past = await timed(t, 'late-sdk-21s');
+    assert.equal(past.status, 'HOTEL_PAGE_TIMEOUT', 'no late evidence is accepted');
+    assert.ok(past.elapsed <= 20000 + 1500, `ended at the page end (${past.elapsed})`);
+    t.mock.restoreAll();
 });
 test('stage-round-trip-late: sdk-missing, sdk-pending, sdk-missing after a 16 s start reads new native state', async t => {
     const run = await timed(t, 'stage-round-trip-late');
     assert.equal(run.status, 'authenticated');
     assert.ok(run.configurationReads >= 2, 'configuration was read again after the round trip');
 });
-test('slow-create: a 1.2 s tab creation does not push the outer pending pause beyond the 60 s window', async t => {
+test('slow-create: a 1.2 s tab creation shares the page step; the outer pending pause never passes its end', async t => {
     const run = await timed(t, 'slow-create');
-    assert.equal(run.status, 'unavailable');
-    assert.ok(run.elapsed <= 60000, `returned at ${run.elapsed} ms`);
+    assert.equal(run.status, 'HOTEL_PAGE_TIMEOUT');
+    assert.ok(run.elapsed <= 20000, `returned at ${run.elapsed} ms`);
 });
 
 // ---- Verdict 1: a genuine native negative interrupted by a cancelled navigation ----
@@ -229,20 +237,22 @@ async function cancelledNegative(t: TestContext, transientFalse = false) {
     };
     return {h, op, pause, verify, counts};
 }
-test('verdict 1 review-native-cache: after the cancelled navigation fresh native reads authenticate (shortened and default windows)', async t => {
-    for (const windowMs of [15000, undefined]) {
+test('verdict 1 review-native-cache: after the cancelled navigation fresh native reads authenticate (shortened and default page steps)', async t => {
+    for (const stepMs of [15000, pageStepMs]) {
         const r = await cancelledNegative(t);
-        const driver = new HiltonAccountDriver({...(windowMs ? {windowMs} : {}), pause: r.pause});
-        assert.equal((await driver.prove(r.op, salt)).status, 'authenticated', String(windowMs));
+        const driver = new HiltonAccountDriver({pause: r.pause});
+        pageSeams.stepMs = stepMs;
+        try { assert.equal((await driver.prove(r.op, salt)).status, 'authenticated', String(stepMs)); } finally { pageSeams.stepMs = pageStepMs; }
         r.verify();
         assert.equal(r.counts.requests, 1, 'one guest read on the fresh native session');
     }
 });
 test('verdict 1 review-native-policy: the account check verifies with zero credential invocations and unchanged markers', async t => {
-    for (const windowMs of [15000, undefined]) {
+    for (const stepMs of [15000, pageStepMs]) {
         const r = await cancelledNegative(t), local = await hiltonEntry(t, {});
         const before = await local.attempt(), {counted, seams} = policySeams(local, ownedConnect((method, params) => r.op.call(method, params)).connect);
-        assert.equal(await check(new HiltonAccountDriver({...(windowMs ? {windowMs} : {}), pause: r.pause}), seams), 'verified', String(windowMs));
+        pageSeams.stepMs = stepMs;
+        try { assert.equal(await check(new HiltonAccountDriver({pause: r.pause}), seams), 'verified', String(stepMs)); } finally { pageSeams.stepMs = pageStepMs; }
         r.verify();
         assert.equal(counted.invocations, 0);
         assert.deepEqual(await local.attempt(), before);
@@ -259,7 +269,7 @@ test('wait spec: a final snapshot that times out over the cancelled navigation k
         return value;
     }) as HiltonOperation['call']};
     const before = await local.attempt(), {counted, seams} = policySeams(local, ownedConnect((method, params, options) => op.call(method, params, options)).connect);
-    assert.equal(await check(new HiltonAccountDriver({windowMs: 15000, pause: r.pause}), seams), 'verified');
+    assert.equal(await check(new HiltonAccountDriver({pause: r.pause}), seams), 'verified');
     assert.equal(timedOut, 1, 'the final snapshot timed out');
     // The negative was the metadata alone (no guest read): every guest read is a fresh classification.
     assert.ok(r.counts.requests >= 1, 'a fresh guest read on the restored session');
@@ -379,7 +389,7 @@ test('verdict 3 review-skipped-native-policy: a transient SDK false after a canc
 
 // ---- Verdict 3: recovery budget, same-document and full-document completion ----
 
-test('verdict 3 review-recovery-budget: negative at 18 s, one credential submission, reproof and final proof at 18 s all verify', async t => {
+test('verdict 3 review-recovery-budget: negative at 18 s, one credential submission, reproof and final proof at 18 s all verify; a proof with no outcome by 20 s selects no layer', async t => {
     for (const mode of ['human-navigation', 'credential-navigation', 'credential-same-document'] as const) {
         const c = controlled(t), h = await hiltonEntry(t, {native: true, signedIn: false});
         const before = await h.attempt();
@@ -408,7 +418,8 @@ test('verdict 3 review-recovery-budget: negative at 18 s, one credential submiss
         };
         const {seams} = policySeams(h, h.connector.connect, invoke, false);
         const result = await check(driver, seams, mode === 'human-navigation' ? 'login' : 'check');
-        assert.equal(result, 'verified', mode);
+        // Without any initial outcome the page step ends at 20 s: no human fallback follows (contract 4b).
+        assert.equal(result, mode === 'human-navigation' ? 'HOTEL_PAGE_TIMEOUT' : 'verified', mode);
         assert.equal(invocations, mode === 'human-navigation' ? 0 : 1, 'exactly one authorized credential invocation');
         if (mode !== 'human-navigation') assert.notDeepEqual(markedAtDispatch, before, 'the attempt is reserved before dispatch');
         assert.deepEqual(await h.attempt(), mode === 'human-navigation' ? before : markedAtDispatch, 'a verified reproof never clears the record');

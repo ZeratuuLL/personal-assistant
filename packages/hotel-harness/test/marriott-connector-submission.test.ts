@@ -5,6 +5,7 @@ import type {CredentialRecovery} from '../src/connector/recovery.js';
 import type {ConsumedReceipt, ReceiptConsumer} from '../src/connector/receipts.js';
 import {verifyAccount, type ConnectorSeams} from '../src/providers/connector-run.js';
 import {HotelError} from '../src/errors.js';
+import {shortPages} from './fixtures/page-guard.js';
 import {MarriottAccountDriver} from '../src/providers/marriott/connector-account.js';
 import {marriottMethods} from '../src/providers/marriott/account.js';
 import {fastTiming, marriottEngineFixture, member, userDetails, type Page, type Router} from './fixtures/marriott-connector.js';
@@ -202,17 +203,38 @@ test('N4 rejection and challenge: the notice settles the observation; no replay,
     });
 });
 
-test('N4 a quiet page is observed for the full bound before the proof, and a not-submitted receipt is not observed', async t => {
+test('4c/A9: a pending navigation after the click is not departure; only the positive unregistered landing settles the submission', async t => {
+    const f = await marriottEngineFixture(t, pages);
+    let pending = false, departedAt = 0, clickAt = 0;
+    const state = f.site.state.bind(f.site);
+    // Chrome shows the sign-in tab mid-navigation: no committed URL, no document, no route.
+    f.site.state = ((tab: never, observe?: boolean) => { const value = state(tab, observe); return pending && value.route === 'marriott.login' ? {...value, route: null, document: null} : value; }) as never;
+    const r = await run(f, page => {
+        clickAt = Date.now(); pending = true;
+        setTimeout(() => { pending = false; signedIn(f); departedAt = Date.now(); void f.site.load(page.tab, accountLanding); }, 800);
+    });
+    let proofAt = 0;
+    const dispatch = f.site.dispatch.bind(f.site);
+    f.site.dispatch = async (method, params) => { if (method === 'fetch.read' && clickAt && !proofAt) proofAt = Date.now(); return dispatch(method, params); };
+    await r.result;
+    assert.equal(r.driver.submission!.settlement!.outcome, 'departed');
+    assert.equal(r.driver.submission!.settlement!.route, 'unregistered', 'the positive 4c disposition, never the pending gap');
+    assert.ok(departedAt > 0 && proofAt >= departedAt, 'no account proof started during the pending navigation');
+});
+
+test('N4 a quiet page never permits the proof (quiet expiry is the post-submit page timeout), and a not-submitted receipt is not observed', async t => {
     await t.test('quiet', async child => {
+        shortPages(child, 1500);
         const f = await marriottEngineFixture(child, pages);
         let proofAt = 0, clickAt = 0;
         const r = await run(f, () => { clickAt = Date.now(); });
         const dispatch = f.site.dispatch.bind(f.site);
         f.site.dispatch = async (method, params) => { if (method === 'fetch.read' && clickAt && !proofAt) proofAt = Date.now(); return dispatch(method, params); };
-        await assert.rejects(r.result);
-        assert.equal(r.driver.submission!.settlement!.outcome, 'quiet');
-        assert.ok(proofAt - clickAt >= fastTiming.settleMs - 50, 'the proof waited for the bounded settlement');
-        assert.ok(proofAt - clickAt < fastTiming.settleMs + 1500);
+        await assert.rejects(r.result, (error: unknown) => error instanceof HotelError && error.code === 'HOTEL_PAGE_TIMEOUT' && /^page-post-submit-[a-z]+-timeout$/.test(error.step ?? ''));
+        assert.equal(proofAt, 0, 'no account proof follows a quiet expiry');
+        assert.equal(r.driver.submission!.settlement, undefined, 'no settlement was established');
+        assert.ok(f.site.calls.some(call => call.method === 'network.stop'), 'the observer is still stopped');
+        assert.equal(f.site.calls.filter(call => call.method === 'human.wait').length, 0, 'a page timeout selects no human fallback');
     });
     await t.test('unknown (a cancellation raced the dispatched submit)', async child => {
         const f = await marriottEngineFixture(child, pages);
@@ -250,6 +272,7 @@ test('N4 readiness waits for the single sign-in form on one document before hand
 });
 
 test('N4 a form that never becomes ready fails before the reservation and before dispatch', async t => {
+    shortPages(t, 1500);
     const f = await marriottEngineFixture(t, href => new URL(href).pathname.startsWith('/sign-in.mi') ? {html: '<main><h1>Sign In</h1><div role="alert">Your account is locked.</div>' + signIn.slice('<main><h1>Sign In</h1>'.length)} : {html: '<main></main>'});
     routeObservers(f);
     f.site.identity = () => ({status: 200, body: {status: 'FAILURE'}});
@@ -259,7 +282,8 @@ test('N4 a form that never becomes ready fails before the reservation and before
     const s = sealed(f, () => { effects++; });
     await assert.rejects(verifyAccount({source: 'marriott', profile: 'personal', action: 'check', methods: marriottMethods, driver: () => driver, onHumanLogin: () => undefined, onSubmission: () => undefined,
         seams: {sessions: f.sessions, assertWorker: () => undefined, connect: f.siteConnect, marriottTiming: fastTiming, credentials: s.credentials}}),
-        (error: unknown) => error instanceof HotelError && error.code === 'SITE_CHANGED' && error.step === 'marriott-account-login-form-unavailable');
+        // A restrictive (account-locked) notice is a terminal stop of credential preparation, never a form.
+        (error: unknown) => error instanceof HotelError && error.code === 'ACCESS_DENIED');
     assert.equal(effects, 0, 'nothing was dispatched');
     assert.equal(f.site.calls.some(call => call.method === 'network.observe'), false);
     assert.equal((await f.state.snapshot()).attempt, undefined, 'readiness failed before the attempt was reserved');

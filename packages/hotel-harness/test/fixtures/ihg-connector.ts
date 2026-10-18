@@ -72,6 +72,8 @@ export interface Scenario {
      * composed lifecycle reports it `loading` with no document handle (attach pins only on
      * `complete`), and `tab.wait` polls for `complete` until its deadline. */
     rootLoad?: 'never-complete';
+    /** Real Chrome: the account home commits at an interactive DOM and never reports complete. */
+    accountLoad?: 'never-complete';
     /** Real Chrome: once its configuration is ready, the results app rewrites its own URL
      * (history.replaceState) before the results-page destinations lookup. */
     resultsChurn?: (href: string) => string;
@@ -79,7 +81,7 @@ export interface Scenario {
      * command reaches it (for example the results request). Return undefined for no change. */
     rewrite?: (method: string, params: any, href: string) => string | undefined;
 }
-type TabEntry = {fixture: Fixture; document: Handle | null; href: string; destinations: string[]; ready: 'loading' | 'complete'};
+type TabEntry = {fixture: Fixture; document: Handle | null; href: string; destinations: string[]; ready: 'loading' | 'interactive' | 'complete'};
 type Fixture = ReturnType<typeof primitiveFixture>;
 const routeOf = (href: string): Params<'tab.create'>['route'] => {
     const path = new URL(href).pathname;
@@ -174,7 +176,8 @@ export class IhgFixtureOperation implements IhgAccountOperation {
         assert.ok(impl);
         impl.assign = (value: string) => { destinations.push(value); };
         this.page(fixture.win, routeOf(href));
-        const ready = this.scenario.rootLoad === 'never-complete' && routeOf(href) === 'ihg.public-root' ? 'loading' as const : 'complete' as const;
+        const ready = this.scenario.rootLoad === 'never-complete' && routeOf(href) === 'ihg.public-root' ? 'loading' as const
+            : this.scenario.accountLoad === 'never-complete' && routeOf(href) === 'ihg.home' ? 'interactive' as const : 'complete' as const;
         // A page outside every registered route, or one still loading, has no document handle.
         const document = routeOf(href) === null || ready === 'loading' ? null : await fixture.pin();
         if (document) this.byDocument.set(document.id, fixture);
@@ -183,8 +186,10 @@ export class IhgFixtureOperation implements IhgAccountOperation {
         this.tabs.set(id, entry);
         return {id, entry};
     }
-    private state(id: string, entry: TabEntry): Results<'tab.state'> {
-        return {tab: {kind: 'tab', id}, document: entry.document as any, route: routeOf(entry.href), ready: entry.ready, owned: true} as any;
+    private state(id: string, entry: TabEntry, observeUnregistered = false): Results<'tab.state'> {
+        // 4c: only an opted-in observation of an unregistered IHG page carries the disposition.
+        const unregistered = observeUnregistered && routeOf(entry.href) === null && !entry.document && new URL(entry.href).origin === 'https://www.ihg.com';
+        return {tab: {kind: 'tab', id}, document: entry.document as any, route: routeOf(entry.href), ready: entry.ready, owned: true, ...unregistered ? {pageDisposition: 'unregistered', ready: 'complete'} : {}} as any;
     }
     async retain(tab: Handle & {kind: 'tab'}): Promise<RetainedReference> {
         const {resource} = await this.call('tab.retain', {tab, purpose: 'ihg-anchor'});
@@ -229,12 +234,12 @@ export class IhgFixtureOperation implements IhgAccountOperation {
             const end = Math.min(this.deadline, Date.now() + (options.timeoutMs ?? this.waitDefaultMs));
             for (;;) {
                 const entry = this.tabs.get(p.tab.id)!;
-                if (entry.ready === 'complete') return this.state(p.tab.id, entry) as any;
+                if (entry.ready === 'complete' || p.ready === 'interactive' && entry.ready === 'interactive') return this.state(p.tab.id, entry) as any;
                 if (Date.now() >= end) throw new ConnectorError('timeout');
                 await new Promise(resolve => setTimeout(resolve, Math.max(1, Math.min(p.pollMs ?? bounds.pollDefaultMs, end - Date.now()))));
             }
         }
-        if (method === 'tab.state') { const entry = this.tabs.get(p.tab.id)!; return this.state(p.tab.id, entry) as any; }
+        if (method === 'tab.state') { const entry = this.tabs.get(p.tab.id)!; return this.state(p.tab.id, entry, p.observeUnregistered === true) as any; }
         if (method === 'tab.close') {
             const entry = this.tabs.get(p.tab.id);
             entry?.fixture.close(); this.tabs.delete(p.tab.id); this.closed.push(p.tab.id);

@@ -3,6 +3,7 @@ import {ConnectorError, randomHex} from '../../../../browser-extension/src/hotel
 import type {HotelAccountStage} from '../../../../browser-extension/src/hotel/protocol.js';
 import {HotelError} from '../../errors.js';
 import type {AccountDriver, AccountObservation} from '../../connector/recovery.js';
+import {inPage, isPageTimeout, operationLive, type PageGuard, type PageKind} from '../../connector/page-budget.js';
 import {HiltonAccountTrace} from './account-errors.js';
 import {factOf, identityOf, truncated, type HiltonOperation, type Observation} from './connector-observation.js';
 
@@ -94,40 +95,26 @@ export const tabCreate = (op: HiltonOperation, route: Params<'tab.create'>['rout
 export const tabNavigate = (op: HiltonOperation, tab: Handle & {kind: 'tab'}, route: Params<'tab.navigate'>['route'], href: string): Promise<TabState> => op.call('tab.navigate', {tab, route, href, actionId: randomHex()});
 
 export interface HiltonAccountOptions {
-    /** Stabilization pauses; tests inject shorter ones. */
+    /** Stabilization pauses; tests inject shorter ones. Page ends come only from the shared page
+     * guard (contract 4b): no Hilton-specific proof, form, completeness or human-tab window. */
     pause?: (ms: number, signal: AbortSignal) => Promise<void>;
-    /** Proof window (default 60 s; 0.3 used 20 s). Observed live: a signed-out Hilton account page
-     * stays loading for more than 20 s, so a 20 s window can never reach a complete negative. */
-    windowMs?: number;
-    /** How long the sign-in tab may take to render a settled login form (default 20 s). */
-    loginFormMs?: number;
-    /** How long an SDK-false page may take to finish loading before its stability samples (default
-     * 45 s). It is clamped inside the proof window and never extends it. */
-    documentCompleteMs?: number;
-    /** Human-tab preparation: create or navigate, then a settled login route (default 30 s). */
-    humanTabMs?: number;
 }
 
-/** The phase end passed the time an evidence call or a stabilization pause needed. Local to the
- * driver: an expired proof is unavailable, never signed-out or authenticated evidence. */
-class PhaseExpired extends Error {
-    constructor(readonly end: number) { super('phase-expired'); }
-}
-/** An operation bounded by a fixed phase end; `expired` is set once the phase ended any evidence
- * work, after which no further inspection starts. */
-type Phased = HiltonOperation & {readonly end: number; expired: boolean};
-const expire = (op: Phased): PhaseExpired => { op.expired = true; return new PhaseExpired(op.end); };
+/** An operation bound to the current page step: every call passes its guard. */
+type Phased = HiltonOperation & {readonly page: PageGuard};
 /** Per-call request caps. Readiness, snapshots and readiness probes get an explicit 5 s; other
- * reads and effects keep their method default. All are reduced by the phase and operation time left. */
+ * reads and effects keep their method default. All are reduced by the page end. */
 const readCapMs = 5000;
 const capOf = (method: Method) => method === 'tab.state' || method === 'tab.wait' || method === 'document.probe' ? readCapMs : methods[method].defaultTimeoutMs;
-/** A local request timeout of a read with operation and phase time left: not evidence either way. */
-const transient = (error: unknown, op: HiltonOperation) => error instanceof ConnectorError && error.code === 'timeout' && op.remaining() > 0 && !op.signal.aborted;
+/** A local request timeout of a read while its page is open: not evidence either way. At the page end
+ * the guard itself throws the page timeout instead. */
+const transient = (error: unknown, op: Phased) => error instanceof ConnectorError && error.code === 'timeout' && op.page.state === 'open' && !op.page.expired() && op.remaining() > 0 && !op.signal.aborted;
 /** The complete retry allowlist for rejected page reads. A future connector code is a stop until it
  * is deliberately classified here. Local read timeouts are handled separately by `transient`, only
  * at the readiness/snapshot/probe boundaries where the specification permits them. */
 const retryablePageReadCodes: readonly string[] = ['invalid-result', 'incomplete', 'oversized', 'internal-error'];
 const isStop = (inspection: HiltonInspection) => !['pending', 'signed-out', 'authenticated'].includes(inspection.state);
+const challenged = (error: unknown) => error instanceof HotelError && error.code === 'VERIFICATION_REQUIRED';
 
 /** One outcome of a set of parallel or settled work: a thrown error (already classified: terminal or
  * phase expiry; `cleanup` marks a mandatory release failure) or a classified inspection. */
@@ -138,15 +125,15 @@ type Outcome = {error: unknown; cleanup?: true} | {inspection: HiltonInspection}
  *      cleanup refusals, origin mismatch, access denied, challenge;
  *   2. observed provider refusals (a changed or refused site);
  *   3. network errors;
- *   4. retryable scripting failures and other inconclusive (pending) states;
- *   5. phase expiry;
+ *   4. the page end (`HOTEL_PAGE_TIMEOUT`): an earlier observed stop stays the first cause;
+ *   5. retryable scripting failures and other inconclusive (pending) states;
  *   6. unconfirmed signed-out or authenticated candidates. */
 const rank = (outcome: Outcome): number => {
     if ('inspection' in outcome) {
         const state = outcome.inspection.state;
-        return state === 'access-denied' || state === 'challenge' ? 1 : state === 'site-changed' ? 2 : state === 'network-error' ? 3 : state === 'pending' ? 4 : 6;
+        return state === 'access-denied' || state === 'challenge' ? 1 : state === 'site-changed' ? 2 : state === 'network-error' ? 3 : state === 'pending' ? 5 : 6;
     }
-    return outcome.cleanup ? 0 : outcome.error instanceof PhaseExpired ? 5 : 1;
+    return outcome.cleanup ? 0 : isPageTimeout(outcome.error) ? 4 : 1;
 };
 const settleOutcome = (outcome: Outcome): HiltonInspection => { if ('inspection' in outcome) return outcome.inspection; throw outcome.error; };
 
@@ -189,13 +176,15 @@ class InspectionOutcomes {
     cleanup(error: unknown): void {
         // The raw operation normally throws ConnectorError. Even an unexpected recoverable
         // error from that boundary must not escape as proof expiry or a human challenge.
-        if (error instanceof PhaseExpired || error instanceof HotelError && error.code === 'VERIFICATION_REQUIRED') error = new ConnectorError('cleanup-unconfirmed');
+        if (isPageTimeout(error) || error instanceof HotelError && error.code === 'VERIFICATION_REQUIRED') error = new ConnectorError('cleanup-unconfirmed');
         this.outcomes.push({error, cleanup: true});
     }
     confirm(inspection: HiltonInspection): void { this.candidate = inspection; }
+    /** Whether a mandatory release failed in this inspection (it supersedes the classification). */
+    cleanupFailed(): boolean { return this.outcomes.some(outcome => 'error' in outcome && outcome.cleanup === true); }
     finish(): HiltonInspection {
         const all = [...this.outcomes, {inspection: this.candidate}];
-        const terminal = all.filter(outcome => 'error' in outcome ? outcome.cleanup || !(outcome.error instanceof PhaseExpired) : isStop(outcome.inspection) && outcome.inspection.state !== 'challenge');
+        const terminal = all.filter(outcome => 'error' in outcome || isStop(outcome.inspection) && outcome.inspection.state !== 'challenge');
         const eligible = terminal.length ? terminal : all;
         return settleOutcome(eligible.reduce((best, outcome) => rank(outcome) < rank(best) ? outcome : best));
     }
@@ -203,7 +192,9 @@ class InspectionOutcomes {
 
 /** AccountDriver over the registered Hilton reads. It keeps one owned tab and
  * closes it in `settle`; a human sign-in leaves the tab on the login route and the
- * following proof reads that page as it stands (0.3 human mode). */
+ * following proof reads that page as it stands (0.3 human mode). Every entry point runs inside the
+ * caller's page step (contract 4b) or, called directly, as its own; no Hilton-specific window
+ * remains and nothing waits for Chrome complete. */
 export class HiltonAccountDriver implements AccountDriver {
     private tab: (Handle & {kind: 'tab'}) | undefined;
     private human = false;
@@ -215,14 +206,9 @@ export class HiltonAccountDriver implements AccountDriver {
     /** How far the run got; read by the account and search entrypoints to label a failure. */
     readonly trace = new HiltonAccountTrace();
     constructor(private readonly options: HiltonAccountOptions = {}) {}
-    private pause(op: HiltonOperation, ms: number) { return (this.options.pause ?? delay)(ms, op.signal); }
-    /** A full stabilization delay inside the phase, or the phase ends: never a shortened delay. */
-    private async hold(op: Phased, ms: number): Promise<void> {
-        this.open(op);
-        if (Date.now() + ms > op.end) throw expire(op);
-        await this.pause(op, ms);
-        this.open(op);
-    }
+    private sleep(ms: number, signal: AbortSignal) { return (this.options.pause ?? delay)(ms, signal); }
+    /** A full stabilization delay inside the page step, or the step stops: never a shortened delay. */
+    private async hold(op: Phased, ms: number): Promise<void> { operationLive(op); await op.page.hold(ms, (wait, signal) => this.sleep(wait, signal), op.signal); operationLive(op); }
     /** Diagnostics only: a failing trace never changes a call, a result or an error. */
     private note(record: (trace: HiltonAccountTrace) => void): void { try { record(this.trace); } catch { /* diagnostics only */ } }
     /** The same operation, with every call recorded in the trace. No call is added or changed. */
@@ -241,82 +227,58 @@ export class HiltonAccountDriver implements AccountDriver {
             get reference() { return op.reference; },
         };
     }
-    /** The operation bounded by a fixed phase end (never renewed). Before each call: cancellation,
-     * then operation expiry (both terminal), then phase expiry. Each call carries a positive integer
-     * timeout no greater than its cap and the phase and operation time left. A request timeout once
-     * the phase ended is phase expiry; once the operation ended it stays a terminal timeout. */
-    private phased(op: HiltonOperation, end: number): Phased {
-        const check = () => {
-            if (op.signal.aborted) throw new ConnectorError('cancelled');
-            if (op.remaining() <= 0) throw new ConnectorError('timeout');
-            if (end - Date.now() < 1) throw expire(phase);
-        };
-        const phase: Phased = {
-            call: async <M extends Method>(method: M, params: Params<M>, options?: {timeoutMs?: number}): Promise<Results<M>> => {
-                check();
-                const timeoutMs = Math.floor(Math.min(options?.timeoutMs ?? capOf(method), capOf(method), end - Date.now(), op.remaining()));
-                if (timeoutMs < 1) throw expire(phase);
-                try { return await op.call(method, params, {timeoutMs}); }
-                catch (error) {
-                    const readiness = method === 'tab.wait' || method === 'tab.state' || method === 'document.probe' &&
-                        (params as Params<'document.probe'>).facts.every(fact => fact === 'document.ready');
-                    if (readiness && error instanceof ConnectorError && error.code === 'timeout' && !op.signal.aborted && op.remaining() > 0 && Date.now() >= end) throw expire(phase);
-                    throw error;
-                }
-            },
-            end,
-            expired: false,
+    /** The operation bound to `page`: each call passes the guard with a timeout no greater than its
+     * cap and the page time left. */
+    private paged(op: HiltonOperation, page: PageGuard): Phased {
+        const traced = this.traced(op);
+        return {
+            call: <M extends Method>(method: M, params: Params<M>, options?: {timeoutMs?: number}): Promise<Results<M>> =>
+                page.call(traced, method, params, {timeoutMs: Math.min(options?.timeoutMs ?? capOf(method), capOf(method))}),
+            page,
             remaining: () => op.remaining(),
             get signal() { return op.signal; },
             get deadline() { return op.deadline; },
             get reference() { return op.reference; },
         };
-        return phase;
     }
-    /** After an awaited evidence call, before its result is accepted: the phase is still open. */
-    private open(op: Phased): void {
-        if (op.signal.aborted) throw new ConnectorError('cancelled');
-        if (op.remaining() <= 0) throw new ConnectorError('timeout');
-        if (Date.now() >= op.end) throw expire(op);
+    /** After an awaited call or pause: cancellation and operation expiry (terminal), then the page end. */
+    private live(op: Phased): void { operationLive(op); op.page.live(); }
+    private step<T>(operation: HiltonOperation, kind: PageKind, work: (op: Phased) => Promise<T>, output = false): Promise<T> {
+        return inPage({kind, provider: 'hilton', operationEnd: operation.deadline}, page => work(this.paged(operation, page)), output);
     }
     /** Accept a classified read: an observed stop (ranks 1-3) stands whatever the clock; anything
-     * weaker is accepted only while the operation and the phase are open. */
+     * weaker is accepted only while the page step is open. */
     private accept(op: Phased, outcomes: InspectionOutcomes, inspection: HiltonInspection): HiltonInspection {
         outcomes.observe(inspection);
-        this.open(op);
+        this.live(op);
+        if (inspection.state !== 'pending') op.page.usable();
         return inspection;
     }
-    /** A settled, complete owned tab with a usable document (optionally on `route`). Bounded
-     * `tab.wait complete` calls poll the lifecycle without attaching until Chrome reports complete;
-     * a missing document or a local timeout is retried only inside the phase. */
-    private async settledTab(op: Phased, route?: Params<'tab.navigate'>['route']): Promise<TabState> {
+    /** An owned tab with an attached interactive-or-better document (optionally on `route`). A
+     * missing document or a local timeout is retried only inside the page step. */
+    private async readyTab(op: Phased, route?: Params<'tab.navigate'>['route']): Promise<TabState> {
         for (;;) {
             let state: TabState | undefined;
-            try { state = await op.call('tab.wait', {tab: this.tab!, ready: 'complete', pollMs: 500}); }
+            try { state = await op.call('tab.wait', {tab: this.tab!, ready: 'interactive', pollMs: 500}); }
             catch (error) { if (!transient(error, op)) throw error; }
-            this.open(op);
-            if (state?.document && state.ready === 'complete' && (!route || state.route === route)) return state;
+            this.live(op);
+            if (state?.document && (state.ready === 'interactive' || state.ready === 'complete') && (!route || state.route === route)) return state;
             await this.hold(op, 500);
         }
     }
 
     async humanTab(operation: HiltonOperation): Promise<Params<'human.wait'>['tab']> {
-        const op = this.phased(this.traced(operation), Math.min(operation.deadline, Date.now() + (this.options.humanTabMs ?? 30000)));
-        this.note(trace => trace.enter('human-tab'));
-        this.human = true;
-        try {
-            // human.wait presents only a settled login route: wait for a pending navigation first.
-            if (!this.tab) { this.tab = (await tabCreate(op, 'hilton.login', hiltonLoginURL)).tab; await this.settledTab(op, 'hilton.login'); return this.waiting(this.tab); }
-            // Decide only on an observed settled state. A loaded login form and any forward
-            // destination the site selected are kept; another settled route navigates once.
-            const state = await this.settledTab(op);
-            if (state.route !== 'hilton.login') { await tabNavigate(op, this.tab, 'hilton.login', hiltonLoginURL); await this.settledTab(op, 'hilton.login'); }
+        return this.step(operation, 'human-preparation', async op => {
+            this.note(trace => trace.enter('human-tab'));
+            this.human = true;
+            // human.wait presents only the login route without a pending navigation.
+            if (!this.tab) { this.tab = (await tabCreate(op, 'hilton.login', hiltonLoginURL)).tab; await this.readyTab(op, 'hilton.login'); return this.waiting(this.tab); }
+            // Decide only on an observed state. A loaded login form and any forward destination the
+            // site selected are kept; another route navigates once.
+            const state = await this.readyTab(op);
+            if (state.route !== 'hilton.login') { await tabNavigate(op, this.tab, 'hilton.login', hiltonLoginURL); await this.readyTab(op, 'hilton.login'); }
             return this.waiting(this.tab);
-        } catch (error) {
-            // Preparation never settled within its own budget: a fixed timeout, no guessed route.
-            if (error instanceof PhaseExpired) throw new ConnectorError('timeout');
-            throw error;
-        }
+        }, true);
     }
     /** The policy's human wait (or the saved-credential fill) follows the returned tab. */
     private waiting<T>(tab: T): T { this.note(trace => { trace.enter('human-wait'); trace.call('human.wait'); }); return tab; }
@@ -331,21 +293,22 @@ export class HiltonAccountDriver implements AccountDriver {
         if (tab) await op.call('tab.close', {tab});
         this.note(trace => trace.settledOnce());
     }
-    /** Observed live: the sign-in tab reports complete before Hilton's login app renders its
-     * form, and the fixed fill then finds no form. As in 0.3, wait for a combined form with
-     * its Sign In control, read the same on two samples, before the credential is filled. */
+    /** Observed live: Hilton's login app renders its form after the sign-in document is interactive,
+     * and the fixed fill then finds no form. As in 0.3, wait for a combined form with its Sign In
+     * control, read the same on two samples 750 ms apart, before the credential is filled. Shares the
+     * credential-preparation page step with the nested human-tab preparation. */
     async credentialDocument(operation: HiltonOperation, openTab: () => Promise<Params<'human.wait'>['tab']>): Promise<Handle & {kind: 'document'}> {
-        const tab = await openTab();
-        const op = this.phased(this.traced(operation), Math.min(operation.deadline, Date.now() + (this.options.loginFormMs ?? 20000)));
-        this.note(trace => trace.enter('credential-form'));
-        let previous: string | undefined;
-        try {
-            for (;;) {
+        return this.step(operation, 'credential-preparation', async op => {
+            const tab = await openTab();
+            this.note(trace => trace.enter('credential-form'));
+            let previous: string | undefined;
+            // One sample of the sign-in tab, then the 750 ms gap before the next.
+            const sample = async (): Promise<(Handle & {kind: 'document'}) | undefined> => {
                 let state: TabState | undefined;
-                try { state = await op.call('tab.wait', {tab, ready: 'complete', pollMs: 500}); }
+                try { state = await op.call('tab.wait', {tab, ready: 'interactive', pollMs: 500}); }
                 catch (error) { if (!transient(error, op)) throw error; }
-                this.open(op);
-                if (state?.document && state.ready === 'complete' && state.route === 'hilton.login') {
+                this.live(op);
+                if (state?.document && (state.ready === 'interactive' || state.ready === 'complete') && state.route === 'hilton.login') {
                     // login.settled reads React props from the isolated world, where real Chrome
                     // never exposes them (observed live: always false). The fixed submission's own
                     // MAIN-world readiness check gates the click; here a stable combined form suffices.
@@ -353,61 +316,68 @@ export class HiltonAccountDriver implements AccountDriver {
                     try {
                         const probe = await op.call('document.probe', {document: state.document, facts: ['login.shape', 'login.submit']});
                         const fact = (id: string) => String(probe.facts.find(v => v.id === id)?.value);
+                        // A restrictive shape is a stop whatever the submit control reads (the seam vetoed it).
+                        if (fact('login.shape') === 'challenge') { this.live(op); op.page.complete(); throw new HotelError('VERIFICATION_REQUIRED', 'hilton-account-sdk-missing-login-challenge'); }
+                        if (fact('login.shape') === 'denied') throw new HotelError('ACCESS_DENIED', 'hilton-account');
                         shape = fact('login.submit') === 'sign-in' ? fact('login.shape') : 'pending';
                     } catch (error) { if (!transient(error, op)) throw error; }
-                    this.open(op);
+                    this.live(op);
+                    // A counted combined-form candidate that is lost or contradicted keeps the saved veto.
+                    if (previous !== undefined && !(shape === 'combined' && previous === state.document.id)) op.page.restrict();
+                    if (shape === 'combined') op.page.usable();
                     if (shape === 'combined' && previous === state.document.id) return state.document as Handle & {kind: 'document'};
                     previous = shape === 'combined' ? state.document.id : undefined;
-                } else previous = undefined;
+                } else { if (previous !== undefined) op.page.restrict(); previous = undefined; }
                 await this.hold(op, 750);
+                return undefined;
+            };
+            // After a counted combined-form candidate, the guard keeps the saved veto whenever any
+            // observation of the next sample does not confirm that same document.
+            for (;;) {
+                const document = previous === undefined ? await sample() : await op.page.counted({id: previous}, sample);
+                if (document) return document;
             }
-        } catch (error) {
-            if (error instanceof PhaseExpired) throw new HotelError('SITE_CHANGED', 'hilton-account-login-form-unavailable');
-            throw error;
-        }
+        }, true);
     }
     async prove(operation: HiltonOperation, salt: string): Promise<AccountObservation> {
-        this.note(trace => trace.beginProof());
-        // The proof end is fixed once: the original operation deadline or the window, never renewed.
-        const started = Date.now(), end = Math.min(operation.deadline, started + (this.options.windowMs ?? 60000));
-        const op = this.phased(this.traced(operation), end);
-        let backoff = 150;
-        try {
-            if (!this.tab) { this.note(trace => trace.enter('tab-create')); this.tab = (await tabCreate(op, 'hilton.home', hiltonHomeURL)).tab; }
-            // A document that already gave a proof is never read again: later proofs start on a fresh account document.
-            else if (!this.human || this.proven) { this.note(trace => trace.enter('tab-navigate')); await tabNavigate(op, this.tab, 'hilton.home', hiltonHomeURL); }
-            while (Date.now() < end && !op.expired) {
-                const state = await this.inspection(operation, op, salt);
-                this.note(trace => trace.poll());
-                if (state.state === 'authenticated') { this.proven = true; return {status: 'authenticated', owner: op.reference.owner, capturedAt: state.observation.capturedAt}; }
-                this.note(trace => trace.inspected(state.stage));
-                if (state.state === 'signed-out') {
-                    if (state.stage === 'sdk-missing-stable-identifier-form' || state.stage === 'sdk-missing-stable-password-form') throw new HotelError('CREDENTIAL_RECOVERY_UNAVAILABLE', 'hilton-account-' + state.stage);
-                    return {status: 'signed-out'};
+        return this.step(operation, 'initial-proof', async op => {
+            this.note(trace => trace.beginProof());
+            let backoff = 150;
+            try {
+                if (!this.tab) { this.note(trace => trace.enter('tab-create')); this.tab = (await tabCreate(op, 'hilton.home', hiltonHomeURL)).tab; }
+                // A document that already gave a proof is never read again: later proofs start on a fresh account document.
+                else if (!this.human || this.proven) { this.note(trace => trace.enter('tab-navigate')); await tabNavigate(op, this.tab, 'hilton.home', hiltonHomeURL); }
+                for (;;) {
+                    const state = await this.inspection(operation, op, salt);
+                    this.note(trace => trace.poll());
+                    if (state.state === 'authenticated') { this.proven = true; return {status: 'authenticated', owner: op.reference.owner, capturedAt: state.observation.capturedAt}; }
+                    this.note(trace => trace.inspected(state.stage));
+                    if (state.state === 'signed-out') {
+                        if (state.stage === 'sdk-missing-stable-identifier-form' || state.stage === 'sdk-missing-stable-password-form') throw new HotelError('CREDENTIAL_RECOVERY_UNAVAILABLE', 'hilton-account-' + state.stage);
+                        return {status: 'signed-out'};
+                    }
+                    if (state.state !== 'pending') {
+                        const step = 'hilton-account' + (state.stage ? '-' + state.stage : '');
+                        throw new HotelError(state.state === 'access-denied' ? 'ACCESS_DENIED' : state.state === 'challenge' ? 'VERIFICATION_REQUIRED' : state.state === 'network-error' ? 'NETWORK_ERROR' : 'SITE_CHANGED', step);
+                    }
+                    // Pending pause: 150 ms doubling to 1.5 s, reset each proof, clamped to the page end.
+                    this.note(trace => trace.enter('pause'));
+                    await op.page.pause(backoff, (wait, signal) => this.sleep(wait, signal), op.signal);
+                    operationLive(op);
+                    backoff = Math.min(1500, backoff * 2);
                 }
-                if (state.state !== 'pending') {
-                    const step = 'hilton-account' + (state.stage ? '-' + state.stage : '');
-                    throw new HotelError(state.state === 'access-denied' ? 'ACCESS_DENIED' : state.state === 'challenge' ? 'VERIFICATION_REQUIRED' : state.state === 'network-error' ? 'NETWORK_ERROR' : 'SITE_CHANGED', step);
-                }
-                // Pending pause: 150 ms doubling to 1.5 s, reset each proof, clamped to the remaining
-                // window so it never waits past the proof or operation end.
-                const wait = Math.min(backoff, end - Date.now());
-                if (wait <= 0 || op.expired) break;
-                this.note(trace => trace.enter('pause'));
-                await this.pause(op, wait);
-                backoff = Math.min(1500, backoff * 2);
+            } catch (error) {
+                // The page ended on a pending page: the trace keeps its last stage and document class.
+                if (isPageTimeout(error)) this.note(trace => trace.enter('expired'));
+                throw error;
             }
-        } catch (error) { if (!(error instanceof PhaseExpired)) throw error; }
-        // The window expired on a pending page: the trace keeps its last stage and document class.
-        this.note(trace => trace.enter('expired'));
-        // Cancellation and the original operation's expiry stay terminal, also when the window ends with them.
-        if (operation.signal.aborted) throw new ConnectorError('cancelled');
-        if (operation.remaining() <= 0) throw new ConnectorError('timeout');
-        return {status: 'unavailable'};
+        });
     }
 
-    /** The sole publication boundary. Inspection, cleanup and the final clock check all feed the
-     * same ledger; no catch may select an outcome early or reinterpret an already classified stop. */
+    /** The sole publication boundary. Inspection and the clock check feed the same ledger; no catch
+     * may select an outcome early or reinterpret an already classified stop. A final classification
+     * completes the page step before the mandatory release of this inspection's captures; a release
+     * failure then supersedes it. */
     private async inspection(raw: HiltonOperation, op: Phased, salt: string): Promise<HiltonInspection> {
         const delivered: PrivateResult[] = this.delivered = [];
         const outcomes = new InspectionOutcomes(this.human);
@@ -416,16 +386,27 @@ export class HiltonAccountDriver implements AccountDriver {
             if (state.state === 'pending') outcomes.interrupt(state);
         }
         catch (error) { outcomes.failure(error); }
-        await this.release(raw, delivered, outcomes);
-        try { this.open(op); } catch (error) { outcomes.failure(error); }
-        return outcomes.finish();
+        try { this.live(op); } catch (error) { outcomes.failure(error); }
+        let decided: {inspection: HiltonInspection} | {error: unknown};
+        try { decided = {inspection: outcomes.finish()}; } catch (error) { decided = {error}; }
+        // A completed outcome (a candidate, or a challenge for the human layer) completes the step;
+        // other stops are terminal failures and need no completion.
+        if ('inspection' in decided && ['authenticated', 'signed-out', 'challenge'].includes(decided.inspection.state) || 'error' in decided && challenged(decided.error)) {
+            try { op.page.complete(); } catch (error) { decided = {error}; }
+        }
+        await this.release(raw, op.page, delivered, outcomes);
+        if (outcomes.cleanupFailed()) return outcomes.finish();
+        if ('error' in decided) throw decided.error;
+        return decided.inspection;
     }
-    private async release(op: HiltonOperation, results: PrivateResult[], outcomes: InspectionOutcomes): Promise<void> {
+    private async release(op: HiltonOperation, page: PageGuard, results: PrivateResult[], outcomes: InspectionOutcomes): Promise<void> {
         for (const result of results.splice(0)) {
-            try { await op.call('private.release', {result}); }
+            // Through the step's seam: the attempt is awaited by the step and its failure recorded there too.
+            try { await page.call(op, 'private.release', {result}); }
             catch (error) {
                 this.note(trace => { trace.call('private.release'); trace.failed(error); });
                 outcomes.cleanup(error);
+                page.cleanupFailed(error);
                 // A failed release cannot excuse releasing the remaining delivered captures.
                 // Do not retry this uncertain release; operation settlement owns its remainder.
             }
@@ -437,10 +418,10 @@ export class HiltonAccountDriver implements AccountDriver {
         this.delivered.push(observation.result);
         return observation;
     }
-    /** A budgeted Chrome snapshot at an evidence boundary. `same`: the pinned handle at the readiness
-     * the branch needs; `changed`: an observed different handle; anything else (no document, loading,
-     * insufficient readiness, a local timeout) is `unsettled`, never an asserted replacement. */
-    private async snapshot(op: Phased, document: DocumentHandle, need: 'interactive' | 'complete', outcomes: InspectionOutcomes): Promise<'same' | 'changed' | 'unsettled'> {
+    /** A budgeted Chrome snapshot at an evidence boundary. `same`: the pinned handle at
+     * interactive-or-better readiness; `changed`: an observed different handle; anything else (no
+     * document, loading, a local timeout) is `unsettled`, never an asserted replacement. */
+    private async snapshot(op: Phased, document: DocumentHandle, outcomes: InspectionOutcomes): Promise<'same' | 'changed' | 'unsettled'> {
         let state: TabState;
         try { state = await op.call('tab.state', {tab: this.tab!}); }
         catch (error) { if (transient(error, op)) return 'unsettled'; throw error; }
@@ -448,33 +429,10 @@ export class HiltonAccountDriver implements AccountDriver {
         // Like a fulfilled provider refusal, an observed native-session change is a stop even
         // when this snapshot's revalidation tail crosses the acceptance cutoff.
         if (changed) { this.note(trace => trace.replaced()); outcomes.observe(outcomes.changed()); }
-        this.open(op);
+        this.live(op);
         if (changed) return 'changed';
         if (!state.document || state.ready === 'loading' || state.ready === 'unavailable') return 'unsettled';
-        return need === 'complete' && state.ready !== 'complete' ? 'unsettled' : 'same';
-    }
-    /** Observed live: a signed-out account page reads SDK false while it is still loading, and
-     * stays loading past the counted samples. Wait, inside the proof window, for Chrome to report
-     * the same document complete, through bounded `tab.wait complete` calls; this only delays the
-     * samples, which still require the complete document. Undefined when it completed; otherwise the
-     * pending stage (never signed-out evidence). */
-    private async documentComplete(op: Phased, document: DocumentHandle): Promise<HiltonInspection | undefined> {
-        const wait = this.phased(op, Math.min(op.end, Date.now() + (this.options.documentCompleteMs ?? 45000)));
-        const incomplete = pending('sdk-false-document-incomplete');
-        try {
-            for (;;) {
-                let state: TabState | undefined;
-                try { state = await wait.call('tab.wait', {tab: this.tab!, ready: 'complete', pollMs: 500}); }
-                catch (error) { if (!transient(error, wait)) throw error; }
-                this.open(wait);
-                if (state?.document && state.document.id !== document.id) { this.note(trace => trace.replaced()); return pending('document-changing'); }
-                if (state?.document && state.ready === 'complete') return undefined;
-                await this.hold(wait, 500);
-            }
-        } catch (error) {
-            if (error instanceof PhaseExpired && error.end === wait.end) return incomplete;
-            throw error;
-        }
+        return 'same';
     }
     private async inspect(op: Phased, salt: string, outcomes: InspectionOutcomes): Promise<HiltonInspection> {
         let inspection: HiltonInspection = pending('document-changing');
@@ -482,7 +440,7 @@ export class HiltonAccountDriver implements AccountDriver {
         let first: TabState;
         try { first = await tabReady(op, this.tab!, 'interactive'); }
         catch (error) { if (transient(error, op)) return pending('document-changing'); throw error; }
-        this.open(op);
+        this.live(op);
         if (!first.document || first.ready === 'loading' || first.ready === 'unavailable') return pending('document-changing');
         const document = first.document;
         this.note(trace => trace.enter('session-read'));
@@ -495,12 +453,15 @@ export class HiltonAccountDriver implements AccountDriver {
             inspection = !native.attempted && native.inspection.state === 'pending' && native.inspection.stage === 'native-session-missing' ? sdk : native.inspection;
             if (isStop(inspection)) return inspection;
         }
+        // A counted candidate (a first signed-out branch or eligible form sample) that loses its
+        // continuity or meets a contradictory sample sets the saved veto (contract 4b). Ordinary
+        // loading before any candidate exists sets none.
         if (inspection.state === 'pending' && inspection.stage === 'sdk-missing-login-app') {
             const sampleLogin = async (): Promise<HiltonInspection | {state: 'eligible'; shape: string}> => {
-                if (await this.snapshot(op, document, 'interactive', outcomes) !== 'same') return pending('document-changing');
+                if (await this.snapshot(op, document, outcomes) !== 'same') return pending('document-changing');
                 // Both settle before anything is decided, so a delivered read is always released with
-                // this inspection. Every outcome of the pair, plus the phase and operation check, goes
-                // through the one precedence: arrival order and the clock never choose.
+                // this inspection. Every outcome of the pair, plus the page check, goes through the
+                // one precedence: arrival order and the clock never choose.
                 const [read, form] = await Promise.allSettled([this.read(op, document, salt, 'hilton.session'), op.call('document.probe', {document, facts: ['login.shape', 'login.submit', 'login.settled']})] as const);
                 // Record *both* outcomes in fixed source order before any clock check or
                 // control-flow decision. Rejections are classified once, at this boundary.
@@ -511,8 +472,8 @@ export class HiltonAccountDriver implements AccountDriver {
                 let formStop: HiltonInspection | undefined;
                 if (form.status === 'rejected') outcomes.failure(form.reason);
                 else if (fact('login.shape') === 'denied') formStop = outcomes.observe({state: 'access-denied'});
-                else if (fact('login.shape') === 'challenge') formStop = outcomes.observe({state: 'challenge', stage: 'sdk-missing-login-challenge'});
-                this.open(op);
+                else if (fact('login.shape') === 'challenge') { op.page.restrict(); formStop = outcomes.observe({state: 'challenge', stage: 'sdk-missing-login-challenge'}); }
+                this.live(op);
                 if (read.status === 'rejected' || form.status === 'rejected') throw new InspectionInterrupted();
                 if (formStop) return formStop;
                 if (next && (next.state !== 'pending' || next.stage !== 'sdk-missing-login-app')) return next;
@@ -527,44 +488,45 @@ export class HiltonAccountDriver implements AccountDriver {
             const one = await sampleLogin();
             if (one.state !== 'eligible') inspection = one;
             else {
-                await this.hold(op, 1500);
-                const two = await sampleLogin();
+                op.page.usable();
+                let two: Awaited<ReturnType<typeof sampleLogin>>;
+                try { await this.hold(op, 1500); two = await sampleLogin(); }
+                catch (error) { op.page.restrict(); throw error; }
+                if (two.state !== 'eligible' || two.shape !== one.shape) op.page.restrict();
                 inspection = two.state !== 'eligible' ? two : two.shape !== one.shape ? pending('sdk-missing-login-app') :
                     {state: 'signed-out', stage: two.shape === 'identifier-only' ? 'sdk-missing-stable-identifier-form' : two.shape === 'password-only' ? 'sdk-missing-stable-password-form' : 'sdk-missing-stable-login-form'};
             }
         }
-        // SDK false with visible sign-in evidence is signed out only after two further
-        // samples (1.5 s, then 3 s) read the same branch in the same complete document.
-        let complete = false;
+        // SDK false with visible sign-in evidence on an interactive document is an answered session
+        // predicate; it is signed out only after two further samples (1.5 s, then 3 s) read the same
+        // branch in the same current document. Chrome complete is not required.
         if (inspection.state === 'signed-out' && (inspection.stage === 'sdk-false-password-field' || inspection.stage === 'sdk-false-signin-control')) {
             const branch = inspection.stage;
             const sampleFalse = async (): Promise<HiltonInspection> => {
-                if (await this.snapshot(op, document, 'complete', outcomes) !== 'same') return pending('document-changing');
-                let ready: Results<'document.probe'>;
-                try { ready = await op.call('document.probe', {document, facts: ['document.ready']}); }
-                catch (error) { if (transient(error, op)) return pending('document-changing'); throw error; }
-                this.open(op);
-                if (ready.facts.find(v => v.id === 'document.ready')?.value !== 'complete') return pending('sdk-false-document-incomplete');
+                if (await this.snapshot(op, document, outcomes) !== 'same') return pending('document-changing');
                 return this.accept(op, outcomes, interpretSession(await this.read(op, document, salt, 'hilton.session')));
             };
             this.note(trace => trace.enter('false-sample'));
-            // Incomplete is not a branch change: wait for completeness before the counted samples.
-            const incomplete = await this.documentComplete(op, document);
-            let stable = !incomplete;
-            if (incomplete) inspection = incomplete;
-            else for (const wait of [1500, 3000]) {
-                await this.hold(op, wait);
-                const next = await sampleFalse();
-                if (next.state !== 'signed-out') { inspection = next; stable = false; break; }
-                if (next.stage !== branch) { inspection = pending('sdk-false-branch-changed'); stable = false; break; }
-            }
-            if (stable) { inspection = {state: 'signed-out', stage: branch === 'sdk-false-password-field' ? 'sdk-false-stable-password-field' : 'sdk-false-stable-signin-control'}; complete = true; }
+            let stable = true;
+            try {
+                for (const wait of [1500, 3000]) {
+                    await this.hold(op, wait);
+                    const next = await sampleFalse();
+                    if (next.state !== 'signed-out') { inspection = next; stable = false; break; }
+                    if (next.stage !== branch) { inspection = pending('sdk-false-branch-changed'); stable = false; break; }
+                }
+            } catch (error) { op.page.restrict(); throw error; }
+            if (stable) inspection = {state: 'signed-out', stage: branch === 'sdk-false-password-field' ? 'sdk-false-stable-password-field' : 'sdk-false-stable-signin-control'};
+            else op.page.restrict();
         }
         this.note(trace => trace.enter('document-sample'));
         outcomes.observe(inspection);
-        const last = await this.snapshot(op, document, complete ? 'complete' : 'interactive', outcomes);
+        const candidate = inspection.state === 'signed-out' || inspection.state === 'authenticated';
+        let last: Awaited<ReturnType<HiltonAccountDriver['snapshot']>>;
+        try { last = await this.snapshot(op, document, outcomes); }
+        catch (error) { if (candidate) op.page.restrict(); throw error; }
         // Continuity can invalidate a candidate, never erase a stop already in the ledger.
-        if (last !== 'same') outcomes.interrupt(last === 'changed' ? outcomes.changed() : pending('document-changing'));
+        if (last !== 'same') { if (candidate) op.page.restrict(); outcomes.interrupt(last === 'changed' ? outcomes.changed() : pending('document-changing')); }
         else outcomes.confirm(inspection);
         return inspection;
     }
@@ -578,7 +540,7 @@ export class HiltonAccountDriver implements AccountDriver {
         if (!['auth', 'guests', 'search'].includes(kind)) return passive(this.human ? original : siteChanged('native-config-unsupported'));
         const metadata = interpretNativeMetadata(await this.read(op, document, salt, 'hilton.native-metadata'));
         if (metadata !== 'request') return passive(metadata);
-        this.open(op);
+        this.live(op);
         outcomes.nativeAttempted = true;
         this.nativeDocuments.add(document.id);
         if (this.human) this.humanNativeChecks++;

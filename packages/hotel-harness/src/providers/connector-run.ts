@@ -1,4 +1,4 @@
-import { bounds,type Handle,type Method } from '../../../browser-extension/src/hotel/connector/contract.js';
+import { bounds,tabUnregisteredObservation,type Handle,type Method } from '../../../browser-extension/src/hotel/connector/contract.js';
 import { mapConnectorError } from '../browser-connection.js';
 import { marked } from '../connector/diagnostics.js';
 import { ConnectorError } from '../connector/client.js';
@@ -6,6 +6,7 @@ import { LocalHotelOperation,type LocalOperationOptions } from '../connector/ope
 import { HotelRecoveryPolicy,InitialRecovery,InvocationAuth,type AccountDriver,type CredentialRecovery } from '../connector/recovery.js';
 import type { ConsumedReceipt,ReceiptConsumer } from '../connector/receipts.js';
 import { LocalHotelState } from '../connector/state.js';
+import { currentPage } from '../connector/page-budget.js';
 import { connectorCredentials,requireSealedHotelWorker } from '../credentials.js';
 import { HotelError } from '../errors.js';
 import { Sessions } from '../session.js';
@@ -58,15 +59,11 @@ interface SubmissionTrace {
 }
 
 /** The document the sealed credential channel submits into: the provider's own
- * `credentialDocument` (with its own readiness checks), otherwise the sign-in tab once
- * Chrome reports it complete. Never an `interactive` page that is still loading: a
- * cached sign-in tab may never have been waited on. */
+ * `credentialDocument`, with its own preparation evidence (contract 4b). Route readiness alone is
+ * never credential preparation, so a driver without one has no saved layer. */
 export async function credentialDocument(operation: LocalHotelOperation, humanTab: AccountDriver['humanTab'], ready?: AccountDriver['credentialDocument']): Promise<Handle & { kind: 'document' }> {
- if (ready) return ready(operation, () => humanTab(operation));
- const tab = await humanTab(operation);
- const state = await operation.call('tab.wait', { tab, ready: 'complete' });
- if (!state.document) throw new HotelError('SITE_CHANGED', 'credential-document');
- return state.document as Handle & { kind: 'document' };
+ if (!ready) throw new HotelError('CREDENTIAL_RECOVERY_UNAVAILABLE', 'credential-document');
+ return ready(operation, () => humanTab(operation));
 }
 
 // The sign-in tab is the document the sealed credential channel submits into. The signed
@@ -76,6 +73,16 @@ function lazyCredentials(operation: LocalHotelOperation, directory: string, huma
  const document = () => resolved ??= credentialDocument(operation, humanTab, ready);
  const get = () => real ??= (seams.credentials ?? ((op, dir, doc) => connectorCredentials({ operation: op, directory: dir, document: doc })))(operation, directory, document);
  return { prepare: async () => { (seams.assertWorker ?? requireSealedHotelWorker)(); const credentials = await get(); await credentials.prepare?.(); await document(); },
+  // After admission: the prepared document must still be the tab's current exact document.
+  validate: async () => {
+   const prepared = await document(), page = currentPage();
+   try { await (page ? page.call(operation, 'document.probe', { document: prepared, facts: ['document.same'] }) : operation.call('document.probe', { document: prepared, facts: ['document.same'] })); }
+   catch (error) {
+    if (!(error instanceof ConnectorError && ['document-changed', 'stale-handle', 'node-replaced', 'unauthorized-origin'].includes(error.code))) throw error;
+    page?.restrict();
+    throw new HotelError('SITE_CHANGED', 'credential-document');
+   }
+  },
   invoke: async (ticket, signal, deadline) => (await get()).invoke(ticket, signal, deadline),
   receipts: { consume: async (ticket: Parameters<ReceiptConsumer['consume']>[0], dispatchedAt: number, deadline: number) => {
    // The policy still receives mechanics only; the driver also sees the signed stage.
@@ -99,17 +106,20 @@ async function execute<T>(run: ConnectorRun, body: (operation: LocalHotelOperati
  const driver = typeof run.driver === 'function' ? run.driver(directory) : run.driver;
  const durationMs = deadline - Date.now();
  if (durationMs <= 0) throw new ConnectorError('timeout');
- const operation = await LocalHotelOperation.open({ state, logicVersion: hotelLogicVersion, purpose, requiredMethods: run.methods, capabilities: run.capabilities, durationMs, signal: run.signal, connect: seams.connect });
+ // 4c: the IHG and Marriott account paths read the guarded unregistered-page fact (`observeUnregistered`).
+ const capabilities = run.source === 'hilton' ? run.capabilities : [...new Set([...run.capabilities ?? [], tabUnregisteredObservation.capability])];
+ // The final prepared-document validation of credential preparation reads `document.probe`.
+ const requiredMethods: readonly Method[] = purpose === 'authentication' ? [...new Set<Method>([...run.methods, 'document.probe'])] : run.methods;
+ const operation = await LocalHotelOperation.open({ state, logicVersion: hotelLogicVersion, purpose, requiredMethods, capabilities, durationMs, signal: run.signal, connect: seams.connect });
  let result: T;
  try {
   const prove = driver.prove.bind(driver);
   const traced = driver as AccountDriver & SubmissionTrace;
   const report = run.onSubmission ?? (summary => console.error(summary));
+  // The submission line is reported whether the proof after it returned or stopped (e.g. a challenge).
   driver.prove = async (op, salt) => {
-   const observation = await prove(op, salt);
-   const summary = traced.takeSubmissionSummary?.();
-   if (summary) report(summary);
-   return observation;
+   try { return await prove(op, salt); }
+   finally { const summary = traced.takeSubmissionSummary?.(); if (summary) report(summary); }
   };
   const humanTab = driver.humanTab.bind(driver);
   const notify = run.onHumanLogin ?? (message => console.error(message));

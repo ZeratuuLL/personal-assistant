@@ -5,6 +5,8 @@ import test from 'node:test';
 import { errorCodes,methods } from '../../browser-extension/src/hotel/connector/contract.js';
 import { ConnectorError } from '../src/connector/client.js';
 import { HotelError } from '../src/errors.js';
+import { pageStepLines } from '../src/connector/page-budget.js';
+import { shortPages } from './fixtures/page-guard.js';
 import { MarriottBrowser } from '../src/providers/marriott/connector-browser.js';
 import { marriottAccount } from '../src/providers/marriott/account.js';
 import { labelMarriottAccountError,marriottAccountPhases,marriottErrorDisplay,marriottHttpClass,MarriottAccountTrace,marriottHttpClasses,marriottIdentityStatuses,marriottMemberClasses } from '../src/providers/marriott/errors.js';
@@ -79,11 +81,12 @@ async function connect(t: import('node:test').TestContext, action: 'attach' | 'c
 }
 const signedOut = (f: Awaited<ReturnType<typeof marriottEngineFixture>>) => { f.site.identity = () => ({ status: 200, body: { status: 'FAILURE' } }); f.site.session = () => ({ status: 500, body: {} }); };
 
-test('a home tab that never settles names the home-ready wait', async t => {
- const { error } = await connect(t, 'login', { timing: { ...fastTiming, settleMs: 0 } });
- assert.equal(error.code, 'LOGIN_TIMEOUT');
- assert.equal(error.step, prefix + 'home-ready-code-timeout');
- assert.deepEqual(marriottErrorDisplay(error.step), ['Stage: home-ready', 'Error: timeout']);
+test('a home tab that never settles is the initial proof page timeout (contract 4b), never a recovery', async t => {
+ shortPages(t, 300);
+ const { error } = await connect(t, 'login', { configure: f => { const state = f.site.state.bind(f.site); f.site.state = ((tab: never, observe?: boolean) => ({ ...state(tab, observe), ready: 'loading', document: null })) as never; } });
+ assert.equal(error.code, 'HOTEL_PAGE_TIMEOUT');
+ assert.equal(error.step, 'page-initial-proof-load-timeout');
+ assert.deepEqual(pageStepLines(error.step), ['Page: initial-proof', 'Page phase: load']);
 });
 test('a human wait that times out names the wait, the last http class and the identity classes', async t => {
  const { error, progress } = await connect(t, 'login', { configure: f => {
@@ -135,10 +138,12 @@ const failing = (f: Awaited<ReturnType<typeof marriottEngineFixture>>, method: s
  const dispatch = f.site.dispatch.bind(f.site);
  f.site.dispatch = async (name, params) => { if (name === method && (!when || when(params))) throw Object.assign(new Error(code), { code }); return dispatch(name, params); };
 };
-test('converted fetch failures keep the connector code', async t => {
- const { error } = await connect(t, 'check', { configure: f => failing(f, 'fetch.read', 'network-error') });
- assert.equal(error.code, 'SESSION_UNKNOWN');
- assert.equal(error.step, prefix + 'reproof-identity-1-at-fetch-read-code-network-error-http-none');
+test('a network failure of an account read is terminal (contract 4b) and keeps the connector code; it never becomes a completed unknown', async t => {
+ const { error, f, progress } = await connect(t, 'check', { configure: f => failing(f, 'fetch.read', 'network-error') });
+ assert.equal(error.code, 'NETWORK_ERROR');
+ assert.equal(error.step, prefix + 'identity-1-at-fetch-read-code-network-error-http-none');
+ assert.deepEqual(progress, [], 'no human layer after a terminal failure');
+ assert.equal(f.site.calls.some(call => call.method === 'human.wait'), false);
 });
 test('direct calls carry their method and code: human wait and cleanup', async t => {
  const human = await connect(t, 'login', { configure: f => { signedOut(f); failing(f, 'human.wait', 'timeout'); } });

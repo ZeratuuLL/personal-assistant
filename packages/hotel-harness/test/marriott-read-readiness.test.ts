@@ -1,6 +1,7 @@
 // B3-M: read-only Marriott waits consume a connector-proven interactive document
-// (two stable samples, expected route) while Chrome keeps loading a subframe;
-// credential/login-form waits still require Chrome complete. The fake owned-tab
+// (two stable samples, expected route) while Chrome keeps loading a subframe. Contract 4b:
+// credential/login-form preparation needs no Chrome complete either, only its own stable
+// single-form evidence, and every wait ends at the shared page step's end. The fake owned-tab
 // browser is the shared engine fixture; only its tab readiness is scripted here.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -10,6 +11,8 @@ import {HotelError} from '../src/errors.js';
 import {MarriottAccountDriver} from '../src/providers/marriott/connector-account.js';
 import {MarriottBrowser, type DocumentHandle, type MarriottTiming, type TabHandle} from '../src/providers/marriott/connector-browser.js';
 import {fastTiming, marriottEngineFixture, type FakeMarriottSite, type FakeTab} from './fixtures/marriott-connector.js';
+import {shortPages} from './fixtures/page-guard.js';
+const pageTimeout = (e: unknown) => e instanceof HotelError && e.code === 'HOTEL_PAGE_TIMEOUT';
 
 // The home window starts before tab.create (as in production), so it must cover a fixture page load.
 const timing: MarriottTiming = {...fastTiming, settleMs: 2000};
@@ -66,23 +69,23 @@ test('the same wait under the default (complete) requirement still refuses', asy
     await assert.rejects(b.ready(created.tab as TabHandle, Date.now() + 100, undefined, {read: 'marriott.search'}), (e: unknown) => e instanceof ConnectorError && e.code === 'timeout');
 });
 
-test('credential readiness keeps Chrome complete: an interactive sign-in document is never credential-ready', async t => {
+test('credential readiness needs no Chrome complete: a stable single form on an interactive sign-in document is credential-ready', async t => {
     const {f, op, driver} = await setup(t);
     script(f.site, tab => isLogin(tab) ? {ready: 'interactive', document: true} : {ready: 'complete', document: true});
     const open = async () => (await op.call('tab.create', {route: 'marriott.login', href: signInHref, intentId: randomHex()})).tab;
-    await assert.rejects(driver.credentialDocument(op, open), (e: unknown) => e instanceof HotelError && e.code === 'SITE_CHANGED');
-    // Control: the same page under Chrome complete is credential-ready.
-    script(f.site, () => ({ready: 'complete', document: true}));
     const document = await driver.credentialDocument(op, open);
     assert.ok(document.id);
+    assert.equal(f.site.calls.filter(c => c.method === 'network.observe').length, 1, 'the observer is installed on the credential document');
 });
 
 test('hidden pending navigation (loading, no document) never yields a credential-ready document or an exact-document probe', async t => {
+    shortPages(t, 300);
     const {f, op, driver} = await setup(t);
     script(f.site, tab => isLogin(tab) ? {ready: 'loading', document: false} : {ready: 'complete', document: true});
     const open = async () => (await op.call('tab.create', {route: 'marriott.login', href: signInHref, intentId: randomHex()})).tab;
-    await assert.rejects(driver.credentialDocument(op, open), (e: unknown) => e instanceof HotelError && e.code === 'SITE_CHANGED');
+    await assert.rejects(driver.credentialDocument(op, open), pageTimeout);
     assert.equal(probes(f.site).length, 0);
+    assert.equal(f.site.calls.filter(c => c.method === 'network.observe').length, 0);
 });
 
 test('a document acquired in this read phase continues through its exact-document probe while Chrome reports loading', async t => {
@@ -106,9 +109,10 @@ test('a document acquired in this read phase continues through its exact-documen
 });
 
 test('absence alone proves nothing: with no prior document a loading tab never becomes ready', async t => {
+    shortPages(t, 300);
     const {f, op, driver} = await setup(t);
     script(f.site, () => ({ready: 'loading', document: false}));
-    await assert.rejects(driver.prove(op, salt), (e: unknown) => e instanceof ConnectorError && e.code === 'timeout');
+    await assert.rejects(driver.prove(op, salt), pageTimeout);
     assert.equal(probes(f.site).length, 0);
 });
 
@@ -132,11 +136,11 @@ test('a replaced document fails the exact-document probe; only a new document re
     assert.deepEqual(reads, [home.page!.document.id, home.page!.document.id]); assert.notEqual(home.page!.document.id, first.id);
 });
 
-test('the sign-in observation gets its own bounded window, not the spent home cutoff', async t => {
+test('the sign-in observation shares the proof page step: a late home settle still leaves room for it', async t => {
     const {f, op, driver} = await setup(t);
     const started = Date.now();
     let loginCreated = 0;
-    // Home settles late (most of the 2 s home window); the sign-in tab then needs 600 ms of its own.
+    // Home settles late; the sign-in tab then needs 600 ms within the same page step.
     script(f.site, tab => {
         if (isLogin(tab)) { loginCreated ||= Date.now(); return Date.now() - loginCreated < 600 ? {ready: 'loading', document: false} : {ready: 'complete', document: true}; }
         return Date.now() - started < 1700 ? {ready: 'loading', document: false} : {ready: 'interactive', document: true};
@@ -184,6 +188,7 @@ test('review P2-2: the home document tab.create confirmed seeds the first read w
 
 test('review P2-2 control: a creation reply on another route or without a document seeds nothing', async t => {
     for (const reply of [{ready: 'loading' as const, document: false}, {ready: 'interactive' as const, document: true, route: 'marriott.search' as const}]) await t.test(JSON.stringify(reply), async child => {
+        shortPages(child, 300);
         const {f, op, driver} = await setup(child);
         let samples = 0;
         const state = f.site.state.bind(f.site);
@@ -192,7 +197,7 @@ test('review P2-2 control: a creation reply on another route or without a docume
             if (isLogin(tab)) return s;
             return ++samples === 1 ? {...s, ready: reply.ready, document: reply.document ? s.document : null, route: 'route' in reply ? reply.route : s.route} : {...s, ready: 'loading', document: null};
         }) as never;
-        await assert.rejects(driver.prove(op, salt), (e: unknown) => e instanceof ConnectorError && e.code === 'timeout');
+        await assert.rejects(driver.prove(op, salt), pageTimeout);
         assert.equal(probes(f.site).length, 0);
     });
 });

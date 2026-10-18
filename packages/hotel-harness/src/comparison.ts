@@ -15,6 +15,7 @@ import { offerEvidenceHooks } from './provider-definitions.js';
 import { distanceScanPolicies } from './sources.js';
 import { scanBudgetUnverified } from './distance-scan.js';
 import {InvocationAuth} from './connector/recovery.js';
+import {pageStepLines,validPageStep} from './connector/page-budget.js';
 export interface HotelComparisonRequest extends Pick<HotelQuery,'destination'|'occupancy'|'currency'|'payments'> {
  targets:Pick<HotelQuery,'source'|'profile'>[];stays:StaySelection;criteria?:SearchCriteria;
 }
@@ -24,6 +25,8 @@ export interface HotelComparisonRequest extends Pick<HotelQuery,'destination'|'o
 export function validatedAccountStep(step:string|undefined):string|undefined{
  if(step===undefined)return undefined;
  if(step.startsWith('connector'))return validConnectorStep(step)?step:undefined;
+ // Contract 4b: a page timeout step leaves the process only as a complete step of its closed grammar.
+ if(step.startsWith('page-'))return validPageStep(step)?step:undefined;
  // Any step in an account namespace, whatever follows the prefix, must be a complete grammar step.
  if(step.startsWith('marriott-account'))return marriottErrorDisplay(step).length?step:undefined;
  if(step.startsWith('hilton-account'))return hiltonAccountErrorDisplay(step).length?step:undefined;
@@ -94,6 +97,7 @@ export function renderComparison(result:HotelComparisonResult):string {
    if(outcome.query.source==='ihg')lines.push(...ihgErrorDisplay(step));
    if(outcome.query.source==='hilton'||outcome.query.source==='marriott')lines.push(...accountStepLines(step));
    lines.push(...connectorStepLines(step));
+   lines.push(...pageStepLines(step));
    if(outcome.query.source==='hilton'&&step){
     const phase=pricePhases.find(candidate=>step===`hilton-${candidate}`||step.startsWith(`hilton-${candidate}-`));
     if(phase){

@@ -6,6 +6,7 @@ import { marriottPublicPriceStages } from '../../browser-extension/src/hotel/pro
 import { installerGuidance,openHotelBrowser } from './browser-connection.js';
 import { accountStepLines,compareHotels,comparisonJSON,renderComparison,validatedAccountStep } from './comparison.js';
 import { connectorStepLines,withConnectorStep } from './connector/diagnostics.js';
+import { pageRecords,pageStepLines } from './connector/page-budget.js';
 import { hotelCredentials } from './credentials.js';
 import { refuseManagedHotelBrowser } from './ordinary-only.js';
 import { hotelProvider } from './providers/index.js';
@@ -112,7 +113,9 @@ main().catch(error => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'hotel-harness-'));
     fs.chmodSync(directory, 0o700);
     log = path.join(directory, 'diagnostic.json');
-    fs.writeFileSync(log, JSON.stringify({source:selectedSource, code: safe.code, step:diagnosticStep, explanation: safe.message, capturedAt: new Date().toISOString()}), {mode: 0o600});
+    // Contract 4b: this process's bounded, value-free page records (closed classes, durations, counts).
+    const pages=pageRecords();
+    fs.writeFileSync(log, JSON.stringify({source:selectedSource, code: safe.code, step:diagnosticStep, explanation: safe.message, capturedAt: new Date().toISOString(), ...pages.length?{pages}:{}}), {mode: 0o600});
   } catch { /* Preserve the original error even when diagnostics cannot be written. */ }
   let publicSuffix='';
   if(selectedSource==='marriott'&&safe.step){
@@ -133,6 +136,8 @@ main().catch(error => {
   if(selectedSource==='ihg'){const lines=ihgErrorDisplay(safe.step);if(lines.length)publicSuffix=' '+lines.join('. ')+'.';}
   // A connector boundary step prints only through its closed grammar (phase, method and code enums).
   {const lines=connectorStepLines(diagnosticStep);if(lines.length)publicSuffix=' '+lines.join('. ')+'.';}
-  console.error(`${selectedSource?hotelSourceCatalog[selectedSource].label:'Hotel'} ${safe.code}: ${safe.message}${publicSuffix}${safe.code==='DESTINATION_AMBIGUOUS'&&safe.step&&selectedSource!=='ihg'&&!safe.step.startsWith('marriott-account')&&!safe.step.startsWith('hilton-account')&&!safe.step.startsWith('connector')?' '+safe.step:''}\n${log ? `Diagnostic: ${log}` : 'Diagnostic log could not be written.'}`);
+  // A page timeout step prints only through its closed grammar (page kind and phase enums).
+  {const lines=pageStepLines(diagnosticStep);if(lines.length)publicSuffix=' '+lines.join('. ')+'.';}
+  console.error(`${selectedSource?hotelSourceCatalog[selectedSource].label:'Hotel'} ${safe.code}: ${safe.message}${publicSuffix}${safe.code==='DESTINATION_AMBIGUOUS'&&safe.step&&selectedSource!=='ihg'&&!safe.step.startsWith('marriott-account')&&!safe.step.startsWith('hilton-account')&&!safe.step.startsWith('connector')&&!safe.step.startsWith('page-')?' '+safe.step:''}\n${log ? `Diagnostic: ${log}` : 'Diagnostic log could not be written.'}`);
   process.exitCode = 1;
 });

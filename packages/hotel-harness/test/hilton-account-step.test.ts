@@ -12,6 +12,8 @@ import {verifyAccount} from '../src/providers/connector-run.js';
 import {searchHilton} from '../src/providers/hilton/adapter.js';
 import {HiltonAccountTrace, hiltonAccountErrorDisplay, hiltonAccountPhases, hiltonDocumentClasses, labelHiltonAccountError} from '../src/providers/hilton/account-errors.js';
 import {clock, hiltonEntry, hiltonQuery, pendingHome} from './fixtures/account-diagnostics.js';
+import {shortPages} from './fixtures/page-guard.js';
+import {pageStepLines} from '../src/connector/page-budget.js';
 import type {Scenario} from './fixtures/hilton-connector.js';
 
 const prefix = 'hilton-account-';
@@ -75,35 +77,35 @@ test('labelling keeps foreign steps, relabels driver steps and connector codes, 
     assert.equal(labelHiltonAccountError(kept, broken), kept);
 });
 
-/** Each inspection ends with its document sample; moving the clock there expires the 20 s window.
+/** Each inspection ends with its document sample; moving the clock there ends the 20 s page step.
  * Page-side capture times keep the real clock, so a run that must authenticate resets it first. */
 const expireEach = (t: TestContext) => { const c = clock(t); return Object.assign((method: string) => { if (method === 'tab.state') c.skip(25000); }, {reset: c.reset}); };
 
-test('account check: an expired pending proof enters the human layer once; the expired reproof is SESSION_UNKNOWN with its last stage, document class and poll count', async t => {
+test('account check: a pending proof that reaches its page end is a page timeout: no human layer, password or marker change', async t => {
     const h = await hiltonEntry(t, {...pendingHome}, expireEach(t));
     const before = await h.attempt(), notices: string[] = [];
     const error = await hiltonAccount.connect('transport', 'check', {sessions: h.f.sessions, onHumanLogin: message => notices.push(message), connector: h.connector}).then(() => undefined, caught => caught as HotelError);
-    assert.equal(error?.code, 'SESSION_UNKNOWN');
-    assert.match(error!.step!, steps.reproof);
-    assert.deepEqual(hiltonAccountErrorDisplay(error!.step).slice(0, 2), ['Stage: reproof-expired', 'Account stage: sdk-missing-app-shell']);
-    assert.equal(notices.length, 1, 'the fixed prompt, once, on entering the human layer');
-    assert.equal(h.pages.calls.filter(call => call.method === 'human.wait').length, 1, 'one bounded human wait; its completion is not a session');
+    assert.equal(error?.code, 'HOTEL_PAGE_TIMEOUT');
+    assert.equal(error!.step, 'page-initial-proof-usable-timeout');
+    assert.deepEqual(pageStepLines(error!.step), ['Page: initial-proof', 'Page phase: usable']);
+    assert.equal(notices.length, 0, 'no human prompt');
+    assert.equal(h.pages.calls.filter(call => call.method === 'human.wait').length, 0, 'pending or timeout never selects the human layer');
     assert.equal(h.sent.calls.invoked, 0, 'no password dispatch');
     assert.deepEqual(await h.attempt(), before, 'marker bytes unchanged');
 });
 
-test('search: an expired initial proof escalates once and the human reproof remains unknown', async t => {
+test('search: an initial proof that reaches its page end never escalates', async t => {
     const h = await hiltonEntry(t, {...pendingHome}, expireEach(t));
     const before = await h.attempt();
-    await assert.rejects(searchHilton(hiltonQuery, {refresh: true, connector: h.connector}), (error: unknown) => error instanceof HotelError && error.code === 'SESSION_UNKNOWN' && steps.reproof.test(error.step!));
-    assert.equal(h.pages.calls.filter(call => call.method === 'human.wait').length, 1, 'the exclusive re-proof entered the human layer once');
+    await assert.rejects(searchHilton(hiltonQuery, {refresh: true, connector: h.connector}), (error: unknown) => error instanceof HotelError && error.code === 'HOTEL_PAGE_TIMEOUT' && error.step === 'page-initial-proof-usable-timeout');
+    assert.equal(h.pages.calls.filter(call => call.method === 'human.wait').length, 0);
     assert.equal(h.pages.catalogRequests.length + h.pages.requests.length, 0);
-    assert.equal(h.client.stats.admissions, 2, 'shared uncertainty escalates once');
+    assert.equal(h.client.stats.admissions, 1, 'a page timeout is no escalation');
     assert.equal(h.sent.calls.invoked, 0);
     assert.deepEqual(await h.attempt(), before);
 });
 
-test('a final proof that expires is labelled final and never initiates recovery', async t => {
+test('a final proof that reaches its page end is labelled final and never initiates recovery', async t => {
     const scenario: Scenario = {};
     let homes = 0, skip: ((method: string) => void) | undefined;
     const c = clock(t);
@@ -111,20 +113,24 @@ test('a final proof that expires is labelled final and never initiates recovery'
         if (method === 'tab.create' && params.route === 'hilton.home' && ++homes === 2) { Object.assign(scenario, pendingHome); skip = name => { if (name === 'tab.state') c.skip(25000); }; }
         skip?.(method);
     });
-    await assert.rejects(searchHilton(hiltonQuery, {refresh: true, connector: h.connector}), (error: unknown) => error instanceof HotelError && error.code === 'SESSION_UNKNOWN' && /^hilton-account-final-expired-stage-sdk-missing-/.test(error.step!));
+    await assert.rejects(searchHilton(hiltonQuery, {refresh: true, connector: h.connector}), (error: unknown) => error instanceof HotelError && error.code === 'HOTEL_PAGE_TIMEOUT' && error.step === 'page-final-proof-usable-timeout');
     assert.ok(h.pages.requests.length > 0, 'the work ran between the proofs');
     assert.equal(h.client.stats.admissions, 1); assert.equal(h.sent.calls.invoked, 0);
     assert.equal(h.pages.calls.some(call => call.method === 'human.wait'), false);
 });
 
-test('a re-proof after the human sign-in is labelled reproof', async t => {
-    const h = await hiltonEntry(t, {...pendingHome}, expireEach(t));
+test('the fresh proof after a human sign-in is its own post-human page step', async t => {
+    // Signed out with no enrolled credential: the saved layer hands over to the human layer.
+    const scenario: Scenario = {signedIn: false}, c = clock(t);
+    let skip = false;
+    const h = await hiltonEntry(t, scenario, method => { if (skip && method === 'tab.state') c.skip(25000); });
     let shown = 0;
-    h.pages.onHuman = async () => { shown++; };
+    h.pages.onHuman = async () => { shown++; Object.assign(scenario, pendingHome); skip = true; };
     const error = await hiltonAccount.connect('transport', 'login', {sessions: h.f.sessions, onHumanLogin: () => undefined, connector: h.connector}).then(() => undefined, caught => caught as HotelError);
     assert.equal(shown, 1);
-    assert.equal(error?.code, 'SESSION_UNKNOWN');
-    assert.match(error!.step!, /^hilton-account-reproof-expired-stage-/);
+    assert.equal(h.sent.calls.invoked, 1, 'the one saved attempt found no enrolled credential');
+    assert.equal(error?.code, 'HOTEL_PAGE_TIMEOUT');
+    assert.equal(error!.step, 'page-post-human-usable-timeout');
 });
 
 test('a timeout keeps the method in flight; a cancellation keeps its code', async t => {
@@ -168,12 +174,14 @@ test('labels change no call, no result and no error code, and a throwing trace c
         assert.deepEqual(broken, normal[index], JSON.stringify(cases[index]));
         assert.equal(broken.invoked, 0);
     }
-    assert.deepEqual(normal.map(value => value.outcome), ['Hilton profile transport: session verified; owned tabs closed.', 1, 'SESSION_UNKNOWN', 'SESSION_UNKNOWN']);
+    assert.deepEqual(normal.map(value => value.outcome), ['Hilton profile transport: session verified; owned tabs closed.', 1, 'HOTEL_PAGE_TIMEOUT', 'HOTEL_PAGE_TIMEOUT']);
 });
 
-test('a pending proof that polls past the 64-capture budget releases each inspection and expires with its own stage', async t => {
+test('a pending proof that polls past the 64-capture budget releases each inspection and ends at its page end', async t => {
     // Discovery B1-1: pending reads used to stay captured until the budget refused every read.
-    // Each inspection now releases what it read, so the window expires on the page's own stage.
+    // Each inspection now releases what it read, so the step ends at its own page end. A test-only
+    // longer page step gives the polls room.
+    shortPages(t, 45000);
     const c = clock(t);
     const h = await hiltonEntry(t, {...pendingHome});
     let driver: HiltonAccountDriver | undefined, reads = 0, peak = 0;
@@ -185,9 +193,13 @@ test('a pending proof that polls past the 64-capture budget releases each inspec
         return result;
     }) as typeof h.pages.call;
     const error = await verifyAccount({source: 'hilton', profile: 'transport', action: 'check', methods: hiltonMethods, signal: new AbortController().signal, seams: h.connector,
-        driver: () => driver = new HiltonAccountDriver({windowMs: 45000, pause: async ms => { c.skip(ms); }})}).then(() => undefined, caught => labelHiltonAccountError(caught, driver?.trace) as HotelError);
-    assert.equal(error?.code, 'SESSION_UNKNOWN');
-    assert.match(error!.step!, /^hilton-account-reproof-expired-stage-sdk-missing(?:-app-shell)?-document-complete-polls-\d+$/);
+        driver: () => driver = new HiltonAccountDriver({pause: async ms => { c.skip(ms); }})}).then(() => undefined, caught => labelHiltonAccountError(caught, driver?.trace) as HotelError);
+    assert.equal(error?.code, 'HOTEL_PAGE_TIMEOUT');
+    assert.equal(error!.step, 'page-initial-proof-usable-timeout');
+    // The expired label keeps the last stage. Whether it also names a read is timing-dependent: a read
+    // whose pre-call revalidation carries the clock past the page end is refused at its dispatch point
+    // (`timeout`), and the trace keeps that method and code in the expiry. The outcome above is the same.
+    assert.match(driver!.trace.step()!, /^hilton-account-initial-expired(?:-at-sdk-read-code-timeout)?-stage-sdk-missing(?:-app-shell)?-document-complete-polls-\d+$/, 'the driver trace keeps the last stage');
     assert.ok(reads > 64, `${reads} reads`);
     assert.ok(peak <= 3, `at most one inspection's captures were held (${peak})`);
     assert.equal(h.pages.budget.captures.size, 0);

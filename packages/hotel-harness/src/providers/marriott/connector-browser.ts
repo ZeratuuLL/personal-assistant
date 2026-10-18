@@ -2,6 +2,8 @@ import {bounds, type Handle, type Method, type Params, type Results} from '../..
 import {randomHex} from '../../../../browser-extension/src/hotel/connector/transport/wire.js';
 import {ConnectorError} from '../../connector/client.js';
 import type {LocalHotelOperation} from '../../connector/operation.js';
+import {currentPage} from '../../connector/page-budget.js';
+import {HotelError} from '../../errors.js';
 
 export type TabHandle = Handle & {kind: 'tab'};
 export type DocumentHandle = Handle & {kind: 'document'};
@@ -65,18 +67,31 @@ export class MarriottBrowser {
      * `tab.close` once the operation's command count reaches it (`MarriottBudgetStop`). Closing
      * owned tabs is settlement and stays possible; no other exemption exists. */
     constructor(readonly op: Operation, readonly timing: MarriottTiming = marriottTiming, private readonly observer?: CallObserver, private readonly ceiling?: number) {}
-    /** The observer only labels: it can neither suppress nor replace the call, its result or its error. */
+    /** The observer only labels: it can neither suppress nor replace the call, its result or its error.
+     * Inside a page step (contract 4b) every call passes that step's shared guard. */
     call<M extends Method>(method: M, params: Params<M>): Promise<Results<M>> {
         if (this.ceiling !== undefined && method !== 'tab.close' && (this.op.commands ?? 0) >= this.ceiling) return Promise.reject(new MarriottBudgetStop());
         try { this.observer?.call?.(method); } catch { /* observation never interferes */ }
-        const result = this.op.call(method, params);
+        const page = currentPage();
+        const result = page ? page.call(this.op, method, params) : this.op.call(method, params);
         const fail = this.observer?.fail;
         if (fail) result.then(undefined, error => { try { fail(error); } catch { /* observation never interferes */ } });
         return result;
     }
+    /** A sparse pause; inside a page step it is clamped to that step's end. */
     async pause(ms: number): Promise<void> {
         this.op.check();
-        await new Promise(resolve => setTimeout(resolve, Math.max(0, ms)));
+        const page = currentPage();
+        if (page) await page.pause(ms, sleep, never);
+        else await sleep(ms);
+        this.op.check();
+    }
+    /** A full stability gap: inside a page step it fits before the end or the step stops now. */
+    async hold(ms: number): Promise<void> {
+        this.op.check();
+        const page = currentPage();
+        if (page) await page.hold(ms, sleep, never);
+        else await sleep(ms);
         this.op.check();
     }
     /** `owned` learns the new tab before any wait, so a failed wait still leaves it to cleanup. A
@@ -117,16 +132,21 @@ export class MarriottBrowser {
             candidate = key; if (key !== null) latest = document!;
             await this.pause(Math.min(this.timing.pollMs, Math.max(1, until - Date.now())));
         }
+        // At the page step's own end the guard's terminal cause governs; a caller's shorter end stays a read timeout.
+        currentPage()?.live();
         throw new ConnectorError('timeout');
     }
-    /** The exact-document read: its DOM readiness when the pinned document is still current. */
+    /** The exact-document read: its DOM readiness when the pinned document is still current. A
+     * replaced or stale document is simply not readable; an origin refusal of this required read is
+     * the connector's authority check failing (never a 4c landing fact) and stays terminal (contract 4b). */
     private async readable(document: DocumentHandle): Promise<'interactive' | 'complete' | null> {
         try {
             const facts = (await this.call('document.probe', {document, facts: ['document.ready', 'document.same']})).facts;
             const ready = facts.find(fact => fact.id === 'document.ready')?.value;
             return ready === 'interactive' || ready === 'complete' ? ready : null;
         } catch (error) {
-            if (error instanceof ConnectorError && ['document-changed', 'unauthorized-origin', 'stale-handle'].includes(error.code)) return null;
+            if (error instanceof ConnectorError && ['document-changed', 'stale-handle'].includes(error.code)) return null;
+            if (error instanceof ConnectorError && error.code === 'unauthorized-origin') throw new HotelError('SITE_CHANGED');
             throw error;
         }
     }
@@ -141,5 +161,7 @@ export class MarriottBrowser {
         return result.facts.find(fact => fact.id === id)?.value;
     }
 }
+const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, Math.max(0, ms)));
+const never = new AbortController().signal;
 export const actionId = (): string => randomHex();
 export const normalizeText = (value: string): string => value.normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();

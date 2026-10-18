@@ -2,6 +2,7 @@ const explanations = {
   HOTEL_ORDINARY_BROWSER_REQUIRED:'Hotel tools require the Hotels extension in your connected everyday Chrome profile. Separate browser profiles and legacy recovery are unsupported. Saved login data was preserved. No login or prices are claimed.',
   HOTEL_SEARCH_TIMEOUT:'The hotel search timed out. No prices are claimed.',
   HOTEL_SEARCH_CANCELLED:'The hotel search was cancelled. No prices are claimed.',
+  HOTEL_PAGE_TIMEOUT:'A provider page did not finish becoming usable and completing its required checks within the 20-second page limit (the target is about 10 seconds). No password attempt or automatic retry follows; a new command may try again. No prices or sign-in are claimed.',
   MARRIOTT_PUBLIC_ROUTE_REQUIRED:'Configure the existing Chrome installation once: hotel browser setup --source marriott --profile NAME --transport-source hilton --transport-profile INSTALLED_PROFILE. Then repeat ordinary search; it checks the profile’s signed-in Marriott session automatically.',
   MARRIOTT_PUBLIC_PERMISSION_REQUIRED:'Allow the Hotels extension access to www.marriott.com in the selected ordinary Chrome profile, then repeat the search. No account recovery was attempted.',
   INVALID_OCCUPANCY:'Use exactly one room with 1–3 adults and no children. --room-adults conflicts with --adults.',
