@@ -31,10 +31,11 @@ rules or a demonstrated discovery failure; do not duplicate policy into them.
    device and never copied between devices. See [saved state](device-local-state.md).
 
 2. **Private state stays outside checkouts.** Credentials, authenticated sessions,
-   user records, caches, captures, generated results, and raw agent-session records
+   user records, caches, captures, and generated user results
    belong in protected device or cloud storage, not a branch or worktree. Tests use
    isolated state in working folders. Ignored `.dev/` may contain disposable non-sensitive
-   drafts; it is not secure storage.
+   drafts and development session records; it is not secure storage. Keep
+   credentials, authenticated state, and private user data out of those records.
 
 3. **Isolate changes and preserve uncertainty.** Work on a separate branch or
    worktree. Never silently substitute identities, select conflicting state by
@@ -162,7 +163,7 @@ history.
 | Executable expectations and curated regression input | Tests and fixtures beside their consumers |
 | Temporary plans, handoffs, and work inventories | Ignored `.dev/` or private storage outside the checkout |
 | Generalized historical learning | `docs/lessons-learned.md` only |
-| Exploration, cross-agent discussion, session metadata, and raw review evidence | Provider sessions and private storage outside Git |
+| Exploration, cross-agent discussion, session metadata, and raw review evidence | Provider sessions and ignored `.dev/<task>/` run folders; private user data stays outside checkouts |
 | Review findings, disposition, reviewed commit, and final verdict | Pull request |
 
 Every document declares its audience. A document serving more than one audience
@@ -247,8 +248,9 @@ work to take up. Completing a subsection does not complete its parent; check the
 parent's success criteria and remaining tasks before closing it.
 
 Exploratory drafts, alternatives, disagreements, raw transcripts, model and effort
-metadata, and session IDs remain in resumable provider sessions and private storage
-outside Git. Identify exact plan text during discussion by a digest of the private
+metadata, and session IDs remain in resumable provider sessions and ignored
+`.dev/<task>/` run folders, outside Git. Keep private user data outside checkouts.
+Identify exact plan text during discussion by a digest of the private
 plan; never add revision ledgers or debate chronology to the plan.
 
 Before the final merge, or before work completes without a merge or is abandoned,

@@ -15,7 +15,8 @@ git switch -c topic-name
 
 ```bash
 main_checkout=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")
-integration_dir="$main_checkout/.dev/worktrees/topic-name"
+cd "$main_checkout"
+integration_dir=".dev/worktrees/topic-name"
 mkdir -p "$(dirname "$integration_dir")"
 git worktree add -b topic-name "$integration_dir"
 cd "$integration_dir"
@@ -80,10 +81,12 @@ Create a private run directory, replacing `task-name` and `review-1` with names
 for this task and review run. Keep its path, session IDs, workspace, role,
 permissions, requested/observed model and effort, and latest result in a local
 session note. Raw prompts and outputs stay outside Git; unreported metadata is unknown.
+Run these examples from the active development checkout's root. Keep credentials,
+authenticated state, and private user data out of development records.
 
 ```bash
 umask 077
-dev_run_dir="$HOME/.local/share/personal-assistant/development/task-name/review-1"
+dev_run_dir=".dev/task-name/review-1"
 mkdir -p "$(dirname "$dev_run_dir")"
 mkdir "$dev_run_dir"
 ```
@@ -230,11 +233,12 @@ a user decision, not an automatic recovery step.
 
 ## Fresh E2E task
 
-Create a new private run directory, even in the same shell:
+From the active development checkout's root, create a new private run directory,
+even in the same shell:
 
 ```bash
 umask 077
-dev_run_dir="$HOME/.local/share/personal-assistant/development/task-name/e2e-1"
+dev_run_dir=".dev/task-name/e2e-1"
 mkdir -p "$(dirname "$dev_run_dir")"
 mkdir "$dev_run_dir"
 ```
@@ -257,10 +261,9 @@ jq -r 'select(.type == "thread.started") | .thread_id' \
 Run the equivalent independent Claude task, adding only the narrowly scoped
 `--allowedTools` required by that realistic task. When launching below the
 repository root, add the root explicitly so Claude can complete repository-wide
-edits. Also add the existing private run directory so prompts, reviewer packets,
-session notes, and raw outputs stay outside the checkout. If the task must invoke a
-reviewer, allow the commands needed to create a restricted subdirectory there and
-start that reviewer; do not fall back to ignored `.dev/` for private session data.
+edits. Keep prompts, reviewer packets, session notes, and raw outputs in the
+ignored development run directory. If the task must invoke a reviewer, allow the
+commands needed to create a restricted subdirectory there and start that reviewer.
 The standalone command is preferred. From an Opus orchestrator session, pass the
 unchanged realistic request to a fresh, non-fork, foreground Sonnet or Opus worker
 and apply the same acceptance checks; do not add implementation hints to make it
