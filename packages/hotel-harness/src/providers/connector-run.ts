@@ -1,4 +1,4 @@
-import { bounds,type Handle,type Method } from '../../../browser-extension/src/hotel/connector/contract.js';
+import { bounds,tabUnregisteredObservation,type Handle,type Method } from '../../../browser-extension/src/hotel/connector/contract.js';
 import { mapConnectorError } from '../browser-connection.js';
 import { marked } from '../connector/diagnostics.js';
 import { ConnectorError } from '../connector/client.js';
@@ -58,15 +58,11 @@ interface SubmissionTrace {
 }
 
 /** The document the sealed credential channel submits into: the provider's own
- * `credentialDocument` (with its own readiness checks), otherwise the sign-in tab once
- * Chrome reports it complete. Never an `interactive` page that is still loading: a
- * cached sign-in tab may never have been waited on. */
+ * `credentialDocument`, with its own preparation evidence (contract 4b). Route readiness alone is
+ * never credential preparation, so a driver without one has no saved layer. */
 export async function credentialDocument(operation: LocalHotelOperation, humanTab: AccountDriver['humanTab'], ready?: AccountDriver['credentialDocument']): Promise<Handle & { kind: 'document' }> {
- if (ready) return ready(operation, () => humanTab(operation));
- const tab = await humanTab(operation);
- const state = await operation.call('tab.wait', { tab, ready: 'complete' });
- if (!state.document) throw new HotelError('SITE_CHANGED', 'credential-document');
- return state.document as Handle & { kind: 'document' };
+ if (!ready) throw new HotelError('CREDENTIAL_RECOVERY_UNAVAILABLE', 'credential-document');
+ return ready(operation, () => humanTab(operation));
 }
 
 // The sign-in tab is the document the sealed credential channel submits into. The signed
@@ -99,7 +95,9 @@ async function execute<T>(run: ConnectorRun, body: (operation: LocalHotelOperati
  const driver = typeof run.driver === 'function' ? run.driver(directory) : run.driver;
  const durationMs = deadline - Date.now();
  if (durationMs <= 0) throw new ConnectorError('timeout');
- const operation = await LocalHotelOperation.open({ state, logicVersion: hotelLogicVersion, purpose, requiredMethods: run.methods, capabilities: run.capabilities, durationMs, signal: run.signal, connect: seams.connect });
+ // 4c: the IHG and Marriott account paths read the guarded unregistered-page fact (`observeUnregistered`).
+ const capabilities = run.source === 'hilton' ? run.capabilities : [...new Set([...run.capabilities ?? [], tabUnregisteredObservation.capability])];
+ const operation = await LocalHotelOperation.open({ state, logicVersion: hotelLogicVersion, purpose, requiredMethods: run.methods, capabilities, durationMs, signal: run.signal, connect: seams.connect });
  let result: T;
  try {
   const prove = driver.prove.bind(driver);

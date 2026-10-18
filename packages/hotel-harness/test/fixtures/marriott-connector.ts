@@ -60,9 +60,11 @@ export class FakeMarriottSite {
     }
     /** A site-driven navigation of the owned tab (link, form or script). */
     navigate(tab: FakeTab, href: string, delayMs = 5): void { setTimeout(() => { void this.load(tab, href); }, delayMs); }
-    state(tab: FakeTab) {
-        const page = tab.page!;
-        return {tab: tab.handle, document: page.document, route: observedRoute(page.win.location.href, 'marriott'), ready: 'complete' as const, owned: true as const};
+    state(tab: FakeTab, observeUnregistered = false) {
+        const page = tab.page!, route = observedRoute(page.win.location.href, 'marriott');
+        // 4c: only an opted-in observation of an unregistered provider page carries the disposition.
+        const unregistered = observeUnregistered && !page.document && route === null && new URL(page.win.location.href).origin === 'https://www.marriott.com';
+        return {tab: tab.handle, document: page.document, route, ready: 'complete' as const, owned: true as const, ...unregistered ? {pageDisposition: 'unregistered' as const} : {}};
     }
     async dispatch(method: Method, params: any): Promise<unknown> {
         this.calls.push({method, params: structuredClone(params)});
@@ -76,7 +78,7 @@ export class FakeMarriottSite {
             // A removed tab answers as the lifecycle does: a stale handle.
             const tab = this.tabs.get(params.tab.id);
             if (!tab || tab.closed) throw Object.assign(new Error('stale tab'), {code: 'stale-handle'});
-            return this.state(tab);
+            return this.state(tab, params.observeUnregistered === true);
         }
         if (method === 'tab.close') { const tab = this.tabs.get(params.tab.id)!; tab.closed = true; return {confirmed: true}; }
         if (method === 'human.wait') {
@@ -95,6 +97,14 @@ export class FakeMarriottSite {
                 catch (error) { if ((error as {code?: string}).code !== 'ownership-mismatch') throw error; }
             }
             throw Object.assign(new Error('unknown result'), {code: 'stale-handle'});
+        }
+        if ((method === 'network.read' || method === 'network.stop') && params.observer) {
+            // As the runtime does: the primitives holding the observer answer for it.
+            for (const page of this.pages) {
+                try { return await page.fixture.execute(method as never, params as never); }
+                catch (error) { if ((error as {code?: string}).code !== 'ownership-mismatch' && (error as {code?: string}).code !== 'stale-handle') throw error; }
+            }
+            throw Object.assign(new Error('unknown observer'), {code: 'stale-handle'});
         }
         const page = this.pages.find(value => value.document && value.document.id === params.document?.id);
         if (!page) throw Object.assign(new Error('unknown document'), {code: 'stale-handle'});

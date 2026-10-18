@@ -149,11 +149,13 @@ async function marriott(t: import('node:test').TestContext) {
     f.site.session = () => ({status: 401, body: {}});
     f.site.identity = () => ({status: 401, body: {}});
     const signIn = () => { f.site.session = () => ({status: 200, body: signedIn(consumer)}); f.site.identity = () => ({status: 200, body: userDetails(marriottMember)}); };
+    // A successful saved sign-in leaves the sign-in page (4c departure), as Marriott does.
+    const signInAndLeave = () => { signIn(); for (const tab of (f.site as any).tabs.values()) if (!tab.closed && tab.page && new URL(tab.page.href).pathname === '/sign-in.mi') f.site.navigate(tab, 'https://www.marriott.com/'); };
     const client = ownedConnect((method, params) => f.site.dispatch(method, params));
-    return {f, signIn, client};
+    return {f, signIn, signInAndLeave, client};
 }
 test('Marriott: a signed-out search escalates with a fresh driver and recovers with saved credentials', async t => {
-    const m = await marriott(t), sent = submitting(() => m.signIn());
+    const m = await marriott(t), sent = submitting(() => m.signInAndLeave());
     const result = await searchMarriott(marriottQuery, {onHumanLogin: () => assert.fail('credentials, not the human'), connector: {assertWorker: noGate, sessions: m.f.sessions, connect: m.client.connect, credentials: sent.credentials, marriottTiming: fastTiming}});
     assert.equal(result.accountContext, 'session-verified'); assert.equal(result.hotels[0]!.name, jw.name);
     assert.equal(m.client.stats.admissions, 2); assert.equal(sent.calls.invoked, 1);

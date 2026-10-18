@@ -184,7 +184,7 @@ test('account proofs release every read once classified, including the authentic
     // Signed out: the confirming second read and the restore attempt's reads are all released.
     const out = new Tracked({account: 'signed-out'});
     try {
-        const result = await new IhgAccountDriver({pause: (ms, _signal) => quick(ms), windowMs: 2000}).prove(out, salt);
+        const result = await new IhgAccountDriver({pause: (ms, _signal) => quick(ms)}).prove(out, salt);
         assert.equal(result.status, 'signed-out');
         assert.ok(out.handed.length >= 4, 'paired negative checks: ' + out.handed.length);
         assert.deepEqual(out.unreleased(), []);
@@ -200,7 +200,7 @@ test('account proofs release every read once classified, including the authentic
         return undefined;
     };
     try {
-        const driver = new IhgAccountDriver({pause: (ms, _signal) => quick(ms), windowMs: 2000});
+        const driver = new IhgAccountDriver({pause: (ms, _signal) => quick(ms)});
         const proofs = [await driver.prove(pending, salt), await driver.prove(pending, salt), await driver.prove(pending, salt)];
         for (const proof of proofs) assert.equal(proof.status, 'authenticated');
         assert.ok(pending.handed.length >= 4);
@@ -210,5 +210,5 @@ test('account proofs release every read once classified, including the authentic
     // A failed release ends the proof.
     const failing = new Tracked({account: 'signed-out'});
     failing.hook = method => { if (method === 'private.release') throw new ConnectorError('internal-error'); return undefined; };
-    try { await assert.rejects(new IhgAccountDriver({pause: (ms, _signal) => quick(ms), windowMs: 2000}).prove(failing, salt), (error: unknown) => error instanceof ConnectorError && error.code === 'internal-error'); } finally { failing.close(); }
+    try { await assert.rejects(new IhgAccountDriver({pause: (ms, _signal) => quick(ms)}).prove(failing, salt), (error: unknown) => error instanceof ConnectorError && error.code === 'internal-error'); } finally { failing.close(); }
 });

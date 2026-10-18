@@ -5,6 +5,8 @@ import test from 'node:test';
 import { errorCodes,methods } from '../../browser-extension/src/hotel/connector/contract.js';
 import { ConnectorError } from '../src/connector/client.js';
 import { HotelError } from '../src/errors.js';
+import { pageStepLines } from '../src/connector/page-budget.js';
+import { shortPages } from './fixtures/page-guard.js';
 import { MarriottBrowser } from '../src/providers/marriott/connector-browser.js';
 import { marriottAccount } from '../src/providers/marriott/account.js';
 import { labelMarriottAccountError,marriottAccountPhases,marriottErrorDisplay,marriottHttpClass,MarriottAccountTrace,marriottHttpClasses,marriottIdentityStatuses,marriottMemberClasses } from '../src/providers/marriott/errors.js';
@@ -79,11 +81,12 @@ async function connect(t: import('node:test').TestContext, action: 'attach' | 'c
 }
 const signedOut = (f: Awaited<ReturnType<typeof marriottEngineFixture>>) => { f.site.identity = () => ({ status: 200, body: { status: 'FAILURE' } }); f.site.session = () => ({ status: 500, body: {} }); };
 
-test('a home tab that never settles names the home-ready wait', async t => {
- const { error } = await connect(t, 'login', { timing: { ...fastTiming, settleMs: 0 } });
- assert.equal(error.code, 'LOGIN_TIMEOUT');
- assert.equal(error.step, prefix + 'home-ready-code-timeout');
- assert.deepEqual(marriottErrorDisplay(error.step), ['Stage: home-ready', 'Error: timeout']);
+test('a home tab that never settles is the initial proof page timeout (contract 4b), never a recovery', async t => {
+ shortPages(t, 300);
+ const { error } = await connect(t, 'login', { configure: f => { const state = f.site.state.bind(f.site); f.site.state = ((tab: never, observe?: boolean) => ({ ...state(tab, observe), ready: 'loading', document: null })) as never; } });
+ assert.equal(error.code, 'HOTEL_PAGE_TIMEOUT');
+ assert.equal(error.step, 'page-initial-proof-load-timeout');
+ assert.deepEqual(pageStepLines(error.step), ['Page: initial-proof', 'Page phase: load']);
 });
 test('a human wait that times out names the wait, the last http class and the identity classes', async t => {
  const { error, progress } = await connect(t, 'login', { configure: f => {

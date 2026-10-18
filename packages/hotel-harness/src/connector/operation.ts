@@ -193,7 +193,10 @@ export class LocalHotelOperation {
     private remote<M extends Method, T>(method: M, work: () => Promise<T>, end?: number): Promise<T> {
         return marked(this.guarded(() => end === undefined ? work() : this.bounded(work, end), method), {at: 'call', method});
     }
-    async call<M extends Method>(method: M, params: Params<M>, options: {timeoutMs?: number; capture?: CapturedObservationPolicy} = {}): Promise<Results<M>> {
+    /** `end` (contract 4b): the page step's fixed absolute end. It is sent as this command's request
+     * deadline, capped by the operation's own, so the connector retires the command there; it never
+     * renews or extends either deadline. */
+    async call<M extends Method>(method: M, params: Params<M>, options: {timeoutMs?: number; capture?: CapturedObservationPolicy; end?: number} = {}): Promise<Results<M>> {
         // A method outside the negotiated list (account confirmation included) fails locally.
         if (!this.hello.requiredCapabilities.includes(methods[method].capability)) throw new ConnectorError('update-required');
         if (method === 'credentials.submit') throw new ConnectorError('unauthorized-action'); // N5 reserved lane only.
@@ -201,7 +204,9 @@ export class LocalHotelOperation {
         if (method.startsWith('operation.') && method !== 'operation.state') throw new ConnectorError('unauthorized-action');
         if (method === 'tab.create' && this.retainedUnresolved) throw new ConnectorError('retained-resource-unresolved');
         this.issued++;
-        return this.remote(method, () => this.client.call(this.referenceValue, method, params, options));
+        const {end, ...rest} = options;
+        if (end !== undefined && !Number.isSafeInteger(end)) throw new ConnectorError('invalid-input');
+        return this.remote(method, () => this.client.call(end === undefined ? this.referenceValue : {owner: this.referenceValue.owner, deadline: Math.min(end, this.referenceValue.deadline)}, method, params, rest));
     }
     async waitForHuman(tab: Params<'human.wait'>['tab']): Promise<void> {
         if (this.purpose === 'search') throw new ConnectorError('unauthorized-action');
@@ -242,14 +247,15 @@ export class LocalHotelOperation {
      * reserved listener, bounded by this operation's original deadline and signal, then
      * revalidates state, route, discovery, ownership, cancellation and remaining time under the
      * permit. Admission supplies no session evidence or credential authority. */
-    async admitCredential(): Promise<void> {
+    async admitCredential(end = this.deadline): Promise<void> {
         // Serialized with this operation's transactions: no earlier transaction can be waiting
         // for the endpoint this operation is about to own, and none starts until the permit is
         // stored for reuse.
         await this.serial(async () => {
             if (this.purpose === 'search' || this.reserved || this.permit || this.referenceValue?.owner.clientId !== this.hello.clientId) throw new ConnectorError('unauthorized-action');
             this.check();
-            this.permit = await admitCredentialDelivery(this.discovery.credentialPort, {owner: this, deadline: this.deadline, signal: this.signal});
+            // `end`: the credential-preparation page end (contract 4b); queue expiry before reservation stops here.
+            this.permit = await admitCredentialDelivery(this.discovery.credentialPort, {owner: this, deadline: Math.min(end, this.deadline), signal: this.signal});
             try {await this.revalidateNow();}
             catch (error) {this.releaseCredential(); throw error;}
         });

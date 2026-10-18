@@ -183,8 +183,10 @@ export class IhgFixtureOperation implements IhgAccountOperation {
         this.tabs.set(id, entry);
         return {id, entry};
     }
-    private state(id: string, entry: TabEntry): Results<'tab.state'> {
-        return {tab: {kind: 'tab', id}, document: entry.document as any, route: routeOf(entry.href), ready: entry.ready, owned: true} as any;
+    private state(id: string, entry: TabEntry, observeUnregistered = false): Results<'tab.state'> {
+        // 4c: only an opted-in observation of an unregistered IHG page carries the disposition.
+        const unregistered = observeUnregistered && routeOf(entry.href) === null && !entry.document && new URL(entry.href).origin === 'https://www.ihg.com';
+        return {tab: {kind: 'tab', id}, document: entry.document as any, route: routeOf(entry.href), ready: entry.ready, owned: true, ...unregistered ? {pageDisposition: 'unregistered', ready: 'complete'} : {}} as any;
     }
     async retain(tab: Handle & {kind: 'tab'}): Promise<RetainedReference> {
         const {resource} = await this.call('tab.retain', {tab, purpose: 'ihg-anchor'});
@@ -234,7 +236,7 @@ export class IhgFixtureOperation implements IhgAccountOperation {
                 await new Promise(resolve => setTimeout(resolve, Math.max(1, Math.min(p.pollMs ?? bounds.pollDefaultMs, end - Date.now()))));
             }
         }
-        if (method === 'tab.state') { const entry = this.tabs.get(p.tab.id)!; return this.state(p.tab.id, entry) as any; }
+        if (method === 'tab.state') { const entry = this.tabs.get(p.tab.id)!; return this.state(p.tab.id, entry, p.observeUnregistered === true) as any; }
         if (method === 'tab.close') {
             const entry = this.tabs.get(p.tab.id);
             entry?.fixture.close(); this.tabs.delete(p.tab.id); this.closed.push(p.tab.id);

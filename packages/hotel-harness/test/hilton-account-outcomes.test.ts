@@ -264,7 +264,9 @@ test('construction: every fulfilled stop boundary × stop class × cleanup outco
             assert.equal(hit, true, label);
             assert.equal(policyCounts.reservations, 0, label);
             assert.equal(policyCounts.saved, 0, label);
-            assert.equal(policyCounts.human, kind === 'challenge' && cleanup === 'success' ? 1 : 0, label);
+            // Contract 4b: a stop whose result arrives after the page end is late and dropped, and a
+            // challenge selects the human slot only when its proof completed before the end.
+            assert.equal(policyCounts.human, kind === 'challenge' && cleanup === 'success' && order === 'no-expiry' ? 1 : 0, label);
             if (cleanup !== 'success') assert.equal(codeOf(error), cleanup, label);
             assert.deepEqual([...base.released].sort(), [...base.delivered].sort(), label);
             assert.equal(base.retained.size, 0, label);
@@ -308,7 +310,7 @@ test('construction: final snapshots cannot erase any fulfilled SDK or login-prob
         assert.equal(counts.reservations, 0, label);
         assert.equal(counts.saved, 0, label);
         const terminalTail = sampled && ['ownership-mismatch', 'network-error'].includes(tail);
-        assert.equal(counts.human, kind === 'challenge' && !terminalTail ? 1 : 0, label);
+        assert.equal(counts.human, kind === 'challenge' && !terminalTail && order === 'no-expiry' ? 1 : 0, label);
         assert.deepEqual([...base.released].sort(), [...base.delivered].sort(), label);
         assert.equal(base.retained.size, 0, label);
         await driver.settle(base);
@@ -317,7 +319,7 @@ test('construction: final snapshots cannot erase any fulfilled SDK or login-prob
     t.diagnostic(`${cases} final-continuity/stop/order cases`);
 });
 
-test('construction: observed native replacement survives a late successful snapshot; other snapshot states never manufacture that stop', async t => {
+test('construction: an observed native replacement survives a later page end; a late snapshot and other snapshot states never manufacture that stop', async t => {
     let now = Date.now(), cases = 0;
     t.mock.method(Date, 'now', () => now);
     for (const path of paths) {
@@ -342,7 +344,8 @@ test('construction: observed native replacement survives a late successful snaps
             const {counts, error} = await recover(driver, op);
             const label = `${path} ${at} ${state} ${order}`;
             assert.equal(hit, true, label);
-            if (state === 'changed' && ['native-positive', 'native-guest-negative'].includes(path)) {
+            // A changed snapshot that arrives after the page end is late and observes nothing.
+            if (state === 'changed' && ['native-positive', 'native-guest-negative'].includes(path) && order !== 'expiry-first') {
                 assert.deepEqual(counts, {reservations: 0, saved: 0, human: 0}, label);
                 assert.equal(codeOf(error), 'SITE_CHANGED', label);
             } else assert.notEqual(codeOf(error), 'SITE_CHANGED', label);

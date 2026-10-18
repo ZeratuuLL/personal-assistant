@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict';
 import test, {type TestContext} from 'node:test';
 import {HotelError} from '../src/errors.js';
+import {shortPages} from './fixtures/page-guard.js';
 import {MarriottAccountTrace, marriottErrorDisplay} from '../src/providers/marriott/errors.js';
 import {searchMarriott} from '../src/providers/marriott/search.js';
 import type {HotelQuery} from '../src/types.js';
@@ -53,10 +54,12 @@ test('a refused identity read keeps its code and gains the 4xx class', async t =
     assert.equal(error?.code, 'ACCESS_DENIED');
     assert.equal(error!.step, 'marriott-account-identity-1-at-fetch-read-http-4xx');
 });
-test('a home tab that never settles is a search timeout at the home-ready wait', async t => {
-    const {error} = await search(t, {timing: {...fastTiming, settleMs: 0}});
-    assert.equal(error?.code, 'HOTEL_SEARCH_TIMEOUT');
-    assert.equal(error!.step, 'marriott-account-home-ready-code-timeout');
+test('a home tab that never settles is the initial proof page timeout, not a search timeout or a recovery', async t => {
+    shortPages(t, 300);
+    const {error, f} = await search(t, {configure: f => { const state = f.site.state.bind(f.site); f.site.state = ((tab: never, observe?: boolean) => ({...state(tab, observe), ready: 'loading', document: null})) as never; }});
+    assert.equal(error?.code, 'HOTEL_PAGE_TIMEOUT');
+    assert.equal(error!.step, 'page-initial-proof-load-timeout');
+    assert.equal(f.site.calls.some(call => call.method === 'human.wait'), false);
 });
 test('the final proof is told apart and never recovers', async t => {
     // Two identity reads prove the account before the work; the final proof's first read fails.

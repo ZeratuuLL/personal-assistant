@@ -14,6 +14,7 @@ import {connectorSidecarName, signConnectorDiscovery} from '../../src/connector/
 import {LocalHotelOperation, type LocalOperationOptions, type OperationClient} from '../../src/connector/operation.js';
 import {LocalHotelState} from '../../src/connector/state.js';
 import type {AccountDriver, AccountObservation} from '../../src/connector/recovery.js';
+import {completePage} from '../../src/connector/page-budget.js';
 import {hotelConnectionFixture, writePrivateJSON} from './host.js';
 import {freePort} from './credential-admission.js';
 
@@ -83,7 +84,13 @@ export async function localFixture(t: TestContext, source: HotelSource, options:
     const open = (extra: Partial<LocalOperationOptions> = {}) => LocalHotelOperation.open({state, logicVersion: '1.0.0', purpose: 'authentication', requiredMethods: ['human.wait', 'tab.retain', 'tab.adopt', 'tab.create', 'tab.close'], connect, ...extra});
     const authenticated = (op: LocalHotelOperation, _salt: string): AccountObservation => ({status: 'authenticated', owner: op.reference.owner, capturedAt: Date.now()});
     const driver: AccountDriver = {
-        async prove(op, salt) {await event('proof'); return hooks.proof ? hooks.proof(op, salt) : authenticated(op, salt);},
+        // A provider completes its proof step explicitly (contract 4b); this double does so on return,
+        // and before throwing a classified challenge (a completed human-required outcome).
+        async prove(op, salt) {
+            await event('proof');
+            try { return completePage(hooks.proof ? await hooks.proof(op, salt) : authenticated(op, salt)); }
+            catch (error) { if (error instanceof HotelError && error.code === 'VERIFICATION_REQUIRED') completePage(undefined); throw error; }
+        },
         async humanTab() {await event('human-tab'); return {kind: 'tab', id: randomHex()};},
         async settle() {await event('settle');},
         async credentialDocument() {await event('credential-document'); return {kind: 'document', id: randomHex()};},
