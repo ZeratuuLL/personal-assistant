@@ -12,7 +12,7 @@ export function hiltonDocument(ctx: DocumentContext): DocumentHooks {
         const {elements,touch,visible,norm,nativeValue,enabled}=ctx;
         const result=(shape:string,submit='none',settled=true)=>({shape,submit,settled});
         if(location.origin!=='https://www.hilton.com')return result('none');
-        if(document.readyState!=='complete')return result('none','none',false);
+        if(document.readyState!=='interactive'&&document.readyState!=='complete')return result('none','none',false);
         const diagnosticText=(root:Element):string|null=>{
             let value='';
             const visit=(node:Node,depth:number):boolean=>{

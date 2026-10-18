@@ -41,9 +41,11 @@ const legacy = {document: ['document-page', 'hotelDocumentPrimitive'], capture: 
  * form/notice/recorder facts) and N1c (response MIME, member type/shape).
  * Document and capture re-pinned by B3-U (Ruling 7): the shared cores' invocation-local
  * read-continuity predicate and the provider `readContinuity` hooks. Network and probes unchanged.
- * Capture re-pinned by the B3-U review P1 fix: method-free MAIN-world eligibility and comparison. */
+ * Capture re-pinned by the B3-U review P1 fix: method-free MAIN-world eligibility and comparison.
+ * Document re-pinned by 2.10.1b (Ruling 7): Hilton login facts accept readyState `interactive`;
+ * the React-props/settled checks remain the usable signal. Capture, network and probes unchanged. */
 const pinned = {
-    document: {digest: 'b473277cd95bdb1353a2d76c0fccdfc72cc71f73084ad4a5eda92f5a83480ce6', bytes: 96665},
+    document: {digest: '1647088de9b01a3ebe82d2e2989e5c1b45bab9ed2dd4577ba297c8d7c9e71275', bytes: 96706},
     capture: {digest: '4a5472aebef5f488f481aac199f6c59f4f6567076d7f3c253da83ffe13c78597', bytes: 59921},
     network: {digest: 'a3de50889cddd4c16dda425578eac38fa5a7ef6346b0201539acb6444d7cf2f4', bytes: 10740},
 } as const;
