@@ -74,6 +74,10 @@ export class ComposedExecutor implements PrimitiveExecutor {
             const context = this.commands.get(deadline);
             return this.primitives.injectLifecycle(tabId, context, !!context && this.ownsTab(context, tabId), start);
         };
+        // Contract 5a: N2's effect-dispatch boundary (synchronously before `tabs.update` in
+        // tab.navigate, after the transaction's asynchronous preflight) revalidates the requesting
+        // command's authority and records its dispatch.
+        lifecycle.beforeEffect = deadline => { this.commands.get(deadline)?.dispatching?.(); };
         this.channel = new HotelCredentialChannel(connectorIdentityStore(api.storage.local), new HotelFixedSubmission(browser, this.primitives));
         this.capabilities = [...new Set([...this.primitives.capabilities, ...this.channel.capabilities, ...composedMethods.map(method => methods[method].capability)])];
     }
@@ -97,9 +101,10 @@ export class ComposedExecutor implements PrimitiveExecutor {
             switch (command.method) {
                 case 'credentials.submit': return await this.channel.execute(command, context);
                 case 'tab.create': return await this.observed(command.method, context, () => this.lifecycle.create(owner, command.params as Params<'tab.create'>, deadline));
-                // Contract 5a: the navigation reaches Chrome in its lifecycle step, behind no fence.
-                // It is dispatched from here on; a later wait of its optional attachment for a
-                // fenced tab never relabels it as never dispatched.
+                // Contract 5a: an effect already uncertain is refused before the lifecycle step; the
+                // step revalidates at its real effect (`beforeEffect`) and only then is the
+                // navigation dispatched, after which a wait of its optional attachment for a fenced
+                // tab never relabels it as never dispatched.
                 case 'tab.navigate': context.admitted?.();
                     return await this.observed(command.method, context, () => this.lifecycle.navigate(owner, command.params as Params<'tab.navigate'>, deadline));
                 case 'tab.state': return await this.observed(command.method, context, () => this.lifecycle.state(owner, (command.params as Params<'tab.state'>).tab, deadline));

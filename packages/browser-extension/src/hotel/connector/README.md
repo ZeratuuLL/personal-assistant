@@ -107,6 +107,13 @@ operation does not own is held as foreign: closure of the operation's own tabs
 does not end it, so only its actual settlement discharges the fence
 (`confirmClosedTabs` returns false until then). An uncertain action refuses every
 further effect; a read waits for the action's actual settlement and then runs.
+The refusal is enforced at the real effect: synchronously before the one
+injection that performs a public action, scroll or registered navigation (after
+`refresh`/`current` and N2's ledger preflight), before the fixed credential
+mechanics start, and, through N2's `beforeEffect` hook, before `tabs.update` in
+`tab.navigate`. A refusal there reaches no browser code, returns the action
+identity and its record bytes, and leaves nothing new uncertain; N2 still treats
+a refusal after its ledger checkpoint as a stop of that operation's creation.
 `settle` waits for those injections, stops observers and
 releases isolated document state, including on retained IHG anchors. The composed
 executor must also call N2 `end` with the same absolute cleanup deadline before

@@ -56,12 +56,15 @@ action, `ExecutionContext.awaitingFence`, still nothing reached Chrome),
 `dispatched` (`ExecutionContext.admitted` or raw work reported; a later fence
 wait, such as an optional attachment queued behind a retired read, never leaves
 it). Uncertainty is checked before pacing, again after that asynchronous wait,
-and once more at the effect-dispatch boundary (`admitted`, synchronous right
-before the executor reaches Chrome): an effect refused there, or retired while
-still `fenced`, is positively never dispatched; its action ID is returned and
-nothing new becomes uncertain (`effect-unknown` for the refusal, timeout or
-cancellation for the retirement). An effect retired in any other phase is
-`effect-unknown`. Known effects are recorded by a
+when the per-tab fence admits the command's read-only preflight (`admitted`),
+and finally at the effect-dispatch boundary (`dispatching`: synchronous,
+immediately before the one Chrome call that performs the effect, after every
+asynchronous preflight such as a tab read, a ledger write or a document
+rebase). Only that boundary marks a command dispatched. An effect refused at any
+of these checks, or retired while still `fenced`, is positively never dispatched;
+its action ID is returned and nothing new becomes uncertain (`effect-unknown` for
+the refusal, timeout or cancellation for the retirement). An effect retired in
+any other phase is `effect-unknown`. Known effects are recorded by a
 command's own dispatch and never rolled back. Logical dispatch stays ordered per
 operation: a command starts once every earlier command has completed, retired or
 yielded while it waits for a fence; the order never joins a retired command's raw

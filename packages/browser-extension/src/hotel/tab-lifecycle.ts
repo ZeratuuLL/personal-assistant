@@ -126,6 +126,10 @@ export class HotelTabLifecycle {
      * physical fence and tracking under the command's deadline, so it never starts beside an
      * unsettled injection on that tab and the command's settlement waits for it. */
     injectProbe?: <T>(tabId: number, deadline: LifecycleDeadline, start: () => Promise<T>) => Promise<T>;
+    /** Contract 5a: composition revalidates the requesting command's authority synchronously
+     * immediately before the one Chrome call that performs its effect (`tabs.update` in
+     * `navigate`), after this transaction's asynchronous preflight; a throw reaches no browser code. */
+    beforeEffect?: (deadline: LifecycleDeadline) => void;
     private probe(target: {tabId: number; frameIds?: number[]; documentIds?: string[]}, expected: string, deadline: LifecycleDeadline) {
         const pin = this.pin ?? packagedInjections().probes.pin;
         const start = () => this.api.scripting.executeScript({target, world: 'ISOLATED', injectImmediately: true, func: pin, args: [expected]});
@@ -655,6 +659,7 @@ export class HotelTabLifecycle {
             item.stage = 'ledger-recorded';
             try {
                 await save();
+                this.beforeEffect?.(deadline);
                 await deadline.call(() => this.api.tabs.update(item.tabId!, {url: params.href}));
                 check();
                 item.route = params.route; item.stage = 'navigated';

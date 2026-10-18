@@ -697,3 +697,74 @@ test('5a (r3-2) a polling command\'s record keeps settlement tokens only: comple
     assert.deepEqual(await f.client.call(reference, 'operation.close', {}, {timeoutMs: 3000}), {closed: true, cleanup: 'complete'});
     assert.deepEqual(f.unhandled, []);
 });
+
+
+// Re-review finding (command-retirement-r verdict-4): uncertainty is revalidated at the real effect, after asynchronous preflight.
+
+/** B's button node is taken first. Then a retired held read on A; a click on A with a fixed end that yields while
+ * fenced, dispatches once the read settles and is held in Chrome; finally every synthetic `tabs.get` of B (B's
+ * preflight reads) is held until the test releases it, so a command on B outlives A's click becoming uncertain. */
+async function uncertainDuringPreflight(f: Fixture) {
+    const {reference, a, b} = await f.twoTabs();
+    const nodeOf = async (document: DocumentHandle) => (await f.client.call(reference, 'document.extract', {document, authority: 'marriott.find-hotels', selectors: ['button'], fields: ['node']})).rows[0]!.node!;
+    const nodeA = await nodeOf(a.document), nodeB = await nodeOf(b.document);
+    f.hold(script => isCapture(script) && f.on(a.chromeDocument)(script));
+    await assert.rejects(f.client.call(reference, 'fetch.read', identity(a.document), {timeoutMs: 150}), {code: 'timeout'});
+    const fetchGate = f.held[0]!.gate;
+    f.regate(); f.hold(script => isClick(script) && f.on(a.chromeDocument)(script));
+    const click = f.client.call({owner: reference.owner, deadline: Date.now() + 1400}, 'public.click', {document: a.document, node: nodeA, authority: 'marriott.find-hotels', actionId: randomHex(), guards: []}).then(() => 'answered', (error: {code?: string}) => error.code);
+    const op = await f.sessionOperation(reference.owner.operationId);
+    while (![...op.commands].some((command: {method: string; phase: string}) => command.method === 'public.click' && command.phase === 'fenced')) await settle(5);
+    fetchGate.deliver();
+    while (!f.held.some(entry => isClick(entry.script))) await settle(5);
+    const tabB = [...f.chrome.tabs.keys()][1]!;
+    const tabs = f.chrome.api.tabs as {get: (id: number) => Promise<unknown>};
+    const get = tabs.get.bind(tabs);
+    let release!: () => void; const held = new Promise<void>(resolve => { release = resolve; }); let holding = true;
+    tabs.get = async (id: number) => { if (id === tabB && holding) await held; return get(id); };
+    const uncertain = () => [...op.commands].filter((command: {uncertain: boolean}) => command.uncertain).length;
+    /** Once A's click is uncertain: the operation and B are as expected before B's preflight is released. */
+    const uncertainBeforeRelease = async () => {
+        assert.equal(await click, 'effect-unknown');
+        await settle(50);
+        assert.deepEqual([op.unknown, uncertain()], [true, 1], "A's click is uncertain and physically pending");
+        assert.equal(f.chrome.documents.get(tabB)!.id, b.chromeDocument, 'B is unchanged while its preflight read is held');
+        assert.equal(f.clicks.get(tabB), undefined, 'no click on B yet');
+    };
+    const finish = async () => {
+        assert.equal(uncertain(), 1, 'nothing new is uncertain');
+        f.gate.deliver();
+        assert.deepEqual(await f.client.call(reference, 'operation.cancel', {}, {timeoutMs: 3000}), {cancelled: true, effects: 'unknown', cleanup: 'complete'});
+        await inertAfterClose(f, reference.owner.operationId);
+    };
+    return {reference, b, nodeB, op, tabB, uncertainBeforeRelease, releaseB: () => { holding = false; release(); }, finish};
+}
+
+test('5a (r4-1) a navigation whose preflight outlives a newly uncertain action is refused at its real effect: tabs.update never runs beside the pending action', async t => {
+    const f = await fixture(t);
+    const {reference, b, op, tabB, uncertainBeforeRelease, releaseB, finish} = await uncertainDuringPreflight(f);
+    const actionId = randomHex();
+    const navigation = f.client.call(reference, 'tab.navigate', {tab: b.tab as Handle & {kind: 'tab'}, route: 'marriott.home', href: marriottHome, actionId}, {timeoutMs: 3000}).then(() => 'navigated', (error: {code?: string}) => error.code);
+    await uncertainBeforeRelease();
+    releaseB();
+    assert.equal(await navigation, 'effect-unknown', 'refused at its real effect, after the preflight');
+    await settle(100);
+    assert.equal(f.chrome.documents.get(tabB)!.id, b.chromeDocument, 'tabs.update never ran');
+    assert.equal(op.actions.has(actionId), false, 'the navigation identity is not consumed');
+    await finish();
+});
+
+test('5a (r4-2) a public action whose preflight outlives a newly uncertain action is refused at its real effect: no click injection beside the pending action', async t => {
+    const f = await fixture(t);
+    const {reference, b, nodeB, op, tabB, uncertainBeforeRelease, releaseB, finish} = await uncertainDuringPreflight(f);
+    const actionId = randomHex();
+    const action = f.client.call(reference, 'public.click', {document: b.document, node: nodeB, authority: 'marriott.find-hotels', actionId, guards: []}, {timeoutMs: 3000}).then(() => 'clicked', (error: {code?: string}) => error.code);
+    await uncertainBeforeRelease();
+    releaseB();
+    assert.equal(await action, 'effect-unknown', 'refused at its real effect, after the preflight');
+    await settle(100);
+    assert.equal(f.clicks.get(tabB), undefined, 'B was never clicked');
+    assert.equal(f.chrome.scripts.filter(script => isClick(script as unknown as Script) && script.documentIds?.[0] === b.chromeDocument).length, 0, 'no click injection into B');
+    assert.equal(op.actions.has(actionId), false, 'the action identity is not consumed');
+    await finish();
+});

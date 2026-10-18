@@ -22,14 +22,19 @@ export interface ExecutionContext {
      * waits for it; it still retires at its own deadline or cancellation. Before any dispatch it
      * also records that nothing has reached Chrome. Optional for direct callers. */
     awaitingFence?(): void;
-    /** Contract 5a: the command may now reach Chrome (its per-tab fence passed, or its lifecycle
-     * step dispatches without one). From here on it is dispatched, whatever it waits for later;
-     * an effect retired while still fenced is refused as never dispatched (no effect-unknown, no
-     * consumed action identity). Optional for direct callers. */
+    /** Contract 5a: the command passed its per-tab fence and may run its read-only preflight. An
+     * effect whose operation is already uncertain is refused here, before that preflight
+     * (effect-unknown, never dispatched). Optional for direct callers. */
     admitted?(): void;
-    /** Raw Chrome work this command started (also marks it dispatched). The session keeps an
-     * uncertain action's fence until this actually settles, not merely until the executor's
-     * bounded result. */
+    /** Contract 5a: the effect-dispatch boundary. Called synchronously immediately before the one
+     * Chrome call that performs this command's effect, after every asynchronous preflight: it
+     * refuses if the operation has become uncertain meanwhile (effect-unknown, never dispatched,
+     * action identity returned) and otherwise records the dispatch, from which point the command
+     * is dispatched whatever it waits for later. An effect retired while still fenced is refused
+     * as never dispatched (no effect-unknown, no consumed action identity). */
+    dispatching?(): void;
+    /** Raw Chrome work this command started. The session keeps an uncertain action's fence until
+     * this actually settles, not merely until the executor's bounded result. */
     physical?(pending: Promise<unknown>): void;
     /** An earlier dispatched effect of this operation is uncertain: further effects are refused. */
     uncertain?(): boolean;
@@ -371,6 +376,7 @@ export class ConnectorSessions {
         // command retired without dispatch has nothing to roll back.
         const dispatched = () => { if (record.phase !== 'dispatched') { record.phase = 'dispatched'; if (action) op.effects = true; } };
         const poison = () => { record.uncertain = true; op.unknown = true; };
+        const refuse = (): never => { record.refused = true; throw new ConnectorError('effect-unknown'); };
         let timer: ReturnType<typeof setTimeout> | undefined;
         let stop = () => {};
         const interruption = new Promise<never>((_, reject) => {
@@ -386,15 +392,15 @@ export class ConnectorSessions {
             // A fence wait releases this command's turn in the dispatch order; before any
             // dispatch it also records that nothing has reached Chrome.
             awaitingFence: () => { if (record.phase === 'queued') record.phase = 'fenced'; yielded(); },
-            // Synchronous at the fence's end; the run starts only if the command is still live. This
-            // is the effect-dispatch boundary: an operation made uncertain while the command waited
-            // refuses the effect here, before anything reaches Chrome.
-            admitted: () => {
-                if (record.effect && record.phase !== 'dispatched' && op.unknown) { record.refused = true; throw new ConnectorError('effect-unknown'); }
-                dispatched();
-            },
+            // The fence passed: read-only preflight may run. An effect already known to be
+            // uncertain is refused before that preflight.
+            admitted: () => { if (record.effect && record.phase !== 'dispatched' && op.unknown) refuse(); },
+            // The effect-dispatch boundary: synchronous, immediately before the one Chrome call
+            // that performs the effect, after every asynchronous preflight. An operation made
+            // uncertain meanwhile refuses the effect here; only here does an effect become
+            // dispatched.
+            dispatching: () => { if (record.effect && record.phase !== 'dispatched' && op.unknown) refuse(); dispatched(); },
             physical: pending => {
-                dispatched();
                 const token = settlementOf(pending);
                 record.pending.add(token); void token.then(() => { record.pending.delete(token); });
             },
