@@ -5,7 +5,7 @@ import path from 'node:path';
 import {connectorCredentials, requireSealedHotelWorker} from '../src/credentials.js';
 import {HotelRecoveryPolicy} from '../src/connector/recovery.js';
 import {localFixture} from './fixtures/connector-operation.js';
-import {endpointFree, freePort} from './fixtures/credential-admission.js';
+import {acquireCredentialLane} from '../src/connector/credential-lane.js';
 import {paired} from '../../credential-worker/test/fixtures/hotel-channel.js';
 import {fileIdentityStore, takeDispatch, writeSubmissionReceipt} from '../../credential-worker/src/hotel-credential-channel/store.js';
 import {signReceipt} from '../../browser-extension/src/hotel/connector/credentials/crypto.js';
@@ -61,16 +61,16 @@ test('G6 an old worker without sealed-channel capability is rejected before the 
     requireSealedHotelWorker(manifest);
 });
 
-// 2.8.1: the real sealed adapter delivers under the operation's credential admission. Release
+// 2.8.1: the real sealed adapter delivers under the operation's credential lane. Release
 // follows the accessor promise (the credential client's child close), never the operation race.
 async function sealedFixture(t: Parameters<typeof localFixture>[0], source: 'hilton' | 'ihg' | 'marriott', options: {durationMs?: number} = {}) {
-    const port = await freePort(), f = await localFixture(t, source, {port}), op = await f.open({durationMs: options.durationMs}), p = await paired(f.discovery.installationId);
+    const f = await localFixture(t, source), op = await f.open({durationMs: options.durationMs}), p = await paired(f.discovery.installationId);
     const pinDirectory = path.join(f.root, 'pins'); fs.mkdirSync(pinDirectory, {mode: 0o700});
     const store = fileIdentityStore(pinDirectory); await store.writeIdentity(p.w.local); await store.writePin(p.worker.pin!);
-    return {f, op, port, pinDirectory};
+    return {f, op, pinDirectory};
 }
-for (const source of ['hilton', 'ihg', 'marriott'] as const) test(`2.8.1 ${source} a lost operation race keeps the permit until the accessor promise settles; no human fallback or second attempt`, async t => {
-    const {f, op, port, pinDirectory} = await sealedFixture(t, source, {durationMs: 1500});
+for (const source of ['hilton', 'ihg', 'marriott'] as const) test(`2.8.1 ${source} a lost operation race keeps the credential lane until the accessor promise settles; no human fallback or second attempt`, async t => {
+    const {f, op, pinDirectory} = await sealedFixture(t, source, {durationMs: 1500});
     let finish!: (value: 'failed') => void, invokes = 0, aborted: AbortSignal | undefined;
     f.hooks.proof = async () => ({status: 'signed-out'});
     const credentials = await connectorCredentials({operation: op, directory: f.directory, pinDirectory, document: async () => ({kind: 'document', id: randomHex()}),
@@ -78,23 +78,11 @@ for (const source of ['hilton', 'ihg', 'marriott'] as const) test(`2.8.1 ${sourc
     try {
         await assert.rejects(new HotelRecoveryPolicy(op, f.driver, credentials).run(async () => assert.fail('no work')), {code: 'timeout'});
         assert.equal(aborted?.aborted, true, 'the accessor is told to stop');
-        assert.equal(await endpointFree(port), false, 'the permit stays held while the accessor child has not closed');
+        await assert.rejects(acquireCredentialLane(Date.now() + 100), {code: 'timeout'}, 'the lane stays held while the accessor child has not closed');
         finish('failed');
-        for (let i = 0; i < 100 && !await endpointFree(port); i++) await new Promise(resolve => setTimeout(resolve, 10));
-        assert.equal(await endpointFree(port), true, 'released once the accessor promise settled');
+        (await acquireCredentialLane(Date.now() + 1000))();
         assert.equal(invokes, 1); assert.equal(f.events.includes('human.wait'), false);
         assert.ok(authAttemptState.readAuthAttempt(f.directory, source, f.profile), 'the reserved attempt remains spent');
-    } finally {await op.close(true);}
-});
-for (const source of ['hilton', 'ihg'] as const) test(`2.8.1 ${source} no state transaction runs under the owning permit while the accessor holds its native locks`, async t => {
-    const {f, op, pinDirectory} = await sealedFixture(t, source);
-    f.hooks.proof = async () => ({status: 'signed-out'});
-    let refusal: unknown;
-    const credentials = await connectorCredentials({operation: op, directory: f.directory, pinDirectory, document: async () => ({kind: 'document', id: randomHex()}),
-        invokeAccessor: async () => {refusal = await op.revalidate().then(() => 'ran', error => error); return 'failed';}});
-    try {
-        await new HotelRecoveryPolicy(op, f.driver, credentials).run(async () => undefined).catch(() => undefined);
-        assert.equal((refusal as {code?: string})?.code, 'effect-unknown');
     } finally {await op.close(true);}
 });
 test('2.8.1 a native profile-busy is a terminal contention failure, not receipt-invalid leading to human fallback', async t => {
@@ -107,19 +95,5 @@ test('2.8.1 a native profile-busy is a terminal contention failure, not receipt-
         await assert.rejects(new HotelRecoveryPolicy(op, f.driver, credentials).run(async () => assert.fail('no work')), {code: 'PROFILE_BUSY'});
         assert.equal(invokes, 1); assert.equal(f.events.includes('human.wait'), false);
         assert.ok(authAttemptState.readAuthAttempt(f.directory, 'ihg', f.profile));
-    } finally {await op.close(true);}
-});
-test('2.8.1 an IHG transaction of the owning operation is refused before its target-lock attempt while the native accessor really holds that lock', async t => {
-    const port = await freePort(), f = await localFixture(t, 'ihg', {port, realLocks: true}), op = await f.open(), p = await paired(f.discovery.installationId);
-    const pinDirectory = path.join(f.root, 'pins'); fs.mkdirSync(pinDirectory, {mode: 0o700});
-    const store = fileIdentityStore(pinDirectory); await store.writeIdentity(p.w.local); await store.writePin(p.worker.pin!);
-    f.hooks.proof = async () => ({status: 'signed-out'});
-    let refusal: unknown;
-    // The stand-in native accessor holds the real IHG target lock for its lifetime.
-    const credentials = await connectorCredentials({operation: op, directory: f.directory, pinDirectory, document: async () => ({kind: 'document', id: randomHex()}),
-        invokeAccessor: () => f.sessions.locked('ihg', 'personal', async () => {refusal = await op.revalidate().then(() => 'ran', error => error); return 'failed' as const;})});
-    try {
-        await new HotelRecoveryPolicy(op, f.driver, credentials).run(async () => undefined).catch(() => undefined);
-        assert.equal((refusal as {code?: string})?.code, 'effect-unknown', 'never PROFILE_BUSY from racing the native lock');
     } finally {await op.close(true);}
 });

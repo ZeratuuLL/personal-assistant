@@ -3,10 +3,10 @@ import {HotelError} from '../errors.js';
 
 // B5-2: value-free labels for the local connector boundary a failure crossed. The grammar is
 // closed (phase, method and error-code enums only). Labels never change an error's class or code.
-//   connector-lock-<phase>[-<method>]                 a local state transaction (PROFILE_BUSY, drift)
+//   connector-lock-snapshot                           the opening state transaction (PROFILE_BUSY, drift)
 //   connector-<connect|admission|cleanup>-<code>      discovery/connect, operation admission, close
 //   connector-call-<method>-<code>                    one connector call
-export const connectorLockPhases = ['snapshot', 'open-revalidate', 'call-before', 'call-after'] as const;
+export const connectorLockPhases = ['snapshot'] as const;
 export type ConnectorLockPhase = typeof connectorLockPhases[number];
 export type ConnectorBoundary = {at: 'lock'; phase: ConnectorLockPhase; method?: Method} | {at: 'connect' | 'admission' | 'cleanup'} | {at: 'call'; method: Method};
 
@@ -44,7 +44,6 @@ export function withConnectorStep(error: HotelError): HotelError {
 
 const lines = new Map<string, string[]>();
 for (const method of Object.keys(methods) as Method[]) {
-    for (const phase of ['call-before', 'call-after'] as const) lines.set(`connector-lock-${phase}-${dashed(method)}`, ['Connector boundary: lock ' + phase, 'Method: ' + method]);
     for (const code of errorCodes) lines.set(`connector-call-${dashed(method)}-${code}`, ['Connector boundary: call', 'Method: ' + method, 'Error: ' + code]);
 }
 for (const phase of connectorLockPhases) lines.set(`connector-lock-${phase}`, ['Connector boundary: lock ' + phase]);

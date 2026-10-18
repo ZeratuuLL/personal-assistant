@@ -196,12 +196,11 @@ test('B5-2: after a deliberate upgrade completes, the first ordinary operation i
         connect: async options => {
             admissions.push(options.admissionMs!);
             const reference = {owner: {clientId: options.hello.clientId, operationId: 'a'.repeat(32), epoch: 'b'.repeat(32)}, resumeProof: 'f'.repeat(64), deadline: Date.now() + bounds.operationDefaultMs};
-            return {open: async () => reference, call: async () => ({}) as never, resume: async () => ({state: 'active', deadline: reference.deadline, creationStopped: false}),
+            return {open: async () => reference, call: async () => ({}) as never,
                 cancel: async () => ({cancelled: true, effects: 'none', cleanup: 'complete'}), finish: async () => ({closed: true, cleanup: 'complete'}), close: async () => {}};
         }});
     const admitted = Date.now();
     await op.close();
-    assert.equal(op.installationId, f.storage.data[installationStorageKey], 'the upgraded discovery is the one admitted');
     assert.deepEqual(admissions, [bounds.admissionDefaultMs], 'the existing admission deadline, unchanged');
     assert.ok(admitted - completed < 5000, `admitted ${admitted - completed} ms after completion`);
 });

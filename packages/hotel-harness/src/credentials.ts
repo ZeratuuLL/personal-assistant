@@ -90,8 +90,8 @@ export async function connectorCredentials(options: {
    // Exactly the existing native ABI. No ticket, key, receipt path or secret is
    // added to its arguments or environment; worker reads the private rendezvous.
    const source=operation.snapshot.source,profile=operation.snapshot.profile;
-   // Under the operation's credential admission: the permit is released only when this accessor
-   // promise settles (runAccessor settles on the child's close), never on a race or deadline.
+   // Under the operation's credential lane: it is released only when this accessor promise
+   // settles (runAccessor settles on the child's close), never on a race or deadline.
    const result=await operation.nativeDelivery(ticket.ticket.id,()=>(options.invokeAccessor??((source,profile,signal)=>runAccessor('recover',['recover',source,profile],{signal})))(source,profile,controller.signal));
    if(controller.signal.aborted)throw new ConnectorError('effect-unknown');
    // Native lock contention is a terminal contention failure, never a receipt problem that

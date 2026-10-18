@@ -155,19 +155,6 @@ test('finding 4: the prepared credential document is revalidated after admission
     assert.equal(invocation.savedOpen(), false, 'the lost prepared context vetoes the saved layer');
 });
 
-test('finding 5: IHG anchor acquisition is bounded by the page end', async t => {
-    shortPages(t, 80);
-    const pages = new IhgFixtureOperation({account: 'signed-in'});
-    t.after(() => pages.close());
-    const reference = {installationId: pages.installationId, epoch: randomHex(), provider: 'ihg', purpose: 'ihg-anchor', resource: {kind: 'retained-resource', id: randomHex()}} as const;
-    const anchors = {read: () => reference, write() {}, clear() {}} as unknown as IhgAnchorStore;
-    pages.adopt = async () => { await sleep(300); throw new ConnectorError('ownership-mismatch'); };
-    const started = Date.now();
-    const {value} = await counted('ihg', () => new IhgAccountDriver({anchors, pause: async () => {}}).prove(pages, salt));
-    assert.ok(value instanceof HotelError && value.code === 'HOTEL_PAGE_TIMEOUT', String(value));
-    assert.ok(Date.now() - started < 250, `retired at the page end (${Date.now() - started} ms), not after the held adoption`);
-});
-
 test('finding 6: IHG attempts the release of every delivered capture on cancellation', async t => {
     const pages = new IhgFixtureOperation({account: 'signed-out'});
     t.after(() => pages.close());

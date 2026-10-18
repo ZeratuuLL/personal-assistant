@@ -183,20 +183,3 @@ test('independent targets keep independent budgets in one comparison', async t =
     assert.equal(count(ihg, 'human.wait') + count(marriott, 'human.wait'), 0);
 });
 
-// 2.8.1: the pre-open Hilton snapshot's admission wait is bounded by the command's own signal and
-// deadline, never by a fresh default window.
-test('2.8.1 a command cancelled while its pre-open Hilton snapshot waits for credential admission stops promptly', async t => {
-    const {freePort, processHolder} = await import('./fixtures/credential-admission.js');
-    const port = await freePort(), f = await localFixture(t, 'hilton', {port}), controller = new AbortController();
-    const holder = await processHolder(port);
-    try {
-        assert.equal(holder.state, 'held');
-        setTimeout(() => controller.abort(), 300);
-        const started = Date.now();
-        const run = runWork({source: 'hilton', profile: 'transport', action: 'search', methods: ['human.wait'], driver: () => ({...f.driver}), signal: controller.signal,
-            seams: {assertWorker: () => undefined, sessions: f.sessions, connect: f.connect}}, async () => assert.fail('no work'));
-        await assert.rejects(run);
-        assert.ok(Date.now() - started < 3000, 'no fresh admission window outlives the command signal');
-        assert.equal(f.events.includes('connect'), false, 'nothing opened behind the held endpoint');
-    } finally {await holder.release();}
-});

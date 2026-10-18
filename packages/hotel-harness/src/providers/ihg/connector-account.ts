@@ -64,7 +64,6 @@ export const tabNavigate = (op: IhgOperation, tab: TabHandle, route: Params<'tab
 
 /** What the driver needs beyond the shared operation surface; LocalHotelOperation satisfies it. */
 export interface IhgAccountOperation extends IhgOperation {
-    readonly installationId: string;
     retain(tab: TabHandle): Promise<RetainedReference>;
     adopt(reference: RetainedReference): Promise<Results<'tab.adopt'>>;
 }

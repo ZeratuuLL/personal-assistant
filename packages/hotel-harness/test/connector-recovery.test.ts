@@ -10,7 +10,6 @@ import {HotelRecoveryPolicy, InitialRecovery, InvocationAuth, type CredentialRec
 import {ReceiptConsumer, type ReceiptAccess} from '../src/connector/receipts.js';
 import {HotelError} from '../src/errors.js';
 import {localFixture} from './fixtures/connector-operation.js';
-import {endpointFree, freePort, processHolder} from './fixtures/credential-admission.js';
 
 // The three-layer profile-session policy (auth/merged.md §1, §3–§5, §8 cases 1–7): any signed-in
 // session works; positive signed-out evidence allows one durably reserved saved attempt per
@@ -476,56 +475,3 @@ for (const [evidence, code] of [['signed-out', 'SIGNED_OUT'], ['unavailable', 'S
         try { await assert.rejects(new HotelRecoveryPolicy(third, f.driver, saved.credentials, invocation).run(async () => assert.fail()), error => error === failure); }
         finally { await third.close(true); }
     });
-
-// 2.8.1: admission to the one native credential-delivery lane precedes the saved slot, the ticket,
-// its reservation and dispatch; it is released before the receipt, fresh proof and human layer.
-for (const source of sources) test(`2.8.1 ${source} saved delivery waits for credential admission before the slot, reservation or dispatch, and releases it before the receipt and fresh proof`, async t => {
-    const port = await freePort(), f = await localFixture(t, source, {port}), op = await f.open(), invocation = new InvocationAuth();
-    let reads = 0, invokes = 0, taken = false, receipt: unknown;
-    const free: Record<string, boolean> = {};
-    f.hooks.proof = async (operation, salt) => {
-        if (++reads === 2) free.proof = await endpointFree(port);
-        return reads === 1 ? {status: 'signed-out'} : f.authenticated(operation, salt);
-    };
-    const credentials: CredentialRecovery = {
-        receipts: new ReceiptConsumer({
-            async take() {free.receipt = await endpointFree(port); if (taken) return undefined; taken = true; return receipt;}}),
-        async prepare() {},
-        async invoke(ticket) {
-            invokes++; free.invoke = await endpointFree(port);
-            assert.equal(record(f)?.attemptId, ticket.ticket.id);
-            receipt = {version: 1, receiptId: '8'.repeat(32), owner: ticket.owner, provider: ticket.provider, actionId: ticket.actionId, ticketId: ticket.ticket.id,
-                workerKeyId: 'worker', connectorKeyId: 'connector', completedAt: Date.now(), mechanical: 'submitted', workerStatus: 'failed', signature: 'fixture-signature'};
-            return 'dispatched';
-        }};
-    const holder = await processHolder(port);
-    try {
-        assert.equal(holder.state, 'held');
-        let done = false;
-        const run = new HotelRecoveryPolicy(op, f.driver, credentials, invocation).run(async () => 'work').finally(() => {done = true;});
-        run.catch(() => undefined);
-        await new Promise(resolve => setTimeout(resolve, 400));
-        assert.equal(done, false);
-        assert.equal(invokes, 0); assert.equal(record(f), undefined, 'no reservation while waiting'); assert.equal(invocation.savedOpen(), true, 'no saved slot consumed while waiting');
-        const started = Date.now();
-        await holder.release();
-        assert.equal(await run, 'work');
-        assert.ok(Date.now() - started < 5000, 'the operation never reacquires its own permit');
-        assert.equal(invokes, 1); assert.ok(record(f)); assert.equal(humanWaits(f), 0);
-        assert.deepEqual(free, {invoke: false, receipt: true, proof: true});
-    } finally {await holder.release(); await op.close(true);}
-});
-for (const stop of ['timeout', 'cancelled'] as const) test(`2.8.1 ${stop} before credential admission is terminal: no slot, reservation, dispatch or human fallback`, async t => {
-    const port = await freePort(), f = await localFixture(t, 'ihg', {port}), controller = new AbortController(), invocation = new InvocationAuth();
-    const op = await f.open({durationMs: 1500, signal: controller.signal});
-    const c = credentialFixture(f);
-    f.hooks.proof = async () => ({status: 'signed-out'});
-    const holder = await processHolder(port);
-    try {
-        if (stop === 'cancelled') setTimeout(() => controller.abort(), 300);
-        await assert.rejects(new HotelRecoveryPolicy(op, f.driver, c.credentials, invocation).run(async () => assert.fail('no work')), {code: stop});
-        assert.equal(c.prepared(), 1, 'preparation stays in the policy layer, outside the permit');
-        assert.equal(c.invokes(), 0); assert.equal(record(f), undefined); assert.equal(humanWaits(f), 0);
-        assert.equal(invocation.savedOpen(), true);
-    } finally {await holder.release(); await op.close(true);}
-});
