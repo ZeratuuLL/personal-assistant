@@ -7,29 +7,25 @@ import {spawn} from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import test, {after, before} from 'node:test';
-import {hotelAccountProof} from '../../browser-extension/src/hotel/proof.js';
 import {ConnectorRuntime} from '../../browser-extension/src/hotel/connector/runtime/composition.js';
 import {transportConfigurationFile} from '../../browser-extension/src/hotel/connector/runtime/configuration.js';
 import {randomHex} from '../../browser-extension/src/hotel/connector/transport/wire.js';
 import {bundledPrimitiveInjections} from '../../browser-extension/test/fixtures/hotel-primitives.js';
 import {chromeMock, connectionRoot} from '../../browser-extension/test/fixtures/hotel-connector-runtime.js';
 import {hiltonState} from '../../hotel-state/src/hilton.js';
-import {ihgState} from '../../hotel-state/src/ihg.js';
-import {marriottState} from '../../hotel-state/src/marriott.js';
 import {hotelConnectionRoot} from '../src/browser-connection.js';
 import {connectorSidecarName} from '../src/connector/client-discovery.js';
 import {setupIhgOrdinaryRoute} from '../src/providers/ihg/account.js';
 import {setupMarriottPublicRoute} from '../src/providers/marriott/state.js';
 import {Sessions} from '../src/session.js';
-import {configure as configureHilton, member} from './fixtures/hilton-connector.js';
-import {IhgFixtureOperation, uid} from './fixtures/ihg-connector.js';
+import {configure as configureHilton} from './fixtures/hilton-connector.js';
+import {IhgFixtureOperation} from './fixtures/ihg-connector.js';
 import {consumer, member as marriottMember, userDetails} from './fixtures/marriott-connector.js';
 import {directHref, expandable, paginate, pointsForm, resultsPage, roomsPage, type Hotel, type Page, type RoomCard} from './fixtures/marriott-connector.js';
 import {observedRoomRows} from './marriott-room-rows.fixture.js';
 
 const build = 'c'.repeat(64), cliPath = path.resolve('packages/hotel-harness/src/cli.ts');
 const profilesRoot = path.join(isolatedHome, 'Library', 'Application Support', 'Personal Assistant', 'browser-profiles');
-const salt = 'a'.repeat(64);
 
 // ---- synthetic provider sites inside the mocked Chrome -----------------------------------------
 const jw: Hotel = {name: 'JW Marriott Miami', code: 'MIAJW', amount: 401, miles: 1.5};
@@ -87,12 +83,8 @@ before(async () => {
     fs.mkdirSync(path.join(bridge, 'extension'), {recursive: true, mode: 0o700});
     for (const name of ['connection.json', connectorSidecarName]) { fs.copyFileSync(path.join(root.root, name), path.join(bridge, name)); fs.chmodSync(path.join(bridge, name), 0o600); }
     hiltonState.writeHotelBrowserSettings(hilton, {version: 2, source: 'hilton', profile: 'transport'});
-    hiltonState.establishHotelBrowserBinding(hilton, {version: 1, source: 'hilton', profile: 'transport', extensionId: root.connection.extensionId, establishedAt: 1, ...await hotelAccountProof(salt, member)});
     await setupIhgOrdinaryRoute('personal', 'hilton', 'transport', sessions);
-    ihgState.writeIhgBinding(sessions.ensure('ihg', 'personal'), {version: 1, source: 'ihg', profile: 'personal', connectionDigest: ihgState.fingerprint(root.connection), installationId: root.installationId, establishedAt: 1, ...await hotelAccountProof(salt, uid)});
     await setupMarriottPublicRoute('personal', 'hilton', 'transport', sessions);
-    const marriott = sessions.ensure('marriott', 'personal');
-    marriottState.establish(marriott, 'personal', marriottState.read(marriott, 'personal'), await hotelAccountProof(salt, marriottMember));
 
     const chrome = chromeMock({extensionId: root.connection.extensionId, pages: url => new URL(url).hostname === 'www.marriott.com' ? marriottHtml(url) : '<main></main>'});
     Object.assign(chrome.local, root.storage);

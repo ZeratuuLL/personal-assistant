@@ -66,12 +66,10 @@ async function noLayerLeft(f: Fixture, invocation: InvocationAuth, c: ReturnType
     assert.equal(c.invokes(), invokes, 'never resubmitted'); assert.equal(humanWaits(f), waits, 'never a second wait');
 }
 
-// Case 1: any authenticated session works, whatever binding files exist.
-for (const source of sources) for (const binding of ['absent', 'legacy', 'mismatching'] as const)
-    test(`${source} ${binding} binding: authenticated sessions run work once with no credential, consent or state write`, async t => {
-        const f = await localFixture(t, source, {bound: binding !== 'absent'});
-        if (binding === 'mismatching') for (const file of fs.readdirSync(f.directory).filter(name => name.includes('account')).map(name => path.join(f.directory, name)))
-            fs.writeFileSync(file, '{"version":1,"identityDigest":"' + '9'.repeat(64) + '"}');
+// Case 1: any authenticated session works.
+for (const source of sources)
+    test(`${source}: authenticated sessions run work once with no credential, consent or state write`, async t => {
+        const f = await localFixture(t, source);
         const before = stateBytes(f.directory), op = await f.open(); let work = 0;
         try {
             assert.equal(await new HotelRecoveryPolicy(op, f.driver, forbidden).run(async () => {work++; return 'original';}), 'original');
@@ -412,8 +410,8 @@ const markerFiles = {
     marriott: [['.marriott-recovery-suppression.json', {version: 1, source: 'marriott', profile: 'personal', transport: {}, bindingFingerprint: 'f', reason: 'password-effect-unknown'}],
         ['.marriott-bootstrap-suppression.json', {version: 1, source: 'marriott', profile: 'personal', transport: {}, extensionId: 'x', salt: 's', stateFingerprint: 'f', reason: 'password-effect-unknown'}]],
 } as const;
-for (const source of sources) for (const bound of [true, false]) test(`${source} ${bound ? 'with a legacy binding' : 'without a binding'}: retired legacy markers are never imported and impose no hold`, async t => {
-    const f = await localFixture(t, source, {bound}), base = Date.now() - 1000;
+for (const source of sources) test(`${source}: retired legacy markers are never imported and impose no hold`, async t => {
+    const f = await localFixture(t, source), base = Date.now() - 1000;
     markerFiles[source].forEach(([file, marker], index) => fs.writeFileSync(path.join(f.directory, file), JSON.stringify({...marker, createdAt: base + index}) + '\n', {mode: 0o600}));
     const legacy = stateBytes(f.directory);
     assert.equal((await f.state.snapshot()).attempt, undefined, 'no synthetic record from a marker');
@@ -431,7 +429,7 @@ for (const source of sources) for (const bound of [true, false]) test(`${source}
 for (const source of sources) test(`${source}: an existing record is preserved over later markers and malformed legacy contents`, async t => {
     const f = await localFixture(t, source);
     await f.state.snapshot();
-    assert.equal(record(f), undefined, 'a binding alone creates no record');
+    assert.equal(record(f), undefined);
     const reserved = (await f.suppress()).attempt;
     const [file, marker] = markerFiles[source][0]!;
     fs.writeFileSync(path.join(f.directory, file), JSON.stringify({...marker, createdAt: Date.now() + 60000}) + '\n', {mode: 0o600});

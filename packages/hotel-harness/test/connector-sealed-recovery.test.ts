@@ -64,7 +64,7 @@ test('G6 an old worker without sealed-channel capability is rejected before the 
 });
 
 test('an unbound Marriott profile signs in with one reserved attempt and writes no binding', async t => {
-    const f = await localFixture(t, 'marriott', {bound: false}), op = await f.open(), p = await paired(f.discovery.installationId);
+    const f = await localFixture(t, 'marriott'), op = await f.open(), p = await paired(f.discovery.installationId);
     const pinDirectory = path.join(f.root, 'pins'); fs.mkdirSync(pinDirectory, {mode: 0o700});
     const store = fileIdentityStore(pinDirectory); await store.writeIdentity(p.w.local); await store.writePin(p.worker.pin!);
     let reads = 0, writes = 0;

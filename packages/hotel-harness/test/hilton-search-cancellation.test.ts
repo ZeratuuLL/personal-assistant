@@ -5,7 +5,6 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import test, {type TestContext} from 'node:test';
-import {hotelAccountProof} from '../../browser-extension/src/hotel/proof.js';
 import {ConnectorRuntime} from '../../browser-extension/src/hotel/connector/runtime/composition.js';
 import {transportConfigurationFile} from '../../browser-extension/src/hotel/connector/runtime/configuration.js';
 import {randomHex} from '../../browser-extension/src/hotel/connector/transport/wire.js';
@@ -22,7 +21,7 @@ import {searchHilton} from '../src/providers/hilton/adapter.js';
 import {hiltonAccountErrorDisplay} from '../src/providers/hilton/account-errors.js';
 import {hiltonPricingStep, hiltonStopStep, labelHiltonStop, searchHiltonPrices, type HiltonSearchDiagnostic, type HiltonStopLocation} from '../src/providers/hilton/connector-search.js';
 import {clock, hiltonEntry, hiltonQuery, noGate} from './fixtures/account-diagnostics.js';
-import {configure as configureHilton, FixtureOperation, member, salt, type Scenario, type SentRequest} from './fixtures/hilton-connector.js';
+import {configure as configureHilton, FixtureOperation, salt, type Scenario, type SentRequest} from './fixtures/hilton-connector.js';
 
 const roomsCall = (h: {pages: {calls: {method: string; params: any}[]}}) => h.pages.calls.some(call => call.method === 'tab.navigate' && call.params.route === 'hilton.rooms');
 const isRoomsConfiguration = (h: Parameters<typeof roomsCall>[0], method: string, params: any) => method === 'sdk.read' && params.operation === 'hilton.configuration' && roomsCall(h);
@@ -155,7 +154,6 @@ test('composed runtime: a cancellation during the rooms configuration keeps the 
     fs.mkdirSync(path.join(bridge, 'extension'), {recursive: true, mode: 0o700});
     for (const name of ['connection.json', connectorSidecarName]) { fs.copyFileSync(path.join(root.root, name), path.join(bridge, name)); fs.chmodSync(path.join(bridge, name), 0o600); }
     hiltonState.writeHotelBrowserSettings(hilton, {version: 2, source: 'hilton', profile: 'transport'});
-    hiltonState.establishHotelBrowserBinding(hilton, {version: 1, source: 'hilton', profile: 'transport', extensionId: root.connection.extensionId, establishedAt: 1, ...await hotelAccountProof('a'.repeat(64), member)});
     const log: {requests: SentRequest[]; guest: SentRequest[]; catalogs: SentRequest[]} = {requests: [], guest: [], catalogs: []};
     const controller = new AbortController();
     let rooms = 0;

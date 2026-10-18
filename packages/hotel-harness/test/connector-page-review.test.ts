@@ -234,7 +234,7 @@ test('coverage: a context change during the Hilton account redirect, before any 
 
 test('coverage A1 (IHG): a fresh-driver signed-out path with no visible form on documents that never complete reaches exactly one saved delivery', async t => {
     const {localFixture} = await import('./fixtures/connector-operation.js');
-    const f = await localFixture(t, 'ihg', {bound: false});
+    const f = await localFixture(t, 'ihg');
     const pages = new IhgFixtureOperation({account: 'signed-out', accountLoad: 'never-complete'});
     t.after(() => pages.close());
     const {ownedConnect} = await import('./fixtures/account-diagnostics.js');

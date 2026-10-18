@@ -1,6 +1,6 @@
 import {Sessions} from '../src/session.js';
-import {validHiltonPriceRequest} from '../../browser-extension/src/hotel/providers/hilton/protocol.js';
-import {validIhgPriceRequest} from '../../browser-extension/src/hotel/providers/ihg/protocol.js';
+import {validHiltonProfilePriceRequest} from '../../browser-extension/src/hotel/providers/hilton/protocol.js';
+import {validIhgProfilePriceRequest} from '../../browser-extension/src/hotel/providers/ihg/protocol.js';
 import {validMarriottPublicQuery} from '../../browser-extension/src/hotel/providers/marriott/query.js';
 import { hotelProvider } from '../src/providers/index.js';
 import assert from 'node:assert/strict';
@@ -179,15 +179,15 @@ test('all supported providers reject excluded occupancy before profile or browse
  await assert.rejects(searchHotels({...query,source:'hyatt' as HotelQuery['source']}),{code:'INVALID_INPUT'});
 });
 test('extension protocols independently enforce one room and at most three adults',()=>{
- const expected={salt:'a'.repeat(64),identityDigest:'b'.repeat(64)},base={profile:'synthetic',action:'search-prices-v2',expected,maxDistanceKm:48.28032,name:null,brand:null},ihgBase={profile:'synthetic',action:'search-prices-v2',expected,name:null,brand:null,maxDistanceKm:48.28032};
+ const base={profile:'synthetic',action:'search-prices-v2',maxDistanceKm:48.28032,name:null,brand:null},ihgBase={profile:'synthetic',action:'search-prices-v2',name:null,brand:null,maxDistanceKm:48.28032};
  const {source,profile,...q}=query;
  for(const adults of [1,2,3,4]){
-  assert.equal(validHiltonPriceRequest({...base,source:'hilton',query:{...q,occupancy:[{adults,childAges:[]}]}}),adults<=3);
+  assert.equal(validHiltonProfilePriceRequest({...base,source:'hilton',query:{...q,occupancy:[{adults,childAges:[]}]}}),adults<=3);
   const {occupancy,...ihgQuery}=q;
-  assert.equal(validIhgPriceRequest({...ihgBase,source:'ihg',query:{...ihgQuery,adults}}),adults<=3);
+  assert.equal(validIhgProfilePriceRequest({...ihgBase,source:'ihg',query:{...ihgQuery,adults}}),adults<=3);
   assert.equal(validMarriottPublicQuery({destination:q.destination,checkIn:q.checkIn,checkOut:q.checkOut,adults}),adults<=3);
  }
- for(const occupancy of [[{adults:2,childAges:[7]}],[{adults:2,childAges:[]},{adults:2,childAges:[]}]] )assert.equal(validHiltonPriceRequest({...base,source:'hilton',query:{...q,occupancy}}),false);
+ for(const occupancy of [[{adults:2,childAges:[7]}],[{adults:2,childAges:[]},{adults:2,childAges:[]}]] )assert.equal(validHiltonProfilePriceRequest({...base,source:'hilton',query:{...q,occupancy}}),false);
 });
 
 for(const source of ['ihg','hilton','marriott'] as const)for(const options of [{headed:true},{headed:false},{background:true},{background:false}]){

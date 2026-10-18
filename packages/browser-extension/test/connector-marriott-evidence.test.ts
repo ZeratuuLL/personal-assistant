@@ -9,7 +9,7 @@ import {marriottManagedValues} from '../src/hotel/providers/marriott/query.js';
 // Ruling 2: reuse the actual reviewed fixture constructor, including its nested
 // metadata, rewritten rate references, distance and pagination controls. Source:
 // marriott-public-price-page.test.ts:17–37, results-page.ts at d30a7c4.
-const native=fixtureDeclarations(new URL('./marriott-public-price-page.test.ts',import.meta.url),
+const native=fixtureDeclarations(new URL('./fixtures/provider-page-declarations/marriott-public-price-page.ts',import.meta.url),
     ['q','label','href','destination','header','rate','card','fixture'],
     {JSDOM,vm,TextEncoder,marriottManagedValues,serialized:'()=>({})'});
 function fixture(body?:string,header?:string,extended=false) {

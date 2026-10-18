@@ -8,7 +8,7 @@ import {fixtureDeclarations} from './fixtures/hotel-provider-compatibility.js';
 import {wireFixtures, owner, id} from './fixtures/hotel-connector-wire.js';
 import {buildMarriottDirectResultsUrl} from '../src/hotel/providers/marriott/query.js';
 
-const linked = fixtureDeclarations(new URL('./marriott-rate-link.test.ts', import.meta.url), ['query', 'cashHref', 'rateHref'], {buildMarriottDirectResultsUrl});
+const linked = fixtureDeclarations(new URL('./fixtures/provider-page-declarations/marriott-rate-link.ts', import.meta.url), ['query', 'cashHref', 'rateHref'], {buildMarriottDirectResultsUrl});
 const goTo = '<button>Go To Details opens in New window</button>';
 const links = (href = linked.rateHref) => `<a href="${href}">237 USD / Night</a><a href="${href}">View Rates</a>`;
 const card = (nameRow: string, content = links(), extra = '') => `<article ${extra}><div>${nameRow}</div><div>${content}</div></article>`;

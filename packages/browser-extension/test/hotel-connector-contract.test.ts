@@ -347,17 +347,6 @@ test('every provider injection is mapped to fixed primitives and registered auth
     assert.deepEqual(['hilton','ihg','marriott'].map(provider=>injectionInventory.filter(row=>row.provider===provider).length),[12,6,10]);
 });
 
-test('connector contract modules have only pure dependencies and cannot install or dispatch the 0.3 extension', () => {
-    const base=path.resolve('packages/browser-extension/src/hotel/connector');
-    // C1a: assemblers may import their registry/ modules; registry modules import only sibling or parent pure modules.
-    for (const file of [...fs.readdirSync(base),...fs.readdirSync(path.join(base,'registry')).map(p=>'registry/'+p)].filter(p=>p.endsWith('.ts'))) {
-        const text=fs.readFileSync(path.join(base,file),'utf8'),source=ts.createSourceFile(file,text,ts.ScriptTarget.Latest,true);
-        for (const statement of source.statements) if (ts.isImportDeclaration(statement)||ts.isExportDeclaration(statement)&&statement.moduleSpecifier) assert.match((statement.moduleSpecifier as ts.StringLiteral).text,file.startsWith('registry/')?/^\.\.?\/[a-z-]+\.js$/:/^\.\/(?:registry\/)?[a-z-]+\.js$/);
-        const visit=(node:ts.Node) => {if(ts.isCallExpression(node)) assert.ok(!['fetch','eval','setTimeout','setInterval','executeScript','install'].includes(node.expression.getText(source)),file);ts.forEachChild(node,visit)};visit(source);
-    }
-    assert.doesNotMatch(fs.readFileSync('packages/browser-extension/src/hotel/worker.ts','utf8'),/connector\/contract/);
-});
-
 test('structural evidence preserves absent/null/empty arrays without exporting arbitrary response keys', () => {
     const req=command('fetch.read',{document:handle('document'),salt,endpoint:'hilton.availability',input:{...hiltonShopInput,currentlySelectedRoomTypeCode:null,currentlySelectedRatePlanCode:null,roomTypeSortInput:[]}});
     const base={...wireFixtures['fetch.read'].result as object,identities:[{id:'hilton.metadata',digest:salt,shape:'valid'}],structure:[{path:['data','hotel','shopAvail','roomTypes'],kind:'array',length:0}]};

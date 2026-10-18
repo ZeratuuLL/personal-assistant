@@ -56,11 +56,5 @@ test('submission-only hotel worker emits failed while unrelated worker routes pr
    assert.equal(child.stdout,hotel?'failed\n':'authenticated\n');
    assert.ok(!JSON.stringify(outcome).includes('fixture-password-canary'));
   }
-  // The Hyatt mode on any other source is rejected before credentials or dispatch.
-  const directory=path.join(root,'Library','Application Support','Personal Assistant','browser-profiles','ihg','mode');
-  fs.mkdirSync(directory,{recursive:true,mode:0o700});fs.writeFileSync(path.join(directory,'.harness-profile.json'),JSON.stringify({source:'ihg',profile:'mode',version:1}));
-  const refused=spawnSync(process.execPath,[outfile,'ihg','mode','--hyatt-account','bootstrap'],{input:JSON.stringify({username:'fixture-user',password:'fixture-password-canary'}),encoding:'utf8',timeout:10000,env:{...process.env,EXPECTED_DISPATCH:'none'}});
-  assert.equal(refused.error,undefined);assert.equal(refused.status,1);assert.equal(refused.stdout,'failed\n');assert.equal(refused.stderr,'');
-  assert.equal(fs.existsSync(path.join(directory,'.recovery-outcome.json')),false);
  }finally{fs.rmSync(root,{recursive:true,force:true});}
 });

@@ -3,7 +3,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { BridgeError } from '../../browser-extension/src/errors.js';
-import { HotelHostError } from '../../browser-extension/src/hotel/host.js';
 import { ConnectorError } from './connector/client.js';
 import { readConnectorDiscovery } from './connector/client-discovery.js';
 import { attachConnectorStep,boundaryStep } from './connector/diagnostics.js';
@@ -35,16 +34,9 @@ export function mapConnectorError(error:unknown,kind:'search'|'account'):HotelEr
 }
 
 const exec=promisify(execFile);
-export function hasHotelConnection(source:HotelSource,profile:string,sessions=new Sessions()):boolean {
- return !!fs.lstatSync(hotelConnectionRoot(sessions.directory(source,profile)),{throwIfNoEntry:false});
-}
 function mapError(error:unknown):HotelError {
  if(error instanceof HotelError)return error;
  if(error&&typeof error==='object'&&'code' in error&&['EPERM','EACCES'].includes(String(error.code)))return new HotelError('HOTEL_LOCAL_ACCESS_DENIED');
- if(error instanceof HotelHostError){
-  const codes={busy:'PROFILE_BUSY','connection-required':'HOTEL_BROWSER_CONNECTION_REQUIRED','update-required':'HOTEL_BROWSER_UPDATE_REQUIRED','invalid-response':'UNEXPECTED_RESPONSE',cancelled:'LOGIN_CANCELLED',timeout:'LOGIN_TIMEOUT','cleanup-failed':'HOTEL_CLEANUP_FAILED'} as const;
-  return new HotelError(codes[error.reason],error.stage??undefined);
- }
  if(error instanceof BridgeError){
   if(error.code==='BRIDGE_SETUP_REQUIRED')return new HotelError('HOTEL_BROWSER_SETUP_REQUIRED');
   if(error.code==='BRIDGE_BUILD_REQUIRED')return new HotelError('HOTEL_BROWSER_BUILD_REQUIRED');

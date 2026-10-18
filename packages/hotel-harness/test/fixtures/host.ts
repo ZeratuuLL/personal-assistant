@@ -1,20 +1,12 @@
-import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { TestContext } from 'node:test';
-import type { HotelHost } from '../../../browser-extension/src/hotel/host.js';
 import { extensionId, type Connection } from '../../../browser-extension/src/install.js';
 import { hotelConnectionRoot } from '../../src/browser-connection.js';
 import { Sessions } from '../../src/session.js';
 
-// Optional capabilities stay absent unless a scenario enables them. Required
-// operations reject by default; a test must supply every allowed interaction.
-export function hotelHost(overrides: Partial<HotelHost>): HotelHost {
- const unexpected = async (): Promise<never> => assert.fail('Unexpected hotel host operation');
- return { wait: unexpected, close: unexpected, run: unexpected, search: unexpected, recover: unexpected, marriottPublicPrices: unexpected, ...overrides };
-}
 const publicKey = generateKeyPairSync('rsa',{modulusLength:2048}).publicKey.export({type:'spki',format:'der'}).toString('base64');
 export const writePrivateJSON = (file:string,value:unknown) => fs.writeFileSync(file,JSON.stringify(value)+'\n',{mode:0o600});
 // Filesystem-only installation. Tests still use the real readers and locks; no

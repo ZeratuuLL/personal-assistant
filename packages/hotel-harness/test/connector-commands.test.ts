@@ -1,13 +1,10 @@
 import assert from 'node:assert/strict';
-import {createHash} from 'node:crypto';
 import {execFileSync, spawnSync} from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, {type TestContext} from 'node:test';
 import {randomHex} from '../../browser-extension/src/hotel/connector/transport/wire.js';
-import {hiltonState} from '../../hotel-state/src/hilton.js';
-import {marriottState} from '../../hotel-state/src/marriott.js';
 import {ConnectorError} from '../src/connector/client.js';
 import {HotelError} from '../src/errors.js';
 import {hotelConnectorSetup} from '../src/browser-connection.js';
@@ -18,8 +15,8 @@ import {marriottAccount} from '../src/providers/marriott/account.js';
 import {runWork} from '../src/providers/connector-run.js';
 import type {HotelQuery} from '../src/types.js';
 import {hotelConnectionFixture} from './fixtures/host.js';
-import {localFixture, identity} from './fixtures/connector-operation.js';
-import {FixtureOperation, member} from './fixtures/hilton-connector.js';
+import {localFixture} from './fixtures/connector-operation.js';
+import {FixtureOperation} from './fixtures/hilton-connector.js';
 import {marriottEngineFixture} from './fixtures/marriott-connector.js';
 
 const noGate = () => undefined;
@@ -103,7 +100,7 @@ test('a valid session needs no sealed worker; only the saved-credential branch c
     } finally { process.env.HOME = home; fs.rmSync(isolated, {recursive: true, force: true}); }
 });
 test('search and check need no account binding: a signed-in session runs them', async t => {
-    const f = await localFixture(t, 'hilton', {bound: false});
+    const f = await localFixture(t, 'hilton');
     for (const action of ['search', 'check'] as const)
         assert.equal(await runWork({source: 'hilton', profile: 'transport', action, methods: ['human.wait'], driver: f.driver, seams: {assertWorker: noGate, sessions: f.sessions, connect: f.connect}}, async () => 'done'), 'done');
     assert.equal(f.events.includes('consent.request'), false);
@@ -160,7 +157,7 @@ test('auth login may make one saved attempt inside the interval; no human step w
 
 test('Marriott attach and setup only check the session: no consent, no binding, no attempt', async t => {
     for (const action of ['attach', 'setup'] as const) {
-        const f = await marriottEngineFixture(t, () => ({html: '<main></main>'}), {bound: false});
+        const f = await marriottEngineFixture(t, () => ({html: '<main></main>'}));
         const before = tree(f.directory);
         assert.match(await marriottAccount.connect('personal', action, {sessions: f.sessions, connector: {assertWorker: noGate, connect: f.siteConnect}}), /session verified/);
         assert.equal(f.site.calls.some(call => call.method === 'consent.request'), false);
@@ -172,9 +169,7 @@ test('Marriott attach and setup only check the session: no consent, no binding, 
 
 const query: HotelQuery = {source: 'hilton', profile: 'transport', destination: 'Miami, FL, United States', checkIn: '2026-11-23', checkOut: '2026-11-26', occupancy: [{adults: 1, childAges: []}], currency: 'USD', payments: ['cash']};
 test('the profile cache serves only after current-session authentication; refresh goes live', async t => {
-    const f = await localFixture(t, 'hilton', {bound: false});
-    const salt = 'b'.repeat(64);
-    hiltonState.establishHotelBrowserBinding(f.directory, {version: 1, source: 'hilton', profile: 'transport', extensionId: f.connection.extensionId, establishedAt: 1, salt, identityDigest: createHash('sha256').update(salt + '\0' + member).digest('hex')});
+    const f = await localFixture(t, 'hilton');
     const pages = new FixtureOperation({});
     t.after(() => pages.close());
     let admissions = 0;
@@ -199,10 +194,8 @@ test('the profile cache serves only after current-session authentication; refres
     const refreshed = await searchHilton(query, {connector, refresh: true});
     assert.equal(refreshed.cached, false); assert.equal(admissions, 4);
 });
-test('a changed request never reuses another request\'s cache entry; binding files do not matter', async t => {
-    const f = await localFixture(t, 'hilton', {bound: false});
-    const bind = (salt: string) => hiltonState.establishHotelBrowserBinding(f.directory, {version: 1, source: 'hilton', profile: 'transport', extensionId: f.connection.extensionId, establishedAt: 1, salt, identityDigest: createHash('sha256').update(salt + '\0' + member).digest('hex')});
-    bind('b'.repeat(64));
+test('a changed request never reuses another request\'s cache entry', async t => {
+    const f = await localFixture(t, 'hilton');
     const all: FixtureOperation[] = [];
     let pages = new FixtureOperation({});
     t.after(() => { for (const p of all) p.close(); });
@@ -223,12 +216,7 @@ test('a changed request never reuses another request\'s cache entry; binding fil
     }
     const distant: number = admissions;
     assert.equal((await searchHilton(query, {connector, maxDistanceKm: 20})).cached, false, 'distance'); assert.equal(admissions, distant + 1);
-    // No account is part of the key: replacing the legacy binding file changes nothing.
-    fs.rmSync(path.join(f.bridge, 'account.json')); bind('c'.repeat(64));
-    const rebound: number = admissions;
-    assert.equal((await searchHilton(query, {connector})).cached, true, 'binding ignored'); assert.equal(admissions, rebound + 1);
 });
-void identity; void marriottState;
 
 // Review cea6f21 [P2]: the escalation keeps the original absolute deadline; once confirmed cleanup
 // of the shared search has used it up, no authentication operation opens.

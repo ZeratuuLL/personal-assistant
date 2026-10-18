@@ -9,7 +9,6 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {build as esbuild} from 'esbuild';
-import {hotelAccountProof} from '../../browser-extension/src/hotel/proof.js';
 import {ConnectorRuntime} from '../../browser-extension/src/hotel/connector/runtime/composition.js';
 import {transportConfigurationFile} from '../../browser-extension/src/hotel/connector/runtime/configuration.js';
 import {randomHex} from '../../browser-extension/src/hotel/connector/transport/wire.js';
@@ -17,13 +16,11 @@ import {bounds} from '../../browser-extension/src/hotel/connector/contract.js';
 import {bundledPrimitiveInjections} from '../../browser-extension/test/fixtures/hotel-primitives.js';
 import {chromeMock, connectionRoot} from '../../browser-extension/test/fixtures/hotel-connector-runtime.js';
 import {hiltonState} from '../../hotel-state/src/hilton.js';
-import {ihgState} from '../../hotel-state/src/ihg.js';
 import {hotelConnectionRoot} from '../src/browser-connection.js';
 import {connectorSidecarName} from '../src/connector/client-discovery.js';
 import {setupIhgOrdinaryRoute} from '../src/providers/ihg/account.js';
 import {Sessions} from '../src/session.js';
-import {member} from './fixtures/hilton-connector.js';
-import {IhgFixtureOperation, uid} from './fixtures/ihg-connector.js';
+import {IhgFixtureOperation} from './fixtures/ihg-connector.js';
 import {ConnectorError} from '../src/connector/client.js';
 import {attachConnectorStep, connectorStepLines, validConnectorStep, withConnectorStep} from '../src/connector/diagnostics.js';
 import {mapConnectorError} from '../src/browser-connection.js';
@@ -169,7 +166,7 @@ test('B5-2 the closed grammar rejects values', () => {
 // The real CLI process, the real composed 1.0 worker runtime and synthetic Chrome. The CLI runs with a
 // temporary HOME. Chrome's work for the timed-out method is still pending when the CLI gives up.
 test('B5-2 composed: an IHG account-phase tab.create or sdk.read timeout reaches stderr, the diagnostic and comparison output with its method', {timeout: 120000}, async t => {
-    const build = 'c'.repeat(64), cliPath = path.resolve('packages/hotel-harness/src/cli.ts'), salt = 'a'.repeat(64);
+    const build = 'c'.repeat(64), cliPath = path.resolve('packages/hotel-harness/src/cli.ts');
     const profilesRoot = path.join(isolatedHome, 'Library', 'Application Support', 'Personal Assistant', 'browser-profiles');
     const manifest = path.join(isolatedHome, 'Library', 'Application Support', 'Personal Assistant', 'PersonalAssistantWorker.app', 'Contents', 'Resources', 'worker', 'manifest.json');
     fs.mkdirSync(path.dirname(manifest), {recursive: true});
@@ -179,9 +176,7 @@ test('B5-2 composed: an IHG account-phase tab.create or sdk.read timeout reaches
     fs.mkdirSync(path.join(bridge, 'extension'), {recursive: true, mode: 0o700});
     for (const name of ['connection.json', connectorSidecarName]) { fs.copyFileSync(path.join(root.root, name), path.join(bridge, name)); fs.chmodSync(path.join(bridge, name), 0o600); }
     hiltonState.writeHotelBrowserSettings(hilton, {version: 2, source: 'hilton', profile: 'transport'});
-    hiltonState.establishHotelBrowserBinding(hilton, {version: 1, source: 'hilton', profile: 'transport', extensionId: root.connection.extensionId, establishedAt: 1, ...await hotelAccountProof(salt, member)});
     await setupIhgOrdinaryRoute('personal', 'hilton', 'transport', sessions);
-    ihgState.writeIhgBinding(sessions.ensure('ihg', 'personal'), {version: 1, source: 'ihg', profile: 'personal', connectionDigest: ihgState.fingerprint(root.connection), installationId: root.installationId, establishedAt: 1, ...await hotelAccountProof(salt, uid)});
     const chrome = chromeMock({extensionId: root.connection.extensionId, pages: () => '<main></main>'});
     Object.assign(chrome.local, root.storage);
     const site = new IhgFixtureOperation({});

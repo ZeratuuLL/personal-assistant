@@ -4,7 +4,6 @@ import path from 'node:path';
 import type {TestContext} from 'node:test';
 import {connectorCapabilities, connectorProtocol, type Method, type Params, type Results} from '../../../browser-extension/src/hotel/connector/contract.js';
 import {randomHex, type Discovery} from '../../../browser-extension/src/hotel/connector/transport/wire.js';
-import {hiltonState} from '../../../hotel-state/src/hilton.js';
 import {ihgState} from '../../../hotel-state/src/ihg.js';
 import {marriottState} from '../../../hotel-state/src/marriott.js';
 import {HotelError} from '../../src/errors.js';
@@ -33,24 +32,14 @@ export class TrackedSessions extends Sessions {
         try {return await work(directory);} finally {assert.equal(this.held.pop(), key);}
     }
 }
-/** `bound` writes a legacy account-binding file (default): the profile-session runtime
- * ignores it, so fixtures prove that an old binding changes nothing. */
 /** `port` selects the connection/credential (admission) endpoint. By default each fixture gets
  * its own free port; a concurrency scenario shares one by passing it explicitly. */
-export async function localFixture(t: TestContext, source: HotelSource, options: {bound?: boolean; realLocks?: boolean; port?: number} = {}) {
+export async function localFixture(t: TestContext, source: HotelSource, options: {realLocks?: boolean; port?: number} = {}) {
     const f = hotelConnectionFixture(t, {port: options.port ?? await freePort(), sessions: root => options.realLocks ? new Sessions(root) : new TrackedSessions(root)});
     const profile = source === 'hilton' ? 'transport' : 'personal';
     const directory = f.sessions.ensure(source, profile);
-    const bound = options.bound !== false;
-    if (source === 'hilton') {
-        if (bound) hiltonState.establishHotelBrowserBinding(directory, {version: 1, source, profile, extensionId: f.connection.extensionId, establishedAt: 1, ...identity});
-    } else if (source === 'ihg') {
-        ihgState.writeIhgRoute(directory, {version: 1, source, profile, transport: {source: 'hilton', profile: 'transport'}, connectionDigest: ihgState.fingerprint(f.connection)});
-        if (bound) ihgState.writeIhgBinding(directory, {version: 1, source, profile, connectionDigest: ihgState.fingerprint(f.connection), installationId: legacyInstallationId, establishedAt: 1, ...identity});
-    } else {
-        marriottState.writeMarriottRoute(directory, {version: 1, source, profile, transport: {source: 'hilton', profile: 'transport'}});
-        if (bound) marriottState.establish(directory, profile, marriottState.read(directory, profile), identity);
-    }
+    if (source === 'ihg') ihgState.writeIhgRoute(directory, {version: 1, source, profile, transport: {source: 'hilton', profile: 'transport'}, connectionDigest: ihgState.fingerprint(f.connection)});
+    else if (source === 'marriott') marriottState.writeMarriottRoute(directory, {version: 1, source, profile, transport: {source: 'hilton', profile: 'transport'}});
     const state = new LocalHotelState(source, profile, f.sessions);
     const discovery: Discovery = {version: 1, generation: randomHex(), installationId: legacyInstallationId, extensionId: f.connection.extensionId, legacyPort: f.connection.port,
         credentialPort: f.connection.port, ordinaryPorts: Array.from({length: 8}, (_, i) => f.connection.port + i + 1),

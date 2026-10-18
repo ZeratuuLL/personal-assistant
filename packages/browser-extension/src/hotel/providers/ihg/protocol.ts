@@ -1,44 +1,10 @@
-import { validProof, type AccountProof } from '../../../account-protocol.js';
+import { type AccountProof } from '../../../account-protocol.js';
 import { hotelAccountStages, type HotelAccountStage } from '../../protocol.js';
 import { detailedPricedHotels, distanceScanPolicies, validDistanceScanFacts, type AttemptCoverage, type CatalogCoverage } from '../../distance-scan.js';
-// v15: a rejected destination-route injection has fixed phases, with at most one
-// read-only retry after a pinned same-href document replacement.
-// v16 identifies injection, re-pin and retry failures before each awaited step.
-// v17: the catalog helper's destination lookup reports `catalog-` phases.
-// v18: the catalog helper waits (bounded) for complete public page configuration.
-// v19: Reward Night projection (points and Points & Cash) from the same offers
-// response, payment-only queries, and a 320 KiB total: the unchanged 192 KiB cash
-// part plus a separate 96 KiB reward part. The extension never marks points
-// available; the harness does so only after its own arithmetic validation.
-// v20: the shared IHG account reader (account v12) needs the site's own visible
-// sign-out; its new account stages can appear in initial/final account failures.
-// v21: the account reader (account v13) counts only hooked header account anchors.
-// v22: the account reader (account v14) adds the rendered fallback Sign In.
-// v23: account timeouts and terminal account failures may carry a finite stage.
-// v24: the account reader (account v15) reads a fallback-only registered header as SDK-only signed-out.
-// v25: offers projection failures retain the first finite structural gate.
-// v26: distance-geofenced catalog coverage and up to 30 independently validated
-// hotel attempts. The aggregate accepts at most the output budget associated with
-// the selected hotels; per-hotel cash and reward caps are unchanged.
-// v27 restores the provider's proven one-mnemonic offers request while retaining
-// the complete distance-selected scan.
-// v28 removes the caller-selected property-count ceiling. Every observed catalog
-// property inside the distance boundary is selected.
-// v29 proves whether the catalog request itself used the requested radius. An
-// opaque provider destination context is retained only with explicit incomplete
-// spatial coverage; it is never described as a radius-complete catalog.
-// v30 makes an incomplete offers scan explicit and permits closed empty results
-// while retaining the radius-proof and terminal-resilience contracts.
-// v31 uses the ordinary result budget. A hotel read that would exceed it is an
-// attempted result-budget failure; later selected hotels remain unattempted.
-// v32 removes derived scan counters from the wire and uses the shared nested
-// catalog/attempt accounting contract.
-export const ihgPriceVersion = 32;
 export const ihgPriceResponseLimit = 256 * 1024;
 export const ihgPriceCashLimit = 192 * 1024;
 export const ihgPriceRewardLimit = 96 * 1024;
 export const ihgMaxDistanceKm:number = distanceScanPolicies.ihg.maxDistanceKm;
-export const ihgDistanceAgreementToleranceKm = 0.2;
 export const ihgCatalogExtents = distanceScanPolicies.ihg.extents;
 export type IhgCatalogExtent = typeof ihgCatalogExtents[number];
 // The offers page reports one of these value-free phases. The `offers-projection-*` entries name the
@@ -221,10 +187,6 @@ export function validIhgPriceQuery(value: unknown): value is IhgPriceQuery {
     return value.payments.every(payment => ['cash', 'points', 'cash_points'].includes(payment)) && new Set(value.payments).size === value.payments.length;
 }
 export const ihgRewardsRequested = (query: IhgPriceQuery) => query.payments.includes('points') || query.payments.includes('cash_points');
-const withoutKey = (value: Record<string, unknown>, key: string) => { const { [key]: _omitted, ...rest } = value; return rest; };
-export function validIhgPriceRequest(value: unknown): value is IhgPriceRequest {
-    return object(value) && exact(value, ['source', 'profile', 'action', 'expected', 'query', 'maxDistanceKm', 'name', 'brand']) && validProof(value.expected) && validIhgProfilePriceRequest(withoutKey(value, 'expected'));
-}
 export function validIhgProfilePriceRequest(value: unknown): value is IhgProfilePriceRequest {
     return object(value) && exact(value, ['source', 'profile', 'action', 'query', 'maxDistanceKm', 'name', 'brand']) && value.source === 'ihg' && value.action === 'search-prices-v2' && typeof value.profile === 'string' && /^[a-z0-9_-]{1,32}$/.test(value.profile) && validIhgPriceQuery(value.query) && typeof value.maxDistanceKm === 'number' && Number.isFinite(value.maxDistanceKm) && value.maxDistanceKm > 0 && value.maxDistanceKm <= ihgMaxDistanceKm && (value.name === null || closedText(value.name, 128)) && (value.brand === null || closedText(value.brand, 128));
 }
@@ -379,10 +341,6 @@ export function validIhgPriceScanCoverage(value: unknown, request: IhgProfilePri
     const scan = value as unknown as IhgPriceScanCoverage;
     return validDistanceScanFacts(scan, distanceScanPolicies.ihg) && detailedPricedHotels(scan) === hotels.length;
 }
-export function ihgPriceResultMatchesRequest(value: unknown, request: IhgPriceRequest): value is IhgPriceResult {
-    return validIhgPriceRequest(request) && object(value) && Object.hasOwn(value, 'proof') && validProof(value.proof) && JSON.stringify(value.proof) === JSON.stringify(request.expected) &&
-        ihgProfilePriceResultMatchesRequest(withoutKey(value, 'proof'), withoutKey(request as unknown as Record<string, unknown>, 'expected') as unknown as IhgProfilePriceRequest);
-}
 /** The shared result validation for the current profile envelope (and, through the legacy
  * wrapper above, the 0.3 one). */
 export function ihgProfilePriceResultMatchesRequest(value: unknown, request: IhgProfilePriceRequest): value is IhgProfilePriceResult {
@@ -421,9 +379,6 @@ export function ihgProfilePriceResultMatchesRequest(value: unknown, request: Ihg
     if (hotels.length > 0)
         return false;
     return value.resolvedDestination === null;
-}
-export function emptyIhgPriceResult(request: IhgPriceRequest, status: IhgPriceStatus = 'migration-pending', phase: IhgPricePhase = 'initialization'): IhgPriceResult {
-    return { ...emptyIhgProfilePriceResult(request, status, phase), proof: request.expected };
 }
 export function emptyIhgProfilePriceResult(request: IhgProfilePriceRequest, status: IhgPriceStatus = 'migration-pending', phase: IhgPricePhase = 'initialization'): IhgProfilePriceResult {
     const requested = (payment: IhgPricePayment): IhgPricePaymentStatus => request.query.payments.includes(payment) ? 'unverified' : 'not-requested';

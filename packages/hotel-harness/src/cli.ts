@@ -96,7 +96,7 @@ async function main(): Promise<void> {
   }
   if(command==='profile migrate')refuseManagedHotelBrowser('managed-migration-disabled');
   if(['auth status','auth enroll','auth migrate'].includes(command)){
-    console.log(await hotelCredentials(command.split(' ')[1] as 'status'|'enroll'|'migrate',source,values.profile,undefined,undefined,{verifyAccess:values['verify-access']}));return;
+    console.log(await hotelCredentials(command.split(' ')[1] as 'status'|'enroll'|'migrate',source,values.profile,{verifyAccess:values['verify-access']}));return;
   }
   if (command === 'profile add') {
     sessions.ensure(values.source!, values.profile);

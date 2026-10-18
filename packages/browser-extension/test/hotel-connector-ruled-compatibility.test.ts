@@ -87,7 +87,7 @@ test('R1 Hilton all three pricing recipes emit fixed original operation and matc
 });
 
 test('R1 IHG rendered hooked headers retain fallback hidden-name exclusion and aria-label signout without click authority',async t=>{
-    const data=fixtureDeclarations(new URL('./ihg-account-page.test.ts',import.meta.url),['nativeIn','nativeOut','fallbackIn','header']);
+    const data=fixtureDeclarations(new URL('./fixtures/provider-page-declarations/ihg-account-page.ts',import.meta.url),['nativeIn','nativeOut','fallbackIn','header']);
     const cases:[string,string][]=[[data.header(data.fallbackIn),'fallback'],[data.header('<a class="login-signout" aria-label="Log out">Account</a>'),'sign-out'],[data.header(data.fallbackIn+data.nativeOut),'conflict'],[data.header('<a class="login-signin" aria-label="Account Home"><span>Sign in</span><span>PRIVATE Jane</span></a>'),'none'],['<main>'+data.nativeOut+'</main>','none'],[data.header('<a class="login-signin" aria-label="account home">Sign in</a>'),'none']];
     for(const [html,expected]of cases){const f=primitiveFixture({provider:'ihg',href:'https://www.ihg.com/hotels/us/en/reservation',html});t.after(f.close);const document=await f.pin();f.win.eval("window.gigya={accounts:{getAccountInfo({callback}){callback({errorCode:0,isRegistered:true,UID:'private-user'});}}}");const r=await f.execute('sdk.read',{document,operation:'ihg.account',salt});assert.equal(fact(r,'header.before'),expected);assert.equal(fact(r,'header.after'),expected);assert.doesNotMatch(JSON.stringify(r),/PRIVATE|Jane|private-user/);}
 });
@@ -102,7 +102,7 @@ test('R1 IHG exact public root permits configuration and omit reads but refuses 
     await rejects(f.execute('document.probe',{document,facts:['document.ready']}),'unauthorized-origin');
 });
 
-const native=fixtureDeclarations(new URL('./marriott-native-search-page.test.ts',import.meta.url),['label','input','option','catalog']);
+const native=fixtureDeclarations(new URL('./fixtures/provider-page-declarations/marriott-native-search-page.ts',import.meta.url),['label','input','option','catalog']);
 const nativeHTML=()=>native.input+native.catalog()+'<button type="button">Find Hotels</button>';
 test('R1 Marriott exact native destination supports one fill and fresh own-write postclick facts through a read-only remount',async t=>{
     for(const scenario of ['changed','unchanged','remount','catalog-remount','dismissed']as const){
@@ -119,7 +119,7 @@ test('R1 Marriott exact native destination supports one fill and fresh own-write
 });
 
 test('R1 Marriott propertyCode-only rooms require independent hotel stay and guest operation guards',async t=>{
-    const room=fixtureDeclarations(new URL('./marriott-room-rates.test.ts',import.meta.url),['href','query','hotel','card','header','rooms']);
+    const room=fixtureDeclarations(new URL('./fixtures/provider-page-declarations/marriott-room-rates.ts',import.meta.url),['href','query','hotel','card','header','rooms']);
     const context={kind:'marriott-stay' as const,hotel:room.hotel,...room.query};
     const f=primitiveFixture({href:room.href,html:'<main>'+room.header()+room.rooms()+'</main>'});t.after(f.close);const document=await f.pin();
     const request={document,authority:'marriott.room-rates' as const,selectors:['.room-card'],fields:['text','node'] as ('text'|'node')[]};
@@ -132,7 +132,7 @@ test('R1 Marriott propertyCode-only rooms require independent hotel stay and gue
 });
 
 test('R1 Marriott bounded property article rate links become private guarded handles including opaque URL tails',async t=>{
-    const linked=fixtureDeclarations(new URL('./marriott-rate-link.test.ts',import.meta.url),['query','cashHref','rateHref','card'],{buildMarriottDirectResultsUrl});
+    const linked=fixtureDeclarations(new URL('./fixtures/provider-page-declarations/marriott-rate-link.ts',import.meta.url),['query','cashHref','rateHref','card'],{buildMarriottDirectResultsUrl});
     const link=linked.rateHref+'&x=2&opaque=private-canary',html=linked.card('JW Marriott Miami',`<a href="${link}">237 USD / Night</a><a href="${link}">View Rates</a>`);
     const f=primitiveFixture({href:linked.cashHref,html});t.after(f.close);const document=await f.pin();
     const context={kind:'marriott-rate' as const,hotel:'JW Marriott Miami',amount:237};
@@ -173,7 +173,7 @@ test('R1 native room observation carries stay guards across a click and reads th
         if(ms===250)queueMicrotask(()=>t.mock.timers.tick(250));
         return timer;
     });
-    const room=fixtureDeclarations(new URL('./marriott-room-rates.test.ts',import.meta.url),['href','query','hotel','card','header','rooms']);
+    const room=fixtureDeclarations(new URL('./fixtures/provider-page-declarations/marriott-room-rates.ts',import.meta.url),['href','query','hotel','card','header','rooms']);
     const context={kind:'marriott-stay' as const,hotel:room.hotel,...room.query};
     const f=primitiveFixture({href:room.href,html:'<main>'+room.header()+room.rooms()+'</main>'});t.after(f.close);t.mock.method(f.win.Date,'now',()=>Date.now());const document=await f.pin();
     const root=nodeFrom(await f.execute('document.extract',{document,authority:'marriott.room-rates',selectors:['.room-card'],fields:['node'],context}));
@@ -186,7 +186,7 @@ test('R1 native room observation carries stay guards across a click and reads th
 });
 
 test('R1 selected-link history controls fail closed while a private sibling cannot erase a public amount-matched anchor',async t=>{
-    const linked=fixtureDeclarations(new URL('./marriott-rate-link.test.ts',import.meta.url),['query','cashHref','rateHref','card'],{buildMarriottDirectResultsUrl});
+    const linked=fixtureDeclarations(new URL('./fixtures/provider-page-declarations/marriott-rate-link.ts',import.meta.url),['query','cashHref','rateHref','card'],{buildMarriottDirectResultsUrl});
     for(const [content,expected]of [[`<a href="${linked.rateHref}" data-testid="recent-stays">237 USD / Night</a>`,0],[`<a href="${linked.rateHref}">237 USD / Night</a><span class="account"><a href="${linked.rateHref}&x=2">View Rates</a></span>`,1]]as const){
         const f=primitiveFixture({href:linked.cashHref,html:linked.card('JW Marriott Miami',content)});t.after(f.close);const document=await f.pin();
         const r=await f.execute('document.extract',{document,authority:'marriott.rate-link',selectors:['a'],fields:['text','node'],context:{kind:'marriott-rate',hotel:'JW Marriott Miami',amount:237}});assert.equal(r.rows.length,expected);assert.doesNotMatch(JSON.stringify(r),/View Rates|recent-stays|account/);
