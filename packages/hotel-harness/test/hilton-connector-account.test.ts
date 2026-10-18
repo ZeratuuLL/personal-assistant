@@ -164,7 +164,7 @@ test('a same-URL replacement gets a new handle; the old one is refused and the p
     let old: any;
     const op: HiltonOperation = {...h.op, deadline: h.op.deadline, call: (async (method: string, params: any) => {
         const result = await h.op.call(method as any, params);
-        if (method === 'sdk.read' && !old) { old = params.document; const id = h.tabId(); h.chrome.replaceDocument(id); setTimeout(() => h.chrome.setReady(id, 'interactive'), 50); }
+        if (method === 'sdk.read' && !old) { old = params.document; const id = h.tabId(); h.chrome.replaceDocument(id); setTimeout(() => { try { h.chrome.setReady(id, 'interactive'); } catch { /* disposed */ } }, 50); }
         return result;
     }) as HiltonOperation['call']};
     const driver = new HiltonAccountDriver(short);

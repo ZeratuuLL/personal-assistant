@@ -153,12 +153,13 @@ for (const variant of ['complete-foreign', 'interactive-complete-dom'] as const)
 
 // ---- Retained behaviour ----
 
-test('retained: an interactive SDK session proves while Chrome keeps loading; a delayed completion proves signed out with full delays', async t => {
+test('retained: an interactive SDK session proves while Chrome keeps loading; so does the SDK-false negative, with full delays and no completion', async t => {
     const positive = await hiltonTransport(t, {held: () => true, onPage: win => win.eval(signedInSdk())});
     assert.equal(await outcome(new HiltonAccountDriver({pause: capped}), positive.op), 'authenticated');
     assert.equal(positive.calls.some(call => call.method === 'tab.wait' && call.params.ready === 'complete'), false, 'no completeness wait for a positive proof');
     let h!: Transport;
-    h = await hiltonTransport(t, {held: () => true, onPage: (win, _url, id) => { win.eval(signedOutSdk); setTimeout(() => h.chrome.finishLoading(id), 2500); }});
+    // Contract 4b: the negative no longer waits for Chrome to complete the page.
+    h = await hiltonTransport(t, {held: () => true, onPage: win => win.eval(signedOutSdk)});
     const pauses: number[] = [];
     assert.equal(await outcome(new HiltonAccountDriver({pause: async (ms, signal) => { pauses.push(ms); await capped(ms, signal); }}), h.op), 'signed-out');
     const reads = sessionReads(h);
@@ -171,7 +172,8 @@ for (const at of ['completeness', 'between-samples', 'before-final'] as const) {
     test(`retained: a replacement ${at} never combines evidence across handles`, async t => {
         let h!: Transport, replaced = false, reads = 0;
         h = await hiltonTransport(t, {held: at === 'completeness' ? () => true : undefined, onPage: win => win.eval(signedOutSdk)});
-        const replace = () => { if (replaced) return; replaced = true; const id = h.tabId(); h.chrome.replaceDocument(id); setTimeout(() => h.chrome.finishLoading(id), 300); };
+        // The delayed completion may outlive a proof that no longer waits for it: it must not touch a disposed browser.
+        const replace = () => { if (replaced) return; replaced = true; const id = h.tabId(); h.chrome.replaceDocument(id); setTimeout(() => { try { h.chrome.finishLoading(id); } catch { /* disposed */ } }, 300); };
         const op = wrap(h.op, {after: (method, params) => {
             if (method !== 'sdk.read' || params.operation !== 'hilton.session') return;
             reads++;
