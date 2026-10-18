@@ -95,11 +95,15 @@ export class MarriottAccountDriver implements AccountDriver {
         try { await this.release(op, delivered); } catch (error) { page.cleanupFailed(error); throw error; }
         return result;
     }
+    /** Every delivered capture gets its release attempt, even after another one failed; the first
+     * failure is then reported. */
     private async release(op: LocalHotelOperation, results: PrivateResult[]): Promise<void> {
+        let failure: {error: unknown} | undefined;
         for (const result of results.splice(0)) {
             try { await op.call('private.release', {result}); }
-            catch (error) { this.trace.call('private.release'); this.trace.failed(error); throw error; }
+            catch (error) { this.trace.call('private.release'); this.trace.failed(error); failure ??= {error}; }
         }
+        if (failure) throw failure.error;
     }
     /** The owned sign-in tab's interactive-or-better document on `marriott.login`, or a positively
      * observed unregistered landing (4c). Inconclusive observations keep polling within the page. */

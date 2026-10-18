@@ -261,7 +261,13 @@ export class IhgAccountDriver implements AccountDriver {
      * own error is kept. */
     private async inspect(op: IhgOperation, page: PageGuard, salt: string, final: (state: IhgInspection) => boolean): Promise<Inspected> {
         const delivered: Observation['result'][] = [];
-        const release = async () => { for (const result of delivered.splice(0)) if (!op.signal.aborted) await op.call('private.release', {result}); };
+        // Every delivered capture gets its release attempt, even after another one failed; the first
+        // failure is then reported.
+        const release = async () => {
+            let failure: {error: unknown} | undefined;
+            for (const result of delivered.splice(0)) if (!op.signal.aborted) { try { await op.call('private.release', {result}); } catch (error) { failure ??= {error}; } }
+            if (failure) throw failure.error;
+        };
         let inspected: Inspected;
         try {
             inspected = await this.classify(op, page, salt, delivered);

@@ -393,6 +393,29 @@ test('A1 (Hilton): a clean SDK-false main path on documents Chrome never complet
     assert.ok([...h.chrome.tabs.values()].every(tab => tab.status !== 'complete'), 'no tab ever completed');
 });
 
+test('A5: every delivered capture gets its release attempt even after the first release fails (IHG, Marriott)', async t => {
+    const ihg = new IhgFixtureOperation({account: 'signed-out'});
+    t.after(() => ihg.close());
+    const ihgCall = ihg.call.bind(ihg);
+    let ihgReleases = 0;
+    ihg.call = (async (method: any, params: any, options: any) => { if (method === 'private.release' && ++ihgReleases === 1) { await ihgCall(method, params, options); throw new ConnectorError('cleanup-unconfirmed'); } return ihgCall(method, params, options); }) as typeof ihg.call;
+    const ihgError = await new IhgAccountDriver({pause: async () => {}}).prove(ihg, salt).catch((error: unknown) => error);
+    assert.ok(ihgError instanceof ConnectorError && ihgError.code === 'cleanup-unconfirmed', String(ihgError));
+    assert.equal(ihgReleases, 2, 'both account reads of the negative pair were released');
+    const f = await marriottEngineFixture(t, () => ({html: '<main></main>'}));
+    f.site.identity = () => ({status: 401, body: {}});
+    const op = await f.open('authentication');
+    t.after(() => op.close(true));
+    const dispatch = f.site.dispatch.bind(f.site);
+    let releases = 0;
+    f.site.dispatch = async (method, params) => { if (method === 'private.release' && ++releases === 1) { await dispatch(method, params); throw Object.assign(new Error('unconfirmed'), {code: 'cleanup-unconfirmed'}); } return dispatch(method, params); };
+    const driver = new MarriottAccountDriver({...fastTiming, accountGapMs: 5});
+    const error = await driver.prove(op, salt).catch((caught: unknown) => caught);
+    assert.ok(error instanceof ConnectorError && error.code === 'cleanup-unconfirmed', String(error));
+    assert.equal(releases, 2, 'both userDetails captures were released');
+    await driver.settle(op).catch(() => undefined);
+});
+
 test('canaries: page diagnostics carry no identifiers, URLs or account values', async t => {
     shortPages(t, 300);
     const f = await localFixture(t, 'hilton'), op = await f.open();
