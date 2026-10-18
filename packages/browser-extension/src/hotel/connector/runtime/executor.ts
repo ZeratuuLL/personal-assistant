@@ -74,10 +74,17 @@ export class ComposedExecutor implements PrimitiveExecutor {
             const context = this.commands.get(deadline);
             return this.primitives.injectLifecycle(tabId, context, !!context && this.ownsTab(context, tabId), start);
         };
-        // Contract 5a: N2's effect-dispatch boundary (synchronously before `tabs.update` in
-        // tab.navigate, after the transaction's asynchronous preflight) revalidates the requesting
-        // command's authority and records its dispatch.
-        lifecycle.beforeEffect = deadline => { this.commands.get(deadline)?.dispatching?.(); };
+        // Contract 5a: N2's effect (`tabs.update` in tab.navigate) is dispatched here: the
+        // requesting command's authority is revalidated synchronously after the transaction's
+        // asynchronous preflight, and the raw promise is that command's physical work, so its
+        // settlement fence lasts until Chrome settles it.
+        lifecycle.dispatchEffect = (deadline, start) => {
+            const context = this.commands.get(deadline);
+            context?.dispatching?.();
+            const pending = start();
+            context?.physical?.(pending);
+            return pending;
+        };
         this.channel = new HotelCredentialChannel(connectorIdentityStore(api.storage.local), new HotelFixedSubmission(browser, this.primitives));
         this.capabilities = [...new Set([...this.primitives.capabilities, ...this.channel.capabilities, ...composedMethods.map(method => methods[method].capability)])];
     }

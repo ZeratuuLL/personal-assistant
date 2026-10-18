@@ -110,10 +110,12 @@ further effect; a read waits for the action's actual settlement and then runs.
 The refusal is enforced at the real effect: synchronously before the one
 injection that performs a public action, scroll or registered navigation (after
 `refresh`/`current` and N2's ledger preflight), before the fixed credential
-mechanics start, and, through N2's `beforeEffect` hook, before `tabs.update` in
-`tab.navigate`. A refusal there reaches no browser code, returns the action
-identity and its record bytes, and leaves nothing new uncertain; N2 still treats
-a refusal after its ledger checkpoint as a stop of that operation's creation.
+mechanics start, and, through N2's `dispatchEffect` hook, before `tabs.update`
+in `tab.navigate`, whose raw promise the hook registers as the command's
+physical work. A refusal there, like a preflight that fails or retires before
+the effect injection starts, reaches no browser code: N3 returns the action
+identity and its record bytes and marks nothing uncertain; N2 still treats a
+failure after its ledger checkpoint as a stop of that operation's creation.
 `settle` waits for those injections, stops observers and
 releases isolated document state, including on retained IHG anchors. The composed
 executor must also call N2 `end` with the same absolute cleanup deadline before

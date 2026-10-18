@@ -445,13 +445,18 @@ export class ConnectorSessions {
             return reply;
         } catch (error) {
             if (record.effect) {
-                if (record.refused || record.phase === 'fenced') {
-                    // Positively never dispatched (refused at the dispatch boundary, or retired while
-                    // it only ever waited for a fence): the action identity is returned and nothing
-                    // new is uncertain.
+                if (record.phase !== 'dispatched') {
+                    // Positively never dispatched: the effect-dispatch boundary was not crossed
+                    // (refused there, or retired or refused while still waiting for a fence or in
+                    // its read-only preflight). The action identity is returned and nothing new is
+                    // uncertain; a refusal is effect-unknown, a retirement keeps its own code and a
+                    // definite preflight refusal its own.
+                    const retired = controller.signal.aborted || op.state !== 'active' || Date.now() >= deadline;
                     controller.abort();
                     if (action && op.actions.get(actionId!) === action) op.actions.delete(actionId!);
-                    throw new ConnectorError(record.refused ? 'effect-unknown' : op.controller.signal.aborted ? 'cancelled' : 'timeout');
+                    if (record.refused) throw new ConnectorError('effect-unknown');
+                    if (retired) throw new ConnectorError(op.controller.signal.aborted || op.state !== 'active' ? 'cancelled' : 'timeout');
+                    throw error;
                 }
                 poison(); if (action) action.reply = errorReply(c, 'effect-unknown'); throw new ConnectorError('effect-unknown');
             }

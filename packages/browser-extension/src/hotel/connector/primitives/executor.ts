@@ -398,18 +398,19 @@ export class HotelPrimitives implements PrimitiveExecutor {
         frame.tabUrlRebased = binding.href !== before;
     }
     /** `effect`: this injection performs the command's effect. Its dispatch boundary is revalidated
-     * synchronously immediately before executeScript, after the asynchronous preflight above it. */
-    private async inject<T>(binding: DocumentBinding, context: ExecutionContext, world: 'MAIN' | 'ISOLATED', func: (...args: any[]) => T | Promise<T>, args: unknown[], waitForCapture = false, effect = false): Promise<T> {
+     * synchronously immediately before executeScript, after the asynchronous preflight above it;
+     * `effect` itself is then called, still synchronously, to record that the effect is being sent. */
+    private async inject<T>(binding: DocumentBinding, context: ExecutionContext, world: 'MAIN' | 'ISOLATED', func: (...args: any[]) => T | Promise<T>, args: unknown[], waitForCapture = false, effect?: () => void): Promise<T> {
         await this.current(binding, context);
         this.touch(binding.owner, binding.tabId);
-        if (effect) { try { context.dispatching?.(); } catch { throw new EffectRefused(); } }
+        if (effect) { try { context.dispatching?.(); } catch { throw new EffectRefused(); } effect(); }
         const pending = this.track(binding.tabId, this.api.scripting.executeScript({target: {tabId: binding.tabId, documentIds: [binding.chromeDocument]}, injectImmediately: true, world, func, args}), context);
         const values = await (waitForCapture ? pending : bounded(pending, context.deadline, context.signal));
         if (values.length !== 1 || values[0]?.documentId !== binding.chromeDocument || values[0].result === undefined) throw new PrimitiveError('document-changed');
         checkDeadline(context.deadline, context.signal);
         return values[0].result;
     }
-    private page(binding: DocumentBinding, context: ExecutionContext, options: Pick<DocumentRequest, 'operation' | 'params'> & Partial<DocumentRequest>, effect = false) {
+    private page(binding: DocumentBinding, context: ExecutionContext, options: Pick<DocumentRequest, 'operation' | 'params'> & Partial<DocumentRequest>, effect?: () => void) {
         const request: DocumentRequest = {owner: ownerKey(context.owner), document: binding.handle, href: binding.href, origin: origins[binding.provider], deadline: context.deadline,
             maxNodes: bounds.domDefaultNodes, maxRows: bounds.documentRows, maxBytes: bounds.domExportBytes, ...options};
         return this.inject(binding, context, 'ISOLATED', this.injections.document[binding.provider], [request], false, effect);
@@ -464,11 +465,11 @@ export class HotelPrimitives implements PrimitiveExecutor {
                     if (command.method === 'fetch.read' || command.method === 'sdk.read') { frame.captureIndex = ++binding.captures; return this.capture(command, context, binding, op, operationDeadline); }
                     if (command.method.startsWith('network.')) return this.network(command, context, binding, observer);
                     const limits = resolveLimits(command);
-                    const read = async (method: DocumentRequest['operation'] = command.method as DocumentRequest['operation'], params = p) => {
-                        // The command's own operation on an effect method is the effect injection.
+                    const read = async (method: DocumentRequest['operation'] = command.method as DocumentRequest['operation'], params = p, dispatch?: () => void) => {
+                        // `dispatch` marks the effect injection (the command's own operation on an effect method).
                         const reply = await this.page(binding, context, {operation: method, params, authority: p.authority, rule,
                             observeRule: p.observe ? authorities[p.observe.authority as AuthorityId] : undefined,
-                            maxNodes: limits.maxNodes, maxRows: limits.maxRows, maxBytes: limits.maxDomBytes}, effect && method === command.method);
+                            maxNodes: limits.maxNodes, maxRows: limits.maxRows, maxBytes: limits.maxDomBytes}, dispatch);
                         if (!reply.ok) throw new PrimitiveError(reply.code);
                         for (const node of reply.handles) this.bind(context, node, binding.tab, binding.handle.id);
                         return reply.result;
@@ -494,8 +495,9 @@ export class HotelPrimitives implements PrimitiveExecutor {
                     const observation = this.reserve(op, context, actionBytes + (p.observe ? 2 * (p.observe.maxBytes ?? bounds.domExportBytes) : 0));
                     op.privateBytes += actionBytes; observation.update(p.observe ? 2 * (p.observe.maxBytes ?? bounds.domExportBytes) : 0);
                     const action = {fingerprint, result: undefined as unknown}; op.actions.set(p.actionId, action);
+                    let dispatched = false;
                     try {
-                        const performed = await read();
+                        const performed = await read(command.method as DocumentRequest['operation'], p, () => { dispatched = true; });
                         if (p.observe) {
                             // Before was captured inside the guard-and-click injection.
                             // After uses stable reads only. No retry path repeats click.
@@ -526,10 +528,10 @@ export class HotelPrimitives implements PrimitiveExecutor {
                         checkDeadline(context.deadline, context.signal);
                         action.result = {actionId: performed.actionId, effect: performed.effect, document: performed.document}; return performed;
                     } catch (error) {
-                        // Refused at the dispatch boundary (the operation became uncertain during this
-                        // command's preflight): nothing reached Chrome, so the action identity and its
-                        // record bytes are returned and nothing new is uncertain.
-                        if (error instanceof EffectRefused) {
+                        // The effect injection never started (refused at the dispatch boundary, or the
+                        // read-only preflight failed or was retired): nothing reached Chrome, so the
+                        // action identity and its record bytes are returned and nothing new is uncertain.
+                        if (!dispatched) {
                             if (op.actions.get(p.actionId) === action) { op.actions.delete(p.actionId); op.privateBytes -= actionBytes; try { this.charge(op, context); } catch { /* accounting only */ } }
                             throw error;
                         }
@@ -645,7 +647,7 @@ export class HotelPrimitives implements PrimitiveExecutor {
         this.charge(op, context, bytes); op.privateBytes += bytes;
         const action = {fingerprint:JSON.stringify([command.method,command.params]),result:undefined as unknown};
         op.actions.set(p.actionId,action); entry.consumed = true;
-        let refused = false;
+        let refused = false, dispatched = false;
         try {
             await this.tabs.navigateRegistered(context.owner,binding.tab,{recipe:p.recipe,href:entry.value.href,sourceHref:binding.href},async tabId => {
                 // No this.inject/current here: N2 holds its ledger transaction.
@@ -658,17 +660,19 @@ export class HotelPrimitives implements PrimitiveExecutor {
                 // The effect-dispatch boundary (contract 5a), synchronously before the one injection
                 // that navigates, after N2's asynchronous preflight.
                 try { context.dispatching?.(); } catch (error) { refused = true; throw error; }
+                dispatched = true;
                 const response = await this.track(tabId,this.api.scripting.executeScript({target:{tabId,documentIds:[binding.chromeDocument]},injectImmediately:true,world:'ISOLATED',func:this.injections.document[binding.provider],args:[request]}),context);
                 if (response.length !== 1 || response[0]?.documentId !== binding.chromeDocument || !response[0].result?.ok) throw new PrimitiveError('effect-unknown');
             },new LifecycleDeadline(context.deadline,context.signal));
             action.result = {actionId:p.actionId,effect:'performed',document:binding.handle};
             return structuredClone(action.result);
         } catch (error) {
-            // Refused at the dispatch boundary: nothing reached Chrome, so the action identity and
+            // The navigating injection never started (refused at the dispatch boundary, or N2's
+            // preflight failed or was retired): nothing reached Chrome, so the action identity and
             // its record bytes are returned and nothing new is uncertain (the URL stays consumed).
-            if (refused) {
+            if (!dispatched) {
                 if (op.actions.get(p.actionId) === action) { op.actions.delete(p.actionId); op.privateBytes -= bytes; try { this.charge(op, context); } catch { /* accounting only */ } }
-                throw new EffectRefused();
+                throw refused ? new EffectRefused() : error;
             }
             // N2 never retries uncertain dispatch; the URL stays consumed even
             // after a definite preflight refusal.

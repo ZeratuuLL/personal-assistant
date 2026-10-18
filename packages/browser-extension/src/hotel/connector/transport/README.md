@@ -60,11 +60,16 @@ when the per-tab fence admits the command's read-only preflight (`admitted`),
 and finally at the effect-dispatch boundary (`dispatching`: synchronous,
 immediately before the one Chrome call that performs the effect, after every
 asynchronous preflight such as a tab read, a ledger write or a document
-rebase). Only that boundary marks a command dispatched. An effect refused at any
-of these checks, or retired while still `fenced`, is positively never dispatched;
-its action ID is returned and nothing new becomes uncertain (`effect-unknown` for
-the refusal, timeout or cancellation for the retirement). An effect retired in
-any other phase is `effect-unknown`. Known effects are recorded by a
+rebase). Only that boundary marks a command dispatched, and crossing it is the
+only evidence that an effect was sent: an effect that fails or retires before
+it, whether at one of these checks, while waiting for a fence or during its
+read-only preflight, is positively never dispatched; its action ID is returned
+and nothing new becomes uncertain (`effect-unknown` for a refusal, timeout or
+cancellation for a retirement, a definite preflight refusal's own code
+otherwise). An effect that fails or retires after it is `effect-unknown`, and
+the raw work it started (an injection, or N2's `tabs.update` registered by the
+composed executor's `dispatchEffect` hook) keeps its settlement fence until
+Chrome settles it. Known effects are recorded by a
 command's own dispatch and never rolled back. Logical dispatch stays ordered per
 operation: a command starts once every earlier command has completed, retired or
 yielded while it waits for a fence; the order never joins a retired command's raw
