@@ -101,7 +101,19 @@ test('fixture: a queued request still times out at its own deadline, like the ho
     arm = true;
     const timed = async (work: Promise<unknown>) => { const started = Date.now(); await work.then(() => assert.fail('expected a timeout'), (error: unknown) => assert.ok(error instanceof ConnectorError && error.code === 'timeout')); return Date.now() - started; };
     assert.ok(await timed(h.op.call('document.probe', {document: ready.document!, facts: ['document.ready']}, {timeoutMs: 200})) < 200 + 100);
-    for (let i = 0; i < 2; i++) assert.ok(await timed(h.op.call('tab.state', {tab: created.tab}, {timeoutMs: 100})) < 100 + 100, 'a queued request ends at its own timeout');
+    // 2.10.1d (contract 5a): a snapshot queued behind the held injection is information-only. It may
+    // return the acquired lifecycle state with `document: null` (never a document) or a read timeout;
+    // either way it ends at its own request deadline.
+    for (let i = 0; i < 2; i++) {
+        const started = Date.now();
+        const outcome = await h.op.call('tab.state', {tab: created.tab}, {timeoutMs: 100}).then(state => ({state}), (error: unknown) => ({error}));
+        assert.ok(Date.now() - started < 100 + 100, 'a queued request ends at its own timeout');
+        if ('error' in outcome) assert.ok(outcome.error instanceof ConnectorError && outcome.error.code === 'timeout', String(outcome.error));
+        else {
+            assert.equal(outcome.state.document, null, 'no document is published while the attachment is still queued');
+            assert.deepEqual(outcome.state.tab, created.tab, 'the acquired lifecycle state of the owned tab');
+        }
+    }
 });
 
 // ---- Hidden navigation: a pinned readiness probe can read the outgoing document; the driver refuses it ----
