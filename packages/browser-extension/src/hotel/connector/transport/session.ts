@@ -18,15 +18,18 @@ export interface ExecutionContext {
     releaseCaptures?(ids: readonly string[]): void;
     report429(retryAfterMs?: number): Promise<void>;
     /** Contract 5a: this command now waits for a per-tab execution fence (an earlier, possibly
-     * retired, injection on its tab has not settled). The operation's dispatch tail no longer
-     * waits for it; it still retires at its own deadline or cancellation. Optional for direct callers. */
+     * retired, injection on its tab has not settled). The operation's dispatch order no longer
+     * waits for it; it still retires at its own deadline or cancellation. Before any dispatch it
+     * also records that nothing has reached Chrome. Optional for direct callers. */
     awaitingFence?(): void;
-    /** Contract 5a: the command passed its per-tab fence and may now reach Chrome. Until then a
-     * queued effect is refused at its deadline as never dispatched (no effect-unknown, no
+    /** Contract 5a: the command may now reach Chrome (its per-tab fence passed, or its lifecycle
+     * step dispatches without one). From here on it is dispatched, whatever it waits for later;
+     * an effect retired while still fenced is refused as never dispatched (no effect-unknown, no
      * consumed action identity). Optional for direct callers. */
     admitted?(): void;
-    /** Raw Chrome work this command started. The session keeps an uncertain action's fence
-     * until this actually settles, not merely until the executor's bounded result. */
+    /** Raw Chrome work this command started (also marks it dispatched). The session keeps an
+     * uncertain action's fence until this actually settles, not merely until the executor's
+     * bounded result. */
     physical?(pending: Promise<unknown>): void;
     /** An earlier dispatched effect of this operation is uncertain: further effects are refused. */
     uncertain?(): boolean;
@@ -40,20 +43,45 @@ export interface PrimitiveExecutor {
     settle(owner: OperationOwner, deadline: number): Promise<boolean>;
 }
 interface RecordEntry {fingerprint: string; reply?: Reply; pending: Promise<Reply>}
+/** Contract 5a: the lifecycle of one started command, kept until the real settlement of the
+ * work it started. Every fence and permission below is derived from these records and the two
+ * monotonic operation flags, never from a snapshot of operation-wide state. */
+interface CommandState {
+    readonly method: Method;
+    /** An `effect-unknown-after-dispatch` method. */
+    readonly effect: boolean;
+    /** private.release / private.prove: local and immediate, outside the dispatch order. */
+    readonly local: boolean;
+    /** Monotonic. `queued`: nothing has reached Chrome and no fence was reported. `fenced`: the
+     * command reported a wait for a per-tab fence (or waits for the uncertain-action fence) and
+     * has still reached no browser code. `dispatched`: admitted to Chrome or raw work started;
+     * a later fence wait (an optional attachment behind a retired read) never leaves it. */
+    phase: 'queued' | 'fenced' | 'dispatched';
+    /** A dispatched effect whose outcome is unknown. */
+    uncertain: boolean;
+    /** The executor task once started, and the raw Chrome work it reported (`physical`). */
+    task?: Promise<unknown>; readonly physical: Promise<unknown>[];
+    /** The task has settled (its raw work may still be pending). */
+    done: boolean;
+    /** Resolves once the task and every raw promise it reported have settled; the record is then
+     * dropped from the operation. Never rejects. */
+    settled?: Promise<void>;
+}
 interface Operation {
     owner: OperationOwner; provider: Site; purpose: Purpose; deadline: number; proof: string; peers: Map<Lane, string>;
     state: 'queued' | 'active' | 'cancelling' | 'settling' | 'closed'; controller: AbortController;
     admitted: Promise<void>; leased: boolean; timer: ReturnType<typeof setTimeout>;
     records: Map<string, RecordEntry>; actions: Map<string, {fingerprint: string; reply?: Reply}>;
     handles: Map<string, HandleBinding>; captures: Map<string, CapturedObservationPolicy>;
-    work: Set<Promise<unknown>>; serial: Promise<unknown>;
-    /** Actual credential-submission tasks: owned-tab closure never discharges them (contract 5a). */
-    credentials: Set<Promise<unknown>>;
-    /** Once an action is uncertain: the actual settlement (executor task and raw Chrome work) of
-     * every uncertain action. Later non-local commands wait for it within their own deadline
-     * (the operation fence); never rejects. */
-    uncertain?: Promise<unknown>; cleanup?: Promise<boolean>; attempt?: Promise<boolean>; cleanupComplete: boolean;
-    publicBytes: number; privateBytes: number; captureBytes: number; unknown: boolean; effects: boolean;
+    /** Every started command whose task or raw Chrome work has not settled (contract 5a): the
+     * pending-work registry, the credential-settlement obligation and the uncertain-action fence
+     * are read from here. */
+    commands: Set<CommandState>; serial: Promise<unknown>;
+    cleanup?: Promise<boolean>; attempt?: Promise<boolean>; cleanupComplete: boolean;
+    publicBytes: number; privateBytes: number; captureBytes: number;
+    /** Monotonic until closure: a dispatched effect of this operation is uncertain (every further
+     * effect is refused) / an action-bearing effect was actually dispatched (never rolled back). */
+    unknown: boolean; effects: boolean;
     humanDeadline?: number;
 }
 const operationKey = (owner: OperationOwner) => owner.clientId + ':' + owner.operationId;
@@ -177,27 +205,26 @@ export class ConnectorSessions {
         op.records.set(c.requestId, entry);
         // Contract 5a: ordered logical dispatch per operation. A command starts once every
         // earlier command of this operation has completed, retired (deadline, cancellation)
-        // or yielded while waiting for a per-tab execution fence (an effect then has not been
-        // dispatched); the tail does not join a retired read's raw execution (the pending-work
-        // registry op.work is separate). A dispatched action whose outcome is unknown keeps
-        // its existing operation fence: further effects are refused, and later non-local
-        // commands start only after its actual Chrome work settles (op.uncertain). Every wait
-        // for a turn is bounded by the waiting command's own deadline and the operation
-        // signal: a queued command retires without dispatch.
+        // or yielded while it waits for a fence (a per-tab execution fence, or the settlement
+        // of an uncertain action); the order never joins a retired command's raw execution
+        // (the pending-work registry op.commands is separate). Every wait for a turn is
+        // bounded by the waiting command's own deadline and the operation signal: a queued
+        // command retires without dispatch. Local release/proof take no turn at all: they
+        // wait for no renderer work, pacing or other command.
         const predecessors = selected.serial;
-        const effect = methods[c.method].cancellation === 'effect-unknown-after-dispatch';
-        const local = c.method === 'private.release' || c.method === 'private.prove';
+        const record: CommandState = {method: c.method, effect: methods[c.method].cancellation === 'effect-unknown-after-dispatch',
+            local: c.method === 'private.release' || c.method === 'private.prove', phase: 'queued', uncertain: false, physical: [], done: false};
         let yielded!: () => void;
         const yieldPoint = new Promise<void>(resolve => { yielded = resolve; });
         const run = async (): Promise<Reply> => {
             try {
-                await this.turn(predecessors, validation.deadline, selected.controller.signal);
+                if (!record.local) await this.turn(predecessors, validation.deadline, selected.controller.signal);
                 await selected.admitted;
                 if (selected.controller.signal.aborted) throw new ConnectorError('cancelled');
                 if (c.method === 'operation.open') return successReply(c, {owner: selected.owner, resumeProof: selected.proof, deadline: selected.deadline});
-                // Local release/proof never wait for renderer work; a further effect is refused instead.
-                if (selected.uncertain && !effect && !local) await this.turn(selected.uncertain, validation.deadline, selected.controller.signal);
-                return await this.execute(selected, c, validation.deadline, yielded);
+                // A further effect is refused in execute() instead of waiting.
+                if (!record.local && !record.effect) await this.uncertainFence(selected, record, validation.deadline, yielded);
+                return await this.execute(selected, c, validation.deadline, record, yielded);
             } catch (error) { return errorReply(c, fixedFailure(error)); }
         };
         // Controls/resume bypass this chain so cancellation can abort pending work.
@@ -216,11 +243,34 @@ export class ConnectorSessions {
         });
         entry.pending = delivery;
         // A retired or uncertain result may be returned before browser execution settles.
-        // Physical exclusion stays with the executor's per-tab fences, the settlement registry
-        // (op.work) and the uncertain-action fence (op.uncertain, set before this reply is
-        // delivered); the logical tail only orders command starts.
-        selected.serial = Promise.all([predecessors, Promise.race([delivery, yieldPoint])]).then(() => {}, () => {});
+        // Physical exclusion stays with the executor's per-tab fences and the command records
+        // (op.commands, which also carry the uncertain-action fence); the logical order only
+        // sequences command starts.
+        if (!record.local) selected.serial = Promise.all([predecessors, Promise.race([delivery, yieldPoint])]).then(() => {}, () => {});
         return delivery;
+    }
+    /** The operation fence of an uncertain action (contract 5a): a later non-local command starts
+     * only once the task and every raw Chrome promise of each uncertain action have actually
+     * settled, within its own deadline. It does not hold the dispatch order while it waits, and
+     * it has reached no browser code (a retired effect would be never dispatched). */
+    private async uncertainFence(op: Operation, record: CommandState, deadline: number, yielded: () => void): Promise<void> {
+        for (;;) {
+            const pending = [...op.commands].filter(c => c !== record && c.uncertain && c.settled);
+            if (!pending.length) return;
+            if (record.phase === 'queued') record.phase = 'fenced';
+            yielded();
+            await this.turn(Promise.all(pending.map(c => c.settled)), deadline, op.controller.signal);
+        }
+    }
+    /** Real settlement of a started command: its task, then every raw Chrome promise it reported
+     * (raw work is reported only while the task runs; re-checked after each wait). Never rejects. */
+    private async settlement(record: CommandState): Promise<void> {
+        await Promise.allSettled([record.task]);
+        record.done = true;
+        for (let settled = 0; settled < record.physical.length;) {
+            const batch = record.physical.slice(settled); settled += batch.length;
+            await Promise.allSettled(batch);
+        }
     }
     /** Wait for this command's turn in the operation's logical dispatch order, within its own
      * deadline and the operation signal. */
@@ -250,7 +300,7 @@ export class ConnectorSessions {
         const controller = new AbortController();
         const op: Operation = {owner: {...c.owner}, provider: p.provider, purpose: p.purpose, deadline, proof: randomHex(32), peers: new Map([[peer.lane, peer.id]]),
             state: 'queued', controller, admitted: Promise.resolve(), leased: false, timer: setTimeout(() => { void this.finish(op, Date.now() + bounds.cleanupDefaultMs); }, Math.max(1, deadline - now)),
-            records: new Map(), actions: new Map(), handles: new Map(), captures: new Map(), work: new Set(), credentials: new Set(), serial: Promise.resolve(), cleanupComplete: false, publicBytes: 0, privateBytes: 0, captureBytes: 0, unknown: false, effects: false};
+            records: new Map(), actions: new Map(), handles: new Map(), captures: new Map(), commands: new Set(), serial: Promise.resolve(), cleanupComplete: false, publicBytes: 0, privateBytes: 0, captureBytes: 0, unknown: false, effects: false};
         this.operations.set(operationKey(c.owner), op);
         this.seen.add(operationKey(c.owner));
         const admissionDeadline = Math.min(validation.deadline, now + (p.admissionMs ?? bounds.admissionDefaultMs));
@@ -280,16 +330,15 @@ export class ConnectorSessions {
         }
         for (const child of Object.values(value)) this.assertHandles(op, child, allowRetained);
     }
-    private async execute(op: Operation, c: Command, deadline: number, awaitingFence?: () => void): Promise<Reply> {
+    private async execute(op: Operation, c: Command, deadline: number, record: CommandState, yielded: () => void): Promise<Reply> {
         if (c.method === 'human.wait' || c.method === 'consent.request') {
             op.humanDeadline ??= Math.min(op.deadline, Date.now() + bounds.humanWaitMs);
             deadline = Math.min(deadline, op.humanDeadline);
         }
         if (Date.now() >= deadline) throw new ConnectorError('timeout');
         this.assertHandles(op, c.params, c.method === 'tab.adopt');
-        const effect = methods[c.method].cancellation === 'effect-unknown-after-dispatch';
         const actionId = (c.params as {actionId?: string}).actionId;
-        if (effect && actionId) {
+        if (record.effect && actionId) {
             const prior = op.actions.get(actionId);
             if (prior) {
                 if (prior.fingerprint !== fingerprint(c) || !prior.reply) throw new ConnectorError('effect-unknown');
@@ -297,22 +346,23 @@ export class ConnectorSessions {
             }
         }
         // An uncertain dispatched effect prohibits further effects on every dispatch path.
-        if (effect && op.unknown) throw new ConnectorError('effect-unknown');
+        if (record.effect && op.unknown) throw new ConnectorError('effect-unknown');
         // private.release and private.prove are local (no browser request): they neither wait
         // for nor advance site pacing or cooldown.
-        if (c.method !== 'private.release' && c.method !== 'private.prove') await this.scheduler.beforeRequest(op.provider, deadline, op.controller.signal);
+        if (!record.local) await this.scheduler.beforeRequest(op.provider, deadline, op.controller.signal);
         if (Date.now() >= deadline) throw new ConnectorError('timeout');
         const controller = new AbortController();
         const abort = () => controller.abort(); op.controller.signal.addEventListener('abort', abort, {once: true});
         if (op.controller.signal.aborted) controller.abort();
         if (controller.signal.aborted) throw new ConnectorError('cancelled');
-        const action = effect && actionId ? {fingerprint: fingerprint(c), reply: undefined as Reply | undefined} : undefined;
-        const hadEffects = op.effects;
-        if (action) { op.actions.set(actionId!, action); op.effects = true; }
-        // While this command waits for a per-tab fence it has reached no browser code: retired
-        // there, an effect is a plain timeout/cancellation, not effect-unknown.
-        let fenced = false;
-        const physical: Promise<unknown>[] = [];
+        // The action identity is reserved now (a concurrent repeat is refused) and consumed only
+        // by dispatch; a command retired before it dispatched returns it.
+        const action = record.effect && actionId ? {fingerprint: fingerprint(c), reply: undefined as Reply | undefined} : undefined;
+        if (action) op.actions.set(actionId!, action);
+        // Known effects are recorded by the command's own dispatch, never by a snapshot: a
+        // command retired without dispatch has nothing to roll back.
+        const dispatched = () => { if (record.phase !== 'dispatched') { record.phase = 'dispatched'; if (action) op.effects = true; } };
+        const poison = () => { record.uncertain = true; op.unknown = true; };
         let timer: ReturnType<typeof setTimeout> | undefined;
         let stop = () => {};
         const interruption = new Promise<never>((_, reject) => {
@@ -325,10 +375,12 @@ export class ConnectorSessions {
         const retired = (): ConnectorError | undefined => controller.signal.aborted || op.state !== 'active' ? new ConnectorError('cancelled') : Date.now() >= deadline ? new ConnectorError('timeout') : undefined;
         const task = Promise.resolve().then(() => this.executor.execute(c, {
             owner: {...op.owner}, provider: op.provider, deadline, signal: controller.signal,
-            awaitingFence: () => { fenced = true; awaitingFence?.(); },
+            // A fence wait releases this command's turn in the dispatch order; before any
+            // dispatch it also records that nothing has reached Chrome.
+            awaitingFence: () => { if (record.phase === 'queued') record.phase = 'fenced'; yielded(); },
             // Synchronous at the fence's end; the run starts only if the command is still live.
-            admitted: () => { fenced = false; },
-            physical: pending => { physical.push(pending); void Promise.resolve(pending).catch(() => {}); },
+            admitted: dispatched,
+            physical: pending => { dispatched(); record.physical.push(pending); void Promise.resolve(pending).catch(() => {}); },
             uncertain: () => op.unknown,
             bindHandle: binding => {
                 const refusal = retired(); if (refusal) throw refusal;
@@ -354,31 +406,31 @@ export class ConnectorSessions {
             if (c.method === 'private.release' && outputSchemas['private.release'].check(result)) op.handles.delete((c.params as Params<'private.release'>).result.id);
             return result;
         });
-        op.work.add(task); void task.finally(() => op.work.delete(task)).catch(() => {});
-        if (c.method === 'credentials.submit') { op.credentials.add(task); void task.finally(() => op.credentials.delete(task)).catch(() => {}); }
-        const poison = () => { op.unknown = true; op.uncertain = Promise.allSettled([op.uncertain, task, ...physical]); };
+        record.task = task; op.commands.add(record);
+        record.settled = this.settlement(record).then(() => { op.commands.delete(record); });
         try {
             const result = await Promise.race([task, interruption]);
             // A delayed timer never permits late success: retire it here, and abort its signal
             // so the executor discards anything the late completion had accepted.
             if (controller.signal.aborted || Date.now() >= deadline) {
-                const cancelled = op.controller.signal.aborted;
                 controller.abort();
-                throw new ConnectorError(effect ? 'effect-unknown' : cancelled ? 'cancelled' : 'timeout');
+                throw new ConnectorError(op.controller.signal.aborted ? 'cancelled' : 'timeout');
             }
             let reply = successReply(c, result);
-            if (!replyMatchesCommand(reply, c, op.captures.get((c.params as {result?: Handle}).result?.id ?? ''))) reply = errorReply(c, effect ? 'effect-unknown' : jsonBytes(reply) > methods[c.method].maxOutputBytes ? 'oversized' : 'invalid-result');
+            if (!replyMatchesCommand(reply, c, op.captures.get((c.params as {result?: Handle}).result?.id ?? ''))) reply = errorReply(c, record.effect ? 'effect-unknown' : jsonBytes(reply) > methods[c.method].maxOutputBytes ? 'oversized' : 'invalid-result');
             if (action) { action.reply = reply; if (!reply.ok && reply.error.code === 'effect-unknown') poison(); }
             return reply;
         } catch (error) {
-            if (effect && fenced) {
-                // Never dispatched: the action identity is not consumed and nothing is uncertain.
-                controller.abort();
-                if (action && op.actions.get(actionId!) === action) op.actions.delete(actionId!);
-                op.effects = hadEffects;
-                throw new ConnectorError(op.controller.signal.aborted ? 'cancelled' : 'timeout');
+            if (record.effect) {
+                if (record.phase === 'fenced') {
+                    // Positively never dispatched (it only ever waited for a fence): the action
+                    // identity is returned and nothing is uncertain.
+                    controller.abort();
+                    if (action && op.actions.get(actionId!) === action) op.actions.delete(actionId!);
+                    throw new ConnectorError(op.controller.signal.aborted ? 'cancelled' : 'timeout');
+                }
+                poison(); if (action) action.reply = errorReply(c, 'effect-unknown'); throw new ConnectorError('effect-unknown');
             }
-            if (effect) { poison(); if (action) action.reply = errorReply(c, 'effect-unknown'); throw new ConnectorError('effect-unknown'); }
             throw error;
         } finally {
             clearTimeout(timer); controller.signal.removeEventListener('abort', stop); op.controller.signal.removeEventListener('abort', abort);
@@ -419,12 +471,12 @@ export class ConnectorSessions {
             // and N2 `end` can still close the owned tabs (what ends a held injection). Settle
             // alone decides whether physical execution is confirmed ended.
             op.state = 'settling';
-            await this.settledBy([...op.work], Date.now() + Math.floor(Math.max(0, deadline - Date.now()) / 4));
+            await this.settledBy([...op.commands].flatMap(command => command.task ? [command.task] : []), Date.now() + Math.floor(Math.max(0, deadline - Date.now()) / 4));
             if (!await this.executor.settle({...op.owner}, deadline)) return false;
             // Credential delivery needs actual settlement of its submission task (already given
             // the bounded in-flight wait above): owned-tab closure, which may have discharged the
             // primitive fences, cannot erase it. A later cleanup attempt confirms once it settles.
-            if (op.credentials.size) return false;
+            if ([...op.commands].some(command => command.method === 'credentials.submit' && !command.done)) return false;
             if (op.leased) await this.scheduler.release(op.owner, op.provider);
             return true;
         })().catch(() => false).then(complete => {

@@ -95,9 +95,18 @@ the injection actually settles, and a capture whose
 request is retired before N1 accepts the reply is discarded by its owner.
 Settlement injections (observer stop, document release, the replacement probe)
 join the same per-tab tracking and never start beside an unsettled injection.
-So does N2's `tab.retain` provenance pin: the composed executor runs `tab.retain`
-inside N3's per-tab fence (`fenced`), and every lifecycle probe injection is
-registered with that tracking (`probeInjected` → `trackInjection`).
+So do N2's probe injections: the composed executor runs `tab.retain` inside N3's
+per-tab fence (`fenced`, taken before N2's serialized ledger transaction), and
+every lifecycle probe is admitted through `injectProbe` → `injectLifecycle` as
+the requesting command's own work. Inside a fence that command holds the probe is
+tracked; elsewhere it may start only on an unfenced tab, because a probe running
+inside the ledger transaction cannot wait without stalling every other lifecycle
+step: a fenced tab refuses it and N2 reports the anchor unresolved, so a second
+cross-epoch recovery never overlaps a held one. A recovery probe into a tab the
+operation does not own is held as foreign: closure of the operation's own tabs
+does not end it, so only its actual settlement discharges the fence
+(`confirmClosedTabs` returns false until then). An uncertain action refuses every
+further effect; a read waits for the action's actual settlement and then runs.
 `settle` waits for those injections, stops observers and
 releases isolated document state, including on retained IHG anchors. The composed
 executor must also call N2 `end` with the same absolute cleanup deadline before

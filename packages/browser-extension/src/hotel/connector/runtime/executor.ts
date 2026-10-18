@@ -31,6 +31,7 @@ import type {ExecutionContext, PrimitiveExecutor} from '../transport/session.js'
 import {ConnectorError} from '../transport/wire.js';
 import {HotelTabLifecycle} from '../../tab-lifecycle.js';
 import {LifecycleDeadline} from '../../tab-lifecycle-deadline.js';
+import {sameTabOwner} from '../../owned-tab-ledger.js';
 import type {HotelBrowserApi} from '../../runtime.js';
 import type {RuntimeApi} from './api.js';
 import {requestConsent} from './consent.js';
@@ -57,16 +58,29 @@ export class ComposedExecutor implements PrimitiveExecutor {
     private readonly registered = new Set<string>();
     /** Per owned tab: the document handle last seen while Chrome reported the tab complete. */
     private readonly settled = new Map<string, string>();
+    /** The command behind each lifecycle deadline this executor hands to N2, so a probe N2
+     * injects under it is admitted, tracked and settled as that command's work (contract 5a). */
+    private readonly commands = new WeakMap<LifecycleDeadline, ExecutionContext>();
     constructor(private readonly api: RuntimeApi, readonly lifecycle: HotelTabLifecycle, injections?: PrimitiveInjections) {
         const browser = api as unknown as HotelBrowserApi;
         this.primitives = new HotelPrimitives(browser, {
             resolve: (owner, handle, deadline) => lifecycle.resolve(this.ledgerOwner(owner), handle, deadline),
             navigateRegistered: (owner, handle, target, dispatch, deadline) => lifecycle.navigateRegistered(this.ledgerOwner(owner), handle, target, dispatch, deadline),
         }, [...primitiveCapabilities, ...extendedCapabilities], injections);
-        // Contract 5a: every lifecycle probe injection joins N3's per-tab physical tracking.
-        lifecycle.probeInjected = (tabId, pending) => this.primitives.trackInjection(tabId, pending);
+        // Contract 5a: every lifecycle probe injection is admitted through N3's per-tab physical
+        // fence and tracking, owned by the command that asked for it (a recovery probe into a
+        // tab the operation does not yet own is settled by that operation, never by closure).
+        lifecycle.injectProbe = (tabId, deadline, start) => {
+            const context = this.commands.get(deadline);
+            return this.primitives.injectLifecycle(tabId, context, !!context && this.ownsTab(context, tabId), start);
+        };
         this.channel = new HotelCredentialChannel(connectorIdentityStore(api.storage.local), new HotelFixedSubmission(browser, this.primitives));
         this.capabilities = [...new Set([...this.primitives.capabilities, ...this.channel.capabilities, ...composedMethods.map(method => methods[method].capability)])];
+    }
+    /** Whether the ledger currently records `tabId` as an open owned tab of this command's operation. */
+    private ownsTab(context: ExecutionContext, tabId: number): boolean {
+        try { const parent = this.lifecycle.ledger.parent(tabId); return !!parent && sameTabOwner(parent.owner, this.ledgerOwner(context.owner)); }
+        catch { return false; }
     }
     /** The N2 ledger owner of an N1 owner: same client and operation, ledger epoch. */
     ledgerOwner(owner: OperationOwner): OperationOwner {
@@ -77,12 +91,17 @@ export class ComposedExecutor implements PrimitiveExecutor {
     async execute(command: Command, context: ExecutionContext): Promise<unknown> {
         try {
             const owner = this.ledgerOwner(context.owner), deadline = new LifecycleDeadline(context.deadline, context.signal);
+            this.commands.set(deadline, context);
             const key = ownerKey(context.owner);
             if (!this.registered.has(key)) { await this.lifecycle.register(owner, context.provider, deadline); this.registered.add(key); }
             switch (command.method) {
                 case 'credentials.submit': return await this.channel.execute(command, context);
                 case 'tab.create': return await this.observed(command.method, context, () => this.lifecycle.create(owner, command.params as Params<'tab.create'>, deadline));
-                case 'tab.navigate': return await this.observed(command.method, context, () => this.lifecycle.navigate(owner, command.params as Params<'tab.navigate'>, deadline));
+                // Contract 5a: the navigation reaches Chrome in its lifecycle step, behind no fence.
+                // It is dispatched from here on; a later wait of its optional attachment for a
+                // fenced tab never relabels it as never dispatched.
+                case 'tab.navigate': context.admitted?.();
+                    return await this.observed(command.method, context, () => this.lifecycle.navigate(owner, command.params as Params<'tab.navigate'>, deadline));
                 case 'tab.state': return await this.observed(command.method, context, () => this.lifecycle.state(owner, (command.params as Params<'tab.state'>).tab, deadline));
                 case 'tab.wait': {
                     // Lifecycle polling; an interactive wait attaches (serialized, never overlapping)
@@ -189,7 +208,9 @@ export class ComposedExecutor implements PrimitiveExecutor {
                 closed = tabs && !primitives && await this.lifecycle.allClosed(ledgerOwner, new LifecycleDeadline(deadline));
             } catch { tabs = false; }
         }
-        if (!primitives && closed) { this.primitives.confirmClosedTabs(owner); primitives = true; }
+        // Closure of the operation's own tabs discharges its primitive state unless it still has an
+        // injection pending into a tab it never owned (a recovery probe): that one must settle.
+        if (!primitives && closed) primitives = this.primitives.confirmClosedTabs(owner);
         if (tabs && primitives) { this.registered.delete(key); for (const tab of [...this.settled.keys()]) if (tab.startsWith(key + ':')) this.settled.delete(tab); }
         return primitives && credentials && tabs;
     }

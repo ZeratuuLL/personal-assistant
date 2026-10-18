@@ -136,6 +136,14 @@ export class HotelPrimitives implements PrimitiveExecutor {
     private readonly inflight = new Map<number, Set<Promise<unknown>>>();
     /** Per operation, every tab it injected into: settle waits for those injections too. */
     private readonly touched = new Map<string, Set<number>>();
+    /** Tabs whose execution fence a command currently holds (`fenced`), by the command's signal,
+     * which every copy of its context shares: a lifecycle probe of that command joins the held
+     * fence instead of waiting for itself. */
+    private readonly holding = new WeakMap<AbortSignal, Set<number>>();
+    /** Per operation, its pending injections into tabs it did not own when they started (a
+     * cross-epoch anchor recovery probe): N2's confirmed closure of the operation's own tabs
+     * never ends them, so only their actual settlement discharges the fence. */
+    private readonly foreign = new Map<string, Set<Promise<unknown>>>();
     constructor(private readonly api: HotelBrowserApi, private readonly tabs: Pick<HotelTabLifecycle, 'resolve'> & Partial<Pick<HotelTabLifecycle, 'navigateRegistered'>>,
         capabilities: readonly string[] = primitiveCapabilities, private readonly injections: PrimitiveInjections = packagedInjections()) {
         for (const kind of ['document', 'capture', 'network'] as const) for (const provider of providers) if (typeof injections[kind]?.[provider] !== 'function') throw new TypeError(`missing ${kind} injection`);
@@ -299,20 +307,43 @@ export class HotelPrimitives implements PrimitiveExecutor {
     }
     /** Contract 5a: an N2 lifecycle step that injects into an owned tab (tab.retain's provenance
      * pin) runs inside this tab's execution fence: after every earlier tracked injection on it
-     * has settled, with its own waits bounded by the command. Its raw probe injections are
-     * registered through `trackInjection`, so later injections wait for them too. */
+     * has settled, with its own waits bounded by the command and taken before N2's serialized
+     * ledger transaction. Its probe injections then join the held fence (`injectLifecycle`). */
     async fenced<T>(tab: Handle & {kind: 'tab'}, context: ExecutionContext, run: () => Promise<T>): Promise<T> {
         const tabId = await this.tabs.resolve(context.owner, tab, new LifecycleDeadline(context.deadline, context.signal));
         this.touch(context.owner, tabId);
-        return bounded(this.serial(tabId, run, context), context.deadline, context.signal);
+        return bounded(this.serial(tabId, async () => {
+            const held = this.holding.get(context.signal) ?? new Set<number>();
+            held.add(tabId); this.holding.set(context.signal, held);
+            try { return await run(); } finally { held.delete(tabId); }
+        }, context), context.deadline, context.signal);
     }
-    /** Trusted composition hook: a raw lifecycle injection joins this tab's in-flight set. */
-    trackInjection(tabId: number, pending: Promise<unknown>): void { this.track(tabId, pending); }
+    /** Trusted composition hook for a raw N2 probe injection (contract 5a). Inside a fence the
+     * command already holds (`fenced`) the injection is only tracked. Otherwise it may start only
+     * on an unfenced tab: it runs inside N2's serialized ledger transaction, where waiting for the
+     * fence would stall every other lifecycle step, so a fenced tab refuses it (N2 reports the
+     * anchor unresolved; nothing overlaps the pending injection). Every admitted injection joins
+     * the tab's in-flight set and the operation's settlement; one into a tab the operation does
+     * not own (`owned` false) is also held as foreign until it actually settles. */
+    async injectLifecycle<T>(tabId: number, context: ExecutionContext | undefined, owned: boolean, start: () => Promise<T>): Promise<T> {
+        if (context) { checkDeadline(context.deadline, context.signal); this.touch(context.owner, tabId); }
+        const holding = !!context && !!this.holding.get(context.signal)?.has(tabId);
+        if (!holding && (this.queues.has(tabId) || this.inflight.get(tabId)?.size)) throw new PrimitiveError('timeout');
+        const pending = this.track(tabId, start(), context);
+        if (context && !owned) {
+            const key = ownerKey(context.owner), set = this.foreign.get(key) ?? new Set<Promise<unknown>>();
+            set.add(pending); this.foreign.set(key, set);
+            void pending.finally(() => { set.delete(pending); if (!set.size && this.foreign.get(key) === set) this.foreign.delete(key); }).catch(() => {});
+        }
+        return pending;
+    }
     /** Fixed credential mechanics share N3's tab queue and exact Chrome document.
-     * Only connector-owned N5 code receives this port; it is never a wire API. */
+     * Only connector-owned N5 code receives this port; it is never a wire API. The wait for
+     * the tab's fence is the command's own (contract 5a): it yields the operation's dispatch
+     * order, ends at the submission's deadline, and reaches no browser code before admission. */
     credentialDocument<T>(handle: Handle, context: ExecutionContext, run: (document: {tabId: number; chromeDocument: string; href: string}) => Promise<T>): Promise<T> {
         const binding = this.document(handle, context);
-        return this.serial(binding.tabId, async () => { await this.current(binding, context); return run({...binding}); });
+        return this.serial(binding.tabId, async () => { await this.current(binding, context); return run({...binding}); }, context);
     }
     private document(handle: Handle, context: ExecutionContext): DocumentBinding {
         const binding = this.documents.get(handle.id);
@@ -401,7 +432,9 @@ export class HotelPrimitives implements PrimitiveExecutor {
                 frame.document = binding.handle.id;
                 const execution = this.serial(binding.tabId, async () => {
                     checkDeadline(context.deadline, context.signal);
-                    if (op.unknown || methods[command.method].cancellation === 'effect-unknown-after-dispatch' && context.uncertain?.()) throw new PrimitiveError('effect-unknown');
+                    // Contract 5a: an uncertain action refuses every further effect; a read waits for
+                    // the action's actual settlement (N1's operation fence, this tab's fence) and then runs.
+                    if (methods[command.method].cancellation === 'effect-unknown-after-dispatch' && (op.unknown || context.uncertain?.())) throw new PrimitiveError('effect-unknown');
                     // Replays return the original acknowledgment even though the
                     // successful effect necessarily invalidated its source pin.
                     if (command.method === 'url.navigate') {
@@ -757,12 +790,16 @@ export class HotelPrimitives implements PrimitiveExecutor {
         return reply.result;
     }
     /** Trusted composition hook, only after N2.end has confirmed closure of all
-     * uncertain owned tabs. Never exposed as an ordinary command. */
-    confirmClosedTabs(owner: OperationOwner): void {
+     * uncertain owned tabs. Never exposed as an ordinary command. False (nothing discarded)
+     * while an injection into a tab the operation never owned is still pending: closing the
+     * operation's own tabs did not end it, so only its actual settlement discharges the fence. */
+    confirmClosedTabs(owner: OperationOwner): boolean {
         const key = ownerKey(owner);
+        if (this.foreign.get(key)?.size) return false;
         for (const [id, binding] of this.documents) if (ownerKey(binding.owner) === key) this.documents.delete(id);
         for (const [id, observer] of this.observers) if (ownerKey(observer.owner) === key) this.observers.delete(id);
         this.operations.delete(key); this.touched.delete(key); this.refusals.release(key);
+        return true;
     }
     /** Primitive cleanup only. The composed executor must ALSO await N2.end with
      * this same absolute deadline before releasing N1's site lease. */
