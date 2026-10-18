@@ -14,10 +14,17 @@ git switch -c topic-name
 ```
 
 ```bash
-integration_dir=$(mktemp -d "${TMPDIR:-/tmp}/assistant-worktree.XXXXXX")
+main_checkout=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")
+cd "$main_checkout"
+integration_dir=".dev/worktrees/topic-name"
+mkdir -p "$(dirname "$integration_dir")"
 git worktree add -b topic-name "$integration_dir"
 cd "$integration_dir"
 ```
+
+The second form resolves the main checkout even when run from a linked worktree.
+Keep integration and subtask worktrees together under its ignored `.dev/worktrees/`
+folder rather than nesting subtask checkouts inside an integration worktree.
 
 For hard work, the orchestrator uses the second form to create the feature branch
 and its disposable integration worktree. Record that path. For each DAG node,
@@ -70,13 +77,18 @@ reassign the node or review to a fresh worker.
 
 ## Planning and review sessions
 
-Create a private run directory. Keep its path, session IDs, workspace, role,
+Create a private run directory, replacing `task-name` and `review-1` with names
+for this task and review run. Keep its path, session IDs, workspace, role,
 permissions, requested/observed model and effort, and latest result in a local
 session note. Raw prompts and outputs stay outside Git; unreported metadata is unknown.
+Run these examples from the active development checkout's root. Keep credentials,
+authenticated state, and private user data out of development records.
 
 ```bash
 umask 077
-dev_run_dir=$(mktemp -d "${TMPDIR:-/tmp}/assistant-dev.XXXXXX")
+dev_run_dir=".dev/task-name/review-1"
+mkdir -p "$(dirname "$dev_run_dir")"
+mkdir "$dev_run_dir"
 ```
 
 Write `brief.md` in that directory before running a session:
@@ -111,7 +123,7 @@ claude -p --model opus --effort high --permission-mode plan \
 
 Claude uses native Plan mode. `codex exec` has no Plan-mode flag: its fallback is
 the read-only sandbox plus the planning-only brief. Implementation is assigned to
-workers in the temporary worktree after the plan and DAG are current.
+workers in the integration worktree after the plan and DAG are current.
 
 Save the returned IDs, including after a failed run:
 
@@ -221,11 +233,14 @@ a user decision, not an automatic recovery step.
 
 ## Fresh E2E task
 
-Create a new private run directory, even in the same shell:
+From the active development checkout's root, create a new private run directory,
+even in the same shell:
 
 ```bash
 umask 077
-dev_run_dir=$(mktemp -d "${TMPDIR:-/tmp}/assistant-e2e.XXXXXX")
+dev_run_dir=".dev/task-name/e2e-1"
+mkdir -p "$(dirname "$dev_run_dir")"
+mkdir "$dev_run_dir"
 ```
 
 Write `task.md` there containing only the realistic user request: no implementation
@@ -246,10 +261,9 @@ jq -r 'select(.type == "thread.started") | .thread_id' \
 Run the equivalent independent Claude task, adding only the narrowly scoped
 `--allowedTools` required by that realistic task. When launching below the
 repository root, add the root explicitly so Claude can complete repository-wide
-edits. Also add the existing private run directory so prompts, reviewer packets,
-session notes, and raw outputs stay outside the checkout. If the task must invoke a
-reviewer, allow the commands needed to create a restricted subdirectory there and
-start that reviewer; do not fall back to ignored `.dev/` for private session data.
+edits. Keep prompts, reviewer packets, session notes, and raw outputs in the
+ignored development run directory. If the task must invoke a reviewer, allow the
+commands needed to create a restricted subdirectory there and start that reviewer.
 The standalone command is preferred. From an Opus orchestrator session, pass the
 unchanged realistic request to a fresh, non-fork, foreground Sonnet or Opus worker
 and apply the same acceptance checks; do not add implementation hints to make it
