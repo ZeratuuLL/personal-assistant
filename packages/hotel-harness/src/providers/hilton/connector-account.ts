@@ -302,7 +302,8 @@ export class HiltonAccountDriver implements AccountDriver {
             const tab = await openTab();
             this.note(trace => trace.enter('credential-form'));
             let previous: string | undefined;
-            for (;;) {
+            // One sample of the sign-in tab, then the 750 ms gap before the next.
+            const sample = async (): Promise<(Handle & {kind: 'document'}) | undefined> => {
                 let state: TabState | undefined;
                 try { state = await op.call('tab.wait', {tab, ready: 'interactive', pollMs: 500}); }
                 catch (error) { if (!transient(error, op)) throw error; }
@@ -328,6 +329,13 @@ export class HiltonAccountDriver implements AccountDriver {
                     previous = shape === 'combined' ? state.document.id : undefined;
                 } else { if (previous !== undefined) op.page.restrict(); previous = undefined; }
                 await this.hold(op, 750);
+                return undefined;
+            };
+            // After a counted combined-form candidate, the guard keeps the saved veto whenever any
+            // observation of the next sample does not confirm that same document.
+            for (;;) {
+                const document = previous === undefined ? await sample() : await op.page.counted({id: previous}, sample);
+                if (document) return document;
             }
         }, true);
     }
@@ -393,7 +401,8 @@ export class HiltonAccountDriver implements AccountDriver {
     }
     private async release(op: HiltonOperation, page: PageGuard, results: PrivateResult[], outcomes: InspectionOutcomes): Promise<void> {
         for (const result of results.splice(0)) {
-            try { await op.call('private.release', {result}); }
+            // Through the step's seam: the attempt is awaited by the step and its failure recorded there too.
+            try { await page.call(op, 'private.release', {result}); }
             catch (error) {
                 this.note(trace => { trace.call('private.release'); trace.failed(error); });
                 outcomes.cleanup(error);

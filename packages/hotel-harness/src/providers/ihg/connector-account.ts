@@ -77,6 +77,9 @@ export interface IhgAccountOptions {
 }
 type Inspected = {state: IhgInspection; document?: DocumentHandle};
 const isStop = (state: IhgInspection) => !['pending', 'signed-out', 'authenticated'].includes(state.state);
+/** The outcomes a proof completes its step for: a candidate for the policy, or the challenge as a
+ * completed human-required outcome. Other stops are terminal failures and need no completion. */
+const completes = (state: IhgInspection) => state.state === 'authenticated' || state.state === 'signed-out' || state.state === 'access-denied' && state.stage === 'ihg-human-verification';
 /** A classified stop as the proof's terminal error. */
 const stopError = (state: IhgInspection): HotelError => {
     const stage = 'stage' in state ? state.stage : undefined, step = 'ihg-account' + (stage ? '-' + stage : '');
@@ -256,9 +259,10 @@ export class IhgAccountDriver implements AccountDriver {
     }
     /** One inspection that releases every account read it received once it is classified
      * (the paired negative check included): classification is the last consumer. When `final`
-     * selects the classification as the step's result, the page step is completed before that
-     * mandatory release. A release failure ends the proof; when the inspection itself failed, its
-     * own error is kept. */
+     * selects a completed outcome (a candidate, or the challenge as a completed human-required
+     * outcome) as the step's result, the page step is completed before that mandatory release;
+     * other stops are terminal failures and need no completion. A release failure ends the proof;
+     * when the inspection itself failed, its own error is kept. */
     private async inspect(op: IhgOperation, page: PageGuard, salt: string, final: (state: IhgInspection) => boolean): Promise<Inspected> {
         const delivered: Observation['result'][] = [];
         // Every delivered capture gets its release attempt, even after another one failed; the first
@@ -271,7 +275,7 @@ export class IhgAccountDriver implements AccountDriver {
         let inspected: Inspected;
         try {
             inspected = await this.classify(op, page, salt, delivered);
-            if (final(inspected.state)) page.complete();
+            if (final(inspected.state) && completes(inspected.state)) page.complete();
         }
         catch (error) { await release().catch(() => undefined); throw error; }
         try { await release(); } catch (error) { page.cleanupFailed(error); throw error; }
@@ -279,35 +283,35 @@ export class IhgAccountDriver implements AccountDriver {
     }
     /** ihgAccountPage + the pin continuity around it. A signed-out answer counts only if a
      * second read, 1.5 s later in the same document, gives the same reason (no UID compared). Each
-     * observed stop is kept before any continuity check; a counted candidate that loses continuity
-     * or meets a contradictory sample sets the saved veto (contract 4b). */
+     * observed stop is kept before any continuity check. From the first classified read on, whether
+     * authenticated or signed-out, the read is a counted candidate under the guard (contract 4b): a
+     * sample that does not confirm its document, a refused read or a contradictory second read keeps
+     * the saved veto, and so does any failure while it is unconfirmed. */
     private async classify(op: IhgOperation, page: PageGuard, salt: string, delivered: Observation['result'][]): Promise<Inspected> {
         const changed = pending('document-changing');
-        // From the first signed-out read on, the read is a counted candidate: losing its continuity,
-        // a failed continuity check or a contradictory second read keeps the saved veto.
-        let candidate = false;
-        const lost = (state: IhgInspection): Inspected => { if (candidate) page.restrict(); return {state}; };
         try {
             const first = await tabReady(op, this.tab!, 'interactive');
             if (!first.document || first.ready === 'loading' || first.ready === 'unavailable') return {state: changed};
             const document = first.document, read = async () => { const observation = await op.call('sdk.read', {document, operation: 'ihg.account', salt}); delivered.push(observation.result); return interpretAccount(observation); };
             const one = await read();
             if (isStop(one)) { page.restrict(); return {state: one, document}; }
-            if (one.state !== 'pending') page.usable();
-            candidate = one.state === 'signed-out';
-            if (await this.sample(op, document) === 'changed') return lost(changed);
-            if (one.state !== 'signed-out') return {state: one, document};
-            const unconfirmed = pending('ihg-signed-out-unconfirmed');
-            await page.hold(1500, (wait, signal) => this.sleep(wait, signal), op.signal);
-            if (await this.sample(op, document) === 'changed') return lost(unconfirmed);
-            const two = await read();
-            if (isStop(two)) { page.restrict(); return {state: two, document}; }
-            if (await this.sample(op, document) === 'changed') return lost(unconfirmed);
-            if (two.state === 'signed-out' && two.stage === one.stage) return {state: two, document};
-            page.restrict();
-            return {state: two.state === 'pending' || two.state === 'signed-out' ? unconfirmed : two, document};
+            // Ordinary loading before a candidate exists: a changed sample is no restriction.
+            if (one.state === 'pending') return await this.sample(op, document) === 'changed' ? {state: changed} : {state: one, document};
+            page.usable();
+            return await page.counted(document, async (): Promise<Inspected> => {
+                if (await this.sample(op, document) === 'changed') return {state: changed};
+                if (one.state === 'authenticated') return {state: one, document};
+                const unconfirmed = pending('ihg-signed-out-unconfirmed');
+                await page.hold(1500, (wait, signal) => this.sleep(wait, signal), op.signal);
+                if (await this.sample(op, document) === 'changed') return {state: unconfirmed};
+                const two = await read();
+                if (isStop(two)) { page.restrict(); return {state: two, document}; }
+                if (await this.sample(op, document) === 'changed') return {state: unconfirmed};
+                if (two.state === 'signed-out' && two.stage === one.stage) return {state: two, document};
+                page.restrict();
+                return {state: two.state === 'pending' || two.state === 'signed-out' ? unconfirmed : two, document};
+            });
         } catch (error) {
-            if (candidate) page.restrict();
             if (!(error instanceof ConnectorError)) throw error;
             if (error.code === 'unauthorized-origin') throw new HotelError('SITE_CHANGED', 'ihg-account-origin-mismatch');
             if (['document-changed', 'stale-handle', 'node-replaced'].includes(error.code)) return {state: changed};

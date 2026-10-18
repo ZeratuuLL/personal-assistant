@@ -163,6 +163,10 @@ export class LocalHotelOperation {
     }
     private async bounded<T>(work: () => Promise<T>, end = this.deadline): Promise<T> {
         this.check();
+        // Contract 4b: nothing starts at or after the fixed end a caller passed. A continuation held
+        // before dispatch (for example in the pre-call revalidation) finds the end passed and never
+        // dispatches; the operation itself stays live.
+        if (end < this.deadline && Date.now() >= end) throw new ConnectorError('timeout');
         let timer: ReturnType<typeof setTimeout> | undefined, abort: () => void = () => {};
         try {
             return await Promise.race([work(), new Promise<never>((_resolve, reject) => {
@@ -206,7 +210,12 @@ export class LocalHotelOperation {
         this.issued++;
         const {end, ...rest} = options;
         if (end !== undefined && !Number.isSafeInteger(end)) throw new ConnectorError('invalid-input');
-        return this.remote(method, () => this.client.call(end === undefined ? this.referenceValue : {owner: this.referenceValue.owner, deadline: Math.min(end, this.referenceValue.deadline)}, method, params, rest));
+        return this.remote(method, () => {
+            // Checked at the dispatch point itself, after the pre-call revalidation: a continuation held
+            // there finds the end passed and dispatches nothing (contract 4b: no late action).
+            if (end !== undefined && Date.now() >= end) throw new ConnectorError('timeout');
+            return this.client.call(end === undefined ? this.referenceValue : {owner: this.referenceValue.owner, deadline: Math.min(end, this.referenceValue.deadline)}, method, params, rest);
+        });
     }
     async waitForHuman(tab: Params<'human.wait'>['tab']): Promise<void> {
         if (this.purpose === 'search') throw new ConnectorError('unauthorized-action');
@@ -256,7 +265,8 @@ export class LocalHotelOperation {
             this.check();
             // `end`: the credential-preparation page end (contract 4b); queue expiry before reservation stops here.
             this.permit = await admitCredentialDelivery(this.discovery.credentialPort, {owner: this, deadline: Math.min(end, this.deadline), signal: this.signal});
-            try {await this.revalidateNow();}
+            // The permit's required validation shares that end: a held or late validation never admits.
+            try {await this.bounded(() => this.revalidateNow(), end);}
             catch (error) {this.releaseCredential(); throw error;}
         });
     }

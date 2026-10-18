@@ -97,16 +97,34 @@ and sets the saved veto when an evidence read is rejected, or when a timely resu
 restrictive page fact (a challenge or refusal, including Hilton's restrictive `login.shape` and
 Marriott's challenge/denial/lock/rate-limit notice), at that member's own boundary, before any
 sibling is joined or a provider catch runs. Providers still classify such a fact as a stop, never as
-absence. Other asynchronous operation methods (for example IHG anchor adoption) are bounded by the
-same end through `bind`/`bounded`. Cleanup methods keep their own bounds. Credential preparation ends
-with a final prepared-context validation under the admitted permit (`CredentialRecovery.validate`:
-the prepared document is still the tab's current exact document) before reservation; a counted
-form candidate that is lost or contradicted during preparation keeps the veto. The provider completes the step explicitly (`complete()`) after its evidence
+absence. The seam enforces four further rules so no provider path can relax them. A required read
+(an evidence read, `tab.state` or `tab.wait`) refused for a terminal reason (network, authority,
+ownership, access, effect uncertainty, cleanup, cancellation or the operation's own end) forbids
+completing the step: it stops with that failure, never a completed unknown or a human-selection
+authority (Marriott's `fetch` also throws `NETWORK_ERROR` itself). A counted candidate is declared
+with `counted(document, work)` (IHG's first classified account read, authenticated or signed-out;
+the first ready sign-in form of Hilton and Marriott credential preparation): while `work` runs,
+every tab observation must show that document at interactive-or-better readiness and no read may be
+refused for a changed context, or the saved veto is set at the seam, whatever the provider's own
+polling or classification later makes of the sample. Cleanup methods keep their own bounds, but a
+cleanup call that fails through the seam is recorded on the guard and the step awaits the attempts
+it started, so a swallowed release failure still blocks publication. The step's outer work retires
+at the fixed end or on a stop whatever it awaits (`withPage` runs it under `retire`): its guarded
+calls are halted, it is given a macrotask to unwind to its mandatory releases, those are awaited,
+and the guard's first cause is reported; a continuation held elsewhere settles inertly. Other
+asynchronous operation methods (for example IHG anchor adoption) run on the bound view after guard
+admission (`bind`), so their own calls pass the seam too, and `LocalHotelOperation.call` checks the
+end again at its dispatch point, after the pre-call revalidation: nothing dispatches after the end.
+The policy's own pre-call state revalidation runs inside the step, and credential admission's
+post-permit validation is bounded by the preparation end (`admitCredential(end)`). Credential
+preparation ends with a final prepared-context validation under the admitted permit
+(`CredentialRecovery.validate`: the prepared document is still the tab's current exact document)
+before reservation. The provider completes the step explicitly (`complete()`) after its evidence
 and before its mandatory capture release; a return without completion is not accepted, and a
 recorded release failure supersedes the result. At the end unresolved work is `HOTEL_PAGE_TIMEOUT`
 with step `page-<kind>-<phase>-timeout` (`load`, `usable` or `evidence`), which selects neither
 recovery layer; a stop the provider classified from results received before the end stays the
-reported cause. Automated account waits use interactive-or-better documents and never request
+reported cause (`classified`). Automated account waits use interactive-or-better documents and never request
 Chrome `complete`; providers keep their own stability gaps, exact-document and continuity checks.
 Closed, value-free page records (kind, outcome, durations, target miss, replacements) are kept in
 memory for the failure diagnostic only. Native dispatch, receipt handling, the human window and
@@ -176,7 +194,7 @@ Integration points:
 Run the synthetic policy, locking, deadline, page-step and receipt tests with:
 
 ```bash
-node --import tsx --test packages/hotel-harness/test/connector-operation.test.ts packages/hotel-harness/test/connector-recovery.test.ts packages/hotel-harness/test/connector-credential-admission.test.ts packages/hotel-harness/test/connector-page-budget.test.ts packages/hotel-harness/test/connector-page-authentication.test.ts
+node --import tsx --test packages/hotel-harness/test/connector-operation.test.ts packages/hotel-harness/test/connector-recovery.test.ts packages/hotel-harness/test/connector-credential-admission.test.ts packages/hotel-harness/test/connector-page-budget.test.ts packages/hotel-harness/test/connector-page-authentication.test.ts packages/hotel-harness/test/connector-page-review.test.ts packages/hotel-harness/test/connector-page-review-2.test.ts
 ```
 
 Fixtures use isolated private temporary state and synthetic browser/accessor

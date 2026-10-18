@@ -41,12 +41,12 @@ const failing = (f: Awaited<ReturnType<typeof marriottEngineFixture>>, method: s
 };
 const searched = (f: Awaited<ReturnType<typeof marriottEngineFixture>>) => f.site.calls.some(call => call.method === 'tab.create' && (call.params as {route: string}).route === 'marriott.search');
 
-test('an unavailable initial proof escalates to one human wait; the unknown reproof is SESSION_UNKNOWN with the identity step, before any search page', async t => {
+test('a network failure of the initial proof is terminal with the identity step (contract 4b): no human wait, no saved attempt, no search page', async t => {
     const {error, f, sent, notices} = await search(t, {configure: f => failing(f, 'fetch.read', 'network-error')});
-    assert.equal(error?.code, 'SESSION_UNKNOWN');
-    assert.equal(error!.step, 'marriott-account-reproof-identity-1-at-fetch-read-code-network-error-http-none');
-    assert.deepEqual(marriottErrorDisplay(error!.step), ['Stage: reproof-identity-1', 'Method: fetch.read', 'Error: network-error', 'HTTP: none']);
-    assert.equal(notices.length, 1); assert.equal(f.site.calls.filter(call => call.method === 'human.wait').length, 1);
+    assert.equal(error?.code, 'NETWORK_ERROR');
+    assert.equal(error!.step, 'marriott-account-identity-1-at-fetch-read-code-network-error-http-none');
+    assert.deepEqual(marriottErrorDisplay(error!.step), ['Stage: identity-1', 'Method: fetch.read', 'Error: network-error', 'HTTP: none']);
+    assert.equal(notices.length, 0); assert.equal(f.site.calls.filter(call => call.method === 'human.wait').length, 0);
     assert.equal(searched(f), false); assert.equal(sent.calls.invoked, 0);
 });
 test('a refused identity read keeps its code and gains the 4xx class', async t => {
@@ -64,7 +64,7 @@ test('a home tab that never settles is the initial proof page timeout, not a sea
 test('the final proof is told apart and never recovers', async t => {
     // Two identity reads prove the account before the work; the final proof's first read fails.
     const {error, f, sent} = await search(t, {configure: f => failing(f, 'fetch.read', 'network-error', (params, count) => params.endpoint === 'marriott.identity' && count > 2)});
-    assert.equal(error?.code, 'SESSION_UNKNOWN');
+    assert.equal(error?.code, 'NETWORK_ERROR');
     assert.equal(error!.step, 'marriott-account-reproof-identity-1-at-fetch-read-code-network-error-http-none');
     assert.ok(searched(f), 'the work ran between the proofs');
     assert.equal(sent.calls.invoked, 0);
@@ -80,6 +80,6 @@ test('search and pricing steps are kept as they are', async t => {
 test('a throwing trace keeps the original error', async t => {
     t.mock.method(MarriottAccountTrace.prototype, 'step', () => { throw new Error('TRACE_CANARY'); });
     const {error} = await search(t, {configure: f => failing(f, 'fetch.read', 'network-error')});
-    assert.equal(error?.code, 'SESSION_UNKNOWN');
+    assert.equal(error?.code, 'NETWORK_ERROR');
     assert.equal(error!.step, undefined);
 });

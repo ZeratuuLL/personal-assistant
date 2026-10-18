@@ -138,10 +138,12 @@ const failing = (f: Awaited<ReturnType<typeof marriottEngineFixture>>, method: s
  const dispatch = f.site.dispatch.bind(f.site);
  f.site.dispatch = async (name, params) => { if (name === method && (!when || when(params))) throw Object.assign(new Error(code), { code }); return dispatch(name, params); };
 };
-test('converted fetch failures keep the connector code', async t => {
- const { error } = await connect(t, 'check', { configure: f => failing(f, 'fetch.read', 'network-error') });
- assert.equal(error.code, 'SESSION_UNKNOWN');
- assert.equal(error.step, prefix + 'reproof-identity-1-at-fetch-read-code-network-error-http-none');
+test('a network failure of an account read is terminal (contract 4b) and keeps the connector code; it never becomes a completed unknown', async t => {
+ const { error, f, progress } = await connect(t, 'check', { configure: f => failing(f, 'fetch.read', 'network-error') });
+ assert.equal(error.code, 'NETWORK_ERROR');
+ assert.equal(error.step, prefix + 'identity-1-at-fetch-read-code-network-error-http-none');
+ assert.deepEqual(progress, [], 'no human layer after a terminal failure');
+ assert.equal(f.site.calls.some(call => call.method === 'human.wait'), false);
 });
 test('direct calls carry their method and code: human wait and cleanup', async t => {
  const human = await connect(t, 'login', { configure: f => { signedOut(f); failing(f, 'human.wait', 'timeout'); } });

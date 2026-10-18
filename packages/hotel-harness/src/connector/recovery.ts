@@ -108,8 +108,14 @@ export class HotelRecoveryPolicy {
     private guard(kind: PageKind): PageGuard {
         return new PageGuard({kind, provider: this.operation.snapshot.source, operationEnd: this.operation.deadline, onRestrict: () => this.invocation.veto()});
     }
+    /** One page step of this policy. The operation's own state revalidation around the step is page
+     * work too (contract 4b: pre-call validation is inside the step), so it runs inside the guard and
+     * retires with it at the fixed end; a completed step's closing revalidation still runs under the
+     * operation's end. The step itself never starts after the end. */
     private page<T>(guard: PageGuard, step: (guard: PageGuard) => Promise<T>): Promise<T> {
-        return this.operation.outsideLocks(() => withPage(guard, step));
+        // The provider's own classification reaches the guard before the closing revalidation, so a
+        // retiring step reports it rather than the page end it was recorded after.
+        return withPage(guard, g => this.operation.outsideLocks(() => { g.live(); return step(g).catch((error: unknown) => { g.classified(error); throw error; }); }));
     }
     private validated(evidence: Authenticated, start: number): Authenticated {
         if (!ownerSchema.check(evidence.owner) || !isDeepStrictEqual(evidence.owner, this.operation.reference.owner) ||

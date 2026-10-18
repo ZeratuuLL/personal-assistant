@@ -97,19 +97,21 @@ export class MarriottAccountDriver implements AccountDriver {
         try { result = await this.proof(op, page, salt); page.complete(); }
         catch (error) {
             // A classified challenge completes the proof (a human-required outcome) before the release.
+            // A failed release is still recorded on the step: cleanup failure supersedes the challenge
+            // and every other cause, so no layer is selected over unconfirmed settlement (contract 4b).
             if (error instanceof HotelError && error.code === 'VERIFICATION_REQUIRED' && page.state === 'open') { try { page.complete(); } catch { /* the page end governs */ } }
-            await this.release(op, delivered).catch(() => {});
+            try { await this.release(op, page, delivered); } catch (failure) { page.cleanupFailed(failure); }
             throw error;
         }
-        try { await this.release(op, delivered); } catch (error) { page.cleanupFailed(error); throw error; }
+        try { await this.release(op, page, delivered); } catch (error) { page.cleanupFailed(error); throw error; }
         return result;
     }
-    /** Every delivered capture gets its release attempt, even after another one failed; the first
-     * failure is then reported. */
-    private async release(op: LocalHotelOperation, results: PrivateResult[]): Promise<void> {
+    /** Every delivered capture gets its release attempt through the step's seam (which records a
+     * failure), even after another one failed; the first failure is then reported. */
+    private async release(op: LocalHotelOperation, page: PageGuard, results: PrivateResult[]): Promise<void> {
         let failure: {error: unknown} | undefined;
         for (const result of results.splice(0)) {
-            try { await op.call('private.release', {result}); }
+            try { await page.call(op, 'private.release', {result}); }
             catch (error) { this.trace.call('private.release'); this.trace.failed(error); failure ??= {error}; }
         }
         if (failure) throw failure.error;
@@ -133,7 +135,8 @@ export class MarriottAccountDriver implements AccountDriver {
             const tab = await openTab() as TabHandle;
             const browser = new MarriottBrowser(op, this.timing);
             let previous: string | undefined;
-            for (;;) {
+            // One sample: the sign-in tab's readiness, then the form shape of its login document.
+            const sample = async (): Promise<DocumentHandle | undefined> => {
                 const state = await this.loginReady(browser, tab);
                 const document = state !== 'unregistered' && state.route === 'marriott.login' && state.document ? state.document as DocumentHandle : undefined;
                 if (!document) { if (previous !== undefined) page.restrict(); throw new HotelError('SITE_CHANGED', 'marriott-account-login-form-unavailable'); }
@@ -151,6 +154,13 @@ export class MarriottAccountDriver implements AccountDriver {
                 }
                 previous = ready ? document.id : undefined;
                 await browser.pause(this.timing.pollMs);
+                return undefined;
+            };
+            // After a counted form candidate, the guard keeps the saved veto whenever any observation of
+            // the next sample, the readiness polling included, does not confirm that same document.
+            for (;;) {
+                const document = previous === undefined ? await sample() : await page.counted({id: previous}, sample);
+                if (document) return document;
             }
         }, true);
     }
@@ -335,7 +345,9 @@ export class MarriottAccountDriver implements AccountDriver {
         catch (error) {
             if (!(error instanceof ConnectorError)) throw error;
             if (contextCodes.includes(error.code)) return {kind: 'context-changed'};
-            if (['network-error', 'oversized', 'redirect-refused', 'internal-error', 'incomplete'].includes(error.code)) return {kind: 'unavailable'};
+            // A network failure keeps its terminal meaning (contract 4b): never a completed unknown.
+            if (error.code === 'network-error') throw new HotelError('NETWORK_ERROR');
+            if (['oversized', 'redirect-refused', 'internal-error', 'incomplete'].includes(error.code)) return {kind: 'unavailable'};
             throw error;
         }
         const status = fact(observation, 'http.status');

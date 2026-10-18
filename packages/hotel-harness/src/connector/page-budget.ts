@@ -40,13 +40,23 @@ export interface PageClock {wall(): number; mono(): number}
 /** Test seams only; production never changes them. */
 export const pageSeams: {clock: PageClock; stepMs: number} = {clock: {wall: () => Date.now(), mono: () => performance.now()}, stepMs: pageStepMs};
 
-/** Mandatory cleanup keeps its own existing bound: never cut, refused or retried by a page end. */
+/** Mandatory cleanup keeps its own existing bound: never cut, refused or retried by a page end. Its
+ * failure is recorded on the guard at the seam (it blocks publication whatever the provider does
+ * with the rejection) and the step awaits the attempts it started. */
 export const pageCleanupMethods: readonly Method[] = ['private.release', 'tab.close', 'network.stop'];
 /** Reads whose rejection is a failed evidence read (contract 4b: it sets the saved veto). Context
- * changes (`contextCodes`) are left to the provider: before a counted candidate exists they are
- * ordinary loading, afterwards the provider records the lost continuity itself. */
+ * changes (`contextCodes`) before a counted candidate exists are ordinary loading; inside a
+ * `counted` scope they are the candidate's lost continuity and restrict at the seam. */
 const evidenceMethods: readonly Method[] = ['sdk.read', 'fetch.read', 'document.probe', 'document.extract', 'network.observe', 'network.read'];
 const contextCodes: readonly string[] = ['document-changed', 'stale-handle', 'node-replaced'];
+/** The required reads of a step: evidence reads and the tab observations around them. */
+const readMethods: readonly Method[] = [...evidenceMethods, 'tab.state', 'tab.wait'];
+/** Rejection codes of a required read whose terminal meaning contract 4b preserves: network, authority,
+ * ownership, access, effect uncertainty, cleanup and the operation's own cancellation (its expiry is
+ * recognised separately). After one, the step can no longer complete, whatever the provider made of
+ * the rejection; it is never a completed unknown or human-selection authority. */
+const terminalCodes: readonly string[] = ['network-error', 'unauthorized-action', 'unauthorized-endpoint', 'unauthorized-projection', 'ownership-mismatch', 'epoch-unknown',
+    'access-denied', 'rate-limited', 'permission-required', 'effect-unknown', 'cleanup-unconfirmed', 'retained-resource-unresolved', 'cancelled'];
 /** Restrictive page facts (contract 4b): an observed challenge or refusal sets the saved veto at the
  * boundary of the call that returned it, before any sibling is awaited and whatever the provider later
  * makes of the page (it is never absence). Provider code still classifies the outcome itself. */
@@ -113,14 +123,19 @@ export class PageGuard {
     state: 'open' | 'completed' | 'stopped' = 'open';
     private first?: unknown;
     private cleanupError?: unknown;
+    /** The first required read rejected for a terminal reason: the step cannot complete after it. */
+    private terminalRead?: unknown;
     private unresolved = 0;
     private readonly halted: Array<(error: unknown) => void> = [];
     private interactiveAt?: number;
     private usableAt?: number;
     private finishedAt?: number;
     private documents = new Set<string>();
-    /** Release attempts for captures that arrived after their call retired; the step awaits them. */
-    private readonly releases = new Set<Promise<void>>();
+    /** Mandatory cleanup attempts this step started (its own releases of late captures and the
+     * provider's cleanup calls through the seam); the step awaits them before it returns. */
+    private readonly releases = new Set<Promise<unknown>>();
+    /** The documents of the counted candidates currently under `counted` (innermost last). */
+    private readonly candidates: string[] = [];
     private replaced = 0;
     restricted = false;
     constructor(options: PageGuardOptions) {
@@ -159,6 +174,13 @@ export class PageGuard {
     }
     /** Stops at the fixed end (if not already stopped) and returns the governing cause. */
     expire(): unknown { return this.stop(this.endError()); }
+    /** A provider stop classified from results received before the end stays the first validated
+     * cause even when the page end was recorded while a sibling was still outstanding. Both are
+     * terminal and forbid every recovery layer. */
+    classified(error: unknown): void {
+        if (this.state === 'stopped' && isPageTimeout(this.first) && error !== this.first && !isPageTimeout(error) &&
+            !(error instanceof ConnectorError && (error.code === 'timeout' || error.code === 'cancelled'))) this.first = error;
+    }
     /** A restriction (contract 4b): the invocation's saved veto, set synchronously. */
     restrict(): void {
         this.restricted = true;
@@ -178,15 +200,40 @@ export class PageGuard {
     complete(): void {
         if (this.state === 'completed') return;
         this.live();
+        // A required read that failed for a terminal reason stops the step with that failure as its
+        // first cause: a provider's later classification cannot complete over it (contract 4b).
+        if (this.terminalRead !== undefined) throw this.stop(this.terminalRead);
         if (this.unresolved > 0) throw this.stop(new HotelError('UNEXPECTED_RESPONSE'));
         this.state = 'completed'; this.finishedAt = this.elapsed();
     }
-    /** Settles the release attempts of captures that arrived after their call retired. */
+    /** Settles every mandatory cleanup attempt this step started so far. */
     async settled(): Promise<void> { while (this.releases.size) await Promise.allSettled([...this.releases]); }
+    private track(attempt: Promise<unknown>): void { this.releases.add(attempt); void attempt.finally(() => this.releases.delete(attempt)).catch(() => undefined); }
+    /** After a stop: lets the halted work unwind (it reaches its mandatory releases within a macrotask)
+     * and awaits the cleanup attempts it started, until none is outstanding. */
+    private async drained(): Promise<void> {
+        for (;;) {
+            await new Promise<void>(resolve => setImmediate(resolve));
+            if (!this.releases.size) return;
+            await this.settled();
+        }
+    }
     /** A mandatory cleanup failure: it supersedes every cause and blocks publication. */
     cleanupFailed(error: unknown): void { this.cleanupError ??= error; }
     get cleanupFailure(): unknown { return this.cleanupError; }
     get cause(): unknown { return this.first; }
+    /** A counted candidate on `document` (contract 4b): while `work` runs, every tab observation through
+     * this guard must show that same document at interactive-or-better readiness, and no read may be
+     * refused for a changed context; otherwise the candidate lost its required continuity and the
+     * saved veto is set at the seam, whatever `work` later makes of the sample. Work that escapes
+     * with an error leaves the candidate unconfirmed and restricts too. The provider still decides
+     * what the candidate means and when it is confirmed; it cannot lose the restriction. */
+    async counted<T>(document: {id: string}, work: () => Promise<T>): Promise<T> {
+        this.candidates.push(document.id);
+        try { return await work(); }
+        catch (error) { this.restrict(); throw error; }
+        finally { this.candidates.pop(); }
+    }
     /** A full stability delay inside the step, or the step stops now: never a shortened delay. */
     async hold(ms: number, sleep: (ms: number, signal: AbortSignal) => Promise<void>, signal: AbortSignal): Promise<void> {
         this.live();
@@ -223,7 +270,12 @@ export class PageGuard {
      * Rejections of evidence reads set the saved veto before any caller can catch them. Cleanup
      * methods keep their own bounds. */
     async call<M extends Method>(op: PageCallTarget, method: M, params: Params<M>, options: {timeoutMs?: number} = {}): Promise<Results<M>> {
-        if (pageCleanupMethods.includes(method)) return op.call(method, params, options);
+        if (pageCleanupMethods.includes(method)) {
+            // Mandatory cleanup: its own bound, its failure recorded here, and the step awaits it.
+            const attempt = op.call(method, params, options).catch((error: unknown) => { this.cleanupFailed(error); throw error; });
+            this.track(attempt);
+            return attempt;
+        }
         operationLive(op);
         this.live();
         const left = this.left();
@@ -233,15 +285,16 @@ export class PageGuard {
         this.unresolved++;
         // A delivered capture that arrives late (or after a stop) still gets its release attempt; a
         // failed release is a cleanup failure that blocks publication.
-        const release = async (value: unknown): Promise<void> => {
+        const release = (value: unknown): Promise<void> => {
             const result = value && typeof value === 'object' ? (value as {result?: Handle}).result : undefined;
-            if (result?.kind !== 'private-result') return;
-            try { await op.call('private.release', {result: result as Params<'private.release'>['result']}); }
-            catch (error) { this.cleanupFailed(error); }
+            if (result?.kind !== 'private-result') return Promise.resolve();
+            const attempt = op.call('private.release', {result: result as Params<'private.release'>['result']}).then(() => undefined, (error: unknown) => { this.cleanupFailed(error); });
+            this.track(attempt);
+            return attempt;
         };
         try {
             const request = op.call(method, params, {...timeoutMs === undefined ? {} : {timeoutMs}, end: this.end});
-            const value = await this.race(request, late => { const pending = release(late); this.releases.add(pending); void pending.finally(() => this.releases.delete(pending)); });
+            const value = await this.race(request, late => { void release(late); });
             try { operationLive(op); } catch (error) { await release(value); throw error; }
             if (this.state !== 'open' || this.expired()) {
                 const cause = this.state === 'open' ? this.expire() : this.state === 'stopped' ? this.first : new HotelError('UNEXPECTED_RESPONSE');
@@ -253,16 +306,27 @@ export class PageGuard {
             return value;
         } catch (error) {
             if (this.state === 'stopped') throw this.first;
-            if (error instanceof ConnectorError && (error.code === 'cancelled' || error.code === 'timeout') && op.remaining && (op.signal?.aborted || op.remaining() <= 0)) throw error;
+            const code = error instanceof ConnectorError ? error.code : undefined;
+            const dead = op.remaining !== undefined && (op.signal?.aborted || op.remaining() <= 0);
+            // A required read refused for a terminal reason (or by the operation's own end) forbids completion.
+            if (code !== undefined && readMethods.includes(method) && (terminalCodes.includes(code) || code === 'timeout' && dead)) this.terminalRead ??= error;
+            if ((code === 'cancelled' || code === 'timeout') && dead) throw error;
             if (this.state === 'open' && this.expired()) throw this.expire();
-            if (evidenceMethods.includes(method) && !(error instanceof ConnectorError && contextCodes.includes(error.code))) this.restrict();
+            const context = code !== undefined && contextCodes.includes(code);
+            if (evidenceMethods.includes(method) && !context) this.restrict();
+            // A counted candidate whose read is refused for a changed context lost its continuity.
+            if (context && this.candidates.length) this.restrict();
             throw error;
         } finally { this.unresolved--; }
     }
-    /** Interactive-or-better tab results are milestones only; a different document is a replacement. */
+    /** Interactive-or-better tab results are milestones only; a different document is a replacement.
+     * Inside a `counted` scope a result that does not show the candidate's document at
+     * interactive-or-better readiness is its lost or inconclusive continuity: it restricts. */
     private observe(value: unknown): void {
         if (!value || typeof value !== 'object' || !('ready' in value)) return;
         const state = value as {ready?: unknown; document?: {id?: unknown} | null};
+        const candidate = this.candidates.at(-1);
+        if (candidate !== undefined && !(state.document?.id === candidate && (state.ready === 'interactive' || state.ready === 'complete'))) this.restrict();
         if (!state.document || typeof state.document.id !== 'string') return;
         if (!this.documents.has(state.document.id)) {
             // A replacement starts a new timing segment: milestones never compare different documents.
@@ -282,19 +346,53 @@ export class PageGuard {
             return value;
         } finally { this.unresolved--; }
     }
+    /** The outer work of a step. It retires at the fixed end or on a stop while the guard is open: the
+     * work's guarded calls are halted, it is given a macrotask to unwind to its mandatory releases,
+     * those are awaited, and only then does the governing cause reject (the work's own settlement
+     * during that unwind still wins). After that the work's late settlement is inert. A completed
+     * step is never cut by the page timer: its closing validation runs under the operation's end. */
+    retire<T>(work: () => Promise<T>): Promise<T> {
+        return new Promise<T>((resolve, reject) => {
+            let outcome: {value: T} | {error: unknown} | undefined, settled = false, retiring = false, timer: ReturnType<typeof setTimeout> | undefined;
+            const finish = () => {
+                if (settled || !outcome) return;
+                settled = true; clearTimeout(timer);
+                const index = this.halted.indexOf(halt);
+                if (index >= 0) this.halted.splice(index, 1);
+                if ('value' in outcome) resolve(outcome.value); else reject(outcome.error);
+            };
+            const retire = (error: unknown) => {
+                if (settled || retiring) return;
+                retiring = true;
+                // After the unwind, the guard's first cause governs: a stop the work classified from
+                // results received before the end (`classified`) has replaced the recorded page end.
+                void this.drained().then(() => { outcome ??= {error: this.state === 'stopped' ? this.first : error}; finish(); });
+            };
+            const halt = (error: unknown) => retire(error);
+            this.halted.push(halt);
+            timer = setTimeout(() => { if (this.state === 'open') retire(this.expire()); }, Math.max(0, this.left()));
+            let promise: Promise<T>;
+            try { promise = work(); } catch (error) { promise = Promise.reject(error); }
+            promise.then(value => { outcome ??= {value}; finish(); }, (error: unknown) => { outcome ??= {error}; finish(); });
+        });
+    }
     /** An operation view whose every call passes this guard and whose other asynchronous methods are
-     * bounded by it. */
+     * admitted and bounded by it. A method runs on this view, so the calls it makes itself (for
+     * example an adoption's `tab.adopt`) pass the seam too and carry the fixed end: nothing it holds
+     * before dispatch can dispatch after the end. */
     bind<T extends PageCallTarget>(op: T): T {
         const guard = this;
-        return new Proxy(op, {get(target, key, receiver) {
+        const view: T = new Proxy(op, {get(target, key, receiver) {
             if (key === 'call') return (method: Method, params: Params<Method>, options?: {timeoutMs?: number}) => guard.call(target, method, params, options);
             const value = Reflect.get(target, key, receiver);
             if (typeof value !== 'function') return value;
             return (...args: unknown[]) => {
-                const result = value.apply(target, args);
+                operationLive(target); guard.live();
+                const result = value.apply(view, args);
                 return result instanceof Promise ? guard.bounded(() => result) : result;
             };
         }});
+        return view;
     }
     record(outcome: PageOutcome): PageRecord {
         const now = this.elapsed(), elapsedMs = Math.min(3600000, this.finishedAt ?? now);
@@ -324,14 +422,15 @@ function keep(record: PageRecord): void {
 }
 
 /** Runs `work` as the outer page step of `guard`. Work must complete the guard explicitly; a return
- * without completion is not accepted. On failure the first terminal cause is kept; a recorded
- * cleanup failure supersedes it. A completed step's later error (for example a cleanup failure or
- * a typed preparation outcome) is propagated unchanged. */
+ * without completion is not accepted. Open work retires at the fixed end or on a stop (`retire`),
+ * whatever it is awaiting. On failure the first terminal cause is kept; a recorded cleanup failure
+ * supersedes it. A completed step's later error (for example a cleanup failure or a typed
+ * preparation outcome) is propagated unchanged. */
 export async function withPage<T>(guard: PageGuard, work: (guard: PageGuard) => Promise<T>): Promise<T> {
     let failure: unknown;
     try {
         let value: T;
-        try { value = await scope.run(guard, () => work(guard)); }
+        try { value = await scope.run(guard, () => guard.retire(() => work(guard))); }
         finally { await guard.settled(); }
         if (guard.cleanupFailure !== undefined) throw guard.cleanupFailure;
         if (guard.state !== 'completed') throw guard.state === 'stopped' ? guard.cause : guard.expired() ? guard.expire() : guard.stop(new HotelError('UNEXPECTED_RESPONSE'));
@@ -339,12 +438,8 @@ export async function withPage<T>(guard: PageGuard, work: (guard: PageGuard) => 
     } catch (error) {
         // A local request timeout at the fixed end is that end's own expiry.
         if (guard.state === 'open' && error instanceof ConnectorError && error.code === 'timeout' && guard.expired()) guard.expire();
-        // A provider stop the work classified from results fulfilled before the end stays the first
-        // validated cause even when the page end was recorded while a sibling was still outstanding.
-        // Both are terminal and forbid every recovery layer.
-        const classified = guard.state === 'stopped' && isPageTimeout(guard.cause) && error !== guard.cause && !isPageTimeout(error) &&
-            !(error instanceof ConnectorError && (error.code === 'timeout' || error.code === 'cancelled'));
-        failure = guard.cleanupFailure ?? (guard.state === 'completed' || classified ? error : guard.stop(error));
+        guard.classified(error);
+        failure = guard.cleanupFailure ?? (guard.state === 'completed' ? error : guard.stop(error));
         throw failure;
     } finally { keep(guard.record(outcomeOf(guard, failure))); }
 }
