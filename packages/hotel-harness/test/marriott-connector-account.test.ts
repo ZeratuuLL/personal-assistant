@@ -28,7 +28,7 @@ test('a check proves the session from userDetails twice, with no consent and no 
         // Proof and final proof; each is userDetails twice across the fixed gap. A confirming
         // userDetails answer never consults the session endpoint.
         assert.deepEqual(reads(f.site.calls), ['marriott.identity', 'marriott.identity', 'marriott.identity', 'marriott.identity']);
-        assert.equal(f.site.calls.some(call => call.method === 'human.wait' || call.method === 'consent.request'), false);
+        assert.equal(f.site.calls.some(call => call.method === 'human.wait'), false);
         assert.deepEqual(privateState(f), before);
         assert.ok([...f.site.tabs.values()].every(tab => tab.closed));
     });
@@ -83,7 +83,7 @@ test('a session read failing with 500 while userDetails confirms the member is a
     f.site.session = () => ({status: 500, body: {}});
     try { await verifyMarriottAccount(op, {driver: driver()}); } finally { await op.close(); }
     assert.deepEqual(privateState(f), before);
-    assert.equal(f.site.calls.some(call => call.method === 'human.wait' || call.method === 'consent.request'), false);
+    assert.equal(f.site.calls.some(call => call.method === 'human.wait'), false);
     assert.ok(reads(f.site.calls).every(endpoint => endpoint === 'marriott.identity'));
 });
 // ---- N2: positive identity proof and the D1 page-login predicate --------------------------------
@@ -293,7 +293,6 @@ test('a redirected sign-in tab without a confirming proof is an explicit unknown
         f.site.session = () => ({status: 200, body: {authenticated: false}});
         try { await rejects(verifyMarriottAccount(op, {driver: driver()}), 'SESSION_UNKNOWN'); } finally { await op.close(true); }
         assert.deepEqual(privateState(f), before);
-        assert.equal(f.site.calls.some(call => call.method === 'consent.request'), false);
     });
 });
 
@@ -302,7 +301,6 @@ test('auth attach is a session check: no consent, no confirmation progress and n
     const f = await marriottEngineFixture(t, home), before = privateState(f);
     await marriottAccount.connect('personal', 'attach', {sessions: f.sessions, onHumanLogin: () => assert.fail('no human sign-in'),
         connector: {assertWorker: () => undefined, connect: f.siteConnect, marriottTiming: fastTiming}});
-    assert.equal(f.site.calls.some(call => call.method === 'consent.request'), false);
     assert.deepEqual(privateState(f), before);
 });
 test('a human sign-in that lands on the account page counts only through the fresh proof after it', async t => {
@@ -353,7 +351,6 @@ test('a page-login signed-out proof dispatches saved credentials once, after res
         await connectWith(f, 'attach', c.credentials);
         assert.equal(c.seen.invokes, 1); assert.deepEqual(c.seen.reserved, [true], 'the record names the ticket before dispatch');
         assert.equal(humanWaits(f.site.calls), 0);
-        assert.equal(f.site.calls.some(call => call.method === 'consent.request'), false);
         assert.ok(attempt(f), 'a verified sign-in never clears the record');
         // The sealed submission used the owned sign-in tab's document sampled by page-login.
         assert.equal(f.site.calls.filter(call => call.method === 'tab.create' && (call.params as {route: string}).route === 'marriott.login').length, 1);
@@ -385,7 +382,6 @@ test('the live path: a signed-in browser checks through the session alone, with 
         f.site.session = () => ({status: 500, body: {}});
         await connectWith(f, 'attach', c.credentials);
         assert.equal(c.seen.built, 0); assert.equal(humanWaits(f.site.calls), 0);
-        assert.equal(f.site.calls.some(call => call.method === 'consent.request'), false);
         assert.deepEqual(privateState(f), before);
     });
 });

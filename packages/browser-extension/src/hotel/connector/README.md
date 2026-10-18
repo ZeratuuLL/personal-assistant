@@ -52,7 +52,7 @@ fetch or SDK invocation. Captured private inputs may move only through registere
 same-operation/document source-to-sink pairs. `private.release` retires one
 owned result: N3 drops its raw capture, stored observation and retained bytes and,
 through `releaseCaptures`, N1's policy copy, all or nothing; N1 then deletes the
-result's handle binding, so `private.prove`, consent, captured private inputs and
+result's handle binding, so `private.prove`, captured private inputs and
 configuration/URL sources refuse it. It makes no injection, fetch, SDK call or
 document lookup, works after navigation or tab closure, and leaves request
 records, quotas, actions and pricing slots unchanged. Observer bodies are capped and yield

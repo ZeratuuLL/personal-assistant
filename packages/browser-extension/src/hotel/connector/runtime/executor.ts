@@ -1,6 +1,6 @@
 /** R-compose composite executor: one N1 PrimitiveExecutor dispatching by method to
  * N3's HotelPrimitives, N5's HotelCredentialChannel and N2's HotelTabLifecycle
- * (through the tab adapter below), plus the composed `consent.request`.
+ * (through the tab adapter below).
  *
  * Ownership. N1 owners carry the worker-instance session epoch; the N2 ledger
  * carries its own browser-session epoch. The adapter keeps `clientId:operationId`
@@ -34,11 +34,10 @@ import {LifecycleDeadline} from '../../tab-lifecycle-deadline.js';
 import {sameTabOwner} from '../../owned-tab-ledger.js';
 import type {HotelBrowserApi} from '../../runtime.js';
 import type {RuntimeApi} from './api.js';
-import {requestConsent} from './consent.js';
 import {AttachmentTimer} from '../primitives/refusal-diagnostics.js';
 import {ownerKey as primitiveOwnerKey} from '../primitives/common.js';
 
-export const composedMethods = ['tab.create', 'tab.navigate', 'tab.state', 'tab.wait', 'tab.retain', 'tab.adopt', 'tab.close', 'human.wait', 'consent.request'] as const;
+export const composedMethods = ['tab.create', 'tab.navigate', 'tab.state', 'tab.wait', 'tab.retain', 'tab.adopt', 'tab.close', 'human.wait'] as const;
 const ownerKey = (owner: OperationOwner) => owner.clientId + ':' + owner.operationId + ':' + owner.epoch;
 /** The part of a command's remaining budget kept back from an optional attachment so its
  * lifecycle result still reaches the client before the transport deadline: a quarter of
@@ -141,7 +140,6 @@ export class ComposedExecutor implements PrimitiveExecutor {
                 case 'tab.adopt': return await this.observed(command.method, context, () => this.lifecycle.adopt(owner, (command.params as Params<'tab.adopt'>).resource, deadline));
                 case 'tab.close': return await this.lifecycle.close(owner, (command.params as Params<'tab.close'>).tab, deadline);
                 case 'human.wait': return {ended: await this.lifecycle.humanWait(owner, command.params as Params<'human.wait'>, deadline)} satisfies Results<'human.wait'>;
-                case 'consent.request': return await requestConsent(this.api, command.params as Params<'consent.request'>, context);
                 default: return await this.primitives.execute(command, context);
             }
         } catch (error) { throw fixed(error); }

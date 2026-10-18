@@ -210,7 +210,6 @@ export class FixtureOperation implements HiltonOperation {
             const {entry} = await this.open(p.href, p.tab.id);
             return this.state(p.tab.id, entry) as any;
         }
-        if (method === 'consent.request') return {consent: {kind: 'consent', id: 'c'.repeat(32)}, nonce: p.nonce, decision: 'confirmed'} as any;
         if (method === 'human.wait') { await this.onHuman?.(p.tab); return {ended: 'completed'} as any; }
         if (method === 'tab.state' && this.loading > 0 && this.calls.some(c => c.method === 'fetch.read')) { this.loading--; return {...this.state(p.tab.id, this.tabs.get(p.tab.id)!), document: null, ready: 'loading'} as any; }
         if (method === 'tab.state' && this.replaced > 0 && this.calls.some(c => c.method === 'fetch.read')) { this.replaced--; return {...this.state(p.tab.id, this.tabs.get(p.tab.id)!), document: opaqueHandle('document')} as any; }

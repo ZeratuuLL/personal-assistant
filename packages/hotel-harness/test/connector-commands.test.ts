@@ -103,7 +103,6 @@ test('search and check need no account binding: a signed-in session runs them', 
     const f = await localFixture(t, 'hilton');
     for (const action of ['search', 'check'] as const)
         assert.equal(await runWork({source: 'hilton', profile: 'transport', action, methods: ['human.wait'], driver: f.driver, seams: {assertWorker: noGate, sessions: f.sessions, connect: f.connect}}, async () => 'done'), 'done');
-    assert.equal(f.events.includes('consent.request'), false);
 });
 
 // ---- recovery wiring ----------------------------------------------------------------------------
@@ -160,7 +159,6 @@ test('Marriott attach and setup only check the session: no consent, no binding, 
         const f = await marriottEngineFixture(t, () => ({html: '<main></main>'}));
         const before = tree(f.directory);
         assert.match(await marriottAccount.connect('personal', action, {sessions: f.sessions, connector: {assertWorker: noGate, connect: f.siteConnect}}), /session verified/);
-        assert.equal(f.site.calls.some(call => call.method === 'consent.request'), false);
         assert.deepEqual(tree(f.directory), before);
     }
 });

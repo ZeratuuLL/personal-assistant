@@ -80,7 +80,7 @@ unavailable or failed saved branch, and only a fresh proof after it decides. Can
 ownership and cleanup failures stay terminal. Account-resource cleanup must succeed
 before original work and before publishing. Retrieval and final-proof errors cannot
 reopen recovery. Historical cache results are never session observations. The client
-never sends `consent.request` (it fails locally with `update-required`).
+has no account-confirmation command.
 
 Page steps (contract 4b, `page-budget.ts`). Every automated page step of the account path runs
 under one shared `PageGuard`: initial, final and post-human proofs; credential preparation

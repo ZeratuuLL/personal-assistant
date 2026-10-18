@@ -12,7 +12,7 @@ import {bundledPrimitiveInjections} from './fixtures/hotel-primitives.js';
 import {allCapabilitiesHello, chromeMock, connectionRoot, type ChromeMockOptions} from './fixtures/hotel-connector-runtime.js';
 import {setAttachmentSink, type RefusalRecord} from '../src/hotel/connector/primitives/refusal-diagnostics.js';
 import {connectorCapabilities, methods, negotiate, tabObservationBudget} from '../src/hotel/connector/contract.js';
-import {sessionCapabilities, type ExecutionContext} from '../src/hotel/connector/transport/session.js';
+import {sessionCapabilities} from '../src/hotel/connector/transport/session.js';
 import {randomHex} from '../src/hotel/connector/transport/wire.js';
 import {ConnectorRuntime, leaseStorageKey, legacyIhgOwnershipKey, wakeAlarm} from '../src/hotel/connector/runtime/composition.js';
 import {composedCapabilities, connectorHello, connectorRelease} from '../src/hotel/connector/runtime/hello.js';
@@ -51,7 +51,7 @@ test('one composed capability list: sessions plus every composed executor method
     assert.ok(composed);
     assert.deepEqual([...composed.sessions.capabilities].sort(), [...composedCapabilities].sort());
     assert.deepEqual([...composed.executor.capabilities, ...sessionCapabilities].sort(), [...composedCapabilities].sort());
-    for (const method of ['tab.wait', 'human.wait', 'consent.request', 'tab.navigate', 'credentials.submit'] as const) assert.ok(composed.executor.capabilities.includes(methods[method].capability), method);
+    for (const method of ['tab.wait', 'human.wait', 'tab.navigate', 'credentials.submit'] as const) assert.ok(composed.executor.capabilities.includes(methods[method].capability), method);
     // The installer's hello is this hello; a client requiring every capability negotiates.
     assert.deepEqual(negotiate(allCapabilitiesHello(), connectorHello(build)), {ok: true, protocol: {major: 1, minor: 0}});
     assert.equal(connectorBuild, '0'.repeat(64), 'source keeps the zero placeholder; build-hotel.mjs substitutes D');
@@ -142,34 +142,6 @@ test('human.wait ends closed when the human closes the tab; settle closes every 
     assert.equal(f.chrome.tabs.size, 1);
     assert.deepEqual(await client.finish(reference), {closed: true, cleanup: 'complete'});
     assert.equal(f.chrome.tabs.size, 0, 'N2 end with the shared deadline closed the open tab');
-});
-
-test('consent.request opens connect.html, answers only that page, and returns the human decision; closing it declines', async t => {
-    const f = await runtimeFixture(t);
-    const composed = (await f.runtime.compose())!;
-    const owner = {clientId: randomHex(), operationId: randomHex(), epoch: composed.sessions.epoch};
-    const bound: unknown[] = [];
-    const context: ExecutionContext = {owner, provider: 'marriott', deadline: Date.now() + 20000, signal: new AbortController().signal,
-        bindHandle: binding => { bound.push(binding); }, capture() {}, retainPrivateBytes() {}, report429: async () => {}};
-    const consent = (nonce: string) => composed.executor.execute({protocol: 1, requestId: randomHex(), owner, method: 'consent.request', deadline: context.deadline,
-        params: {provider: 'marriott', candidate: {kind: 'private-result', id: randomHex()}, purpose: 'new-account-binding', nonce}}, context) as Promise<any>;
-    const nonce = randomHex(), pending = consent(nonce);
-    let tab; while (!(tab = f.chrome.pageTab('connect.html'))) await new Promise(resolve => setTimeout(resolve, 10));
-    assert.equal(tab.url, `chrome-extension://${f.root.connection.extensionId}/connect.html?nonce=${nonce}`);
-    assert.equal(tab.active, true);
-    assert.equal(await f.chrome.message({type: 'hotel-confirmation-ready', nonce}, {...f.chrome.sender(tab), url: tab.url + '&x=1'}), undefined, 'another page URL is ignored');
-    assert.deepEqual(await f.chrome.message({type: 'hotel-confirmation-ready', nonce}, f.chrome.sender(tab)), {source: 'marriott'});
-    assert.equal(await f.chrome.message({type: 'hotel-confirmation-choice', nonce, choice: 'connect'}, f.chrome.sender(tab, 'other-document')), undefined, 'another document cannot choose');
-    assert.deepEqual(await f.chrome.message({type: 'hotel-confirmation-choice', nonce, choice: 'connect'}, f.chrome.sender(tab)), {accepted: true});
-    const confirmed = await pending;
-    assert.equal(confirmed.decision, 'confirmed'); assert.equal(confirmed.nonce, nonce); assert.equal(confirmed.consent.kind, 'consent');
-    assert.equal(f.chrome.pageTab('connect.html'), undefined, 'the consent page is closed afterwards');
-    assert.equal(bound.length, 1);
-
-    const second = randomHex(), declined = consent(second);
-    while (!(tab = f.chrome.pageTab('connect.html'))) await new Promise(resolve => setTimeout(resolve, 10));
-    await f.chrome.close(tab.id!);
-    assert.equal((await declined).decision, 'declined');
 });
 
 test('wake callers: the reconnect alarm and the offscreen probe message wake the transport; other senders are ignored', async t => {

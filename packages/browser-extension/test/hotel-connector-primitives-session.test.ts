@@ -86,7 +86,7 @@ test('B1-release: through real ConnectorSessions a release frees both ledgers, d
     f.win.eval("window.APIGEE_ENDPOINT='https://apis.ihg.com/';window.APIGEE_APIKEY_VALUE='PRIVATE_KEY';window.IHG_Page={Data:{brand:'6c',country:'us',language:'en',locale:'us/en'}}");
     f.win.fetch = async () => new Response(JSON.stringify([{clarifiedLocation: 'Miami', searchContext: {documentId: 'public-doc'}}]), {headers: {'content-type': 'application/json'}});
     let lose = false;
-    const executor: PrimitiveExecutor = {capabilities: [...f.primitive.capabilities, methods['tab.create'].capability, methods['consent.request'].capability],
+    const executor: PrimitiveExecutor = {capabilities: [...f.primitive.capabilities, methods['tab.create'].capability],
         async execute(command, context) {
             if (command.method === 'tab.create') {
                 context.bindHandle({handle: f.tab, connected: true, quarantined: false});
@@ -126,7 +126,6 @@ test('B1-release: through real ConnectorSessions a release frees both ledgers, d
     const refused = async (method: any, params: unknown) => { const reply = await send(f.command(method, params)); assert.equal(!reply.ok && reply.error.code, 'ownership-mismatch', method); };
     await refused('private.release', {result: polled.result});
     await refused('private.prove', {result: polled.result});
-    await refused('consent.request', {provider: 'ihg', candidate: polled.result, purpose: 'new-account-binding', nonce: '6'.repeat(32)});
     const catalog = {detailsInput: {rebrandStartDate: '2099-11-23', geoLocationDistance: {distanceType: 'STRAIGHT_LINE', distanceUnit: 'MI'}, size: 120, sortBy: 'DISTANCE'}};
     await refused('fetch.read', {document, endpoint: 'ihg.catalog', input: catalog, salt, privateInputs: [{pair: 'ihg.search-context', result: polled.result, indices: [0]}]});
     await refused('fetch.read', {document, endpoint: 'ihg.catalog', input: catalog, salt, configurationSource: polled.result});

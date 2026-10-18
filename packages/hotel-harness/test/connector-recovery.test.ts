@@ -73,7 +73,7 @@ for (const source of sources)
         const before = stateBytes(f.directory), op = await f.open(); let work = 0;
         try {
             assert.equal(await new HotelRecoveryPolicy(op, f.driver, forbidden).run(async () => {work++; return 'original';}), 'original');
-            assert.equal(work, 1); assert.equal(humanWaits(f), 0); assert.equal(f.events.includes('consent.request'), false);
+            assert.equal(work, 1); assert.equal(humanWaits(f), 0);
             assert.deepEqual(f.events.filter(event => ['proof', 'settle'].includes(event)), ['proof', 'settle', 'proof', 'settle']);
             assert.deepEqual(stateBytes(f.directory), before, 'no binding, marker or attempt write');
         } finally {await op.close();}
@@ -373,16 +373,6 @@ for (const source of ['hilton', 'ihg'] as const) test(`${source} with a refused 
     f.hooks.event = async event => {if (event === 'human.wait') throw new ConnectorError('unauthorized-action');};
     try { await assert.rejects(new HotelRecoveryPolicy(op, f.driver, forbidden).run(async () => assert.fail()), {code: 'unauthorized-action'}); assert.equal(reads, 1); }
     finally {await op.close(true);}
-});
-
-// Case 9 (supported path): the client never asks the connector for account confirmation.
-for (const purpose of ['search', 'authentication'] as const) test(`consent.request fails locally with update-required under a ${purpose} operation`, async t => {
-    const f = await localFixture(t, 'hilton'), op = await f.open({purpose});
-    try {
-        f.events.length = 0;
-        await assert.rejects(op.call('consent.request', {provider: 'hilton', candidate: {kind: 'private-result', id: randomHex()}, purpose: 'new-account-binding', nonce: randomHex()}), {code: 'update-required'});
-        assert.deepEqual(f.events, [], 'no connector call');
-    } finally {await op.close();}
 });
 
 test('Ruling 6 synthetic upgrade -> rollback -> re-upgrade preserves installation and private state; stale operations stay unusable', async t => {

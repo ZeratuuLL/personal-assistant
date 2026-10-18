@@ -57,8 +57,8 @@ test('direct engine search proves the account before and after retrieval and ret
     // userDetails answer never consults the session endpoint.
     assert.deepEqual(f.site.fetches.filter(path => path.endsWith('/userDetails')).length, 4);
     assert.equal(f.site.fetches.some(path => path.endsWith('/session')), false);
-    assert.ok(f.site.calls.every(call => [...marriottSearchMethods, 'consent.request', 'human.wait'].includes(call.method as never)));
-    assert.equal(f.site.calls.some(call => call.method === 'human.wait' || call.method === 'consent.request'), false);
+    assert.ok(f.site.calls.every(call => [...marriottSearchMethods, 'human.wait'].includes(call.method as never)));
+    assert.equal(f.site.calls.some(call => call.method === 'human.wait'), false);
     // Background-only: every owned tab the run created was closed again.
     assert.ok([...f.site.tabs.values()].every(tab => tab.closed));
 });

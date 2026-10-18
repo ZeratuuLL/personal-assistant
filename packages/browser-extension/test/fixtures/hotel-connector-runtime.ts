@@ -193,7 +193,7 @@ export function chromeMock(options: ChromeMockOptions) {
         onPage: (fn: (id: number, url: string) => void) => { pageListeners.add(fn); },
         /** The tab showing the extension page `file`, if any. */
         pageTab: (file: string) => [...tabs.values()].find(tab => tab.url?.startsWith(origin + '/' + file)),
-        sender: (tab: HotelTab, documentId = 'consent-document'): HotelSender => ({id: extensionId, url: tab.url, origin, frameId: 0, documentId, tab: {id: tab.id}}),
+        sender: (tab: HotelTab, documentId = 'extension-document'): HotelSender => ({id: extensionId, url: tab.url, origin, frameId: 0, documentId, tab: {id: tab.id}}),
         /** A site-directed navigation that stays pending until `commit`: the outgoing
          * document stays current; a destination outside the host permissions is hidden
          * (no pendingUrl) while the committed URL stays visible. */
