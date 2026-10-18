@@ -14,11 +14,16 @@ git switch -c topic-name
 ```
 
 ```bash
-integration_dir="$HOME/.local/share/personal-assistant/worktrees/topic-name"
+main_checkout=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")
+integration_dir="$main_checkout/.dev/worktrees/topic-name"
 mkdir -p "$(dirname "$integration_dir")"
 git worktree add -b topic-name "$integration_dir"
 cd "$integration_dir"
 ```
+
+The second form resolves the main checkout even when run from a linked worktree.
+Keep integration and subtask worktrees together under its ignored `.dev/worktrees/`
+folder rather than nesting subtask checkouts inside an integration worktree.
 
 For hard work, the orchestrator uses the second form to create the feature branch
 and its disposable integration worktree. Record that path. For each DAG node,

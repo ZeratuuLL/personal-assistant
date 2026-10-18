@@ -97,9 +97,11 @@ rules or a demonstrated discovery failure; do not duplicate policy into them.
    same fresh task.
 
 6. **Never create or use temporary folders.** Use ordinary working folders for
-   development, testing, and debugging. These folders may remain untracked and
-   uncommitted in the work branch; do not use system temporary directories or
-   temporary-directory APIs.
+   development, testing, and debugging under the repository's ignored `.dev/`
+   folder. Put integration and subtask worktrees in `.dev/worktrees/<branch>/`
+   under the main checkout. These folders remain untracked and uncommitted;
+   do not use system temporary directories or temporary-directory APIs.
+   Private state still follows principle 2.
 
 ## Execution and investigation
 
