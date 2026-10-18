@@ -134,6 +134,12 @@ Closed, value-free page records (kind, outcome, durations, target miss, replacem
 memory for the failure diagnostic only. Native dispatch, receipt handling, the human window and
 cleanup are not page loading.
 
+Path records (`path-records.ts`) say why each provider's sign-in took its path, in closed classes
+only: every proof's verdict and reason class, the first saved-veto cause (a page restriction class
+or a proof outcome) with its page kind, the saved layer's outcome or skip reason (with the signed
+submission stage), and the code the human layer was entered with. They are kept in memory, written
+to the failure diagnostic as `paths` and printed as one `hotel-auth-path <provider>:` stderr line.
+
 `InvocationAuth.savedVeto` is monotone for the invocation: a challenge, a completed unknown or
 context change, a failed required evidence read, contradictory samples, a counted candidate's lost
 continuity or a credential-ineligible negative sets it, and no later proof, handoff or stay clears

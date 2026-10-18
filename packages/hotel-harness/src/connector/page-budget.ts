@@ -3,6 +3,7 @@ import {performance} from 'node:perf_hooks';
 import type {Handle, Method, Params, Results} from '../../../browser-extension/src/hotel/connector/contract.js';
 import {ConnectorError} from '../../../browser-extension/src/hotel/connector/transport/wire.js';
 import {HotelError} from '../errors.js';
+import type {RestrictCause} from './path-records.js';
 
 /** Contract 4b: the one shared page guard. A page step has one origin, taken before its first local
  * initiation or preparation call, and one fixed end: the earliest of origin + 20,000 ms, the original
@@ -93,7 +94,7 @@ export interface PageGuardOptions {
     /** A genuine enclosing task end (absolute) and the error that end keeps. */
     enclosing?: {end: number; error: () => Error};
     /** The invocation's saved veto (contract 4b): called on every restriction. */
-    onRestrict?: () => void;
+    onRestrict?: (cause: RestrictCause) => void;
 }
 export type PageOutcome = 'completed' | 'page-timeout' | 'operation-timeout' | 'cancelled' | 'stopped' | 'cleanup-failed';
 /** One closed, value-free record per page step. Durations are bounded integers; unobserved
@@ -120,7 +121,7 @@ export class PageGuard {
     private readonly own: boolean;
     private readonly enclosing?: PageGuardOptions['enclosing'];
     private readonly operationEnd: number;
-    private readonly onRestrict?: () => void;
+    private readonly onRestrict?: (cause: RestrictCause) => void;
     state: 'open' | 'completed' | 'stopped' = 'open';
     private first?: unknown;
     private cleanupError?: unknown;
@@ -183,9 +184,9 @@ export class PageGuard {
             !(error instanceof ConnectorError && (error.code === 'timeout' || error.code === 'cancelled'))) this.first = error;
     }
     /** A restriction (contract 4b): the invocation's saved veto, set synchronously. */
-    restrict(): void {
+    restrict(cause: RestrictCause): void {
         this.restricted = true;
-        try { this.onRestrict?.(); } catch { /* the veto sink never throws; a failure keeps the local flag */ }
+        try { this.onRestrict?.(cause); } catch { /* the veto sink never throws; a failure keeps the local flag */ }
     }
     /** Throws unless the guard is open and its end has not passed. */
     live(): void {
@@ -232,7 +233,7 @@ export class PageGuard {
     async counted<T>(document: {id: string}, work: () => Promise<T>): Promise<T> {
         this.candidates.push(document.id);
         try { return await work(); }
-        catch (error) { this.restrict(); throw error; }
+        catch (error) { this.restrict('candidate-work-failed'); throw error; }
         finally { this.candidates.pop(); }
     }
     /** A full stability delay inside the step, or the step stops now: never a shortened delay. */
@@ -302,7 +303,7 @@ export class PageGuard {
                 await release(value);
                 throw cause;
             }
-            if (restrictive(value)) this.restrict();
+            if (restrictive(value)) this.restrict('restrictive-fact');
             this.observe(value);
             return value;
         } catch (error) {
@@ -314,9 +315,9 @@ export class PageGuard {
             if ((code === 'cancelled' || code === 'timeout') && dead) throw error;
             if (this.state === 'open' && this.expired()) throw this.expire();
             const context = code !== undefined && contextCodes.includes(code);
-            if (evidenceMethods.includes(method) && !context) this.restrict();
+            if (evidenceMethods.includes(method) && !context) this.restrict('evidence-read-refused');
             // A counted candidate whose read is refused for a changed context lost its continuity.
-            if (context && this.candidates.length) this.restrict();
+            if (context && this.candidates.length) this.restrict('candidate-read-context-changed');
             throw error;
         } finally { this.unresolved--; }
     }
@@ -327,7 +328,7 @@ export class PageGuard {
         if (!value || typeof value !== 'object' || !('ready' in value)) return;
         const state = value as {ready?: unknown; document?: {id?: unknown} | null};
         const candidate = this.candidates.at(-1);
-        if (candidate !== undefined && !(state.document?.id === candidate && (state.ready === 'interactive' || state.ready === 'complete'))) this.restrict();
+        if (candidate !== undefined && !(state.document?.id === candidate && (state.ready === 'interactive' || state.ready === 'complete'))) this.restrict('candidate-continuity-lost');
         if (!state.document || typeof state.document.id !== 'string') return;
         if (!this.documents.has(state.document.id)) {
             // A replacement starts a new timing segment: milestones never compare different documents.

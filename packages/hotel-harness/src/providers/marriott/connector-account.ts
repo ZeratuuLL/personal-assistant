@@ -14,12 +14,14 @@ type PrivateResult = Params<'private.release'>['result'];
 /** One userDetails read: `positive` is the established authentication predicate
  * (status success and a valid string member shape); `nonconfirming`
  * is D1's 401, complete 200/JSON with status other/absent, or 5xx. */
-type Identity = {kind: 'positive'; observation: Observation} | {kind: 'nonconfirming'; status: number} | {kind: 'unavailable' | 'context-changed'};
+/** `remembered`: a complete 200 JSON userDetails with status other and a string member: the user
+ * confirmed live (2026-10-16/18) this is Marriott's remembered-member, signed-out state. */
+type Identity = {kind: 'positive'; observation: Observation} | {kind: 'nonconfirming'; status: number; remembered?: true} | {kind: 'unavailable' | 'context-changed'};
 type Session = {kind: 'ok'; observation: Observation} | {kind: 'signed-out' | 'unavailable' | 'context-changed' | 'server-error'};
 /** One D1 sample of the owned sign-in tab: its document when settled on `marriott.login`
  * with forms=one, passwords=one and notice-class=none; otherwise null. */
 type LoginSample = DocumentHandle | null | 'context-changed' | 'failed';
-export type MarriottSignedOutReason = 'page-login' | 'identity-401' | 'session';
+export type MarriottSignedOutReason = 'page-login' | 'identity-401' | 'remembered-member' | 'session';
 const fact = (observation: Observation, id: string) => observation.facts.find(value => value.id === id)?.value;
 /** A changed context of the owned tab. An origin refusal (`unauthorized-origin`) is not one: it is the
  * connector's authority check failing, never a positive 4c landing fact, so it stays terminal. */
@@ -141,13 +143,13 @@ export class MarriottAccountDriver implements AccountDriver {
             const sample = async (): Promise<DocumentHandle | undefined> => {
                 const state = await this.loginReady(browser, tab);
                 const document = state !== 'unregistered' && state.route === 'marriott.login' && state.document ? state.document as DocumentHandle : undefined;
-                if (!document) { if (previous !== undefined) page.restrict(); throw new HotelError('SITE_CHANGED', 'marriott-account-login-form-unavailable'); }
+                if (!document) { if (previous !== undefined) page.restrict('candidate-continuity-lost'); throw new HotelError('SITE_CHANGED', 'marriott-account-login-form-unavailable'); }
                 const facts = await this.probe(browser, document, readinessFacts);
                 const stop = noticeStop(facts?.['notice-class']);
                 if (stop) { if (stop.code === 'VERIFICATION_REQUIRED') page.complete(); throw stop; }
                 const ready = !!facts && facts.forms === 'one' && facts.passwords === 'one' && facts['notice-class'] === 'none' && ['ready', 'submit-disabled'].includes(facts.reason!);
                 // A counted form candidate that is lost or contradicted keeps the saved veto.
-                if (previous !== undefined && !(ready && previous === document.id)) page.restrict();
+                if (previous !== undefined && !(ready && previous === document.id)) page.restrict('sample-contradicted');
                 if (ready) page.usable();
                 if (ready && previous === document.id) {
                     const observer = (await browser.call('network.observe', {document, endpoint: 'marriott.login-observer', durationMs: 30000})).observer as ObserverHandle;
@@ -227,6 +229,8 @@ export class MarriottAccountDriver implements AccountDriver {
         if (page1 && page1 !== 'failed' && page2 && page2 !== 'failed') reason = 'page-login';
         // Without page evidence, only independently validated answers sign out.
         else if (first.kind === 'nonconfirming' && first.status === 401 && second.status === 401) reason = 'identity-401';
+        // Both reads in the remembered-member state (user-confirmed live): signed out, saved-eligible.
+        else if (first.kind === 'nonconfirming' && first.remembered && second.remembered) reason = 'remembered-member';
         else {
             trace.enter('session-read');
             const session = await this.session(browser, document, salt);
@@ -234,7 +238,7 @@ export class MarriottAccountDriver implements AccountDriver {
             else return {status: session.kind === 'context-changed' ? 'context-changed' : 'unavailable'};
         }
         trace.enter('document-same');
-        if (!await this.same(browser, document)) { page.restrict(); return {status: 'context-changed'}; }
+        if (!await this.same(browser, document)) { page.restrict('context-changed'); return {status: 'context-changed'}; }
         return this.signedOut(reason);
     }
     async humanTab(op: LocalHotelOperation): Promise<Params<'human.wait'>['tab']> {
@@ -287,21 +291,21 @@ export class MarriottAccountDriver implements AccountDriver {
         } catch (error) {
             if (!(error instanceof ConnectorError)) throw error;
             // Losing the owned sign-in tab (or its context) is a changed context, never an escape.
-            if (contextCodes.includes(error.code)) { if (error.code === 'stale-handle') this.human = undefined; page.restrict(); return 'context-changed'; }
-            if (error.code === 'timeout') { page.restrict(); return 'failed'; }
+            if (contextCodes.includes(error.code)) { if (error.code === 'stale-handle') this.human = undefined; page.restrict('context-changed'); return 'context-changed'; }
+            if (error.code === 'timeout') { page.restrict('read-timeout'); return 'failed'; }
             throw error;
         }
         // A positive non-form landing is no page evidence; on the second sample it also ends the
         // counted candidate (veto).
-        if (state === 'unregistered' || state.pageDisposition === 'unregistered' || state.route !== 'marriott.login' || !state.document) { if (previous) page.restrict(); return null; }
-        if (previous && state.document.id !== previous.id) { page.restrict(); return 'context-changed'; }
+        if (state === 'unregistered' || state.pageDisposition === 'unregistered' || state.route !== 'marriott.login' || !state.document) { if (previous) page.restrict('candidate-continuity-lost'); return null; }
+        if (previous && state.document.id !== previous.id) { page.restrict('context-changed'); return 'context-changed'; }
         let facts;
         this.trace.enter(previous ? 'login-shape-2' : 'login-shape-1');
         try { facts = (await browser.call('document.probe', {document: state.document, facts: ['marriott.login-shape.forms', 'marriott.login-shape.passwords', 'marriott.login-shape.notice-class']})).facts; }
         catch (error) {
             if (!(error instanceof ConnectorError)) throw error;
-            if (contextCodes.includes(error.code)) { page.restrict(); return previous ? 'context-changed' : 'failed'; }
-            if (error.code === 'timeout') { page.restrict(); return 'failed'; }
+            if (contextCodes.includes(error.code)) { page.restrict('context-changed'); return previous ? 'context-changed' : 'failed'; }
+            if (error.code === 'timeout') { page.restrict('read-timeout'); return 'failed'; }
             throw error;
         }
         const value = (id: string) => facts.find(item => item.id === id)?.value;
@@ -309,7 +313,7 @@ export class MarriottAccountDriver implements AccountDriver {
         const stop = noticeStop(value('marriott.login-shape.notice-class'));
         if (stop) throw stop;
         const form = value('marriott.login-shape.forms') === 'one' && value('marriott.login-shape.passwords') === 'one' && value('marriott.login-shape.notice-class') === 'none';
-        if (previous && !form) page.restrict();
+        if (previous && !form) page.restrict('sample-contradicted');
         return form ? state.document as DocumentHandle : null;
     }
     /** userDetails. A numeric member (any status), or a successful status with a member that
@@ -324,6 +328,7 @@ export class MarriottAccountDriver implements AccountDriver {
         if (fact(observation, 'identity.member-class') === 'number') return {kind: 'unavailable'};
         if (status === 401 || status >= 500 && status < 600) return {kind: 'nonconfirming', status};
         if (status !== 200 || fact(observation, 'response.json') !== 'true' || !observation.complete) return {kind: 'unavailable'};
+        if (fact(observation, 'identity.status') === 'other' && fact(observation, 'identity.member-class') === 'string') return {kind: 'nonconfirming', status, remembered: true};
         if (fact(observation, 'identity.status') !== 'success') return {kind: 'nonconfirming', status};
         const identity = observation.identities.find(value => value.id === 'marriott.member');
         if (fact(observation, 'identity.member-class') !== 'string' || identity?.shape !== 'valid') return {kind: 'unavailable'};

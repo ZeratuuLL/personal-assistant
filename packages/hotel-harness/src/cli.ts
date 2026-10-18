@@ -6,6 +6,7 @@ import { marriottPublicPriceStages } from '../../browser-extension/src/hotel/pro
 import { accountStepLines,compareHotels,comparisonJSON,renderComparison,validatedAccountStep } from './comparison.js';
 import { connectorStepLines,withConnectorStep } from './connector/diagnostics.js';
 import { pageRecords,pageStepLines } from './connector/page-budget.js';
+import { pathLines,pathRecords } from './connector/path-records.js';
 import { hotelCredentials } from './credentials.js';
 import { hotelProvider } from './providers/index.js';
 import { ihgErrorDisplay } from './providers/ihg/errors.js';
@@ -100,7 +101,9 @@ main().catch(error => {
     log = path.join(directory, 'diagnostic.json');
     // Contract 4b: this process's bounded, value-free page records (closed classes, durations, counts).
     const pages=pageRecords();
-    fs.writeFileSync(log, JSON.stringify({source:selectedSource, code: safe.code, step:diagnosticStep, explanation: safe.message, capturedAt: new Date().toISOString(), ...pages.length?{pages}:{}}), {mode: 0o600});
+    // Why each provider's sign-in took its path: closed classes only (proof verdicts, veto cause, saved outcome, human code).
+    const paths=pathRecords();
+    fs.writeFileSync(log, JSON.stringify({source:selectedSource, code: safe.code, step:diagnosticStep, explanation: safe.message, capturedAt: new Date().toISOString(), ...pages.length?{pages}:{}, ...paths.length?{paths}:{}}), {mode: 0o600});
   } catch { /* Preserve the original error even when diagnostics cannot be written. */ }
   let publicSuffix='';
   if(selectedSource==='marriott'&&safe.step){
@@ -123,6 +126,7 @@ main().catch(error => {
   {const lines=connectorStepLines(diagnosticStep);if(lines.length)publicSuffix=' '+lines.join('. ')+'.';}
   // A page timeout step prints only through its closed grammar (page kind and phase enums).
   {const lines=pageStepLines(diagnosticStep);if(lines.length)publicSuffix=' '+lines.join('. ')+'.';}
+  try{for(const line of pathLines())console.error(line);}catch{/* diagnostics only */}
   console.error(`${selectedSource?hotelSourceCatalog[selectedSource].label:'Hotel'} ${safe.code}: ${safe.message}${publicSuffix}${safe.code==='DESTINATION_AMBIGUOUS'&&safe.step&&selectedSource!=='ihg'&&!safe.step.startsWith('marriott-account')&&!safe.step.startsWith('hilton-account')&&!safe.step.startsWith('connector')&&!safe.step.startsWith('page-')?' '+safe.step:''}\n${log ? `Diagnostic: ${log}` : 'Diagnostic log could not be written.'}`);
   process.exitCode = 1;
 });

@@ -132,6 +132,11 @@ test('D1: a redirect, a missing form, two forms or a notice on the sign-in tab d
         });
     }
 });
+test('remembered member (user-confirmed live 2026-10-18): userDetails status other with a string member twice is signed-out and saved-eligible, without page evidence', async t => {
+    const r = await proveOnce(t, 'none', site => { site.identity = () => ({status: 200, body: {status: 'FAILURE', memberNumber: '123456789'}}); site.session = () => ({status: 500, body: {}}); });
+    assert.deepEqual([r.result, r.reason], [{status: 'signed-out'}, 'remembered-member']);
+    assert.deepEqual(r.endpoints, ['marriott.identity', 'marriott.identity'], 'no session read');
+});
 test('D1: identity other plus a redirect stays unavailable even when the session read says authenticated', async t => {
     const r = await proveOnce(t, 'redirect', site => { site.identity = nonconfirming['identity other']; });
     assert.equal(r.result.status, 'unavailable');
@@ -248,7 +253,8 @@ test('an observed numeric member stops the proof whatever the status, sample or 
 test('anonymous member presence never authenticates', async t => {
     for (const login of ['form', 'none'] as const) await t.test(login, async child => {
         const r = await proveOnce(child, login, site => { site.identity = () => ({status: 200, body: {status: 'FAILURE', memberNumber: member}}); site.session = () => ({status: 500, body: {}}); });
-        assert.equal(r.result.status, login === 'form' ? 'signed-out' : 'unavailable');
+        // Never authenticated; the remembered-member state (user-confirmed live) is signed out even without page evidence.
+        assert.equal(r.result.status, 'signed-out');
     });
 });
 test('a changed account document across the gap is a changed context', async t => {
