@@ -14,7 +14,8 @@ git switch -c topic-name
 ```
 
 ```bash
-integration_dir=$(mktemp -d "${TMPDIR:-/tmp}/assistant-worktree.XXXXXX")
+integration_dir="$HOME/.local/share/personal-assistant/worktrees/topic-name"
+mkdir -p "$(dirname "$integration_dir")"
 git worktree add -b topic-name "$integration_dir"
 cd "$integration_dir"
 ```
@@ -70,13 +71,16 @@ reassign the node or review to a fresh worker.
 
 ## Planning and review sessions
 
-Create a private run directory. Keep its path, session IDs, workspace, role,
+Create a private run directory, replacing `task-name` and `review-1` with names
+for this task and review run. Keep its path, session IDs, workspace, role,
 permissions, requested/observed model and effort, and latest result in a local
 session note. Raw prompts and outputs stay outside Git; unreported metadata is unknown.
 
 ```bash
 umask 077
-dev_run_dir=$(mktemp -d "${TMPDIR:-/tmp}/assistant-dev.XXXXXX")
+dev_run_dir="$HOME/.local/share/personal-assistant/development/task-name/review-1"
+mkdir -p "$(dirname "$dev_run_dir")"
+mkdir "$dev_run_dir"
 ```
 
 Write `brief.md` in that directory before running a session:
@@ -111,7 +115,7 @@ claude -p --model opus --effort high --permission-mode plan \
 
 Claude uses native Plan mode. `codex exec` has no Plan-mode flag: its fallback is
 the read-only sandbox plus the planning-only brief. Implementation is assigned to
-workers in the temporary worktree after the plan and DAG are current.
+workers in the integration worktree after the plan and DAG are current.
 
 Save the returned IDs, including after a failed run:
 
@@ -225,7 +229,9 @@ Create a new private run directory, even in the same shell:
 
 ```bash
 umask 077
-dev_run_dir=$(mktemp -d "${TMPDIR:-/tmp}/assistant-e2e.XXXXXX")
+dev_run_dir="$HOME/.local/share/personal-assistant/development/task-name/e2e-1"
+mkdir -p "$(dirname "$dev_run_dir")"
+mkdir "$dev_run_dir"
 ```
 
 Write `task.md` there containing only the realistic user request: no implementation

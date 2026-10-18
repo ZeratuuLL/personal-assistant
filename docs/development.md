@@ -33,7 +33,7 @@ rules or a demonstrated discovery failure; do not duplicate policy into them.
 2. **Private state stays outside checkouts.** Credentials, authenticated sessions,
    user records, caches, captures, generated results, and raw agent-session records
    belong in protected device or cloud storage, not a branch or worktree. Tests use
-   isolated temporary state. Ignored `.dev/` may contain disposable non-sensitive
+   isolated state in working folders. Ignored `.dev/` may contain disposable non-sensitive
    drafts; it is not secure storage.
 
 3. **Isolate changes and preserve uncertainty.** Work on a separate branch or
@@ -95,6 +95,11 @@ rules or a demonstrated discovery failure; do not duplicate policy into them.
    another fresh agent before filing the PR. A clear login-required result validates
    the fallback boundary but is not task completion; after human login, repeat the
    same fresh task.
+
+6. **Never create or use temporary folders.** Use ordinary working folders for
+   development, testing, and debugging. These folders may remain untracked and
+   uncommitted in the work branch; do not use system temporary directories or
+   temporary-directory APIs.
 
 ## Execution and investigation
 
@@ -246,7 +251,7 @@ plan; never add revision ledgers or debate chronology to the plan.
 
 Before the final merge, or before work completes without a merge or is abandoned,
 merge enduring requirements and rationale into their owners, generalize reusable
-lessons, and delete the temporary plan folder. Keep plan files untracked throughout
+lessons, and delete the working plan folder. Keep plan files untracked throughout
 the effort and verify that none are staged or included in the final diff.
 Active coordination that must survive another checkout or device belongs in the
 pull request or another task-tracking system, not in a tracked development file.

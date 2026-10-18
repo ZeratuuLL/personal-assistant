@@ -93,8 +93,8 @@ can create another archive for the remaining items.
 
 Directories/files holding Slack state and archives are owner-only. Slack retains
 its existing JSON token format; this location change does not introduce a new
-credential backend. Private command argument files belong in the device directory
-or a private OS temporary directory. Build outputs and dependencies remain
+credential backend. Private command argument files belong in the device directory.
+Build outputs and dependencies remain
 rebuildable checkout-local files.
 
 Use updated code after promotion. Old code will no longer find its checkout-local
