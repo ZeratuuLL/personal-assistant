@@ -299,3 +299,29 @@ test('round 3 finding 2: a Marriott identity read refused for its origin is term
     assert.equal(f.site.calls.some(c => c.method === 'human.wait'), false, 'no human layer over an authority failure');
     assert.equal(invocation.takeHuman(), true, 'the human slot was never consumed');
 });
+
+// ---- Round-4 review (run/page-guard-r/verdict-4.md) ----
+
+test('round 4: an origin refusal of Marriott\'s required home-readiness probe is terminal, never recovery or publication authority', async t => {
+    const f = await marriottEngineFixture(t, href => new URL(href).pathname === '/sign-in.mi' ? {html: signIn} : {html: home});
+    f.site.identity = () => ({status: 401, body: {}});
+    f.site.session = () => ({status: 401, body: {}});
+    // A synthetic human sign-in would make the account authenticated: publication must never get that far.
+    f.site.onHuman = () => { f.site.identity = () => ({status: 200, body: {status: 'SUCCESS', memberNumber: '123456789'}}); };
+    const dispatch = f.site.dispatch.bind(f.site);
+    let loading = false, refused = false;
+    f.site.dispatch = async (method, params) => {
+        // Creation supplied the home document; the next home observation is Chrome loading with no document,
+        // so readiness continues that document through its exact-document probe, which the connector's
+        // origin authority check refuses once. Everything afterwards is clean.
+        if (method === 'tab.state' && !loading) { loading = true; const value = await dispatch(method, params) as Results<'tab.state'>; return {...value, document: null, ready: 'loading'}; }
+        if (method === 'document.probe' && params.facts.includes('document.ready') && params.facts.includes('document.same') && !refused) { refused = true; throw Object.assign(new Error('origin'), {code: 'unauthorized-origin'}); }
+        return dispatch(method, params);
+    };
+    const invocation = new InvocationAuth();
+    const result = await marriottCheck(f, invocation);
+    assert.equal(loading, true); assert.equal(refused, true);
+    assert.equal(result, 'SITE_CHANGED');
+    assert.equal(f.site.calls.some(c => c.method === 'human.wait'), false, 'no human layer over an authority failure');
+    assert.equal(invocation.takeHuman(), true, 'the human slot was never consumed');
+});

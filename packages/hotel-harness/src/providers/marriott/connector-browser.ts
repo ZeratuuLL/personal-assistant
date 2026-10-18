@@ -3,6 +3,7 @@ import {randomHex} from '../../../../browser-extension/src/hotel/connector/trans
 import {ConnectorError} from '../../connector/client.js';
 import type {LocalHotelOperation} from '../../connector/operation.js';
 import {currentPage} from '../../connector/page-budget.js';
+import {HotelError} from '../../errors.js';
 
 export type TabHandle = Handle & {kind: 'tab'};
 export type DocumentHandle = Handle & {kind: 'document'};
@@ -135,14 +136,17 @@ export class MarriottBrowser {
         currentPage()?.live();
         throw new ConnectorError('timeout');
     }
-    /** The exact-document read: its DOM readiness when the pinned document is still current. */
+    /** The exact-document read: its DOM readiness when the pinned document is still current. A
+     * replaced or stale document is simply not readable; an origin refusal of this required read is
+     * the connector's authority check failing (never a 4c landing fact) and stays terminal (contract 4b). */
     private async readable(document: DocumentHandle): Promise<'interactive' | 'complete' | null> {
         try {
             const facts = (await this.call('document.probe', {document, facts: ['document.ready', 'document.same']})).facts;
             const ready = facts.find(fact => fact.id === 'document.ready')?.value;
             return ready === 'interactive' || ready === 'complete' ? ready : null;
         } catch (error) {
-            if (error instanceof ConnectorError && ['document-changed', 'unauthorized-origin', 'stale-handle'].includes(error.code)) return null;
+            if (error instanceof ConnectorError && ['document-changed', 'stale-handle'].includes(error.code)) return null;
+            if (error instanceof ConnectorError && error.code === 'unauthorized-origin') throw new HotelError('SITE_CHANGED');
             throw error;
         }
     }
