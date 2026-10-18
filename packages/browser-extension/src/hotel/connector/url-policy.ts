@@ -55,6 +55,26 @@ export function parseObservedUrl(route: RouteClass, href: string): ObservedUrl |
 export function observedRoute(href: string, provider: keyof typeof origins): RouteClass | null {
     return (Object.keys(routeClasses) as RouteClass[]).find(route => routeClasses[route].provider === provider && parseObservedUrl(route, href)) ?? null;
 }
+/** 2.10.1c (contract 4c), private: whether a browser-observed `href` is a safely parsed URL
+ * at `provider`'s exact permitted origin whose path lies outside every registered navigation
+ * and observation path of that provider. It applies the same overall bounds as
+ * parseObservedUrl (length, encoded bytes, controls, percent/UTF-8 encoding, query entries)
+ * and refuses userinfo. A registered path whose query, fragment or encoding is rejected is
+ * NOT unregistered: it remains the existing refusal. Grants no route, read or action. */
+export function unregisteredPath(href: string, provider: keyof typeof origins): boolean {
+    try {
+        if (!href || href.length > 8192 || new TextEncoder().encode(href).length > 32768 || /[\x00-\x20\x7f]/.test(href)) return false;
+        decodeURIComponent(href);
+        const u = new URL(href);
+        if (u.origin !== origins[provider] || u.username || u.password) return false;
+        const rawQuery = href.split('#', 1)[0]!.split('?').slice(1).join('?');
+        if (rawQuery && rawQuery.split('&').length > 128) return false;
+        // Both the encoded and the decoded path: a percent-encoded registered path stays registered.
+        const paths = [u.pathname, decodeURIComponent(u.pathname)];
+        return !(Object.keys(routeClasses) as RouteClass[]).some(route => routeClasses[route].provider === provider && paths.some(path =>
+            new RegExp(routeClasses[route].path).test(path) || Object.hasOwn(observationPaths, route) && observationPaths[route]!.includes(path)));
+    } catch { return false; }
+}
 export const urlComparisonRecipes = assemble('urlComparisonRecipes', tables('comparisonRecipes'));
 export type UrlComparisonRecipe = keyof typeof urlComparisonRecipes;
 const comparisonRules: Readonly<Record<string, UrlComparisonRule>> = assemble('urlComparisonRules', tables('comparisonRules'));

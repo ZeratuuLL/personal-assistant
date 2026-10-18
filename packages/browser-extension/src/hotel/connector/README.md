@@ -167,6 +167,28 @@ text, cookie or identity, and it never re-runs the state-initializing `pin`. A
 readiness value is never reused from an earlier attachment. A complete wait polls
 lifecycle only and attaches once.
 
+A tab result's `route` is the registered route of the operation's provider that the
+visible URL satisfies: the creation or navigation route first, then any other route
+of that provider, else `null`. A `null` route is never evidence of an unregistered
+page. A registered path whose query, fragment or encoding is rejected is also
+`null`. Human presentation keeps its intent-route guard.
+
+Unregistered pages (contract 4c). A client that negotiated
+`hotels.tab-unregistered-observation.v1` may send `observeUnregistered: true` on
+`tab.state` or `tab.wait`. When the attachment found no document and the route is
+`null`, `observeUnregistered` checks whether the owned tab shows a safely parsed URL
+at the provider's exact origin. Its path must lie outside every registered navigation
+and observation path (`unregisteredPath`). On such a page only the fixed `pin` and
+exact-document `ready` probes run, inside the tab's fence and under the command
+deadline. Under Chrome loading, the page qualifies only when a newly committed
+document, not the one last observed complete, reports DOM `interactive`. With Chrome
+complete, the DOM must be `complete`. The URL, pending state and ownership are
+checked again before the answer. The result then adds `pageDisposition:
+'unregistered'` with `document: null` and `route: null`. That location fact ends an
+interactive wait; a complete wait still waits for Chrome complete. No handle is
+issued, and no kernel, DOM walk, SDK, fetch, action or identity read runs on the
+page. Every inconclusive probe returns the plain state.
+
 Omitted timeouts keep the wire defaults: 2.5 s for `tab.state` and
 `document.probe`, and 30 s for `tab.wait`. A client that negotiated
 `hotels.tab-observation-budget.v1` may explicitly request up to 60 s for those

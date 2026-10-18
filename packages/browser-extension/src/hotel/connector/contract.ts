@@ -89,7 +89,13 @@ const observation = s.object({result: privateResult, capturedAt: s.timestamp, sa
 const urlResult = s.object({document, url: privateUrl, route, public: s.array(s.object({key: s.publicText(96, 1), value: s.schema<string>(v => typeof v === 'string' && publicEvidenceValue(v, 512))}), 128), ...evidence});
 const domRow = s.object({node: s.optional(node), text: s.optional(s.publicText(bounds.textLength)), attributes: s.optional(s.array(s.object({name: s.enumeration(['role', 'aria-label', 'aria-expanded', 'aria-disabled', 'data-testid', 'data-marsha', 'href', 'readonly', 'checked']), value: safeEvidenceText(8192)}), 8)), echo: s.optional(s.object({id: echo, value: s.publicText(160), untouched: s.literal(true)})), structured: s.optional(s.object({id: keys(structuredAttributes), cells: s.array(publicCell, 16), facts: s.array(fact, 4)}))});
 const domResult = s.bounded(s.object({document, rows: s.array(domRow, bounds.documentRows), visitedNodes: s.integer(0, bounds.domMaxNodes), ...evidence}), bounds.domExportBytes);
-const tabState = s.object({tab, document: s.nullable(document), route: s.nullable(route), ready: s.enumeration(['loading', 'interactive', 'complete', 'unavailable']), owned: s.literal(true)});
+const tabStateShape = {tab, document: s.nullable(document), route: s.nullable(route), ready: s.enumeration(['loading', 'interactive', 'complete', 'unavailable']), owned: s.literal(true)};
+const tabState = s.object(tabStateShape);
+/** 2.10.1c (contract 4c): `tab.state`/`tab.wait` may add the closed location fact
+ * `pageDisposition: 'unregistered'`, only with `document:null`, `route:null` and guarded
+ * readiness `interactive` or `complete`. Every other combination is refused. */
+const observedTabShape = s.object({...tabStateShape, pageDisposition: s.optional(s.literal('unregistered'))});
+const observedTabState = s.schema<s.Infer<typeof observedTabShape>>(v => observedTabShape.check(v) && (v.pageDisposition === undefined || v.document === null && v.route === null && (v.ready === 'interactive' || v.ready === 'complete')));
 const actionResult = s.object({actionId: s.id, effect: s.enumeration(['performed', 'not-performed']), document, observation: s.optional(s.object({before: domResult, after: domResult}))});
 const operationState = s.object({state: s.enumeration(['queued', 'active', 'cancelling', 'settling', 'closed']), deadline: s.timestamp, creationStopped: s.boolean});
 export const inputSchemas = {
@@ -98,8 +104,8 @@ export const inputSchemas = {
     'operation.state': empty, 'operation.cancel': empty, 'operation.close': empty,
     'tab.create': s.object({route, href: s.cleanText(8192, 1), intentId: s.id}),
     'tab.navigate': s.object({tab, route, href: s.cleanText(8192, 1), actionId: s.id}),
-    'tab.state': s.object({tab}),
-    'tab.wait': s.object({tab, ready: s.enumeration(['interactive', 'complete']), pollMs: s.optional(s.integer(bounds.pollMinMs, 1000))}),
+    'tab.state': s.object({tab, observeUnregistered: s.optional(s.literal(true))}),
+    'tab.wait': s.object({tab, ready: s.enumeration(['interactive', 'complete']), pollMs: s.optional(s.integer(bounds.pollMinMs, 1000)), observeUnregistered: s.optional(s.literal(true))}),
     'tab.retain': s.object({tab, purpose: s.literal('ihg-anchor')}),
     'tab.adopt': s.object({resource: handle('retained-resource'), purpose: s.literal('ihg-anchor')}),
     'tab.close': s.object({tab}),
@@ -135,7 +141,7 @@ export const outputSchemas = {
     'operation.resume': operationState, 'operation.state': operationState,
     'operation.cancel': s.object({cancelled: s.literal(true), effects: s.enumeration(['none', 'known', 'unknown']), cleanup: s.enumeration(['complete', 'pending', 'unconfirmed'])}),
     'operation.close': s.object({closed: s.literal(true), cleanup: s.enumeration(['complete', 'unconfirmed'])}),
-    'tab.create': tabState, 'tab.navigate': tabState, 'tab.state': tabState, 'tab.wait': tabState,
+    'tab.create': tabState, 'tab.navigate': tabState, 'tab.state': observedTabState, 'tab.wait': observedTabState,
     'tab.retain': s.object({resource: handle('retained-resource')}), 'tab.adopt': tabState, 'tab.close': s.object({confirmed: s.literal(true)}),
     'destination.observe': s.object({document, rawChanged:s.boolean, normalizedEqual:s.boolean, nodeReplaced:s.boolean, catalog:s.enumeration(['visible','dismissed','ambiguous'])}),
     'url.observe': urlResult, 'url.transform': urlResult,
@@ -171,7 +177,7 @@ export const methods = Object.fromEntries((Object.keys(inputSchemas) as Method[]
     lane: method === 'credentials.submit' ? 'credential' : 'ordinary',
     lease: ['credentials.submit', 'consent.request', 'human.wait', 'network.observe', 'network.read', 'network.stop'].includes(method) ? 'exclusive-auth' : 'site-sequence', errors: errorCodes,
 }])) as Record<Method, MethodPolicy>;
-export const extendedCapabilities = ['hotels.dom-24000.v1', 'hotels.ihg-offers-4m.v1', 'hotels.tab-observation-budget.v1'] as const;
+export const extendedCapabilities = ['hotels.dom-24000.v1', 'hotels.ihg-offers-4m.v1', 'hotels.tab-observation-budget.v1', 'hotels.tab-unregistered-observation.v1'] as const;
 export const connectorCapabilities = [...Object.values(methods).map(v => v.capability), ...extendedCapabilities];
 /** 2.10.1: the larger explicit observation budgets a client may request only after it
  * negotiated `hotels.tab-observation-budget.v1` (a required capability of the new harness).
@@ -180,6 +186,10 @@ export const connectorCapabilities = [...Object.values(methods).map(v => v.capab
  * renderer answers within them. Omitted-timeout defaults (`methods[...].defaultTimeoutMs`)
  * and every other method's maximum are unchanged. */
 export const tabObservationBudget = {capability: extendedCapabilities[2], maxTimeoutMs: {'tab.state': 60000, 'document.probe': 60000, 'tab.wait': bounds.operationMaxMs}} as const;
+/** 2.10.1c (contract 4c): a client that negotiated this capability may send literal
+ * `observeUnregistered: true` on `tab.state`/`tab.wait`; only such a request may receive
+ * `pageDisposition: 'unregistered'`. Without it the request is update-required. */
+export const tabUnregisteredObservation = {capability: extendedCapabilities[3]} as const;
 /** The largest explicit timeout `method` accepts under `capabilities`. */
 export function maxTimeoutMs(method: Method, capabilities: readonly string[]): number {
     const extended = (tabObservationBudget.maxTimeoutMs as Partial<Record<Method, number>>)[method];
@@ -235,6 +245,7 @@ export function validateCommand(value: unknown, context: ValidationContext): Val
     if (!context.capabilities.includes(policy.capability)) return fail('update-required');
     if (policy.lane !== context.lane || policy.lease === 'exclusive-auth' && context.lease !== 'exclusive-auth') return fail('unauthorized-action');
     if ((p.maxNodes > bounds.domDefaultNodes || p.observe?.maxNodes > bounds.domDefaultNodes) && !context.capabilities.includes(extendedCapabilities[0])) return fail('update-required');
+    if (p.observeUnregistered === true && !context.capabilities.includes(tabUnregisteredObservation.capability)) return fail('update-required');
     if (p.context && !wireOwnership.publicContext.includes(context.provider) || value.method === 'destination.observe' && !wireOwnership.destinationObserve.includes(context.provider)) return fail('unauthorized-action');
     if (value.method.startsWith('url.')) {
         const recipe = value.method === 'url.transform' ? urlTransformRecipes[p.recipe as keyof typeof urlTransformRecipes] : value.method === 'url.compare' ? urlComparisonRecipes[p.recipe as keyof typeof urlComparisonRecipes] : value.method === 'url.navigate' ? urlNavigationRecipes[p.recipe as keyof typeof urlNavigationRecipes] : null;
@@ -321,6 +332,8 @@ export function replyMatchesCommand(value: unknown, command: Command, capture?: 
     if (result.actionId && result.actionId !== params.actionId) return false;
     if (Object.hasOwn(result, 'complete') && !resultEvidenceValid(result as any)) return false;
     if (value.method === 'consent.request' && result.nonce !== params.nonce) return false;
+    // 2.10.1c: the location fact only answers a request that asked for it; a complete wait stays complete.
+    if (result.pageDisposition !== undefined && (params.observeUnregistered !== true || value.method === 'tab.wait' && params.ready === 'complete' && result.ready !== 'complete')) return false;
     if (value.method === 'operation.open' && (result.owner.clientId !== command.owner.clientId || result.owner.operationId !== command.owner.operationId || result.owner.epoch !== command.owner.epoch || result.deadline > command.deadline)) return false;
     if (value.method === 'url.observe' || value.method === 'url.transform') {
         const rule = routeClasses[result.route as RouteClass];
