@@ -267,8 +267,9 @@ export class HotelPrimitives implements PrimitiveExecutor {
      * readiness probes run (per-tab fence, tracked, under the caller's deadline); no provider
      * kernel, DOM walk, SDK, fetch, control, cookie or identity read, and no handle is issued.
      * Under Chrome loading only a newly committed document (not the one last observed complete)
-     * at DOM `interactive` qualifies; with Chrome complete, DOM `complete`. Ownership, URL and
-     * pending state are rechecked before the answer. Undefined is no fact (inconclusive). */
+     * at DOM `interactive` qualifies; with Chrome complete, DOM `complete`. Document continuity
+     * (a fresh pin), ownership, then the URL and pending state of a final Chrome sample are
+     * rechecked before the answer. Undefined is no fact (inconclusive). */
     async observeUnregistered(tab: Handle & {kind: 'tab'}, context: ExecutionContext, chromeLoading: boolean): Promise<'interactive' | 'complete' | undefined> {
         const deadline = () => new LifecycleDeadline(context.deadline, context.signal);
         const tabId = await this.tabs.resolve(context.owner, tab, deadline());
@@ -291,10 +292,14 @@ export class HotelPrimitives implements PrimitiveExecutor {
             const op = this.operation(context);
             const qualified = loading ? ready === 'interactive' && op.lastComplete.get(tab.id) !== chromeDocument ? ready : undefined : ready === 'complete' ? ready : undefined;
             if (!qualified) return undefined;
-            // Before publication: still this owned tab, the same visible URL, nothing pending.
+            // Before publication, in this order: the readiness answer still belongs to the current top
+            // document (a same-URL replacement fails the fresh pin), the tab is still owned, and the
+            // LAST Chrome sample shows the same visible URL, nothing pending and a consistent status.
+            const repinned = await probe({tabId, frameIds: [0]}, this.injections.probes.pin, href);
+            if (repinned?.length !== 1 || repinned[0]?.result !== true || repinned[0].documentId !== chromeDocument) return undefined;
+            if (await this.tabs.resolve(context.owner, tab, deadline()) !== tabId) return undefined;
             const after = await bounded(this.api.tabs.get(tabId), context.deadline, context.signal);
             if (after.url !== href || after.pendingUrl || !loading && after.status !== 'complete') return undefined;
-            if (await this.tabs.resolve(context.owner, tab, deadline()) !== tabId) return undefined;
             checkDeadline(context.deadline, context.signal);
             if (qualified === 'complete') op.lastComplete.set(tab.id, chromeDocument);
             return qualified;

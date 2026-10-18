@@ -182,8 +182,9 @@ and observation path (`unregisteredPath`). On such a page only the fixed `pin` a
 exact-document `ready` probes run, inside the tab's fence and under the command
 deadline. Under Chrome loading, the page qualifies only when a newly committed
 document, not the one last observed complete, reports DOM `interactive`. With Chrome
-complete, the DOM must be `complete`. The URL, pending state and ownership are
-checked again before the answer. The result then adds `pageDisposition:
+complete, the DOM must be `complete`. Before the answer, a fresh pin must name
+the same document, ownership is rechecked, and the final Chrome sample must show
+the same URL with nothing pending. The result then adds `pageDisposition:
 'unregistered'` with `document: null` and `route: null`. That location fact ends an
 interactive wait; a complete wait still waits for Chrome complete. No handle is
 issued, and no kernel, DOM walk, SDK, fetch, action or identity read runs on the

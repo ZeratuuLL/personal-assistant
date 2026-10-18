@@ -307,3 +307,57 @@ test('wire: opt-in only on tab.state/tab.wait, capability-gated, strict new and 
     assert.equal(base.inputSchemas['tab.state'].check({tab, observeUnregistered: true}), false);
     assert.equal(base.connectorCapabilities.includes(c.tabUnregisteredObservation.capability), false);
 });
+
+// Review of 097479b, finding 1: the lifecycle sample read after the probes is the one that
+// decides. A navigation that starts while the final ownership read is in flight is seen.
+test('publication: a navigation starting during the final ownership read is never published as an unregistered disposition', async t => {
+    for (const change of ['visible-pending', 'hidden-foreign-pending', 'committed-registered'] as const) {
+        const f = await observed(t, 'marriott');
+        await f.land(marriottLanding);
+        assert.equal((await f.state()).pageDisposition, 'unregistered', change + ': the baseline observation');
+        // Arm at the re-pin; the next tabs.get is the lifecycle ownership read, after which the site navigates.
+        let pins = 0, armed = false;
+        const execute = f.chrome.api.scripting.executeScript, get = f.chrome.api.tabs.get;
+        f.chrome.api.scripting.executeScript = (async (script: Parameters<typeof execute>[0]) => {
+            if (script.func === bundledPrimitiveInjections.probes.pin && script.target.frameIds && ++pins === 2) armed = true;
+            return execute(script);
+        }) as typeof execute;
+        f.chrome.api.tabs.get = (async (id: number) => {
+            const result = await get(id);
+            if (armed) {
+                armed = false;
+                if (change === 'visible-pending') f.chrome.navigatePending(f.id, marriottLogin);
+                if (change === 'hidden-foreign-pending') f.chrome.navigatePending(f.id, 'https://foreign.example/next');
+                if (change === 'committed-registered') { f.chrome.navigatePending(f.id, marriottLogin); f.chrome.commit(f.id); }
+            }
+            return result;
+        }) as typeof get;
+        const state = await f.state();
+        assert.equal(pins, 2, change + ': the boundary was reached');
+        assert.equal(state.pageDisposition, undefined, change);
+        f.chrome.api.scripting.executeScript = execute; f.chrome.api.tabs.get = get;
+    }
+});
+
+// Review of 097479b, finding 2: a same-URL replacement during the observation cannot inherit
+// the departed document's interactive readiness.
+test('publication: a same-URL replacement after the readiness probe ran is refused by document continuity', async t => {
+    const f = await observed(t, 'marriott', {heldLoading: url => url === marriottLanding});
+    await f.land(marriottLanding);
+    let replace = true;
+    const execute = f.chrome.api.scripting.executeScript;
+    f.chrome.api.scripting.executeScript = (async (script: Parameters<typeof execute>[0]) => {
+        const result = await execute(script);
+        // The old document answered interactive; it is replaced (new identity, DOM loading) before the reply.
+        if (replace && script.func === bundledPrimitiveInjections.probes.ready) { replace = false; f.chrome.replaceDocument(f.id); }
+        return result;
+    }) as typeof execute;
+    const state = await f.state();
+    assert.equal(replace, false, 'the replacement happened after the readiness probe ran');
+    assert.deepEqual([state.ready, state.pageDisposition], ['loading', undefined]);
+    f.chrome.api.scripting.executeScript = execute;
+    assert.equal((await f.state()).pageDisposition, undefined, 'the replacement itself is still loading');
+    f.chrome.setReady(f.id, 'interactive');
+    assert.equal((await f.state()).pageDisposition, 'unregistered', 'its own interactive proof qualifies');
+    assert.deepEqual(await f.client.finish(f.reference), {closed: true, cleanup: 'complete'});
+});
