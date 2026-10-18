@@ -297,14 +297,6 @@ test('a redirected sign-in tab without a confirming proof is an explicit unknown
     });
 });
 
-// ---- setup and attach are aliases of the session check: no confirmation step -------------------
-test('auth attach is a session check: no consent, no confirmation progress and no binding', async t => {
-    const f = await marriottEngineFixture(t, home), before = privateState(f);
-    await marriottAccount.connect('personal', 'attach', {sessions: f.sessions, onHumanLogin: () => assert.fail('no human sign-in'),
-        connector: {assertWorker: () => undefined, connect: f.siteConnect, marriottTiming: fastTiming}});
-    assert.equal(f.site.calls.some(call => call.method === 'consent.request'), false);
-    assert.deepEqual(privateState(f), before);
-});
 test('a human sign-in that lands on the account page counts only through the fresh proof after it', async t => {
     for (const after of ['positive', 'other'] as const) await t.test(after, async child => {
         const f = await marriottEngineFixture(child, sitePages('form')), before = privateState(f), op = await f.open('authentication');
@@ -342,15 +334,15 @@ function savedCredentials(f: Site, outcome: 'dispatched' | 'not-enrolled' = 'dis
     return {seen, credentials};
 }
 const pageLoginSignedOut = (f: Site) => { f.site.identity = () => ({status: 200, body: {status: 'FAILURE'}}); f.site.session = () => ({status: 500, body: {}}); };
-const connectWith = (f: Site, action: 'attach' | 'check' | 'login', credentials: NonNullable<ConnectorSeams['credentials']>) =>
+const connectWith = (f: Site, action: 'check' | 'login', credentials: NonNullable<ConnectorSeams['credentials']>) =>
     marriottAccount.connect('personal', action, {sessions: f.sessions, onHumanLogin: () => undefined,
         connector: {assertWorker: () => undefined, connect: f.siteConnect, marriottTiming: fastTiming, credentials}});
 test('a page-login signed-out proof dispatches saved credentials once, after reserving its attempt record', async t => {
-    await t.test('attach', async child => {
+    await t.test('check', async child => {
         const f = await marriottEngineFixture(child, sitePages('form')), c = savedCredentials(f);
         pageLoginSignedOut(f);
         assert.equal(attempt(f), undefined);
-        await connectWith(f, 'attach', c.credentials);
+        await connectWith(f, 'check', c.credentials);
         assert.equal(c.seen.invokes, 1); assert.deepEqual(c.seen.reserved, [true], 'the record names the ticket before dispatch');
         assert.equal(humanWaits(f.site.calls), 0);
         assert.equal(f.site.calls.some(call => call.method === 'consent.request'), false);
@@ -360,11 +352,11 @@ test('a page-login signed-out proof dispatches saved credentials once, after res
     });
 });
 test('a recent attempt does not block a new check attempt', async t => {
-    await t.test('attach', async child => {
+    await t.test('check', async child => {
         const f = await marriottEngineFixture(child, sitePages('form')), c = savedCredentials(f);
         await f.suppress(); pageLoginSignedOut(f);
         const before = attempt(f)!;
-        await connectWith(f, 'attach', c.credentials);
+        await connectWith(f, 'check', c.credentials);
         assert.equal(c.seen.invokes, 1); assert.equal(humanWaits(f.site.calls), 0);
         assert.notEqual(attempt(f)!.attemptId, before.attemptId);
     });
@@ -383,7 +375,7 @@ test('the live path: a signed-in browser checks through the session alone, with 
         if (suppressed) await f.suppress();
         const before = privateState(f);
         f.site.session = () => ({status: 500, body: {}});
-        await connectWith(f, 'attach', c.credentials);
+        await connectWith(f, 'check', c.credentials);
         assert.equal(c.seen.built, 0); assert.equal(humanWaits(f.site.calls), 0);
         assert.equal(f.site.calls.some(call => call.method === 'consent.request'), false);
         assert.deepEqual(privateState(f), before);

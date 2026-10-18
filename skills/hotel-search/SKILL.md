@@ -53,8 +53,7 @@ time; do not start parallel searches or recovery loops yourself.
   example `'IHG One Rewards'`; program points are not money and not interchangeable.
 - `--name` and `--brand` filter candidates before pricing. IHG, Hilton and Marriott
   attempt every provider-observed matching hotel within their distance boundary;
-  none has a property-count selection limit. `--scan-limit` is rejected for all
-  providers and comparisons. `--limit` bounds hotels shown (default 3, maximum 10) and
+  none has a property-count selection limit. `--limit` bounds hotels shown (default 3, maximum 10) and
   `--room-limit` bounds room types shown (default 3, maximum 10).
 - `--max-distance NUMBER --distance-unit mi|km` sets each provider's
   provider-reported straight-line boundary from the resolved destination. Both
@@ -183,9 +182,8 @@ in chat or pass them as shell arguments.
 - `auth status` reports credential enrollment; `auth enroll` changes it only when
   the user asks; `auth migrate` moves legacy records into the shared credential
   service.
-- `auth check` verifies that the profile's Chrome session is signed in.
-  `auth setup` and `auth attach` are aliases of the same check: there is no account
-  registration, confirmation page or credential enrollment.
+- `auth check` verifies that the profile's Chrome session is signed in. There is no
+  account registration, confirmation page or credential enrollment.
 - Every live hotel call, including search, compare, account checks and cached Hilton
   searches, uses the same order: current saved session, at most one Keychain password
   attempt on fresh positive signed-out evidence, then one bounded owned-tab human
@@ -197,8 +195,6 @@ in chat or pass them as shell arguments.
 - `LOGIN_UNCONFIRMED` means the saved sign-in did not produce a verified session.
   `VERIFICATION_REQUIRED` means the site asks for verification. Neither means the
   password was wrong.
-- `HOTEL_SESSION_UNAVAILABLE` means the session could not be reused; it does not
-  mean the saved password was rejected.
 
 A login on its own is not a price result.
 

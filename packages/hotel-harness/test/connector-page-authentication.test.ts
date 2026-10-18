@@ -33,7 +33,7 @@ const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, m
 /** A sealed-channel double: one dispatch (optionally slow), then a signed receipt with the given mechanics. */
 function sealed(f: Fixture, options: {dispatchMs?: number; prepare?: () => Promise<void>; onDispatch?: () => void} = {}) {
     let receipt: unknown, taken = false, invokes = 0;
-    const access: ReceiptAccess = {workerKeyId: 'worker', connectorKeyId: 'connector', verify: async () => true, async take() { if (taken) return undefined; taken = true; return receipt; }};
+    const access: ReceiptAccess = {async take() { if (taken) return undefined; taken = true; return receipt; }};
     const credentials: CredentialRecovery = {receipts: new ReceiptConsumer(access),
         async prepare() { await options.prepare?.(); },
         async invoke(ticket: CredentialTicket) {

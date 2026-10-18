@@ -52,14 +52,10 @@ test('browser setup with the installed connector writes hotel.json and reports t
     assert.deepEqual(JSON.parse(fs.readFileSync(settings, 'utf8')), {version: 2, source: 'hilton', profile: 'transport'});
     assert.equal(fs.lstatSync(settings).mode & 0o777, 0o600);
 });
-test('the CLI retires browser activate and auth reauthorize, and browser setup never installs', () => {
+test('browser setup never installs', () => {
     const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'hotel-cli-home-')));
     try {
         const run = (...args: string[]) => spawnSync(process.execPath, ['--import', 'tsx', path.resolve('packages/hotel-harness/src/cli.ts'), ...args], {encoding: 'utf8', env: {...process.env, HOME: home}, timeout: 60000});
-        const activate = run('browser', 'activate', '--source', 'hilton', '--profile', 'transport');
-        assert.equal(activate.status, 0, activate.stderr); assert.match(activate.stdout, /retired/); assert.match(activate.stdout, /hotel-connector -- upgrade --root '/);
-        const reauthorize = run('auth', 'reauthorize', '--source', 'hilton', '--profile', 'transport');
-        assert.equal(reauthorize.status, 1); assert.match(reauthorize.stderr, /INVALID_INPUT/);
         const setup = run('browser', 'setup', '--source', 'hilton', '--profile', 'transport');
         assert.equal(setup.status, 0, setup.stderr); assert.match(setup.stdout, /installation required\. Run:\n  npm run hotel-connector -- install --root '/);
         // The default root contains spaces: the printed command must survive a shell and keep it as one argument.
@@ -68,7 +64,6 @@ test('the CLI retires browser activate and auth reauthorize, and browser setup n
         assert.deepEqual(argv, ['--root', path.join(home, 'Library', 'Application Support', 'Personal Assistant', 'browser-profiles'), '--profile', 'transport']);
         const created = tree(home).filter(entry => /connection\.json|extension|hotel\.json|hotels-connector/.test(entry));
         assert.deepEqual(created, [], 'nothing that an installation would create exists');
-        assert.match(run('--help').stdout, /browser setup\|open/); assert.doesNotMatch(run('--help').stdout, /reauthorize/);
     } finally { fs.rmSync(home, {recursive: true, force: true}); }
 });
 
@@ -79,7 +74,7 @@ test('ordinary commands never install, pair or repair: a missing discovery fails
     const before = tree(f.root);
     let connected = 0;
     const connector = {assertWorker: noGate, sessions: f.sessions, connect: async () => { connected++; throw new Error('must not connect'); }};
-    await assert.rejects(hiltonAccount.connect('transport', 'attach', {connector}), codeOf('HOTEL_BROWSER_UPDATE_REQUIRED'));
+    await assert.rejects(hiltonAccount.connect('transport', 'check', {connector}), codeOf('HOTEL_BROWSER_UPDATE_REQUIRED'));
     await assert.rejects(marriottAccount.connect('personal', 'check', {connector}), (error: unknown) => error instanceof HotelError);
     assert.equal(connected, 0);
     assert.deepEqual(tree(f.root).filter(entry => !/personal|marriott/.test(entry)), before);
@@ -153,18 +148,6 @@ test('auth login may make one saved attempt inside the interval; no human step w
     assert.equal(s.calls.invoked, 1); assert.equal(f.events.includes('human.wait'), false);
 });
 
-// ---- setup and attach are aliases of the session check ------------------------------------------
-
-test('Marriott attach and setup only check the session: no consent, no binding, no attempt', async t => {
-    for (const action of ['attach', 'setup'] as const) {
-        const f = await marriottEngineFixture(t, () => ({html: '<main></main>'}));
-        const before = tree(f.directory);
-        assert.match(await marriottAccount.connect('personal', action, {sessions: f.sessions, connector: {assertWorker: noGate, connect: f.siteConnect}}), /session verified/);
-        assert.equal(f.site.calls.some(call => call.method === 'consent.request'), false);
-        assert.deepEqual(tree(f.directory), before);
-    }
-});
-
 // ---- the Hilton 15-minute cache -----------------------------------------------------------------
 
 const query: HotelQuery = {source: 'hilton', profile: 'transport', destination: 'Miami, FL, United States', checkIn: '2026-11-23', checkOut: '2026-11-26', occupancy: [{adults: 1, childAges: []}], currency: 'USD', payments: ['cash']};
@@ -177,7 +160,6 @@ test('the profile cache serves only after current-session authentication; refres
         const reference = {owner: {clientId: options.hello.clientId, operationId: randomHex(), epoch: randomHex()}, resumeProof: 'f'.repeat(64), deadline: 0};
         return {async open(params: {durationMs?: number}) { admissions++; reference.deadline = Date.now() + (params.durationMs ?? 60000); return reference; },
             call: async (_reference: unknown, method: any, params: any, options: any) => pages.call(method, params, options),
-            async resume() { return {state: 'active', deadline: reference.deadline, creationStopped: false}; },
             async cancel() { return {cancelled: true, effects: 'none', cleanup: 'complete'}; }, async finish() { return {closed: true, cleanup: 'complete'}; }, async close() {}} as any;
     };
     const connector = {assertWorker: noGate, sessions: f.sessions, connect};
@@ -204,7 +186,6 @@ test('a changed request never reuses another request\'s cache entry', async t =>
         const reference = {owner: {clientId: options.hello.clientId, operationId: randomHex(), epoch: randomHex()}, resumeProof: 'f'.repeat(64), deadline: 0};
         return {async open(params: {durationMs?: number}) { admissions++; pages = new FixtureOperation({}); all.push(pages); reference.deadline = Date.now() + (params.durationMs ?? 60000); return reference; },
             call: async (_reference: unknown, method: any, params: any, options: any) => pages.call(method, params, options),
-            async resume() { return {state: 'active', deadline: reference.deadline, creationStopped: false}; },
             async cancel() { return {cancelled: true, effects: 'none', cleanup: 'complete'}; }, async finish() { return {closed: true, cleanup: 'complete'}; }, async close() {}} as any;
     };
     const connector = {assertWorker: noGate, sessions: f.sessions, connect};

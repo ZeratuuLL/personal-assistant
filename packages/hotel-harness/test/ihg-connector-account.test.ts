@@ -26,7 +26,6 @@ async function harness(t: TestContext, scenario: Scenario, options: {purpose?: '
         return {
             async open(params: {durationMs?: number}) { reference.deadline = Date.now() + (params.durationMs ?? 60000); return reference; },
             call: async (_reference: unknown, method: any, params: any, callOptions: any) => pages.call(method, params, callOptions),
-            async resume() { return {state: 'active', deadline: reference.deadline, creationStopped: false}; },
             async cancel() { return {cancelled: true, effects: 'none', cleanup: 'complete'}; },
             async finish() { return {closed: true, cleanup: 'complete'}; },
             async close() {},
@@ -194,7 +193,6 @@ test('review cea6f21 [P1]: an IHG challenge in explicit login enters the bounded
         const ref = {owner: {clientId: hello.clientId, operationId: randomHex(), epoch: f.epoch}, resumeProof: 'f'.repeat(64), deadline: 0};
         return {async open(params: {durationMs?: number}) { pages.beginOperation(); ref.deadline = Date.now() + params.durationMs!; return ref; },
             call: async (_: unknown, method: any, params: any, options: any) => pages.call(method, params, options),
-            async resume() { return {state: 'active', deadline: ref.deadline, creationStopped: false}; },
             async cancel() { return {cancelled: true, effects: 'none', cleanup: 'complete'}; }, async finish() { return {closed: true, cleanup: 'complete'}; }, async close() {}} as any;
     };
     await ihgAccount.connect('personal', 'login', {sessions: f.sessions, onHumanLogin: () => notices++, connector: {connect, assertWorker: () => {}, credentials: async () => { sent++; throw Error('unexpected saved attempt'); }}});

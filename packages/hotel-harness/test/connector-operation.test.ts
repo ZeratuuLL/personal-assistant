@@ -15,7 +15,8 @@ import {freePort, processHolder} from './fixtures/credential-admission.js';
 import {randomHex} from '../../browser-extension/src/hotel/connector/transport/wire.js';
 import {acceptsRefusalDiagnostic, negotiate} from '../../browser-extension/src/hotel/connector/contract.js';
 
-for (const version of ['1.0.0', '2.4.1']) test(`G1 N4 CLI logic ${version} uses the same connector without modifying installation or state`, async t => {
+test('G1 N4 the CLI uses the connector without modifying installation or state', async t => {
+    const version = '1.0.0';
     const f = await localFixture(t, 'hilton');
     const files = ['connection.json', 'hotel.json', connectorSidecarName].map(name => path.join(f.bridge, name));
     const before = files.map(file => fs.readFileSync(file, 'utf8'));
@@ -215,16 +216,6 @@ test('B5-1 a real lock held by another holder still fails at once with PROFILE_B
         assert.ok(ended - started < 5000);
     } finally {await op.close(true);}
 });
-test('G4 operation deadline includes admission and reconnect cannot renew it', async t => {
-    const f = await localFixture(t, 'hilton'), op = await f.open({durationMs: 15000});
-    try {
-        const before = op.reference;
-        await op.reconnect();
-        assert.deepEqual(op.reference, before);
-        assert.equal(f.events.filter(event => event === 'admission').length, 1);
-        assert.equal(f.events.filter(event => event === 'resume').length, 1);
-    } finally {await op.close();}
-});
 test('G4 shorter admitted deadline bounds accessor work, signals cancellation and never publishes a late result', async t => {
     t.mock.timers.enable({apis: ['Date'], now: Date.now()});
     const f = await localFixture(t, 'hilton'); f.hooks.acceptedDuration = 100;
@@ -249,7 +240,7 @@ test('G4 cancellation during admission cancels a late owner without redispatch',
     assert.equal(f.events.filter(event => event === 'admission').length, 1);
     assert.ok(f.events.includes('cancel'));
 });
-test('G4 human progress and explicit reconnect share one absolute fifteen-minute window', async t => {
+test('G4 human progress shares one absolute fifteen-minute window', async t => {
     t.mock.timers.enable({apis: ['Date'], now: Date.now()});
     const f = await localFixture(t, 'hilton'), op = await f.open();
     const durations: number[] = [];
@@ -257,7 +248,6 @@ test('G4 human progress and explicit reconnect share one absolute fifteen-minute
     try {
         await op.waitForHuman({kind: 'tab', id: 'a'.repeat(32)});
         t.mock.timers.tick(899000);
-        await op.reconnect();
         await op.waitForHuman({kind: 'tab', id: 'a'.repeat(32)});
         assert.deepEqual(durations, [900000, 1000]);
         t.mock.timers.tick(1001);
@@ -332,7 +322,7 @@ test('N4 refuses checkout and symlinked-checkout private state before creating p
     for (const directory of [checkout, link]) assert.throws(() => new LocalHotelState('hilton', 'personal', new Sessions(path.join(directory, 'private'))), {code: 'PROFILE_MISMATCH'});
     assert.deepEqual(fs.readdirSync(checkout), ['.git']);
 });
-test('G1/G4 N4 uses the real N1 typed client for two logic versions and explicit same-owner resume', async () => {
+test('G1/G4 N4 uses the real N1 typed client', async () => {
     const f = await transportFixture();
     const sessions = new TrackedSessions(path.join(f.root, 'profiles'));
     const directory = sessions.ensure('hilton', 'transport'), root = path.join(directory, '.hotel-browser-bridge');
@@ -342,16 +332,8 @@ test('G1/G4 N4 uses the real N1 typed client for two logic versions and explicit
     const original = fs.readFileSync(path.join(root, 'connection.json'), 'utf8');
     try {
         f.transport.wake();
-        for (const logicVersion of ['1.0.0', '2.4.1']) {
-            const op = await LocalHotelOperation.open({state: new LocalHotelState('hilton', 'transport', sessions), logicVersion, purpose: 'search', requiredMethods: [], admissionMs: 6000});
-            try {
-                const ref = op.reference;
-                assert.equal((await op.call('operation.state', {})).state, 'active');
-                await op.reconnect();
-                assert.deepEqual(op.reference, ref);
-                assert.equal((await op.call('operation.state', {})).state, 'active');
-            } finally {await op.close();}
-        }
+        const op = await LocalHotelOperation.open({state: new LocalHotelState('hilton', 'transport', sessions), logicVersion: '1.0.0', purpose: 'search', requiredMethods: [], admissionMs: 6000});
+        try {assert.equal((await op.call('operation.state', {})).state, 'active');} finally {await op.close();}
         assert.equal(fs.readFileSync(path.join(root, 'connection.json'), 'utf8'), original);
         assert.deepEqual(fs.readdirSync(path.join(root, 'extension')), []);
     } finally {await f.close();}

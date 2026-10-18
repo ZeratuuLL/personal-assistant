@@ -29,8 +29,6 @@ export function offerEligibility(offer: HotelOffer, criteria: SearchCriteria): O
 }
 export function validateOffer(offer: HotelOffer, query: HotelQuery): void {
     const changed = () => { throw new HotelError('SITE_CHANGED', 'normalized-offer'); };
-    if (offer && ['nativePrice', 'nativeTerms', 'publicPrice'].some(key => Object.hasOwn(offer, key)))
-        changed();
     if (!offer ||
         !['cash', 'points', 'cash_points'].includes(offer.payment) ||
         !offer.id ||
@@ -53,7 +51,7 @@ export function validateOffer(offer: HotelOffer, query: HotelQuery): void {
     }
     if (!offer.cancellation ||
         typeof offer.cancellation !== 'object' ||
-        offer.cancellation.refundable !== undefined && typeof offer.cancellation.refundable !== 'boolean' || Object.hasOwn(offer,'eligibility'))
+        offer.cancellation.refundable !== undefined && typeof offer.cancellation.refundable !== 'boolean')
         changed();
     if (offer.payment === 'cash' && offer.points !== undefined || offer.payment !== 'cash_points' && offer.mixed !== undefined)
         changed();
@@ -127,9 +125,6 @@ function objectiveAmount(offer: HotelOffer, query: HotelQuery): number {
 export function rankEligibleOffers(offers: HotelOffer[], query: HotelQuery,criteria:SearchCriteria={}): HotelOffer[] {
     return offers.filter(offer => offerEligibility(offer,criteria) === 'eligible' && query.payments.includes(offer.payment))
         .sort((a, b) => objectiveAmount(a, query) - objectiveAmount(b, query));
-}
-export function projectOffers(offers: HotelOffer[], query: HotelQuery, roomLimit: number,criteria:SearchCriteria={}): HotelOffer[] {
-    return projectRankedOffers(rankEligibleOffers(offers, query,criteria), roomLimit);
 }
 // Internal display selection receives the already ranked eligible offers.
 export function projectRankedOffers(eligible: HotelOffer[], roomLimit: number): HotelOffer[] {

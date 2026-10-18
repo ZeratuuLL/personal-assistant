@@ -27,7 +27,7 @@ export interface ConnectorRun {
  source: HotelSource;
  profile: string;
  /** Every action runs the same three-layer sign-in; `search` alone starts as a shared operation. */
- action: 'search' | 'check' | 'attach' | 'login';
+ action: 'search' | 'check' | 'login';
  methods: readonly Method[];
  capabilities?: readonly string[];
  driver: AccountDriver | ((directory: string) => AccountDriver);
@@ -160,7 +160,7 @@ export async function runConnector<T>(run: ConnectorRun, body: (operation: Local
  } catch (error) { throw mapConnectorError(error, kind); }
 }
 
-/** `auth check|setup|attach|login`: the session check and, when needed, sign-in. */
+/** `auth check|login`: the session check and, when needed, sign-in. */
 export function verifyAccount(run: ConnectorRun): Promise<void> {
  return runConnector(run, (operation, parts) => new HotelRecoveryPolicy(operation, parts.driver, parts.credentials, parts.invocation).run(async () => undefined), 'account');
 }

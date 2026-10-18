@@ -29,7 +29,6 @@ import {IhgFixtureOperation} from './fixtures/ihg-connector.js';
 
 const build = 'c'.repeat(64), cliPath = path.resolve('packages/hotel-harness/src/cli.ts');
 const profilesRoot = path.join(isolatedHome, 'Library', 'Application Support', 'Personal Assistant', 'browser-profiles');
-const humanURL = 'https://www.ihg.com/hotels/us/en/reservation';
 const ihgRoute = (href: string) => { const p = new URL(href).pathname; return p === '/' ? 'ihg.public-root' : p === '/hotels/us/en/reservation' ? 'ihg.home' : p === '/hotels/us/en/find-hotels/hotel-search' ? 'ihg.search' : 'ihg.rooms'; };
 
 let chrome: ReturnType<typeof chromeMock>, root: Awaited<ReturnType<typeof connectionRoot>>, runtime: ConnectorRuntime, reference: string;
@@ -143,32 +142,6 @@ test('browser restart restoring the tab with a new document: the first check aba
     assert.ok(ledger().operations.every(op => op.owner.epoch === ledger().epoch), 'expired IHG metadata is retired');
     await adoptsAgain();
     for (const id of [...chrome.tabs.keys()]) if (id !== anchorTab()) await chrome.api.tabs.remove(id); // the human closes the stale tab
-});
-test('browser restart with the old tab ID reused by a human tab: the human tab is never adopted or touched; a fresh anchor serves the check', async () => {
-    const old = anchorTab();
-    await stopWorker(); chrome.restore({[old]: 90}); await start();
-    const human = {id: old, windowId: 1, url: humanURL, status: 'complete', active: true};
-    chrome.tabs.set(old, {...human});
-    const from = mark();
-    const result = await authCheck();
-    assert.equal(result.code, 0, result.stderr);
-    untouched(old, human, from);
-    assert.ok(![old, 90].includes(anchorTab()));
-    await adoptsAgain();
-    for (const id of [...chrome.tabs.keys()]) if (id !== anchorTab()) await chrome.api.tabs.remove(id);
-});
-test('an already-stranded old-format record (no provenance) falls back to one fresh anchor in the first check', async () => {
-    const old = anchorTab(), state = ledger() as any;
-    // As the previous rule left it after an upgrade: quarantined, its operation stopped, no evidence.
-    delete state.anchor.documentId; delete state.anchor.recoverable; state.anchor.state = 'quarantined'; state.anchor.continuityProven = false;
-    for (const op of state.operations) { op.stopped = true; for (const i of op.intents) if (!i.closed) i.quarantined = true; }
-    await selfReload();
-    const kept = structuredClone(chrome.tabs.get(old)), from = mark();
-    const result = await authCheck();
-    assert.equal(result.code, 0, result.stderr);
-    untouched(old, kept, from);
-    assert.notEqual(anchorTab(), old);
-    await adoptsAgain();
 });
 test('browser restart with the anchor tab gone: the anchor is retired and a new one is created', async () => {
     const before = anchorId();

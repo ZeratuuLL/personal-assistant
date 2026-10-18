@@ -14,6 +14,13 @@ import {command, emptyExecutor, fixture, fixtureToken, hello, installationStore,
 import {installationStorageKey} from '../src/hotel/installation.js';
 import {readConnectorDiscovery, signConnectorDiscovery, connectorSidecarName} from '../../hotel-harness/src/connector/client-discovery.js';
 import {validDiscovery} from '../src/hotel/connector/transport/wire.js';
+import type {OperationReference} from '../../hotel-harness/src/connector/client.js';
+
+/** The connector's own `operation.resume`, sent through a fresh listener (the harness client has no resume). */
+async function resume(client: HotelConnectorClient, op: OperationReference) {
+    await client.host.ready(Math.min(op.deadline, Date.now() + bounds.admissionDefaultMs));
+    return client.call(op, 'operation.resume', {resumeProof: op.resumeProof});
+}
 
 test('G3 ordinary bridge rejects non-loopback, invalid Host/Origin, duplicate headers and wrong path', async () => {
     const f = await fixture(); const h = hello();
@@ -100,11 +107,11 @@ test('G4 real sockets reconnect to the same operation; worker restart fails old 
         const op = await client.open({provider: 'marriott', purpose: 'search'});
         await client.close(); client = await HotelConnectorClient.connect({enabled: true, root: f.root, hello: h, admissionMs: 6000});
         await assert.rejects(client.call(op, 'operation.state', {}), {code: 'ownership-mismatch'});
-        const resumed = await client.resume(op); assert.equal(resumed.state, 'active'); assert.equal(resumed.deadline, op.deadline);
+        const resumed = await resume(client, op); assert.equal(resumed.state, 'active'); assert.equal(resumed.deadline, op.deadline);
         f.transport.stop(); await delay(20);
         const scheduler = await ConnectorScheduler.create(f.store, 0), sessions = new ConnectorSessions(scheduler, emptyExecutor);
         restarted = new ConnectorTransport({enabled: true, discovery: f.discovery, token: fixtureToken}, sessions, f.installation, f.factory); await restarted.wake();
-        await assert.rejects(client.resume(op), {code: 'effect-unknown'});
+        await assert.rejects(resume(client, op), {code: 'effect-unknown'});
         await assert.rejects(client.open({provider: 'marriott', purpose: 'authentication', admissionMs: 50}), {code: 'admission-timeout'});
         assert.equal(await scheduler.settleRecovered('marriott', async () => true), true);
         const next = await client.open({provider: 'marriott', purpose: 'authentication'}); await client.finish(next);
@@ -166,7 +173,7 @@ test('G4 socket loss during an action reports effect-unknown and reconnect retur
         const params = {tab, route: 'marriott.home' as const, href: 'https://www.marriott.com/', actionId: randomHex()}, requestId = randomHex();
         const unknown = assert.rejects(client.call(op, 'tab.navigate', params, {requestId}), {code: 'effect-unknown'});
         await begun.promise; await client.close(); await unknown; action.resolve(state);
-        client = await HotelConnectorClient.connect({enabled: true, root: f.root, hello: h, admissionMs: 6000}); await client.resume(op);
+        client = await HotelConnectorClient.connect({enabled: true, root: f.root, hello: h, admissionMs: 6000}); await resume(client, op);
         assert.deepEqual(await client.call(op, 'tab.navigate', params, {requestId}), state);
         assert.deepEqual(await client.call(op, 'tab.navigate', params), state); assert.equal(effects, 1); await client.finish(op);
     } finally {action.resolve(state); await client?.close(); await f.close();}

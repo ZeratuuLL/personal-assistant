@@ -21,12 +21,9 @@ test('the command count starts with operation.open and counts each submitted cal
     assert.equal(op.commands, 3);
     await op.waitForHuman(created.tab);
     assert.equal(op.commands, 4);
-    // A resume takes no record; it is counted anyway.
-    await op.reconnect();
-    assert.equal(op.commands, 5);
     assert.ok(op.commands >= submitted(f.events));
     await op.close();
-    assert.equal(op.commands, 5);
+    assert.equal(op.commands, 4);
 });
 test('a call stopped by cancellation is still counted and keeps its cancellation code', async t => {
     const f = await localFixture(t, 'marriott'), controller = new AbortController();

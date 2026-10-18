@@ -124,7 +124,7 @@ test('Marriott room offers pass only the exact Marriott room-total contract',()=
   roomOffer({cancellation:{refundable:true,description:'Free cancellation before or on Nov 24, 2026',deadline:'2026-11-24'}}),roomOffer({cancellation:{refundable:true,description:base.cancellation.description}}),
   roomOffer({rooms:[{code:'room-000000000000',name:observedRoomName,quantity:1}]}),roomOffer({rooms:[{...base.rooms[0]!,quantity:2}]}),roomOffer({productLabel:'Room rate (Non-Member Rate)'}),
   roomOffer({providerEvidence:{...roomEvidence(base),audienceLabel:'Package Rate' as never}}),roomOffer({providerEvidence:{...roomEvidence(base),feeStatement:'Taxes included' as never}}),
-  roomOffer({points:{program:'Marriott Bonvoy',amount:1}}),roomOffer({nativeTerms:{mealPlan:null,paymentDescription:null,ratePlanDescription:null} as never})])rejected(bad);
+  roomOffer({points:{program:'Marriott Bonvoy',amount:1}})])rejected(bad);
  for(const query of [{...q,source:'ihg' as const},{...q,occupancy:[{adults:4,childAges:[]}]},{...q,occupancy:[{adults:2,childAges:[5]}]},{...q,occupancy:[{adults:2,childAges:[]},{adults:2,childAges:[]}]}])rejected(roomOffer({},query),query);
 });
 test('a hotel-local cutoff passes the closed contract only when description and deadline agree, and renders as hotel local time',()=>{

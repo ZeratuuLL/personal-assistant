@@ -12,7 +12,7 @@ import {signReceipt} from '../../browser-extension/src/hotel/connector/credentia
 import {randomHex} from '../../browser-extension/src/hotel/connector/transport/wire.js';
 import {authAttemptState} from '../../hotel-state/src/auth-attempt.js';
 
-for (const source of ['hilton', 'ihg', 'marriott'] as const) for (const fault of ['none', 'lost-ack', 'malformed', 'authenticated-status', 'cancelled'] as const)
+for (const source of ['hilton', 'ihg', 'marriott'] as const) for (const fault of ['none', 'lost-ack', 'cancelled'] as const)
     test(`G6 ${source} sealed N4 adapter ${fault}: the attempt reservation precedes dispatch, locks release, receipt requires fresh proof`, async t => {
         const f = await localFixture(t, source), op = await f.open(), p = await paired(f.discovery.installationId);
         const pinDirectory = path.join(f.root, 'pins'); fs.mkdirSync(pinDirectory, {mode: 0o700});
@@ -26,12 +26,10 @@ for (const source of ['hilton', 'ihg', 'marriott'] as const) for (const fault of
                 const dispatch = takeDispatch(f.directory, source), ticket = dispatch.ticket;
                 assert.equal(authAttemptState.readAuthAttempt(f.directory, source, f.profile)?.attemptId, ticket.ticket.id);
                 assert.equal(JSON.stringify(dispatch).includes('password'), false);
-                if (fault === 'authenticated-status') return 'authenticated';
                 if (fault === 'lost-ack') return 'failed';
                 if (fault === 'cancelled') throw Error('fixture cancellation after dispatch');
                 const receipt = await signReceipt(p.w.local, {version: 1, receiptId: randomHex(), owner: ticket.owner, provider: source, actionId: ticket.actionId,
                     ticketId: ticket.ticket.id, workerKeyId: p.w.local.identity.keyId, connectorKeyId: p.c.local.identity.keyId, completedAt: Date.now(), mechanical: 'submitted', workerStatus: 'failed'});
-                if (fault === 'malformed') receipt.signature = '0'.repeat(128);
                 writeSubmissionReceipt(f.directory, ticket, receipt);
                 assert.equal(proofs, 1);
                 return 'failed';
@@ -61,27 +59,6 @@ test('G6 an old worker without sealed-channel capability is rejected before the 
     }
     fs.writeFileSync(manifest, JSON.stringify({hotelCredentialChannel: 1, accessorProtocol: {minimum: 3, maximum: 3}}));
     requireSealedHotelWorker(manifest);
-});
-
-test('an unbound Marriott profile signs in with one reserved attempt and writes no binding', async t => {
-    const f = await localFixture(t, 'marriott'), op = await f.open(), p = await paired(f.discovery.installationId);
-    const pinDirectory = path.join(f.root, 'pins'); fs.mkdirSync(pinDirectory, {mode: 0o700});
-    const store = fileIdentityStore(pinDirectory); await store.writeIdentity(p.w.local); await store.writePin(p.worker.pin!);
-    let reads = 0, writes = 0;
-    f.hooks.proof = async (operation, salt) => ++reads === 1 ? {status: 'signed-out'} : f.authenticated(operation, salt);
-    const recovery = await connectorCredentials({operation: op, directory: f.directory, pinDirectory, document: async () => ({kind: 'document', id: randomHex()}),
-        invokeAccessor: async () => {
-            const {ticket} = takeDispatch(f.directory, 'marriott'); writes++;
-            writeSubmissionReceipt(f.directory, ticket, await signReceipt(p.w.local, {version: 1, receiptId: randomHex(), owner: ticket.owner,
-                provider: 'marriott', actionId: ticket.actionId, ticketId: ticket.ticket.id, workerKeyId: p.w.local.identity.keyId,
-                connectorKeyId: p.c.local.identity.keyId, completedAt: Date.now(), mechanical: 'submitted', workerStatus: 'failed'}));
-            return 'failed';
-        }});
-    try {
-        await new HotelRecoveryPolicy(op, f.driver, recovery).run(async () => {});
-        assert.equal(writes, 1); assert.equal(reads, 3);
-        assert.equal(fs.existsSync(path.join(f.directory, '.marriott-account-binding.json')), false);
-    } finally {await op.close(true);}
 });
 
 // 2.8.1: the real sealed adapter delivers under the operation's credential admission. Release

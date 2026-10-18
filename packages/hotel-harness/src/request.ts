@@ -16,15 +16,9 @@ export function parseMaxDistance(value:string|undefined,unit:string|undefined):n
  const distance=Number(value);if(!value.trim()||!Number.isFinite(distance)||distance<=0)throw new HotelError('INVALID_SEARCH','max-distance');
  return unit==='mi'?distance*1.609344:distance;
 }
-export function parseOccupancy(input:{rooms?:string;adults?:string;roomAdults?:string;childAges?:string}):Occupancy {
- if(input.adults!==undefined&&input.roomAdults!==undefined)throw new HotelError('INVALID_OCCUPANCY');
- const adults=input.roomAdults===undefined?Array.from({length:boundedInteger(input.rooms??'1',1,1,'INVALID_OCCUPANCY')},()=>boundedInteger(input.adults??'1',1,3,'INVALID_OCCUPANCY')):input.roomAdults.split(',').map(value=>boundedInteger(value,1,3,'INVALID_OCCUPANCY'));
- if(input.rooms!==undefined&&Number(input.rooms)!==adults.length)throw new HotelError('INVALID_OCCUPANCY');
- let ages:unknown=adults.map(()=>[]);
- if(input.childAges!==undefined){try{ages=JSON.parse(input.childAges);}catch{throw new HotelError('INVALID_OCCUPANCY');}}
- if(!Array.isArray(ages)||ages.length!==adults.length)throw new HotelError('INVALID_OCCUPANCY');
- const result=adults.map((count,i)=>({adults:count,childAges:ages[i]}));
- validateOccupancy(result);return result;
+/** One room, 1–3 adults, no children: the only occupancy any provider supports. */
+export function parseOccupancy(adults:string|undefined):Occupancy {
+ return [{adults:boundedInteger(adults??'1',1,3,'INVALID_OCCUPANCY'),childAges:[]}];
 }
 export function validateOccupancy(value:unknown):asserts value is Occupancy {
  if(!Array.isArray(value)||value.length!==1||value.some(room=>!room||typeof room!=='object'||Object.keys(room).some(key=>!['adults','childAges'].includes(key))||!Number.isInteger(room.adults)||room.adults<1||room.adults>3||!Array.isArray(room.childAges)||room.childAges.length!==0||room.childAges.some((age:unknown)=>!Number.isInteger(age)||Number(age)<0||Number(age)>17)))throw new HotelError('INVALID_OCCUPANCY');
@@ -40,7 +34,7 @@ export function parsePayments(value?:string):PaymentKind[]{
 }
 export function validateQuery(query:HotelQuery):void {
  validate(query.source,query.profile);validateOccupancy(query.occupancy);validateDate(query.checkIn);validateDate(query.checkOut);
- if('adults' in query||query.checkOut<=query.checkIn||query.checkIn<new Date().toISOString().slice(0,10)||typeof query.destination!=='string'||!query.destination.trim()||query.destination.length>75||/[\x00-\x1f\x7f]/.test(query.destination)||!/^[A-Z]{3}$/.test(query.currency))throw new HotelError('INVALID_SEARCH');
+ if(query.checkOut<=query.checkIn||query.checkIn<new Date().toISOString().slice(0,10)||typeof query.destination!=='string'||!query.destination.trim()||query.destination.length>75||/[\x00-\x1f\x7f]/.test(query.destination)||!/^[A-Z]{3}$/.test(query.currency))throw new HotelError('INVALID_SEARCH');
  if(!Array.isArray(query.payments)||!query.payments.length||query.payments.some(kind=>!paymentKinds.includes(kind))||new Set(query.payments).size!==query.payments.length)throw new HotelError('INVALID_PAYMENT');
 }
 export function validateCriteria(criteria:SearchCriteria):void {

@@ -19,8 +19,6 @@ function validRoomEnvelope(offer: HotelOffer, query: HotelQuery, cancellationReq
 }
 export function validateMarriottOffer(offer: HotelOffer, query: HotelQuery): void {
     const changed = () => { throw new HotelError('SITE_CHANGED', 'normalized-offer'); };
-    if (offer?.nativePrice || offer?.nativeTerms || offer?.publicPrice)
-        changed();
     if (offer && !validMarriottOfferEvidence(offer))
         changed();
     const roomPrice = offer?.providerEvidence?.kind==='room-rate-total'?offer.providerEvidence:undefined;
@@ -39,9 +37,6 @@ export function validateMarriottOffer(offer: HotelOffer, query: HotelQuery): voi
             offer.payment !== 'cash' ||
                 offer.points ||
                 offer.mixed ||
-                offer.nativePrice ||
-                offer.nativeTerms ||
-                offer.publicPrice ||
                 offer.productLabel !== `Room rate (${roomPrice.audienceLabel})` ||
                 offer.scope?.unit !== 'all_rooms_stay' ||
             !exactKeys(cash, ['currency', 'amount', 'total', 'taxesIncluded', 'feesIncluded', 'mandatoryCharges', 'charges', 'feeInformation']) ||
@@ -72,9 +67,6 @@ export function validateMarriottOffer(offer: HotelOffer, query: HotelQuery): voi
                 offer.cash !== undefined ||
                 offer.mixed ||
                 offer.providerEvidence?.kind==='room-rate-total' ||
-                offer.nativePrice ||
-                offer.nativeTerms ||
-                offer.publicPrice ||
                 offer.productLabel !== `Reward room rate (${roomPoints.audienceLabel})` ||
                 offer.scope?.unit !== 'all_rooms_stay' ||
             !exactKeys(offer.points, ['program', 'amount']) ||

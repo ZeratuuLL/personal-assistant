@@ -17,12 +17,12 @@ export const hiltonAccount = {
   if(options.transportSource!==undefined||options.transportProfile!==undefined)throw new HotelError('INVALID_INPUT');
   return (await hotelConnectorSetup('hilton',profile,options)).text;
  },
- async connect(profile:string,action:'setup'|'attach'|'check'|'login',options:AccountOptions):Promise<string>{
+ async connect(profile:string,action:'check'|'login',options:AccountOptions):Promise<string>{
   validate('hilton',profile);assertHotelBrowserSource('hilton');
   const {signal,dispose}=commandSignal(options.signal);
   // One fresh driver per operation; a failure is labelled from the latest driver's trace.
   let driver:HiltonAccountDriver|undefined;
-  try{await verifyAccount({source:'hilton',profile,action:action==='setup'?'attach':action,methods:hiltonMethods,driver:()=>driver=new HiltonAccountDriver(),signal,onHumanLogin:options.onHumanLogin,seams:withSessions(options.connector,options.sessions)});}
+  try{await verifyAccount({source:'hilton',profile,action,methods:hiltonMethods,driver:()=>driver=new HiltonAccountDriver(),signal,onHumanLogin:options.onHumanLogin,seams:withSessions(options.connector,options.sessions)});}
   catch(error){throw labelHiltonAccountError(error,driver?.trace);}
   finally{dispose();}
   return `Hilton profile ${profile}: session verified; owned tabs closed.`;

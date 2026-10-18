@@ -9,8 +9,7 @@ export interface OperationReference {owner: OperationOwner; resumeProof: string;
 export interface ClientOptions {enabled: true; root: string; hello: ClientHello; admissionMs?: number; signal?: AbortSignal; lane?: Lane}
 
 /** Low-level, typed opt-in client for N4. No state locks, credentials, installs,
- * provider selection, recovery or automatic replay. Retain OperationReference
- * privately across listener replacement and explicitly resume the same owner. */
+ * provider selection, recovery or automatic replay. */
 export class HotelConnectorClient {
     private constructor(readonly host: ConnectorHost, private readonly hello: ClientHello) {}
     static async connect(options: ClientOptions): Promise<HotelConnectorClient> {
@@ -41,10 +40,6 @@ export class HotelConnectorClient {
         const owner = {clientId: this.hello.clientId, operationId: randomHex(), epoch: hello.epoch};
         const deadline = Date.now() + (params.durationMs ?? bounds.operationDefaultMs);
         return this.call({owner, deadline}, 'operation.open', params, {timeoutMs: params.admissionMs ?? bounds.admissionDefaultMs});
-    }
-    async resume(reference: OperationReference): Promise<Results<'operation.resume'>> {
-        await this.host.ready(Math.min(reference.deadline, Date.now() + bounds.admissionDefaultMs));
-        return this.call(reference, 'operation.resume', {resumeProof: reference.resumeProof});
     }
     async call<M extends Method>(operation: Pick<OperationReference, 'owner' | 'deadline'>, method: M, params: Params<M>, options: {requestId?: string; timeoutMs?: number; capture?: CapturedObservationPolicy} = {}): Promise<Results<M>> {
         const command: Command = {protocol: 1, requestId: options.requestId ?? randomHex(), owner: operation.owner, method, params, deadline: operation.deadline,

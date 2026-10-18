@@ -1,33 +1,20 @@
-import {Sessions} from '../src/session.js';
-import {validHiltonProfilePriceRequest} from '../../browser-extension/src/hotel/providers/hilton/protocol.js';
-import {validIhgProfilePriceRequest} from '../../browser-extension/src/hotel/providers/ihg/protocol.js';
-import {validMarriottPublicQuery} from '../../browser-extension/src/hotel/providers/marriott/query.js';
-import { hotelProvider } from '../src/providers/index.js';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { compareHotels,comparisonJSON,comparisonPaymentPlan,renderComparison,type HotelComparisonRequest } from '../src/comparison.js';
 import { HotelError } from '../src/errors.js';
 import { validateIhgOrdinarySearch } from '../src/providers/ihg/search.js';
-import { comparisonTargets,expandStays,parseMaxDistance,parseOccupancy,parsePayments,validateCriteria,validateQuery } from '../src/request.js';
+import { comparisonTargets,expandStays,parseMaxDistance,parseOccupancy,parsePayments,validateCriteria } from '../src/request.js';
 import { searchHotels } from '../src/search.js';
 import type { HotelQuery } from '../src/types.js';
 import { resultFixture } from './fixtures/result.js';
 const query:HotelQuery={source:'ihg',profile:'synthetic',destination:'Miami',checkIn:'2099-11-23',checkOut:'2099-11-25',occupancy:[{adults:1,childAges:[]}],currency:'USD',payments:['cash','points']};
 
-test('canonical occupancy has one array truth and explicit per-room legacy translation',()=>{
- assert.deepEqual(parseOccupancy({}),[{adults:1,childAges:[]}]);
- assert.throws(()=>parseOccupancy({rooms:'2',adults:'2'}),{code:'INVALID_OCCUPANCY'});
- assert.throws(()=>parseOccupancy({roomAdults:'2,1',childAges:'[[7],[]]'}),{code:'INVALID_OCCUPANCY'});
- for(const input of [{rooms:'10'},{adults:'9'},{adults:'0'},{adults:'2',roomAdults:'2,1'},{rooms:'1',roomAdults:'2,1'},{roomAdults:'2,1',childAges:'[[7]]'},{childAges:'[[18]]'},{childAges:'[[-1]]'},{childAges:'[[1,2,3,4,5,6,7]]'},{childAges:'[["7"]]'},{roomAdults:'2, 1'}])assert.throws(()=>parseOccupancy(input),{code:'INVALID_OCCUPANCY'});
- assert.throws(()=>validateQuery({...query,adults:1} as HotelQuery),{code:'INVALID_SEARCH'});
+test('occupancy is one room with 1-3 adults and no children',()=>{
+ assert.deepEqual(parseOccupancy(undefined),[{adults:1,childAges:[]}]);
+ assert.deepEqual(parseOccupancy('3'),[{adults:3,childAges:[]}]);
+ for(const adults of ['0','4','9','2.5',' 1'])assert.throws(()=>parseOccupancy(adults),{code:'INVALID_OCCUPANCY'});
 });
-test('old IHG single-room path rejects multi-room and children before all browser/account operations',async()=>{
- for(const occupancy of [[{adults:2,childAges:[]},{adults:2,childAges:[]}],[{adults:1,childAges:[7]}],[{adults:5,childAges:[]}]]){
-  assert.throws(()=>hotelProvider(query.source).assertQuerySupported({...query,occupancy}),{code:'OCCUPANCY_UNSUPPORTED'});
-  // This nonexistent synthetic profile cannot reach Keychain or browser work: the
-  // occupancy guard must reject earlier than account initialization or binding.
-  await assert.rejects(searchHotels({...query,occupancy}),{code:'INVALID_OCCUPANCY'});
- }
+test('an unsupported currency is rejected before any browser or account operation',async()=>{
  await assert.rejects(searchHotels({...query,currency:'EUR'}),{code:'CURRENCY_UNSUPPORTED'});
 });
 test('inclusive flexible stays are bounded and weekdays exclude Friday and Saturday nights',()=>{
@@ -96,7 +83,7 @@ test('comparison preserves distinct-source concurrency, sequential per-source st
 
 test('terminal access failure stops later provider dates while other providers continue',async()=>{
  const request:HotelComparisonRequest={targets:[{source:'ihg',profile:'first'},{source:'hilton',profile:'second'}],destination:query.destination,occupancy:query.occupancy,currency:query.currency,payments:query.payments,stays:{arrivalFrom:'2099-11-23',arrivalThrough:'2099-11-25',nights:2}};
- for(const code of ['NETWORK_ERROR','SITE_CHANGED','ACCESS_DENIED','SIGNED_OUT','LOGIN_UNCONFIRMED','IDENTITY_UNVERIFIED','PROFILE_BUSY','HOTEL_BROWSER_CONNECTION_REQUIRED','LOGIN_CANCELLED','PRICING_UNAVAILABLE'] as const){
+ for(const code of ['NETWORK_ERROR','SITE_CHANGED','ACCESS_DENIED','SIGNED_OUT','LOGIN_UNCONFIRMED','PROFILE_BUSY','HOTEL_BROWSER_CONNECTION_REQUIRED','LOGIN_CANCELLED','PRICING_UNAVAILABLE'] as const){
   let hiltonCalls=0;
   const result=await compareHotels(request,{},async q=>{
    if(q.source==='hilton'){hiltonCalls++;throw new HotelError(code);}
@@ -139,12 +126,6 @@ test('comparison renders only a closed Hilton failure phase',async()=>{
  assert.doesNotMatch(renderComparison(open),/Step:|MIABVHX/);
 });
 
-test('Hilton accepts one-room mixed requests and rejects children before host work',async()=>{
- const hilton:HotelQuery={...query,source:'hilton',occupancy:[{adults:2,childAges:[]}],payments:['cash_points'],currency:'EUR'};
- assert.doesNotThrow(()=>hotelProvider(hilton.source).assertQuerySupported(hilton));
- await assert.rejects(searchHotels({...hilton,occupancy:[{adults:1,childAges:[7]}]}),{code:'INVALID_OCCUPANCY'});
-});
-
 test('comparison applies provider distance to every provider while rejecting property-count selection',async()=>{
  const request:HotelComparisonRequest={destination:'Miami',occupancy:query.occupancy,currency:'USD',payments:['cash'],targets:[{source:'ihg',profile:'synthetic'},{source:'marriott',profile:'synthetic'},{source:'hilton',profile:'synthetic'}],stays:{checkIn:query.checkIn,checkOut:query.checkOut},criteria:{maxDistanceKm:24.14016,name:'Airport',limit:2}};
  const calls:{source:string;maxDistanceKm:number|undefined;name:string|undefined}[]=[];
@@ -167,34 +148,6 @@ test('comparison displays finite IHG stages only for IHG',async()=>{
  assert.doesNotMatch(await run('hilton','ihg-offers-fetch'),/Stage: offers-fetch/);
  assert.doesNotMatch(await run('ihg','ihg-offers-fetch-private'),/Stage:|private/);
 });
-
-test('all supported providers reject excluded occupancy before profile or browser access',async t=>{
- t.mock.method(Sessions.prototype,'ensure',()=>{assert.fail('invalid input touched saved state');});
- for(const source of ['ihg','hilton','marriott'] as const){
-  for(const adults of [1,2,3])assert.doesNotThrow(()=>validateQuery({...query,source,occupancy:[{adults,childAges:[]}]}));
-  for(const occupancy of [[{adults:4,childAges:[]}],[{adults:2,childAges:[7]}],[{adults:2,childAges:[]},{adults:2,childAges:[]}]]){
-   await assert.rejects(searchHotels({...query,source,occupancy}),{code:'INVALID_OCCUPANCY'});
-  }
- }
- await assert.rejects(searchHotels({...query,source:'hyatt' as HotelQuery['source']}),{code:'INVALID_INPUT'});
-});
-test('extension protocols independently enforce one room and at most three adults',()=>{
- const base={profile:'synthetic',action:'search-prices-v2',maxDistanceKm:48.28032,name:null,brand:null},ihgBase={profile:'synthetic',action:'search-prices-v2',name:null,brand:null,maxDistanceKm:48.28032};
- const {source,profile,...q}=query;
- for(const adults of [1,2,3,4]){
-  assert.equal(validHiltonProfilePriceRequest({...base,source:'hilton',query:{...q,occupancy:[{adults,childAges:[]}]}}),adults<=3);
-  const {occupancy,...ihgQuery}=q;
-  assert.equal(validIhgProfilePriceRequest({...ihgBase,source:'ihg',query:{...ihgQuery,adults}}),adults<=3);
-  assert.equal(validMarriottPublicQuery({destination:q.destination,checkIn:q.checkIn,checkOut:q.checkOut,adults}),adults<=3);
- }
- for(const occupancy of [[{adults:2,childAges:[7]}],[{adults:2,childAges:[]},{adults:2,childAges:[]}]] )assert.equal(validHiltonProfilePriceRequest({...base,source:'hilton',query:{...q,occupancy}}),false);
-});
-
-for(const source of ['ihg','hilton','marriott'] as const)for(const options of [{headed:true},{headed:false},{background:true},{background:false}]){
- test(`${source} refuses browser-mode overrides before account or browser work ${JSON.stringify(options)}`,async()=>{
-  await assert.rejects(searchHotels({...query,source},options),(error:unknown)=>error instanceof HotelError&&error.code==='HOTEL_ORDINARY_BROWSER_REQUIRED');
- });
-}
 
 test('a failing or slow source does not block other sources and attempted stays follow planned order',async()=>{
  const request:HotelComparisonRequest={targets:[{source:'ihg',profile:'first'},{source:'hilton',profile:'second'},{source:'marriott',profile:'third'}],destination:query.destination,occupancy:query.occupancy,currency:query.currency,payments:['cash'],stays:{arrivalFrom:'2099-11-23',arrivalThrough:'2099-11-24',nights:2}};

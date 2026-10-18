@@ -1,6 +1,5 @@
 import {randomBytes} from 'node:crypto';
-import {isDeepStrictEqual} from 'node:util';
-import {ownerSchema, type Handle, type OperationOwner, type Params} from '../../../browser-extension/src/hotel/connector/contract.js';
+import {type Handle, type OperationOwner, type Params} from '../../../browser-extension/src/hotel/connector/contract.js';
 import type {CredentialTicket} from '../../../browser-extension/src/hotel/connector/pairing.js';
 import {randomHex} from '../../../browser-extension/src/hotel/connector/transport/wire.js';
 import type {CredentialStoreUnavailableReason} from '../credentials.js';
@@ -117,24 +116,19 @@ export class HotelRecoveryPolicy {
         // retiring step reports it rather than the page end it was recorded after.
         return withPage(guard, g => this.operation.outsideLocks(() => { g.live(); return step(g).catch((error: unknown) => { g.classified(error); throw error; }); }));
     }
-    private validated(evidence: Authenticated, start: number): Authenticated {
-        if (!ownerSchema.check(evidence.owner) || !isDeepStrictEqual(evidence.owner, this.operation.reference.owner) ||
-            !Number.isSafeInteger(evidence.capturedAt) || evidence.capturedAt < start || evidence.capturedAt > Math.min(Date.now(), this.operation.deadline)) throw new HotelError('UNEXPECTED_RESPONSE');
-        return immutableAccountSnapshot({status: 'authenticated', owner: evidence.owner, capturedAt: evidence.capturedAt});
-    }
     /** One proof page step. Only a timely completed outcome leaves it; a challenge counts only when
      * the provider completed the step before throwing it. Completed unknowns and challenges set the
      * saved veto. */
     private async prove(salt: string, kind: PageKind | PageGuard): Promise<Outcome> {
         const guard = kind instanceof PageGuard ? kind : this.guard(kind);
-        let start = Date.now(), evidence: AccountObservation;
-        try { evidence = await this.page(guard, () => { start = Date.now(); return this.driver.prove(this.operation, salt); }); }
+        let evidence: AccountObservation;
+        try { evidence = await this.page(guard, () => this.driver.prove(this.operation, salt)); }
         catch (error) {
             if (challenged(error) && guard.state === 'completed') { this.invocation.veto(); return {status: 'human-required', code: 'VERIFICATION_REQUIRED'}; }
             throw error;
         }
         if (!evidence || typeof evidence !== 'object') throw new HotelError('UNEXPECTED_RESPONSE');
-        if (evidence.status === 'authenticated') return this.validated(evidence, start);
+        if (evidence.status === 'authenticated') return evidence;
         if (evidence.status === 'signed-out') {
             if (evidence.savedEligible === false) this.invocation.veto();
             return {status: 'signed-out'};
@@ -185,10 +179,8 @@ export class HotelRecoveryPolicy {
         // path after it, as before.
         const preparation = this.guard('credential-preparation');
         let prepared: true | PreparedOutcome['outcome'];
-        let start = Date.now();
         try {
             prepared = await this.page(preparation, async guard => {
-                start = Date.now();
                 try { await this.credentials!.prepare?.(); }
                 catch (error) {
                     if (error instanceof PreparedOutcome && guard.state === 'completed') return error.outcome;
@@ -205,7 +197,7 @@ export class HotelRecoveryPolicy {
             throw error;
         }
         if (prepared !== true) {
-            if (prepared.status === 'authenticated') return this.validated(prepared, start);
+            if (prepared.status === 'authenticated') return prepared;
             this.invocation.veto();
             return this.human(salt, prepared.code);
         }

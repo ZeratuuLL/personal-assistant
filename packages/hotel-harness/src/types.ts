@@ -151,10 +151,6 @@ export interface HotelOffer {
     };
     sourceLink?: string;
     capturedAt: string;
-    // Removed provider payloads are explicitly rejected at the result boundary.
-    nativePrice?: never;
-    nativeTerms?: never;
-    publicPrice?: never;
     // Marriott room-rate list only: the displayed "Total Per Room" for one room, under the
     // provider's own "Taxes and all fees included" line and audience label as displayed.
     providerEvidence?: {

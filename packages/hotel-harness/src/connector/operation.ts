@@ -10,7 +10,7 @@ import {markBoundary, marked, type ConnectorLockPhase} from './diagnostics.js';
 import {LocalHotelState, type LocalStateSnapshot, type StateAdmission} from './state.js';
 import {admitCredentialDelivery, type CredentialPermit} from './credential-admission.js';
 
-export type OperationClient = Pick<HotelConnectorClient, 'open' | 'call' | 'resume' | 'cancel' | 'finish' | 'close'>;
+export type OperationClient = Pick<HotelConnectorClient, 'open' | 'call' | 'cancel' | 'finish' | 'close'>;
 export interface LocalOperationOptions {
     state: LocalHotelState;
     logicVersion: string;
@@ -36,7 +36,7 @@ export interface RetainedReference {
     resource: Handle & {kind: 'retained-resource'};
 }
 
-/** One local request. No automatic reconnect, replay, recovery or installation.
+/** One local request. No reconnect, replay, recovery or installation.
  * The reference is private and the absolute budget includes browser admission. */
 export class LocalHotelOperation {
     private readonly requestedDeadline: number;
@@ -45,7 +45,6 @@ export class LocalHotelOperation {
     private controller = new AbortController();
     private client!: OperationClient;
     private referenceValue!: OperationReference;
-    private remoteDeadline!: number;
     private opening?: Promise<OperationReference>;
     private current!: LocalStateSnapshot;
     private discovery!: Awaited<ReturnType<typeof readConnectorDiscovery>>['discovery'];
@@ -77,7 +76,7 @@ export class LocalHotelOperation {
         options.signal?.addEventListener('abort', this.abortListener, {once: true});
         if (options.signal?.aborted) this.controller.abort();
         this.hello = immutableAccountSnapshot({clientId: randomHex(), logicVersion: options.logicVersion, protocols: [{major: 1, minMinor: 0, maxMinor: refusalDiagnosticMinor}], // minor 1: the 2.7.1 error-diagnostic opt-in, not a version
-            requiredCapabilities: [...new Set([...['operation.open', 'operation.resume', 'operation.state', 'operation.cancel', 'operation.close', ...options.requiredMethods].map(method => methods[method as Method].capability), ...options.capabilities ?? []])]});
+            requiredCapabilities: [...new Set([...['operation.open', 'operation.state', 'operation.cancel', 'operation.close', ...options.requiredMethods].map(method => methods[method as Method].capability), ...options.capabilities ?? []])]});
         if (!clientHelloSchema.check(this.hello)) throw new ConnectorError('invalid-input');
     }
     static async open(options: LocalOperationOptions): Promise<LocalHotelOperation> {
@@ -101,7 +100,6 @@ export class LocalHotelOperation {
             // An abandoned admission may finish later. Cancel its exact owner;
             // never open another operation or silently release an uncertain lease.
             const reference = await marked(op.bounded(() => opening), {at: 'admission'});
-            op.remoteDeadline = reference.deadline;
             op.referenceValue = immutableAccountSnapshot({...reference, deadline: Math.min(reference.deadline, op.deadline)});
             if (op.referenceValue.owner.clientId !== op.hello.clientId) throw new ConnectorError('invalid-result');
             await op.revalidate('open-revalidate');
@@ -130,9 +128,8 @@ export class LocalHotelOperation {
     get reservedAttempt(): string | undefined { return this.reserved; }
     /** A conservative local count of the connector command records (`bounds.handlesPerOperation`)
      * this operation may have used: `operation.open`, then one before submitting each ordinary
-     * call, human wait and resume, whether it succeeds or fails, and one for the reserved-lane
-     * credential submission. `operation.state/cancel/close` and resume take no record and
-     * a resume is counted anyway. Scheduling information only: no wire field, never reset,
+     * call and human wait, whether it succeeds or fails, and one for the reserved-lane
+     * credential submission. `operation.state/cancel/close` take no record. Scheduling information only: no wire field, never reset,
      * and it neither bypasses nor replaces the connector's own record, memory or deadline checks. */
     get commands(): number { return this.issued; }
     remaining(): number { this.check(); return Math.min(this.deadline, this.referenceValue?.deadline ?? Infinity) - Date.now(); }
@@ -305,16 +302,6 @@ export class LocalHotelOperation {
             this.issued++; // the one `credentials.submit` the reserved lane sends for this ticket
             this.check();
         });
-    }
-    /** Explicit listener replacement retains owner, deadline and human window.
-     * It never replays a provider action or changes the attempt record. */
-    async reconnect(): Promise<void> {
-        await this.revalidate();
-        await this.client.close();
-        this.client = await (this.options.connect ?? HotelConnectorClient.connect)({enabled: true, root: this.current.connectionRoot, hello: this.hello, admissionMs: Math.min(bounds.admissionDefaultMs, this.remaining()), signal: this.signal});
-        this.issued++;
-        const state = await this.outsideLocks(() => this.client.resume(this.referenceValue));
-        if (state.deadline !== this.remoteDeadline || state.state !== 'active') throw new ConnectorError('effect-unknown');
     }
     async close(cancel = false): Promise<void> {
         // Cleanup uses N1's fixed original reference; never renew the deadline.

@@ -25,7 +25,6 @@ async function openAlone(f: Fixture, requiredMethods: readonly Method[], purpose
         return {
             async open(params) { deadline = Date.now() + params.durationMs!; return {owner: {clientId: options.hello.clientId, operationId: randomHex(), epoch: f.epoch}, resumeProof: 'f'.repeat(64), deadline}; },
             async call(_ref, method, params) { try { return await f.site.dispatch(method, params) as never; } catch (e: any) { throw e?.code ? new ConnectorError(e.code) : e; } },
-            async resume() { return {state: 'active', deadline, creationStopped: false}; },
             async cancel() { return {cancelled: true, effects: 'unknown', cleanup: 'complete'}; },
             async finish() { return {closed: true, cleanup: 'complete'}; }, async close() {},
         };
