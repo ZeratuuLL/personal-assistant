@@ -6,7 +6,7 @@ import {errorClass, traceMarriott} from './search-trace.js';
 import {inPlaceRefusal, refusalChannelText, reloadResultsOnce} from '../../connector/reload.js';
 import {pageStepMs} from '../../connector/page-budget.js';
 import {tracePageShape} from './page-shape.js';
-import {tracePageView} from './page-view.js';
+import {pageViewWindowMs, tracePageView} from './page-view.js';
 
 /** Port of 0.3 `results-page.ts` collect/prepare and the tab adapter's
  * pagination over `marriott.catalog`, `marriott.query-echo` and
@@ -158,7 +158,27 @@ export async function readMarriottResults(b: MarriottBrowser, tab: TabHandle, do
     const outer = b.stepEnd;
     try { return await readResults(b, tab, document, q, o, deadline); } finally { b.stepEnd = outer; }
 }
+/** Errors whose page 1 already left its failure page-view (a reload's inner read). */
+const viewedFailures = new WeakSet<object>();
+/** Page 1 failed (shell-wait error, replacement or reload refused, a timeout): one page-view record of
+ * the tab's current document (tab.state; the old handle when the tab shows none). Diagnostics only:
+ * never throws, never changes the outcome, its own short window after the page step. */
+async function failureView(b: MarriottBrowser, tab: TabHandle, document: DocumentHandle, error: unknown, deadline: number): Promise<void> {
+    try {
+        if (error && typeof error === 'object') { if (viewedFailures.has(error)) return; viewedFailures.add(error); }
+        let current = document;
+        const outer = b.stepEnd;
+        b.stepEnd = Math.min(deadline, Date.now() + pageViewWindowMs);
+        try { const state = await b.call('tab.state', {tab}); if (state.document) current = state.document; } catch { /* the old handle */ } finally { b.stepEnd = outer; }
+        await tracePageView(b, current, deadline);
+    } catch { /* diagnostics only */ }
+}
 async function readResults(b: MarriottBrowser, tab: TabHandle, document: DocumentHandle, q: MarriottPublicQuery, o: ReadOptions, deadline: number): Promise<ResultsRead> {
+    const progress = {paging: false};
+    try { return await readPageOne(b, tab, document, q, o, deadline, progress); }
+    catch (error) { if (!progress.paging) await failureView(b, tab, document, error, deadline); throw error; }
+}
+async function readPageOne(b: MarriottBrowser, tab: TabHandle, document: DocumentHandle, q: MarriottPublicQuery, o: ReadOptions, deadline: number, progress: {paging: boolean}): Promise<ResultsRead> {
     // Page 1 is one page step: every call in it gets the time left in its 20 s budget (MarriottBrowser.stepEnd).
     const began = Date.now(), pageEnd = Math.min(deadline, began + pageStepMs);
     b.stepEnd = pageEnd;
@@ -202,6 +222,8 @@ async function readResults(b: MarriottBrowser, tab: TabHandle, document: Documen
                         windowMs => adoptReplacement(b, tab, old, q, o.label, Math.min(deadline, Date.now() + windowMs)), deadline - Date.now()) : null;
                     if (href) traceMarriott({step: 'shell-wait', outcome: reloaded ? 'reload' : 'reload-refused', ms: Date.now() - started});
                     if (!reloaded) throw error;
+                    // The reloaded page 1 leaves its own failure page-view.
+                    progress.paging = true;
                     return readResults(b, tab, reloaded, q, {...o, reload: undefined}, deadline);
                 }
                 document = replacement;
@@ -210,6 +232,7 @@ async function readResults(b: MarriottBrowser, tab: TabHandle, document: Documen
                 if (!validMarriottPublicPricePage(page)) throw new ConnectorError('invalid-result');
                 first(page.status);
                 await shape(document);
+                progress.paging = true;
                 return paginate(b, tab, document, page, q, o, deadline, false);
             }
             destinationHint = facts.find(f => f.id === 'marriott.destination-hint')?.value === 'true';
@@ -226,6 +249,7 @@ async function readResults(b: MarriottBrowser, tab: TabHandle, document: Documen
     }
     first(staticShell ? 'static-shell' : page.status);
     await shape(document);
+    progress.paging = true;
     return paginate(b, tab, document, page, q, o, deadline, staticShell);
 }
 /** The tab's current document when it is a different, ready results document

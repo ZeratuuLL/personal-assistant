@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {performance} from 'node:perf_hooks';
-import {errorCodes, handleKinds, refusalDiagnostic, submissionStages, type Method} from '../../../browser-extension/src/hotel/connector/contract.js';
+import {errorCodes, handleKinds, pageChecks, refusalDiagnostic, submissionStages, type Method} from '../../../browser-extension/src/hotel/connector/contract.js';
 import {authorities, endpoints, factValues, probeFacts, registeredFactIds, routeClasses, sdkOperations, structuredAttributes} from '../../../browser-extension/src/hotel/connector/security-registry.js';
 import {urlComparisonRecipes, urlNavigationRecipes, urlObserveSources, urlRefusalClasses, urlTransformRecipes} from '../../../browser-extension/src/hotel/connector/url-policy.js';
 import {profilesRoot} from '../session.js';
@@ -44,6 +44,7 @@ const enums: Record<string, Set<string>> = {
     block: set(['start', 'center', 'end']),
     continuation: set(['ihg.destinations-catalog']),
     refusalClass: set(urlRefusalClasses),
+    pageCheck: set(pageChecks),
     routeBefore: set(['none'], names(routeClasses)),
     routeAfter: set(['none'], names(routeClasses)),
 };

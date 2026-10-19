@@ -1,4 +1,4 @@
-import { errorCodes,methods } from '../../../../browser-extension/src/hotel/connector/contract.js';
+import { errorCodes,methods,pageChecks } from '../../../../browser-extension/src/hotel/connector/contract.js';
 import { urlRefusalClasses } from '../../../../browser-extension/src/hotel/connector/url-policy.js';
 import { ihgPricePhases,ihgRewardStatuses } from '../../../../browser-extension/src/hotel/providers/ihg/protocol.js';
 import { hotelAccountStages } from '../../../../browser-extension/src/hotel/protocol.js';
@@ -21,7 +21,7 @@ const any=(values:readonly string[])=>'(?:'+values.join('|')+')';
 // classification, or directly after -code-document-changed.
 const refusalClass='-class-'+any(urlRefusalClasses)+'-added-only-'+any(['yes','no','unknown'])+'-registered-'+any(['same','not-established','unknown']);
 // Then the connector's value-free channel facts (connector/reload.ts refusalChannelText).
-const channelFacts='-channel-origin-same-(?:yes|no)_path-same-(?:yes|no)_route-[a-z0-9.-]+>[a-z0-9.-]+_fragment-(?:yes|no)>(?:yes|no)_added-[A-Za-z0-9_.+-]+-n[0-9]+_removed-[A-Za-z0-9_.+-]+-n[0-9]+';
+const channelFacts='-channel-origin-same-(?:yes|no)_path-same-(?:yes|no)_route-[a-z0-9.-]+>[a-z0-9.-]+_fragment-(?:yes|no)>(?:yes|no)_added-[A-Za-z0-9_.+-]+-n[0-9]+_removed-[A-Za-z0-9_.+-]+-n[0-9]+(?:_page-check-'+any(pageChecks)+')?|-channel-page-check-'+any(pageChecks);
 const searchSuffix=new RegExp('^(?:-at-'+any(Object.keys(methods).map(method=>method.replace('.','-')))+')?(?:-code-'+any(errorCodes)+'|-code-document-changed(?:-url-'+any(['equal','equivalent','different'])+'-tab-'+any(['same','absent','other'])+')?(?:'+refusalClass+')?(?:'+channelFacts+')?)$');
 // Results acquisition refusals (B3-I): one fixed, value-free exit label after the
 // results-navigation stage. Closed vocabulary; the window-end exits name the last sample.
