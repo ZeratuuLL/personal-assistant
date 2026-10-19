@@ -39,6 +39,8 @@ const finalProofReserveMs = 50000;
 // Keep room for the fixed result envelope, coverage counters and transport wrapper.
 const resultMetadataReserve = 8192;
 const configurationWaitMs = 10000;
+// One page step (contract 4b): the bounded reload after a registered-same catalog refusal.
+const reloadWaitMs = 20000;
 // The optional document-changed classification (ihg-rewrite-1) never eats into cleanup.
 const cleanupReserveMs = methods['tab.close'].defaultTimeoutMs, diagnosticBudgetMs = 2000, diagnosticMinMs = 100;
 // 0.3 allowed 70 s per hotel. Ask for that, capped at what the registry allows today (S-reg raises it to 70000).
@@ -135,8 +137,8 @@ export async function searchIhgPrices(operation: IhgOperation, request: IhgPrice
      * comparison included) is refused; expiry and cancellation end it. Each refusal names its
      * exit, value-free: `exit` below. */
     type Acquired = {document: DocumentHandle; here: UrlObservation};
-    const settledResults = async (root: DocumentHandle, resolved: string): Promise<Acquired | {exit: string}> => {
-        const end = Date.now() + Math.min(options.navigationWaitMs ?? 30000, within()), left = () => end - Date.now();
+    const settledResults = async (root: DocumentHandle, resolved: string, windowMs = options.navigationWaitMs ?? 30000): Promise<Acquired | {exit: string}> => {
+        const end = Date.now() + Math.min(windowMs, within()), left = () => end - Date.now();
         const clamp = (method: Method) => ({timeoutMs: Math.max(1, Math.min(methods[method].defaultTimeoutMs, left()))});
         // The latest sample, value-free: what the window ended on.
         let last = 'none';
@@ -218,7 +220,8 @@ export async function searchIhgPrices(operation: IhgOperation, request: IhgPrice
         // The redirect result backed the url.observe proof of the navigated URL; kept until the navigation settled.
         await release(redirect.result);
         if ('exit' in acquired) { suffix = '-exit-' + acquired.exit; return fail({status: 'site-changed', phase}), finish(); }
-        const results = acquired.document, here = acquired.here;
+        // `let`: one reload after a registered-same refusal of the catalog read re-pins both (below).
+        let results = acquired.document, here = acquired.here;
         pinned = {document: results, url: here.url};
         // After acquisition the pinned results document and its observed URL are the reference;
         // Chrome `complete` is not required to keep reading it. Before each next fetch an exact
@@ -278,30 +281,57 @@ export async function searchIhgPrices(operation: IhgOperation, request: IhgPrice
         };
 
         // Results page: configuration, destination continuation and the catalog (ihgCatalogPage).
-        phase = 'property-projection';
-        const page = await readConfiguration(op, results, salt, options.configWaitMs ?? configurationWaitMs, pause, {invalid: 'catalog-config-invalid-page', timeout: 'catalog-config-timeout-page', lexical: 'catalog-config-lexical'}, sameResults);
-        if ('status' in page) return fail(page), finish();
-        phase = 'catalog-destination-request';
-        if (!await stable()) { fail({status: 'site-changed', phase}); suffix = continuity; return finish(); }
-        let again: Observation;
-        try { again = await op.call('fetch.read', {document: results, endpoint: 'ihg.destinations', input: {destination: query.destination, chainCode: page.config.brand, 'ihg-language': page.config.locale}, salt, continuation: 'ihg.destinations-catalog'}); } catch (error) { return fail(readFailed(error, phase)), finish(); }
-        const row = selectResultsDestination(again, resolved);
-        if ('status' in row) return fail(row), finish();
-        phase = 'destination-proof';
-        // Coordinates are the only request shape with an explicit radius; prefer them over the opaque search context.
-        const radius = catalogRadiusMiles(request.maxDistanceKm), coordinates = row.latitude !== null && row.longitude !== null;
-        const context = !coordinates && again.structure.some(entry => entry.path.length === 2 && entry.path[0] === row.index && entry.path[1] === 'searchContext' && entry.kind === 'object');
-        if (!coordinates && !context) return fail({status: 'site-changed', phase}), finish();
-        const detailsInput = {rebrandStartDate: query.checkIn, ...coordinates ? {geoLocation: {lat: row.latitude!, lon: row.longitude!, radius}, fallbackSearch: {minHotels: 120 as const, maxRadius: radius, incrementRadiusBy: radius}} : {}, geoLocationDistance: {distanceType: 'STRAIGHT_LINE' as const, distanceUnit: 'MI' as const}, size: 120, sortBy: 'DISTANCE' as const};
-        phase = 'results-request';
-        if (!await stable()) { fail({status: 'site-changed', phase}); suffix = continuity; return finish(); }
-        // Results destinations: released once the catalog's configuration continuation and
-        // optional private search-context input have settled (sent or refused).
-        const listed = await consumed(op, again.result, async (): Promise<{list: Observation} | {failure: IhgFailure}> => {
-            try { return {list: await op.call('fetch.read', {document: results, endpoint: 'ihg.catalog', input: {detailsInput}, salt, configurationSource: again.result, ...context ? {privateInputs: [{pair: 'ihg.search-context' as const, result: again.result, indices: [row.index]}]} : {}})}; } catch (error) { return {failure: readFailed(error, phase)}; }
-        });
-        if ('failure' in listed) return fail(listed.failure), finish();
-        const list = listed.list;
+        // Undefined: the failure is recorded (fail) and the search finishes.
+        const catalogRead = async (): Promise<{list: Observation; coordinates: boolean} | undefined> => {
+            phase = 'property-projection';
+            const page = await readConfiguration(op, results, salt, options.configWaitMs ?? configurationWaitMs, pause, {invalid: 'catalog-config-invalid-page', timeout: 'catalog-config-timeout-page', lexical: 'catalog-config-lexical'}, sameResults);
+            if ('status' in page) { fail(page); return undefined; }
+            phase = 'catalog-destination-request';
+            if (!await stable()) { fail({status: 'site-changed', phase}); suffix = continuity; return undefined; }
+            let again: Observation;
+            try { again = await op.call('fetch.read', {document: results, endpoint: 'ihg.destinations', input: {destination: query.destination, chainCode: page.config.brand, 'ihg-language': page.config.locale}, salt, continuation: 'ihg.destinations-catalog'}); } catch (error) { fail(readFailed(error, phase)); return undefined; }
+            const row = selectResultsDestination(again, resolved);
+            if ('status' in row) { fail(row); return undefined; }
+            phase = 'destination-proof';
+            // Coordinates are the only request shape with an explicit radius; prefer them over the opaque search context.
+            const radius = catalogRadiusMiles(request.maxDistanceKm), coordinates = row.latitude !== null && row.longitude !== null;
+            const context = !coordinates && again.structure.some(entry => entry.path.length === 2 && entry.path[0] === row.index && entry.path[1] === 'searchContext' && entry.kind === 'object');
+            if (!coordinates && !context) { fail({status: 'site-changed', phase}); return undefined; }
+            const detailsInput = {rebrandStartDate: query.checkIn, ...coordinates ? {geoLocation: {lat: row.latitude!, lon: row.longitude!, radius}, fallbackSearch: {minHotels: 120 as const, maxRadius: radius, incrementRadiusBy: radius}} : {}, geoLocationDistance: {distanceType: 'STRAIGHT_LINE' as const, distanceUnit: 'MI' as const}, size: 120, sortBy: 'DISTANCE' as const};
+            phase = 'results-request';
+            if (!await stable()) { fail({status: 'site-changed', phase}); suffix = continuity; return undefined; }
+            // Results destinations: released once the catalog's configuration continuation and
+            // optional private search-context input have settled (sent or refused).
+            const listed = await consumed(op, again.result, async (): Promise<{list: Observation} | {failure: IhgFailure}> => {
+                try { return {list: await op.call('fetch.read', {document: results, endpoint: 'ihg.catalog', input: {detailsInput}, salt, configurationSource: again.result, ...context ? {privateInputs: [{pair: 'ihg.search-context' as const, result: again.result, indices: [row.index]}]} : {}})}; } catch (error) { return {failure: readFailed(error, phase)}; }
+            });
+            if ('failure' in listed) { fail(listed.failure); return undefined; }
+            return {list: listed.list, coordinates};
+        };
+        let listed = await catalogRead();
+        // Live (IHG, extension fdf842a): the catalog read was refused document-changed because the
+        // results app rewrote an unregistered presentation value on the pinned document while every
+        // registered stay key stayed the same (the refusal's own registeredSame fact). The worker
+        // never rebases that document again (attachDocument re-runs the same rebase, so tab.state
+        // shows no document for it), so it cannot be re-acquired; a new one can. Once: tab.navigate
+        // reloads the tab at the registered results URL of this stay (registered keys only, which
+        // routeAllowed admits), the same acquisition as after the redirect pins the new document and
+        // verifies the stay from its own URL, and the results page is read again. Without that
+        // verified acquisition the original failure stands, exactly as before.
+        if (!listed && (phase as Phase) === 'results-request' && suffix === '-code-document-changed' && refusal instanceof ConnectorError && refusalDiagnostic(refusal.code, refusal.diagnostic)?.registeredSame === true && !op.signal.aborted) {
+            const original = {suffix, refusal, classify, result};
+            const href = new URL('https://www.ihg.com/hotels/us/en/find-hotels/hotel-search');
+            for (const [key, value] of Object.entries({qDest: resolved, qCiD: day(query.checkIn), qCoD: day(query.checkOut), qCiMy: month(query.checkIn), qCoMy: month(query.checkOut), qAdlt: String(query.adults), qRms: '1', qChld: '0', qRtP: '6CBARC'})) href.searchParams.set(key, value);
+            await op.call('tab.navigate', {tab: tab!, route: 'ihg.search', href: href.href, actionId: randomHex()});
+            // The 20 s page rule: the reload's acquisition window never exceeds one page step.
+            const reloaded = await settledResults(results, resolved, Math.min(reloadWaitMs, options.navigationWaitMs ?? reloadWaitMs));
+            if ('exit' in reloaded) { ({suffix, refusal, classify, result} = original); phase = 'results-request'; return finish(); }
+            results = reloaded.document; here = reloaded.here;
+            pinned = {document: results, url: here.url}; classify = false; suffix = ''; refusal = undefined;
+            listed = await catalogRead();
+        }
+        if (!listed) return finish();
+        const {list, coordinates} = listed;
         // Catalog: released after its continuity check and parsing.
         const catalog = await consumed(op, list.result, async (): Promise<IhgFailure | ReturnType<typeof parseIhgCatalog>> => {
             if (!await stable()) return {status: 'site-changed', phase: 'results-response-document'};
