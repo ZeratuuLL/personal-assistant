@@ -67,6 +67,15 @@ harness verifies the stay from what it observes. The page-side continuity reads 
 navigation or a replaced document refuses. Opening a new binding, navigation and
 `url.observe` still require a fully registered observed URL.
 
+Chrome's document identity is the continuity proof: every page-side injection targets the
+binding's exact `documentId` and checks the reply's. So the page side (document kernel
+`pin`/`rebase`/`release` and every read: `dom.read`, `document.probe`/`extract`/`snapshot`/`wait`;
+the pin and readiness probes) never refuses a same-origin href on the binding's own path, in
+either direction of Chrome's tab-URL lag; `rebase` sets the page state's href to the binding's,
+and a read or rebase whose page-side state is gone re-establishes it. Effects, `url.link`,
+`destination.observe` and unlisted captures keep their exact href guards. `url.observe` rebases
+to the page's own href when it is on the route path.
+
 N1's execution hooks register handles/capture policies and account for retained
 private payloads alongside replay/outbound buffers. Fetches reserve capacity before
 dispatch. Network observers reserve their maximum concurrent bounded read budget.
@@ -81,7 +90,10 @@ handle. Absent fields mean unknown. Every `rebase()` refusal (all providers, and
 `url.navigate` source check) also carries `channel` (`urlChannelFacts`): origin-same,
 path-same, the binding's and the new path's route names, fragment presence before/after,
 and the NAMES of added/removed query keys (at most 16 each, only names matching
-`^[A-Za-z0-9_.-]{1,40}$`, with complete counts); never a URL or value.
+`^[A-Za-z0-9_.-]{1,40}$`, with complete counts); never a URL or value. A page-side or
+injection `document-changed` (branch `page-reply`) carries `pageCheck`, the closed name of the
+check that fired (`contract.ts` `pageChecks`), and, when the page reported its own href, the same
+`channel` facts of the binding's href against it.
 `contract.ts` `refusalDiagnostic` revalidates it when the error is created, when the
 session exports it and when the client receives it, and the strict reply schema
 refuses any other error field. These facts describe only the URL pair. They are

@@ -54,3 +54,26 @@ test('a ready page 1 records no page-view', async t => {
     assert.equal(page.status, 'ready');
     assert.equal(marriottTraceRecords().some(r => r.step === 'page-view'), false);
 });
+test('live 2026-10-19: a page 1 whose shell wait fails still leaves one page-view record of the tab\'s current document', async t => {
+    resetMarriottTrace();
+    const html = '<title>Hotels Near Miami</title><main><h1>Find Your Hotel</h1></main>';
+    const f = await marriottEngineFixture(t, () => ({html, setup: httpSuccess})), op = await f.open();
+    const dispatch = f.site.dispatch.bind(f.site);
+    let refused = false;
+    f.site.dispatch = (async (method: any, params: any) => {
+        if (method === 'document.probe' && params?.facts?.includes('marriott.destination-hint')) { refused = true; throw {code: 'internal-error'}; }
+        return dispatch(method, params);
+    }) as typeof f.site.dispatch;
+    try {
+        const b = new MarriottBrowser(op, fastTiming), opened = await b.open('marriott.search', directHref, Date.now() + 2000);
+        await assert.rejects(readMarriottResults(b, opened.tab, opened.document, query, {label: query.destination, maxDistanceKm: 48.28032, name: null, brand: null, short: true}, Date.now() + 60000), {code: 'internal-error'});
+    } finally { await op.close(); }
+    assert.equal(refused, true);
+    const records = marriottTraceRecords();
+    assert.ok(records.some(r => r.step === 'shell-wait' && r.outcome === 'error'));
+    const views = records.filter(r => r.step === 'page-view');
+    assert.equal(views.length, 1);
+    assert.match(views[0]!.view!, /^title="Hotels Near Miami" h\(1\)=\[Find Your Hotel\]/);
+    const calls = f.site.calls.map(c => c.method), failed = calls.lastIndexOf('document.probe');
+    assert.ok(calls.slice(failed).includes('tab.state'), 'the current document comes from tab.state');
+});

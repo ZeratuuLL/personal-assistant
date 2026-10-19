@@ -101,11 +101,11 @@ export const manifest = Object.freeze({
 /** The fixed ISOLATED probes (Ruling 7 item 1): arrow entries in the same
  * packaged boundary, one per dispatch site, with their global baselines. */
 export const probes = Object.freeze({
-    pin: {entry: 'documentPinProbe', world: 'ISOLATED', source: 'src/hotel/connector/primitives/probe-page.ts', globals: ['location', 'window']},
+    pin: {entry: 'documentPinProbe', world: 'ISOLATED', source: 'src/hotel/connector/primitives/probe-page.ts', globals: ['URL', 'location', 'window']},
     href: {entry: 'currentHrefProbe', world: 'ISOLATED', source: 'src/hotel/connector/primitives/probe-page.ts', globals: ['JSON', 'TextEncoder', 'location', 'top', 'window']},
     same: {entry: 'sameDocumentProbe', world: 'ISOLATED', source: 'src/hotel/connector/primitives/probe-page.ts', globals: ['location', 'top', 'window']},
     // 2.10.1: the generic exact-document readiness probe (top frame, current href, closed readyState).
-    ready: {entry: 'documentReadyProbe', world: 'ISOLATED', source: 'src/hotel/connector/primitives/probe-page.ts', globals: ['document', 'location', 'window']},
+    ready: {entry: 'documentReadyProbe', world: 'ISOLATED', source: 'src/hotel/connector/primitives/probe-page.ts', globals: ['URL', 'document', 'location', 'window']},
 });
 const probeNames = ['pin', 'href', 'same', 'ready'];
 

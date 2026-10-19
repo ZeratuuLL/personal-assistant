@@ -34,7 +34,12 @@ const channelRoute = s.text(64, 1, /^(?:none|[a-z][a-z0-9-]*\.[a-z0-9.-]+)$/), c
  * NAMES (never values) of added/removed query keys, with complete counts. */
 export const refusalChannelSchema = s.object({originSame: s.boolean, pathSame: s.boolean, routeBefore: channelRoute, routeAfter: channelRoute, fragmentBefore: s.boolean, fragmentAfter: s.boolean,
     keysAdded: channelKeys, keysRemoved: channelKeys, keysAddedCount: s.integer(0, 128), keysRemovedCount: s.integer(0, 128)});
-export const refusalDiagnosticSchema = s.object({refusalClass: s.optional(s.enumeration(urlRefusalClasses)), addedUnregisteredOnly: s.optional(s.boolean), registeredSame: s.optional(s.boolean), channel: s.optional(refusalChannelSchema)});
+/** Which page-side or injection check raised a `document-changed` the worker did not decide itself:
+ * a document-kernel href guard, missing/different page state, the stored binding href, a provider
+ * readiness hook, or the executeScript reply (another Chrome document, or no result). */
+export const pageChecks = ['href-guard', 'state-missing', 'state-document', 'stored-href', 'provider-ready', 'provider-after', 'inject-document', 'inject-result', 'ready-probe', 'href-probe', 'same-probe'] as const;
+export type PageCheck = typeof pageChecks[number];
+export const refusalDiagnosticSchema = s.object({refusalClass: s.optional(s.enumeration(urlRefusalClasses)), addedUnregisteredOnly: s.optional(s.boolean), registeredSame: s.optional(s.boolean), channel: s.optional(refusalChannelSchema), pageCheck: s.optional(s.enumeration(pageChecks))});
 export type RefusalDiagnostic = s.Infer<typeof refusalDiagnosticSchema>;
 /** A fresh copy of a valid, non-empty diagnostic of a `document-changed` code, else undefined.
  * Revalidated wherever it is created, exported or received. `addedUnregisteredOnly` true
@@ -44,7 +49,8 @@ export function refusalDiagnostic(code: unknown, value: unknown): RefusalDiagnos
     if (value.addedUnregisteredOnly === true && value.registeredSame !== true) return undefined;
     const copy: RefusalDiagnostic = {...value.refusalClass !== undefined ? {refusalClass: value.refusalClass} : {},
         ...value.addedUnregisteredOnly !== undefined ? {addedUnregisteredOnly: value.addedUnregisteredOnly} : {}, ...value.registeredSame !== undefined ? {registeredSame: value.registeredSame} : {},
-        ...value.channel !== undefined ? {channel: {...value.channel, keysAdded: [...value.channel.keysAdded], keysRemoved: [...value.channel.keysRemoved]}} : {}};
+        ...value.channel !== undefined ? {channel: {...value.channel, keysAdded: [...value.channel.keysAdded], keysRemoved: [...value.channel.keysRemoved]}} : {},
+        ...value.pageCheck !== undefined ? {pageCheck: value.pageCheck} : {}};
     return Object.keys(copy).length ? copy : undefined;
 }
 const diagnosedError = s.object({code: s.literal('document-changed'), diagnostic: refusalDiagnosticSchema});

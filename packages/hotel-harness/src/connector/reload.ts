@@ -25,9 +25,10 @@ export const inPlaceRefusal = (error: unknown): error is ConnectorError => error
  * (empty without them): origin/path sameness, route before>after, fragment presence before>after,
  * and the added/removed query key NAMES (validated names only; `n` is the complete count). */
 export function refusalChannelText(error: unknown): string {
-    const c = error instanceof ConnectorError ? refusalDiagnostic(error.code, error.diagnostic)?.channel : undefined;
-    if (!c) return '';
+    const d = error instanceof ConnectorError ? refusalDiagnostic(error.code, error.diagnostic) : undefined, c = d?.channel;
+    const check = d?.pageCheck ? 'page-check-' + d.pageCheck : '';
+    if (!c) return check;
     const yn = (v: boolean) => v ? 'yes' : 'no', keys = (names: string[], n: number) => (names.length ? names.join('+') : 'none') + '-n' + n;
     return `origin-same-${yn(c.originSame)}_path-same-${yn(c.pathSame)}_route-${c.routeBefore}>${c.routeAfter}_fragment-${yn(c.fragmentBefore)}>${yn(c.fragmentAfter)}`
-        + `_added-${keys(c.keysAdded, c.keysAddedCount)}_removed-${keys(c.keysRemoved, c.keysRemovedCount)}`;
+        + `_added-${keys(c.keysAdded, c.keysAddedCount)}_removed-${keys(c.keysRemoved, c.keysRemovedCount)}` + (check ? '_' + check : '');
 }

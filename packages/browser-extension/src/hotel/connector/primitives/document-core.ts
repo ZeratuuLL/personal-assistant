@@ -1,6 +1,6 @@
 import type {AuthorityClass} from '../policy-schema.js';
 import type {AuthorityId} from '../security-registry.js';
-import type {ErrorCode, Handle, Results} from '../contract.js';
+import type {ErrorCode, Handle, PageCheck, Results} from '../contract.js';
 
 export interface DocumentRequest {
     operation: 'pin' | 'rebase' | 'release' | 'url.link' | 'url.navigate' | 'destination.observe' | 'dom.read' | 'document.probe' | 'document.extract' | 'document.snapshot' | 'document.wait' | 'public.click' | 'public.fill' | 'document.scroll';
@@ -9,7 +9,9 @@ export interface DocumentRequest {
     params: Record<string, any>;
     maxNodes: number; maxRows: number; maxBytes: number;
 }
-export type DocumentReply = {ok: true; result: any; handles: (Handle & {kind: 'node'})[]} | {ok: false; code: ErrorCode};
+/** A `document-changed` refusal names the page-side check that fired (`check`) and carries the
+ * page's own href (`href`, worker-only: the executor reduces it to value-free channel facts). */
+export type DocumentReply = {ok: true; result: any; handles: (Handle & {kind: 'node'})[]} | {ok: false; code: ErrorCode; check?: PageCheck; href?: string};
 
 export type NodeRef = {node: Element; authority: string; context?: unknown; room?: {name: string; outside: number; capturedAt: number; armed: boolean; taxes: boolean | null; points: boolean | null}};
 /** Page state shared by every provider entry (same keys and shape as before the split). */
@@ -108,12 +110,21 @@ export function hotelDocumentCore(request: DocumentRequest, afterFocus: boolean,
     const scope = globalThis as typeof globalThis & {__hotelConnectorDocumentsV1?: Map<string, State>; __hotelConnectorWritesV1?: WeakSet<Element>; __hotelConnectorEchoWritesV1?: Set<string>};
     const store = scope.__hotelConnectorDocumentsV1 ??= new Map<string, State>();
     const key = request.owner + ':' + request.document.id;
-    const fail = (code: ErrorCode): DocumentReply => ({ok: false, code});
+    // The page-side check behind a `document-changed` refusal (diagnostics only).
+    let pageCheck: PageCheck = 'href-guard';
+    const fail = (code: ErrorCode): DocumentReply => code === 'document-changed' ? {ok: false, code, check: pageCheck, href: typeof location.href === 'string' && location.href.length <= 8192 ? location.href : ''} : {ok: false, code};
     const ctx = {request, fail} as DocumentContext;
     const hooks: DocumentHooks = provider ? provider(ctx) : {};
     // B3-U: only an eligible read (provider gates; never pin/rebase/release, an
     // effect or a navigation) compares hrefs by its route rule; everything else is exact.
-    const continuity = ['document.probe', 'document.extract'].includes(request.operation) ? hooks.readContinuity?.() : undefined;
+    const providerContinuity = ['document.probe', 'document.extract'].includes(request.operation) ? hooks.readContinuity?.() : undefined;
+    // Channel continuity: the worker injects only into the binding's exact Chrome document
+    // (executeScript documentIds, result documentId checked), so a read, a rebase or a release never
+    // refuses a same-origin URL on the binding's own path: the page may rewrite its query or
+    // fragment in place (history.replaceState) and Chrome's tab URL may lag or lead it.
+    const channelOperation = ['pin', 'rebase', 'release', 'dom.read', 'document.probe', 'document.extract', 'document.snapshot', 'document.wait'].includes(request.operation);
+    const channelContinuity = (() => { try { return channelOperation ? {origin: request.origin, path: new URL(request.href).pathname} : undefined; } catch { return undefined; } })();
+    const continuity = providerContinuity ?? channelContinuity;
     const equivalentRead = (before: string, after: string): boolean => {
         if (!continuity) return false;
         const d = continuity;
@@ -141,11 +152,12 @@ export function hotelDocumentCore(request: DocumentRequest, afterFocus: boolean,
     const check = () => {
         if (Date.now() >= request.deadline) throw 'timeout';
         if (window !== window.top || location.origin !== request.origin) throw 'unauthorized-origin';
-        if (!sameRead(location.href)) throw 'document-changed';
+        if (!sameRead(location.href)) { pageCheck = 'href-guard'; throw 'document-changed'; }
     };
     // The stored href is the binding's; an eligible read also accepts the current page
     // href under its route rule. The stored state itself is never updated by a read.
-    const currentHref = (state: State) => state.href === location.href || state.href === request.href && sameRead(location.href);
+    const currentHref = (state: State) => state.href === location.href || (channelContinuity ? true : state.href === request.href) && sameRead(location.href);
+    const fresh = (): State => ({document, href: request.href, nodes: new Map(), written: scope.__hotelConnectorWritesV1 ??= new WeakSet(), echoWrites: scope.__hotelConnectorEchoWritesV1 ??= new Set(), actions: new Map(), destinationReacquisitions: 0});
     let visited = 0, limit: DocumentLimit = null;
     try {
         check();
@@ -154,17 +166,24 @@ export function hotelDocumentCore(request: DocumentRequest, afterFocus: boolean,
         if (request.operation === 'release') { store.delete(key); return {ok: true, result: {}, handles: []}; }
         if (request.operation === 'pin') {
             if (store.size >= 2048 && !store.has(key)) return fail('buffer-exhausted');
-            store.set(key, {document, href: location.href, nodes: new Map(), written: scope.__hotelConnectorWritesV1 ??= new WeakSet(), echoWrites: scope.__hotelConnectorEchoWritesV1 ??= new Set(), actions: new Map(), destinationReacquisitions: 0});
+            store.set(key, fresh());
             return {ok: true, result: {ready: document.readyState}, handles: []};
         }
-        const state = store.get(key);
-        if (!state || state.document !== document) return fail('document-changed');
+        let state = store.get(key);
+        if (!state || state.document !== document) {
+            // The same Chrome document (the worker's documentIds target) whose page-side state is
+            // gone (a re-created isolated context or a wiped store): a read or rebase re-establishes
+            // it and continues; any other operation still refuses (its node handles are gone).
+            if (!channelContinuity) { pageCheck = state ? 'state-document' : 'state-missing'; return fail('document-changed'); }
+            if (store.size >= 2048 && !store.has(key)) return fail('buffer-exhausted');
+            store.set(key, state = fresh());
+        }
         if (request.operation === 'rebase') {
-            if (state.href !== request.params.previousHref) return fail('document-changed');
-            state.href = location.href; // Preserve nodes, writes, echo taint and action IDs.
+            // Chrome's document identity is the continuity proof; the stored href follows the binding's.
+            state.href = request.href; // Preserve nodes, writes, echo taint and action IDs.
             return {ok: true, result: {}, handles: []};
         }
-        if (!currentHref(state)) return fail('document-changed');
+        if (!currentHref(state)) { pageCheck = 'stored-href'; return fail('document-changed'); }
         const p = {...request.params}, rule = request.rule, authority = request.authority;
         const navigate = () => {
             // Private N3/N2 handoff only: no caller URL or code enters this
@@ -349,7 +368,7 @@ export function hotelDocumentCore(request: DocumentRequest, afterFocus: boolean,
             const controls = elements.filter(el => ['INPUT', 'SELECT', 'TEXTAREA', 'BUTTON'].includes(el.tagName));
             const provided = probes?.values?.(controls);
             const notReady = probes?.ready?.();
-            if (notReady) return fail(notReady);
+            if (notReady) { pageCheck = 'provider-ready'; return fail(notReady); }
             // Provider facts first: a shared fact ID always keeps its core meaning.
             const values: Record<string, () => unknown> = {...provided, 'document.ready': () => document.readyState, 'document.same': () => 'true',
                 'page.password-visible': () => all('input[type="password"]').length > 0 ? 'true' : 'false',
@@ -362,7 +381,7 @@ export function hotelDocumentCore(request: DocumentRequest, afterFocus: boolean,
             for(const [id,field]of [['login.shape','shape'],['login.submit','submit'],['login.settled','settled']]as const)values[id]=()=>{login??=hooks.loginFacts?hooks.loginFacts():{shape:'none',submit:'none',settled:true};return field==='settled'?String(login.settled):login[field];};
             const facts=p.facts.map((id: string) => ({id, value: values[id]!()}));check();
             const changed = probes?.after?.();
-            if (changed) return fail(changed);
+            if (changed) { pageCheck = 'provider-after'; return fail(changed); }
             return {ok: true, result: {document: request.document, facts, visitedNodes: visited, complete: true, limit: null}, handles: []};
         }
         const late = hooks.prepare?.() ?? {};

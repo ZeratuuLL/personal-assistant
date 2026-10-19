@@ -17,7 +17,7 @@ import {PrimitiveError} from './common.js';
 
 export const refusalBranches = ['contract', 'public-root', 'authority', 'refresh-no-url', 'refresh-pending', 'rebase-inequivalent', 'private-input', 'scope-alternates',
     'slot-pending', 'slot-scope', 'slot-expired', 'slot-uses', 'slot-document-probe', 'slot-route',
-    'selection-missing', 'selection-malformed', 'selection-changed', 'selection-expired', 'capture-reply', 'capture-rebase', 'navigate-source'] as const;
+    'selection-missing', 'selection-malformed', 'selection-changed', 'selection-expired', 'capture-reply', 'capture-rebase', 'navigate-source', 'page-reply'] as const;
 export type RefusalBranch = typeof refusalBranches[number];
 export const slotAgeBuckets = ['<1s', '<10s', '<60s', '<240s', '>=240s'] as const;
 const flags = ['selectionPresent', 'hrefChangedSinceSlot', 'sameDocumentProbe', 'routeEquivalent', 'tabUrlRebased', 'visiblePending', 'handleReadyInteractive'] as const;

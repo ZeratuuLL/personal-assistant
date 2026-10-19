@@ -179,7 +179,7 @@ const stateHref = (f: ReturnType<typeof lagFixture>, document: {id: string}) => 
 const reads = (f: ReturnType<typeof lagFixture>, from: number) => f.injections.slice(from).filter(i => i.ran && (i.kind === 'capture' || i.kind === 'document' && i.operation !== 'rebase')).map(i => i.kind === 'capture' ? i.source : i.operation);
 const rebases = (f: ReturnType<typeof lagFixture>, from: number) => f.injections.slice(from).filter(i => i.kind === 'document' && i.operation === 'rebase').length;
 
-test('B3-U lag (Hilton, symmetric rewrite): reads continue while Chrome lags; the backward rebase refuses before any read; publishing recovers without a rebase', async t => {
+test('B3-U lag (Hilton, symmetric rewrite): reads continue while Chrome lags in either direction on the same Chrome document; publishing recovers', async t => {
     const counter = {sent: 0};
     const f = lagFixture({provider: 'hilton', href: rooms, setup: hiltonSetup(counter)}); t.after(f.close);
     const document = await f.pin();
@@ -192,27 +192,25 @@ test('B3-U lag (Hilton, symmetric rewrite): reads continue while Chrome lags; th
     const from = f.injections.length;
     await f.execute('sdk.read', {document, operation: 'hilton.configuration', salt});
     assert.equal(f.captures.size, 1); assert.equal(rebases(f, from), 1); assert.equal(stateHref(f, document), B);
-    // Backward: Chrome still reports A. The worker's refresh rebases B -> A (equivalent both ways);
-    // the page's exact rebase refuses before the read, any slot, fetch or capture.
+    // Backward: Chrome still reports A. The worker's refresh rebases B -> A on the same Chrome
+    // document (origin and path unchanged); the page follows the binding and the read continues.
     const back = f.injections.length, sent = counter.sent;
-    assert.equal(await code(f.execute('fetch.read', {document, endpoint: 'hilton.availability', input: availability, salt})), 'document-changed');
-    assert.deepEqual(reads(f, back), [], 'no read injected'); assert.equal(rebases(f, back), 1, 'refused at the page rebase');
-    assert.equal(counter.sent, sent, 'no fetch'); assert.equal(f.captures.size, 1, 'no capture retained');
-    assert.equal(await code(f.execute('document.probe', {document, facts: ['document.ready']})), 'document-changed');
-    // tab.state/tab.wait reach the same pin through documentForTab: no document while Chrome lags.
-    assert.equal(await code(f.pin()), 'document-changed');
+    assert.equal(await code(f.execute('fetch.read', {document, endpoint: 'hilton.availability', input: availability, salt})), 'ok');
+    assert.equal(rebases(f, back) >= 1, true); assert.deepEqual(reads(f, back), ['hilton.availability']);
+    assert.equal(counter.sent, sent + 1); assert.equal(f.captures.size, 2);
+    assert.equal(await code(f.execute('document.probe', {document, facts: ['document.ready']})), 'ok');
+    // tab.state/tab.wait reach the same pin through documentForTab: the same document while Chrome lags.
+    assert.equal((await f.pin()).id, document.id);
     const pinned = f.documentId;
-    // Chrome publishes B: the next read succeeds on the same document with no rebase.
+    // Chrome publishes B: reads continue on the same document.
     f.publish();
-    const after = f.injections.length;
     await f.execute('fetch.read', {document, endpoint: 'hilton.availability', input: availability, salt});
-    assert.equal(rebases(f, after), 0); assert.deepEqual(reads(f, after), ['hilton.availability']);
     assert.equal(stateHref(f, document), B); assert.equal(f.win.location.href, B); assert.equal(f.chrome.url, B);
     assert.equal((await f.pin()).id, document.id, 'same handle'); assert.equal(f.documentId, pinned, 'same Chrome document');
-    assert.equal(counter.sent, sent + 1);
+    assert.equal(counter.sent, sent + 2);
 });
 
-test('B3-U lag (IHG, setPMCookies): forward capture accepted; the backward removal while the page lags is refused by the page rebase before any read', async t => {
+test('B3-U lag (IHG, setPMCookies): forward capture accepted; the backward removal while the page lags continues on the same Chrome document', async t => {
     const f = lagFixture({provider: 'ihg', href: results}); t.after(f.close);
     const document = await f.pin();
     const B = reversed(results) + '&setPMCookies=true';
@@ -222,21 +220,20 @@ test('B3-U lag (IHG, setPMCookies): forward capture accepted; the backward remov
     assert.equal(f.captures.size, 1); assert.equal(stateHref(f, document), B);
     const back = f.injections.length;
     for (const read of [() => f.execute('sdk.read', {document, operation: 'ihg.configuration', salt}), () => f.execute('document.probe', {document, facts: ['document.ready']})])
-        assert.equal(await code(read()), 'document-changed');
-    assert.deepEqual(reads(f, back), [], 'no read injected'); assert.equal(rebases(f, back), 2, 'refused at the page rebase');
-    assert.equal(await code(f.pin()), 'document-changed');
+        assert.equal(await code(read()), 'ok');
+    assert.deepEqual(reads(f, back), ['ihg.configuration', 'document.probe']);
+    assert.equal((await f.pin()).id, document.id);
     f.publish();
-    const after = f.injections.length;
     await f.execute('sdk.read', {document, operation: 'ihg.configuration', salt});
-    assert.equal(rebases(f, after), 0); assert.equal(f.captures.size, 2); assert.equal(stateHref(f, document), B);
-    // Symmetric IHG reorder: the backward direction reaches the page rebase, which refuses.
+    assert.equal(f.captures.size, 3); assert.equal(stateHref(f, document), B);
+    // Symmetric IHG reorder: the backward direction also continues on the same Chrome document.
     const g = lagFixture({provider: 'ihg', href: results}); t.after(g.close);
     const other = await g.pin();
     g.rewrite(reversed(results));
     await g.execute('sdk.read', {document: other, operation: 'ihg.configuration', salt});
     const gb = g.injections.length;
-    assert.equal(await code(g.execute('sdk.read', {document: other, operation: 'ihg.configuration', salt})), 'document-changed');
-    assert.equal(rebases(g, gb), 1); assert.deepEqual(reads(g, gb), []);
+    assert.equal(await code(g.execute('sdk.read', {document: other, operation: 'ihg.configuration', salt})), 'ok');
+    assert.deepEqual(reads(g, gb), ['ihg.configuration']);
     assert.equal(other.kind, 'document');
 });
 
@@ -261,18 +258,18 @@ test('B3-U lag: a rewrite between the last worker refresh and the injection, and
     assert.equal(stateHref(f, document), C, 'the read did not move the stored href');
 });
 
-test('B3-U lag: when Chrome never publishes within the deadline, every read is an honest refusal', async t => {
+test('B3-U lag: when Chrome never publishes, reads keep continuing on the same Chrome document', async t => {
     const f = lagFixture({provider: 'hilton', href: rooms, setup: hiltonSetup({sent: 0})}); t.after(f.close);
     const document = await f.pin();
     f.rewrite(reversed(rooms));
     await f.execute('sdk.read', {document, operation: 'hilton.configuration', salt});
     const deadline = Date.now() + 400, outcomes = new Set<string>();
     while (Date.now() < deadline) outcomes.add(await code(f.execute('document.probe', {document, facts: ['document.ready']}, deadline)));
-    assert.ok(![...outcomes].includes('ok'), [...outcomes].join());
+    assert.ok(outcomes.has('ok') && !outcomes.has('document-changed'), [...outcomes].join());
     assert.equal(f.captures.size, 1);
 });
 
-test('B3-U Marriott: native probes and the four read authorities continue; effects, waits, snapshots and mixed facts stay exact', async t => {
+test('B3-U Marriott: probes, extracts, waits and snapshots continue on the same Chrome document; effects stay exact', async t => {
     const f = lagFixture({provider: 'marriott', href: search, html: catalogHTML}); t.after(f.close);
     const scrolls: unknown[] = []; f.win.scrollBy = ((v: unknown) => { scrolls.push(v); }) as any;
     const document = await f.pin();
@@ -284,7 +281,7 @@ test('B3-U Marriott: native probes and the four read authorities continue; effec
         ['document.probe', {facts: ['marriott.destination-hint', 'page.password-visible']}], ['document.probe', {facts: ['document.ready']}],
         ['document.wait', {authority: 'marriott.catalog', selectors: ['.property-card'], state: 'present'}], ['document.snapshot', {authority: 'marriott.catalog', selectors: ['.property-card']}],
         ['document.extract', {authority: 'marriott.destination', selectors: ['input'], fields: ['node']}],
-    ] as const) assert.equal(await code(f.execute(method as any, {document, ...params} as any)), 'document-changed', method + ' ' + JSON.stringify(params));
+    ] as const) assert.equal(await code(f.execute(method as any, {document, ...params} as any)), 'ok', method + ' ' + JSON.stringify(params));
     // Live regression: the shell rewrites in place with an unregistered fragment and a changed
     // fixed presentation value; the path still matches marriott.search, so an eligible read continues.
     f.rewrite(search + '&view=grid#x');
@@ -297,19 +294,20 @@ test('B3-U Marriott: native probes and the four read authorities continue; effec
     assert.equal(scrolls.length, 0, 'no scroll performed');
 });
 
-test('B3-U eligibility on Hilton/IHG: unlisted sources, account contexts and other facts keep the exact href', async t => {
+test('B3-U eligibility on Hilton/IHG: unlisted capture sources and account contexts keep the exact href; document probes continue', async t => {
     const f = lagFixture({provider: 'hilton', href: rooms, setup: hiltonSetup({sent: 0})}); t.after(f.close);
     const document = await f.pin();
     f.rewrite(reversed(rooms));
-    for (const [method, params] of [['sdk.read', {document, operation: 'hilton.session', salt}], ['fetch.read', {document, endpoint: 'hilton.catalog', input: {address: 'Tampa, FL', language: 'en', placeId: null, queryLimit: 150}, salt}],
-        ['document.probe', {document, facts: ['document.ready', 'page.password-visible']}], ['document.probe', {document, facts: ['login.shape']}]] as const)
+    for (const [method, params] of [['sdk.read', {document, operation: 'hilton.session', salt}], ['fetch.read', {document, endpoint: 'hilton.catalog', input: {address: 'Tampa, FL', language: 'en', placeId: null, queryLimit: 150}, salt}]] as const)
         assert.ok(['unauthorized-origin', 'document-changed'].includes(await code(f.execute(method as any, params as any))), method + ' ' + JSON.stringify(params));
+    // Document probes: the provider's own fact rules decide; the page never refuses the same Chrome document.
+    for (const facts of [['document.ready', 'page.password-visible'], ['login.shape']] as any[]) assert.notEqual(await code(f.execute('document.probe', {document, facts})), 'document-changed', facts.join());
     assert.equal(f.captures.size, 0);
     const g = lagFixture({provider: 'ihg', href: results}); t.after(g.close);
     const other = await g.pin();
     g.rewrite(reversed(results));
     assert.equal(await code(g.execute('sdk.read', {document: other, operation: 'ihg.account', salt})), 'unauthorized-origin');
-    assert.equal(await code(g.execute('document.probe', {document: other, facts: ['ihg.header']})), 'document-changed');
+    assert.notEqual(await code(g.execute('document.probe', {document: other, facts: ['ihg.header']})), 'document-changed');
     assert.equal(g.captures.size, 0);
 });
 
@@ -510,4 +508,40 @@ test('B3-U P1 both layers: the reviewer reproduction (forged includes, excluded 
         assert.equal(await code(f.execute('sdk.read', {document, operation: source, salt})), 'unauthorized-origin', source);
         assert.equal(calls.n, 0); assert.equal(f.captures.size, 0); assert.equal(stateHref(f, document), href);
     }
+});
+
+// Live 2026-10-19 (Marriott, extension 23e2ea59): document.probe refused document-changed ~20 s into
+// the results shell while tab.state still resolved the same Chrome document. The page rewrote its URL
+// again between Chrome's report and the page-side rebase (Chrome lags the page), and the page-side
+// exact href checks refused. Same Chrome document + same origin and route path: the page continues.
+test('live 2026-10-19 Marriott: same Chrome document, in-place replaceState and wiped page state; the probe continues', async t => {
+    const hints = {facts: ['marriott.destination-hint', 'marriott.rate-hint'] as any};
+    const f = lagFixture({provider: 'marriott', href: search, html: catalogHTML}); t.after(f.close);
+    const document = await f.pin(), pinned = f.documentId;
+    const B = search + '&deviceType=desktop-web&view=list#/0/', C = reversed(search) + '&view=list#/1/';
+    f.rewrite(B); f.publish();
+    // The page rewrites again right before the page-side rebase runs: Chrome still reports B.
+    f.barriers.beforeInject = injection => { if (injection.kind === 'document' && injection.operation === 'rebase') { f.rewrite(C); f.barriers.beforeInject = undefined; } };
+    assert.equal(await code(f.execute('document.probe', {document, ...hints})), 'ok');
+    // Chrome publishes C, then the page goes back to B before Chrome reports it (Chrome lags).
+    f.publish(); f.rewrite(B);
+    for (let i = 0; i < 3; i++) assert.equal(await code(f.execute('document.probe', {document, ...hints})), 'ok');
+    // The page-side state is gone (re-created isolated context): re-established, the read continues.
+    f.win.__hotelConnectorDocumentsV1.clear();
+    assert.equal(await code(f.execute('document.probe', {document, ...hints})), 'ok');
+    assert.equal(await code(f.execute('url.observe', {document, source: 'current-document'})), 'ok');
+    // tab.state resolves the same document handle throughout.
+    assert.equal((await f.pin()).id, document.id); assert.equal(f.documentId, pinned);
+    // An exact (non-read) operation on the rewritten page still refuses, now naming the page-side
+    // check and carrying the value-free channel facts of the binding href against the page's.
+    f.rewrite(search + '#/7/');
+    const refused = await f.execute('destination.observe', {document}).then(() => undefined, (e: any) => e);
+    assert.equal(refused?.code, 'document-changed');
+    assert.equal(refused.diagnostic?.pageCheck, 'href-guard');
+    assert.deepEqual([refused.diagnostic?.channel?.originSame, refused.diagnostic?.channel?.pathSame, refused.diagnostic?.channel?.routeBefore, refused.diagnostic?.channel?.fragmentAfter], [true, true, 'marriott.search', true]);
+    // A genuinely different Chrome document still refuses.
+    const g = lagFixture({provider: 'marriott', href: search, html: catalogHTML}); t.after(g.close);
+    const other = await g.pin();
+    g.replaceDocument();
+    assert.notEqual(await code(g.execute('document.probe', {document: other, ...hints})), 'ok');
 });

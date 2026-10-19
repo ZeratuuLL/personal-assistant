@@ -1,4 +1,4 @@
-import {bounds, methods, validateCommand, resolveLimits, replyMatchesCommand, extendedCapabilities, type CapturedObservationPolicy,
+import {bounds, methods, pageChecks, type PageCheck, validateCommand, resolveLimits, replyMatchesCommand, extendedCapabilities, type CapturedObservationPolicy,
     type Command, type ErrorCode, type Handle, type OperationOwner, type Results, type Method, type Params} from '../contract.js';
 import {authorities, configurationContinuations, endpoints, sdkOperations, privatePairs, privatePairValues, readContinuitySources, routeAllowed, routeClasses, publicRootSources, publicRoots, originalOperationNames, pricingCaches, type AuthorityId, type EndpointId, type SdkOperation} from '../security-registry.js';
 import {origins, providers, type EndpointClass, type Projection, type Provider} from '../policy-schema.js';
@@ -317,7 +317,7 @@ export class HotelPrimitives implements PrimitiveExecutor {
      * No DOM walk, provider hook, page text, cookie or identity read. */
     private async readiness(binding: DocumentBinding, context: ExecutionContext): Promise<DomReadiness> {
         const value = domReadiness(await this.inject(binding, context, 'ISOLATED', this.injections.probes.ready, [binding.href]));
-        if (!value) throw new PrimitiveError('document-changed');
+        if (!value) throw this.pageRefusal(binding, 'ready-probe');
         return value;
     }
     /** Every injection joins its tab's in-flight set until Chrome settles it: a timeout neither
@@ -469,14 +469,24 @@ export class HotelPrimitives implements PrimitiveExecutor {
         if (effect) { try { context.dispatching?.(); } catch { throw new EffectRefused(); } effect(); }
         const pending = this.track(binding.tabId, this.api.scripting.executeScript({target: {tabId: binding.tabId, documentIds: [binding.chromeDocument]}, injectImmediately: true, world, func, args}), context);
         const values = await (waitForCapture ? pending : bounded(pending, context.deadline, context.signal));
-        if (values.length !== 1 || values[0]?.documentId !== binding.chromeDocument || values[0].result === undefined) throw new PrimitiveError('document-changed');
+        if (values.length !== 1 || values[0]?.documentId !== binding.chromeDocument) throw this.pageRefusal(binding, 'inject-document');
+        if (values[0].result === undefined) throw this.pageRefusal(binding, 'inject-result');
         checkDeadline(context.deadline, context.signal);
         return values[0].result;
+    }
+    /** A page-side or injection `document-changed`: the check that fired and, when the page reported
+     * its own href, the value-free channel facts of the binding's href against it (2.7.1). */
+    private pageRefusal(binding: DocumentBinding, pageCheck: PageCheck, pageHref?: string): PrimitiveError {
+        const channel = typeof pageHref === 'string' && pageHref ? {channel: urlChannelFacts(binding.href, pageHref, binding.provider, binding.route)} : {};
+        return refuse('document-changed', {branch: 'page-reply'}, {pageCheck, ...channel});
     }
     private page(binding: DocumentBinding, context: ExecutionContext, options: Pick<DocumentRequest, 'operation' | 'params'> & Partial<DocumentRequest>, effect?: () => void) {
         const request: DocumentRequest = {owner: ownerKey(context.owner), document: binding.handle, href: binding.href, origin: origins[binding.provider], deadline: context.deadline,
             maxNodes: bounds.domDefaultNodes, maxRows: bounds.documentRows, maxBytes: bounds.domExportBytes, ...options};
-        return this.inject(binding, context, 'ISOLATED', this.injections.document[binding.provider], [request], false, effect);
+        return this.inject(binding, context, 'ISOLATED', this.injections.document[binding.provider], [request], false, effect).then(reply => {
+            if (!reply.ok && reply.code === 'document-changed') throw this.pageRefusal(binding, pageChecks.includes(reply.check as PageCheck) ? reply.check! : 'href-guard', reply.href);
+            return reply;
+        });
     }
     async execute(command: Command, context: ExecutionContext): Promise<unknown> {
         const params = command.params as Record<string, unknown> | undefined;
@@ -666,7 +676,8 @@ export class HotelPrimitives implements PrimitiveExecutor {
             // rewrite its own query or fragment in place; the harness verifies the stay itself.
             return {document: binding.handle, relation: entry!.value.href === currentHref ? 'equal' : onRoutePath(entry!.value.route, currentHref) ? 'equivalent' : 'different'};
         }
-        if (currentHref !== binding.href) throw new PrimitiveError('document-changed');
+        // The page's own href on the binding's route path (Chrome's tab URL may lag it) rebases; anything else refuses.
+        if (currentHref !== binding.href) await this.rebase(binding, currentHref, context);
         if (command.method === 'url.navigate') return this.navigate(command,context,binding,op,entry!);
         let value: ObservedUrl | null = null, source: string = p.source ?? p.recipe;
         let redirectInput: Record<string, unknown> | undefined;
@@ -675,7 +686,7 @@ export class HotelPrimitives implements PrimitiveExecutor {
             value = transformObservedUrl(p.recipe, entry!.value, p.input);
         } else if (p.source === 'current-document') {
             const same = await this.inject(binding, context, 'ISOLATED', this.injections.probes.same, [binding.href]);
-            if (!same) throw new PrimitiveError('document-changed');
+            if (!same) throw this.pageRefusal(binding, 'same-probe');
             const route = observedRoute(binding.href, binding.provider);
             value = route ? parseObservedUrl(route, binding.href) : null;
         } else {
