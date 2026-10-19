@@ -25,6 +25,8 @@ const reorder = (href: string) => href.split('?')[0] + '?' + href.split('?')[1]!
 const symmetric = (href: string) => reorder(href).replace('qAdlt=2', 'qAdl%74=2');
 const directional = (href: string) => href + '&setPMCookies=true';
 const unregistered = (href: string) => href + '&qSrt=sBR';
+// 2.7.2: an unregistered addition alone is equivalent for the worker; with a changed stay key it is not.
+const changedStay = (href: string) => href.replace('qAdlt=2', 'qAdlt=1') + '&qSrt=sBR';
 type Hook = (method: string, params: any, options: any, op: Chrome) => Promise<unknown> | unknown;
 const codeOf = (error: unknown) => error instanceof ConnectorError ? error.code : 'internal-error';
 
@@ -122,7 +124,10 @@ test('a permitted rewrite between the samples settles on its re-observation; a n
     const acquisition = reset.calls.slice(0, reset.calls.findIndex(c => c.method === 'sdk.read' && c.params.document.id !== reset.root));
     assert.equal(acquisition.filter(c => c.method === 'url.observe' && c.params.source === 'current-document').length, 2, 'the rewritten URL is observed again');
     assert.equal(acquisition.filter(c => c.method === 'url.compare').length, 1, 'one compare: equivalent, then the re-observation settles (0.3 tolerance)');
-    for (const change of [unregistered, (href: string) => href.replace('qAdlt=2', 'qAdlt=1')]) {
+    const added = new Chrome({hotels});
+    added.hook = rewriteAtFirstCompare(unregistered);
+    assert.equal((await run(added)).status, 'complete', '2.7.2: an added unregistered key settles like a permitted rewrite');
+    for (const change of [changedStay, (href: string) => href.replace('qAdlt=2', 'qAdlt=1')]) {
         const op = new Chrome({hotels});
         op.hook = rewriteAtFirstCompare(change);
         const error = await failing(op);
@@ -250,14 +255,29 @@ test('a capture that rebased the binding ahead of Chrome is settled by an exact 
     assert.equal(clamped.log.offers.length, 0);
 });
 
+test('2.7.2 live round 4: the results page adds an unregistered key to its own URL after the catalog response; the search continues', async () => {
+    // The live signature: the page adds a key outside the registered list and Chrome reports it.
+    // The worker rebases the pinned document and every later read continues on it.
+    const op = new Chrome({hotels});
+    let page: any;
+    op.hook = (method, params, _options, chrome) => {
+        if (!page && method === 'document.probe' && chrome.log.catalogs.length) { page = chrome.pageOf(params.document); chrome.rewrite(page, unregistered); chrome.publish(page); }
+        return undefined;
+    };
+    const raw = await run(op);
+    assert.equal(raw.status, 'complete', raw.phase);
+    assert.ok(page, 'the rewrite happened');
+    assert.equal(op.log.offers.length, 3);
+});
+
 test('live round 4: the results page changes its own URL non-equivalently after the catalog response; the step names the continuity sample', async () => {
-    // The page adds an unregistered key and Chrome reports it: the connector does not rebase the
-    // pinned document and the tab shows no document for it until the allowance ends.
+    // The page adds an unregistered key and changes a stay key, and Chrome reports it: the connector
+    // does not rebase the pinned document and the tab shows no document for it until the allowance ends.
     const op = new Chrome({hotels});
     let page: any;
     op.hook = (method, params, _options, chrome) => {
         // The first continuity probe after the catalog response.
-        if (!page && method === 'document.probe' && chrome.log.catalogs.length) { page = chrome.pageOf(params.document); chrome.rewrite(page, unregistered); chrome.publish(page); }
+        if (!page && method === 'document.probe' && chrome.log.catalogs.length) { page = chrome.pageOf(params.document); chrome.rewrite(page, changedStay); chrome.publish(page); }
         return undefined;
     };
     const error = await failing(op, {budgetMs: 51500});
@@ -418,12 +438,12 @@ test('a repeated configuration poll is never sent with a deadline it cannot meet
 
 test('live 4.3 model: each results-navigation exit names itself, value-free', async () => {
     // The results app rewrites its URL after the first pin to one that is not equivalent (an
-    // unregistered key); Chrome reports it. The pinned handle cannot be rebased, every sample is
+    // unregistered key and a changed stay key); Chrome reports it. The pinned handle cannot be rebased, every sample is
     // a document-changed with no document, and the window ends on that signature.
     const inequivalent = new Chrome({hotels});
     let page: any;
     inequivalent.hook = (method, params, _options, chrome) => {
-        if (!page && method === 'url.observe' && params.source === 'current-document' && chrome.resultsPage(params)) { page = chrome.pageOf(params.document); chrome.rewrite(page, unregistered); chrome.publish(page); }
+        if (!page && method === 'url.observe' && params.source === 'current-document' && chrome.resultsPage(params)) { page = chrome.pageOf(params.document); chrome.rewrite(page, changedStay); chrome.publish(page); }
         return undefined;
     };
     const stuck = await failing(inequivalent, {navigationWaitMs: 400});
@@ -486,13 +506,13 @@ test('ihg-rewrite-1: a results read refused document-changed names its cause, va
         return error.step!;
     };
     // 2.7.1: the worker's refresh rejected the pinned/Chrome pair; its class and facts follow.
-    const step = (cause: string) => new RegExp('^ihg-property-projection(?:-at-sdk-read)?-code-document-changed-url-' + cause + '-class-added-key-added-only-yes-registered-same$');
-    // The page rewrote its own URL non-equivalently (an unregistered key) and Chrome reports it.
-    assert.match(await classified((page, op) => { op.rewrite(page, unregistered); op.publish(page); }), step('different-tab-absent'));
+    const step = (cause: string) => new RegExp('^ihg-property-projection(?:-at-sdk-read)?-code-document-changed-url-' + cause + '-class-added-key-added-only-no-registered-not-established$');
+    // The page rewrote its own URL non-equivalently (an unregistered key and a changed stay key) and Chrome reports it.
+    assert.match(await classified((page, op) => { op.rewrite(page, changedStay); op.publish(page); }), step('different-tab-absent'));
     // The page did not move; Chrome reports another URL (its side moved: a URL the page does not show).
-    assert.match(await classified(page => { const href = page.win.location.href; page.api.tabs.get = async () => ({id: 5, url: unregistered(href)}); }), step('equal-tab-absent'));
+    assert.match(await classified(page => { const href = page.win.location.href; page.api.tabs.get = async () => ({id: 5, url: changedStay(href)}); }), step('equal-tab-absent'));
     // The page drifted equivalently while Chrome reports a non-equivalent URL.
-    assert.match(await classified((page, op) => { const href = page.win.location.href; op.rewrite(page, symmetric); page.api.tabs.get = async () => ({id: 5, url: unregistered(href)}); }), step('equivalent-tab-absent'));
+    assert.match(await classified((page, op) => { const href = page.win.location.href; op.rewrite(page, symmetric); page.api.tabs.get = async () => ({id: 5, url: changedStay(href)}); }), step('equivalent-tab-absent'));
 });
 
 test('ihg-rewrite-1: the optional classification never costs the step or the cleanup', async () => {

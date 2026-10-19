@@ -19,9 +19,10 @@ const build = 'c'.repeat(64);
 const rooms = 'https://www.hilton.com/en/book/reservation/rooms/?ctyhocn=TPAHHHX&arrivalDate=2026-11-04&departureDate=2026-11-06&room1NumAdults=2&displayCurrency=USD';
 const results = 'https://www.ihg.com/hotels/us/en/find-hotels/hotel-search?qDest=Tampa%2C%20FL&qCiD=4&qCoD=6&qCiMy=102026&qCoMy=102026&qAdlt=2&qRms=1&qChld=0&qRtP=6CBARC';
 // B3-U: an equivalent rewrite while Chrome lags is no longer a refusal for a registered read, so the
-// page-pin refusal triggers below use a non-equivalent lagging rewrite (an added key).
-const roomsAdded = rooms + '&flow=rooms', resultsAdded = results + '&qSrt=sBR';
+// page-pin refusal triggers below use a non-equivalent lagging rewrite (an added key). 2.7.2: an IHG
+// addition of unregistered keys alone is equivalent, so the IHG trigger also changes a registered key.
 const set = (href: string, key: string, value: string) => { const u = new URL(href); u.searchParams.set(key, value); return u.href; };
+const roomsAdded = rooms + '&flow=rooms', resultsAdded = set(results, 'qAdlt', '1') + '&qSrt=sBR';
 const reversed = (href: string) => href.split('?')[0] + '?' + href.split('?')[1]!.split('&').reverse().join('&');
 const pages = (url: string) => /^https:\/\/www\.(hilton|ihg)\.com\//.test(url) ? '<main><h1>Results</h1></main>' : undefined;
 const availability = {arrivalDate: '2026-11-04', departureDate: '2026-11-06', ctyhocn: 'TPAHHHX', language: 'en', numAdults: 2, numChildren: 0, numRooms: 1, displayCurrency: 'USD', specialRates: {hhonors: false}, knownGuest: true, modifyingReservation: false, childAges: null, adjoiningRoomStay: false};
@@ -99,8 +100,8 @@ test('B2-P recorder: IHG results sdk.read separates the page pin, a reported ine
     const {open} = await runtimeFixture(t);
     const rows: Record<string, [string, RefusalRecord | undefined]> = {};
     for (const [label, next, chromeSees] of [
-        ['control', undefined, true], ['equivalent-sees', reversed(results) + '&setPMCookies=true', true], ['added-key-sees', results + '&qSrt=sBR', true],
-        ['equivalent-lags', reversed(results) + '&setPMCookies=true', false], ['added-key-lags', results + '&qSrt=sBR', false], ['replaced', undefined, true],
+        ['control', undefined, true], ['equivalent-sees', reversed(results) + '&setPMCookies=true', true], ['added-key-sees', resultsAdded, true], ['unregistered-added-sees', results + '&qSrt=sBR', true],
+        ['equivalent-lags', reversed(results) + '&setPMCookies=true', false], ['added-key-lags', resultsAdded, false], ['replaced', undefined, true],
     ] as const) {
         const page = await open('ihg', 'ihg.search', results);
         if (next) page.rewrite(next, chromeSees);
@@ -112,6 +113,7 @@ test('B2-P recorder: IHG results sdk.read separates the page pin, a reported ine
     }
     assert.deepEqual(rows.control, ['ok', undefined]);
     assert.deepEqual(rows['equivalent-sees'], ['ok', undefined]);
+    assert.deepEqual(rows['unregistered-added-sees'], ['ok', undefined]);
     const common = {provider: 'ihg', method: 'sdk.read', source: 'ihg.configuration'};
     assert.equal(rows['added-key-sees']![0], 'document-changed');
     assert.deepEqual(pick(rows['added-key-sees']![1], 'provider', 'method', 'source', 'branch', 'code', 'refusalClass', 'visiblePending', 'handleReadyInteractive'),
@@ -154,8 +156,8 @@ test('2.7.1 composed runtime: both comparison-rejection paths carry the original
     const {ihgErrorDisplay} = await import('../../hotel-harness/src/providers/ihg/errors.js');
     const failure = (work: Promise<unknown>) => work.then(() => assert.fail('expected a refusal'), (error: any) => error);
     const config = `window.APIGEE_ENDPOINT='https://apis.ihg.com/'; window.APIGEE_APIKEY_VALUE='private-api-key'; window.IHG_Page={Data:{brand:'6c',language:'en',country:'us',locale:'en_US'}};`;
-    const addition = {refusalClass: 'added-key', addedUnregisteredOnly: true, registeredSame: true};
-    // Refresh (rebase-inequivalent): the page adds an unregistered key and Chrome reports it.
+    const addition = {refusalClass: 'added-key', addedUnregisteredOnly: false, registeredSame: false};
+    // Refresh (rebase-inequivalent): the page adds an unregistered key, changes a stay key and Chrome reports it.
     const refreshed = await open('ihg', 'ihg.search', results);
     refreshed.rewrite(resultsAdded, true);
     const first = await failure(refreshed.call('sdk.read', {operation: 'ihg.configuration', salt}));
@@ -172,7 +174,7 @@ test('2.7.1 composed runtime: both comparison-rejection paths carry the original
     assert.equal(second.code, 'document-changed');
     assert.deepEqual(second.diagnostic, {refusalClass: 'added-key', addedUnregisteredOnly: false, registeredSame: false});
     assert.equal(seen.at(-1)!.branch, 'capture-rebase');
-    for (const [error, suffix] of [[first, '-class-added-key-added-only-yes-registered-same'], [second, '-class-added-key-added-only-no-registered-not-established']]) {
+    for (const [error, suffix] of [[first, '-class-added-key-added-only-no-registered-not-established'], [second, '-class-added-key-added-only-no-registered-not-established']]) {
         const step = 'ihg-catalog-destination-request-code-document-changed' + ihgRefusalSuffix(error);
         assert.equal(step, 'ihg-catalog-destination-request-code-document-changed' + suffix);
         assert.deepEqual(ihgErrorDisplay(step), ['Stage: catalog-destination-request', 'Step: ' + step]);

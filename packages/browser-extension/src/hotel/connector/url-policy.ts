@@ -97,6 +97,8 @@ export function equivalentObservedUrls(beforeHref: string, afterHref: string, ro
     const a = values(before), b = values(after), rule = comparisonRules[recipe[0]]!;
     for (const key of rule.ignore) { a.delete(key); b.delete(key); }
     for (const [key, value] of Object.entries(rule.addedAfter)) if (!a.has(key) && b.get(key)?.[0] === value) b.delete(key);
+    // 2.7.2: IHG's page adds its own unregistered keys; registered keys, path and origin stay strict.
+    if (rule.addedUnregistered) for (const {key, public: registered} of after.segments) if (!registered && !a.has(key)) b.delete(key);
     return a.size === b.size && [...a].every(([key, v]) => JSON.stringify(v) === JSON.stringify(b.get(key)));
 }
 

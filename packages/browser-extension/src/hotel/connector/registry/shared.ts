@@ -65,7 +65,9 @@ export type PublicValueRule = (path: readonly (string | number)[], value: unknow
  * request input to match; any other recipe requires the original node. */
 export type UrlNavigationGuard = 'stay-transform' | 'redirect-input' | 'node';
 export interface UrlRecipeRule {readonly provider: Provider; readonly routes?: readonly string[]; readonly route?: string; readonly source?: string; readonly input?: s.Schema<unknown>; readonly guard?: UrlNavigationGuard}
-export interface UrlComparisonRule {readonly ignore: readonly string[]; readonly addedAfter: Readonly<Record<string, string>>}
+/** `addedUnregistered`: a same-document change that only adds query keys outside the route's
+ * registered and presentation keys is equivalent (every other key keeps its values). */
+export interface UrlComparisonRule {readonly ignore: readonly string[]; readonly addedAfter: Readonly<Record<string, string>>; readonly addedUnregistered?: boolean}
 /** url.observe sources other than the current document. 'captured-result' reads a
  * string at `path` of the same document's private capture from `endpoint`;
  * 'node-link' reads one url.link of the original node under `authority`. */

@@ -125,7 +125,8 @@ const tables: {provider: Provider; route: RouteClass; positives: [string, string
         [results + '&x=a&x=b', results.replace('?', '?x=a&x=b&')], [results + '&setPMCookies=true', reversed(results + '&setPMCookies=true')],
     ], negatives: [
         [results + '&setPMCookies=true', results], [results, results + '&setPMCookies=false'], [results, results + '&setPMCookies=TRUE'], [results, results + '&setPMCookies=true&setPMCookies=true'],
-        [results, results + '&qSrt=sBR'], [results + '&qSrt=sBR', results], [results, set(results, 'qAdlt', '1')], [results, results + '&qAdlt=2'], [results, without(results, 'qRtP')],
+        // 2.7.2: [results, results + '&qSrt=sBR'] is worker-equivalent now (the page copies may stay stricter).
+        [results, set(results, 'qAdlt', '1') + '&qSrt=sBR'], [results + '&qSrt=sBR', results], [results, set(results, 'qAdlt', '1')], [results, results + '&qAdlt=2'], [results, without(results, 'qRtP')],
         [results + '&x=a&x=b', results + '&x=b&x=a'], [results + '&x=a', results + '&x=c'], [results, results.replace('hotel-search', 'select-roomrate')], [results, results + '#top'],
         [results, results + '&bad=%FF'], [results, results + '&long=' + 'a'.repeat(8200)], [results, results + '&' + Array.from({length: 130}, (_, i) => 'k' + i).join('&')],
         [results + '&qAdlt=2', reversed(results + '&qAdlt=2')], [set(results, 'qDest', 'a@example.com'), reversed(set(results, 'qDest', 'a@example.com'))],
@@ -343,7 +344,7 @@ test('B3-U negatives: replacement, pending navigations, foreign path, changed st
     const bad: [Provider, string, string][] = [
         ['hilton', rooms, rooms.replace('/rooms/', '/payment/')], ['hilton', rooms, set(rooms, 'ctyhocn', 'TPADTHF')], ['hilton', rooms, without(rooms, 'room1NumAdults')], ['hilton', rooms, rooms + '&ctyhocn=TPAHHHX'],
         ['hilton', rooms, rooms.replace('USD', 'US%FF')], ['hilton', rooms, rooms + '&x=' + 'a'.repeat(8200)], ['hilton', rooms, rooms + '#/0/'],
-        ['ihg', results + '&x=a&x=b', results + '&x=b&x=a'], ['ihg', results + '&x=a', results + '&x=c'], ['ihg', results, results + '&qSrt=sBR'], ['ihg', results + '&setPMCookies=true', results],
+        ['ihg', results + '&x=a&x=b', results + '&x=b&x=a'], ['ihg', results + '&x=a', results + '&x=c'], ['ihg', results, set(results, 'qAdlt', '1') + '&qSrt=sBR'], ['ihg', results + '&setPMCookies=true', results],
     ];
     for (const [provider, A, B] of bad) {
         const sent: number = counter.sent;
