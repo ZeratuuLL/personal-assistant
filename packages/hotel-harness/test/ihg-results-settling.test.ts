@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {ConnectorError} from '../../browser-extension/src/hotel/connector/transport/wire.js';
-import type {IhgProfilePriceRequest as IhgPriceRequest} from '../../browser-extension/src/hotel/providers/ihg/protocol.js';
+import type {IhgProfilePriceRequest as IhgPriceRequest} from '../src/providers/ihg/protocol.js';
 import {HotelError} from '../src/errors.js';
 import {searchIhgConnector, searchIhgPrices} from '../src/providers/ihg/connector-search.js';
 import {ihgErrorDisplay} from '../src/providers/ihg/errors.js';

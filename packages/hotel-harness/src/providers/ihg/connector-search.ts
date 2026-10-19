@@ -1,22 +1,21 @@
 import {randomBytes} from 'node:crypto';
 import {errorCodes, methods, refusalDiagnostic, type ErrorCode, type Handle, type Method, type Results} from '../../../../browser-extension/src/hotel/connector/contract.js';
-import {endpoints} from '../../../../browser-extension/src/hotel/connector/security-registry.js';
 import {ConnectorError, randomHex} from '../../../../browser-extension/src/hotel/connector/transport/wire.js';
-import {ScanLedger} from '../../../../browser-extension/src/hotel/distance-scan.js';
-import {emptyIhgProfilePriceResult as emptyIhgPriceResult, fallbackIhgPriceRewards, ihgPriceResponseLimit, ihgProfilePriceResultMatchesRequest as ihgPriceResultMatchesRequest, validIhgProfilePriceRequest as validIhgPriceRequest, validIhgPriceRewards, type IhgPriceCoverage, type IhgProfilePriceRequest as IhgPriceRequest, type IhgProfilePriceResult as IhgPriceResult, type IhgPriceScanCoverage, type IhgPricedHotel, type IhgRewardSummary, type IhgScanStopReason} from '../../../../browser-extension/src/hotel/providers/ihg/protocol.js';
-import {validIhgOffersPageResult, type IhgOffersPageResult} from '../../../../browser-extension/src/hotel/providers/ihg/search-page.js';
+import {ScanLedger} from '../../distance-core.js';
 import {defaultIhgMaxDistanceKm} from '../../request.js';
 import {HotelError} from '../../errors.js';
 import {inPlaceRefusal, refusalChannelText, reloadResultsOnce} from '../../connector/reload.js';
 import {validatePriceEvidence} from '../../result.js';
 import type {HotelQuery, HotelResult, SearchCriteria} from '../../types.js';
 import {delay, tabCreate, tabReady} from './connector-account.js';
-import {catalogRadiusMiles, consumed, parseIhgCatalog, readConfiguration, readFailure, searchPairsMatch, selectResultsDestination, selectRootDestination, type IhgFailure} from './connector-catalog.js';
+import {catalogRadiusMiles, consumed, ihgCatalogQuery, parseIhgCatalog, readConfiguration, readFailure, searchPairsMatch, selectResultsDestination, selectRootDestination, type IhgFailure} from './connector-catalog.js';
 import {projectIhgOffers} from './connector-offers.js';
 import {factOf, rebuildTree, truncated, type IhgOperation, type Observation} from './connector-observation.js';
 import {projectIhgPriceResult, validateIhgEvidence} from './normalize.js';
 import {IhgRetrievalError} from './errors.js';
 import {validateIhgOrdinarySearch} from './search.js';
+import {emptyIhgProfilePriceResult as emptyIhgPriceResult, fallbackIhgPriceRewards, ihgCatalogHotelLimit, ihgProfilePriceResultMatchesRequest as ihgPriceResultMatchesRequest, validIhgProfilePriceRequest as validIhgPriceRequest, validIhgPriceRewards, type IhgPriceCoverage, type IhgProfilePriceRequest as IhgPriceRequest, type IhgProfilePriceResult as IhgPriceResult, type IhgPriceScanCoverage, type IhgPricedHotel, type IhgRewardSummary, type IhgScanStopReason} from './protocol.js';
+import {validIhgOffersPageResult, type IhgOffersPageResult} from './search-page.js';
 
 export const ihgSearchMethods = ['tab.create', 'tab.navigate', 'tab.state', 'tab.wait', 'tab.close', 'sdk.read', 'fetch.read', 'url.observe', 'url.navigate', 'url.compare', 'document.probe', 'private.release'] as const satisfies readonly Method[];
 export interface IhgSearchOptions {
@@ -37,13 +36,12 @@ type UrlObservation = Results<'url.observe'>;
 
 // The final proof (35 s window) and a small framing margin stay outside the sequential offers scan.
 const finalProofReserveMs = 50000;
-// Keep room for the fixed result envelope, coverage counters and transport wrapper.
-const resultMetadataReserve = 8192;
 const configurationWaitMs = 10000;
 // The optional document-changed classification (ihg-rewrite-1) never eats into cleanup.
 const cleanupReserveMs = methods['tab.close'].defaultTimeoutMs, diagnosticBudgetMs = 2000, diagnosticMinMs = 100;
-// 0.3 allowed 70 s per hotel. Ask for that, capped at what the registry allows today (S-reg raises it to 70000).
-const offersReadMs = Math.min(70000, methods['fetch.read'].maxTimeoutMs, endpoints['ihg.offers'].maxTimeoutMs);
+// Request up to 70 s per hotel, bounded by the generic fetch capability and,
+// at the call site, the enclosing page/operation deadline.
+const offersReadMs = Math.min(70000, methods['fetch.read'].maxTimeoutMs);
 const connectorCode = (error: unknown): ErrorCode => error instanceof ConnectorError && (errorCodes as readonly string[]).includes(error.code) ? error.code as ErrorCode : 'internal-error';
 /** 2.7.1: the value-free class suffix of an original `document-changed` refusal, from that
  * error's own closed diagnostic only (never a later comparison): empty without a class. An
@@ -55,7 +53,6 @@ export function ihgRefusalSuffix(error: unknown): string {
     const fact = <T extends string>(value: boolean | undefined, yes: T, no: T) => value === undefined ? 'unknown' : value ? yes : no;
     return '-class-' + diagnostic.refusalClass + '-added-only-' + fact(diagnostic.addedUnregisteredOnly, 'yes', 'no') + '-registered-' + fact(diagnostic.registeredSame, 'same', 'not-established');
 }
-const serializedBytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).byteLength;
 const month = (date: string) => String(Number(date.slice(5, 7)) - 1).padStart(2, '0') + date.slice(0, 4);
 const day = (date: string) => String(Number(date.slice(8)));
 
@@ -296,13 +293,13 @@ export async function searchIhgPrices(operation: IhgOperation, request: IhgPrice
             const radius = catalogRadiusMiles(request.maxDistanceKm), coordinates = row.latitude !== null && row.longitude !== null;
             const context = !coordinates && again.structure.some(entry => entry.path.length === 2 && entry.path[0] === row.index && entry.path[1] === 'searchContext' && entry.kind === 'object');
             if (!coordinates && !context) { fail({status: 'site-changed', phase}); return undefined; }
-            const detailsInput = {rebrandStartDate: query.checkIn, ...coordinates ? {geoLocation: {lat: row.latitude!, lon: row.longitude!, radius}, fallbackSearch: {minHotels: 120 as const, maxRadius: radius, incrementRadiusBy: radius}} : {}, geoLocationDistance: {distanceType: 'STRAIGHT_LINE' as const, distanceUnit: 'MI' as const}, size: 120, sortBy: 'DISTANCE' as const};
+            const detailsInput = {rebrandStartDate: query.checkIn, ...coordinates ? {geoLocation: {lat: row.latitude!, lon: row.longitude!, radius}, fallbackSearch: {minHotels: ihgCatalogHotelLimit, maxRadius: radius, incrementRadiusBy: radius}} : {}, geoLocationDistance: {distanceType: 'STRAIGHT_LINE' as const, distanceUnit: 'MI' as const}, size: ihgCatalogHotelLimit, sortBy: 'DISTANCE' as const};
             phase = 'results-request';
             if (!await stable()) { fail({status: 'site-changed', phase}); suffix = continuity; return undefined; }
             // Results destinations: released once the catalog's configuration continuation and
             // optional private search-context input have settled (sent or refused).
             const listed = await consumed(op, again.result, async (): Promise<{list: Observation} | {failure: IhgFailure}> => {
-                try { return {list: await op.call('fetch.read', {document: results, endpoint: 'ihg.catalog', input: {detailsInput}, salt, configurationSource: again.result, ...context ? {privateInputs: [{pair: 'ihg.search-context' as const, result: again.result, indices: [row.index]}]} : {}})}; } catch (error) { return {failure: readFailed(error, phase)}; }
+                try { return {list: await op.call('fetch.read', {document: results, endpoint: 'ihg.catalog', query: ihgCatalogQuery, input: {detailsInput}, salt, configurationSource: again.result, ...context ? {privateInputs: [{pair: 'ihg.search-context' as const, result: again.result, indices: [row.index]}]} : {}})}; } catch (error) { return {failure: readFailed(error, phase)}; }
             });
             if ('failure' in listed) { fail(listed.failure); return undefined; }
             return {list: listed.list, coordinates};
@@ -393,7 +390,6 @@ export async function searchIhgPrices(operation: IhgOperation, request: IhgPrice
             const usable = checked.hotel && checked.hotel.quotes.length === 0 && checked !== page ? {status: 'unavailable' as const, phase: 'offers-definitions' as const, hotel: null, rewardSummary: fallbackIhgPriceRewards(request).summary} : checked;
             if (!validIhgOffersPageResult(usable, query, resolved, property)) { ledger.record('failed'); continue; }
             if (usable.status === 'ready') {
-                if (serializedBytes({hotels: [...priced, usable.hotel!]}) > ihgPriceResponseLimit - resultMetadataReserve) { ledger.record('failed'); stopReason = 'result-budget'; break; }
                 priced.push(usable.hotel!);
                 ledger.record('priced');
             } else ledger.record(usable.status === 'unavailable' ? 'no-verified-price' : 'failed');

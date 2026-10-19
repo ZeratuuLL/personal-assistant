@@ -1,6 +1,6 @@
 import { HotelError } from '../../errors.js';
 import type { HotelQuery, FeeInformation } from '../../types.js';
-import type { IhgRewardPoints, IhgRewardMixedOption, IhgRewardOffer } from '../../../../browser-extension/src/hotel/providers/ihg/protocol.js';
+import type { IhgRewardPoints, IhgRewardMixedOption, IhgRewardOffer } from './protocol.js';
 
 export function validateRewardPoints(points:IhgRewardPoints,query:Pick<HotelQuery,'checkIn'|'checkOut'>):void {
  const nights=(Date.parse(query.checkOut)-Date.parse(query.checkIn))/86400000;

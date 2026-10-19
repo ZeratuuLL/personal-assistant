@@ -1,6 +1,6 @@
 import { errorCodes,methods,pageChecks } from '../../../../browser-extension/src/hotel/connector/contract.js';
 import { urlRefusalClasses } from '../../../../browser-extension/src/hotel/connector/url-policy.js';
-import { ihgPricePhases,ihgRewardStatuses } from '../../../../browser-extension/src/hotel/providers/ihg/protocol.js';
+import { ihgPricePhases,ihgRewardStatuses } from './protocol.js';
 import { hotelAccountStages } from '../../../../browser-extension/src/hotel/protocol.js';
 import { HotelError } from '../../errors.js';
 

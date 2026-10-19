@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
 import {methods} from '../../browser-extension/src/hotel/connector/contract.js';
-import {endpoints} from '../../browser-extension/src/hotel/connector/security-registry.js';
 import test from 'node:test';
-import {ihgProfilePriceResultMatchesRequest as ihgPriceResultMatchesRequest, type IhgProfilePriceRequest as IhgPriceRequest} from '../../browser-extension/src/hotel/providers/ihg/protocol.js';
+import {ihgProfilePriceResultMatchesRequest as ihgPriceResultMatchesRequest, type IhgProfilePriceRequest as IhgPriceRequest} from '../src/providers/ihg/protocol.js';
 import {HotelError} from '../src/errors.js';
 import {ConnectorError} from '../../browser-extension/src/hotel/connector/transport/wire.js';
 import {ihgErrorDisplay} from '../src/providers/ihg/errors.js';
@@ -156,14 +155,33 @@ test('a short time budget stops before the first hotel as a partial time-budget 
     assert.equal(op.log.offers.length, 0);
     assert.equal(ihgPriceResultMatchesRequest(raw, request()), true);
 });
-test('the aggregate result budget keeps a deterministic prefix', async () => {
-    const hotels = Array.from({length: 60}, (_, i) => ({code: 'H' + String(i).padStart(4, '0'), km: 1 + i / 100}));
-    const {raw} = await run({hotels, offers: (_r, code) => offersPayload({code, extra: h => { h.rateDetails.offers[0].policies.cancellationNoShow.description = 'Cancel any time. '.repeat(120); h.productDefinitions[0].description = 'Room only. '.repeat(170); }})});
+test('31 in-range hotels retain rich cash and reward detail without an aggregate-size stop', async () => {
+    const hotels = Array.from({length: 31}, (_, i) => ({code: 'H' + String(i).padStart(4, '0'), km: 1 + i / 100}));
+    const payments: IhgPriceRequest['query']['payments'] = ['cash', 'points'];
+    const {raw, op} = await run({hotels, offers: (_r, code) => offersPayload({code, rewards: true, extra: h => {
+        h.productDefinitions[0].description = 'Room only. '.repeat(350);
+        for (const offer of h.rateDetails.offers) offer.policies.cancellationNoShow.description = 'Cancel any time. '.repeat(230);
+        const [cash, reward] = h.rateDetails.offers, [cashPlan, rewardPlan] = h.ratePlanDefinitions;
+        const rates = Array.from({length: 18}, (_, index) => 'FLEX' + index);
+        h.rateDetails.offers = [...rates.map(ratePlanCode => ({...structuredClone(cash), ratePlanCode})), reward];
+        h.ratePlanDefinitions = [...rates.map(code => ({...cashPlan, code})), rewardPlan];
+    }})}, request({}, payments));
     assert.equal(raw.status, 'partial');
-    assert.equal(raw.scanCoverage!.attempts.stopReason, 'result-budget');
-    assert.ok(raw.hotels.length > 10 && raw.hotels.length < 60);
-    assert.deepEqual(raw.hotels.map(h => h.code), hotels.slice(0, raw.hotels.length).map(h => h.code));
-    assert.equal(ihgPriceResultMatchesRequest(raw, request()), true);
+    assert.deepEqual(raw.scanCoverage!.attempts, {attempted: 31, noVerifiedPrice: 0, failed: 0, stopReason: 'completed'});
+    assert.deepEqual(op.log.offers.map(entry => entry.body.hotelMnemonics[0]), hotels.map(hotel => hotel.code));
+    assert.equal(raw.hotels.length, 31);
+    assert.ok(raw.hotels.every(hotel => hotel.quotes.length === 18 && hotel.rewards.summary.status === 'captured'));
+    assert.ok(new TextEncoder().encode(JSON.stringify(raw)).byteLength > 4 * 1024 * 1024, 'both the former 256 KiB limit and a fixed 4 MiB replacement would stop early');
+    assert.equal(ihgPriceResultMatchesRequest(raw, request({}, payments)), true);
+    const evidence = projectIhgPriceResult(hotelQuery(payments), raw);
+    assert.equal(evidence.hotels.length, 31);
+    for (const hotel of evidence.hotels) {
+        assert.equal(hotel.offers.find(offer => offer.payment === 'cash')?.cash?.total, 240);
+        assert.equal(hotel.paymentCoverage.points.status, 'available');
+    }
+    const projected = hotelJSON(authenticatedFixture(evidence));
+    assert.equal(projected.totalHotelsReturned, 31);
+    assert.equal(projected.hotels.length, 3, 'rendering keeps its independent default projection');
 });
 test('a redirect that never commits ends as a results-navigation site change', async () => {
     const {raw, op} = await run({navigation: 'stuck'}, request(), {navigationWaitMs: 40, pause: (ms: number) => new Promise(resolve => setTimeout(resolve, Math.min(ms, 5)))});
@@ -455,7 +473,7 @@ test('explicit reward budgets explain exclusions without hiding eligible cash', 
 test('the offers read asks for 0.3\'s 70 s, capped at the registered maximum', async () => {
     const op = new IhgFixtureOperation({}), real = op.call.bind(op), asked: (number | undefined)[] = [];
     (op as any).call = async (method: string, params: any, options: any) => { if (method === 'fetch.read' && params.endpoint === 'ihg.offers') asked.push(options?.timeoutMs); return real(method as any, params, options); };
-    try { await searchIhgPrices(op, request(), fast); assert.equal(asked.length, 1); assert.equal(asked[0], Math.min(70000, methods['fetch.read'].maxTimeoutMs, endpoints['ihg.offers'].maxTimeoutMs)); } finally { op.close(); }
+    try { await searchIhgPrices(op, request(), fast); assert.equal(asked.length, 1); assert.equal(asked[0], Math.min(70000, methods['fetch.read'].maxTimeoutMs)); } finally { op.close(); }
 });
 test('a timeout on one hotel stops the scan as time-budget, as in 0.3, keeping verified hotels', async () => {
     const op = new IhgFixtureOperation({hotels: [{code: 'MIABC', km: 1}, {code: 'MIABD', km: 2}, {code: 'MIABE', km: 3}]}), real = op.call.bind(op);

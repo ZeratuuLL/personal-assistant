@@ -1,5 +1,5 @@
 import { loyaltyPrograms } from '../../sources.js';
-import type { IhgPriceCashQuote, IhgProfilePriceResult as IhgPriceResult, IhgPriceRule, IhgRewardOffer } from '../../../../browser-extension/src/hotel/providers/ihg/protocol.js';
+import type { IhgPriceCashQuote, IhgProfilePriceResult as IhgPriceResult, IhgPriceRule, IhgRewardOffer } from './protocol.js';
 import { HotelError } from '../../errors.js';
 import { aggregatePaymentCoverage, validateOffer } from '../../offers.js';
 import type { FeeInformation, HotelOffer, HotelOption, HotelPriceEvidence, HotelQuery, PaymentCoverage, SearchCriteria } from '../../types.js';

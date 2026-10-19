@@ -168,8 +168,30 @@ export class IhgFixtureOperation implements IhgAccountOperation {
         const destinations: string[] = [];
         const fixture = primitiveFixture({provider: 'ihg', href, html: '', extended: true, navigate: async (_owner, _tab, _target, dispatch, deadline) => { deadline.check(); await dispatch(5); deadline.check(); }});
         this.all.push(fixture);
-        // The session's release hook: N3 retires the capture; there is no session budget to update here.
-        fixture.context.releaseCaptures = () => {};
+        // Model the session's live policy bytes as well as N3's private bytes.
+        // A no-op release would retain every old projection in the fixture budget.
+        // Replacing capture keeps the shared fixture's accumulator at zero; its
+        // original byte publisher still enforces the bound and reports fixture.bytes.
+        const publishBytes = fixture.context.retainPrivateBytes, bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).byteLength;
+        let privateBytes = 0, captureBytes = 0;
+        fixture.context.capture = policy => {
+            if (!fixture.captures.has(policy.result.id) && fixture.captures.size >= bounds.privateResultsPerOperation) throw new ConnectorError('buffer-exhausted');
+            const copy = structuredClone(policy), prior = fixture.captures.get(policy.result.id);
+            const total = captureBytes + bytes(copy) - (prior ? bytes(prior) : 0);
+            publishBytes(privateBytes + total);
+            captureBytes = total; fixture.captures.set(policy.result.id, copy);
+        };
+        fixture.context.retainPrivateBytes = value => {
+            if (!Number.isSafeInteger(value) || value < 0) throw new ConnectorError('buffer-exhausted');
+            publishBytes(value + captureBytes); privateBytes = value;
+        };
+        fixture.context.releaseCaptures = ids => {
+            for (const id of ids) {
+                const prior = fixture.captures.get(id);
+                if (prior) { captureBytes -= bytes(prior); fixture.captures.delete(id); }
+            }
+            publishBytes(privateBytes + captureBytes);
+        };
         const impl = Object.getOwnPropertySymbols(fixture.win.location).map(symbol => (fixture.win.location as any)[symbol]).find(v => v && typeof v.assign === 'function');
         assert.ok(impl);
         impl.assign = (value: string) => { destinations.push(value); };
