@@ -9,7 +9,7 @@ import {errorClass, traceMarriott} from './search-trace.js';
  * loaded page). Generic structure only (title, h1–h3, property-card counts, result-count text,
  * visible alert/error text, data-testid names); it is diagnostics: it never throws, never changes an
  * outcome and gets its own short window after the page step. Result parsing does not use it yet. */
-export const pageViewWindowMs = 3000;
+export const pageViewWindowMs = 8000;
 const maxView = 1600;
 type Row = Results<'dom.read'>['rows'][number];
 
@@ -40,6 +40,11 @@ export async function tracePageView(b: MarriottBrowser, document: DocumentHandle
             const names = [...new Set(r.rows.map(row => row.attributes?.[0]?.value).filter((v): v is string => !!v))].slice(0, 40); view.testids = names; view.testidCount = r.total;
             parts.push(`testids(${r.total})=[${names.join(',')}]`);
         });
+        // Debug-log-only samples of the first result cards, to build dom.read result parsing from the live layout.
+        await read('cardSamples', {selector: '[data-testid="cardContainer-testid"]', fields: ['text', 'attributes'], attributeNames: ['data-testid', 'class', 'data-marsha', 'id'], limit: 3, maxTextPerRow: 2000}, r => { view.cardSamples = r.rows; view.cardContainers = r.total; });
+        await read('cashSamples', {selector: '[data-testid="propertycard-testid-cash"]', fields: ['text', 'attributes', 'tag'], attributeNames: ['class', 'data-testid'], limit: 3, maxTextPerRow: 600}, r => { view.cashSamples = r.rows; view.cashCount = r.total; });
+        await read('cardLinks', {selector: '[data-testid="cardContainer-testid"] a[href], [data-testid="cardContainer-testid"] button', fields: ['text', 'attributes', 'tag'], attributeNames: ['href', 'aria-label', 'data-testid', 'class', 'data-marsha'], limit: 30, maxTextPerRow: 200}, r => { view.cardLinks = r.rows; });
+        await read('pagination', {selector: '[class*="pagination" i] a, [class*="pagination" i] button, [class*="pagination" i] li', fields: ['text', 'attributes', 'tag'], attributeNames: ['class', 'aria-label', 'aria-disabled', 'href'], limit: 20, maxTextPerRow: 80}, r => { view.pagination = r.rows; });
         const line = parts.join(' ').replace(/[\x00-\x1f\x7f]+/g, ' ').slice(0, maxView);
         traceMarriott({step: 'page-view', view: line});
         debugEvent('page-view', {source: 'marriott', view});

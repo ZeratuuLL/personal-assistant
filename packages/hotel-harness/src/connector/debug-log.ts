@@ -141,7 +141,7 @@ export function failureShape(error: unknown): Shape {
 }
 
 const redacted = '[redacted]', truncated = '[truncated]';
-const maxRecordBytes = 8192;
+const maxRecordBytes = 32768;
 const normalizedKey = (key: string): string => key.replace(/[^a-z0-9]/gi, '').toLowerCase();
 // Exact normalized names: public fields such as `cards`, `authority`, `address`,
 // `destinationAddress.destination`, `useRewardsPoints` and `profile.name` are not secrets.
