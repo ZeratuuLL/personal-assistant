@@ -5,7 +5,7 @@ import path from 'node:path';
 import {connectorCredentials, requireSealedHotelWorker} from '../src/credentials.js';
 import {HotelRecoveryPolicy} from '../src/connector/recovery.js';
 import {localFixture} from './fixtures/connector-operation.js';
-import {acquireCredentialLane} from '../src/connector/credential-lane.js';
+import {acquireCredentialLane, sharedLock} from '../src/connector/credential-lane.js';
 import {paired} from '../../credential-worker/test/fixtures/hotel-channel.js';
 import {fileIdentityStore, takeDispatch, writeSubmissionReceipt} from '../../credential-worker/src/hotel-credential-channel/store.js';
 import {signReceipt} from '../../browser-extension/src/hotel/connector/credentials/crypto.js';
@@ -66,7 +66,7 @@ async function sealedFixture(t: Parameters<typeof localFixture>[0], source: 'hil
     const f = await localFixture(t, source), op = await f.open({durationMs: options.durationMs}), p = await paired(f.discovery.installationId);
     const pinDirectory = path.join(f.root, 'pins'); fs.mkdirSync(pinDirectory, {mode: 0o700});
     const store = fileIdentityStore(pinDirectory); await store.writeIdentity(p.w.local); await store.writePin(p.worker.pin!);
-    return {f, op, pinDirectory};
+    return {f, op, pinDirectory, p};
 }
 for (const source of ['hilton', 'ihg', 'marriott'] as const) test(`2.8.1 ${source} a lost operation race keeps the credential lane until the accessor promise settles; no human fallback or second attempt`, async t => {
     const {f, op, pinDirectory} = await sealedFixture(t, source, {durationMs: 1500});
@@ -84,7 +84,14 @@ for (const source of ['hilton', 'ihg', 'marriott'] as const) test(`2.8.1 ${sourc
         assert.ok(authAttemptState.readAuthAttempt(f.directory, source, f.profile), 'the reserved attempt remains spent');
     } finally {await op.close(true);}
 });
-test('2.8.1 a native profile-busy is a terminal contention failure, not receipt-invalid leading to human fallback', async t => {
+/** Shortens the bounded shared-lock wait for one test. */
+function shortLockWait(t: {after: (fn: () => void) => void}, waitMs: number) {
+    const saved = {...sharedLock};
+    Object.assign(sharedLock, {waitMs, pollMs: 50});
+    t.after(() => {Object.assign(sharedLock, saved);});
+}
+test('2.8.1 a native profile-busy still held after the bounded wait is a terminal contention failure, not receipt-invalid leading to human fallback', async t => {
+    shortLockWait(t, 400);
     const {f, op, pinDirectory} = await sealedFixture(t, 'ihg');
     f.hooks.proof = async () => ({status: 'signed-out'});
     let invokes = 0;
@@ -92,7 +99,35 @@ test('2.8.1 a native profile-busy is a terminal contention failure, not receipt-
         invokeAccessor: async () => {invokes++; return 'profile-busy';}});
     try {
         await assert.rejects(new HotelRecoveryPolicy(op, f.driver, credentials).run(async () => assert.fail('no work')), {code: 'PROFILE_BUSY'});
-        assert.equal(invokes, 1); assert.equal(f.events.includes('human.wait'), false);
+        assert.ok(invokes > 1, 'the busy accessor is retried within the bounded wait'); assert.equal(f.events.includes('human.wait'), false);
         assert.ok(authAttemptState.readAuthAttempt(f.directory, 'ihg', f.profile));
+    } finally {await op.close(true);}
+});
+
+// Live round 3 (2026-10-18): Hilton, IHG and Marriott searched in three separate processes. Marriott's
+// native delivery held the shared Hilton transport lock, and IHG's accessor met it as profile-busy.
+// That is cross-source contention: the same dispatch's accessor is re-run until the lock frees, and
+// the one saved attempt then proceeds (never PROFILE_BUSY, never a second ticket).
+test('live 3: another source\'s delivery holding the shared transport lock is waited for; the same attempt then proceeds', async t => {
+    shortLockWait(t, 5000);
+    const {f, op, pinDirectory, p} = await sealedFixture(t, 'ihg');
+    let proofs = 0, invokes = 0, ticketId: string | undefined;
+    f.hooks.proof = async (operation, salt) => ++proofs === 1 ? {status: 'signed-out'} : f.authenticated(operation, salt);
+    const credentials = await connectorCredentials({operation: op, directory: f.directory, pinDirectory, document: async () => ({kind: 'document', id: randomHex()}),
+        invokeAccessor: async () => {
+            // The other process's accessor holds the transport lock for the first two tries.
+            if (++invokes < 3) return 'profile-busy';
+            const dispatch = takeDispatch(f.directory, 'ihg'), ticket = dispatch.ticket;
+            ticketId = ticket.ticket.id;
+            const receipt = await signReceipt(p.w.local, {version: 1, receiptId: randomHex(), owner: ticket.owner, provider: 'ihg', actionId: ticket.actionId,
+                ticketId: ticket.ticket.id, workerKeyId: p.w.local.identity.keyId, connectorKeyId: p.c.local.identity.keyId, completedAt: Date.now(), mechanical: 'submitted', workerStatus: 'failed'});
+            writeSubmissionReceipt(f.directory, ticket, receipt);
+            return 'failed';
+        }});
+    try {
+        assert.equal(await new HotelRecoveryPolicy(op, f.driver, credentials).run(async () => 'verified-work'), 'verified-work');
+        assert.equal(invokes, 3);
+        assert.equal(authAttemptState.readAuthAttempt(f.directory, 'ihg', f.profile)?.attemptId, ticketId, 'one reserved attempt, delivered once');
+        assert.equal(f.events.includes('human.wait'), false);
     } finally {await op.close(true);}
 });

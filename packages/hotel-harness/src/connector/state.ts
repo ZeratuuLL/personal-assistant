@@ -9,7 +9,7 @@ import {Sessions, validate} from '../session.js';
 import type {HotelSource} from '../sources.js';
 import {immutableAccountSnapshot} from '../verified-account-work.js';
 import {bounds} from '../../../browser-extension/src/hotel/connector/contract.js';
-import {acquireCredentialLane} from './credential-lane.js';
+import {acquireCredentialLane, sharedLockEnd, sharedLockPause} from './credential-lane.js';
 
 const error = (code: ConstructorParameters<typeof HotelError>[0]) => new HotelError(code);
 const hilton = createHiltonState(error), ihg = createIhgState(error), marriott = createMarriottState(error), attempts = createAuthAttemptState(error);
@@ -42,14 +42,24 @@ const defaultAdmissionMs = bounds.operationDefaultMs;
  * No browser admission, accessor, human callback or provider engine runs here.
  * A transaction takes exactly its own `(source, profile)` file lock. IHG/Marriott read the
  * selected Hilton transport's settings and connection without its lock; Hilton first takes the
- * in-process credential lane (credential-lane.ts) so it never collides with a native delivery
- * that holds the transport lock. */
+ * in-process credential lane (credential-lane.ts) so it never collides with this process's native
+ * delivery, and waits (bounded) for the transport lock another process's delivery holds. */
 export class LocalHotelState {
     constructor(readonly source: HotelSource, readonly profile: string, private readonly sessions = new Sessions()) {
         validate(source, profile);
     }
     private async transaction<T>(work: (directory: string, current: LocalStateSnapshot) => T, admission: StateAdmission = {}): Promise<T> {
-        const run = () => this.sessions.locked(this.source, this.profile, async directory => work(directory, this.read(directory)));
+        const once = () => this.sessions.locked(this.source, this.profile, async directory => work(directory, this.read(directory)));
+        // Hilton's lock is the shared transport lock: another process's native delivery (any source)
+        // may hold it, so a busy lock is waited for (sharedLock), never an immediate PROFILE_BUSY.
+        // IHG and Marriott locks are their own source's: contention there stays fail-fast.
+        const run = this.source !== 'hilton' ? once : async () => {
+            const end = sharedLockEnd(admission.deadline ?? Date.now() + defaultAdmissionMs);
+            for (;;) {
+                try {return await once();}
+                catch (error) {if (!(error instanceof HotelError && error.code === 'PROFILE_BUSY') || !await sharedLockPause(end, admission.signal)) throw error;}
+            }
+        };
         if (this.source !== 'hilton' || admission.laneHeld) return run();
         const release = await acquireCredentialLane(admission.deadline ?? Date.now() + defaultAdmissionMs, admission.signal);
         try {return await run();} finally {release();}

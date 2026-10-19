@@ -24,7 +24,8 @@ Hilton's target is its transport. IHG/Marriott select and reread their route and
 attempts under their target lock, and read the selected Hilton transport's settings,
 connection and discovery without its lock; every private-file, digest, discovery and
 snapshot check still applies, and drift is `PROFILE_MISMATCH` at the next revalidation.
-Profile file locks stay fail-fast (`PROFILE_BUSY`) and are never retried. No transaction
+IHG/Marriott target locks stay fail-fast (`PROFILE_BUSY`); the Hilton lock is the shared
+transport lock and is waited for (below). No transaction
 accepts a browser or asynchronous work callback. Snapshots include the connection, route,
 discovery and the common attempt record (`.hotel-auth-attempt.json`, `hotel-state/src/auth-attempt.ts`);
 account-binding and retired suppression files are never read or imported.
@@ -33,32 +34,19 @@ followed by revalidation. Device tokens, snapshots, resume proofs and retained
 references are private; never add them to a result, log or checkout. State paths
 inside checkouts, including symlinked paths, fail before profile creation.
 
-Credential admission (`credential-admission.ts`) serializes the one native credential
-delivery lane across harness processes. The unchanged accessor holds its target lock and,
-for IHG/Marriott, the Hilton transport lock for the worker's lifetime, and the worker binds
-one reserved TCP listener. The permit is an exclusively bound UDP socket at
-`127.0.0.1:<credentialPort>` (the same number; the worker's TCP is unaffected); no datagram
-is sent and possession grants no browser, credential or replay authority. Waiters hold no
-file lock and retry only the bind (at most 50 ms apart) until the caller's original
-deadline or cancellation; other bind failures are terminal. Within one process waiters are
-admitted in arrival order; a cancelled or expired waiter never lets a later arrival
-overtake an older one. Two participants take it: every sealed delivery
-(`LocalHotelOperation.admitCredential`, before the saved slot, ticket, reservation and
-dispatch, serialized with its own transactions), and every Hilton transaction, before its
-file-lock attempt, at the `credentialPort` of a privately validated and authenticated
-provisional connection/discovery pair that the admitted transaction rereads and compares. IHG/Marriott ordinary transactions do not take it, so they keep working during
-another source's delivery, and a Hilton transaction waits for that finite delivery instead
-of colliding with the native transport lock. The owning operation passes its permit to its
-own transactions (never reacquiring it) and no transaction, not even a profile-lock
-attempt, runs under it while the accessor is running. Release follows the accessor promise, which the credential client settles on
-the child's close, never the operation's race, deadline or abort; it precedes receipt
-consumption, fresh proof, provider work and human fallback. A native `profile-busy` is a
-terminal `PROFILE_BUSY`. Accepted residuals: a harness that exits mid-delivery releases the
-permit while the accessor may still hold its native locks (a Hilton transaction then fails
-fast with `PROFILE_BUSY`), and a SIGKILLed accessor can orphan a worker that holds the TCP
-listener until its ticket expires. Direct accessor calls, enrollment/migration, setup and
-installation, older clients and external port holders are not enrolled and keep their
-existing fail-closed behavior.
+The credential lane (`credential-lane.ts`) runs one native credential delivery at a time in
+this process (`LocalHotelOperation.admitCredential`, before the saved slot, ticket,
+reservation and dispatch), and a Hilton transaction in this process waits for it. Release
+follows the accessor promise, which the credential client settles on the child's close, never
+the operation's race, deadline or abort. The unchanged accessor holds its target lock and, for
+IHG/Marriott, the Hilton transport lock for the worker's lifetime, and hotel sources run in
+separate processes that the in-process lane cannot see. Meeting the shared Hilton lock is
+therefore ordinary cross-source contention, never `PROFILE_BUSY` at once: a Hilton transaction
+that finds it held, and a native `profile-busy` (reported only from the accessor's lock
+acquisition, before any Keychain read or worker start, so the same dispatch's accessor is
+re-run), poll for it (`sharedLock`, 250 ms) for at most 60 s within the caller's deadline. Only
+a lock still held after that is a terminal `PROFILE_BUSY`, never a receipt problem or human
+fallback.
 
 `HotelRecoveryPolicy.run` is the profile-session policy. A fresh proof says only that
 the profile's Chrome state is signed in; drivers return `{status, owner, capturedAt}`

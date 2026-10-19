@@ -167,7 +167,10 @@ export class MarriottAccountDriver implements AccountDriver {
     }
     /** The signed receipt of the submission into `credentialDocument`. */
     receipt(value: ConsumedReceipt | undefined): void { this.submission = {receipt: value ?? 'missing'}; }
-    submitted(): void { this.trace.enter('credential-submitted'); this.awaiting = true; }
+    /** After a submission the site may navigate or replace documents (observed live: a successful
+     * sign-in): the post-submit proof reads the account tab's current document fresh from `tab.state`,
+     * never a document pinned before the submission. */
+    submitted(): void { this.trace.enter('credential-submitted'); this.awaiting = true; this.accountDocument = undefined; }
     /** The finished submission trace, once (connector-run reports it). */
     takeSubmissionSummary(): string | undefined { const value = this.summary; this.summary = undefined; return value; }
     private async proof(op: LocalHotelOperation, page: PageGuard, salt: string): Promise<AccountObservation> {
@@ -367,7 +370,12 @@ export class MarriottAccountDriver implements AccountDriver {
      * route; never a refusal caused by pending navigation) or an observed account-auth response
      * followed by the full 3,000 ms no-pending/no-new-traffic grace permits the fresh proof. Quiet
      * expiry is the page timeout. Observer read/stop failures are not ignored; the observer is
-     * stopped on every path. Nothing here fills, clicks or fetches. */
+     * stopped on every path. Nothing here fills, clicks or fetches.
+     * Observed live (2026-10-18, Marriott): after the click the sign-in document is replaced (the
+     * site navigates). That is a departure, never an error: the tab showing another document, or a
+     * read of the old document or its observer refused as `document-changed`/`stale-handle`, ends the
+     * settlement as departed, and the observer, gone with its document, is dropped without a stop
+     * call on that document (its tab is closed in `settle`). Only the fresh proof decides. */
     private async settleSubmission(op: LocalHotelOperation, page: PageGuard): Promise<void> {
         const credential = this.credential, trace = this.submission ??= {receipt: 'missing'};
         const browser = new MarriottBrowser(op, this.timing), started = Date.now();
@@ -382,15 +390,21 @@ export class MarriottAccountDriver implements AccountDriver {
         const grace = 3000;
         let outcome: 'departed' | 'notice' | 'response' | undefined, route = 'marriott.login', observer: Record<string, string> = {}, answered: number | undefined, last = '';
         let facts: Record<string, string> = {};
+        // The submitted document is positively gone: the tab shows another one, or the old one refused a read.
+        let gone = false;
+        const read = async () => { const value = await this.readObserver(browser); if (value === 'gone') { gone = true; return null; } return value; };
         try {
             while (!outcome) {
                 const state = await this.tabState(browser, credential.tab);
-                if (state?.pageDisposition === 'unregistered') { outcome = 'departed'; route = 'unregistered'; break; }
-                if (state && state.route !== null && state.route !== 'marriott.login' && state.document) { outcome = 'departed'; route = state.route; break; }
-                const current = state?.route === 'marriott.login' && state.document?.id === credential.document.id;
+                if (!state || state.pageDisposition === 'unregistered' || state.document && state.document.id !== credential.document.id) {
+                    gone = true; outcome = 'departed'; route = !state ? 'changed' : state.pageDisposition === 'unregistered' ? 'unregistered' : state.route ?? 'changed'; break;
+                }
+                if (state.route !== null && state.route !== 'marriott.login' && state.document) { outcome = 'departed'; route = state.route; break; }
+                const current = state.route === 'marriott.login' && state.document?.id === credential.document.id;
                 const notice = current ? await this.probe(browser, credential.document, ['marriott.login-shape.notice-class']) : null;
                 if (notice && notice['notice-class'] !== 'none') { outcome = 'notice'; break; }
-                observer = await this.readObserver(browser) ?? observer;
+                observer = await read() ?? observer;
+                if (gone) { outcome = 'departed'; route = 'changed'; break; }
                 // An answer settles only after the full quiet grace with nothing outstanding: the
                 // observer's aggregate `pending` (every captured request, not each class's last one)
                 // must read `no` throughout, and any new traffic restarts the grace.
@@ -404,9 +418,9 @@ export class MarriottAccountDriver implements AccountDriver {
             }
             if (outcome !== 'departed') {
                 facts = await this.probe(browser, credential.document, responseFacts) ?? {};
-                observer = await this.readObserver(browser) ?? observer;
+                observer = await read() ?? observer;
             }
-        } finally { await this.stopObserver(browser); }
+        } finally { if (gone) delete credential.observer; else await this.stopObserver(browser); }
         settled(outcome, route, facts, observer);
     }
     private async tabState(browser: MarriottBrowser, tab: TabHandle): Promise<Results<'tab.state'> | null> {
@@ -420,11 +434,14 @@ export class MarriottAccountDriver implements AccountDriver {
             return Object.fromEntries(result.facts.map(item => [item.id.replace(/^marriott\.login-(?:shape|event)\./, ''), String(item.value)]));
         } catch (error) { if (error instanceof ConnectorError && contextCodes.includes(error.code)) return null; throw error; }
     }
-    /** The observer's closed facts. A read failure is visible (it ends the step), never a quiet branch. */
-    private async readObserver(browser: MarriottBrowser): Promise<Record<string, string> | null> {
+    /** The observer's closed facts. A read failure is visible (it ends the step), never a quiet branch;
+     * only its document being gone (`gone`) is the observed departure. */
+    private async readObserver(browser: MarriottBrowser): Promise<Record<string, string> | null | 'gone'> {
         const observer = this.credential?.observer;
         if (!observer) return null;
-        const result = await browser.call('network.read', {observer});
+        let result: Results<'network.read'>;
+        try { result = await browser.call('network.read', {observer}); }
+        catch (error) { if (error instanceof ConnectorError && contextCodes.includes(error.code)) return 'gone'; throw error; }
         const facts = new Map(result.facts.map(item => [item.id, String(item.value)]));
         return Object.fromEntries(observerKeys.flatMap(key => facts.has('login.' + key) ? [[key, facts.get('login.' + key)!]] : []));
     }
