@@ -106,8 +106,9 @@ account read, `SITE_CHANGED` itself: that refusal is the connector's authority c
 landing fact; the seam keeps `unauthorized-origin` out of its terminal list only because IHG's
 accepted results settling treats a page-pin origin refusal during navigation as a narrower
 already-authorized inconclusive read). A counted candidate is declared
-with `counted(document, work)` (IHG's first classified account read, authenticated or signed-out;
-the first ready sign-in form of Hilton and Marriott credential preparation): while `work` runs,
+with `counted(document, work)` (IHG's authenticated account read; a signed-out reading or a ready
+sign-in form is never counted, since a signed-out page legitimately reloads, redirects or re-renders
+between samples: its pair simply restarts): while `work` runs,
 every tab observation must show that document at interactive-or-better readiness and no read may be
 refused for a changed context, or the saved veto is set at the seam, whatever the provider's own
 polling or classification later makes of the sample. Cleanup methods keep their own bounds, but a
@@ -141,9 +142,11 @@ submission stage), and the code the human layer was entered with. They are kept 
 to the failure diagnostic as `paths` and printed as one `hotel-auth-path <provider>:` stderr line.
 
 `InvocationAuth.savedVeto` is monotone for the invocation: a challenge, a completed unknown or
-context change, a failed required evidence read, contradictory samples, a counted candidate's lost
-continuity or a credential-ineligible negative sets it, and no later proof, handoff or stay clears
-it. The saved layer requires a fresh positive stable signed-out outcome, no veto, an open slot and
+context change, a failed required evidence read, an authenticated sample contradicting a signed-out
+one, a counted (authenticated) candidate's lost continuity or a credential-ineligible negative sets
+it, and no later proof, handoff or stay clears it. Two signed-out samples that differ, or a
+signed-out page that reloads, redirects or re-renders between samples, set no veto: the pair
+restarts and a later clean signed-out pair stays saved-eligible. The saved layer requires a fresh positive stable signed-out outcome, no veto, an open slot and
 successful credential preparation; slot and veto are rechecked immediately before reservation. A
 completed nonauthenticated outcome without saved authority may take the one human slot; a page
 timeout, pending observation or uncompleted challenge never does. Credential preparation may also

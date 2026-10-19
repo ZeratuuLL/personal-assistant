@@ -68,27 +68,6 @@ test('finding 1: IHG counts an authenticated candidate too: losing its final con
     assert.ok(restrictions() >= 1, 'but the authenticated candidate that lost its continuity keeps the saved veto');
 });
 
-test('finding 2: Marriott preparation restricts an inconclusive readiness sample after a counted form candidate, even one its polling consumed', async t => {
-    const f = await marriottEngineFixture(t, href => new URL(href).pathname === '/sign-in.mi' ? {html: signIn} : {html: home});
-    const op = await f.open('authentication');
-    t.after(() => op.close(true));
-    let shapes = 0, inconclusive = 0;
-    const dispatch = f.site.dispatch.bind(f.site);
-    f.site.dispatch = async (method, params) => {
-        const value: any = await dispatch(method, params);
-        if (method === 'document.probe' && params.facts.includes('marriott.login-event.recorder')) shapes++;
-        // After the first ready form, the next readiness observation sees Chrome loading with no document.
-        if (method === 'tab.state' && shapes === 1 && inconclusive === 0) { inconclusive++; return {...value, document: null, ready: 'loading'}; }
-        return value;
-    };
-    const marriott = new MarriottAccountDriver({...fastTiming, accountGapMs: 5});
-    const {value, restrictions} = await counted('marriott', () => marriott.credentialDocument(op, () => marriott.humanTab(op)), 'credential-preparation');
-    assert.equal(inconclusive, 1);
-    assert.equal((value as {kind?: string}).kind, 'document', 'the later stable pair still prepares the document');
-    assert.ok(restrictions() >= 1, 'the lost sample of the counted candidate keeps the saved veto');
-    await marriott.settle(op).catch(() => undefined);
-});
-
 test('finding 5: a Marriott challenge whose capture release fails is a cleanup failure, never a completed human-required outcome', async t => {
     const f = await marriottEngineFixture(t, href => new URL(href).pathname === '/sign-in.mi' ? {html: signIn.replace('<form', '<div role="alert">Verify your identity</div><form')} : {html: home});
     f.site.identity = () => ({status: 401, body: {}});
