@@ -3,6 +3,7 @@ import {marriottManagedValues, normalizeMarriottPlace, type MarriottPublicQuery}
 import {ConnectorError} from '../../connector/client.js';
 import {actionId, normalizeText, type DocumentHandle, type MarriottBrowser, type NodeHandle, type Rows, type TabHandle} from './connector-browser.js';
 import {errorClass, traceMarriott} from './search-trace.js';
+import {inPlaceRefusal, reloadResultsOnce} from '../../connector/reload.js';
 
 /** Port of 0.3 `results-page.ts` collect/prepare and the tab adapter's
  * pagination over `marriott.catalog`, `marriott.query-echo` and
@@ -150,7 +151,7 @@ export interface ResultsRead {page: MarriottPublicPricePage; document: DocumentH
 /** 0.3 marriottPublicPrices: prepare, first snapshot, the bounded hints wait for a
  * sparse HTTP-success document, then click-only pagination. `#/N/` changes are
  * observation only; every page is reread from the tab's current document. */
-export async function readMarriottResults(b: MarriottBrowser, tab: TabHandle, document: DocumentHandle, q: MarriottPublicQuery, o: Omit<ResultsReadOptions, 'responseStatus' | 'page'> & {short: boolean; stopAtPage?: number}, deadline: number): Promise<ResultsRead> {
+export async function readMarriottResults(b: MarriottBrowser, tab: TabHandle, document: DocumentHandle, q: MarriottPublicQuery, o: ReadOptions, deadline: number): Promise<ResultsRead> {
     const began = Date.now();
     // Page 1 as one page step (prepare, snapshot, any shell wait): over 20 s is marked OVER-20s.
     const first = (outcome: string) => traceMarriott({step: 'page', page: 1, outcome, ms: Date.now() - began});
@@ -174,7 +175,18 @@ export async function readMarriottResults(b: MarriottBrowser, tab: TabHandle, do
                 if (!replaceable || !(error instanceof ConnectorError) || !['document-changed', 'stale-handle'].includes(error.code)) { shellDone('error'); throw error; }
                 const replacement = await adoptReplacement(b, tab, document, q, o.label, Math.min(deadline, Date.now() + b.timing.navigationMs));
                 shellDone(replacement ? 'replacement' : 'replacement-refused');
-                if (!replacement) throw error;
+                if (!replacement) {
+                    // Live: no replacement appears because the refused document is the same one, its URL
+                    // rewritten in place (connector/reload.ts). One reload at the direct results URL of
+                    // the requested stay; the new document's own URL must verify the stay, then page 1
+                    // is read from the start (shell wait included) without a further reload.
+                    const href = o.reload, old = document;
+                    const reloaded = href && inPlaceRefusal(error) ? await reloadResultsOnce(() => b.call('tab.navigate', {tab, route: 'marriott.search', href, actionId: actionId()}),
+                        windowMs => adoptReplacement(b, tab, old, q, o.label, Math.min(deadline, Date.now() + windowMs)), deadline - Date.now()) : null;
+                    if (href) traceMarriott({step: 'shell-wait', outcome: reloaded ? 'reload' : 'reload-refused', ms: Date.now() - started});
+                    if (!reloaded) throw error;
+                    return readMarriottResults(b, tab, reloaded, q, {...o, reload: undefined}, deadline);
+                }
                 document = replacement;
                 await prepare(b, document, Math.min(deadline, Date.now() + b.timing.prepareMs));
                 page = {...await snapshotMarriottResults(b, document, q, {...o, responseStatus: true, page: 1}), documentRead: 'replacement'};
@@ -229,7 +241,9 @@ export async function requestedStay(b: MarriottBrowser, document: DocumentHandle
     const one = (key: string) => values.get(key)?.length === 1 ? values.get(key)![0]! : undefined;
     return observed.route === 'marriott.search' && normalizeMarriottPlace(one('destinationAddress.destination') ?? '') === normalizeMarriottPlace(label) && Object.entries(marriottManagedValues(q)).every(([key, value]) => one(key) === value);
 }
-type ReadOptions = Omit<ResultsReadOptions, 'responseStatus' | 'page'> & {short: boolean; stopAtPage?: number};
+/** `reload`: the registered direct results URL of the requested stay, for the one reload after an
+ * in-place rewrite of the shell (direct searches only). */
+type ReadOptions = Omit<ResultsReadOptions, 'responseStatus' | 'page'> & {short: boolean; stopAtPage?: number; reload?: string};
 /** Click-only pagination. A stop is reported as what it was: the time budget
  * only when time ran out; an unreadable Next control or a next page that never
  * arrived is `site-changed`. */

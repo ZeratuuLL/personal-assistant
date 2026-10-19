@@ -77,6 +77,13 @@ export class FakeMarriottSite {
             if (!tab || tab.closed) throw Object.assign(new Error('stale tab'), {code: 'stale-handle'});
             return this.state(tab, params.observeUnregistered === true);
         }
+        if (method === 'tab.navigate') {
+            // The lifecycle's tabs.update: the owned tab loads the registered URL as a new document.
+            const tab = this.tabs.get(params.tab.id);
+            if (!tab || tab.closed) throw Object.assign(new Error('stale tab'), {code: 'stale-handle'});
+            await this.load(tab, params.href);
+            return this.state(tab);
+        }
         if (method === 'tab.close') { const tab = this.tabs.get(params.tab.id)!; tab.closed = true; return {confirmed: true}; }
         if (method === 'human.wait') {
             // As the lifecycle presents: only a tab still showing the sign-in page.

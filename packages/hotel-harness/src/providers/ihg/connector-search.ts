@@ -7,6 +7,7 @@ import {emptyIhgProfilePriceResult as emptyIhgPriceResult, fallbackIhgPriceRewar
 import {validIhgOffersPageResult, type IhgOffersPageResult} from '../../../../browser-extension/src/hotel/providers/ihg/search-page.js';
 import {defaultIhgMaxDistanceKm} from '../../request.js';
 import {HotelError} from '../../errors.js';
+import {inPlaceRefusal, reloadResultsOnce} from '../../connector/reload.js';
 import {validatePriceEvidence} from '../../result.js';
 import type {HotelQuery, HotelResult, SearchCriteria} from '../../types.js';
 import {delay, tabCreate, tabReady} from './connector-account.js';
@@ -39,8 +40,6 @@ const finalProofReserveMs = 50000;
 // Keep room for the fixed result envelope, coverage counters and transport wrapper.
 const resultMetadataReserve = 8192;
 const configurationWaitMs = 10000;
-// One page step (contract 4b): the bounded reload after a registered-same catalog refusal.
-const reloadWaitMs = 20000;
 // The optional document-changed classification (ihg-rewrite-1) never eats into cleanup.
 const cleanupReserveMs = methods['tab.close'].defaultTimeoutMs, diagnosticBudgetMs = 2000, diagnosticMinMs = 100;
 // 0.3 allowed 70 s per hotel. Ask for that, capped at what the registry allows today (S-reg raises it to 70000).
@@ -317,15 +316,15 @@ export async function searchIhgPrices(operation: IhgOperation, request: IhgPrice
         // reloads the tab at the registered results URL of this stay (registered keys only, which
         // routeAllowed admits), the same acquisition as after the redirect pins the new document and
         // verifies the stay from its own URL, and the results page is read again. Without that
-        // verified acquisition the original failure stands, exactly as before.
-        if (!listed && (phase as Phase) === 'results-request' && suffix === '-code-document-changed' && refusal instanceof ConnectorError && refusalDiagnostic(refusal.code, refusal.diagnostic)?.registeredSame === true && !op.signal.aborted) {
+        // verified acquisition the original failure stands, exactly as before (connector/reload.ts).
+        if (!listed && (phase as Phase) === 'results-request' && suffix === '-code-document-changed' && inPlaceRefusal(refusal) && refusalDiagnostic(refusal.code, refusal.diagnostic)?.registeredSame === true && !op.signal.aborted) {
             const original = {suffix, refusal, classify, result};
             const href = new URL('https://www.ihg.com/hotels/us/en/find-hotels/hotel-search');
             for (const [key, value] of Object.entries({qDest: resolved, qCiD: day(query.checkIn), qCoD: day(query.checkOut), qCiMy: month(query.checkIn), qCoMy: month(query.checkOut), qAdlt: String(query.adults), qRms: '1', qChld: '0', qRtP: '6CBARC'})) href.searchParams.set(key, value);
-            await op.call('tab.navigate', {tab: tab!, route: 'ihg.search', href: href.href, actionId: randomHex()});
-            // The 20 s page rule: the reload's acquisition window never exceeds one page step.
-            const reloaded = await settledResults(results, resolved, Math.min(reloadWaitMs, options.navigationWaitMs ?? reloadWaitMs));
-            if ('exit' in reloaded) { ({suffix, refusal, classify, result} = original); phase = 'results-request'; return finish(); }
+            const old = results;
+            const reloaded = await reloadResultsOnce(() => op.call('tab.navigate', {tab: tab!, route: 'ihg.search', href: href.href, actionId: randomHex()}),
+                async windowMs => { const acquired = await settledResults(old, resolved, Math.min(windowMs, options.navigationWaitMs ?? windowMs)); return 'exit' in acquired ? null : acquired; }, within() - finalProofReserveMs);
+            if (!reloaded) { ({suffix, refusal, classify, result} = original); phase = 'results-request'; return finish(); }
             results = reloaded.document; here = reloaded.here;
             pinned = {document: results, url: here.url}; classify = false; suffix = ''; refusal = undefined;
             listed = await catalogRead();
