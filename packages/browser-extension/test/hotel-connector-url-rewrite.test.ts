@@ -41,13 +41,22 @@ test('B4 table: Hilton rooms accepts only reorder and encoding of equal values',
     for (const extra of ['&flow=rooms', '&placeId=x']) { assert.equal(routeAllowed(r, rooms + extra), false); assert.equal(parseObservedUrl(r, rooms + extra), null); }
 });
 
-test('B4 table: IHG results keep the reviewed presentation rule; qSrt=sBR is not substantiated', () => {
+test('B4 table: IHG results keep the reviewed presentation rule and (2.7.2) accept added unregistered keys only', () => {
     const r = 'ihg.search', opaque = results + '&x=a&x=b';
-    for (const [from, to] of [[results, reversed(results)], [results, results.replace('Tampa%2C%20FL', 'Tampa,+FL')], [results, results + '&setPMCookies=true'], [opaque, reversed(results) + '&setPMCookies=true&x=a&x=b']])
+    for (const [from, to] of [[results, reversed(results)], [results, results.replace('Tampa%2C%20FL', 'Tampa,+FL')], [results, results + '&setPMCookies=true'], [opaque, reversed(results) + '&setPMCookies=true&x=a&x=b'],
+        [results, results + '&qSrt=sBR'], [results, reversed(results) + '&setPMCookies=true&qSrt=sBR'], [opaque, opaque + '&y=1&y=2']])
         assert.equal(equivalentObservedUrls(from!, to!, r), true, to);
+    // ihg.rooms shares the IHG rule; other providers' routes keep the strict rule.
+    const roomrate = results.replace('hotel-search', 'select-roomrate'), marriott = 'https://www.marriott.com/search/findHotels.mi?destinationAddress.destination=Miami&fromDate=2026-11-23';
+    assert.equal(equivalentObservedUrls(roomrate, roomrate + '&qSrt=sBR', 'ihg.rooms'), true);
+    assert.equal(equivalentObservedUrls(roomrate, set(roomrate, 'qAdlt', '1') + '&qSrt=sBR', 'ihg.rooms'), false);
+    assert.equal(equivalentObservedUrls(rooms, rooms + '&qSrt=sBR', 'hilton.rooms'), false);
+    assert.equal(equivalentObservedUrls(marriott, marriott + '&qSrt=sBR', 'marriott.search'), false);
     // Explicit (before, after) pairs: each comparison under test must be false on its own.
     const rejected: [string, string][] = [
-        [results, results + '&qSrt=sBR'], [results, results + '&setPMCookies=false'], [results, results + '&setPMCookies=true&setPMCookies=true'],
+        [results, set(results, 'qAdlt', '1') + '&qSrt=sBR'], [results, set(results, 'qCiD', '5') + '&qSrt=sBR'], [results, results.replace('&qChld=0', '') + '&qSrt=sBR'], [results + '&qSrt=sBR', results],
+        [results, results.replace('hotel-search', 'select-roomrate') + '&qSrt=sBR'], [results, results.replace('www.ihg.com', 'm.ihg.com') + '&qSrt=sBR'], [results, results + '&qSrt=%FF'], [results, results + '&' + Array.from({length: 130}, (_, i) => 'k' + i).join('&')],
+        [results, results + '&setPMCookies=false'], [results, results + '&setPMCookies=true&setPMCookies=true'],
         [results, set(results, 'qAdlt', '1')], [results, set(results, 'qDest', 'Miami')], [results, results + '&qDest=Tampa'],
         [opaque, opaque.replace('x=a&x=b', 'x=b&x=a')], [opaque, opaque.replace('x=a', 'x=c')], [opaque, opaque.replace('&x=b', '')], [opaque, opaque + '&x=c'],
         [results, results.replace('hotel-search', 'select-roomrate')], [results, results + '#top'], [results + '&setPMCookies=true', results],
@@ -100,14 +109,14 @@ test('B4-labels: the pure refusal classifier returns one closed, value-free clas
         [results, reversed(results), 'ihg.search', null], [results, results + '&setPMCookies=true', 'ihg.search', null], [rooms, reversed(rooms), 'hilton.rooms', null],
         [marriott, marriott + '#/2/', 'marriott.search', null],
         // One class per refusal.
-        [results, results + '&qSrt=sBR', 'ihg.search', 'added-key'], [rooms, rooms + '&flow=rooms', 'hilton.rooms', 'added-key'], [results, results + '&setPMCookies=false', 'ihg.search', 'added-key'],
+        [results, results + '&qSrt=sBR', 'ihg.search', null], [results, set(results, 'qAdlt', '1') + '&qSrt=sBR', 'ihg.search', 'added-key'], [rooms, rooms + '&flow=rooms', 'hilton.rooms', 'added-key'], [results, results + '&setPMCookies=false', 'ihg.search', 'added-key'],
         [results + '&setPMCookies=true', results, 'ihg.search', 'removed-key'], [rooms, rooms.replace('&displayCurrency=USD', ''), 'hilton.rooms', 'removed-key'],
         [results, set(results, 'qAdlt', '1'), 'ihg.search', 'changed-value'], [opaque, opaque.replace('x=a', 'x=c'), 'ihg.search', 'changed-value'], [results, results + '&qRms=1', 'ihg.search', 'changed-value'],
         [opaque, opaque.replace('x=a&x=b', 'x=b&x=a'), 'ihg.search', 'reordered-duplicate'],
         [results, results.replace('hotel-search', 'select-roomrate'), 'ihg.search', 'path'], [rooms, rooms.replace('www.hilton.com', 'm.hilton.com'), 'hilton.rooms', 'origin'],
         [results, results + '#top', 'ihg.search', 'fragment'], [marriott + '#/1/', marriott.replace('Miami', 'Boston') + '#/2/', 'marriott.search', 'changed-value'],
         [results, results + '&bad=%FF', 'ihg.search', 'malformed'], [results, results + '&long=' + 'a'.repeat(8192), 'ihg.search', 'malformed'], [results, 'not a url', 'ihg.search', 'malformed'],
-        [results, results + '&nul=%00', 'ihg.search', 'added-key'], [results, results + '&' + Array.from({length: 130}, (_, i) => 'k' + i).join('&'), 'ihg.search', 'malformed'],
+        [results, results + '&nul=%00', 'ihg.search', null], [results, results + '&' + Array.from({length: 130}, (_, i) => 'k' + i).join('&'), 'ihg.search', 'malformed'],
     ];
     for (const [before, after, route, expected] of cases) assert.equal(urlRefusalClass(before, after, route as never), expected, before + ' -> ' + after.slice(0, 200));
     // Tamper: whatever the input, the result is null or one closed class; it never carries a key, value or URL, and never throws.
@@ -128,12 +137,6 @@ test('2.7.1: the two pair facts of a rejected IHG results pair; unknown outside 
     const opaque = results + '&x=a&x=b', pm = results + '&setPMCookies=true', missing = results.replace('&qChld=0', '');
     const rows: [string, string, string | null, boolean, boolean][] = [
         // before, after, existing class, addedUnregisteredOnly, registeredSame
-        [results, results + '&y=1', 'added-key', true, true],
-        [results, results + '&y=1&y=2', 'added-key', true, true], // a new opaque name with duplicate values
-        [results, results + '&y=1&z=', 'added-key', true, true],
-        [opaque, opaque + '&y=1', 'added-key', true, true], // unchanged pre-existing opaque duplicates
-        [results, results + '&y=1&setPMCookies=true', 'added-key', true, true], // with the approved singleton presentation addition
-        [results, reversed(results) + '&y=1', 'added-key', true, true], // reordered distinct keys keep every value list
         [results, set(results, 'qAdlt', '1') + '&y=1', 'added-key', false, false], // added plus changed stay
         [opaque, opaque.replace('&x=a&x=b', '') + '&y=1', 'added-key', false, true], // added plus removed opaque key
         [opaque, opaque.replace('x=a&x=b', 'x=a') + '&y=1', 'added-key', false, true], // added plus a value removed from a present key
@@ -146,7 +149,6 @@ test('2.7.1: the two pair facts of a rejected IHG results pair; unknown outside 
         [results, results + '&setPMCookies=false', 'added-key', false, false],
         [pm, results, 'removed-key', false, true], // removal of setPMCookies=true alone: not an opaque-only failure
         [pm, results + '&y=1', 'added-key', false, true], // its removal plus an opaque addition: not opaque-only either
-        [missing, missing + '&y=1', 'added-key', false, false], // the same required stay key missing in both
         [results, results.replace('&qChld=0', '') + '&y=1', 'added-key', false, false],
         [results, results + '&y=%FF', 'malformed', false, false], [results, results + '&y=' + 'a'.repeat(8192), 'malformed', false, false], [results, 'not a url', 'malformed', false, false],
         [results, results.replace('hotel-search', 'select-roomrate') + '&y=1', 'path', false, false], [results, results + '#top', 'fragment', false, false],
@@ -158,6 +160,12 @@ test('2.7.1: the two pair facts of a rejected IHG results pair; unknown outside 
         assert.deepEqual(urlRefusalFacts(before, after, 'ihg.search'), {addedUnregisteredOnly, registeredSame}, label);
         // addedUnregisteredOnly implies registeredSame.
         assert.ok(!addedUnregisteredOnly || registeredSame, label);
+    }
+    // 2.7.2: an addition of unregistered keys alone is now equivalent: no class; the pure facts still describe it.
+    for (const [before, after] of [[results, results + '&y=1'], [results, results + '&y=1&y=2'], [results, results + '&y=1&z='], [opaque, opaque + '&y=1'],
+        [results, results + '&y=1&setPMCookies=true'], [results, reversed(results) + '&y=1'], [missing, missing + '&y=1']]) {
+        assert.equal(equivalentObservedUrls(before!, after!, 'ihg.search'), true, after);
+        assert.equal(urlRefusalClass(before!, after!, 'ihg.search'), null, after);
     }
     // The provider-owned table (registry/ihg.ts) registers IHG results only.
     assert.deepEqual(urlRefusalFactRoutes, ['ihg.search']);
@@ -229,7 +237,7 @@ test('B4 composed: a Hilton rooms page that reorders and re-encodes its query ke
     await page.close();
 });
 
-test('B4 composed: IHG results accept setPMCookies and reorder; qSrt=sBR, another path and a replaced document are refused', async t => {
+test('B4 composed: IHG results accept setPMCookies, reorder and an added qSrt=sBR; a changed stay, another path and a replaced document are refused', async t => {
     const {chrome, client, open} = await runtimeFixture(t);
     const page = await open('ihg', 'ihg.search', results);
     const here = await client.call(page.reference, 'url.observe', {document: page.document, source: 'current-document'});
@@ -237,6 +245,9 @@ test('B4 composed: IHG results accept setPMCookies and reorder; qSrt=sBR, anothe
     await page.probe();
     assert.equal((await client.call(page.reference, 'url.compare', {document: page.document, url: here.url, recipe: 'ihg.search-presentation'})).relation, 'equivalent');
     page.rewrite(reversed(results) + '&setPMCookies=true&qSrt=sBR');
+    await page.probe();
+    assert.equal((await client.call(page.reference, 'url.compare', {document: page.document, url: here.url, recipe: 'ihg.search-presentation'})).relation, 'equivalent');
+    page.rewrite(set(results, 'qAdlt', '1') + '&setPMCookies=true&qSrt=sBR');
     assert.equal((await client.call(page.reference, 'url.compare', {document: page.document, url: here.url, recipe: 'ihg.search-presentation'})).relation, 'different');
     await assert.rejects(page.probe(), {code: 'document-changed'});
     // A foreign path on the same origin.

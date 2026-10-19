@@ -175,6 +175,21 @@ test('4a equivalence recipes preserve ordered opaque multivalues and accept only
     for (const bad of ['false', 'TRUE', 'true&setPMCookies=true']) assert.equal(equivalentObservedUrls(ihg, ihg + '&setPMCookies=' + bad, 'ihg.search'), false);
 });
 
+test('2.7.2: IHG search and rooms accept added unregistered keys only; registered keys, path, origin and other providers stay strict', () => {
+    const search = 'https://www.ihg.com/hotels/us/en/find-hotels/hotel-search?qDest=Miami&qCiD=23&qAdlt=2&x=a&x=b', rooms = search.replace('hotel-search', 'select-roomrate');
+    for (const [route, base] of [['ihg.search', search], ['ihg.rooms', rooms]] as const) {
+        for (const added of ['&qSrt=sBR', '&qSrt=sBR&other=1&other=2', '&setPMCookies=true&qSrt=sBR']) assert.equal(equivalentObservedUrls(base, base + added, route), true, route + added);
+        for (const bad of [base.replace('qAdlt=2', 'qAdlt=1') + '&qSrt=sBR', base.replace('&qCiD=23', '') + '&qSrt=sBR', base + '&qAdlt=2&qSrt=sBR', base + '&qRms=1',
+            base.replace('x=a&x=b', 'x=b&x=a') + '&qSrt=sBR', base.replace('&x=b', '') + '&qSrt=sBR', base.replace('/find-hotels/', '/find-hotels2/') + '&qSrt=sBR',
+            base.replace('www.ihg.com', 'm.ihg.com') + '&qSrt=sBR', base + '&qSrt=%FF', base + '#top', base + '&long=' + 'a'.repeat(8192), base + '&' + Array.from({length: 130}, (_, i) => 'k' + i).join('&')])
+            assert.equal(equivalentObservedUrls(base, bad, route), false, route + ' ' + bad.slice(0, 200));
+        assert.equal(equivalentObservedUrls(base + '&qSrt=sBR', base, route), false, 'a removal is not an addition');
+    }
+    assert.equal(equivalentObservedUrls(href, href + '&qSrt=sBR', 'marriott.search'), false);
+    const hilton = 'https://www.hilton.com/en/book/reservation/rooms/?ctyhocn=TPAHHHX&arrivalDate=2026-11-04&departureDate=2026-11-06&room1NumAdults=2&displayCurrency=USD';
+    assert.equal(equivalentObservedUrls(hilton, hilton + '&qSrt=sBR', 'hilton.rooms'), false);
+});
+
 test('B4 equivalence requires an identical origin and path, not only a route parse', () => {
     const ihg = 'https://www.ihg.com/hotels/us/en/find-hotels/hotel-search?qDest=Miami&x=a';
     for (const [route, base] of [['marriott.search', href], ['ihg.search', ihg], ['ihg.rooms', ihg.replace('hotel-search', 'select-roomrate')]] as const) {

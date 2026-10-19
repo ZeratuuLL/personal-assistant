@@ -153,7 +153,7 @@ export const ihg = {
         presentation: {'ihg.search': {setPMCookies: 'true'}, 'ihg.rooms': {setPMCookies: 'true'}},
         comparisonRecipes: {'ihg.search-presentation': {provider: 'ihg', routes: ['ihg.search', 'ihg.rooms']}},
         // A presentation key the site adds after navigation is not a difference.
-        comparisonRules: {'ihg.search-presentation': {ignore: [], addedAfter: {setPMCookies: 'true'}}},
+        comparisonRules: {'ihg.search-presentation': {ignore: [], addedAfter: {setPMCookies: 'true'}, addedUnregistered: true}},
         transformRecipes: {},
         navigationRecipes: {'ihg.redirect-results': {provider: 'ihg', source: 'ihg.redirect', route: 'ihg.search', guard: 'redirect-input'}},
         // The redirect URL is a private capture path, read only here (C0b F6).

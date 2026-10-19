@@ -64,6 +64,7 @@ async function composed(t: TestContext, before: string) {
     const refused = (work: Promise<unknown>) => work.then(() => assert.fail('expected a refusal'), (error: unknown) => { assert.ok(error instanceof ConnectorError); return error; });
     return {f, frames, document, branch,
         configuration: () => refused(client.call(reference, 'sdk.read', {document, operation: 'ihg.configuration', salt})),
+        configured: () => client.call(reference, 'sdk.read', {document, operation: 'ihg.configuration', salt}),
         destinations: () => refused(client.call(reference, 'fetch.read', {document, endpoint: 'ihg.destinations', input: destinations, salt})),
         redirect: () => refused(client.call(reference, 'fetch.read', {document, endpoint: 'ihg.redirect', input: redirect as never, salt})),
         probe: () => refused(client.call(reference, 'document.probe', {document, facts: ['document.ready']})),
@@ -84,10 +85,6 @@ const evidence = (cls: string, added: string, registered: string) => '-class-' +
 const opaque = results + '&x=a&x=b', pm = results + '&setPMCookies=true', missing = results.replace('&qChld=0', '');
 const rows: [string, string, string, string, string, string][] = [
     // label, before, after, class, added-only, registered
-    ['addition-only', results, results + '&y=1', 'added-key', 'yes', 'same'],
-    ['new opaque name with duplicate values', results, results + '&y=1&y=2', 'added-key', 'yes', 'same'],
-    ['unchanged pre-existing opaque duplicates', opaque, opaque + '&y=1', 'added-key', 'yes', 'same'],
-    ['addition with singleton setPMCookies=true', results, results + '&y=1&setPMCookies=true', 'added-key', 'yes', 'same'],
     ['added plus changed', results, set(results, 'qAdlt', '1') + '&y=1', 'added-key', 'no', 'not-established'],
     ['added plus removed', opaque, opaque.replace('&x=a&x=b', '') + '&y=1', 'added-key', 'no', 'same'],
     ['a value added to a present key', opaque, opaque + '&x=c', 'changed-value', 'no', 'same'],
@@ -97,11 +94,28 @@ const rows: [string, string, string, string, string, string][] = [
     ['invalid presentation with unchanged stay', results, results + '&y=1&setPMCookies=false', 'added-key', 'no', 'not-established'],
     ['removal of setPMCookies=true alone', pm, results, 'removed-key', 'no', 'same'],
     ['removal of setPMCookies=true plus an opaque addition', pm, results + '&y=1', 'added-key', 'no', 'same'],
-    ['the same stay key missing in both', missing, missing + '&y=1', 'added-key', 'no', 'not-established'],
     ['missing required stay key after', results, missing + '&y=1', 'added-key', 'no', 'not-established'],
     ['malformed', results, results + '&y=%FF', 'malformed', 'no', 'not-established'],
     ['oversized', results, results + '&y=' + 'a'.repeat(8192), 'malformed', 'no', 'not-established'],
 ];
+
+// 2.7.2: added unregistered keys alone (registered keys unchanged) are equivalent: no refusal, the read continues.
+const accepted: [string, string, string][] = [
+    ['addition-only', results, results + '&y=1'], ['new opaque name with duplicate values', results, results + '&y=1&y=2'],
+    ['unchanged pre-existing opaque duplicates', opaque, opaque + '&y=1'], ['addition with singleton setPMCookies=true', results, results + '&y=1&setPMCookies=true'],
+    ['the same stay key missing in both', missing, missing + '&y=1'],
+];
+test('2.7.2 composed: an IHG results page that only adds unregistered query keys keeps its binding and the read continues', async t => {
+    for (const [label, before, after] of accepted) {
+        await t.test(label, async t => {
+            const page = await composed(t, before);
+            page.rewrite(after);
+            const reply = await page.configured();
+            assert.ok(reply && typeof reply === 'object', label);
+            assert.doesNotMatch(page.frames.at(-1)!, /"error"/, label);
+        });
+    }
+});
 
 test('2.7.1 composed refresh path (rebase-inequivalent): every reviewed case crosses refusal, wire, client and display with its own class and facts', async t => {
     for (const [label, before, after, cls, added, registered] of rows) {
@@ -123,7 +137,7 @@ test('2.7.1 composed refresh path (rebase-inequivalent): every reviewed case cro
 });
 
 test('2.7.1 composed post-capture path (capture-rebase): the rejected pair is the pinned href and the page href after the read', async t => {
-    for (const [label, after, cls, added, registered] of [['addition-only', results + '&y=1', 'added-key', 'yes', 'same'], ['added plus changed', set(results, 'qAdlt', '1') + '&y=1', 'added-key', 'no', 'not-established'],
+    for (const [label, after, cls, added, registered] of [['added plus changed', set(results, 'qAdlt', '1') + '&y=1', 'added-key', 'no', 'not-established'],
         ['removal of setPMCookies=true alone', results, 'removed-key', 'no', 'same']] as const) {
         await t.test(label, async t => {
             const before = label.startsWith('removal') ? pm : results;
@@ -173,7 +187,7 @@ test('2.7.1 composed: refusals that are not the failed comparison of an actual p
     });
     await t.test('the same rejected pair on a method that is not a registered results read', async t => {
         const page = await composed(t, results);
-        page.rewrite(results + '&y=1');
+        page.rewrite(set(results, 'qAdlt', '1') + '&y=1');
         const error = await page.probe();
         assert.equal(error.code, 'document-changed');
         // The worker still records its local class; nothing crosses the wire for this method.

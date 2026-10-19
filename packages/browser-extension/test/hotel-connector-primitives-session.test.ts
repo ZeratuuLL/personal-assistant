@@ -160,9 +160,9 @@ test('2.7.1: a pending read joined after a resume by a peer that did not opt in 
     assert.equal(opened.ok, true); if (!opened.ok) return;
     const created = await sessions.dispatch(opted, f.command('tab.create', {route: 'ihg.search', href: results, intentId: '6'.repeat(32)}));
     assert.equal(created.ok, true); if (!created.ok) return;
-    // Hold Chrome's tab read, then report an unregistered-key addition (the actual refresh comparison refusal).
+    // Hold Chrome's tab read, then report an unregistered-key addition with a changed stay key (the actual refresh comparison refusal).
     let release!: () => void; const held = new Promise<void>(resolve => { release = resolve; });
-    f.api.tabs.get = (async () => { await held; return {id: 5, url: results + '&qSrt=sBR'}; }) as never;
+    f.api.tabs.get = (async () => { await held; return {id: 5, url: results.replace('qAdlt=2', 'qAdlt=1') + '&qSrt=sBR'}; }) as never;
     const read = f.command('sdk.read', {document: (created.result as any).document, operation: 'ihg.configuration', salt});
     let executions = 0; const execute = executor.execute; executor.execute = (command, context) => { if (command.method === 'sdk.read') executions++; return execute(command, context); };
     const first = sessions.dispatch(opted, read);
@@ -174,7 +174,7 @@ test('2.7.1: a pending read joined after a resume by a peer that did not opt in 
     release();
     const [toOpted, toOlder] = await Promise.all([first, joined]);
     assert.equal(executions, 1, 'the joined read is not executed again');
-    assert.deepEqual(toOpted.ok ? null : toOpted.error, {code: 'document-changed', diagnostic: {refusalClass: 'added-key', addedUnregisteredOnly: true, registeredSame: true}});
+    assert.deepEqual(toOpted.ok ? null : toOpted.error, {code: 'document-changed', diagnostic: {refusalClass: 'added-key', addedUnregisteredOnly: false, registeredSame: false}});
     assert.deepEqual(toOlder.ok ? null : toOlder.error, {code: 'document-changed'});
     // The frozen pre-2.7.1 reader accepts what the non-opted-in receiver gets.
     const wire = JSON.parse(JSON.stringify(toOlder));
