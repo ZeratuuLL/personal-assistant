@@ -18,7 +18,7 @@ const cash = q, both: HotelQuery = {...q, payments: ['cash', 'points']};
 const jw: Hotel = {name: 'JW Marriott Miami', code: 'MIAJW', amount: 401, miles: 1.5};
 const unknownDistance: Hotel = {name: 'Courtyard Miami Downtown', code: 'MIACY', amount: 199, miles: null};
 const far: Hotel = {name: 'Marriott Stanton South Beach', code: 'MIASB', amount: 350, miles: 40};
-const roomsHref = 'https://www.marriott.com/reservation/rateListMenu.mi?propertyCode=MIAJW', pointsHref = roomsHref + '&useRewardsPoints=true';
+const roomsHref = 'https://www.marriott.com/reservation/rateListMenu.mi?propertyCode=MIAJW&fromDate=11/23/2026&toDate=11/26/2026&roomCount=1&numAdultsPerRoom=2', pointsHref = roomsHref + '&useRewardsPoints=true';
 // The observed cards split into page structure: preface before the rate button, plans after it.
 const split = (rows: readonly string[]): RoomCard => {
     const hide = rows.indexOf('Hide Rates'), segments: string[][] = [];
@@ -107,7 +107,7 @@ test('an exact direct static shell is retried once, then the main-site form sele
 });
 test('live: a direct shell rendered after the short window, then a results extract slower than the contract default, still prices', async t => {
     // Live e82f0a3: the shell renders real results only after more than 8 s, then the heavy results DOM
-    // makes one document.extract exceed the 2.5 s contract default. The shell wait now spans the page's
+    // makes one results read (now dom.read) exceed the 2.5 s contract default. The shell wait now spans the page's
     // 20 s budget and each results call carries the time left in it (capped at the contract maximum).
     assert.equal(marriottTiming.shortShellMs, pageStepMs);
     let rendered = false, slowed = false;
@@ -117,7 +117,7 @@ test('live: a direct shell rendered after the short window, then a results extra
     }} : site([jw])(href, s);
     const f = await marriottEngineFixture(t, router), op = await f.open();
     f.site.latency = async (method, timeoutMs) => {
-        if (method !== 'document.extract' || !rendered || slowed) return;
+        if (method !== 'dom.read' || !rendered || slowed) return;
         slowed = true;
         await new Promise(resolve => setTimeout(resolve, 2700));
         if ((timeoutMs ?? 2500) < 2700) throw Object.assign(new Error('slow extract'), {code: 'timeout'});

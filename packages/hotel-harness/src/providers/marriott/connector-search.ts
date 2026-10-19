@@ -11,6 +11,9 @@ import {actionId, MarriottBrowser, MarriottBudgetStop, marriottCommandBudget, ma
 import {MarriottAccountDriver} from './connector-account.js';
 import {readMarriottResults, requestedStay, resultsRead, settledRequestedStay} from './connector-results.js';
 import {marriottRateLanding, marriottRoomPoints} from './connector-rooms.js';
+import {pageStepMs} from '../../connector/page-budget.js';
+import {traceDetailView} from './page-view.js';
+import {parseMarriottRoomOffers, parseMarriottRoomPoints} from './room-offers.js';
 import {attestHotelResult} from './evidence.js';
 import {assertMarriottPublicQuery, normalizeMarriottPublicPrices} from './normalize.js';
 import {errorClass, traceMarriott} from './search-trace.js';
@@ -70,27 +73,27 @@ class MarriottSearchRun {
                     result = emptyMarriottPublicPrices(this.request, selected.outcome === 'ambiguous' && 'choices' in selected && selected.choices.length ? 'destination-ambiguous' : selected.outcome === 'site-changed' ? 'site-changed' : 'selection-unverified');
                     if (result.status === 'destination-ambiguous' && 'choices' in selected) result.choices = selected.choices;
                 } else {
-                    this.stage = 'submit-execution';
-                    const find = await this.b.rows({document: home.document, authority: 'marriott.find-hotels', selectors: ['button'], fields: ['node']});
-                    if (find.length !== 1) throw new Failure('site-changed');
-                    await this.b.call('public.click', {document: home.document, node: find[0]!.node!, authority: 'marriott.find-hotels', actionId: actionId(), guards: [{kind: 'text-equals', value: 'Find Hotels'}]});
-                    this.stage = 'default-settle';
-                    let state = await this.b.ready(home.tab, Math.min(deadline, Date.now() + t.navigationMs), home.document, resultsRead);
-                    if (state.route !== 'marriott.search') throw new Failure('site-changed');
-                    if (!await this.requested(state.document!, selected.label)) {
-                        this.stage = 'requested-navigation';
-                        const observed = await this.b.call('url.observe', {document: state.document!, source: 'current-document'});
-                        const transformed = await this.b.call('url.transform', {document: state.document!, url: observed.url, recipe: 'marriott.requested-stay', input: {destination: selected.label, checkIn: this.q.checkIn, checkOut: this.q.checkOut, adults: this.q.adults}});
-                        await this.b.call('url.navigate', {document: state.document!, url: transformed.url, tab: home.tab, recipe: 'marriott.requested-results', actionId: actionId()});
-                        this.stage = 'requested-settle';
-                        const until = Math.min(deadline, Date.now() + t.navigationMs);
-                        state = await this.b.ready(home.tab, until, state.document, resultsRead);
-                        if (state.route !== 'marriott.search' || !await settledRequestedStay(this.b, state.document!, this.q, selected.label, until)) throw new Failure('site-changed');
-                    }
-                    this.stage = 'price-read';
-                    const read = await readMarriottResults(this.b, home.tab, state.document!, this.q, {label: selected.label, maxDistanceKm: this.request.maxDistanceKm, name: this.request.name, brand: this.request.brand, short: false}, deadline);
-                    result = {...emptyMarriottPublicPrices(this.request, read.page.status), resolvedDestination: selected.label, page: read.page};
-                    await this.enrich(result, read.page, started);
+                        this.stage = 'submit-execution';
+                        const find = await this.b.rows({document: home.document, authority: 'marriott.find-hotels', selectors: ['button'], fields: ['node']});
+                        if (find.length !== 1) throw new Failure('site-changed');
+                        await this.b.call('public.click', {document: home.document, node: find[0]!.node!, authority: 'marriott.find-hotels', actionId: actionId(), guards: [{kind: 'text-equals', value: 'Find Hotels'}]});
+                        this.stage = 'default-settle';
+                        let state = await this.b.ready(home.tab, Math.min(deadline, Date.now() + t.navigationMs), home.document, resultsRead);
+                        if (state.route !== 'marriott.search') throw new Failure('site-changed');
+                        if (!await this.requested(state.document!, selected.label)) {
+                            this.stage = 'requested-navigation';
+                            const observed = await this.b.call('url.observe', {document: state.document!, source: 'current-document'});
+                            const transformed = await this.b.call('url.transform', {document: state.document!, url: observed.url, recipe: 'marriott.requested-stay', input: {destination: selected.label, checkIn: this.q.checkIn, checkOut: this.q.checkOut, adults: this.q.adults}});
+                            await this.b.call('url.navigate', {document: state.document!, url: transformed.url, tab: home.tab, recipe: 'marriott.requested-results', actionId: actionId()});
+                            this.stage = 'requested-settle';
+                            const until = Math.min(deadline, Date.now() + t.navigationMs);
+                            state = await this.b.ready(home.tab, until, state.document, resultsRead);
+                            if (state.route !== 'marriott.search' || !await settledRequestedStay(this.b, state.document!, this.q, selected.label, until)) throw new Failure('site-changed');
+                        }
+                        this.stage = 'price-read';
+                        const read = await readMarriottResults(this.b, home.tab, state.document!, this.q, {label: selected.label, maxDistanceKm: this.request.maxDistanceKm, name: this.request.name, brand: this.request.brand, short: false}, deadline);
+                        result = {...emptyMarriottPublicPrices(this.request, read.page.status), resolvedDestination: selected.label, page: read.page};
+                        await this.enrich(result, read.page, started);
                 }
             }
             if (result.status !== 'ready' && result.diagnostic === null) result.diagnostic = this.diagnostic();
@@ -158,7 +161,10 @@ class MarriottSearchRun {
         }
     }
     /** The first verified hotels' own rate pages, one fresh tab per property;
-     * every detail stays within its absolute budget and never replaces cash. */
+     * every detail stays within its absolute budget and never replaces cash. Each property's room
+     * page gets one 20 s page step (and its points page another); two consecutive properties failing
+     * the same way stop the detail (`site-changed`): the layout, not the hotel, is the cause. A failed
+     * detail page leaves one debug-only layout sample per distinct failure (page-view.ts). */
     private async enrich(result: MarriottPublicPriceResult, page: MarriottPublicPricePage, started: number): Promise<void> {
         if (page.status !== 'ready') return;
         const request = this.request, t = this.b.timing, ratesDeadline = started + t.ratesBudgetMs, pointsDeadline = started + t.rewardBudgetMs, selected = page.coverage.catalog.withinDistance;
@@ -168,6 +174,14 @@ class MarriottSearchRun {
         // Enrichment keeps the protocol stage `price-read`; the trace names it apart.
         traceMarriott({step: 'stage', name: 'enrich', cards: page.properties.length});
         const bytes = () => new TextEncoder().encode(JSON.stringify(result)).length;
+        const sampled = new Set<string>();
+        /** One layout sample per distinct failure, at most three per run (debug log only). */
+        const sample = async (tab: TabHandle, document: DocumentHandle, label: string, deadline: number) => {
+            if (sampled.has(label) || sampled.size >= 3) return;
+            sampled.add(label);
+            await traceDetailView(this.b, tab, document, deadline, label);
+        };
+        let lastFailure: string | null = null, repeated = false;
         for (let index = 0; index < page.properties.length && Date.now() + 15000 < ratesDeadline; index++) {
             const property = page.properties[index]!, detail = result.details[index]!;
             if (property.amount === null) {
@@ -178,20 +192,34 @@ class MarriottSearchRun {
             }
             if (bytes() > 104 * 1024) { result.attempts.stopReason = 'result-budget'; break; }
             const href = buildMarriottDirectResultsUrl(this.q)!;
-            let tab: TabHandle | undefined, counted = false, stopped = false, outcome = 'error';
-            const began = Date.now();
+            let tab: TabHandle | undefined, counted = false, stopped = false, outcome = 'error', failure: string | null = null;
+            const began = Date.now(), outer = this.b.stepEnd;
             try {
                 const opened = await this.b.open('marriott.search', href, Math.min(ratesDeadline, Date.now() + t.navigationMs), resultsRead, created => { tab = created; this.tabs.add(created); });
                 const read = await readMarriottResults(this.b, opened.tab, opened.document, this.q, {label: this.q.destination, maxDistanceKm: request.maxDistanceKm, name: request.name, brand: request.brand, short: false, stopAtPage: property.sourcePage}, ratesDeadline);
                 const observed = read.page.properties.find(candidate => candidate.propertyCode === property.propertyCode);
                 if (!observed || observed.sourcePage !== property.sourcePage || observed.name !== property.name || observed.amount !== property.amount) throw new Failure('site-changed');
-                const before = {...detail}, reached: Parameters<typeof marriottRateLanding>[7] = {landing: null};
-                detail.rates = await marriottRateLanding(this.b, opened.tab, read.document, property.name, property.amount, this.q, ratesDeadline, reached);
+                const before = {...detail}, reached: Parameters<typeof marriottRateLanding>[6] = {landing: null};
+                // The room page: one page step from the card click to its read room card.
+                const roomsEnd = Math.min(ratesDeadline, Date.now() + pageStepMs);
+                this.b.stepEnd = roomsEnd;
+                detail.rates = await marriottRateLanding(this.b, opened.tab, read.document, {name: property.name, propertyCode: property.propertyCode, amount: property.amount}, this.q, roomsEnd, reached);
+                this.b.stepEnd = outer;
                 outcome = detail.rates.reason ?? 'rates';
                 result.attempts.attempted++; result.attempts.noVerifiedPrice++; counted = true;
+                const rates = detail.rates, cashRoom = rates.room;
+                const cashParsed = rates.reason === 'rates-unparsed' && cashRoom ? parseMarriottRoomOffers(cashRoom, this.q) : null;
+                if (cashParsed?.status !== 'parsed') {
+                    failure = 'rates-' + (cashParsed ? cashParsed.reason : rates.reason);
+                    await sample(opened.tab, reached.landing?.document ?? read.document, failure, ratesDeadline);
+                }
                 if (request.roomPoints) {
-                    const rates = detail.rates, cashRoom = rates.room;
-                    detail.roomPoints = reached.landing && marriottRoomPageReasons.includes(rates.reason as never) ? await marriottRoomPoints(this.b, reached.landing, this.q, property.name, {name: cashRoom?.name ?? null, rows: cashRoom ? [...cashRoom.rows] : null}, pointsDeadline) : unverifiedMarriottRoomPoints('rates-not-reached');
+                    const pointsEnd = Math.min(pointsDeadline, Date.now() + pageStepMs);
+                    this.b.stepEnd = pointsEnd;
+                    detail.roomPoints = reached.landing && marriottRoomPageReasons.includes(rates.reason as never) ? await marriottRoomPoints(this.b, reached.landing, this.q, property.name, property.propertyCode, {name: cashRoom?.name ?? null, rows: cashRoom ? [...cashRoom.rows] : null}, pointsEnd) : unverifiedMarriottRoomPoints('rates-not-reached');
+                    this.b.stepEnd = outer;
+                    const points = detail.roomPoints, reward = points.reason === 'points-unparsed' && points.room ? parseMarriottRoomPoints(points.room, this.q) : null;
+                    if (reached.landing && reward?.status !== 'parsed') await sample(opened.tab, reached.landing.document, 'points-' + (reward ? reward.reason : points.reason), pointsDeadline);
                 }
                 if (bytes() > 120 * 1024) {
                     Object.assign(detail, before, {rates: unverifiedMarriottRates('result-budget'), ...(request.roomPoints ? {roomPoints: unverifiedMarriottRoomPoints('result-budget')} : {})});
@@ -200,8 +228,19 @@ class MarriottSearchRun {
                     break;
                 }
             } catch (error) {
+                this.b.stepEnd = outer;
                 outcome = error instanceof Failure ? 'failure-' + error.status : errorClass(error);
-                if (!(error instanceof MarriottBudgetStop)) throw error;
+                if (!(error instanceof MarriottBudgetStop)) {
+                    // The operation itself stopped (cancelled, expired, terminal): the search ends.
+                    try { this.b.op.check(); } catch { throw error; }
+                    // Otherwise this property's results re-read or detail failed: it fails alone.
+                    if (!counted) {
+                        Object.assign(detail, {rates: unverifiedMarriottRates('context-changed'), ...(request.roomPoints ? {roomPoints: unverifiedMarriottRoomPoints('rates-not-reached')} : {})});
+                        // `failed` counts result-budget stops only (protocol); this is a no-verified-price attempt.
+                        result.attempts.attempted++; result.attempts.noVerifiedPrice++;
+                    } else if (request.roomPoints) detail.roomPoints = unverifiedMarriottRoomPoints('context-changed');
+                    failure = 'error-' + outcome;
+                } else {
                 // The collection ceiling was reached inside this property: it is unfinished (its
                 // rates, else its points, say result-budget) and no later property is attempted.
                 if (counted) { if (request.roomPoints) detail.roomPoints = unverifiedMarriottRoomPoints('result-budget'); }
@@ -211,14 +250,19 @@ class MarriottSearchRun {
                 }
                 result.attempts.stopReason = result.attempts.attempted < selected ? 'result-budget' : 'completed';
                 stopped = true;
+                }
             } finally {
+                this.b.stepEnd = outer;
                 traceMarriott({step: 'enrich', page: index + 1, outcome, ms: Date.now() - began});
                 // A fresh navigation per property keeps its own evidence; never hold two.
                 if (tab) await this.close(tab);
             }
             if (stopped || this.leaked) break;
+            // Two consecutive properties with the same failure: stop, the remaining ones would fail alike.
+            if (failure !== null && failure === lastFailure) { repeated = true; traceMarriott({step: 'enrich', outcome: 'repeated-failure', code: failure}); break; }
+            lastFailure = failure;
         }
-        if (result.attempts.attempted < selected && result.attempts.stopReason !== 'result-budget') result.attempts.stopReason = 'time-budget';
+        if (result.attempts.attempted < selected && result.attempts.stopReason !== 'result-budget') result.attempts.stopReason = repeated ? 'site-changed' : 'time-budget';
         else if (result.attempts.attempted === selected) result.attempts.stopReason = 'completed';
     }
 }

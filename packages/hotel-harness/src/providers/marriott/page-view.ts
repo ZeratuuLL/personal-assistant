@@ -1,6 +1,6 @@
 import type {Params, Results} from '../../../../browser-extension/src/hotel/connector/contract.js';
-import {debugEvent} from '../../connector/debug-log.js';
-import type {DocumentHandle, MarriottBrowser} from './connector-browser.js';
+import {debugEnabled, debugEvent} from '../../connector/debug-log.js';
+import type {DocumentHandle, MarriottBrowser, TabHandle} from './connector-browser.js';
 import {errorClass, traceMarriott} from './search-trace.js';
 
 /** One compact "page-view" record of a results page 1 that did not end ready: what the page itself
@@ -50,4 +50,39 @@ export async function tracePageView(b: MarriottBrowser, document: DocumentHandle
         debugEvent('page-view', {source: 'marriott', view});
         return line;
     } catch { return undefined; /* diagnostics only */ } finally { b.stepEnd = outer; }
+}
+
+/** One "detail-view" record of a property detail page (availability calendar or rateListMenu room
+ * page) after a detail step failed, so a live `--debug` run captures the layout the dom.read room
+ * reader (connector-rooms.ts) was built without (no live sample of either page yet). Generic
+ * structure: route, title, headings, URL key names (registered keys via url.observe; the canonical
+ * link's key names), room/rate element samples with their classes and test ids, and every button,
+ * link-button, checkbox, switch and label with its identifying attributes. Diagnostics only: it runs
+ * only while the debug log is on, never throws or changes an outcome, and has its own short window. */
+export async function traceDetailView(b: MarriottBrowser, tab: TabHandle, fallback: DocumentHandle, deadline: number, label: string): Promise<void> {
+    if (!debugEnabled()) return;
+    const outer = b.stepEnd;
+    b.stepEnd = Math.min(deadline, Date.now() + pageViewWindowMs);
+    const view: Record<string, unknown> = {label};
+    try {
+        let document = fallback;
+        try { const state = await b.call('tab.state', {tab}); view.route = state.route; view.ready = state.ready; if (state.document) document = state.document as DocumentHandle; } catch (error) { view.route = 'error-' + errorClass(error); }
+        const read = async (key: string, params: Omit<Params<'dom.read'>, 'document'>, use: (result: Results<'dom.read'>) => unknown) => {
+            try { view[key] = use(await b.call('dom.read', {document, ...params})); } catch (error) { view[key] = 'error-' + errorClass(error); }
+        };
+        const compact = (rows: Row[]) => rows.map(row => ({...row.tag ? {tag: row.tag} : {}, ...row.text ? {text: row.text} : {}, ...row.attributes?.length ? {attributes: Object.fromEntries(row.attributes.map(a => [a.name, a.value]))} : {}}));
+        const keyNames = (href: string | undefined) => { try { return href ? {path: new URL(href, 'https://www.marriott.com').pathname, keys: [...new URL(href, 'https://www.marriott.com').searchParams.keys()]} : null; } catch { return 'unparsed'; } };
+        try { const observed = await b.call('url.observe', {document, source: 'current-document'}); view.urlRoute = observed.route; view.urlKeys = observed.public.map(cell => cell.key); } catch (error) { view.urlKeys = 'error-' + errorClass(error); }
+        await read('title', {selector: 'title', fields: ['text'], limit: 1, maxTextPerRow: 160}, r => r.rows[0]?.text ?? '');
+        await read('canonical', {selector: 'link[rel="canonical"], meta[property="og:url"]', fields: ['attributes'], attributeNames: ['href', 'content'], limit: 2}, r => r.rows.map(row => keyNames(row.attributes?.[0]?.value)));
+        await read('headings', {selector: 'h1,h2,h3,h4,[role="heading"]', fields: ['text', 'tag', 'attributes'], attributeNames: ['class', 'data-testid'], limit: 40, maxTextPerRow: 160}, r => ({total: r.total, rows: compact(r.rows)}));
+        await read('roomElements', {selector: '[class*="room" i], [data-testid*="room" i]', fields: ['tag', 'attributes'], attributeNames: ['class', 'data-testid', 'id', 'role', 'aria-expanded'], limit: 60}, r => ({total: r.total, rows: compact(r.rows)}));
+        await read('roomCardText', {selector: '[class*="room-card" i], [data-testid*="room-card" i], [class*="room-type" i]', fields: ['text', 'attributes'], attributeNames: ['class', 'data-testid'], limit: 3, maxTextPerRow: 1500}, r => ({total: r.total, rows: compact(r.rows)}));
+        await read('rateElements', {selector: '[class*="rate" i], [data-testid*="rate" i]', fields: ['text', 'tag', 'attributes'], attributeNames: ['class', 'data-testid', 'aria-expanded'], limit: 40, maxTextPerRow: 200}, r => ({total: r.total, rows: compact(r.rows)}));
+        await read('controls', {selector: 'button, [role="button"], input[type="checkbox"], input[type="radio"], [role="checkbox"], [role="switch"], label', fields: ['text', 'tag', 'attributes'], attributeNames: ['id', 'name', 'type', 'class', 'data-testid', 'aria-label', 'aria-checked', 'aria-expanded', 'aria-pressed', 'checked', 'for', 'role', 'disabled'], limit: 120, maxTextPerRow: 120}, r => ({total: r.total, rows: compact(r.rows)}));
+        await read('alerts', {selector: '[role="alert"],[role="status"],[class*="error" i],[class*="alert" i],[class*="unavailable" i]', fields: ['text'], limit: 20, maxTextPerRow: 200}, r => [...new Set(r.rows.map(row => row.text).filter(Boolean))].slice(0, 8));
+        await read('testids', {selector: '[data-testid]', fields: ['attributes'], attributeNames: ['data-testid'], limit: 200}, r => ({total: r.total, names: [...new Set(r.rows.map(row => row.attributes?.[0]?.value).filter((v): v is string => !!v))].slice(0, 60)}));
+        traceMarriott({step: 'detail-view', name: label, outcome: String(view.route ?? 'none')});
+        debugEvent('detail-view', {source: 'marriott', view} as never);
+    } catch { /* diagnostics only */ } finally { b.stepEnd = outer; }
 }

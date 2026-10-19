@@ -44,7 +44,7 @@ export function catalog(): {pages: Hotel[][]; matching: Hotel[]} {
     }
     return {pages, matching};
 }
-const roomsHref = (code: string) => `https://www.marriott.com/reservation/rateListMenu.mi?propertyCode=${code}`;
+const roomsHref = (code: string) => `https://www.marriott.com/reservation/rateListMenu.mi?propertyCode=${code}&fromDate=11/23/2026&toDate=11/26/2026&roomCount=1&numAdultsPerRoom=2`;
 export function budgetSite(hotels = catalog(), o: {perPage?: number; total?: number; rooms?: RoomCard[]} = {}): Router {
     const byCode = new Map(hotels.pages.flat().map(hotel => [hotel.code, hotel]));
     return (href) => {
@@ -183,39 +183,46 @@ async function roomPage(t: TestContext, html: string, setup?: (page: Page, site:
     return {f, op, b: new MarriottBrowser(op, roomyTiming), tab: created.tab as TabHandle, document: created.document as DocumentHandle, page: f.site.open().at(-1)!};
 }
 const few = others.slice(0, 3);
-const scoped = (f: {site: FakeMarriottSite}, selector: string) => f.site.calls.filter(call => call.method === 'document.extract' && (call.params as {root?: unknown; selectors: string[]}).root && (call.params as {selectors: string[]}).selectors.includes(selector)).length;
-test('many raw candidate wrappers around one rate button: the first card is chosen and only its candidates are read', async t => {
+const clicks = (f: {site: FakeMarriottSite}) => f.site.calls.filter(call => call.method === 'dom.click').length;
+test('many raw candidate wrappers around one rate button: the first card is chosen and clicked once', async t => {
     const rooms = [cashRoom, ...few];
     const {f, b, document, page} = await roomPage(t, nestedPage(context.hotel, rooms), page => expandable(page, rooms));
-    const step = await marriottRoomRates(b, document, context, Date.now() + 20000);
+    const step = await marriottRoomRates(b, document, context.hotel, Date.now() + 20000);
     assert.equal(step.reason, 'rates-unparsed');
     assert.equal(step.room!.name, cashRoom.name);
-    // The original first View Rates button was clicked, once.
+    assert.equal(step.room!.omitted, 0);
+    // The original first View Rates button was clicked, once (through dom.click on a dom.read node).
     const buttons = [...page.win.document.querySelectorAll('[data-testid="rate-button"]')].map(button => button.textContent);
     assert.deepEqual(buttons, ['Hide Rates', ...few.map(() => 'View Rates')]);
-    assert.equal(f.site.calls.filter(call => call.method === 'public.click' && (call.params as {authority: string}).authority === 'marriott.rate-expand').length, 1);
-    // One root-scoped button read (the outer card) instead of one per raw wrapper (4 per room).
-    assert.equal(scoped(f, 'button[data-testid="rate-button"]'), 1);
+    assert.equal(clicks(f), 1);
+    assert.ok(!f.site.calls.some(call => call.method === 'document.extract' || call.method === 'public.click'));
 });
 test('duplicate headings leave the chosen card unnamed; a private descendant never reaches its rows', async t => {
     const twin = {...cashRoom, preface: [...cashRoom.preface, 'Member number 12345678']};
     const rooms = [twin, {...others[0]!, name: cashRoom.name}];
     const {b, document} = await roomPage(t, nestedPage(context.hotel, rooms), page => expandable(page, rooms));
-    const step = await marriottRoomRates(b, document, context, Date.now() + 20000);
+    const step = await marriottRoomRates(b, document, context.hotel, Date.now() + 20000);
     assert.equal(step.room!.name, null);
     assert.ok(step.room!.rows.length > 0 && !step.room!.rows.some(row => /12345678|Member number/.test(row)));
 });
-test('a card replaced after the click is room-replaced, never another card', async t => {
-    const rooms = [cashRoom, ...others.slice(0, 2)];
+test('rows without the tax statement click the tax checkbox once, then read the shown totals', async t => {
+    const plain = (room: RoomCard): RoomCard => ({...room, segments: room.segments.map(segment => segment.filter(row => row !== 'Taxes and all fees included'))});
+    const rooms = [cashRoom, ...few], shown = {value: false};
     const {f, b, document} = await roomPage(t, nestedPage(context.hotel, rooms), page => {
-        page.win.document.querySelector('[data-testid="rate-button"]')!.addEventListener('click', () => {
-            const card = page.win.document.querySelector('.room-card')!;
-            card.replaceWith(card.cloneNode(true));
-        });
+        const doc = page.win.document, rates = () => doc.querySelector('.rates')!;
+        doc.querySelector('[data-testid="rate-button"]')!.addEventListener('click', event => setTimeout(() => {
+            (event.target as HTMLElement).textContent = 'Hide Rates';
+            rates().innerHTML = (shown.value ? cashRoom : plain(cashRoom)).segments.map(segment => segment.map(row => row === 'Select' ? '<button type="button">Select</button>' : `<div>${row}</div>`).join('')).join('');
+        }, 10));
+        doc.querySelector('#Showwithtaxesandfees')!.addEventListener('click', () => setTimeout(() => {
+            shown.value = true;
+            rates().innerHTML = cashRoom.segments.map(segment => segment.map(row => row === 'Select' ? '<button type="button">Select</button>' : `<div>${row}</div>`).join('')).join('');
+        }, 10));
     });
-    const step = await marriottRoomRates(b, document, context, Date.now() + 20000);
-    assert.equal(step.reason, 'room-replaced');
-    assert.equal(f.site.calls.filter(call => call.method === 'public.click' && (call.params as {authority: string}).authority === 'marriott.rate-expand').length, 1);
+    const step = await marriottRoomRates(b, document, context.hotel, Date.now() + 20000);
+    assert.equal(step.reason, 'rates-unparsed', JSON.stringify(step));
+    assert.ok(step.room!.rows.includes('Taxes and all fees included'));
+    assert.equal(clicks(f), 2);
 });
 test('points choose the cash room card wherever it is, else the first named card', async t => {
     const pointsHref = roomsHref('MIA001') + '&useRewardsPoints=true';
@@ -223,7 +230,7 @@ test('points choose the cash room card wherever it is, else the first named card
         const reward = [others[0]!, rewardRoom, others[1]!];
         const {b, tab, document} = await roomPage(t, nestedPage(context.hotel, [cashRoom, ...few]), (page, site) => pointsForm(page, site, pointsHref),
             () => ({html: nestedPage(context.hotel, reward, {form: true, points: true, taxes: true}), setup: (page: Page) => expandable(page, reward)}));
-        const part = await marriottRoomPoints(b, {tab, document}, stay, context.hotel, {name: cashName, rows: null}, Date.now() + 20000);
+        const part = await marriottRoomPoints(b, {tab, document}, stay, context.hotel, 'MIA001', {name: cashName, rows: null}, Date.now() + 20000);
         assert.equal(part.reason, 'points-unparsed', JSON.stringify(part));
         assert.equal(part.room!.name, expected); assert.equal(part.room!.match, match);
     }
@@ -265,18 +272,37 @@ test('a lagging page URL settles by observation only; the direct navigation is n
     assert.equal(f.site.calls.filter(call => call.method === 'tab.create' && (call.params as {route: string}).route === 'marriott.search').length, 4);
     assert.ok(f.site.calls.filter(call => call.method === 'url.observe').length > 4);
 });
-test('a refused rate-link observation settles; the selected-rate navigation is still issued once', async t => {
-    const {f, result} = await composed(t, smallSite(), undefined, {site: site => {
-        const dispatch = site.dispatch.bind(site);
-        let refused = 0;
-        site.dispatch = async (method: Method, params: any) => {
-            if (method === 'url.observe' && params.source === 'marriott.rate-link' && refused++ < 2) { site.calls.push({method, params}); throw Object.assign(new Error('lag'), {code: 'document-changed'}); }
-            return dispatch(method, params);
-        };
-    }});
+test('each property opens its rooms by one dom.click on its own card link; no built-in rate-link or url.navigate', async t => {
+    const {f, result} = await composed(t, smallSite());
     assert.equal(result.scan.attempts.attempted, 3);
     assert.ok(evidence(result)[0]!.includes('reward-room-points'));
-    assert.equal(f.site.calls.filter(call => call.method === 'url.navigate' && (call.params as {recipe: string}).recipe === 'marriott.selected-rate').length, 3);
+    assert.ok(!f.site.calls.some(call => call.method === 'url.navigate' || call.method === 'document.extract' && /^marriott\.(rate-link|room-rates|rate-expand|taxes|points-toggle|update-search|edit-search)$/.test((call.params as {authority: string}).authority)));
+    const rooms = f.site.open().filter(page => page.href.includes('/reservation/rateListMenu.mi') && !page.href.includes('useRewardsPoints'));
+    assert.deepEqual(rooms.map(page => new URL(page.href).searchParams.get('propertyCode')), ['MIA001', 'MIA002', 'MIA003']);
+});
+test('two consecutive properties failing the same way stop the detail as site-changed', async t => {
+    // The room page URL carries no stay: every property ends header-mismatch.
+    const base = smallSite();
+    const router: Router = (href, site) => {
+        const url = new URL(href);
+        return url.pathname === '/search/availabilityCalendar.mi' ? {redirect: `https://www.marriott.com/reservation/rateListMenu.mi?propertyCode=${url.searchParams.get('propertyCode')}`} : base(href, site);
+    };
+    const {result} = await composed(t, router);
+    assert.deepEqual([result.scan.attempts.attempted, result.scan.attempts.stopReason], [2, 'site-changed']);
+    for (const hotel of result.hotels.slice(0, 2)) assert.match(hotel.paymentCoverage.cash.detail!, /did not show the verified hotel, dates and occupancy/);
+});
+
+test('a property whose re-read card changed fails alone; the search and the other properties continue', async t => {
+    // The first results load is the catalog; on every later load the first hotel shows another price.
+    let loads = 0;
+    const changed = small();
+    changed.pages[0]![0] = {...changed.pages[0]![0]!, amount: 999};
+    const router = smallSite((href, site) => href.startsWith(directHref) && !href.includes('page=') && loads++ > 0 ? budgetSite(changed, {perPage: 2, total: 6, rooms: few})(href, site) : null);
+    const {result} = await composed(t, router);
+    assert.equal(result.scan.attempts.attempted, 3);
+    assert.equal(result.scan.attempts.failed, 0);
+    assert.match(result.hotels[0]!.paymentCoverage.cash.detail!, /the page changed during the room-rate lookup/);
+    assert.ok(evidence(result)[1]!.includes('reward-room-points'));
 });
 
 // The collection ceiling and the completion reserve.
@@ -309,7 +335,7 @@ test('the reserve covers the final proof and settlement on the production schedu
 test('a ceiling reached mid-property keeps verified cash, bounds the unfinished work and still proves and settles', async t => {
     // The second property's rate-link read, after its results were re-read, reaches the ceiling.
     let links = 0;
-    const c = ceilingAt((method, params) => method === 'document.extract' && params.authority === 'marriott.rate-link' && ++links === 2);
+    const c = ceilingAt((method, params) => method === 'dom.read' && /propertyCode=[A-Z0-9]+&/.test(params.selector) && ++links === 2);
     const {f, op, result} = await composed(t, smallSite(), undefined, {op: c.op});
     assert.equal(result.scan.attempts.stopReason, 'result-budget');
     // Property 1 finished; property 2 is unfinished (result-budget); property 3 is unattempted.
@@ -317,9 +343,9 @@ test('a ceiling reached mid-property keeps verified cash, bounds the unfinished 
     assert.equal(result.hotels.length, 3);
     for (const hotel of result.hotels) assert.ok(hotel.offers.some(offer => offer.productLabel === 'Public nightly-from cash'), 'catalog cash survives');
     assert.ok(result.hotels[0]!.offers.some(offer => offer.providerEvidence?.kind === 'reward-room-points'));
-    // Property 2 stopped right after its rate-link read: no selected-rate navigation was issued for it,
+    // Property 2 stopped right after its card-link read: no room page was opened for it,
     // and its explanations say the detail was not completed, never that a read response was omitted.
-    assert.equal(f.site.calls.filter(call => call.method === 'url.navigate' && (call.params as {recipe: string}).recipe === 'marriott.selected-rate').length, 1);
+    assert.equal(f.site.open().filter(page => page.href.includes('/reservation/rateListMenu.mi') && !page.href.includes('useRewardsPoints')).length, 1);
     const second = result.hotels[1]!.paymentCoverage;
     for (const detail of [second.cash.detail!, second.points.detail!]) {
         assert.match(detail, /detail was not completed because a finite result budget \(the aggregate result size or the operation's command budget\) was reached; no detail read for it is reported/);
@@ -334,9 +360,9 @@ test('a ceiling reached mid-property keeps verified cash, bounds the unfinished 
     assert.ok(op.commands <= marriottCommandBudget.records);
 });
 test('a ceiling reached mid-poll inside the points step leaves the cash room and marks points unfinished', async t => {
-    // The second read of the points form's stability poll reaches the ceiling.
+    // A read of the points form's buttons (after Edit) reaches the ceiling.
     let polls = 0;
-    const c = ceilingAt((method, params) => method === 'document.extract' && params.authority === 'marriott.update-search' && ++polls === 2);
+    const c = ceilingAt((method, params) => method === 'dom.read' && params.selector === 'button' && ++polls === 3);
     const {f, result} = await composed(t, smallSite(), undefined, {op: c.op});
     assert.equal(result.scan.attempts.stopReason, 'result-budget');
     assert.deepEqual([result.scan.attempts.attempted, result.scan.attempts.failed], [1, 0]);
@@ -349,7 +375,7 @@ test('a ceiling reached mid-poll inside the points step leaves the cash room and
     assert.ok([...f.site.tabs.values()].every(tab => tab.closed));
 });
 test('a real failed close after a budget stop still reports cleanup failure', async t => {
-    const c = ceilingAt((method, params) => method === 'document.extract' && params.authority === 'marriott.taxes');
+    const c = ceilingAt((method, params) => method === 'dom.read' && params.selector === 'input[type="checkbox"]');
     let failed = false;
     await assert.rejects(composed(t, smallSite(), undefined, {op: c.op, site: site => {
         const dispatch = site.dispatch.bind(site);

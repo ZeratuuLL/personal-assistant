@@ -8,7 +8,7 @@ import {HotelError} from '../../errors.js';
  * value or account data. The one exception is `page-view` (page-view.ts): the compact public page
  * text (title, headings, result count, alerts, test IDs) a not-ready results page 1 showed, read
  * through the generic `dom.read` channel. Recording never changes an outcome and never throws. */
-export const marriottTraceSteps = ['stage', 'prepare', 'snapshot', 'shell-wait', 'page', 'enrich', 'call-failed', 'call-slow', 'shape', 'page-view', 'end'] as const;
+export const marriottTraceSteps = ['stage', 'prepare', 'snapshot', 'shell-wait', 'page', 'enrich', 'call-failed', 'call-slow', 'shape', 'page-view', 'detail-view', 'end'] as const;
 export type MarriottTraceStep = typeof marriottTraceSteps[number];
 const tokenFields = ['name', 'outcome', 'method', 'code', 'unmet'] as const;
 const countFields = ['ms', 'page', 'cards', 'shells', 'expected', 'priced', 'polls', 'scrolls'] as const;

@@ -139,7 +139,7 @@ test('IHG: unavailable saved credentials enter the human fallback', async t => {
 
 // ---- Marriott -------------------------------------------------------------------------------------
 const jw: Hotel = {name: 'JW Marriott Miami', code: 'MIAJW', amount: 401, miles: 1.5};
-const roomsHref = 'https://www.marriott.com/reservation/rateListMenu.mi?propertyCode=MIAJW';
+const roomsHref = 'https://www.marriott.com/reservation/rateListMenu.mi?propertyCode=MIAJW&fromDate=11/23/2026&toDate=11/26/2026&roomCount=1&numAdultsPerRoom=2';
 const split = (rows: readonly string[]): RoomCard => {
     const hide = rows.indexOf('Hide Rates'), segments: string[][] = [];
     let current: string[] = [];

@@ -175,10 +175,13 @@ export function resultsPage(hotels: Hotel[], o: {page?: number; perPage?: number
     const next = to < total ? `<a class="shop-pagination-arrow shop-pagination-next t-font-s" aria-label="NextPage" href="${nextHref.replace(/&/g, '&amp;')}">Next</a>` : '<a class="shop-pagination-arrow shop-pagination-next t-font-s disabled" aria-label="NextPage">Next</a>';
     return `<header>${header(o.q)}</header><main><div class="results-header-container"><span>${from} - ${to} of ${total} Results</span> Sort by: <button aria-label="Sort by options: Distance dropdown" type="button">Distance</button></div><div class="shop-pagination"><a class="shop-pagination-item active t-label-s" aria-label="${page}">${page}</a>${next}</div>${hotels.map(hotel => card(hotel)).join('')}</main>`;
 }
-/** Wire the NextPage link as the site does: one click loads the next page. */
+/** Wire the results page as the site does: one NextPage click loads the next page, and a card's
+ * cash or View Rates link opens its availability calendar in the same tab (JSDOM does not navigate). */
 export function paginate(page: Page, site: FakeMarriottSite): void {
     const next = page.win.document.querySelector('[aria-label="NextPage"][href]');
     next?.addEventListener('click', event => { event.preventDefault(); site.navigate(page.tab, (next as HTMLAnchorElement).href); });
+    for (const link of page.win.document.querySelectorAll('a[href*="/search/availabilityCalendar.mi"]'))
+        link.addEventListener('click', event => { event.preventDefault(); site.navigate(page.tab, (link as HTMLAnchorElement).href); });
 }
 const stayHeader = `<button type="button">Stay Dates <span>(3 NIGHTS)Mon, Nov 23Thu, Nov 26</span></button><button type="button" id="guests">1 Room, 2 Guests</button>`;
 export interface RoomCard {name: string; preface: string[]; segments: string[][]}
