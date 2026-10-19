@@ -11,6 +11,9 @@ const operation = {owner: {clientId: 'a'.repeat(32), operationId: 'b'.repeat(32)
 const document = {kind: 'document', id: 'd'.repeat(32)};
 const tab = {kind: 'tab', id: 'e'.repeat(32)};
 const node = {kind: 'node', id: 'f'.repeat(32)};
+const cvvNode = {kind: 'node', id: '1'.repeat(32)};
+const hotelNode = {kind: 'node', id: '2'.repeat(32)};
+const mixedCvvNode = {kind: 'node', id: '3'.repeat(32)};
 const call = (client: OperationClient, method: Method, params: unknown) => client.call(operation, method, params as never);
 function clientWith(work: (method: Method, params: unknown) => unknown): OperationClient {
     return {
@@ -28,7 +31,7 @@ function fixture(t: TestContext, stderr = false) {
     return {dir, file, text: () => fs.readFileSync(file, 'utf8'), lines: () => fs.readFileSync(file, 'utf8').trim().split('\n').map(line => JSON.parse(line))};
 }
 
-test('debug preserves full public payloads and HTTP status while all sensitive canaries stay out of JSONL and stderr', async t => {
+test('debug preserves full public payloads and HTTP status while password/card/cookie/token canaries stay out of every output', async t => {
     let stderr = '', stdout = '';
     t.mock.method(process.stderr, 'write', (chunk: string | Uint8Array) => {stderr += String(chunk); return true;});
     t.mock.method(process.stdout, 'write', (chunk: string | Uint8Array) => {stdout += String(chunk); return true;});
@@ -37,12 +40,16 @@ test('debug preserves full public payloads and HTTP status while all sensitive c
         password: 'Lantern!PasswordCanary', card: '4111111111111111', cookie: 'cookie-canary-Q71', bearer: 'opaque-bearer-Canary', member: 'HH-8294317',
         email: 'fixture.member@example.invalid', jwt: 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJjYW5hcnkifQ.ZXhhbXBsZXNpZ25hdHVyZQ',
         hex: '01abcdef'.repeat(8), base64: 'Q2FuYXJ5UGF5bG9hZEZvclNlY3JldFJlZGFjdGlvbg==',
+        sessionId: 'short-session-canary', sessionToken: 'short-session-token-canary', xsrf: 'short-xsrf-canary',
         firstName: 'PrivateFirstCanary', lastName: 'PrivateLastCanary', address: '42 Private Place', phone: '+1-222-555-0163', balance: 98271,
     };
     const payload = {
-        status: 200, hotel: {name: 'Grand Bay Hotel', price: 219.5, points: 35000},
+        status: 200, hotel: {name: 'Grand Bay Hotel', price: 219.5, points: 35000, description: 'OceanfrontConventionCenterAndSuitesProperty'},
+        search: {destinationAddress: {destination: 'Tampa, FL'}, cards: 0, useRewardsPoints: true, authority: 'public'},
+        catalog: {profile: {name: 'IHG Public Hotel'}, address: {street1: '1 Public Way'}},
         password: secrets.password, paymentCard: secrets.card, Cookie: secrets.cookie, Authorization: `Bearer ${secrets.bearer}`, memberNumber: secrets.member,
-        firstName: secrets.firstName, lastName: secrets.lastName, address: secrets.address, phone: secrets.phone, pointsBalance: secrets.balance,
+        email: secrets.email, firstName: secrets.firstName, lastName: secrets.lastName, address: secrets.address, phone: secrets.phone, pointsBalance: secrets.balance,
+        headers: {Cookies: secrets.cookie, 'Session-Id': secrets.sessionId, 'X-Session-Token': secrets.sessionToken, 'X-XSRF-Token': secrets.xsrf},
         extra: [secrets.email, secrets.jwt, secrets.hex, secrets.base64, `Bearer ${secrets.bearer}`, secrets.card],
         body: JSON.stringify({hotelName: 'Grand Bay Hotel', nightlyRate: 219.5, password: secrets.password, memberNumber: secrets.member}),
         href: `https://login-name:login-password@hotels.example/public/hotels/reservation/search/results?destination=San+Diego&adults=2&memberNumber=${secrets.member}&token=${secrets.hex}#session=${secrets.cookie}`,
@@ -56,7 +63,7 @@ test('debug preserves full public payloads and HTTP status while all sensitive c
     assert.equal(received, params);
     finishDebug({});
     const logged = f.text();
-    for (const secret of [...Object.values(secrets), 'login-name', 'login-password', document.id, payload.result.id]) {
+    for (const secret of [secrets.password, secrets.card, secrets.cookie, secrets.bearer, secrets.jwt, secrets.hex, secrets.base64, secrets.sessionId, secrets.sessionToken, secrets.xsrf, 'login-name', 'login-password', document.id, payload.result.id]) {
         assert.equal(logged.includes(String(secret)), false, 'secret is absent from JSONL');
         assert.equal(stderr.includes(String(secret)), false, 'secret is absent from stderr');
         assert.equal(stdout.includes(String(secret)), false, 'secret is absent from stdout');
@@ -66,14 +73,25 @@ test('debug preserves full public payloads and HTTP status while all sensitive c
     assert.equal(record.result.hotel.price, 219.5);
     assert.equal(record.result.hotel.points, 35000);
     assert.equal(record.result.status, 200);
-    assert.equal(record.result.body, JSON.stringify({hotelName: 'Grand Bay Hotel', nightlyRate: 219.5, password: '[redacted]', memberNumber: '[redacted]'}));
+    assert.deepEqual(record.result.search, {destinationAddress: {destination: 'Tampa, FL'}, cards: 0, useRewardsPoints: true, authority: 'public'});
+    assert.deepEqual(record.result.catalog, {profile: {name: 'IHG Public Hotel'}, address: {street1: '1 Public Way'}});
+    assert.equal(record.result.memberNumber, secrets.member);
+    assert.equal(record.result.email, secrets.email);
+    assert.equal(record.result.firstName, secrets.firstName);
+    assert.equal(record.result.address, secrets.address);
+    assert.equal(record.result.pointsBalance, secrets.balance);
+    assert.equal(record.result.hotel.description, 'OceanfrontConventionCenterAndSuitesProperty');
+    assert.equal(record.result.body, JSON.stringify({hotelName: 'Grand Bay Hotel', nightlyRate: 219.5, password: '[redacted]', memberNumber: secrets.member}));
     assert.equal(new URL(record.result.href).searchParams.get('destination'), 'San Diego');
     assert.equal(new URL(record.result.href).pathname, '/public/hotels/reservation/search/results');
     assert.equal(new URL(record.result.href).searchParams.get('adults'), '2');
-    assert.equal(new URL(record.result.href).searchParams.get('memberNumber'), '[redacted]');
+    assert.equal(new URL(record.result.href).searchParams.get('memberNumber'), secrets.member);
     assert.equal(record.params.input.city, 'San Diego');
     assert.match(stderr, /Grand Bay Hotel/);
     assert.match(stderr, /219\.5/);
+    assert.match(stderr, /destinationAddress\.destination=Tampa, FL/);
+    assert.match(stderr, /cards=0/);
+    assert.match(stderr, /useRewardsPoints=true/);
     assert.equal(stdout, '');
     assert.equal(fs.statSync(f.file).mode & 0o777, 0o600);
     assert.equal(fs.statSync(f.dir).mode & 0o777, 0o700);
@@ -81,14 +99,14 @@ test('debug preserves full public payloads and HTTP status while all sensitive c
 
 test('debug keeps DOM rows, attributes, public URLs and path/value observations, with contextual secret redaction', async t => {
     const f = fixture(t);
-    const secret = 'SmallSensitiveCanary';
+    const secret = 'PasswordSensitiveCanary', personal = 'PublicPersonalCanary';
     const payload = {
         document, rows: [{node, text: 'Grand Bay Hotel — $219.50', attributes: [{name: 'aria-label', value: 'Deluxe room'}, {name: 'href', value: 'https://hotels.example/rooms?hotel=Grand+Bay&rate=219.50'}]},
             {attributes: [{name: 'type', value: 'password'}, {name: 'value', value: secret}], text: secret},
-            {echo: {id: 'profile.email', value: secret}},
+            {echo: {id: 'profile.email', value: personal}},
             {attributes: [{name: 'Authorization', value: secret}, {name: 'Set-Cookie', value: secret}]}],
         public: [{path: ['hotels', 0, 'name'], value: 'Grand Bay Hotel'}, {path: ['rates', 0, 'price'], value: 219.5},
-            {path: ['memberNumber'], value: secret}, {path: ['public'], responsePath: ['account', 'name'], value: secret},
+            {path: ['memberNumber'], value: personal}, {path: ['public'], responsePath: ['account', 'name'], value: personal},
             {key: 'destination', value: 'San Diego'}, {key: 'session', value: secret}],
         headers: [['Authorization', secret], ['Content-Type', 'application/json']],
         facts: [{id: 'status', value: 200}],
@@ -97,14 +115,16 @@ test('debug keeps DOM rows, attributes, public URLs and path/value observations,
     await call(wrapped, 'document.extract', {document, authority: 'hilton.results', selectors: ['.hotel-card', '.rate'], fields: ['text', 'attributes', 'node']});
     finishDebug({});
     assert.equal(f.text().includes(secret), false);
+    assert.equal(f.text().includes(personal), true);
     const record = f.lines().find(line => line.kind === 'call');
     assert.equal(record.result.rows[0].text, 'Grand Bay Hotel — $219.50');
     assert.equal(record.result.rows[0].attributes[0].value, 'Deluxe room');
     assert.equal(record.result.rows[0].attributes[1].value, 'https://hotels.example/rooms?hotel=Grand+Bay&rate=219.50');
     assert.equal(record.result.public[0].value, 'Grand Bay Hotel');
     assert.equal(record.result.public[1].value, 219.5);
-    assert.equal(record.result.public[2].value, '[redacted]');
-    assert.equal(record.result.public[3].value, '[redacted]');
+    assert.equal(record.result.rows[2].echo.value, personal);
+    assert.equal(record.result.public[2].value, personal);
+    assert.equal(record.result.public[3].value, personal);
     assert.equal(record.result.public[4].value, 'San Diego');
     assert.equal(record.result.headers[1][1], 'application/json');
     assert.deepEqual(record.params.selectors, ['.hotel-card', '.rate']);
@@ -113,49 +133,108 @@ test('debug keeps DOM rows, attributes, public URLs and path/value observations,
     t.diagnostic(JSON.stringify({kind: record.kind, method: record.method, params: record.params, result: {rows: [record.result.rows[0]]}}));
 });
 
-test('debug makes credentials, human waits, private/operation/network and sensitive routes/endpoints/SDK operations shape-only', async t => {
+test('debug makes credential/private/account contexts shape-only while public network payloads remain readable', async t => {
     const f = fixture(t);
-    const canary = 'NeverPublicPayloadCanary';
+    const canary = 'NeverPrivatePayloadCanary', publicCanary = 'VisibleNetworkPayloadCanary';
     const cases: [Method, Record<string, unknown>][] = [
-        ['credentials.submit', {}], ['human.wait', {}], ['private.prove', {}], ['operation.state', {}], ['network.observe', {}], ['network.read', {}], ['network.stop', {}],
-        ...['guest', 'login', 'member', 'session', 'identity', 'account', 'consumer', 'sign-in', 'signin', 'uid', 'payment', 'gigya', 'profile', 'user', 'credential', 'observer']
-            .flatMap(name => [
-                ['tab.create', {route: `provider.${name}`}], ['fetch.read', {endpoint: `provider.${name}`}], ['sdk.read', {operation: `provider.${name}`}],
-            ] as [Method, Record<string, unknown>][]),
+        ['credentials.submit', {}], ['human.wait', {}], ['private.prove', {}], ['operation.state', {}],
+        ['tab.create', {route: 'marriott.login'}], ['tab.create', {route: 'hilton.home'}],
+        ['fetch.read', {endpoint: 'marriott.identity'}], ['fetch.read', {endpoint: 'marriott.session'}], ['fetch.read', {endpoint: 'hilton.guest'}],
+        ['sdk.read', {operation: 'hilton.session'}], ['sdk.read', {operation: 'ihg.account'}],
         ['document.extract', {authority: 'provider.login', selectors: ['.body']}],
         ['document.snapshot', {selectors: ['input[type="password"]']}],
-        ['public.fill', {selectors: ['[name="memberNumber"]'], value: canary}],
+        ['public.fill', {selectors: ['[name="password"]'], value: canary}],
     ];
-    const wrapped = debugClient(clientWith(() => ({text: canary, rows: [{text: canary}], value: canary})), 'hilton');
+    const wrapped = debugClient(clientWith((method) => method.startsWith('network.') ? {text: publicCanary} : {text: canary, rows: [{text: canary}], value: canary}), 'hilton');
     for (const [method, params] of cases) await call(wrapped, method, {...params, text: canary, value: canary});
+    await call(wrapped, 'network.read', {observer: {kind: 'observer', id: '1'.repeat(32)}});
     finishDebug({});
     assert.equal(f.text().includes(canary), false);
+    assert.equal(f.text().includes(publicCanary), true);
     const calls = f.lines().filter(line => line.kind === 'call');
-    assert.equal(calls.length, cases.length);
-    for (const record of calls) {
+    assert.equal(calls.length, cases.length + 1);
+    for (const record of calls.slice(0, -1)) {
         assert.ok(Array.isArray(record.params.fields));
         assert.ok(Array.isArray(record.result.fields));
     }
+    assert.equal(calls.at(-1).result.text, publicCanary);
 });
 
-test('debug follows sensitive document routes but an account read does not suppress later public page reads', async t => {
-    const f = fixture(t), canary = 'AccountOnlyCanary';
+test('debug hides identity member/email data without tainting later public reads on the same document', async t => {
+    let stderr = '';
+    t.mock.method(process.stderr, 'write', (chunk: string | Uint8Array) => {stderr += String(chunk); return true;});
+    const f = fixture(t, true), member = 'HH-Identity-8294317', email = 'identity.member@example.invalid';
     const wrapped = debugClient(clientWith((method, params) => {
         if (method === 'tab.state') return {tab, document, route: (params as {route: string}).route};
-        if (method === 'sdk.read') return {result: {kind: 'private-result', id: '1'.repeat(32)}, text: canary};
-        return {document, rows: [{node, text: (params as {text: string}).text}]};
+        if (method === 'fetch.read') return {result: {kind: 'private-result', id: '1'.repeat(32)}, memberNumber: member, email};
+        return {document, rows: [{node, text: (params as {text: string}).text}], memberNumber: member, email};
     }), 'hilton');
     await call(wrapped, 'tab.state', {tab, route: 'hilton.login'});
-    await call(wrapped, 'document.extract', {document, text: canary});
+    await call(wrapped, 'document.extract', {document, text: member});
     // A fresh public route makes the current document's public reads available again.
     await call(wrapped, 'tab.state', {tab, route: 'hilton.search'});
-    await call(wrapped, 'sdk.read', {document, operation: 'hilton.account'});
+    await call(wrapped, 'fetch.read', {document, endpoint: 'marriott.identity'});
     await call(wrapped, 'document.extract', {document, text: 'Grand Bay Hotel $219.50'});
     finishDebug({});
-    assert.equal(f.text().includes(canary), false);
+    const identity = f.lines().filter(line => line.kind === 'call').at(-2);
+    assert.ok(Array.isArray(identity.result.fields));
+    assert.equal(JSON.stringify(identity).includes(member), false);
+    assert.equal(JSON.stringify(identity).includes(email), false);
+    const identityStderr = stderr.split('\n').find(line => line.includes('fetch.read')) ?? '';
+    assert.equal(identityStderr.includes(member), false);
+    assert.equal(identityStderr.includes(email), false);
     assert.match(f.text(), /Grand Bay Hotel \$219\.50/);
     const last = f.lines().filter(line => line.kind === 'call').at(-1);
     assert.equal(last.result.rows[0].text, 'Grand Bay Hotel $219.50');
+    assert.equal(last.result.memberNumber, member);
+    assert.equal(last.result.email, email);
+});
+
+test('payment forms redact card expiry while the public hilton.payment endpoint and tight public keys stay readable', async t => {
+    const f = fixture(t);
+    const wrapped = debugClient(clientWith((method, params) => {
+        const input = params as {endpoint?: string; selectors?: string[]};
+        if (input.endpoint === 'hilton.payment') return {expiry: 'public cancellation window', cards: 0, useRewardsPoints: true, authority: 'marriott.catalog'};
+        if (method === 'public.fill') return {filled: true};
+        if (input.selectors?.includes('input[autocomplete="cc-exp"]')) return {rows: [{node, attributes: [{name: 'autocomplete', value: 'cc-exp'}, {name: 'value', value: '11/31'}], text: '11/31'}]};
+        if (input.selectors?.length === 1 && input.selectors[0] === 'input[name="cvv"]') return {rows: [{node: cvvNode, text: '643'}]};
+        if (input.selectors?.includes('.hotel-card')) return {rows: [
+            {node: hotelNode, text: 'Grand Bay Hotel — $219.50'},
+            {node: mixedCvvNode, text: '742'},
+        ]};
+        return {expiry: '12/30', cardNumber: 'short-card-canary', cardholderName: 'Private Cardholder', cards: 0, useRewardsPoints: true, authority: 'public',
+            message: 'expiry date: 11/31\ncardholderName: Private Cardholder', body: JSON.stringify({expiry: '10/30', cardholderName: 'Encoded Cardholder'}),
+            href: '/checkout?expiry=09%2F29&offer=public'};
+    }), 'hilton');
+    await call(wrapped, 'fetch.read', {document, endpoint: 'hilton.payment', input: {}});
+    await call(wrapped, 'document.extract', {document, route: 'provider.payment', selectors: ['form [name="expiry"]']});
+    await call(wrapped, 'document.extract', {document, selectors: ['input[autocomplete="cc-exp"]']});
+    await call(wrapped, 'public.fill', {document, node, authority: 'public', actionId: 'action', guards: [], value: '09/32'});
+    await call(wrapped, 'document.extract', {document, selectors: ['input[name="cvv"]'], fields: ['text', 'node']});
+    await call(wrapped, 'public.fill', {document, node: cvvNode, authority: 'public', actionId: 'action', guards: [], value: '643'});
+    await call(wrapped, 'document.extract', {document, selectors: ['.hotel-card', 'input[name="cvv"]'], fields: ['text', 'node', 'attributes']});
+    await call(wrapped, 'public.fill', {document, node: mixedCvvNode, authority: 'public', actionId: 'action', guards: [], value: '742'});
+    finishDebug({});
+    const calls = f.lines().filter(line => line.kind === 'call');
+    assert.deepEqual(calls[0].result, {expiry: 'public cancellation window', cards: 0, useRewardsPoints: true, authority: 'marriott.catalog'});
+    assert.equal(calls[1].result.expiry, '[redacted]');
+    assert.equal(calls[1].result.cardNumber, '[redacted]');
+    assert.equal(calls[1].result.cardholderName, '[redacted]');
+    assert.equal(calls[1].result.cards, 0);
+    assert.equal(calls[1].result.useRewardsPoints, true);
+    assert.equal(calls[1].result.authority, 'public');
+    assert.equal(calls[1].result.message.includes('11/31'), false);
+    assert.equal(calls[1].result.message.includes('Private Cardholder'), false);
+    assert.deepEqual(JSON.parse(calls[1].result.body), {expiry: '[redacted]', cardholderName: '[redacted]'});
+    assert.equal(new URL(calls[1].result.href, 'https://hotels.example').searchParams.get('expiry'), '[redacted]');
+    assert.equal(calls[2].result.rows[0].attributes, '[redacted]');
+    assert.equal(calls[2].result.rows[0].text, '[redacted]');
+    assert.equal(calls[3].params.value, '[redacted]');
+    assert.equal(calls[4].result.rows[0].text, '[redacted]');
+    assert.equal(calls[5].params.value, '[redacted]');
+    assert.equal(calls[6].result.rows[0].text, '[redacted]');
+    assert.equal(calls[6].result.rows[1].text, '[redacted]');
+    assert.equal(calls[7].params.value, '[redacted]');
 });
 
 test('every JSONL record including stage events is capped at 8192 UTF-8 bytes with valid JSON and a truncation marker', async t => {
@@ -206,13 +285,22 @@ test('stage-event redaction covers encoded bodies, query values, textual secrets
     const f = fixture(t);
     debugEvent('sample', {
         body: JSON.stringify({password: 'EncodedPasswordCanary', hotelName: 'Grand Bay Hotel', rate: 219.5}),
-        headers: {Cookie: 'StageCookieCanary', Authorization: 'StageBearerCanary'},
-        message: 'member number: StageMemberCanary\npassword=StagePasswordCanary\nBearer StageTokenCanary\n4111 1111 1111 1111',
+        headers: {Cookie: 'StageCookieCanary', Authorization: 'StageBearerCanary', 'X-Access-Token': 'StructuredAccessCanary', 'X-Session': 'StructuredSessionCanary'},
+        responseHeaders: [['X-Access-Token', 'TupleAccessCanary'], ['X-Session', 'TupleSessionCanary']],
+        'credentials.username': 'CredentialFieldCanary', 'input.credentials.username': 'NestedCredentialFieldCanary',
+        public: [{path: ['credentials.username'], value: 'CredentialPathCanary'}, {path: ['input.credentials.username'], value: 'NestedCredentialPathCanary'}],
+        message: 'member number: StageMemberCanary\npassword=StagePasswordCanary\ntoken=ShortOpaqueCanary\naccess token: SpacedAccessCanary\nX-Access-Token: TextAccessCanary\nX-Session: TextSessionCanary\ncard number: PublicCardLabelCanary\nCookies: CookieOneCanary=one; CookieTwoCanary=two\nSession-Id: ShortSessionHeaderCanary\ncurrentPassword=ShortCurrentPasswordCanary\nBearer StageTokenCanary\n4111 1111 1111 1111',
         number: 4111111111111111,
         href: 'https://StageUserCanary:StagePassCanary@hotels.example/search?city=San+Diego&credentials=StageCredentialCanary&data=%7B%22email%22%3A%22StageEmailCanary%22%7D',
     });
+    debugEvent('auth-stage', {page: 'initial-proof', memberNumber: 'StagePrivateMemberCanary', email: 'stage.private@example.invalid', address: '42 Private Place',
+        message: 'member number: PrivateTextMemberCanary\npoints balance: PrivatePointsBalanceCanary',
+        body: JSON.stringify({memberNumber: 'EncodedPrivateMemberCanary', email: 'encoded.private@example.invalid'}),
+        href: 'https://hotels.example/my-account?email=url.private%40example.invalid'});
     finishDebug({});
-    assert.equal(f.text().includes('Canary'), false);
+    for (const secret of ['EncodedPasswordCanary', 'StageCookieCanary', 'StageBearerCanary', 'StagePasswordCanary', 'ShortOpaqueCanary', 'SpacedAccessCanary', 'TextAccessCanary', 'TextSessionCanary', 'PublicCardLabelCanary', 'StructuredAccessCanary', 'StructuredSessionCanary', 'TupleAccessCanary', 'TupleSessionCanary', 'CredentialFieldCanary', 'NestedCredentialFieldCanary', 'CredentialPathCanary', 'NestedCredentialPathCanary', 'CookieOneCanary', 'CookieTwoCanary', 'ShortSessionHeaderCanary', 'ShortCurrentPasswordCanary', 'StageTokenCanary', 'StageCredentialCanary', 'StagePrivateMemberCanary', 'PrivateTextMemberCanary', 'PrivatePointsBalanceCanary', 'stage.private@example.invalid', '42 Private Place', 'EncodedPrivateMemberCanary', 'encoded.private@example.invalid', 'url.private@example.invalid', 'url.private%40example.invalid']) assert.equal(f.text().includes(secret), false);
+    assert.match(f.text(), /StageMemberCanary/);
+    assert.match(f.text(), /StageEmailCanary/);
     assert.equal(f.text().includes('4111'), false);
     assert.match(f.text(), /Grand Bay Hotel/);
     assert.match(f.text(), /219\.5/);
@@ -242,11 +330,12 @@ test('relative URL query keys and tokens after equals signs or in URL hosts are 
     });
     finishDebug({});
     assert.equal(f.text().includes(token), false);
-    assert.equal(f.text().includes('Canary'), false);
+    assert.equal(f.text().includes('RelativeCredentialCanary'), false);
+    assert.equal(f.text().includes('RelativeTokenCanary'), false);
     const record = f.lines().find(line => line.kind === 'fixture');
     assert.equal(record.href, '/rooms?authorization=%5Bredacted%5D&rate=219');
-    assert.equal(record.query, '?memberNumber=%5Bredacted%5D&hotel=Grand+Bay');
-    assert.equal(record.other, '../rooms?email=%5Bredacted%5D&rate=219');
+    assert.equal(record.query, '?memberNumber=RelativeMemberCanary&hotel=Grand+Bay');
+    assert.equal(record.other, '../rooms?email=RelativeEmailCanary&rate=219');
     assert.equal(record.link, 'rooms?token=%5Bredacted%5D&rate=219');
     assert.equal(record.publicUrl, 'https://hotels.example/rooms?rate=219');
 });
@@ -261,9 +350,10 @@ test('quoted and percent-encoded JSON bodies retain public fields while redactin
         encodedString: encodeURIComponent(JSON.stringify(JSON.stringify(body))),
     });
     finishDebug({});
-    assert.equal(f.text().includes('Canary'), false);
+    assert.equal(f.text().includes('EncodedShortCanary'), false);
+    assert.equal(f.text().includes('MemberShortCanary'), true);
     const record = f.lines().find(line => line.kind === 'encoded');
-    const expected = {...body, password: '[redacted]', memberNumber: '[redacted]'};
+    const expected = {...body, password: '[redacted]'};
     assert.deepEqual(JSON.parse(JSON.parse(record.quoted)), expected);
     assert.deepEqual(JSON.parse(decodeURIComponent(record.encodedObject)), expected);
     assert.deepEqual(JSON.parse(decodeURIComponent(record.encodedArray)), [expected]);

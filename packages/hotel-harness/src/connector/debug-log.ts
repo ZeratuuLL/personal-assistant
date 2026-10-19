@@ -60,7 +60,7 @@ type Shape = Record<string, unknown>;
 const isHandle = (value: unknown): value is {kind: string; id: unknown} => !!value && typeof value === 'object' && (handleKinds as readonly string[]).includes((value as {kind?: unknown}).kind as string) && typeof (value as {id?: unknown}).id === 'string';
 const sortedNames = (list: Iterable<string>): string[] => [...new Set([...list].filter(name => keyName.test(name)))].sort().slice(0, maxKeys);
 
-interface Run {start: number; file: string; sources: string[]; stderr: boolean; handles: Map<string, number>; privateHandles: Set<string>; calls: number}
+interface Run {start: number; file: string; sources: string[]; stderr: boolean; handles: Map<string, number>; privateHandles: Set<string>; paymentHandles: Set<string>; calls: number}
 let run: Run | undefined;
 
 const handleLabel = (value: {kind: string; id: unknown}): string => {
@@ -141,72 +141,156 @@ export function failureShape(error: unknown): Shape {
 
 const redacted = '[redacted]', truncated = '[truncated]';
 const maxRecordBytes = 8192;
-// Substrings deliberately cover compound/provider-specific field names and headers.
-const blockedKey = /password|passwd|card|cvv|cvc|pan|cookie|token|auth|session|member|email|phone|address|consumer|account|balance|profile|user|digest|salt|owner|proof|ticket|secret|credential|identity|identities|first.?name|last.?name|full.?name|display.?name|given.?name|family.?name/i;
-const privateName = /guest|login|member|session|identity|account|consumer|sign-in|signin|uid|payment|gigya|profile|user|credential|observer|password|passwd/i;
-const privateSelector = /password|passwd|credit.?card|card.?number|cvv|cvc|member|email|phone|address|consumer|account|balance|profile|username|first.?name|last.?name|full.?name|given.?name|family.?name|billing/i;
+const normalizedKey = (key: string): string => key.replace(/[^a-z0-9]/gi, '').toLowerCase();
+// Exact normalized names: public fields such as `cards`, `authority`, `address`,
+// `destinationAddress.destination`, `useRewardsPoints` and `profile.name` are not secrets.
+const alwaysSecretKeys = new Set(['password', 'passwd', 'passcode', 'currentpassword', 'newpassword', 'confirmpassword', 'passwordconfirmation',
+    'cookie', 'cookies', 'setcookie', 'authorization', 'proxyauthorization', 'session', 'sessionid', 'token', 'accesstoken', 'refreshtoken', 'sessiontoken', 'idtoken', 'authtoken',
+    'oldpassword', 'userpassword', 'loginpassword', 'xsession', 'xsessionid', 'xsessiontoken', 'xaccesstoken', 'xrefreshtoken', 'xcsrftoken', 'csrftoken', 'xsrftoken', 'xxsrftoken', 'xauthtoken', 'apikey', 'xapikey', 'clientsecret', 'secret', 'digest', 'salt', 'proof', 'ticket',
+    'credential', 'credentials', 'cardnumber', 'creditcardnumber', 'paymentcardnumber', 'paymentcard', 'ccnumber', 'cccsc', 'pan', 'cvv', 'cvc']);
+const personalKeys = new Set(['membernumber', 'membershipnumber', 'memberid', 'membershipid', 'hhonorsnumber', 'email', 'emailaddress',
+    'name', 'firstname', 'lastname', 'fullname', 'displayname', 'givenname', 'familyname', 'phone', 'phonenumber', 'telephone',
+    'address', 'streetaddress', 'addressline1', 'addressline2', 'addressline3', 'street1', 'street2', 'street3', 'pointsbalance', 'pointbalance']);
+const paymentKeys = new Set(['expiry', 'expiration', 'expirydate', 'expirationdate', 'expirymonth', 'expiryyear', 'expirationmonth', 'expirationyear', 'expmonth', 'expyear',
+    'ccexp', 'ccexpmonth', 'ccexpyear', 'ccname', 'cardholdername', 'nameoncard']);
+const keyParts = (key: string): string[] => key.split('.').map(normalizedKey);
+const finalKey = (key: string): string => keyParts(key).at(-1)!;
+const alwaysSecretKey = (key: string): boolean => {
+    const parts = keyParts(key);
+    return alwaysSecretKeys.has(normalizedKey(key)) || alwaysSecretKeys.has(parts.at(-1)!) || parts.some(part => part === 'credential' || part === 'credentials');
+};
+const personalKey = (key: string): boolean => personalKeys.has(normalizedKey(key)) || personalKeys.has(finalKey(key));
+const paymentKey = (key: string): boolean => paymentKeys.has(normalizedKey(key)) || paymentKeys.has(finalKey(key));
+const accountPart = /^(?:account|authentication|auth-proof|guest|identity|login|member|profile|session|session-plain|signin|sign-in|sign-in-entry|uid|user|userdetails|consumer|gigya|observer|login-observer)$/i;
+const paymentPart = /^(?:billing|card|checkout|credit-card|creditcard|payment)$/i;
+const passwordSelector = /(?:^|[\s_.#"'\[\]=-])(?:(?:current|new|old|user|login)[_-]?)?(?:password|passwd|passcode)(?:$|[\s_.#"'\]\-])/i;
+const paymentSelector = /(?:^|[\s_.#"'\[\]=-])(?:credit.?card|card.?number|cardholder.?name|name.?on.?card|cvv|cvc|expiry|expiration|billing|cc-(?:number|exp|exp-month|exp-year|csc|name))(?:$|[\s_.#"'\]\-])/i;
 const handleKey = (value: {kind: string; id: unknown}): string => value.kind + ':' + String(value.id);
 const contextNames = new Set(['route', 'endpoint', 'operation', 'authority', 'recipe', 'purpose']);
-const sensitivePath = (value: unknown): boolean => Array.isArray(value) && value.some(part => typeof part === 'string' && (blockedKey.test(part) || privateName.test(part)));
+interface RedactionScope {personal: boolean; payment: boolean; paymentValues: boolean}
+const publicScope: RedactionScope = {personal: false, payment: false, paymentValues: false};
+const authPage = (page: unknown): boolean => typeof page === 'string' && ['initial-proof', 'final-proof', 'post-submit', 'post-human', 'human-preparation', 'credential-preparation'].includes(page);
+const contextPart = (value: string, pattern: RegExp): boolean => value.split(/[.:/]/).some(part => pattern.test(part));
+const sensitivePath = (value: unknown, scope: RedactionScope): boolean => Array.isArray(value) && value.some(part => typeof part === 'string' &&
+    (alwaysSecretKey(part) || scope.personal && personalKey(part) || scope.payment && paymentKey(part)));
 
-/** Public calls can still carry personal fields; redact those independently of call mode. */
-function redactString(value: string, depth: number): string {
+function accountContext(value: unknown): boolean {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+    const object = value as Shape;
+    if (authPage(object.page)) return true;
+    for (const [key, item] of Object.entries(object)) {
+        if (contextNames.has(key) && typeof item === 'string' && (item === 'hilton.home' || contextPart(item, accountPart))) return true;
+        if (key === 'href' && typeof item === 'string' && /\/(?:my-account|myaccount|sign-in\.mi)(?:[/?#]|$)/i.test(item)) return true;
+        if (['document', 'node', 'root', 'tab', 'observer'].includes(key) && isHandle(item) && run?.privateHandles.has(handleKey(item))) return true;
+        if (key === 'selectors' && Array.isArray(item) && item.some(selector => typeof selector === 'string' && passwordSelector.test(selector))) return true;
+        if (key === 'observe' && accountContext(item)) return true;
+    }
+    return object.type === 'password' || ['name', 'id', 'autocomplete'].some(key => typeof object[key] === 'string' && passwordSelector.test(object[key] as string));
+}
+function paymentContext(value: unknown): boolean {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+    const object = value as Shape;
+    for (const [key, item] of Object.entries(object)) {
+        if (key === 'route' && typeof item === 'string' && contextPart(item, paymentPart)) return true;
+        if (['document', 'node', 'root', 'tab'].includes(key) && isHandle(item) && run?.paymentHandles.has(handleKey(item))) return true;
+        if (['selectors', 'fields'].includes(key) && Array.isArray(item) && item.some(selector => typeof selector === 'string' && paymentSelector.test(selector))) return true;
+        if (['name', 'id', 'autocomplete'].includes(key) && typeof item === 'string' && paymentSelector.test(item)) return true;
+        if (key === 'attributes' && Array.isArray(item) && item.some(attribute => attribute && typeof attribute === 'object' &&
+            ['name', 'id', 'autocomplete'].includes((attribute as Shape).name as string) && typeof (attribute as Shape).value === 'string' && paymentSelector.test((attribute as Shape).value as string))) return true;
+    }
+    return false;
+}
+function selectedPaymentValues(value: unknown): boolean {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+    const selectors = (value as Shape).selectors;
+    return Array.isArray(selectors) && selectors.some(selector => typeof selector === 'string' && paymentSelector.test(selector));
+}
+const scopeFor = (value: unknown, base: RedactionScope = publicScope): RedactionScope => ({
+    personal: base.personal || accountContext(value), payment: base.payment || paymentContext(value), paymentValues: base.paymentValues || selectedPaymentValues(value),
+});
+const activeScope = (): RedactionScope => ({personal: authPage(currentPage()?.kind), payment: false, paymentValues: false});
+const sensitiveLabel = (label: string, scope: RedactionScope): boolean => {
+    const words = label.trim().split(/[ \t]+/);
+    return words.some((_word, index) => {
+        const key = words.slice(index).join('');
+        return alwaysSecretKey(key) || scope.personal && personalKey(key) || scope.payment && paymentKey(key);
+    });
+};
+
+/** Redact labelled values through the same tight key predicates as objects, tuples and URLs. */
+function redactLabels(value: string, scope: RedactionScope): string {
+    const label = /\b([A-Za-z][A-Za-z0-9_.-]*(?:[ \t]+[A-Za-z][A-Za-z0-9_.-]*){0,2})\s*[:=]\s*/g;
+    let safe = '', offset = 0, match: RegExpExecArray | null;
+    while ((match = label.exec(value))) {
+        const key = match[1]!;
+        if (!sensitiveLabel(key, scope)) continue;
+        let end = value.length;
+        for (const stop of ['\n', '\r', '<']) { const found = value.indexOf(stop, label.lastIndex); if (found >= 0) end = Math.min(end, found); }
+        safe += value.slice(offset, match.index) + key + '=' + redacted;
+        offset = end; label.lastIndex = end;
+    }
+    return safe + value.slice(offset);
+}
+
+/** Strings retain public personal data; account and payment scopes add their field policy. */
+function redactString(value: string, depth: number, scope: RedactionScope): string {
     if (depth >= 32) return truncated;
     // Bodies are sometimes JSON encoded in a string. Walk their fields before applying
     // text patterns, so short passwords/member numbers cannot hide behind encoding.
     const trimmed = value.trim();
     if (/^%(?:7b|5b|22)/i.test(trimmed)) {
-        try { return encodeURIComponent(JSON.stringify(redact(JSON.parse(decodeURIComponent(trimmed)), depth + 1))); } catch { /* not an encoded JSON body */ }
+        try { return encodeURIComponent(JSON.stringify(redact(JSON.parse(decodeURIComponent(trimmed)), depth + 1, new Set(), false, scope))); } catch { /* not an encoded JSON body */ }
     }
     if (/^[\[{"]/.test(trimmed)) {
-        try { return JSON.stringify(redact(JSON.parse(trimmed), depth + 1)); } catch { /* ordinary page text */ }
+        try { return JSON.stringify(redact(JSON.parse(trimmed), depth + 1, new Set(), false, scope)); } catch { /* ordinary page text */ }
     }
     // Relative hrefs/query references need the same decoded-key policy as full URLs.
-    if (/^(?:\.{0,2}\/|[?#])[^\s<>"']*$/.test(trimmed) || /^[^\s<>"']+\?[^\s<>"']*$/.test(trimmed)) return redactUrl(trimmed, depth + 1);
+    if (/^(?:\.{0,2}\/|[?#])[^\s<>"']*$/.test(trimmed) || /^[^\s<>"']+\?[^\s<>"']*$/.test(trimmed)) return redactUrl(trimmed, depth + 1, scope);
     let safe = '', offset = 0;
     for (const match of value.matchAll(/(?:https?:)?\/\/[^\s<>"']+/gi)) {
-        safe += redactText(value.slice(offset, match.index)) + redactUrl(match[0], depth + 1);
+        safe += redactText(value.slice(offset, match.index), scope) + redactUrl(match[0], depth + 1, scope);
         offset = match.index + match[0].length;
     }
-    return safe + redactText(value.slice(offset));
+    return safe + redactText(value.slice(offset), scope);
 }
-function redactText(value: string): string {
-    return value
+function redactText(value: string, scope: RedactionScope): string {
+    let safe = redactLabels(value, scope)
         .replace(/\bBearer\s+[^\s,;"'<>]+/gi, redacted)
-        .replace(/\b[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi, redacted)
         .replace(/\beyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g, redacted)
-        .replace(/(?<![A-Za-z0-9+/_-])[A-Za-z0-9+/_-]{32,}={0,2}(?![A-Za-z0-9+/_=-])/g, redacted)
-        .replace(/(?<!\d)(?:\d[ -]?){12,18}\d(?!\d)/g, redacted)
-        // Labelled personal/secret text and header lines are not necessarily JSON.
-        .replace(/\b(password|passwd|(?:credit[ _-]?)?card(?:[ _-]?number)?|cvv|cvc|pan|cookie|set-cookie|authorization|auth|session|token|consumer|profile|user(?:name)?|digest|salt|owner|proof|ticket|credential|member(?:ship)?(?:[ _-]?(?:number|id))?|email|phone|address|account|points[ _-]?balance|(?:first|last|full|display)[ _-]?name|secret)\s*[:=]\s*(?:"[^"\n]*"|'[^'\n]*'|[^\n;,<]+)/gi, '$1=' + redacted);
+        .replace(/(?<![A-Fa-f0-9])[A-Fa-f0-9]{32,}(?![A-Fa-f0-9])/g, redacted)
+        .replace(/(?<![A-Za-z0-9+/_-])[A-Za-z0-9+/_-]{32,}={1,2}(?![A-Za-z0-9+/_=-])/g, redacted)
+        .replace(/(?<!\d)(?:\d[ -]?){12,18}\d(?!\d)/g, redacted);
+    if (scope.personal) safe = safe
+        .replace(/\b[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi, redacted);
+    return safe;
 }
-function redactUrl(value: string, depth: number): string {
+function redactUrl(value: string, depth: number, scope: RedactionScope): string {
     try {
         const relative = !/^(?:https?:)?\/\//i.test(value);
         const url = new URL(value.startsWith('//') ? 'https:' + value : value, 'https://debug.invalid');
-        if (redactText(url.hostname) !== url.hostname) return redacted;
+        if (redactText(url.hostname, scope) !== url.hostname) return redacted;
         url.username = ''; url.password = '';
         const search = new URLSearchParams();
-        for (const [key, item] of url.searchParams) search.append(redactText(key), blockedKey.test(key) ? redacted : redactString(item, depth));
+        for (const [key, item] of url.searchParams) search.append(redactText(key, scope), alwaysSecretKey(key) || scope.personal && personalKey(key) || scope.payment && paymentKey(key) ? redacted : redactString(item, depth, scope));
         url.search = search.toString();
         // Fragments can carry the same credentials as query strings.
         if (url.hash) {
             const fragment = decodeURIComponent(url.hash.slice(1));
             if (fragment.includes('=')) {
                 const parts = new URLSearchParams(fragment), safe = new URLSearchParams();
-                for (const [key, item] of parts) safe.append(redactText(key), blockedKey.test(key) ? redacted : redactString(item, depth));
+                for (const [key, item] of parts) safe.append(redactText(key, scope), alwaysSecretKey(key) || scope.personal && personalKey(key) || scope.payment && paymentKey(key) ? redacted : redactString(item, depth, scope));
                 url.hash = safe.toString();
-            } else url.hash = redactText(fragment);
+            } else url.hash = redactText(fragment, scope);
         }
         // Encoded tokens in path segments are values too; keep public paths readable.
         url.pathname = url.pathname.split('/').map(part => {
-            const safe = redactText(decodeURIComponent(part));
+            const safe = redactText(decodeURIComponent(part), scope);
             return safe === decodeURIComponent(part) ? part : encodeURIComponent(safe);
         }).join('/');
         if (relative) {
             const pathname = value.split(/[?#]/, 1)[0]!;
             const safePath = pathname.split('/').map(part => {
-                const decoded = decodeURIComponent(part), safe = redactText(decoded);
+                const decoded = decodeURIComponent(part), safe = redactText(decoded, scope);
                 return safe === decoded ? part : encodeURIComponent(safe);
             }).join('/');
             return safePath + url.search + url.hash;
@@ -214,11 +298,11 @@ function redactUrl(value: string, depth: number): string {
         return value.startsWith('//') ? url.href.slice(6) : url.href;
     } catch { return redacted; } // A malformed URL must not leak its userinfo.
 }
-function redact(value: unknown, depth = 0, seen = new Set<object>(), headers = false): unknown {
+function redact(value: unknown, depth = 0, seen = new Set<object>(), headers = false, scope: RedactionScope = publicScope): unknown {
     if (depth >= 32) return truncated;
-    if (typeof value === 'string') return redactString(value, depth);
+    if (typeof value === 'string') return redactString(value, depth, scope);
     if (typeof value === 'number' || typeof value === 'bigint') {
-        const text = String(value), safe = redactText(text);
+        const text = String(value), safe = redactText(text, scope);
         return safe === text && typeof value === 'number' ? value : safe;
     }
     if (value === null || value === undefined || typeof value === 'boolean') return value;
@@ -229,57 +313,57 @@ function redact(value: unknown, depth = 0, seen = new Set<object>(), headers = f
     try {
         if (Array.isArray(value)) {
             // Headers may be represented as [name, value] tuples.
-            if (headers && value.length === 2 && typeof value[0] === 'string' && blockedKey.test(value[0])) return [redactText(value[0]), redacted];
-            return value.map(item => redact(item, depth + 1, seen, headers));
+            if (headers && value.length === 2 && typeof value[0] === 'string' && alwaysSecretKey(value[0])) return [redactText(value[0], scope), redacted];
+            return value.map(item => redact(item, depth + 1, seen, headers, scope));
         }
         const object = value as Shape;
-        const namedSecret = ['name', 'key', 'id'].some(key => typeof object[key] === 'string' && blockedKey.test(object[key] as string));
-        const pathSecret = sensitivePath(object.path) || sensitivePath(object.responsePath);
+        const local = scopeFor(object, scope);
+        const namedSecret = ['name', 'key', 'id'].some(key => typeof object[key] === 'string' && (alwaysSecretKey(object[key] as string) || local.personal && personalKey(object[key] as string) || local.payment && paymentKey(object[key] as string)));
+        const pathSecret = sensitivePath(object.path, local) || sensitivePath(object.responsePath, local);
         const attributes = Array.isArray(object.attributes) ? object.attributes : [];
-        const privateInput = object.type === 'password' || attributes.some(item => item && typeof item === 'object' &&
-            ['type', 'name', 'id', 'autocomplete'].includes((item as Shape).name as string) && typeof (item as Shape).value === 'string' && privateSelector.test((item as Shape).value as string));
+        const privateInput = object.type === 'password' || ['name', 'id', 'autocomplete'].some(key => typeof object[key] === 'string' && passwordSelector.test(object[key] as string)) ||
+            attributes.some(item => item && typeof item === 'object' && ['type', 'name', 'id', 'autocomplete'].includes((item as Shape).name as string) &&
+                typeof (item as Shape).value === 'string' && passwordSelector.test((item as Shape).value as string));
+        const paymentInput = local.payment && (local.paymentValues || ['node', 'root'].some(key => isHandle(object[key]) && run?.paymentHandles.has(handleKey(object[key] as {kind: string; id: unknown}))) ||
+            ['name', 'id', 'autocomplete'].some(key => typeof object[key] === 'string' && paymentSelector.test(object[key] as string)) ||
+            attributes.some(item => item && typeof item === 'object' && ['name', 'id', 'autocomplete'].includes((item as Shape).name as string) &&
+                typeof (item as Shape).value === 'string' && paymentSelector.test((item as Shape).value as string)));
         const output: Shape = {};
         for (const [key, item] of Object.entries(object)) {
-            const safeKey = redactText(key);
+            const safeKey = redactText(key, local);
             // Path/value cells, name/value headers and password-input rows require
             // context: their generic `value`/`text` keys alone say nothing private.
-            output[safeKey] = blockedKey.test(key) || ((namedSecret || pathSecret || privateInput) && ['value', 'text', 'content', 'attributes', 'echo'].includes(key))
-                ? redacted : redact(item, depth + 1, seen, /headers/i.test(key));
+            output[safeKey] = alwaysSecretKey(key) || local.personal && personalKey(key) || local.payment && paymentKey(key) ||
+                ((namedSecret || pathSecret || privateInput || paymentInput) && ['value', 'text', 'content', 'attributes', 'echo'].includes(key))
+                ? redacted : redact(item, depth + 1, seen, /headers/i.test(key), local);
         }
         return output;
     } finally { seen.delete(value); }
 }
-function privateContext(value: unknown): boolean {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-    const object = value as Shape;
-    for (const [key, item] of Object.entries(object)) {
-        if (contextNames.has(key) && typeof item === 'string' && privateName.test(item)) return true;
-        if (['document', 'node', 'root', 'tab'].includes(key) && isHandle(item) && run?.privateHandles.has(handleKey(item))) return true;
-        if (key === 'selectors' && Array.isArray(item) && item.some(selector => typeof selector === 'string' && privateSelector.test(selector))) return true;
-        if (key === 'observe' && privateContext(item)) return true;
-    }
-    return object.type === 'password';
-}
 function shapeOnly(method: Method, params: unknown): boolean {
     const page = currentPage();
-    return /^(?:credentials|private|operation|network)\./.test(method) || method === 'human.wait' || privateContext(params) ||
-        !!page && !['search', 'rooms', 'pricing'].includes(page.kind);
+    return /^(?:credentials|private|operation)\./.test(method) || method === 'human.wait' || accountContext(params) ||
+        !!page && authPage(page.kind);
 }
-function rememberContext(value: unknown, privateCall: boolean): void {
+function rememberContext(value: unknown, privateCall: boolean, scope: RedactionScope): void {
     if (!run || !value || typeof value !== 'object') return;
     const object = value as Shape;
     // A document is private when its actual route is private. An account SDK read
     // on a results page does not taint that whole document's later public reads.
     if (typeof object.route === 'string') {
         for (const item of [object.document, object.tab]) if (isHandle(item)) {
-            if (privateName.test(object.route)) run.privateHandles.add(handleKey(item));
+            if (accountContext({route: object.route})) run.privateHandles.add(handleKey(item));
             else run.privateHandles.delete(handleKey(item));
+            if (paymentContext({route: object.route})) run.paymentHandles.add(handleKey(item));
+            else run.paymentHandles.delete(handleKey(item));
         }
     }
-    if (privateCall && Array.isArray(object.rows)) for (const row of object.rows) {
+    if (Array.isArray(object.rows)) for (const row of object.rows) {
         const node = row && typeof row === 'object' ? (row as Shape).node : undefined;
-        if (isHandle(node)) run.privateHandles.add(handleKey(node));
+        if (isHandle(node) && (privateCall || accountContext(row) || passwordSelector.test(JSON.stringify((row as Shape).attributes ?? [])))) run.privateHandles.add(handleKey(node));
+        if (isHandle(node) && (scope.paymentValues || paymentContext(row))) run.paymentHandles.add(handleKey(node));
     }
+    if (privateCall) for (const key of ['observer', 'result']) if (isHandle(object[key])) run.privateHandles.add(handleKey(object[key] as {kind: string; id: unknown}));
 }
 
 export const debugEnabled = (): boolean => run !== undefined;
@@ -287,7 +371,7 @@ const now = (): number => run ? Math.round(performance.now() - run.start) : 0;
 /** Oversized records keep metadata and the longest sanitized JSON preview that fits.
  * Count UTF-8 bytes including the newline; never split JSON or a Unicode character. */
 function boundedRecord(record: Shape): {record: Shape; json: string} {
-    const safe = redact(record) as Shape, json = JSON.stringify(safe);
+    const safe = redact(record, 0, new Set(), false, scopeFor(record, activeScope())) as Shape, json = JSON.stringify(safe);
     if (Buffer.byteLength(json) + 1 <= maxRecordBytes) return {record: safe, json};
     const metadata: Shape = {};
     for (const key of ['t', 'kind', 'seq', 'source', 'page', 'method', 'outcome', 'code', 'ms']) {
@@ -337,22 +421,23 @@ export function debugClient(client: OperationClient, source: string): OperationC
     if (!run) return client;
     const record = async <T>(method: Method, params: unknown, options: {timeoutMs?: number} | undefined, deadline: number | undefined, work: () => Promise<T>): Promise<T> => {
         const active = run, started = performance.now(), seq = active ? ++active.calls : 0;
-        let base: Shape | undefined, privateCall = true;
+        let base: Shape | undefined, privateCall = true, callScope = publicScope;
         try {
             const page = currentPage();
             privateCall = shapeOnly(method, params);
+            callScope = scopeFor(params, {personal: authPage(page?.kind), payment: false, paymentValues: false});
             base = {kind: 'call', seq, source, ...page ? {page: page.kind} : {}, method,
-                params: privateCall ? valueFreeShape(params) : redact(params), ...options?.timeoutMs !== undefined ? {timeoutMs: options.timeoutMs} : {},
+                params: privateCall ? valueFreeShape(params) : redact(params, 0, new Set(), false, callScope), ...options?.timeoutMs !== undefined ? {timeoutMs: options.timeoutMs} : {},
                 ...deadline !== undefined ? {endInMs: Math.max(0, deadline - Date.now())} : {}};
         } catch { /* never prevent dispatch because of logging */ }
         try {
             const value = await work();
             try {
                 if (active && run === active && base) {
-                    privateCall ||= privateContext(value);
-                    rememberContext(value, privateCall);
+                    privateCall ||= accountContext(value);
+                    rememberContext(value, privateCall, callScope);
                     if (privateCall) base.params = valueFreeShape(params);
-                    write({...base, ms: Math.round(performance.now() - started), outcome: 'ok', result: privateCall ? valueFreeShape(value) : redact(value)});
+                    write({...base, ms: Math.round(performance.now() - started), outcome: 'ok', result: privateCall ? valueFreeShape(value) : redact(value, 0, new Set(), false, scopeFor(value, callScope))});
                 }
             } catch { /* preserve the exact result, even when diagnostics fail */ }
             return value;
@@ -397,7 +482,7 @@ export function startDebug(options: {dir: string; sources: string[]; command: st
     const sources = options.sources.filter(source => enums.provider!.has(source));
     const file = path.join(ensureDebugDir(options.dir), `${sources.length ? sources.join('+') : 'hotel'}-${runStamp()}.jsonl`);
     fs.writeFileSync(file, '', {mode: 0o600, flag: 'wx'});
-    run = {start: performance.now(), file, sources, stderr: options.stderr ?? true, handles: new Map(), privateHandles: new Set(), calls: 0};
+    run = {start: performance.now(), file, sources, stderr: options.stderr ?? true, handles: new Map(), privateHandles: new Set(), paymentHandles: new Set(), calls: 0};
     write({kind: 'run', event: 'start', command: /^[a-z ]{1,20}$/.test(options.command) ? options.command : 'other', sources});
     return file;
 }
