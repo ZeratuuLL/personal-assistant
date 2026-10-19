@@ -2,6 +2,7 @@ import {safeMarriottPropertyName, safeMarriottText, validMarriottPublicPricePage
 import {marriottManagedValues, normalizeMarriottPlace, type MarriottPublicQuery} from '../../../../browser-extension/src/hotel/providers/marriott/query.js';
 import {ConnectorError} from '../../connector/client.js';
 import {actionId, normalizeText, type DocumentHandle, type MarriottBrowser, type NodeHandle, type Rows, type TabHandle} from './connector-browser.js';
+import {errorClass, traceMarriott} from './search-trace.js';
 
 /** Port of 0.3 `results-page.ts` collect/prepare and the tab adapter's
  * pagination over `marriott.catalog`, `marriott.query-echo` and
@@ -34,27 +35,42 @@ async function rangeOf(b: MarriottBrowser, document: DocumentHandle): Promise<Re
 /** 0.3 marriottPrepareResultsPage: wait for lazy cards only when a range gives
  * an expected count; scroll at most one viewport per step, then restore the top. */
 async function prepare(b: MarriottBrowser, document: DocumentHandle, until: number): Promise<void> {
-    let scrolled = 0;
+    let scrolled = 0, polls = 0, outcome = 'expired', seen: {expected?: number; cards?: number; shells?: number} = {};
+    const began = Date.now();
     while (Date.now() < until) {
+        polls++;
         const found = await rangeOf(b, document);
-        if (found === null || found === 'ambiguous') break;
+        if (found === null || found === 'ambiguous') { outcome = found === null ? 'no-range' : 'range-ambiguous'; break; }
         const expected = Number(found[2]) - Number(found[1]) + 1;
         const cards = await catalogRows(b, document, ['.property-card'], ['text', 'node']);
         const shells = cards.filter(row => row.text === '');
-        if (cards.length >= expected && shells.length === 0) break;
+        seen = {expected, cards: cards.length, shells: shells.length};
+        if (cards.length >= expected && shells.length === 0) { outcome = 'cards-ready'; break; }
         const target = shells[0]?.node ?? cards.at(-1)?.node;
         if (target) { await b.call('document.scroll', {document, node: target, authority: 'marriott.catalog', actionId: actionId(), block: 'center', guards: []}); scrolled++; }
         await b.pause(Math.min(4 * b.timing.pollMs, Math.max(1, until - Date.now())));
     }
     const first = scrolled ? (await catalogRows(b, document, ['.property-card'], ['node']))[0]?.node : undefined;
     for (let i = 0; first && i < scrolled; i++) await b.call('document.scroll', {document, node: first, authority: 'marriott.catalog', actionId: actionId(), block: 'start', guards: []});
+    // `expired` with cards below expected or shells left names the unmet lazy-card wait.
+    traceMarriott({step: 'prepare', outcome, ...seen, polls, scrolls: scrolled, ms: Date.now() - began});
 }
 /** One strict snapshot of the current results document. */
 export async function snapshotMarriottResults(b: MarriottBrowser, document: DocumentHandle, q: MarriottPublicQuery, o: ResultsReadOptions): Promise<MarriottPublicPricePage> {
+    const began = Date.now(), why = {unmet: 'none'};
+    try {
+        const page = await snapshot(b, document, q, o, why);
+        traceMarriott({step: 'snapshot', outcome: page.status, unmet: why.unmet, page: o.page, cards: page.candidateCount, priced: page.coverage.catalogPrices.priced, ms: Date.now() - began});
+        return page;
+    } catch (error) { traceMarriott({step: 'snapshot', outcome: 'error', code: errorClass(error), unmet: why.unmet, page: o.page, ms: Date.now() - began}); throw error; }
+}
+/** `why.unmet` names the last check reached (value-free); a failed check leaves its name. */
+async function snapshot(b: MarriottBrowser, document: DocumentHandle, q: MarriottPublicQuery, o: ResultsReadOptions, why: {unmet: string}): Promise<MarriottPublicPricePage> {
     const ready = readiness();
     let initialResponseStatus: number | null = null;
     const metadata = () => o.responseStatus ? {initialResponseStatus} : {};
     const fail = (status: MarriottPublicPricePage['status'], proof: MarriottDestinationProof | null = null) => empty(status, o.maxDistanceKm, proof, ready, metadata());
+    why.unmet = 'results-state';
     const state = await b.fact(document, 'marriott.results-state');
     if (state === 'denied') return fail('access-denied');
     if (state === 'challenge') return fail('challenge');
@@ -64,6 +80,7 @@ export async function snapshotMarriottResults(b: MarriottBrowser, document: Docu
         initialResponseStatus = typeof status === 'number' ? status : null;
     }
     // Destination proof: the untouched native destination echo (never a written control).
+    why.unmet = 'destination-echo';
     const echoes = await b.rows({document, authority: 'marriott.query-echo', selectors: ['input', 'button'], fields: ['echo']});
     const destinations = echoes.filter(row => row.echo?.id === 'marriott.destination');
     if (destinations.length !== 1) {
@@ -74,20 +91,24 @@ export async function snapshotMarriottResults(b: MarriottBrowser, document: Docu
     ready.destination = value.trim() === '' ? 'visible-empty' : 'visible';
     const proof: MarriottDestinationProof = value.trim() === '' ? 'missing' : !safeMarriottText(value, 160) ? 'unsafe' : normalizeMarriottPlace(value) !== normalizeMarriottPlace(q.destination) ? 'mismatch' : 'verified';
     if (proof !== 'verified') return fail('query-unverified', proof);
+    why.unmet = 'catalog-cards';
     let cards: Rows;
     try { cards = await catalogRows(b, document, ['.property-card'], ['node'], {structured: 'marriott.property'}); }
     catch (error) { if (error instanceof ConnectorError && error.code === 'unauthorized-projection') return fail('site-changed', proof); throw error; }
     // Every catalog row passed `correlated-public-query`: the stay and guest
     // echoes agree with the pinned query. No rows means it did not.
     if (!cards.length) return fail(echoes.some(row => row.echo?.id === 'marriott.dates') ? 'site-changed' : 'query-unverified', proof);
+    why.unmet = 'range-or-sort';
     const found = await rangeOf(b, document);
     const buttons = await catalogRows(b, document, ['button'], ['text', 'attributes']);
     const sorts = buttons.filter(row => row.text === 'Distance' && row.attributes?.some(a => a.name === 'aria-label' && a.value === 'Sort by options: Distance dropdown'));
     if (!found || found === 'ambiguous' || sorts.length !== 1) return fail('site-changed', proof);
     const from = Number(found[1]), to = Number(found[2]), total = Number(found[3]), pageNumber = o.page, terminal = to === total;
+    why.unmet = 'range-card-count';
     if (![from, to, total].every(Number.isSafeInteger) || from < 1 || to < from || total < to || to - from + 1 > 40 || cards.length !== to - from + 1) return fail('site-changed', proof);
     const names = new Map<string, number>();
     for (const row of buttons) if (row.text && row.text !== 'Go To Details opens in New window') names.set(normalizeText(row.text), (names.get(normalizeText(row.text)) ?? 0) + 1);
+    why.unmet = 'card-fields';
     const properties: MarriottPublicProperty[] = [], seen = new Set<string>(), failures = new Map<string, number>();
     let distanceUnknown = 0, matching = 0, boundaryCrossed = false, previousDistance = -1, firstDistanceKm: number | null = null, lastDistanceKm: number | null = null;
     for (const card of cards) {
@@ -113,12 +134,15 @@ export async function snapshotMarriottResults(b: MarriottBrowser, document: Docu
         properties.push({name: hotelName, amount, reference: amount === null ? null : reference, propertyCode: marsha, distanceKm, sourcePage: pageNumber});
     }
     properties.sort((a, b) => a.distanceKm - b.distanceKm || a.propertyCode.localeCompare(b.propertyCode));
+    why.unmet = 'page-size';
     const complete = terminal || boundaryCrossed;
     const page: MarriottPublicPricePage = {...metadata(), destinationProof: proof, ratesParsed: true, readiness: {...ready}, status: 'ready', properties,
         failures: [...failures].map(([reason, count]) => ({reason: reason as MarriottPublicPricePage['failures'][number]['reason'], count})), candidateCount: cards.length, propertyCount: cards.length,
         pagination: {from, to, total, page: pageNumber, terminal, firstDistanceKm, lastDistanceKm},
         coverage: {catalog: {hotels: total, matching, withinDistance: properties.length, distanceUnknown, extent: 'provider-pagination', stopReason: complete ? 'completed' : 'time-budget'}, catalogPrices: {priced: properties.filter(p => p.amount !== null).length}, maxDistanceKm: o.maxDistanceKm}, observedAt: Date.now()};
-    return new TextEncoder().encode(JSON.stringify(page)).length <= 128 * 1024 ? page : fail('site-changed', proof);
+    if (new TextEncoder().encode(JSON.stringify(page)).length > 128 * 1024) return fail('site-changed', proof);
+    why.unmet = 'none';
+    return page;
 }
 const shellEligible = (page: MarriottPublicPricePage) => page.status === 'query-unverified' && page.destinationProof === 'missing' && ['absent', 'visible-empty'].includes(page.readiness.destination);
 const shellCandidate = (page: MarriottPublicPricePage) => shellEligible(page) && typeof page.initialResponseStatus === 'number' && page.initialResponseStatus >= 200 && page.initialResponseStatus < 300;
@@ -127,6 +151,9 @@ export interface ResultsRead {page: MarriottPublicPricePage; document: DocumentH
  * sparse HTTP-success document, then click-only pagination. `#/N/` changes are
  * observation only; every page is reread from the tab's current document. */
 export async function readMarriottResults(b: MarriottBrowser, tab: TabHandle, document: DocumentHandle, q: MarriottPublicQuery, o: Omit<ResultsReadOptions, 'responseStatus' | 'page'> & {short: boolean; stopAtPage?: number}, deadline: number): Promise<ResultsRead> {
+    const began = Date.now();
+    // Page 1 as one page step (prepare, snapshot, any shell wait): over 20 s is marked OVER-20s.
+    const first = (outcome: string) => traceMarriott({step: 'page', page: 1, outcome, ms: Date.now() - began});
     await prepare(b, document, Math.min(deadline, Date.now() + b.timing.prepareMs));
     let page: MarriottPublicPricePage = await snapshotMarriottResults(b, document, q, {...o, responseStatus: true, page: 1}), staticShell = false;
     if (shellEligible(page)) {
@@ -136,18 +163,23 @@ export async function readMarriottResults(b: MarriottBrowser, tab: TabHandle, do
         // replace it with a ready document at the same URL. Adopt only that exact
         // ready replacement; all old-document evidence is discarded.
         const replaceable = short;
+        let polls = 0;
+        const shellDone = (outcome: string) => traceMarriott({step: 'shell-wait', outcome, name: short && !restored ? 'short' : 'ordinary', unmet: destinationHint ? (rateHint ? 'none' : 'rate-hint') : rateHint ? 'destination-hint' : 'both-hints', polls, ms: Date.now() - started});
         while (Date.now() < cutoff) {
+            polls++;
             await b.pause(Math.min(b.timing.hintPollMs, Math.max(1, cutoff - Date.now())));
             let facts;
             try { facts = (await b.call('document.probe', {document, facts: ['marriott.destination-hint', 'marriott.rate-hint']})).facts; }
             catch (error) {
-                if (!replaceable || !(error instanceof ConnectorError) || !['document-changed', 'stale-handle'].includes(error.code)) throw error;
+                if (!replaceable || !(error instanceof ConnectorError) || !['document-changed', 'stale-handle'].includes(error.code)) { shellDone('error'); throw error; }
                 const replacement = await adoptReplacement(b, tab, document, q, o.label, Math.min(deadline, Date.now() + b.timing.navigationMs));
+                shellDone(replacement ? 'replacement' : 'replacement-refused');
                 if (!replacement) throw error;
                 document = replacement;
                 await prepare(b, document, Math.min(deadline, Date.now() + b.timing.prepareMs));
                 page = {...await snapshotMarriottResults(b, document, q, {...o, responseStatus: true, page: 1}), documentRead: 'replacement'};
                 if (!validMarriottPublicPricePage(page)) throw new ConnectorError('invalid-result');
+                first(page.status);
                 return paginate(b, tab, document, page, q, o, deadline, false);
             }
             destinationHint = facts.find(f => f.id === 'marriott.destination-hint')?.value === 'true';
@@ -155,11 +187,13 @@ export async function readMarriottResults(b: MarriottBrowser, tab: TabHandle, do
             if (short && (destinationHint || rateHint) && !restored) { restored = true; cutoff = ordinary; }
             if (destinationHint && rateHint) { hinted = true; break; }
         }
+        shellDone(hinted ? 'hints-ready' : 'expired');
         const waitMs = Math.min(120000, Date.now() - started), metadata = {initialResponseStatus: page.initialResponseStatus ?? null};
         page = {...await snapshotMarriottResults(b, document, q, {...o, responseStatus: false, page: 1}), ...metadata};
         page = {...page, readiness: {...page.readiness, destinationHint, rateHint, wait: hinted ? 'hints-ready' : 'expired', waitMs, passes: 2, window: short && !restored ? 'short' : 'ordinary'}};
         staticShell = short && !restored && !hinted && shellEligible(page);
     }
+    first(staticShell ? 'static-shell' : page.status);
     return paginate(b, tab, document, page, q, o, deadline, staticShell);
 }
 /** The tab's current document when it is a different, ready results document
@@ -204,26 +238,31 @@ async function paginate(b: MarriottBrowser, tab: TabHandle, document: DocumentHa
     const pages = [page];
     let current = document, stop: 'time-budget' | 'site-changed' = 'time-budget';
     while (pages.at(-1)!.coverage.catalog.stopReason !== 'completed' && (o.stopAtPage === undefined || pages.at(-1)!.pagination.page < o.stopAtPage)) {
-        if (Date.now() + 10000 >= deadline) { stop = 'time-budget'; break; }
-        const previous = pages.at(-1)!;
+        const previous = pages.at(-1)!, number = previous.pagination.page + 1, began = Date.now();
+        let polls = 0, unmet = 'none';
+        const step = (outcome: string) => traceMarriott({step: 'page', page: number, outcome, unmet, polls, ms: Date.now() - began});
+        if (Date.now() + 10000 >= deadline) { stop = 'time-budget'; step('time-budget'); break; }
         const next = (await b.rows({document: current, authority: 'marriott.pagination', selectors: ['[aria-label="NextPage"]'], fields: ['node']}))[0]?.node;
-        if (!next) { stop = 'site-changed'; break; }
+        if (!next) { stop = 'site-changed'; unmet = 'next-control'; step('no-next'); break; }
         await b.call('public.click', {document: current, node: next, authority: 'marriott.pagination', actionId: actionId(), guards: []});
         const until = Math.min(deadline - 8500, Date.now() + b.timing.navigationMs);
         let read: MarriottPublicPricePage | null = null;
         while (Date.now() < until) {
+            polls++;
             await b.pause(b.timing.pollMs);
             const state = await b.call('tab.state', {tab});
             // A read: the connector-proven interactive document suffices; range progression decides.
-            if (!state.document || (state.ready !== 'complete' && state.ready !== 'interactive') || state.route !== 'marriott.search') continue;
+            if (!state.document || (state.ready !== 'complete' && state.ready !== 'interactive') || state.route !== 'marriott.search') { unmet = state.route !== 'marriott.search' ? 'route' : 'tab-ready'; continue; }
             current = state.document;
             try {
                 await prepare(b, current, Math.min(until, Date.now() + b.timing.prepareMs));
-                const candidate = await snapshotMarriottResults(b, current, q, {...o, responseStatus: false, page: previous.pagination.page + 1});
+                const candidate = await snapshotMarriottResults(b, current, q, {...o, responseStatus: false, page: number});
                 if (candidate.status === 'ready' && candidate.pagination.from === previous.pagination.to + 1 && candidate.pagination.total === previous.pagination.total) { read = candidate; break; }
-            } catch (error) { if (!(error instanceof ConnectorError) || !['document-changed', 'stale-handle', 'unauthorized-origin'].includes(error.code)) throw error; }
+                unmet = candidate.status === 'ready' ? 'range-advance' : 'snapshot-' + candidate.status;
+            } catch (error) { if (!(error instanceof ConnectorError) || !['document-changed', 'stale-handle', 'unauthorized-origin'].includes(error.code)) throw error; unmet = 'context-changed'; }
         }
-        if (!read) { stop = until >= deadline - 8500 ? 'time-budget' : 'site-changed'; break; }
+        if (!read) { stop = until >= deadline - 8500 ? 'time-budget' : 'site-changed'; step('not-arrived'); break; }
+        step('read');
         if (previous.pagination.lastDistanceKm !== null && read.pagination.firstDistanceKm !== null && read.pagination.firstDistanceKm < previous.pagination.lastDistanceKm) throw new ConnectorError('document-changed');
         pages.push(read);
     }

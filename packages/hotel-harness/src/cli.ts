@@ -11,6 +11,7 @@ import { hotelCredentials } from './credentials.js';
 import { hotelProvider } from './providers/index.js';
 import { ihgErrorDisplay } from './providers/ihg/errors.js';
 import { marriottErrorDisplay } from './providers/marriott/errors.js';
+import { marriottTraceLines,marriottTraceRecords } from './providers/marriott/search-trace.js';
 import { boundedInteger,comparisonTargets,expandStays,parseMaxDistance,parseOccupancy,parsePayments,validateCriteria } from './request.js';
 import { hotelJSON,renderHotels,searchHotels } from './search.js';
 import { HotelError,Sessions,validate } from './session.js';
@@ -103,7 +104,9 @@ main().catch(error => {
     const pages=pageRecords();
     // Why each provider's sign-in took its path: closed classes only (proof verdicts, veto cause, saved outcome, human code).
     const paths=pathRecords();
-    fs.writeFileSync(log, JSON.stringify({source:selectedSource, code: safe.code, step:diagnosticStep, explanation: safe.message, capturedAt: new Date().toISOString(), ...pages.length?{pages}:{}, ...paths.length?{paths}:{}}), {mode: 0o600});
+    // Where a Marriott search spent its time: closed tokens and integers only (search-trace.ts).
+    const marriottSearch=marriottTraceRecords();
+    fs.writeFileSync(log, JSON.stringify({source:selectedSource, code: safe.code, step:diagnosticStep, explanation: safe.message, capturedAt: new Date().toISOString(), ...pages.length?{pages}:{}, ...paths.length?{paths}:{}, ...marriottSearch.length?{marriottSearch}:{}}), {mode: 0o600});
   } catch { /* Preserve the original error even when diagnostics cannot be written. */ }
   let publicSuffix='';
   if(selectedSource==='marriott'&&safe.step){
@@ -127,6 +130,7 @@ main().catch(error => {
   // A page timeout step prints only through its closed grammar (page kind and phase enums).
   {const lines=pageStepLines(diagnosticStep);if(lines.length)publicSuffix=' '+lines.join('. ')+'.';}
   try{for(const line of pathLines())console.error(line);}catch{/* diagnostics only */}
+  try{for(const line of marriottTraceLines())console.error(line);}catch{/* diagnostics only */}
   console.error(`${selectedSource?hotelSourceCatalog[selectedSource].label:'Hotel'} ${safe.code}: ${safe.message}${publicSuffix}${safe.code==='DESTINATION_AMBIGUOUS'&&safe.step&&selectedSource!=='ihg'&&!safe.step.startsWith('marriott-account')&&!safe.step.startsWith('hilton-account')&&!safe.step.startsWith('connector')&&!safe.step.startsWith('page-')?' '+safe.step:''}\n${log ? `Diagnostic: ${log}` : 'Diagnostic log could not be written.'}`);
   process.exitCode = 1;
 });
