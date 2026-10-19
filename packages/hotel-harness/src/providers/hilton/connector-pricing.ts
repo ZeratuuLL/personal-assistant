@@ -22,7 +22,11 @@ type TabState = Results<'tab.state'>;
 /** B3-H: the owned tab that shows the priced document, the pause used while Chrome catches up,
  * and the pricing calls an earlier attempt for this hotel already spent from the 60-request cap.
  * The search engine always supplies it; without it no pre-fetch document read is made. */
-export interface HiltonPricingContext {tab: Handle & {kind: 'tab'}; pause: Pause; spent?: number}
+export interface HiltonPricingContext {tab: Handle & {kind: 'tab'}; pause: Pause; spent?: number;
+    /** Dispatch the independent strategy chains (cash refundable, cash non-refundable, points) together
+     * instead of one after another. Off until the connector runs one document's reads concurrently
+     * (extension-needed.md); the outcome is the sequential one either way. */
+    concurrent?: boolean}
 /** B3-H: a failed release. It is terminal: it crosses the pricing result boundary unchanged, so
  * no earlier fetch diagnostic can turn it into a retry. */
 export class HiltonReleaseFailure extends Error {
@@ -69,6 +73,8 @@ export async function hiltonConnectorPrices(op: HiltonOperation, document: Handl
     let input = rawInput;
     let phase: HiltonNativePricePhase = 'validation', requestCount = 0, cacheOrigin: HiltonNativePriceResult['cacheOrigin'] = null;
     let quotes: HiltonNativePriceQuote[] = [];
+    // The strategy chains (see `chain`): the last one whose quotes count, and the running sequential one.
+    let reached = -1, active: {phase: HiltonNativePricePhase} | undefined, sinksOf: () => HiltonNativePriceQuote[] = () => [];
     const coverage: HiltonNativePriceResult['coverage'] = [];
     const reasons: HiltonNativePriceReason[] = ['response-metadata', 'malformed-json', 'malformed-envelope', 'graphql-errors', 'property-echo'];
     const structuralReasons: HiltonNativePriceReason[] = ['shop-avail-missing', 'shop-avail-type', 'currency-missing', 'currency-mismatch', 'room-types-missing', 'room-types-type', 'room-types-count', 'room-type-mismatch', 'room-rates-type'];
@@ -106,23 +112,30 @@ export async function hiltonConnectorPrices(op: HiltonOperation, document: Handl
     // Heading evidence uses the registered page facts; a rate-limit heading without a
     // following 429 is not detected (accepted, P-H-1 disposition).
     // B3-H: the metadata observation is released once its facts are read; a release failure stops.
-    // B3-H live: the guest-metadata state the last metadata read showed (null: not read).
-    let metadataUsable: boolean | null = null;
-    const refusal = async (): Promise<HiltonNativePriceStatus | null> => {
+    // B3-H live: each read also returns the guest-metadata state it showed (null: not read), so
+    // concurrent strategy chains never see each other's state.
+    const refusal = async (): Promise<{found: HiltonNativePriceStatus | null; metadataUsable: boolean | null}> => {
         let read: Observation;
-        metadataUsable = null;
         try { read = await op.call('sdk.read', {document, operation: 'hilton.native-metadata', salt}, {timeoutMs: Math.max(1, Math.min(11500, deadline - Date.now()))}); }
-        catch { return null; }
+        catch { return {found: null, metadataUsable: null}; }
         const value = (id: string) => read.facts.find(f => f.id === id)?.value;
-        metadataUsable = value('metadata.envelope') === 'valid' && value('metadata.token-kind') === 'user' && value('metadata.corporate') === 'false' && value('metadata.guest-valid') === 'true';
+        const metadataUsable = value('metadata.envelope') === 'valid' && value('metadata.token-kind') === 'user' && value('metadata.corporate') === 'false' && value('metadata.guest-valid') === 'true';
         const found = value('page.refusal') === 'true' ? 'access-denied' : value('page.challenge') === 'true' ? 'challenge' : null;
         await releaseResult(op, read.result);
-        return found;
+        return {found, metadataUsable};
     };
     const continuity = async () => {
-        const found = await refusal();
+        const {found} = await refusal();
         if (found) fail(found);
     };
+    /** One strategy chain: its index in the sequential order, its own phase and fetch trace. */
+    type Branch = {index: number; phase: HiltonNativePricePhase; trace: HiltonPricingTrace};
+    const concurrent = context?.concurrent === true;
+    /** A later chain stopped because an earlier one already failed; never the reported outcome. */
+    const halted = {halted: true};
+    let haltAt = Infinity;
+    // Concurrent chains: the first pricing fetch on this document selects its cache id alone.
+    let opened = false, opening: Promise<void> | undefined;
     const failureOf = (error: unknown): never => {
         if (obj(error)?.nativePriceFailure) throw error;
         const codeOf = error instanceof ConnectorError ? error.code : 'internal-error';
@@ -136,7 +149,17 @@ export async function hiltonConnectorPrices(op: HiltonOperation, document: Handl
         phase = 'session';
         // B3-H live: pricing fetches on this document that returned.
         let returned = 0;
-        const request = async (kind: 'availability' | 'rooms' | 'payment', variables: Record<string, unknown>): Promise<Record<string, any>> => {
+        const request = async (b: Branch, kind: 'availability' | 'rooms' | 'payment', variables: Record<string, unknown>): Promise<Record<string, any>> => {
+            if (b.index > haltAt) throw halted;
+            let opener: (() => void) | undefined;
+            if (concurrent && !opened) {
+                if (opening) while (!opened) await opening;
+                else { let open!: () => void; opening = new Promise<void>(resolve => { open = resolve; }); opener = () => { opened = true; open(); }; }
+            }
+            try { return await dispatch(b, kind, variables); } finally { opener?.(); }
+        };
+        const dispatch = async (b: Branch, kind: 'availability' | 'rooms' | 'payment', variables: Record<string, unknown>): Promise<Record<string, any>> => {
+            const trace = b.trace;
             // The cap counts every pricing call this hotel made, including an earlier attempt's.
             if (requestCount + (context?.spent ?? 0) >= hiltonPriceRequestCap || Date.now() >= deadline) fail('timeout');
             // B3-H: inside this request's 15 s allowance, read the pinned document until Chrome
@@ -154,7 +177,7 @@ export async function hiltonConnectorPrices(op: HiltonOperation, document: Handl
             } catch (error) {
                 if (error instanceof ConnectorError && error.code === 'cancelled') throw error;
                 if (trace) { trace.at = 'fetch-' + kind; trace.code = error instanceof ConnectorError ? error.code : 'internal-error'; delete trace.seen; }
-                const found = await refusal();
+                const {found, metadataUsable} = await refusal();
                 if (found) fail(found);
                 if (trace && sent && trace.code === 'unauthorized-endpoint') trace.seen = {fetch: returned === 0 ? 'first-fetch' : 'after-fetch', ...metadataUsable === null ? {} : {metadata: metadataUsable ? 'metadata-ok' : 'metadata-unusable'}};
                 return failureOf(error);
@@ -259,7 +282,7 @@ export async function hiltonConnectorPrices(op: HiltonOperation, document: Handl
                 return false;
             return v.nonRefundable === false && v.isAfterCxlDeadline === false ? true : null;
         };
-        const payment = async (selection: Selection, award: boolean) => request('payment', { arrivalDate: input.checkIn, departureDate: input.checkOut, ctyhocn: input.ctyhocn, language: 'en', specialRates: specialRates(award), selectedRoomRateCodes: [tuple(selection, true)], numAdults: selection.adults, numRooms: 1, isAddOnsQtySelectorEnabled: false, displayInCurrencyCode: input.currency });
+        const payment = async (b: Branch, selection: Selection, award: boolean) => request(b, 'payment', { arrivalDate: input.checkIn, departureDate: input.checkOut, ctyhocn: input.ctyhocn, language: 'en', specialRates: specialRates(award), selectedRoomRateCodes: [tuple(selection, true)], numAdults: selection.adults, numRooms: 1, isAddOnsQtySelectorEnabled: false, displayInCurrencyCode: input.currency });
         const rejectStrategy = (strategy: HiltonNativePriceStrategy, validationReason: HiltonNativeValidationReason, validationEvidence?: HiltonNativeValidationEvidence): null => {
             const entry = coverage.find(c => c.strategy === strategy);
             if (entry) {
@@ -467,14 +490,14 @@ export async function hiltonConnectorPrices(op: HiltonOperation, document: Handl
                 return rejected('payment-amounts');
             return { ...selection, ratePlanCode: pam.ratePlanCode, pamIncrementIndex: index, expectedPoints: increments[index].totalCostPoints };
         };
-        const optionalPayment = async (selection: Selection, strategy: 'points' | 'cash_points'): Promise<Record<string, any> | null> => {
-            phase = strategy === 'points' ? 'payment-totals' : 'mixed-totals';
+        const optionalPayment = async (b: Branch, selection: Selection, strategy: 'points' | 'cash_points'): Promise<Record<string, any> | null> => {
+            b.phase = strategy === 'points' ? 'payment-totals' : 'mixed-totals';
             try {
-                return await payment(selection, true);
+                return await payment(b, selection, true);
             }
             catch (error) {
                 const failure = obj(error), reason = failure?.nativePriceReason;
-                if (failure?.nativePriceFailure !== 'query-unverified' || !reasons.includes(reason) || quotes.length === 0)
+                if (failure?.nativePriceFailure !== 'query-unverified' || !reasons.includes(reason) || await quotesThrough(b.index) === 0)
                     throw error;
                 await continuity();
                 clear(strategy);
@@ -491,15 +514,16 @@ export async function hiltonConnectorPrices(op: HiltonOperation, document: Handl
         // same non-award availability and room-rate requests on this document, so they share
         // one set of responses (`reads`); `tried` stays per strategy and holds room/rate
         // keys whose final payment guarantee already rejected an unknown candidate.
+        // The reads are kept as promises, so concurrent cash chains share one in-flight request.
         type Memo = {
-            reads: {shop?: Record<string, any>; rates: Map<string, Record<string, any>>};
+            reads: {shop?: Promise<Record<string, any>>; rates: Map<string, Promise<Record<string, any>>>};
             tried: Set<string>;
         };
         const cashReads: Memo['reads'] = {rates: new Map()};
         const candidateKey = (roomTypeCode: string, ratePlanCode: string) => JSON.stringify([roomTypeCode, ratePlanCode]);
         const maxCashPaymentAttempts = 3;
         // `exhausted` means every fit room type in the native response was examined.
-        const run = async (strategy: HiltonNativePriceStrategy, memo?: Memo): Promise<{
+        const run = async (b: Branch, strategy: HiltonNativePriceStrategy, memo?: Memo): Promise<{
             selection: Selection;
             hotel: Record<string, any>;
         } | {
@@ -507,12 +531,15 @@ export async function hiltonConnectorPrices(op: HiltonOperation, document: Handl
         }> => {
             const award = strategy === 'points';
             const base = variables(award);
-            let availability = memo?.reads.shop;
-            if (!availability) {
-                phase = 'shop-availability';
-                availability = await request('availability', { ...base, currentlySelectedRoomTypeCode: null, currentlySelectedRatePlanCode: null, roomTypeSortInput: [] });
+            let availability: Record<string, any>;
+            if (memo?.reads.shop)
+                availability = await memo.reads.shop;
+            else {
+                b.phase = 'shop-availability';
+                const read = request(b, 'availability', { ...base, currentlySelectedRoomTypeCode: null, currentlySelectedRatePlanCode: null, roomTypeSortInput: [] });
                 if (memo)
-                    memo.reads.shop = availability;
+                    memo.reads.shop = read;
+                availability = await read;
             }
             const availabilityShape = shopShape(availability.shopAvail, true), available = availabilityShape.shop;
             if (available.roomTypes.length === 0)
@@ -532,11 +559,15 @@ export async function hiltonConnectorPrices(op: HiltonOperation, document: Handl
             let chosen: Record<string, any> | undefined, rate: Record<string, any> | undefined, r: Record<string, any> | undefined;
             for (let attempt = 0; attempt < attempts && !rate; attempt++) {
                 chosen = fit[attempt]!;
-                let hotel = memo?.reads.rates.get(chosen.roomTypeCode);
-                if (!hotel) {
-                    phase = 'room-rates';
-                    hotel = await request('rooms', { ...base, selectedRoomTypeCode: chosen.roomTypeCode, ratePlanDescEnhance: true });
-                    memo?.reads.rates.set(chosen.roomTypeCode, hotel);
+                let hotel: Record<string, any>;
+                const memoized = memo?.reads.rates.get(chosen.roomTypeCode);
+                if (memoized)
+                    hotel = await memoized;
+                else {
+                    b.phase = 'room-rates';
+                    const read = request(b, 'rooms', { ...base, selectedRoomTypeCode: chosen.roomTypeCode, ratePlanDescEnhance: true });
+                    memo?.reads.rates.set(chosen.roomTypeCode, read);
+                    hotel = await read;
                 }
                 const avail = shopShape(hotel.shopAvail).shop;
                 if (avail.roomTypes.length !== 1)
@@ -574,15 +605,27 @@ export async function hiltonConnectorPrices(op: HiltonOperation, document: Handl
             if (!rate)
                 return { exhausted: attempts === fit.length };
             const selection: Selection = { roomTypeCode: chosen!.roomTypeCode, ratePlanCode: rate.ratePlanCode, roomTypeName: chosen!.roomTypeName, ratePlanName: rate.ratePlan.ratePlanName, adults: occupancy.adults, childAges: [], pamIncrementIndex: null, candidateRefundable: refundable(rate.guarantee), awardPoints: award && int(rate.totalCostPoints, 1) ? rate.totalCostPoints : null, redemptionType: award ? publicText(rate.ratePlan?.redemptionType, 96) : null, expectedPoints: null, ...award ? retailProvenance(r!, chosen!.roomTypeCode) : { retailCodes: [], retailOverflow: false } };
-            phase = 'payment-totals';
-            return { selection, hotel: await payment(selection, award) };
+            b.phase = 'payment-totals';
+            return { selection, hotel: await payment(b, selection, award) };
         };
-        for (const strategy of ['cash-refundable', 'cash-nonrefundable', 'points'] as const) {
+        const order = ['cash-refundable', 'cash-nonrefundable', 'points'] as const;
+        // Quotes per chain, joined in the sequential order; `reached` is the last chain whose
+        // quotes (and coverage) the outcome keeps.
+        const sinks: HiltonNativePriceQuote[][] = order.map(() => []);
+        const runs: Promise<void>[] = [];
+        sinksOf = () => sinks.slice(0, reached + 1).flat();
+        /** The quotes the sequential order would hold here: every earlier chain's and this one's so far. */
+        const quotesThrough = async (index: number): Promise<number> => {
+            if ((await Promise.allSettled(runs.slice(0, index))).some(r => r.status === 'rejected')) throw halted;
+            return sinks.slice(0, index + 1).reduce((n, sink) => n + sink.length, 0);
+        };
+        const chain = async (b: Branch, strategy: typeof order[number]): Promise<void> => {
+            const quotes = sinks[b.index]!;
             if (strategy === 'points' ? !input.payments.some(p => p === 'points' || p === 'cash_points') : !input.payments.includes('cash'))
-                continue;
+                return;
             const memo: Memo | undefined = strategy !== 'points' ? { reads: cashReads, tried: new Set() } : undefined;
             const c = coverage.find(c => c.strategy === strategy);
-            let completed = await run(strategy, memo);
+            let completed = await run(b, strategy, memo);
             // Unexamined fit room types leave the strategy unverified, never unavailable.
             if (!('selection' in completed)) {
                 if (completed.exhausted) {
@@ -594,7 +637,7 @@ export async function hiltonConnectorPrices(op: HiltonOperation, document: Handl
                             mixed.status = 'unavailable';
                     }
                 }
-                continue;
+                return;
             }
             let quote = normalize(completed.hotel, completed.selection, strategy);
             // A one-room cash candidate of unknown refundability that its final payment
@@ -603,7 +646,7 @@ export async function hiltonConnectorPrices(op: HiltonOperation, document: Handl
             // needs the final guarantee to prove the requested refundability.
             for (let payments = 1; memo && !quote && payments < maxCashPaymentAttempts && c?.validationReason === 'cancellation' && completed.selection.candidateRefundable === null; payments++) {
                 memo.tried.add(candidateKey(completed.selection.roomTypeCode, completed.selection.ratePlanCode));
-                const next = await run(strategy, memo);
+                const next = await run(b, strategy, memo);
                 if (!('selection' in next))
                     break;
                 completed = next;
@@ -615,13 +658,13 @@ export async function hiltonConnectorPrices(op: HiltonOperation, document: Handl
                 c.status = 'quoted';
             }
             if (strategy !== 'points')
-                continue;
+                return;
             if (!quote && input.payments.includes('points')) {
                 const corrected = prepare(completed.hotel, completed.selection, 'points');
                 if (corrected) {
-                    const hotel = await optionalPayment(corrected, 'points');
+                    const hotel = await optionalPayment(b, corrected, 'points');
                     if (!hotel)
-                        break;
+                        return;
                     clear('points');
                     const q = normalize(hotel, corrected, 'points');
                     if (q) {
@@ -635,10 +678,10 @@ export async function hiltonConnectorPrices(op: HiltonOperation, document: Handl
                 // unquoted. A corrective response never replaces this candidate source.
                 const mixed = prepare(completed.hotel, completed.selection, 'cash_points');
                 if (!mixed)
-                    continue;
-                const hotel = await optionalPayment(mixed, 'cash_points');
+                    return;
+                const hotel = await optionalPayment(b, mixed, 'cash_points');
                 if (!hotel)
-                    break;
+                    return;
                 clear('cash_points');
                 const q = normalize(hotel, mixed, 'cash_points');
                 if (q) {
@@ -646,13 +689,44 @@ export async function hiltonConnectorPrices(op: HiltonOperation, document: Handl
                     coverage.find(c => c.strategy === 'cash_points')!.status = 'quoted';
                 }
             }
+        };
+        if (!concurrent) {
+            // One chain after another; each starts in the phase the previous one left.
+            for (const [index, strategy] of order.entries()) {
+                const b: Branch = {index, phase, trace: trace ?? {}};
+                reached = index; active = b;
+                const work = chain(b, strategy);
+                runs.push(work);
+                await work;
+                phase = b.phase;
+            }
+            active = undefined;
+        } else {
+            const branches = order.map((_, index): Branch => ({index, phase, trace: {}}));
+            for (const [index, strategy] of order.entries())
+                runs.push(chain(branches[index]!, strategy).catch(error => { haltAt = Math.min(haltAt, index); throw error; }));
+            const settled = await Promise.allSettled(runs);
+            const failed = settled.findIndex(r => r.status === 'rejected');
+            const last = failed >= 0 ? failed : order.length - 1;
+            // The outcome is the sequential one: the first failing chain, with its own phase and
+            // trace; a later chain's quotes and coverage are not kept (its requests were sent).
+            reached = last;
+            phase = branches[last]!.phase;
+            if (trace) Object.assign(trace, branches[last]!.trace);
+            const owned: HiltonNativePriceStrategy[][] = [['cash-refundable'], ['cash-nonrefundable'], ['points', 'cash_points']];
+            for (const c of coverage) if (owned.findIndex(group => group.includes(c.strategy)) > last) { c.status = 'unverified'; delete c.reason; delete c.validationReason; delete c.validationEvidence; }
+            if (failed >= 0) throw (settled[failed] as PromiseRejectedResult).reason;
         }
+        quotes = sinksOf();
         await continuity();
         phase = 'completed';
         return finish(quotes.length === 0 ? (coverage.every(c => c.status === 'unavailable') ? 'unavailable' : 'partial') : coverage.every(c => c.status === 'quoted') && !input.payments.includes('cash_points') ? 'complete' : 'partial');
     }
     catch (error) {
         if (error instanceof ConnectorError && error.code === 'cancelled' || error instanceof HiltonReleaseFailure) throw error;
+        // A failure inside a strategy chain reports that chain's phase and keeps its quotes in order.
+        if (active) phase = active.phase;
+        quotes = sinksOf();
         const status = obj(error)?.nativePriceFailure;
         const allowed: HiltonNativePriceStatus[] = ['config-unsupported', 'session-required', 'account-changed', 'access-denied', 'rate-limited', 'challenge', 'site-changed', 'timeout', 'network-error', 'query-unverified', 'oversized'];
         const safeStatus = allowed.includes(status) ? status as HiltonNativePriceStatus : 'site-changed';

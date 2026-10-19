@@ -22,7 +22,19 @@ export interface HiltonSearchOptions {
     budgetMs?: number; /** Per-document cap on waiting for the rooms pricing configuration (default 15 s). */ roomsConfigurationMs?: number; /** Configuration-readiness poll pause (0.3: 750 ms). */ pause?: (ms: number, signal: AbortSignal) => Promise<void>;
     /** Receives the value-free step suffix of a booking or pricing failure, and where rooms work stood when the operation stopped. */
     diagnostic?: HiltonSearchDiagnostic;
+    /** Hotels priced at once, each in its own owned tab (1–3, default `hiltonPricingLanes`). */
+    lanes?: number;
+    /** Dispatch a hotel's independent strategy chains together (default `hiltonConcurrentReads`). */
+    concurrentReads?: boolean;
 }
+/** The connector runs one operation's commands in order, one at a time (session contract 5a), and
+ * one document's reads one at a time (the per-tab fence and the pricing slot). Lanes or concurrent
+ * reads would only queue there and spend the short per-read allowances, so both stay off until the
+ * extension change in extension-needed.md ships; then lanes go to 3 and reads to true. */
+export const hiltonPricingLanes = 1, hiltonConcurrentReads = false;
+/** At most this many Hilton pricing reads in flight across all lanes. The connector keeps its own
+ * >=100 ms spacing between dispatches (scheduler.beforeRequest, reserved at the actual grant). */
+export const hiltonReadsInFlight = 3;
 /** Where booking or pricing work stood at the moment the operation's signal aborted (counts and enums only). */
 export interface HiltonStopLocation {phase: 'booking' | 'pricing'; hotel: number; retries: number; reads: number; at?: 'rooms-configuration' | 'state'}
 export interface HiltonSearchDiagnostic {step?: string; stopped?: HiltonStopLocation}
@@ -63,33 +75,72 @@ const catalogError = (code: string): {status: HiltonCatalog['status']; failure: 
     code === 'unauthorized-endpoint' ? {status: 'site-changed', failure: 'environment-contract'} : code === 'oversized' || code === 'redirect-refused' ? {status: 'site-changed', failure: 'response-contract'} :
     ['document-changed', 'stale-handle'].includes(code) ? {status: 'site-changed', failure: 'document-continuity'} : {status: 'site-changed', failure: 'driver-contract'};
 
+type Tab = Awaited<ReturnType<typeof tabCreate>>['tab'];
+/** One hotel's booking and pricing work: where it stands, for its diagnostic step and stop location. */
+interface HotelWork {number: number; retries: number; trace: HiltonPricingTrace; settled: string; at?: HiltonStopLocation['at']; phase?: 'booking' | 'pricing'}
+type HotelOutcome = {work: HotelWork} & ({kind: 'no-room'} | {kind: 'error'; error: unknown} | {kind: 'priced'; prices: Awaited<ReturnType<typeof hiltonConnectorPrices>>; slotRefused: boolean});
+/** At most `limit` holders at once; a stop wakes every waiter, which then refuses. */
+function readGate(limit: number) {
+    let active = 0;
+    const waiting: (() => void)[] = [];
+    return async (signal: AbortSignal): Promise<() => void> => {
+        while (active >= limit) {
+            if (signal.aborted) throw new ConnectorError('cancelled');
+            await new Promise<void>(resolve => { waiting.push(resolve); signal.addEventListener('abort', () => resolve(), {once: true}); });
+        }
+        if (signal.aborted) throw new ConnectorError('cancelled');
+        active++;
+        let released = false;
+        return () => { if (released) return; released = true; active--; waiting.shift()?.(); };
+    };
+}
+
 /** Hilton catalog, distance selection and per-property pricing through the connector.
  * Account proofs belong to HotelRecoveryPolicy (before and after this work). */
 export async function searchHiltonPrices(operation: HiltonOperation, req: HiltonPriceRequest, options: HiltonSearchOptions = {}): Promise<HiltonPriceResult> {
     // D1 diagnostics: the failing property, the reads so far, where it failed and the tab state after.
     let reads = 0, hotelNumber = 0, retries = 0, settled = '';
     const trace: HiltonPricingTrace = {};
+    const lanes = Math.max(1, Math.min(hiltonReadsInFlight, Math.floor(options.lanes ?? hiltonPricingLanes)));
+    const concurrentReads = options.concurrentReads ?? hiltonConcurrentReads;
+    // Only concurrent work needs the in-flight cap; sequential pricing has one read at a time.
+    const gate = lanes > 1 || concurrentReads ? readGate(hiltonReadsInFlight) : undefined;
     const op: HiltonOperation = {
-        call: ((method: Method, params: never, callOptions?: {timeoutMs?: number}) => { if (method === 'sdk.read' || method === 'fetch.read') reads++; return operation.call(method, params, callOptions); }) as HiltonOperation['call'],
+        call: ((method: Method, params: never, callOptions?: {timeoutMs?: number}) => {
+            if (method === 'sdk.read' || method === 'fetch.read') reads++;
+            if (!gate || method !== 'fetch.read') return operation.call(method, params, callOptions);
+            return gate(operation.signal).then(release => operation.call(method, params, callOptions).finally(release));
+        }) as HiltonOperation['call'],
         remaining: () => operation.remaining(), get signal() { return operation.signal; }, get deadline() { return operation.deadline; }, reference: operation.reference,
     };
     if (!validHiltonPriceRequest(req)) return emptyPriceResult(req, 'site-changed');
     const deadline = Date.now() + Math.min(options.budgetMs ?? 240000, op.remaining()), within = () => Math.max(1, deadline - Date.now());
     let phase: HiltonPriceResult['phase'] = 'initialization', result = emptyPriceResult(req, 'site-changed');
-    let tab: Awaited<ReturnType<typeof tabCreate>>['tab'] | undefined;
+    // The catalog tab (lane 0 prices in it) and every tab this search opened, all closed at the end.
+    let tab: Tab | undefined;
+    const tabs: Tab[] = [];
     const pause = options.pause ?? delay;
     // A fresh observation salt for this search's reads, never from disk; digests are unused.
     const salt = randomBytes(32).toString('hex');
     let progress: HiltonPriceResult['catalogProgress'] = null, failure: HiltonCatalogFailureReason | null = null;
     // B2-C: rooms work records where it stands; a stop freezes that location before any refusal can replace it.
+    // With lanes, the earliest running hotel is the one a stop reports (else the latest started).
     let at: HiltonStopLocation['at'];
-    const stopped = () => { if (options.diagnostic && (phase === 'booking' || phase === 'pricing')) options.diagnostic.stopped = {phase, hotel: hotelNumber, retries, reads, ...at ? {at} : {}}; };
+    const running = new Map<number, HotelWork>();
+    let latest: HotelWork | undefined;
+    const stopped = () => {
+        if (!options.diagnostic) return;
+        const work = running.size ? running.get(Math.min(...running.keys())) : latest;
+        if (work?.phase) options.diagnostic.stopped = {phase: work.phase, hotel: work.number, retries: work.retries, reads, ...work.at ? {at: work.at} : {}};
+        else if (phase === 'booking' || phase === 'pricing') options.diagnostic.stopped = {phase, hotel: hotelNumber, retries, reads, ...at ? {at} : {}};
+    };
     op.signal.addEventListener('abort', stopped, {once: true});
     try {
         phase = 'catalog';
         const searchURL = hiltonSearchURL(req.query.destination);
         const created = await tabCreate(op, 'hilton.search', searchURL);
         tab = created.tab;
+        tabs.push(tab);
         const ready = await tabReady(op, tab, 'interactive');
         if (!ready.document) throw new ConnectorError('document-changed');
         // Hilton initializes __ENV after the document is ready: poll the registered configuration facts (0.3: up to 45 s).
@@ -131,105 +182,157 @@ export async function searchHiltonPrices(operation: HiltonOperation, req: Hilton
             const ledger = new ScanLedger();
             let slowestHotelMs = 0;
             const roomFor = () => within() >= hotelReadyCapMs + Math.max(hotelMinimumMs, Math.ceil(slowestHotelMs * 1.5));
-            for (let hotelIndex = 0; hotelIndex < selected.length; hotelIndex++) {
-                const hotel = selected[hotelIndex]!;
-                hotelNumber = hotelIndex + 1; retries = 0; delete trace.at; delete trace.code; delete trace.seen; settled = '';
-                if (!roomFor()) { result.status = 'partial'; result.scan.attempts = ledger.coverage('time-budget'); break; }
-                const hotelStarted = Date.now();
-                // B3-H: valid prices are kept on exact-document evidence (a bounded ready/same probe of the
-                // priced document), whatever Chrome reports about loading. A replaced document gets the one
-                // existing fresh-document retry, which discards that attempt's prices.
-                // Every call is capped by the time left in the search; an expired search fails closed.
-                const left = (cap: number) => { const remaining = deadline - Date.now(); if (remaining <= 0) throw new ConnectorError('timeout'); return Math.min(cap, remaining); };
-                type Attempt = {page: Awaited<ReturnType<typeof tabReady>> & {document: NonNullable<Awaited<ReturnType<typeof tabReady>>['document']>}; prices: Awaited<ReturnType<typeof hiltonConnectorPrices>>; check: PinnedDocumentCheck};
-                const priceOnce = async (previous?: Attempt): Promise<Attempt> => {
-                    phase = 'booking';
-                    await op.call('tab.navigate', {tab: tab!, route: 'hilton.rooms', href: hiltonBookingURL(hotel.code, req.query), actionId: randomHex()}, {timeoutMs: left(15000)});
-                    const page = await op.call('tab.wait', {tab: tab!, ready: 'interactive'}, {timeoutMs: left(30000)});
-                    if (!page.document) throw new ConnectorError('document-changed');
-                    phase = 'pricing';
-                    // The retry prices only a genuinely new document.
-                    if (previous && page.document.id === previous.page.document.id) { trace.at = 'state'; trace.code = 'document-changed'; throw new ConnectorError('document-changed'); }
-                    // Hilton initializes __ENV after the document is ready: this document's pricing profile must be
-                    // published before its first pricing fetch. Read-only, capped, inside the search deadline.
-                    at = 'rooms-configuration';
-                    try {
-                        const end = Date.now() + left(options.roomsConfigurationMs ?? 15000);
-                        for (;;) {
-                            if (Date.now() >= end) throw new ConnectorError('timeout');
-                            const config = await op.call('sdk.read', {document: page.document, operation: 'hilton.configuration', salt}, {timeoutMs: Math.max(1, Math.min(2500, end - Date.now()))});
-                            const pricing = config.facts.find(f => f.id === 'config.profile-pricing')?.value === 'true';
-                            await releaseResult(op, config.result);
-                            if (Date.now() > end) throw new ConnectorError('timeout');
-                            if (pricing) break;
-                            await pause(Math.min(roomsConfigurationPollMs, end - Date.now()), op.signal);
-                        }
-                        left(1);
-                    } catch (error) { trace.at = 'rooms-configuration'; trace.code = error instanceof ConnectorError ? error.code : 'internal-error'; throw error; }
-                    at = undefined;
-                    const {destination: _destination, ...query} = req.query;
-                    const prices = await hiltonConnectorPrices(op, page.document, salt, {...query, ctyhocn: hotel.code, timeoutMs: left(Math.max(1, within() - hotelReadyCapMs))}, trace, {tab: tab!, pause, spent: previous?.prices.requestCount});
-                    let check: PinnedDocumentCheck;
-                    at = 'state';
-                    try {
-                        if (!fatal[prices.status]) check = await probePinnedDocument(op, tab!, page.document, Date.now() + left(hotelReadyCapMs), pause);
-                        else if (prices.status === 'site-changed' && ['document-changed', 'unauthorized-origin'].includes(trace.code ?? '')) {
-                            // No price to validate. A continuity or origin refusal retries only when one bounded
-                            // state read of the owned tab shows a different document on the rooms route. The final
-                            // classification decides: access denial, challenge, rate limiting or any other terminal
-                            // outcome found after the refusal is never retried.
-                            const state = await op.call('tab.state', {tab: tab!}, {timeoutMs: left(2500)});
-                            check = state.document && state.document.id !== page.document.id && state.route === 'hilton.rooms' ? {ok: false, reason: 'different', state} : {ok: true, state};
-                        } else check = {ok: true};
-                    } catch (error) { trace.at = 'state'; trace.code = error instanceof ConnectorError ? error.code : 'internal-error'; throw error; }
-                    at = undefined;
+            // Every call is capped by the time left in the search; an expired search fails closed.
+            const left = (cap: number) => { const remaining = deadline - Date.now(); if (remaining <= 0) throw new ConnectorError('timeout'); return Math.min(cap, remaining); };
+            // The first hotel (in distance order) whose outcome ends the scan. A later hotel already
+            // running sends nothing more and its outcome is dropped, as if it had never started.
+            let haltAt = Infinity;
+            const hotelOp = (index: number): HiltonOperation => ({
+                call: ((method: Method, params: never, callOptions?: {timeoutMs?: number}) => index > haltAt ? Promise.reject(new ConnectorError('cancelled')) : op.call(method, params, callOptions)) as HiltonOperation['call'],
+                remaining: () => op.remaining(), get signal() { return op.signal; }, get deadline() { return op.deadline; }, reference: op.reference,
+            });
+            type Attempt = {page: Awaited<ReturnType<typeof tabReady>> & {document: NonNullable<Awaited<ReturnType<typeof tabReady>>['document']>}; prices: Awaited<ReturnType<typeof hiltonConnectorPrices>>; check: PinnedDocumentCheck};
+            // B3-H: valid prices are kept on exact-document evidence (a bounded ready/same probe of the
+            // priced document), whatever Chrome reports about loading. A replaced document gets the one
+            // existing fresh-document retry, which discards that attempt's prices.
+            const priceOnce = async (hop: HiltonOperation, work: HotelWork, lane: {tab?: Tab}, hotel: typeof selected[number], previous?: Attempt): Promise<Attempt> => {
+                work.phase = 'booking';
+                const href = hiltonBookingURL(hotel.code, req.query);
+                // A lane's first hotel opens the lane's own tab directly on its rooms page.
+                if (lane.tab) await hop.call('tab.navigate', {tab: lane.tab, route: 'hilton.rooms', href, actionId: randomHex()}, {timeoutMs: left(15000)});
+                else { const opened = await hop.call('tab.create', {route: 'hilton.rooms', href, intentId: randomHex()}, {timeoutMs: left(15000)}); lane.tab = opened.tab; tabs.push(opened.tab); }
+                const laneTab = lane.tab;
+                const page = await hop.call('tab.wait', {tab: laneTab, ready: 'interactive'}, {timeoutMs: left(30000)});
+                if (!page.document) throw new ConnectorError('document-changed');
+                work.phase = 'pricing';
+                // The retry prices only a genuinely new document.
+                if (previous && page.document.id === previous.page.document.id) { work.trace.at = 'state'; work.trace.code = 'document-changed'; throw new ConnectorError('document-changed'); }
+                // Hilton initializes __ENV after the document is ready: this document's pricing profile must be
+                // published before its first pricing fetch. Read-only, capped, inside the search deadline.
+                work.at = 'rooms-configuration';
+                try {
+                    const end = Date.now() + left(options.roomsConfigurationMs ?? 15000);
+                    for (;;) {
+                        if (Date.now() >= end) throw new ConnectorError('timeout');
+                        const config = await hop.call('sdk.read', {document: page.document, operation: 'hilton.configuration', salt}, {timeoutMs: Math.max(1, Math.min(2500, end - Date.now()))});
+                        const pricing = config.facts.find(f => f.id === 'config.profile-pricing')?.value === 'true';
+                        await releaseResult(hop, config.result);
+                        if (Date.now() > end) throw new ConnectorError('timeout');
+                        if (pricing) break;
+                        await pause(Math.min(roomsConfigurationPollMs, end - Date.now()), hop.signal);
+                    }
                     left(1);
-                    return {page: page as Attempt['page'], prices, check};
-                };
-                let attempt = await priceOnce();
-                // The attempt just made counts toward the room a retry needs.
-                slowestHotelMs = Math.max(slowestHotelMs, Date.now() - hotelStarted);
-                if (!attempt.check.ok) {
-                    retries = 1;
-                    // The retry needs the same budget as a new property; without it the run fails closed here.
-                    if (roomFor()) { delete trace.at; delete trace.code; delete trace.seen; attempt = await priceOnce(attempt); }
-                }
-                const {prices, check} = attempt;
-                slowestHotelMs = Math.max(slowestHotelMs, Date.now() - hotelStarted);
-                if (check.state && (!check.state.document || ['document-changed', 'unauthorized-origin'].includes(trace.code ?? ''))) settled = `-after-${check.state.ready}-${check.state.route ? 'route' : 'no-route'}`;
-                if (!check.ok) { trace.at = check.reason === 'different' ? 'document-different' : 'document-absent'; delete trace.code; throw new ConnectorError('document-changed'); }
-                if (!validHiltonNativePriceResult(prices)) { trace.at = 'result'; delete trace.code; throw new ConnectorError('document-changed'); }
-                // Live (extension d8615bf): a same-document URL rewrite during pricing is refused by the
-                // pricing slot at the next pricing fetch on this document (after an earlier one returned,
-                // guest metadata still usable). Like the earlier capture-rebase refusal, only this hotel is
-                // unverified: the refused fetch was never sent, its prices carry no quote, and the scan goes
-                // on. Every other unauthorized-endpoint stays fatal.
-                const refused: HiltonPricingTrace = trace;
-                const slotRefused = prices.status === 'site-changed' && refused.at?.startsWith('fetch-') === true && refused.code === 'unauthorized-endpoint' && refused.seen?.fetch === 'after-fetch' && refused.seen.metadata === 'metadata-ok' && prices.quotes.length === 0;
-                if (fatal[prices.status] && !slotRefused) {
-                    result = emptyPriceResult(req, fatal[prices.status]!, phase);
-                    result.nativeFailure = {status: prices.status, phase: prices.phase, ...prices.reason ? {reason: prices.reason} : {}};
-                    break;
-                }
-                const priced = {...hotel, prices};
-                if (new TextEncoder().encode(JSON.stringify({...result, hotels: [...result.hotels, priced]})).byteLength > priceResponseLimit - 8192) {
-                    (result.resultBudgetFailures ??= []).push({code: hotel.code, requestCount: prices.requestCount});
-                    ledger.record('failed');
+                } catch (error) { work.trace.at = 'rooms-configuration'; work.trace.code = error instanceof ConnectorError ? error.code : 'internal-error'; throw error; }
+                work.at = undefined;
+                const {destination: _destination, ...query} = req.query;
+                const prices = await hiltonConnectorPrices(hop, page.document, salt, {...query, ctyhocn: hotel.code, timeoutMs: left(Math.max(1, within() - hotelReadyCapMs))}, work.trace, {tab: laneTab, pause, spent: previous?.prices.requestCount, concurrent: concurrentReads});
+                let check: PinnedDocumentCheck;
+                work.at = 'state';
+                try {
+                    if (!fatal[prices.status]) check = await probePinnedDocument(hop, laneTab, page.document, Date.now() + left(hotelReadyCapMs), pause);
+                    else if (prices.status === 'site-changed' && ['document-changed', 'unauthorized-origin'].includes(work.trace.code ?? '')) {
+                        // No price to validate. A continuity or origin refusal retries only when one bounded
+                        // state read of the owned tab shows a different document on the rooms route. The final
+                        // classification decides: access denial, challenge, rate limiting or any other terminal
+                        // outcome found after the refusal is never retried.
+                        const state = await hop.call('tab.state', {tab: laneTab}, {timeoutMs: left(2500)});
+                        check = state.document && state.document.id !== page.document.id && state.route === 'hilton.rooms' ? {ok: false, reason: 'different', state} : {ok: true, state};
+                    } else check = {ok: true};
+                } catch (error) { work.trace.at = 'state'; work.trace.code = error instanceof ConnectorError ? error.code : 'internal-error'; throw error; }
+                work.at = undefined;
+                left(1);
+                return {page: page as Attempt['page'], prices, check};
+            };
+            const priceHotel = async (index: number, lane: {tab?: Tab}): Promise<HotelOutcome> => {
+                const hotel = selected[index]!, work: HotelWork = {number: index + 1, retries: 0, trace: {}, settled: ''}, hop = hotelOp(index);
+                if (!roomFor()) return {work, kind: 'no-room'};
+                latest = work;
+                running.set(index, work);
+                try {
+                    const hotelStarted = Date.now();
+                    let attempt = await priceOnce(hop, work, lane, hotel);
+                    // The attempt just made counts toward the room a retry needs.
+                    slowestHotelMs = Math.max(slowestHotelMs, Date.now() - hotelStarted);
+                    if (!attempt.check.ok) {
+                        work.retries = 1;
+                        // The retry needs the same budget as a new property; without it the run fails closed here.
+                        if (roomFor()) { delete work.trace.at; delete work.trace.code; delete work.trace.seen; attempt = await priceOnce(hop, work, lane, hotel, attempt); }
+                    }
+                    const {prices, check} = attempt;
+                    slowestHotelMs = Math.max(slowestHotelMs, Date.now() - hotelStarted);
+                    if (check.state && (!check.state.document || ['document-changed', 'unauthorized-origin'].includes(work.trace.code ?? ''))) work.settled = `-after-${check.state.ready}-${check.state.route ? 'route' : 'no-route'}`;
+                    if (!check.ok) { work.trace.at = check.reason === 'different' ? 'document-different' : 'document-absent'; delete work.trace.code; throw new ConnectorError('document-changed'); }
+                    if (!validHiltonNativePriceResult(prices)) { work.trace.at = 'result'; delete work.trace.code; throw new ConnectorError('document-changed'); }
+                    // Live (extension d8615bf): a same-document URL rewrite during pricing is refused by the
+                    // pricing slot at the next pricing fetch on this document (after an earlier one returned,
+                    // guest metadata still usable). Like the earlier capture-rebase refusal, only this hotel is
+                    // unverified: the refused fetch was never sent, its prices carry no quote, and the scan goes
+                    // on. Every other unauthorized-endpoint stays fatal.
+                    const refused: HiltonPricingTrace = work.trace;
+                    const slotRefused = prices.status === 'site-changed' && refused.at?.startsWith('fetch-') === true && refused.code === 'unauthorized-endpoint' && refused.seen?.fetch === 'after-fetch' && refused.seen.metadata === 'metadata-ok' && prices.quotes.length === 0;
+                    return {work, kind: 'priced', prices, slotRefused};
+                } catch (error) { return {work, kind: 'error', error}; }
+                finally { running.delete(index); }
+            };
+            // Outcomes are committed in distance order, exactly as a one-at-a-time scan would have met
+            // them; the first one that ends the scan halts every later hotel.
+            const outcomes: HotelOutcome[] = [];
+            let committed = 0, stop = false, thrown: {error: unknown} | undefined;
+            const adopt = (work: HotelWork) => {
+                hotelNumber = work.number; retries = work.retries; settled = work.settled; at = work.at;
+                if (work.phase) phase = work.phase;
+                delete trace.at; delete trace.code; delete trace.seen;
+                Object.assign(trace, work.trace);
+            };
+            const end = (hotelIndex: number) => { stop = true; haltAt = Math.min(haltAt, hotelIndex); };
+            const commit = () => {
+                while (!stop && committed < selected.length && outcomes[committed]) {
+                    const hotelIndex = committed++, hotel = selected[hotelIndex]!, outcome = outcomes[hotelIndex]!;
+                    adopt(outcome.work);
+                    if (outcome.kind === 'no-room') { result.status = 'partial'; result.scan.attempts = ledger.coverage('time-budget'); return end(hotelIndex); }
+                    if (outcome.kind === 'error') { thrown = {error: outcome.error}; return end(hotelIndex); }
+                    const {prices, slotRefused} = outcome;
+                    if (fatal[prices.status] && !slotRefused) {
+                        result = emptyPriceResult(req, fatal[prices.status]!, phase);
+                        result.nativeFailure = {status: prices.status, phase: prices.phase, ...prices.reason ? {reason: prices.reason} : {}};
+                        return end(hotelIndex);
+                    }
+                    const priced = {...hotel, prices};
+                    if (new TextEncoder().encode(JSON.stringify({...result, hotels: [...result.hotels, priced]})).byteLength > priceResponseLimit - 8192) {
+                        (result.resultBudgetFailures ??= []).push({code: hotel.code, requestCount: prices.requestCount});
+                        ledger.record('failed');
+                        result.requestCount += prices.requestCount;
+                        result.status = 'partial';
+                        result.scan.attempts = ledger.coverage(ledger.attempted === selected.length ? 'completed' : 'result-budget');
+                        return end(hotelIndex);
+                    }
+                    result.hotels.push(priced);
+                    ledger.record(prices.quotes.length ? 'priced' : ['complete', 'unavailable'].includes(prices.status) ? 'no-verified-price' : 'failed');
+                    result.scan.attempts = ledger.coverage('completed');
                     result.requestCount += prices.requestCount;
-                    result.status = 'partial';
-                    result.scan.attempts = ledger.coverage(ledger.attempted === selected.length ? 'completed' : 'result-budget');
-                    break;
+                    if (!['complete', 'unavailable'].includes(prices.status)) result.status = 'partial';
+                    if (prices.status === 'timeout' || prices.coverage.some(c => c.reason !== undefined)) {
+                        if (hotelIndex + 1 < selected.length) { result.status = 'partial'; result.scan.attempts = ledger.coverage('provider-failure'); }
+                        return end(hotelIndex);
+                    }
                 }
-                result.hotels.push(priced);
-                ledger.record(prices.quotes.length ? 'priced' : ['complete', 'unavailable'].includes(prices.status) ? 'no-verified-price' : 'failed');
-                result.scan.attempts = ledger.coverage('completed');
-                result.requestCount += prices.requestCount;
-                if (!['complete', 'unavailable'].includes(prices.status)) result.status = 'partial';
-                if (prices.status === 'timeout' || prices.coverage.some(c => c.reason !== undefined)) {
-                    if (hotelIndex + 1 < selected.length) { result.status = 'partial'; result.scan.attempts = ledger.coverage('provider-failure'); }
-                    break;
+            };
+            // An outcome after which the scan prices no further hotel (the result budget is the commit's).
+            const ends = (outcome: HotelOutcome) => outcome.kind !== 'priced' || !!fatal[outcome.prices.status] && !outcome.slotRefused || outcome.prices.status === 'timeout' || outcome.prices.coverage.some(c => c.reason !== undefined);
+            // Lanes take hotels in distance order; lane 0 prices in the catalog tab.
+            let next = 0;
+            const lane = async (number: number) => {
+                const state: {tab?: Tab} = number === 0 ? {tab} : {};
+                while (next < selected.length && next <= haltAt) {
+                    const index = next++;
+                    const outcome = await priceHotel(index, state);
+                    outcomes[index] = outcome;
+                    if (ends(outcome)) haltAt = Math.min(haltAt, index);
+                    commit();
                 }
-            }
+            };
+            await Promise.all(Array.from({length: Math.min(lanes, selected.length)}, (_, number) => lane(number)));
+            if (thrown) throw thrown.error;
             if (['complete', 'partial'].includes(result.status)) {
                 phase = 'completed';
                 result.phase = 'completed';
@@ -247,13 +350,16 @@ export async function searchHiltonPrices(operation: HiltonOperation, req: Hilton
     if (options.diagnostic && ['booking', 'pricing'].includes(result.phase) && !['complete', 'partial'].includes(result.status))
         options.diagnostic.step = (hotelNumber ? `-hotel-${hotelNumber}` : '') + (retries ? `-retry-${retries}` : '') + `-reads-${reads}` + (trace.at ? `-at-${trace.at}` + (trace.code ? `-code-${trace.code}` + (trace.seen && trace.at.startsWith('fetch-') && trace.code === 'unauthorized-endpoint' ? `-${trace.seen.fetch}` + (trace.seen.metadata ? `-${trace.seen.metadata}` : '') : '') : '') : '') + settled;
     op.signal.removeEventListener('abort', stopped);
-    let cleanupComplete = true, refusedByStop = false;
-    if (tab) cleanupComplete = await op.call('tab.close', {tab}).then(() => true, error => { refusedByStop = (op.signal.aborted || Date.now() >= op.deadline) && error instanceof ConnectorError && ['cancelled', 'timeout'].includes(error.code); return false; });
     // After a stop (the operation signal aborted, or its deadline passed, which check() refuses before the abort
-    // timer fires) the operation refuses this close; its own cancellation performs and
+    // timer fires) the operation refuses these closes; its own cancellation performs and
     // reports the remote cleanup. That refusal keeps the stop result. Any other close failure, including a dispatched
     // close that times out while the operation is still active, is a cleanup failure.
-    return cleanupComplete || refusedByStop && ['cancelled', 'timeout'].includes(result.status) ? result : emptyPriceResult(req, 'cleanup-failed', 'cleanup');
+    let cleanupComplete = true, unconfirmed = false;
+    for (const owned of tabs) await op.call('tab.close', {tab: owned}).then(() => undefined, error => {
+        cleanupComplete = false;
+        if (!((op.signal.aborted || Date.now() >= op.deadline) && error instanceof ConnectorError && ['cancelled', 'timeout'].includes(error.code))) unconfirmed = true;
+    });
+    return cleanupComplete || !unconfirmed && ['cancelled', 'timeout'].includes(result.status) ? result : emptyPriceResult(req, 'cleanup-failed', 'cleanup');
 }
 
 export interface HiltonSearchOperation extends HiltonOperation { readonly snapshot: {readonly connection: {readonly extensionId: string}} }
