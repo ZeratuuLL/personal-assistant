@@ -3,7 +3,7 @@ import type {AuthorityId} from '../security-registry.js';
 import type {ErrorCode, Handle, Results} from '../contract.js';
 
 export interface DocumentRequest {
-    operation: 'pin' | 'rebase' | 'release' | 'url.link' | 'url.navigate' | 'destination.observe' | 'document.probe' | 'document.extract' | 'document.snapshot' | 'document.wait' | 'public.click' | 'public.fill' | 'document.scroll';
+    operation: 'pin' | 'rebase' | 'release' | 'url.link' | 'url.navigate' | 'destination.observe' | 'dom.read' | 'document.probe' | 'document.extract' | 'document.snapshot' | 'document.wait' | 'public.click' | 'public.fill' | 'document.scroll';
     owner: string; document: Handle & {kind: 'document'}; href: string; origin: string; deadline: number;
     authority?: AuthorityId; rule?: AuthorityClass; observeRule?: AuthorityClass; allowRoomReacquisition?: boolean;
     params: Record<string, any>;
@@ -290,6 +290,56 @@ export function hotelDocumentCore(request: DocumentRequest, afterFocus: boolean,
         const contains = (root: Element, el: Element) => root === el || root.contains(el);
         Object.assign(ctx, {state, p, authority, effect, elements, root: invocationRoot, touch, setLimit: (value: DocumentLimit) => { limit = value; }, check,
             clean, norm, ancestors, visible, metadata, sensitive, privateRegion, associatedForm, formSafe, safe, contains, text, label, nativeValue, nativeChecked, enabled, all});
+        if (request.operation === 'dom.read') {
+            // Generic channel read (hotels.dom.read.v1): the caller's selector over this owned top-frame
+            // document. Only channel invariants apply here, never provider knowledge: secret controls
+            // (password, payment/card fields, hidden inputs) never export their text, value or data-*
+            // attributes; nodes inside other documents (iframes) are never walked; no cookies are read.
+            const fields: string[] = p.fields, names: string[] = fields.includes('attributes') ? p.attributeNames ?? [] : [];
+            const rowLimit: number = p.limit ?? 200, textLimit: number = p.maxTextPerRow ?? 2000;
+            try { document.createDocumentFragment().querySelector(p.selector); } catch { return fail('invalid-input'); }
+            const matched = elements.filter(el => el.ownerDocument === document && el.matches(p.selector));
+            const secretControl = (el: Element) => {
+                if (!['INPUT', 'SELECT', 'TEXTAREA'].includes(el.tagName)) return false;
+                if (el.tagName === 'INPUT' && ['password', 'hidden'].includes((el.getAttribute('type') ?? '').toLowerCase())) return true;
+                return ['autocomplete', 'name', 'id'].some(k => /cc-|card|cvc|cvv|payment/i.test(el.getAttribute(k) ?? ''));
+            };
+            const oneLine = (value: string, max: number) => value.replace(/[\s\x00-\x1f\x7f]+/g, ' ').trim().slice(0, max);
+            const own = new Map<Element, string>();
+            for (const [id, ref] of state.nodes) if (ref.authority === 'dom.read') own.set(ref.node, id);
+            const handles: (Handle & {kind: 'node'})[] = [];
+            const nodeFor = (el: Element) => {
+                const known = own.get(el); if (known) return {kind: 'node' as const, id: known};
+                if (state.nodes.size >= 2048) throw 'buffer-exhausted';
+                const handle = {kind: 'node' as const, id: [...crypto.getRandomValues(new Uint8Array(16))].map(n => n.toString(16).padStart(2, '0')).join('')};
+                state.nodes.set(handle.id, {node: el, authority: 'dom.read'}); own.set(el, handle.id); handles.push(handle); return handle;
+            };
+            const result = {document: request.document, rows: [] as Record<string, unknown>[], total: matched.length, visitedNodes: visited, complete: true, limit: null as DocumentLimit};
+            let bytes = 256;
+            // `count` alone returns the total without rows.
+            for (const el of fields.some(f => f !== 'count') ? matched : []) {
+                if (result.rows.length >= rowLimit) { result.limit = 'rows'; break; }
+                check();
+                const secret = secretControl(el), row: Record<string, unknown> = {};
+                if (fields.includes('tag')) { row.tag = el.tagName.toLowerCase(); row.visible = el.getClientRects().length > 0; }
+                if (fields.includes('text')) { const raw = (el as HTMLElement).innerText; row.text = secret ? '' : oneLine(typeof raw === 'string' ? raw : el.textContent ?? '', textLimit); }
+                if (fields.includes('attributes')) {
+                    const attributes: {name: string; value: string}[] = [];
+                    for (const name of names) {
+                        const value = el.getAttribute(name);
+                        if (value === null || secret && (name.toLowerCase() === 'value' || /^data-/i.test(name))) continue;
+                        attributes.push({name, value: oneLine(value, 2000)});
+                    }
+                    row.attributes = attributes;
+                }
+                if (fields.includes('node')) row.node = nodeFor(el);
+                const size = new TextEncoder().encode(JSON.stringify(row)).length + 1;
+                if (bytes + size > request.maxBytes) { result.limit = 'bytes'; break; }
+                bytes += size; result.rows.push(row);
+            }
+            result.complete = result.limit === null; result.visitedNodes = visited;
+            return {ok: true, result, handles};
+        }
         if (request.operation === 'document.probe') {
             const probes = hooks.probes?.();
             const refused = probes?.refuse?.();
@@ -467,6 +517,7 @@ export function hotelDocumentCore(request: DocumentRequest, afterFocus: boolean,
         if (new TextEncoder().encode(JSON.stringify(result)).length > request.maxBytes) return fail('oversized');
         return {ok: true, result, handles};
     } catch (error) {
+        if (error === 'incomplete' && request.operation === 'dom.read') return {ok: true, handles: [], result: {document: request.document, rows: [], total: 0, visitedNodes: visited, complete: false, limit: limit ?? 'nodes'}};
         if (error === 'incomplete' && ['document.probe', 'document.extract', 'document.snapshot', 'document.wait'].includes(request.operation)) {
             const evidence = {complete: false, limit: limit ?? 'nodes'};
             return {ok: true, handles: [], result: request.operation === 'document.wait' ? {matched: false, ...evidence, signature: ''} : request.operation === 'document.probe' ? {document: request.document, facts: [], visitedNodes: visited, ...evidence} : {document: request.document, rows: [], visitedNodes: visited, ...evidence}};

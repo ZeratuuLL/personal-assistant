@@ -32,6 +32,7 @@ export const wireFixtures: Record<Method, {provider: 'hilton' | 'ihg' | 'marriot
     'url.compare': {provider:'marriott', params:{document,url:handle('private-url'),recipe:'marriott.results-presentation'}, result:{document,relation:'equivalent'}},
     'url.navigate': {provider:'marriott', params:{document,url:handle('private-url'),tab,recipe:'marriott.requested-results',actionId:id}, result:action},
     'document.probe': {provider:'marriott', params:{document, facts:['document.ready']}, result:{document,facts:[{id:'document.ready',value:'complete'}],visitedNodes:1,...evidence}},
+    'dom.read': {provider:'marriott', params:{document, selector:'h1,h2', fields:['text','tag','attributes'], attributeNames:['data-testid'], limit:10}, result:{document, rows:[{tag:'h1', visible:true, text:'Results', attributes:[{name:'data-testid', value:'title'}]}], total:1, visitedNodes:1, ...evidence}},
     'document.extract': {provider:'marriott', params:{...read,fields:['text','node']}, result:dom},
     'document.snapshot': {provider:'marriott', params:read, result:dom},
     'document.scroll': {provider:'marriott', params:{...effect,authority:'marriott.catalog',block:'end'}, result:action},

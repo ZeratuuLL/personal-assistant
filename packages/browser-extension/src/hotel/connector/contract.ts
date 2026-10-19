@@ -104,6 +104,15 @@ const tabState = s.object(tabStateShape);
 const observedTabShape = s.object({...tabStateShape, pageDisposition: s.optional(s.literal('unregistered'))});
 const observedTabState = s.schema<s.Infer<typeof observedTabShape>>(v => observedTabShape.check(v) && (v.pageDisposition === undefined || v.document === null && v.route === null && (v.ready === 'interactive' || v.ready === 'complete')));
 const actionResult = s.object({actionId: s.id, effect: s.enumeration(['performed', 'not-performed']), document, observation: s.optional(s.object({before: domResult, after: domResult}))});
+/** `dom.read` (hotels.dom.read.v1): a generic, bounded channel read. The caller (the harness) names
+ * the CSS selector and the fields; the connector applies only channel invariants (owned document,
+ * registered top-frame origin, secret-control blanking, bounds), never hotel knowledge. */
+export const domReadFields = ['text', 'attributes', 'tag', 'count', 'node'] as const;
+export const domReadBounds = {selectorLength: 512, attributeNames: 16, rows: 200, textPerRow: 2000, attributeValue: 2000} as const;
+const domReadAttributeName = s.text(64, 1, /^[A-Za-z_:][A-Za-z0-9_:.-]*$/);
+const domReadRow = s.object({tag: s.optional(s.text(64, 1, /^[a-z][a-z0-9-]*$/)), visible: s.optional(s.boolean), text: s.optional(s.cleanText(domReadBounds.textPerRow)),
+    attributes: s.optional(s.array(s.object({name: domReadAttributeName, value: s.cleanText(domReadBounds.attributeValue)}), domReadBounds.attributeNames)), node: s.optional(node)});
+const domReadResult = s.bounded(s.object({document, rows: s.array(domReadRow, domReadBounds.rows), total: s.integer(0, bounds.domMaxNodes), visitedNodes: s.integer(0, bounds.domMaxNodes), ...evidence}), bounds.domExportBytes);
 const operationState = s.object({state: s.enumeration(['queued', 'active', 'cancelling', 'settling', 'closed']), deadline: s.timestamp, creationStopped: s.boolean});
 export const inputSchemas = {
     'operation.open': s.object({provider: providerSchema, purpose: s.enumeration(['search', 'authentication']), durationMs: s.optional(s.integer(1, bounds.operationMaxMs)), admissionMs: s.optional(s.integer(1, bounds.admissionMaxMs))}),
@@ -122,6 +131,8 @@ export const inputSchemas = {
     'url.compare': s.object({document, url: privateUrl, recipe: keys(urlComparisonRecipes)}),
     'url.navigate': s.object({document, url: privateUrl, tab, recipe: keys(urlNavigationRecipes), actionId: s.id}),
     'document.probe': s.object({document, facts: s.array(s.enumeration(probeFacts), 16, 1), context: s.optional(urlStay), ...domLimits}),
+    'dom.read': s.object({document, selector: s.cleanText(domReadBounds.selectorLength, 1), fields: s.array(s.enumeration(domReadFields), domReadFields.length, 1),
+        attributeNames: s.optional(s.array(domReadAttributeName, domReadBounds.attributeNames)), limit: s.optional(s.integer(1, domReadBounds.rows)), maxTextPerRow: s.optional(s.integer(1, domReadBounds.textPerRow)), maxNodes: domLimits.maxNodes}),
     'document.extract': s.object({...scopedRead, fields: s.array(s.enumeration(['text', 'attributes', 'node', 'echo']), 4, 1), structured: s.optional(keys(structuredAttributes))}),
     // A snapshot is a sanitized tree of the same public rows, never HTML, script, screenshot or a body dump.
     'document.snapshot': s.object(scopedRead),
@@ -154,7 +165,7 @@ export const outputSchemas = {
     'url.compare': s.object({document, relation: s.enumeration(['equal', 'equivalent', 'different'])}),
     'url.navigate': actionResult,
     'document.probe': s.object({document, facts: s.array(fact, 16), visitedNodes: s.integer(0, bounds.domMaxNodes), ...evidence}),
-    'document.extract': domResult, 'document.snapshot': domResult, 'document.scroll': actionResult,
+    'dom.read': domReadResult, 'document.extract': domResult, 'document.snapshot': domResult, 'document.scroll': actionResult,
     'document.wait': s.object({matched: s.boolean, ...evidence}),
     'sdk.read': observation, 'fetch.read': observation, 'private.prove': observation, 'private.release': ack,
     'network.observe': s.object({observer: handle('observer'), expiresAt: s.timestamp}),
@@ -177,7 +188,7 @@ const timeouts: Partial<Record<Method, [number, number]>> = {
 };
 export const methods = Object.fromEntries((Object.keys(inputSchemas) as Method[]).map(method => [method, {
     capability: 'hotels.' + method + '.v1', defaultTimeoutMs: timeouts[method]?.[0] ?? 2500, maxTimeoutMs: timeouts[method]?.[1] ?? 10000,
-    maxOutputBytes: ['document.extract', 'document.snapshot', 'public.click'].includes(method) ? bounds.domExportBytes : ['fetch.read', 'sdk.read', 'private.prove'].includes(method) ? bounds.outboundBytes : 16384,
+    maxOutputBytes: ['dom.read', 'document.extract', 'document.snapshot', 'public.click'].includes(method) ? bounds.domExportBytes : ['fetch.read', 'sdk.read', 'private.prove'].includes(method) ? bounds.outboundBytes : 16384,
     cancellation: effectMethods.includes(method) ? 'effect-unknown-after-dispatch' : resourceMethods.includes(method) ? 'settle-resources' : 'stop-read',
     lane: method === 'credentials.submit' ? 'credential' : 'ordinary',
     lease: ['credentials.submit', 'human.wait', 'network.observe', 'network.read', 'network.stop'].includes(method) ? 'exclusive-auth' : 'site-sequence', errors: errorCodes,
@@ -338,6 +349,12 @@ export function replyMatchesCommand(value: unknown, command: Command, capture?: 
         if (source && result.route !== source.route || value.method === 'url.transform' && !Object.values(urlTransformRecipes).some(r => r.route === result.route)) return false;
     }
     if (value.method === 'document.probe' && (result.visitedNodes > (params.maxNodes ?? bounds.domDefaultNodes) || result.facts.some((f: s.Infer<typeof fact>) => !params.facts.includes(f.id)))) return false;
+    if (value.method === 'dom.read') {
+        // Rows within the caller's bounds; attributes only the requested names; text only when requested.
+        const names: readonly string[] = params.fields.includes('attributes') ? params.attributeNames ?? [] : [];
+        if (result.visitedNodes > (params.maxNodes ?? bounds.domDefaultNodes) || result.rows.length > (params.limit ?? domReadBounds.rows) || result.rows.length > result.total) return false;
+        if (result.rows.some((row: s.Infer<typeof domReadRow>) => row.text !== undefined && (!params.fields.includes('text') || row.text.length > (params.maxTextPerRow ?? domReadBounds.textPerRow)) || row.attributes !== undefined && row.attributes.some(a => !names.includes(a.name)) || row.tag !== undefined && !params.fields.includes('tag') || row.node !== undefined && !params.fields.includes('node'))) return false;
+    }
     if (['document.extract', 'document.snapshot'].includes(value.method)) {
         const rule = authorities[params.authority as AuthorityId];
         if (result.visitedNodes > (params.maxNodes ?? bounds.domDefaultNodes) || result.rows.length > (params.maxRows ?? bounds.documentRows) || s.jsonBytes(result) > (params.maxBytes ?? bounds.domExportBytes)) return false;
