@@ -10,6 +10,7 @@ import {ConnectorError} from '../../browser-extension/src/hotel/connector/transp
 import {HotelError} from '../src/errors.js';
 import type {HotelQuery} from '../src/types.js';
 import {FixtureOperation, json, salt, type CatalogRow, type Scenario} from './fixtures/hilton-connector.js';
+import {hiltonReadDocuments} from '../src/providers/hilton/requests.js';
 
 const query: HotelQuery = {source: 'hilton', profile: 'synthetic', destination: 'Miami, FL, United States', checkIn: '2026-11-23', checkOut: '2026-11-26', occupancy: [{adults: 1, childAges: []}], currency: 'USD', payments: ['cash']};
 const request = (change: Partial<HiltonPriceRequest> = {}, payments: HotelQuery['payments'] = ['cash']): HiltonPriceRequest => {
@@ -31,9 +32,11 @@ test('catalog, dual-unit distance selection and per-property pricing produce a r
     assert.deepEqual(raw.hotels.map(h => [h.code, h.brand, h.distanceKm !== null && Math.round(h.distanceKm * 100) / 100]), [['MIABVHX', 'Hampton Inn & Suites', 4.02], ['MIAUNKX', 'Hampton Inn & Suites', 4.83], ['LION-HF', 'Hilton Hotels & Resorts', 9.66]]);
     assert.deepEqual(raw.scan.catalog, {hotels: 4, matching: 4, withinDistance: 3, distanceUnknown: 0, extent: 'provider-defined', stopReason: 'completed'});
     assert.deepEqual(raw.scan.attempts, {attempted: 3, noVerifiedPrice: 0, failed: 0, stopReason: 'completed'});
-    assert.equal(raw.requestCount, 3 * 6);
+    // Per cash hotel: one shared availability and room-rates read, then one payment read per refundability.
+    assert.equal(raw.requestCount, 3 * 4);
     assert.equal(priceResultMatchesRequest(raw, request()), true);
     assert.deepEqual(op.catalogRequests[0]!.variables, {address: 'Miami, FL, United States', language: 'en', placeId: null, queryLimit: 150});
+    assert.equal(op.catalogRequests[0]!.query, hiltonReadDocuments['hilton.catalog'], 'the catalog read sends the harness-owned document');
     assert.equal(op.closed.length, 1, 'the search tab is closed');
     const rendered = hiltonResult(query, raw, {});
     assert.deepEqual(rendered.hotels.map(h => [h.code, h.offers.map(o => o.cash?.amount)]), [['MIABVHX', [660, 594]], ['MIAUNKX', [660, 594]], ['LION-HF', [660, 594]]]);
@@ -106,6 +109,11 @@ test('a short time budget stops before the first property as a partial time-budg
     assert.equal(raw.hotels.length, 0);
     assert.equal(op.requests.length, 0);
     assert.equal(priceResultMatchesRequest(raw, request()), true);
+});
+test('a property starts with room for its exact-document check and one page step (35 s)', async () => {
+    const {raw} = await run({}, request(), {budgetMs: 40000});
+    assert.equal(raw.status, 'complete');
+    assert.deepEqual(raw.scan.attempts, {attempted: 3, noVerifiedPrice: 0, failed: 0, stopReason: 'completed'});
 });
 test('a property with no quotes is counted as no verified price', async () => {
     const {raw} = await run({rows: [{ctyhocn: 'MIABVHX', miles: 2.5}], mutate: (body, r) => { if (original(r) === 'getShopAvail') body.data.hotel.shopAvail.roomTypes = []; }});

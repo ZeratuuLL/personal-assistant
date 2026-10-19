@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {validHiltonNativePriceInput, validHiltonNativePriceResult, type HiltonNativePriceInput} from '../../browser-extension/src/hotel/providers/hilton/protocol.js';
+import {hilton} from '../../browser-extension/src/hotel/connector/registry/hilton.js';
 import {hiltonConnectorPrices} from '../src/providers/hilton/connector-pricing.js';
+import {hiltonReadDocuments} from '../src/providers/hilton/requests.js';
 import {FixtureOperation, guest, json, member, privateValue, salt, type Scenario, type SentRequest} from './fixtures/hilton-connector.js';
 
 // Ports of E/test/hotel-native-prices.test.ts onto the engine: the same source-shaped
@@ -28,11 +30,22 @@ test('all native strategies are quoted through the registered fetch.read endpoin
     const {result, requests} = await invoke();
     assert.equal(result.status, 'partial');
     assert.equal(result.phase, 'completed');
-    assert.equal(requests.length, 10);
+    assert.equal(requests.length, 8);
     assert.equal(result.quotes.length, 4);
     assert.deepEqual(result.quotes.map(q => [q.strategy, q.cash.totalMinor, q.points]), [['cash-refundable', 66000, 0], ['cash-nonrefundable', 59400, 0], ['points', 0, 30000], ['cash_points', 11000, 15000]]);
     assert.ok(result.quotes.every(q => q.scope === 'all_rooms_stay' && q.cash.mandatoryFees === 'unverified'));
     assert.equal(result.cacheOrigin, 'ephemeral');
+});
+test('both cash strategies share one availability and room-rates read; each sends its own payment read', async () => {
+    const {result, requests} = await invoke({input: {...input, payments: ['cash']}});
+    assert.deepEqual(requests.map(r => [original(r), r.variables.selectedRoomRateCodes?.[0]?.ratePlanCode ?? null]), [['getShopAvail', null], ['getRoomRates', null], ['getShopPaymentOptions', 'FLEX'], ['getShopPaymentOptions', 'ADV']]);
+    assert.deepEqual(result.quotes.map(q => q.strategy), ['cash-refundable', 'cash-nonrefundable']);
+});
+test('every pricing read sends the harness-owned document, which the installed registry accepts unchanged', async () => {
+    const {requests} = await invoke();
+    const documents: Record<string, string> = {getShopAvail: hiltonReadDocuments['hilton.availability'], getRoomRates: hiltonReadDocuments['hilton.rooms'], getShopPaymentOptions: hiltonReadDocuments['hilton.payment']};
+    for (const r of requests) assert.equal(r.query, documents[original(r)!]);
+    for (const [id, document] of Object.entries(hiltonReadDocuments)) assert.equal(document, hilton.readDocuments[id as keyof typeof hilton.readDocuments], id);
 });
 test('connector-built requests keep the native shape; guest and cache ids are bound by the connector', async () => {
     const {requests} = await invoke();
@@ -161,14 +174,15 @@ test('optional mixed response contract failures retain requested completed cash 
         const {result, requests} = await invoke({pricing: r => isMixed(r) ? response() : undefined});
         assert.equal(result.status, 'partial');
         assert.equal(result.phase, 'completed');
-        assert.equal(requests.length, 10);
+        assert.equal(requests.length, 8);
         assert.deepEqual(result.quotes.map(q => q.strategy), ['cash-refundable', 'cash-nonrefundable', 'points']);
         assert.deepEqual(result.coverage.at(-1), {strategy: 'cash_points', status: 'unverified', reason});
     }
 });
 test('non-mixed contract failure remains terminal even when an earlier requested cash quote exists', async () => {
-    const {result, requests} = await invoke({pricing: (_r, i) => i === 6 ? json({errors: [{message: privateValue}]}) : undefined});
-    assert.equal(requests.length, 6);
+    // The fourth request is the non-refundable cash payment read (availability and room rates are shared).
+    const {result, requests} = await invoke({pricing: (_r, i) => i === 4 ? json({errors: [{message: privateValue}]}) : undefined});
+    assert.equal(requests.length, 4);
     assert.equal(result.status, 'query-unverified');
     assert.equal(result.phase, 'payment-totals');
     assert.equal(result.reason, 'graphql-errors');

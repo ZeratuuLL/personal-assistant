@@ -1,6 +1,7 @@
 import type {Handle, Results} from '../../../../browser-extension/src/hotel/connector/contract.js';
 import {ConnectorError} from '../../../../browser-extension/src/hotel/connector/transport/wire.js';
 import {validHiltonNativePriceInput, type HiltonNativePriceInput, type HiltonNativePriceResult, type HiltonNativePriceQuote, type HiltonNativePriceStrategy, type HiltonNativePriceStatus, type HiltonNativePricePhase, type HiltonNativePriceReason, type HiltonNativeValidationReason, type HiltonNativeValidationEvidence} from '../../../../browser-extension/src/hotel/providers/hilton/protocol.js';
+import {hiltonReadDocuments} from './requests.js';
 import {at, factOf, identityOf, rebuildTree, rootKind, truncated, type HiltonOperation, type Observation} from './connector-observation.js';
 
 export const hiltonPriceRequestCap = 60;
@@ -148,7 +149,7 @@ export async function hiltonConnectorPrices(op: HiltonOperation, document: Handl
                 const remaining = end - Date.now();
                 if (remaining <= 0) throw new ConnectorError('timeout');
                 requestCount++; sent = true;
-                observation = await op.call('fetch.read', {document, endpoint: `hilton.${kind}`, input: variables, salt}, {timeoutMs: remaining});
+                observation = await op.call('fetch.read', {document, endpoint: `hilton.${kind}`, query: hiltonReadDocuments[`hilton.${kind}`], input: variables, salt}, {timeoutMs: remaining});
                 returned++;
             } catch (error) {
                 if (error instanceof ConnectorError && error.code === 'cancelled') throw error;
@@ -486,13 +487,15 @@ export async function hiltonConnectorPrices(op: HiltonOperation, document: Handl
         // strategy.
         const roomTypeAttempts = 3;
         // One-room cash strategies keep their availability and room-rate responses so a
-        // later candidate is chosen without re-reading them. `tried` holds room/rate
+        // later candidate is chosen without re-reading them. Both cash strategies send the
+        // same non-award availability and room-rate requests on this document, so they share
+        // one set of responses (`reads`); `tried` stays per strategy and holds room/rate
         // keys whose final payment guarantee already rejected an unknown candidate.
         type Memo = {
-            shop?: Record<string, any>;
-            rates: Map<string, Record<string, any>>;
+            reads: {shop?: Record<string, any>; rates: Map<string, Record<string, any>>};
             tried: Set<string>;
         };
+        const cashReads: Memo['reads'] = {rates: new Map()};
         const candidateKey = (roomTypeCode: string, ratePlanCode: string) => JSON.stringify([roomTypeCode, ratePlanCode]);
         const maxCashPaymentAttempts = 3;
         // `exhausted` means every fit room type in the native response was examined.
@@ -504,12 +507,12 @@ export async function hiltonConnectorPrices(op: HiltonOperation, document: Handl
         }> => {
             const award = strategy === 'points';
             const base = variables(award);
-            let availability = memo?.shop;
+            let availability = memo?.reads.shop;
             if (!availability) {
                 phase = 'shop-availability';
                 availability = await request('availability', { ...base, currentlySelectedRoomTypeCode: null, currentlySelectedRatePlanCode: null, roomTypeSortInput: [] });
                 if (memo)
-                    memo.shop = availability;
+                    memo.reads.shop = availability;
             }
             const availabilityShape = shopShape(availability.shopAvail, true), available = availabilityShape.shop;
             if (available.roomTypes.length === 0)
@@ -529,11 +532,11 @@ export async function hiltonConnectorPrices(op: HiltonOperation, document: Handl
             let chosen: Record<string, any> | undefined, rate: Record<string, any> | undefined, r: Record<string, any> | undefined;
             for (let attempt = 0; attempt < attempts && !rate; attempt++) {
                 chosen = fit[attempt]!;
-                let hotel = memo?.rates.get(chosen.roomTypeCode);
+                let hotel = memo?.reads.rates.get(chosen.roomTypeCode);
                 if (!hotel) {
                     phase = 'room-rates';
                     hotel = await request('rooms', { ...base, selectedRoomTypeCode: chosen.roomTypeCode, ratePlanDescEnhance: true });
-                    memo?.rates.set(chosen.roomTypeCode, hotel);
+                    memo?.reads.rates.set(chosen.roomTypeCode, hotel);
                 }
                 const avail = shopShape(hotel.shopAvail).shop;
                 if (avail.roomTypes.length !== 1)
@@ -577,7 +580,7 @@ export async function hiltonConnectorPrices(op: HiltonOperation, document: Handl
         for (const strategy of ['cash-refundable', 'cash-nonrefundable', 'points'] as const) {
             if (strategy === 'points' ? !input.payments.some(p => p === 'points' || p === 'cash_points') : !input.payments.includes('cash'))
                 continue;
-            const memo: Memo | undefined = strategy !== 'points' ? { rates: new Map(), tried: new Set() } : undefined;
+            const memo: Memo | undefined = strategy !== 'points' ? { reads: cashReads, tried: new Set() } : undefined;
             const c = coverage.find(c => c.strategy === strategy);
             let completed = await run(strategy, memo);
             // Unexamined fit room types leave the strategy unverified, never unavailable.

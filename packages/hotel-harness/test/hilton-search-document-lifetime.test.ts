@@ -24,8 +24,9 @@ const one: CatalogRow[] = [{ctyhocn: 'MIABVHX', miles: 2.5}];
 const pricingEndpoints = new Set(['hilton.availability', 'hilton.rooms', 'hilton.payment']);
 const isPricing = (method: string, params: any) => method === 'fetch.read' && pricingEndpoints.has(params.endpoint);
 const quick = async () => {};
-/** One cash hotel prices with six fetches (availability, rooms and payment per refundability). */
-const cashFetches = 6;
+/** One cash hotel prices with four fetches: one shared availability and room-rates read, then one
+ * payment read per refundability. */
+const cashFetches = 4;
 type Hook = (method: string, params: any, options: any, op: Chrome) => Promise<unknown> | unknown;
 
 /** The fixture operation with Chrome's view separated from the page: `hook` may answer a call
