@@ -1,5 +1,6 @@
 import {submissionStages, type SubmissionStage} from '../../../browser-extension/src/hotel/connector/contract.js';
 import {pageKinds, type PageKind, type PageProvider} from './page-budget.js';
+import {debugEvent} from './debug-log.js';
 
 /** Value-free records of why the sign-in policy took each path (failure diagnostics only): every
  * field is a closed class from the lists below. No secret, page text, URL, identifier or account
@@ -65,6 +66,7 @@ export function recordPath(record: PathRecord): void {
         const kept = clean(record);
         if (!kept) return;
         records.push(kept);
+        debugEvent('path', {...kept});
         if (records.length > maxPathRecords) records.shift();
     } catch { /* diagnostics only */ }
 }

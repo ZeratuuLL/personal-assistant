@@ -22,5 +22,7 @@ test('CLI rejects incomplete, malformed and unsupported distance criteria before
   const child=spawnSync(process.execPath,['--import','tsx',cli,...base,...flags],{encoding:'utf8',timeout:10000,env:{...process.env,HOME:home,TMPDIR:home}});
   assert.equal(child.status,1,child.stderr);assert.match(child.stderr,/INVALID_SEARCH/);assert.doesNotMatch(child.stderr,/PROFILE_|BROWSER_|CREDENTIAL_/);
  }
- assert.equal(fs.existsSync(path.join(home,'Library','Application Support','Personal Assistant')),false,'invalid distance must not initialize saved state');
+ const dataDirectory=path.join(home,'Library','Application Support','Personal Assistant');
+ assert.deepEqual(fs.readdirSync(dataDirectory),['runs'],'invalid distance may write diagnostics but must not initialize saved account or browser state');
+ assert.deepEqual(fs.readdirSync(path.join(dataDirectory,'runs')),['debug']);
 });

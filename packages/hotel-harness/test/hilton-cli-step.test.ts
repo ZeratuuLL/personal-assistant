@@ -49,7 +49,7 @@ test('Hilton account steps reach stderr, comparison output and the diagnostic on
    // The whole stderr: one error line, then only the diagnostic path line.
    const lines=child.stderr.split('\n');
    assert.equal(lines.length,3,child.stderr);
-   assert.match(lines[1]!,/^Diagnostic: \S+diagnostic\.json$/);
+   assert.match(lines[1]!,/^Diagnostic: .+diagnostic\.json$/);
    diagnostic=fs.readFileSync(lines[1]!.slice('Diagnostic: '.length),'utf8');
    return lines[0]!;
   };
