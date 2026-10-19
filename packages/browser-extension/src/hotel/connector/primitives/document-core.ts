@@ -3,7 +3,7 @@ import type {AuthorityId} from '../security-registry.js';
 import type {ErrorCode, Handle, PageCheck, Results} from '../contract.js';
 
 export interface DocumentRequest {
-    operation: 'pin' | 'rebase' | 'release' | 'url.link' | 'url.navigate' | 'destination.observe' | 'dom.read' | 'document.probe' | 'document.extract' | 'document.snapshot' | 'document.wait' | 'public.click' | 'public.fill' | 'document.scroll';
+    operation: 'pin' | 'rebase' | 'release' | 'url.link' | 'url.navigate' | 'destination.observe' | 'dom.read' | 'dom.scroll' | 'dom.click' | 'document.probe' | 'document.extract' | 'document.snapshot' | 'document.wait' | 'public.click' | 'public.fill' | 'document.scroll';
     owner: string; document: Handle & {kind: 'document'}; href: string; origin: string; deadline: number;
     authority?: AuthorityId; rule?: AuthorityClass; observeRule?: AuthorityClass; allowRoomReacquisition?: boolean;
     params: Record<string, any>;
@@ -122,7 +122,7 @@ export function hotelDocumentCore(request: DocumentRequest, afterFocus: boolean,
     // (executeScript documentIds, result documentId checked), so a read, a rebase or a release never
     // refuses a same-origin URL on the binding's own path: the page may rewrite its query or
     // fragment in place (history.replaceState) and Chrome's tab URL may lag or lead it.
-    const channelOperation = ['pin', 'rebase', 'release', 'dom.read', 'document.probe', 'document.extract', 'document.snapshot', 'document.wait'].includes(request.operation);
+    const channelOperation = ['pin', 'rebase', 'release', 'dom.read', 'dom.scroll', 'dom.click', 'document.probe', 'document.extract', 'document.snapshot', 'document.wait'].includes(request.operation);
     const channelContinuity = (() => { try { return channelOperation ? {origin: request.origin, path: new URL(request.href).pathname} : undefined; } catch { return undefined; } })();
     const continuity = providerContinuity ?? channelContinuity;
     const equivalentRead = (before: string, after: string): boolean => {
@@ -358,6 +358,52 @@ export function hotelDocumentCore(request: DocumentRequest, afterFocus: boolean,
             }
             result.complete = result.limit === null; result.visitedNodes = visited;
             return {ok: true, result, handles};
+        }
+        if (request.operation === 'dom.scroll' || request.operation === 'dom.click') {
+            // Generic channel effects (hotels.dom.scroll.v1 / hotels.dom.click.v1) on a node this owned
+            // document's own dom.read returned. Channel invariants only, never provider knowledge.
+            const ref = state.nodes.get(p.node?.id);
+            if (!ref || ref.authority !== 'dom.read') return fail('stale-handle');
+            const el = ref.node;
+            if (!el.isConnected || el.ownerDocument !== document) return fail('node-replaced');
+            const fingerprint = JSON.stringify([request.operation, p]);
+            const prior = state.actions.get(p.actionId);
+            if (prior) return prior.fingerprint === fingerprint && prior.result ? {ok: true, result: prior.result, handles: []} : fail('effect-unknown');
+            if (state.actions.size >= 2048) return fail('buffer-exhausted');
+            if (!(el instanceof HTMLElement)) return fail('unauthorized-action');
+            if (request.operation === 'dom.click') {
+                const inputs = elements.filter(n => n.tagName === 'INPUT');
+                // A credential or payment control: a password input, or a cc-*/card/CVC field.
+                const secretInput = (n: Element) => (n.getAttribute('type') ?? '').toLowerCase() === 'password' || /(?:^|\s)cc-/i.test(n.getAttribute('autocomplete') ?? '') ||
+                    ['autocomplete', 'name', 'id'].some(k => /card|cvc|cvv|security.?code|payment/i.test(n.getAttribute(k) ?? ''));
+                const holdsSecret = (region: Element) => inputs.some(n => region.contains(n) && secretInput(n));
+                const sameOrigin = (raw: string | null) => { try { const u = new URL(raw || location.href, document.baseURI); return (u.protocol === 'https:' || u.protocol === 'http:') && u.origin === request.origin; } catch { return false; } };
+                const chain = ancestors(el);
+                if (el.tagName === 'INPUT' && (secretInput(el) || ['file', 'hidden'].includes((el.getAttribute('type') ?? '').toLowerCase()))) return fail('unauthorized-action');
+                if ((el as HTMLButtonElement).disabled === true) return fail('unauthorized-action');
+                // Inside a credential/payment region: the element itself or an enclosing form, fieldset or dialog holds such a control.
+                if (holdsSecret(el) || chain.some(n => n.matches('form,fieldset,dialog,[role="dialog"],[role="form"],[aria-modal="true"]') && holdsSecret(n))) return fail('unauthorized-action');
+                const owner = (el as HTMLButtonElement).form, form = owner && owner.tagName === 'FORM' ? owner : chain.find(n => n.tagName === 'FORM') as HTMLFormElement | undefined;
+                if (form) {
+                    if (!sameOrigin(form.getAttribute('action')) || el.hasAttribute('formaction') && !sameOrigin(el.getAttribute('formaction'))) return fail('unauthorized-action');
+                    if (el.matches('input[type="submit" i],input[type="image" i],button[type="submit" i],button:not([type])') && inputs.some(n => ((n as HTMLInputElement).form === form || form.contains(n)) && secretInput(n))) return fail('unauthorized-action');
+                }
+                // A link (or an element inside one) must stay on the provider origin, in this document's own tab.
+                const link = chain.find(n => (n.tagName === 'A' || n.tagName === 'AREA') && n.hasAttribute('href'));
+                const baseTarget = elements.some(n => n.tagName === 'BASE' && ![null, '', '_self'].includes(n.getAttribute('target')));
+                if (link && (!sameOrigin(link.getAttribute('href')) || ![null, '', '_self'].includes(link.getAttribute('target')) || baseTarget || link.hasAttribute('download'))) return fail('unauthorized-action');
+            }
+            check();
+            // Claim before the effect can execute page JS.
+            state.actions.set(p.actionId, {fingerprint});
+            try {
+                const before = location.href;
+                if (request.operation === 'dom.scroll') el.scrollIntoView({block: p.block ?? 'center', inline: 'nearest', behavior: 'instant'});
+                else HTMLElement.prototype.click.call(el);
+                const result = request.operation === 'dom.click' ? {actionId: p.actionId, effect: 'performed', document: request.document, clicked: true, documentSame: true, urlChanged: location.href !== before}
+                    : {actionId: p.actionId, effect: 'performed', document: request.document};
+                state.actions.set(p.actionId, {fingerprint, result}); return {ok: true, result, handles: []};
+            } catch { return fail('effect-unknown'); }
         }
         if (request.operation === 'document.probe') {
             const probes = hooks.probes?.();

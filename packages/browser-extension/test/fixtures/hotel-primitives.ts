@@ -42,6 +42,8 @@ export function attachPrimitiveFixture(dom:JSDOM,options:{provider?:Provider;ext
     }
     if(options.preserveLayout===false)win.HTMLElement.prototype.getClientRects = function() { return [{x: 0, y: 0, top: 0, left: 0, bottom: 20, right: 100, width: 100, height: 20}] as any; };
     const scrolls: unknown[] = []; win.scrollBy = ((value: unknown) => { scrolls.push(value); }) as typeof win.scrollBy;
+    // JSDOM has no scrollIntoView (dom.scroll); record it like scrollBy.
+    if (typeof win.Element.prototype.scrollIntoView !== 'function') win.Element.prototype.scrollIntoView = function (value?: unknown) { scrolls.push(value); };
     // Chrome receives only func.toString(); evaluate exactly that text in the
     // page realm (once per distinct text, so page-realm identity is stable).
     const implementations = new Map<string, (...args: any[]) => any>();

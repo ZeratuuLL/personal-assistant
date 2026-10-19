@@ -378,9 +378,10 @@ test('G8 cross-tab captures: a timed-out capture keeps its reservation and its t
     // The other owned tab progresses while the first raw capture is still held.
     assert.equal((await f.execute('fetch.read', {document: secondDocument, endpoint: 'marriott.identity', input: {}, salt}, 1000)).complete, true); assert.equal(calls, 2);
     const both = f.bytes; assert.ok(both > reservation, 'the second capture is retained beside the first reservation');
-    // The first tab stays fenced: a same-tab read queued behind it expires at its own deadline without injecting.
+    // The first tab stays fenced: a same-tab exclusive read (dom.read; fetch.read, sdk.read and
+    // document.probe share the fence with the held capture) expires at its own deadline without injecting.
     const injected = f.injections;
-    await rejectsCode(f.execute('document.probe', {document: firstDocument, facts: ['document.ready']}, 60), 'timeout');
+    await rejectsCode(f.execute('dom.read', {document: firstDocument, selector: 'title', fields: ['count']}, 60), 'timeout');
     assert.equal(f.injections, injected, 'no second injection on the fenced tab');
     assert.equal(await f.primitive.settle(f.context.owner, Date.now() + 20), false);
     finish(); await new Promise(resolve => setTimeout(resolve, 20));

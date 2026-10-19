@@ -436,6 +436,11 @@ export class ConnectorSessions {
             return result;
         });
         record.task = settlementOf(task); op.commands.add(record);
+        // Contract 5a: a read-only command keeps its start order (its pacing slot above was taken
+        // in turn) but not the turn: later commands of the operation may start while it runs.
+        // Effects and resource commands hold the turn until they settle; per-tab physical order
+        // stays with the executor's per-tab fence.
+        if (methods[c.method].cancellation === 'stop-read') yielded();
         record.settled = this.settlement(record).then(() => { op.commands.delete(record); });
         try {
             const result = await Promise.race([task, interruption]);

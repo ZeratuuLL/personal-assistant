@@ -54,7 +54,7 @@ export interface Scenario {
     catalog?: SentRequest | ((request: SentRequest) => Response | object | undefined);
     rows?: CatalogRow[];
     /** Called before the default pricing response; return a Response to replace it. */
-    pricing?: (request: SentRequest, index: number, page: {cookie: (value: string) => void; href: () => string}) => Response | Promise<Response> | undefined;
+    pricing?: (request: SentRequest, index: number, page: {cookie: (value: string) => void; href: () => string; replace: (href: string) => void}) => Response | Promise<Response> | undefined;
     mutate?: (body: any, request: SentRequest, index: number) => void;
     currency?: string;
     heading?: string;
@@ -105,7 +105,7 @@ export function configure(f: Pick<Fixture, 'win' | 'dom'>, href: string, s: Scen
             return json(r ?? catalogPayload(s.rows ?? [{ctyhocn: 'MIABVHX', miles: 2.5}]));
         }
         request.at = Date.now(); log.requests.push(request); index++;
-        const custom = await s.pricing?.(request, index, {cookie: value => { f.win.document.cookie = value; }, href: () => f.win.location.href});
+        const custom = await s.pricing?.(request, index, {cookie: value => { f.win.document.cookie = value; }, href: () => f.win.location.href, replace: href => { f.win.history.replaceState(null, '', href); }});
         if (custom) return custom;
         const result = JSON.parse(JSON.stringify(pricingPayload(request, s.currency)));
         s.mutate?.(result, request, index);

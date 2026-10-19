@@ -2,7 +2,7 @@ import {safeMarriottPropertyName, safeMarriottText, validMarriottPublicPricePage
 import {marriottManagedValues, normalizeMarriottPlace, type MarriottPublicQuery} from '../../../../browser-extension/src/hotel/providers/marriott/query.js';
 import {ConnectorError} from '../../connector/client.js';
 import {actionId, normalizeText, type DocumentHandle, type MarriottBrowser, type NodeHandle, type TabHandle} from './connector-browser.js';
-import {parseCard, readReadiness, readResultsView} from './results-dom.js';
+import {cardSelector, parseCard, readReadiness, readResultsView} from './results-dom.js';
 import {errorClass, traceMarriott} from './search-trace.js';
 import {inPlaceRefusal, refusalChannelText, reloadResultsOnce} from '../../connector/reload.js';
 import {pageStepMs} from '../../connector/page-budget.js';
@@ -12,7 +12,7 @@ import {pageViewWindowMs, tracePageView} from './page-view.js';
 /** Results page reads over the generic `dom.read` channel (results-dom.ts): the live layout of
  * 2026-10-19 no longer matches the connector's built-in `marriott.catalog`/`marriott.query-echo`
  * authorities or its hint probes. Parsing (nightly USD, mi→km, filters, coverage, pagination merge)
- * is local; effects (scroll, Next click) still go through the connector's own authorities. */
+ * is local; effects (lazy-card scroll, Next click) are the generic `dom.scroll`/`dom.click` on dom.read nodes. */
 const reference = 'https://www.marriott.com/search/availabilityCalendar.mi';
 /** Time kept at the end of a page step for its snapshot after the readiness wait and rendering. */
 const snapshotReserveMs = 2000;
@@ -30,16 +30,23 @@ const stay = (q: MarriottPublicQuery, label: string) => ({destination: label, ch
 /** A page whose cards were not all rendered (lazy cards left unread). */
 const partial = (page: MarriottPublicPricePage) => page.candidateCount < page.pagination.to - page.pagination.from + 1;
 const scrollRefusals = ['unauthorized-action', 'unauthorized-projection', 'guard-failed', 'node-replaced', 'stale-handle'];
-/** A node the connector lets this harness scroll to: the last catalog card (`marriott.catalog`), else
- * the Next control (`marriott.pagination`). dom.read nodes carry no effect authority. Null: none. */
-async function scrollTarget(b: MarriottBrowser, document: DocumentHandle): Promise<{node: NodeHandle; authority: 'marriott.catalog' | 'marriott.pagination'} | null> {
-    // Live 2026-10-19: both built-in lookups (`marriott.catalog` cards, `marriott.pagination` Next) run to
-    // their 10 s call timeout on the current layout. Until a generic channel scroll exists, no target.
-    void b; void document;
-    return null;
+/** The last rendered result card (dom.read node), scrolled into view to render the next lazy cards. Null: none. */
+async function scrollTarget(b: MarriottBrowser, document: DocumentHandle): Promise<NodeHandle | null> {
+    const cards = await b.call('dom.read', {document, selector: cardSelector, fields: ['node'], limit: 200});
+    return cards.rows.at(-1)?.node ?? null;
 }
-/** Lazy cards: render the range's cards by scrolling toward the list's end while their count grows.
- * Without a scrollable node the cards already rendered are read (traced `no-scroll`). */
+/** The enabled Next control (`a.shop-pagination-next`, aria-label NextPage; the live page marks the
+ * last page with class `disabled`) as a dom.read node. Null: none. */
+async function nextControl(b: MarriottBrowser, document: DocumentHandle): Promise<NodeHandle | null> {
+    const found = await b.call('dom.read', {document, selector: 'a.shop-pagination-next, [aria-label="NextPage"]', fields: ['node', 'attributes'], attributeNames: ['class', 'aria-disabled', 'disabled'], limit: 8});
+    const enabled = found.rows.filter(row => {
+        const value = (name: string) => row.attributes?.find(a => a.name === name)?.value;
+        return !/(?:^|\s)disabled(?:\s|$)/.test(value('class') ?? '') && value('aria-disabled') !== 'true' && value('disabled') === undefined;
+    });
+    return enabled[0]?.node ?? null;
+}
+/** Lazy cards: render the range's cards by scrolling the last rendered card into view while their count
+ * grows (generic dom.scroll). Without a scrollable node the cards already rendered are read (traced `no-scroll`). */
 async function prepare(b: MarriottBrowser, document: DocumentHandle, until: number): Promise<void> {
     let scrolled = 0, polls = 0, outcome = 'expired', still = 0, last = -1, scrollable = true, seen: {expected?: number; cards?: number} = {};
     const began = Date.now();
@@ -54,7 +61,7 @@ async function prepare(b: MarriottBrowser, document: DocumentHandle, until: numb
         if (scrollable) {
             const target = await scrollTarget(b, document);
             if (!target) scrollable = false;
-            else try { await b.call('document.scroll', {document, node: target.node, authority: target.authority, actionId: actionId(), block: 'center', guards: []}); scrolled++; }
+            else try { await b.call('dom.scroll', {document, node: target, actionId: actionId(), block: 'center'}); scrolled++; }
             catch (error) { if (!(error instanceof ConnectorError) || !scrollRefusals.includes(error.code)) throw error; scrollable = false; }
         }
         await b.pause(Math.min(4 * b.timing.pollMs, Math.max(1, until - Date.now())));
@@ -283,15 +290,13 @@ async function paginate(b: MarriottBrowser, tab: TabHandle, document: DocumentHa
         if (Date.now() + 10000 >= deadline) { stop = 'time-budget'; step('time-budget'); break; }
         // A terminal page that left lazy cards unrendered: nothing further to page to.
         if (previous.pagination.terminal) { stop = 'site-changed'; unmet = 'cards-unrendered'; step('terminal'); break; }
-        // The Next control (`.shop-pagination-next`, aria-label NextPage) is clicked under the connector's
-        // own `marriott.pagination` authority: dom.read nodes carry no effect authority. A refusal stops
-        // at the pages read (live click authority unverified on the 2026-10-19 layout).
-        let next: NodeHandle | undefined;
-        // Live 2026-10-19: the built-in `marriott.pagination` lookup runs to its 10 s call timeout on the
-        // current layout; until a generic channel click exists, paging stops at the pages read.
-        void scrollRefusals;
+        // The enabled Next control (`.shop-pagination-next`, aria-label NextPage), clicked through the
+        // generic dom.click on its dom.read node. A refusal stops at the pages read.
+        let next: NodeHandle | null;
+        try { next = await nextControl(b, current); }
+        catch (error) { if (!(error instanceof ConnectorError) || !['document-changed', 'stale-handle', 'unauthorized-origin'].includes(error.code)) throw error; next = null; }
         if (!next) { stop = 'site-changed'; unmet = 'next-control'; step('no-next'); break; }
-        try { await b.call('public.click', {document: current, node: next, authority: 'marriott.pagination', actionId: actionId(), guards: []}); }
+        try { await b.call('dom.click', {document: current, node: next, actionId: actionId()}); }
         catch (error) { if (!(error instanceof ConnectorError) || !scrollRefusals.includes(error.code)) throw error; stop = 'site-changed'; unmet = 'next-click-refused'; step('no-next'); break; }
         const until = Math.min(deadline - 8500, Date.now() + b.timing.navigationMs);
         let read: MarriottPublicPricePage | null = null;

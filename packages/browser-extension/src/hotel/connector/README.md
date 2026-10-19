@@ -69,11 +69,24 @@ navigation or a replaced document refuses. Opening a new binding, navigation and
 
 Chrome's document identity is the continuity proof: every page-side injection targets the
 binding's exact `documentId` and checks the reply's. So the page side (document kernel
-`pin`/`rebase`/`release` and every read: `dom.read`, `document.probe`/`extract`/`snapshot`/`wait`;
+`pin`/`rebase`/`release`, every read: `dom.read`, `document.probe`/`extract`/`snapshot`/`wait`,
+and the generic `dom.scroll`/`dom.click`;
 the pin and readiness probes) never refuses a same-origin href on the binding's own path, in
 either direction of Chrome's tab-URL lag; `rebase` sets the page state's href to the binding's,
-and a read or rebase whose page-side state is gone re-establishes it. Effects, `url.link`,
-`destination.observe` and unlisted captures keep their exact href guards. `url.observe` rebases
+and a read or rebase whose page-side state is gone re-establishes it. Authority effects, `url.link`,
+`destination.observe` and unlisted captures keep their exact href guards.
+
+`dom.scroll` (hotels.dom.scroll.v1, `scrollIntoView`) and `dom.click` (hotels.dom.click.v1, a
+native click) act only on a node a `dom.read` of the same owned document returned, with a
+single-use `actionId`. They carry no hotel knowledge; `dom.click` applies channel invariants only:
+it refuses a disabled control, a password, payment/card, file or hidden input, an element inside a
+form, fieldset or dialog that holds a password or cc-*/card/CVC input, a submit control of a form
+holding such an input, an element in a form whose `action` (or the control's `formaction`) is not
+the provider origin, and a link whose `href` leaves the provider origin (or a `javascript:` URL), has
+a non-`_self` target or downloads. A navigation the click causes is classified by the ordinary
+registered-route checks of the next command. Its receipt is mechanical: `clicked`,
+`documentSame` (the tab's top frame still answers from the binding's Chrome document) and
+`urlChanged` (page, Chrome or a pending navigation shows another URL). `url.observe` rebases
 to the page's own href when it is on the route path.
 
 N1's execution hooks register handles/capture policies and account for retained
@@ -107,7 +120,16 @@ hello as 1.0.
 
 Cancellation races do not prove that Chrome stopped: the executor tracks the
 underlying injection separately from its deadline and keeps per-tab serialization
-until that work settles (contract 5a). The fence is per tab, not per operation:
+until that work settles (contract 5a). The fence is a reader/writer fence: the read-only
+`fetch.read`, `sdk.read` and `document.probe` share it (they wait only for the tab's latest
+exclusive entry and for injections no shared read started), every other command is exclusive and
+waits for everything before it. The session lets a read-only command yield its operation's
+dispatch turn once its pacing slot is taken and its task started, so later commands (other tabs,
+same-tab shared reads) start while it runs; effects and resource commands keep the turn until they
+settle, and the connector-wide >=100 ms dispatch spacing is unchanged. A Hilton pricing slot keeps
+only its first, selection-establishing fetch exclusive (an in-flight count plus a latch for a
+failed or lost first reply); later fetches of the document may overlap and must agree on the one
+selection. The fence is per tab, not per operation:
 work on another owned tab, `private.release` and `private.prove` never wait for
 it. A caller queued behind a fenced tab waits only within its own deadline and
 signal, releases its operation's dispatch tail while it waits, and its run refuses

@@ -13,6 +13,7 @@ const request = (payments: HotelQuery['payments']): HiltonPriceRequest => { cons
 const six: CatalogRow[] = Array.from({length: 6}, (_, i) => ({ctyhocn: 'MIA' + String.fromCharCode(65 + i) + 'AHX', miles: 1 + i}));
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 const concurrent: HiltonSearchOptions = {lanes: 3, concurrentReads: true};
+const sequentialScan: HiltonSearchOptions = {lanes: 1, concurrentReads: false};
 async function scan(scenario: Scenario, options: HiltonSearchOptions, payments: HotelQuery['payments'] = ['cash', 'points']) {
     let inFlight = 0, peak = 0;
     const op = new FixtureOperation({rows: six, ...scenario, pricing: (async (r: SentRequest, i: number, page: any) => {
@@ -24,8 +25,11 @@ async function scan(scenario: Scenario, options: HiltonSearchOptions, payments: 
 const code = (r: SentRequest) => r.url.searchParams.get('ctyhocn');
 
 test('lanes and concurrent chains price exactly what the sequential scan prices, with three hotels in flight', async () => {
-    const sequential = await scan({}, {});
+    const sequential = await scan({}, sequentialScan);
     const parallel = await scan({}, concurrent);
+    // The production default prices with lanes and concurrent chains on.
+    const defaults = await scan({}, {});
+    assert.deepEqual(defaults.raw.hotels, sequential.raw.hotels); assert.equal(defaults.peak, 3);
     assert.equal(sequential.raw.status, 'complete');
     assert.equal(parallel.raw.status, 'complete');
     assert.deepEqual(parallel.raw.hotels, sequential.raw.hotels);
@@ -35,6 +39,9 @@ test('lanes and concurrent chains price exactly what the sequential scan prices,
     // The fixture keeps one read per tab at a time (the per-tab fence), so the three lanes overlap.
     assert.equal(parallel.peak, 3, 'three lanes price at once');
     assert.equal(parallel.op.closed.length, 3, 'the catalog tab and two lane tabs are closed');
+    // Live captures stay one per lane in flight, and every one is released by the end.
+    assert.ok(parallel.op.budget.peakCaptures <= 3, 'peak live captures: ' + parallel.op.budget.peakCaptures);
+    assert.equal(parallel.op.budget.captures.size, 0, 'every observation released');
     // Each hotel keeps one cache selection on its own document.
     for (const {ctyhocn} of six) assert.equal(new Set(parallel.op.requests.filter(r => code(r) === ctyhocn).map(r => r.variables.cacheId)).size, 1, ctyhocn);
 });
@@ -47,7 +54,7 @@ test('the first hotel whose outcome ends the scan drops later hotels, even when 
         if (code(r) === six[1]!.ctyhocn && r.url.searchParams.get('originalOpName') === 'getShopPaymentOptions' && r.variables.selectedRoomRateCodes.some((s: any) => s.pamIncrementIndex !== null)) return json({errors: [{message: 'x'}]});
         return undefined as unknown as Response;
     }};
-    const sequential = await scan(scenario, {}, ['cash', 'cash_points']);
+    const sequential = await scan(scenario, sequentialScan, ['cash', 'cash_points']);
     const parallel = await scan(scenario, concurrent, ['cash', 'cash_points']);
     assert.equal(sequential.raw.status, 'partial');
     assert.equal(sequential.raw.scan.attempts.stopReason, 'provider-failure');

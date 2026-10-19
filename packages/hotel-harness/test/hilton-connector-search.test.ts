@@ -37,7 +37,7 @@ test('catalog, dual-unit distance selection and per-property pricing produce a r
     assert.equal(priceResultMatchesRequest(raw, request()), true);
     assert.deepEqual(op.catalogRequests[0]!.variables, {address: 'Miami, FL, United States', language: 'en', placeId: null, queryLimit: 150});
     assert.equal(op.catalogRequests[0]!.query, hiltonReadDocuments['hilton.catalog'], 'the catalog read sends the harness-owned document');
-    assert.equal(op.closed.length, 1, 'the search tab is closed');
+    assert.equal(op.closed.length, 3, 'the search tab and the two lane tabs are closed');
     const rendered = hiltonResult(query, raw, {});
     assert.deepEqual(rendered.hotels.map(h => [h.code, h.offers.map(o => o.cash?.amount)]), [['MIABVHX', [660, 594]], ['MIAUNKX', [660, 594]], ['LION-HF', [660, 594]]]);
     assert.equal(rendered.scan.attempts.attempted, 3);

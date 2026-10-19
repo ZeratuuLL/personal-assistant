@@ -68,10 +68,22 @@ test('R2 Hilton lost first Chrome reply poisons initialization and cannot regene
  }finally{f.close();}
 });
 
+test('R2 Hilton pricing cache: only the first, selection-establishing fetch is exclusive; concurrent later fetches share the selection',async()=>{
+ const f=fixture();try{
+  const document=await f.pin();
+  // Two first fetches at once: the second finds the slot pending without a selection and is refused before dispatch.
+  const first=await Promise.allSettled([read(f,document),read(f,document,'hilton.rooms')]);
+  assert.deepEqual(first.map(r=>r.status),['fulfilled','rejected']);assert.equal((first[1] as PromiseRejectedResult).reason.code,'unauthorized-endpoint');assert.equal(f.sent.length,1);
+  // With the selection established, later fetches on the document run together.
+  const later=await Promise.all([read(f,document),read(f,document,'hilton.rooms'),read(f,document)]);
+  assert.equal(later.length,3);assert.equal(f.sent.length,4);assert.equal(f.getReads(),1);assert.equal(f.getUUIDs(),1);
+ }finally{f.close();}
+});
+
 test('R2 Hilton pricing cache counts serialized initializers and refuses dispatch 61',async()=>{
  const f=fixture();try{
-  const document=await f.pin();await Promise.all([read(f,document),read(f,document,'hilton.rooms')]);
-  for(let i=2;i<60;i++)await read(f,document);
+  const document=await f.pin();await read(f,document);await Promise.all([read(f,document),read(f,document,'hilton.rooms')]);
+  for(let i=3;i<60;i++)await read(f,document);
   await assert.rejects(read(f,document),(e:any)=>e.code==='unauthorized-endpoint');assert.equal(f.sent.length,60);assert.equal(f.getReads(),1);assert.equal(f.getUUIDs(),1);
  }finally{f.close();}
 });
