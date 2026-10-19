@@ -29,6 +29,8 @@ export class FakeMarriottSite {
     session: () => Json = () => ({status: 200, body: signedIn(consumer)});
     identity: () => Json = () => ({status: 200, body: userDetails(member)});
     onHuman?: () => void;
+    /** Simulated connector latency: may wait, then refuse with `timeout` past the call's timeout (contract default 2.5 s). */
+    latency?: (method: Method, timeoutMs: number | undefined) => Promise<void>;
     private pages: Page[] = [];
     constructor(readonly router: Router) {}
     async load(tab: FakeTab, href: string): Promise<void> {
@@ -136,8 +138,8 @@ export async function marriottEngineFixture(t: TestContext, router: Router) {
         let deadline = 0;
         const client: OperationClient = {
             async open(params) { deadline = Date.now() + params.durationMs!; return {owner: {clientId: connectOptions.hello.clientId, operationId: randomHex(), epoch: local.epoch}, resumeProof: 'f'.repeat(64), deadline}; },
-            async call(_reference, method, params) {
-                try { return await site.dispatch(method, params) as never; }
+            async call(_reference, method, params, options) {
+                try { await site.latency?.(method, options?.timeoutMs); return await site.dispatch(method, params) as never; }
                 catch (error) { throw error && typeof error === 'object' && 'code' in error && typeof error.code === 'string' ? new ConnectorError(error.code as never) : error; }
             },
             async cancel() { return {cancelled: true, effects: 'unknown', cleanup: 'complete'}; },

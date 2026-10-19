@@ -4,6 +4,7 @@ import {ConnectorError} from '../../connector/client.js';
 import {actionId, normalizeText, type DocumentHandle, type MarriottBrowser, type NodeHandle, type Rows, type TabHandle} from './connector-browser.js';
 import {errorClass, traceMarriott} from './search-trace.js';
 import {inPlaceRefusal, reloadResultsOnce} from '../../connector/reload.js';
+import {pageStepMs} from '../../connector/page-budget.js';
 
 /** Port of 0.3 `results-page.ts` collect/prepare and the tab adapter's
  * pagination over `marriott.catalog`, `marriott.query-echo` and
@@ -152,14 +153,22 @@ export interface ResultsRead {page: MarriottPublicPricePage; document: DocumentH
  * sparse HTTP-success document, then click-only pagination. `#/N/` changes are
  * observation only; every page is reread from the tab's current document. */
 export async function readMarriottResults(b: MarriottBrowser, tab: TabHandle, document: DocumentHandle, q: MarriottPublicQuery, o: ReadOptions, deadline: number): Promise<ResultsRead> {
-    const began = Date.now();
+    const outer = b.stepEnd;
+    try { return await readResults(b, tab, document, q, o, deadline); } finally { b.stepEnd = outer; }
+}
+async function readResults(b: MarriottBrowser, tab: TabHandle, document: DocumentHandle, q: MarriottPublicQuery, o: ReadOptions, deadline: number): Promise<ResultsRead> {
+    // Page 1 is one page step: every call in it gets the time left in its 20 s budget (MarriottBrowser.stepEnd).
+    const began = Date.now(), pageEnd = Math.min(deadline, began + pageStepMs);
+    b.stepEnd = pageEnd;
     // Page 1 as one page step (prepare, snapshot, any shell wait): over 20 s is marked OVER-20s.
     const first = (outcome: string) => traceMarriott({step: 'page', page: 1, outcome, ms: Date.now() - began});
     await prepare(b, document, Math.min(deadline, Date.now() + b.timing.prepareMs));
     let page: MarriottPublicPricePage = await snapshotMarriottResults(b, document, q, {...o, responseStatus: true, page: 1}), staticShell = false;
     if (shellEligible(page)) {
-        const started = Date.now(), short = o.short && shellCandidate(page), ordinary = Math.min(started + b.timing.ordinaryShellMs, deadline);
-        let cutoff = short ? Math.min(started + b.timing.shortShellMs, ordinary) : ordinary, restored = false, destinationHint: boolean | null = null, rateHint: boolean | null = null, hinted = false;
+        const started = Date.now(), short = o.short && shellCandidate(page), ordinary = Math.min(started + b.timing.ordinaryShellMs, pageEnd);
+        // Live: the direct shell renders real results after more than 8 s, so its short window is the
+        // page step's own budget from the page's start (at least one hint poll), never a fixed 8 s.
+        let cutoff = short ? Math.min(Math.max(began + b.timing.shortShellMs, started + b.timing.hintPollMs), ordinary) : ordinary, restored = false, destinationHint: boolean | null = null, rateHint: boolean | null = null, hinted = false;
         // 0.3 r3: while a direct HTTP-success shell is observed, the site may
         // replace it with a ready document at the same URL. Adopt only that exact
         // ready replacement; all old-document evidence is discarded.
@@ -185,7 +194,7 @@ export async function readMarriottResults(b: MarriottBrowser, tab: TabHandle, do
                         windowMs => adoptReplacement(b, tab, old, q, o.label, Math.min(deadline, Date.now() + windowMs)), deadline - Date.now()) : null;
                     if (href) traceMarriott({step: 'shell-wait', outcome: reloaded ? 'reload' : 'reload-refused', ms: Date.now() - started});
                     if (!reloaded) throw error;
-                    return readMarriottResults(b, tab, reloaded, q, {...o, reload: undefined}, deadline);
+                    return readResults(b, tab, reloaded, q, {...o, reload: undefined}, deadline);
                 }
                 document = replacement;
                 await prepare(b, document, Math.min(deadline, Date.now() + b.timing.prepareMs));
@@ -201,7 +210,8 @@ export async function readMarriottResults(b: MarriottBrowser, tab: TabHandle, do
         }
         shellDone(hinted ? 'hints-ready' : 'expired');
         const waitMs = Math.min(120000, Date.now() - started), metadata = {initialResponseStatus: page.initialResponseStatus ?? null};
-        page = {...await snapshotMarriottResults(b, document, q, {...o, responseStatus: false, page: 1}), ...metadata};
+        // A wait that used the whole page budget keeps the first snapshot: the page was not usable in time.
+        if (hinted || Date.now() < pageEnd) page = {...await snapshotMarriottResults(b, document, q, {...o, responseStatus: false, page: 1}), ...metadata};
         page = {...page, readiness: {...page.readiness, destinationHint, rateHint, wait: hinted ? 'hints-ready' : 'expired', waitMs, passes: 2, window: short && !restored ? 'short' : 'ordinary'}};
         staticShell = short && !restored && !hinted && shellEligible(page);
     }
@@ -253,6 +263,7 @@ async function paginate(b: MarriottBrowser, tab: TabHandle, document: DocumentHa
     let current = document, stop: 'time-budget' | 'site-changed' = 'time-budget';
     while (pages.at(-1)!.coverage.catalog.stopReason !== 'completed' && (o.stopAtPage === undefined || pages.at(-1)!.pagination.page < o.stopAtPage)) {
         const previous = pages.at(-1)!, number = previous.pagination.page + 1, began = Date.now();
+        b.stepEnd = Math.min(deadline, began + pageStepMs);
         let polls = 0, unmet = 'none';
         const step = (outcome: string) => traceMarriott({step: 'page', page: number, outcome, unmet, polls, ms: Date.now() - began});
         if (Date.now() + 10000 >= deadline) { stop = 'time-budget'; step('time-budget'); break; }

@@ -1,6 +1,6 @@
 import {AsyncLocalStorage} from 'node:async_hooks';
 import {performance} from 'node:perf_hooks';
-import type {Handle, Method, Params, Results} from '../../../browser-extension/src/hotel/connector/contract.js';
+import {methods, type Handle, type Method, type Params, type Results} from '../../../browser-extension/src/hotel/connector/contract.js';
 import {ConnectorError} from '../../../browser-extension/src/hotel/connector/transport/wire.js';
 import {HotelError} from '../errors.js';
 import type {RestrictCause} from './path-records.js';
@@ -282,8 +282,10 @@ export class PageGuard {
         this.live();
         const left = this.left();
         if (left < 1) throw this.expire();
-        const timeoutMs = options.timeoutMs === undefined ? undefined : Math.floor(Math.min(options.timeoutMs, left));
-        if (timeoutMs !== undefined && timeoutMs < 1) throw this.expire();
+        // The page's 20 s budget is the only real limit: a call without its own timeout gets the time
+        // left in this step, capped only by the contract's per-method maximum (extension-side ceiling).
+        const timeoutMs = Math.floor(Math.min(options.timeoutMs ?? methods[method].maxTimeoutMs, left));
+        if (timeoutMs < 1) throw this.expire();
         this.unresolved++;
         // A delivered capture that arrives late (or after a stop) still gets its release attempt; a
         // failed release is a cleanup failure that blocks publication.
@@ -295,7 +297,7 @@ export class PageGuard {
             return attempt;
         };
         try {
-            const request = op.call(method, params, {...timeoutMs === undefined ? {} : {timeoutMs}, end: this.end});
+            const request = op.call(method, params, {timeoutMs, end: this.end});
             const value = await this.race(request, late => { void release(late); });
             try { operationLive(op); } catch (error) { await release(value); throw error; }
             if (this.state !== 'open' || this.expired()) {
