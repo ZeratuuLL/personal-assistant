@@ -101,6 +101,20 @@ test('Hilton: a final-proof failure leaves no cache entry and the next search go
     assert.equal(again.cached, false);
     assert.ok(fs.readdirSync(path.join(cacheDirectory, 'hilton-native')).some(entry => entry.endsWith('.json')), 'a complete attested search publishes');
 });
+test('Hilton: a session lost mid-search returns the hotels priced before it; the signed-out final proof confirms it', async t => {
+    const scenario: Scenario = {rows: [{ctyhocn: 'MIABVHX', miles: 2.5}, {ctyhocn: 'MIAUNKX', miles: 3}, {ctyhocn: 'MIAFOUX', miles: 4}], pricing: r => { if (r.url.searchParams.get('ctyhocn') === 'MIAUNKX' && r.url.searchParams.get('originalOpName') === 'getShopPaymentOptions') { scenario.signedIn = false; return new Response('', {status: 401}); } return undefined; }};
+    const h = await hilton(t, scenario);
+    const connector: ConnectorSeams = {assertWorker: noGate, sessions: h.f.sessions, connect: h.client.connect, credentials: async () => assert.fail('no sign-in inside the same search')};
+    const result = await searchHilton(hiltonQuery, {connector, onHumanLogin: () => assert.fail('no human sign-in inside the same search')});
+    assert.equal(h.client.stats.admissions, 1, 'no second execution');
+    assert.equal(result.scan.attempts.stopReason, 'session-lost');
+    assert.deepEqual(result.hotels.map(hotel => hotel.code), ['MIABVHX']);
+    assert.deepEqual(result.scan.attempts, {attempted: 1, noVerifiedPrice: 0, failed: 0, stopReason: 'session-lost'});
+    assert.ok(result.notes.some(note => note.code === 'hilton-session-lost'));
+    assert.equal(scenario.signedIn, false, 'the final proof saw the session gone');
+    const cacheDirectory = path.join(h.f.directory, '.hotel-cache');
+    assert.equal(fs.existsSync(cacheDirectory) && fs.readdirSync(cacheDirectory, {recursive: true}).some(entry => String(entry).endsWith('.json')), false, 'nothing was published');
+});
 
 // ---- IHG ------------------------------------------------------------------------------------------
 async function ihg(t: import('node:test').TestContext) {

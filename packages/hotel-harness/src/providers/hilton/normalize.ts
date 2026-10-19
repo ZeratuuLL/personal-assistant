@@ -120,6 +120,7 @@ export function hiltonResult(query: HotelQuery, raw: HiltonPriceResult, criteria
         notes: [
             { code: 'hilton-room-coverage', detail: 'Room choices are not exhaustive; one quoted native room selection was retained per attempted rate strategy.' },
             { code: 'price-volatility', detail: 'Prices may change before booking.' },
+            ...raw.scan.attempts.stopReason === 'session-lost' ? [{ code: 'hilton-session-lost', detail: `The Hilton session ended mid-search after ${raw.scan.attempts.attempted} attempted hotel${raw.scan.attempts.attempted === 1 ? '' : 's'}. Cash and points prices verified before that point are kept; no cash, points or member prices are claimed after that point (${unattempted} remaining hotel${unattempted === 1 ? '' : 's'} not attempted). You may repeat the search as a new request.` }] : [],
         ],
         paymentCoverage,
         scan: distanceScanProjection('hilton',raw.scan) };

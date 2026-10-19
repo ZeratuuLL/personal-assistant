@@ -3,7 +3,7 @@ export const distanceBasis = 'provider-straight-line-from-resolved-destination' 
 export type DistanceCatalogExtent = 'requested-radius' | 'provider-defined' | 'provider-pagination';
 /** Why a scan stopped. `result-budget` is a result-collection resource bound (result bytes, or a
  * provider's local command budget), never time, a site change or a provider refusal. */
-export type DistanceStopReason = 'completed' | 'time-budget' | 'result-budget' | 'provider-failure' | 'access-denied' | 'rate-limited' | 'network-error' | 'site-changed' | 'query-unverified' | 'cancelled' | 'not-requested';
+export type DistanceStopReason = 'completed' | 'time-budget' | 'result-budget' | 'provider-failure' | 'session-lost' | 'access-denied' | 'rate-limited' | 'network-error' | 'site-changed' | 'query-unverified' | 'cancelled' | 'not-requested';
 
 /** Provider facts needed to interpret a scan. Browser navigation and pricing stay
  * provider-owned; this policy contains only portable distance/accounting rules. */
@@ -21,7 +21,7 @@ export interface DistanceScanPolicy {
 
 export const distanceScanPolicies = {
     ihg: { label: 'IHG', defaultMaxDistanceKm: 48.28032, maxDistanceKm: 160.9344, scope: 'ihg-only', extents: ['requested-radius', 'provider-defined'], catalogCap: 120, catalogPrices: 'forbidden', catalogStopReasons: ['completed'], attemptStopReasons: ['completed', 'time-budget', 'result-budget', 'access-denied', 'rate-limited', 'network-error', 'site-changed', 'query-unverified', 'cancelled'] },
-    hilton: { label: 'Hilton', defaultMaxDistanceKm: 48.28032, maxDistanceKm: 160.9344, scope: 'hilton-only', extents: ['provider-defined'], catalogCap: 150, catalogPrices: 'forbidden', catalogStopReasons: ['completed'], attemptStopReasons: ['completed', 'time-budget', 'result-budget', 'provider-failure'] },
+    hilton: { label: 'Hilton', defaultMaxDistanceKm: 48.28032, maxDistanceKm: 160.9344, scope: 'hilton-only', extents: ['provider-defined'], catalogCap: 150, catalogPrices: 'forbidden', catalogStopReasons: ['completed'], attemptStopReasons: ['completed', 'time-budget', 'result-budget', 'provider-failure', 'session-lost'] },
     marriott: { label: 'Marriott', defaultMaxDistanceKm: 48.28032, maxDistanceKm: 80.4672, scope: 'marriott-only', extents: ['provider-pagination'], catalogCap: null, catalogPrices: 'required', catalogStopReasons: ['completed', 'time-budget', 'access-denied', 'rate-limited', 'site-changed'], attemptStopReasons: ['completed', 'time-budget', 'result-budget', 'not-requested'] },
 } as const satisfies Record<string, DistanceScanPolicy>;
 

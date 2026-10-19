@@ -168,8 +168,8 @@ export function verifyAccount(run: ConnectorRun): Promise<void> {
 }
 
 /** A search: original work runs once inside the policy, after the session check and any sign-in. */
-export function runWork<T>(run: ConnectorRun, work: (operation: LocalHotelOperation, parts: RunParts) => Promise<T>): Promise<T> {
- return runConnector(run, (operation, parts) => new HotelRecoveryPolicy(operation, parts.driver, parts.credentials, parts.invocation).run(op => work(op, parts)), 'search');
+export function runWork<T>(run: ConnectorRun, work: (operation: LocalHotelOperation, parts: RunParts) => Promise<T>, sessionLost?: (value: T) => boolean): Promise<T> {
+ return runConnector(run, (operation, parts) => new HotelRecoveryPolicy(operation, parts.driver, parts.credentials, parts.invocation).run(op => work(op, parts), sessionLost), 'search');
 }
 
 export const withSessions = (seams: ConnectorSeams | undefined, sessions: Sessions | undefined): ConnectorSeams | undefined => sessions ? { ...seams, sessions: seams?.sessions ?? sessions } : seams;
