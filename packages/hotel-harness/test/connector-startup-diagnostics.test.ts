@@ -9,6 +9,7 @@ import {mapConnectorError} from '../src/browser-connection.js';
 import {HotelError} from '../src/errors.js';
 import {localFixture} from './fixtures/connector-operation.js';
 import {runWork} from '../src/providers/connector-run.js';
+import {sharedLock} from '../src/connector/credential-lane.js';
 
 /** What leaves the process for a local failure: mapped, then the output projection. */
 const surfaced = (error: unknown, kind: 'search' | 'account' = 'search') => withConnectorStep(mapConnectorError(error, kind));
@@ -23,6 +24,8 @@ async function holdLock(sessions: {locked: (source: string, profile: string, wor
 }
 
 test('B5-2 a real lock held by another holder gives PROFILE_BUSY at the opening snapshot', async t => {
+    // The shared Hilton lock is waited for (bounded); one still held after the wait is PROFILE_BUSY.
+    const saved = {...sharedLock}; Object.assign(sharedLock, {waitMs: 400, pollMs: 50}); t.after(() => {Object.assign(sharedLock, saved);});
     const f = await localFixture(t, 'hilton', {realLocks: true});
     // snapshot: held before the operation opens; nothing reaches the connector.
     let release = await holdLock(f.sessions);
@@ -32,6 +35,8 @@ test('B5-2 a real lock held by another holder gives PROFILE_BUSY at the opening 
 });
 
 test('B5-2 review: the ordinary search entry reports a held external lock at its first snapshot', async t => {
+    // The shared Hilton lock is waited for (bounded); one still held after the wait is PROFILE_BUSY.
+    const saved = {...sharedLock}; Object.assign(sharedLock, {waitMs: 400, pollMs: 50}); t.after(() => {Object.assign(sharedLock, saved);});
     const f = await localFixture(t, 'hilton', {realLocks: true});
     const release = await holdLock(f.sessions);
     try {

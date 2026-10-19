@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {LocalHotelOperation} from '../src/connector/operation.js';
 import {LocalHotelState} from '../src/connector/state.js';
+import {sharedLock} from '../src/connector/credential-lane.js';
 import {ConnectorError} from '../src/connector/client.js';
 import {connectorSidecarName} from '../src/connector/client-discovery.js';
 import {localFixture, TrackedSessions} from './fixtures/connector-operation.js';
@@ -115,7 +116,26 @@ test('G4 real profile locks are available to another transaction during browser 
         await op.outsideLocks(async () => f.sessions.locked('marriott', 'personal', async () => f.sessions.locked('hilton', 'transport', async () => {})));
     } finally {await op.close();}
 });
-test('B5-1 a real Hilton lock held by another holder fails a Hilton transaction at once with PROFILE_BUSY', async t => {
+// Live round 3 (2026-10-18): three hotels searched in three separate processes; another source's
+// native delivery (Marriott's accessor: target, then the shared Hilton transport lock) held the Hilton
+// lock while Hilton reserved its attempt, and the in-process lane cannot see another process. That
+// cross-source contention is waited for, never PROFILE_BUSY.
+test('live 3: a Hilton transaction waits for the shared Hilton lock another process holds, then proceeds', async t => {
+    const f = await localFixture(t, 'hilton', {realLocks: true}), op = await f.open();
+    try {
+        let acquired!: () => void;
+        const ready = new Promise<void>(resolve => {acquired = resolve;});
+        // The other process: a real flock holder (its own helper child) for ~800 ms.
+        const holder = f.sessions.locked('hilton', 'transport', async () => {acquired(); await new Promise(resolve => setTimeout(resolve, 800));});
+        await ready;
+        const started = Date.now();
+        assert.equal((await f.state.snapshot({deadline: Date.now() + 10000})).source, 'hilton');
+        assert.ok(Date.now() - started >= 300, 'it waited for the holder');
+        await holder;
+    } finally {await op.close(true);}
+});
+test('B5-1 a real Hilton lock still held after the bounded wait fails a Hilton transaction with PROFILE_BUSY', async t => {
+    const saved = {...sharedLock}; Object.assign(sharedLock, {waitMs: 400, pollMs: 50}); t.after(() => {Object.assign(sharedLock, saved);});
     const f = await localFixture(t, 'hilton', {realLocks: true}), op = await f.open();
     try {
         let started = 0, ended = 0;

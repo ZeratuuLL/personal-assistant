@@ -103,8 +103,8 @@ for (const [name, stallStateMs] of [['', 0], [' (settlement polling stalled)', 3
     const methods = after(f, r.seen.clickedAt), firstRead = methods.indexOf('fetch.read');
     // No userDetails/session request races the login: only read-only tab/page/observer reads until settlement ends.
     assert.ok(firstRead > 0);
-    assert.deepEqual([...new Set(methods.slice(0, firstRead))].sort(), ['document.probe', 'network.read', 'network.stop', 'tab.state']);
-    assert.ok(methods.slice(0, firstRead).includes('network.stop'), 'the observer stops before the proof');
+    // The departure replaced the submitted document: its observer went with it, so no stop is sent to it.
+    assert.deepEqual([...new Set(methods.slice(0, firstRead))].sort(), ['document.probe', 'network.read', 'tab.state']);
     const settlement = r.driver.submission!.settlement!;
     assert.equal(settlement.outcome, 'departed');
     assert.equal(settlement.observer['other-auth-count'], 'one'); assert.equal(settlement.observer['other-auth-outcome'], 'response'); assert.equal(settlement.observer['other-auth-http'], '2xx');
@@ -116,6 +116,33 @@ for (const [name, stallStateMs] of [['', 0], [' (settlement polling stalled)', 3
     assert.equal(r.summaries.length, 1);
     assert.match(r.summaries[0]!, /^Marriott saved sign-in: receipt submitted at done; after the click departed in \d+s \(route [a-z.]+\); account-auth other-account-auth, other one post response 2xx json, .*; next proof authenticated\.$/);
     assert.doesNotMatch(r.summaries[0]!, /userID|SECRET|synthetic/);
+});
+
+// Live round 3 (2026-10-18): after the saved password was submitted (receipt done) the site
+// navigated, and the settlement's next observer read against the old document was refused as
+// `document-changed`. That is the expected departure, never UNEXPECTED_RESPONSE: the observer is
+// dropped with its document, the fresh proof reads the current documents, and nothing is resubmitted.
+test('live 3: a document change after the submit is a departure; the fresh proof decides and nothing is resubmitted', async t => {
+    const f = await marriottEngineFixture(t, pages);
+    let submitted: Page | undefined, navigated = false;
+    const r = await run(f, page => { submitted = page; });
+    // The first observer read after the click finds the site navigating to the signed-in landing;
+    // as the real connector, an observer bound to a document its tab has left refuses as document-changed.
+    const dispatch = f.site.dispatch.bind(f.site);
+    f.site.dispatch = async (method, params) => {
+        if ((method === 'network.read' || method === 'network.stop') && submitted) {
+            if (!navigated) { navigated = true; signedIn(f); await f.site.load(submitted.tab, accountLanding); }
+            if (submitted.tab.page !== submitted) { f.site.calls.push({method, params: structuredClone(params)}); throw Object.assign(new Error('departed document'), {code: 'document-changed'}); }
+        }
+        return dispatch(method, params);
+    };
+    await r.result;
+    assert.equal(r.seen.invokes, 1, 'the saved password is never submitted again');
+    const methods = after(f, r.seen.clickedAt);
+    assert.equal(methods.includes('network.stop'), false, 'no stop is sent to the departed document');
+    assert.equal(methods.filter(m => m === 'credentials.submit').length, 0);
+    assert.equal(r.driver.submission!.settlement!.outcome, 'departed');
+    assert.equal(r.driver.submission!.proof, 'authenticated');
 });
 
 test('N4 review: a preparation answer followed by a pending login keeps the settlement open until the login answers', async t => {

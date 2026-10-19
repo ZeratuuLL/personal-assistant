@@ -70,6 +70,7 @@ export async function connectorCredentials(options: {
  const {canonical,liveTicket}=await import('../../browser-extension/src/hotel/connector/credentials/crypto.js');
  const {ConnectorError}=await import('./connector/client.js');
  const {runAccessor}=await import('../../credential-client/src/client.js');
+ const {sharedLockEnd,sharedLockPause}=await import('./connector/credential-lane.js');
  const operation=options.operation;
  const access=await receiptAccess(options.directory,options.pinDirectory??workerIdentityDirectory());
  let used=false,ready:ReturnType<typeof options.document>|undefined;
@@ -92,10 +93,18 @@ export async function connectorCredentials(options: {
    const source=operation.snapshot.source,profile=operation.snapshot.profile;
    // Under the operation's credential lane: it is released only when this accessor promise
    // settles (runAccessor settles on the child's close), never on a race or deadline.
-   const result=await operation.nativeDelivery(ticket.ticket.id,()=>(options.invokeAccessor??((source,profile,signal)=>runAccessor('recover',['recover',source,profile],{signal})))(source,profile,controller.signal));
+   // The accessor reports `profile-busy` only from its lock acquisition, before any Keychain read
+   // or worker start; the Hilton transport lock it needs is shared with every other source's
+   // delivery in other processes. That contention is waited for (sharedLock), re-running the same
+   // accessor for the same published dispatch, never an immediate PROFILE_BUSY.
+   const accessor=options.invokeAccessor??((source,profile,signal)=>runAccessor('recover',['recover',source,profile],{signal}));
+   const until=sharedLockEnd(deadline);
+   const result=await operation.nativeDelivery(ticket.ticket.id,async()=>{
+    for(;;){const value=await accessor(source,profile,controller.signal);if(value!=='profile-busy'||!await sharedLockPause(until,controller.signal))return value;}
+   });
    if(controller.signal.aborted)throw new ConnectorError('effect-unknown');
-   // Native lock contention is a terminal contention failure, never a receipt problem that
-   // would reach human fallback.
+   // Native lock contention still held after the bounded wait is a terminal contention failure,
+   // never a receipt problem that would reach human fallback.
    if(result==='profile-busy')throw new HotelError('PROFILE_BUSY');
    if(result==='not-enrolled'||result==='vault-locked'||result==='access-denied')return result;
    if(result!=='failed')throw new ConnectorError('receipt-invalid');
