@@ -145,6 +145,27 @@ test('the observed Design Hotels name button repeats the name in aria-label', as
         assert.equal(page.status, 'ready'); assert.equal(page.properties[0]!.name, h.name);
     } finally { await op.close(); }
 });
+test('live: a shell rewritten in place (refused, no replacement) is reloaded once at the direct URL, the stay verified, and read', async t => {
+    // Live bfec7b0: shell-wait short replacement-refused unmet both-hints, then price-read site-changed document-changed.
+    let loads = 0;
+    const f = await marriottEngineFixture(t, href => href.startsWith(directHref) ? loads++ === 0 ? {html: '<main>Loading</main>', setup: httpSuccess} : {html: resultsPage([hotel])} : {html: '<main></main>'}), op = await f.open();
+    const dispatch = f.site.dispatch.bind(f.site);
+    let rewritten = false;
+    f.site.dispatch = async (method, params) => {
+        if (!rewritten && method === 'document.probe' && params.facts?.includes('marriott.destination-hint')) {
+            // The site's own history.replaceState on the shell: the same document, an inequivalent URL.
+            rewritten = true;
+            const shell = f.site.open().find(p => p.document?.id === params.document.id)!;
+            shell.win.history.replaceState(null, '', directHref + '&shellRewrite=1');
+        }
+        return dispatch(method, params);
+    };
+    try { assert.equal((await searchMarriottThroughConnector(op, q, {}, {timing: fastTiming})).hotels[0]!.name, hotel.name); } finally { await op.close(); }
+    assert.ok(rewritten);
+    const reloads = f.site.calls.filter(call => call.method === 'tab.navigate');
+    assert.equal(reloads.length, 1, 'one bounded reload');
+    assert.equal((reloads[0]!.params as {href: string}).href, directHref);
+});
 test('a replacement for another occupancy is never adopted as the requested search', async t => {
     const wrong = {...query, adults: 1}, wrongHref = buildMarriottDirectResultsUrl(wrong)!;
     const f = await marriottEngineFixture(t, href => href.startsWith(directHref) ? {html: '<main>Loading</main>', setup: httpSuccess} : {html: '<main></main>'}), op = await f.open();

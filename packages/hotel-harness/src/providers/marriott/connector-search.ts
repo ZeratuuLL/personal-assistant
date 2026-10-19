@@ -56,7 +56,7 @@ class MarriottSearchRun {
                 this.stage = 'direct-navigation';
                 const {tab, document} = await this.settleDirect(deadline);
                 this.stage = 'price-read';
-                const read = await readMarriottResults(this.b, tab, document, this.q, {label: this.q.destination, maxDistanceKm: this.request.maxDistanceKm, name: this.request.name, brand: this.request.brand, short: true}, deadline);
+                const read = await readMarriottResults(this.b, tab, document, this.q, {label: this.q.destination, maxDistanceKm: this.request.maxDistanceKm, name: this.request.name, brand: this.request.brand, short: true, reload: buildMarriottDirectResultsUrl(this.q) ?? undefined}, deadline);
                 staticShell = read.staticShell;
                 result = {...emptyMarriottPublicPrices(this.request, read.page.status), page: read.page};
                 await this.enrich(result, read.page, started);
