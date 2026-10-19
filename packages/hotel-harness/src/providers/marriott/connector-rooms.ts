@@ -2,6 +2,7 @@ import type {Results} from '../../../../browser-extension/src/hotel/connector/co
 import {unverifiedMarriottRates, unverifiedMarriottRoomPoints, type MarriottRatesPart, type MarriottRoomEvidence, type MarriottRoomPointsPart, type marriottRateLandingPaths} from '../../../../browser-extension/src/hotel/providers/marriott/protocol.js';
 import type {MarriottPublicQuery} from '../../../../browser-extension/src/hotel/providers/marriott/query.js';
 import {ConnectorError} from '../../connector/client.js';
+import {debugEvent} from '../../connector/debug-log.js';
 import {actionId, MarriottBudgetStop, normalizeText, type DocumentHandle, type MarriottBrowser, type NodeHandle, type TabHandle} from './connector-browser.js';
 import {boundedRoomRows} from './connector-rows.js';
 import {marriottRoomFeeStatement} from './room-offers.js';
@@ -53,7 +54,13 @@ export async function marriottRateLanding(b: MarriottBrowser, property: RateProp
             return unverifiedMarriottRates(reached.tab ? 'landing-unverified' : 'navigation-unverified');
         }
         if (state.document) reached.document = state.document as DocumentHandle;
-        if (state.route === null) return unverifiedMarriottRates('landing-unverified');
+        if (state.route === null) {
+            // Any-page channel (live 2026-10-19): the room URL redirected to an unregistered
+            // www.marriott.com path. Record where it landed; the caller's detail-view sampler reads
+            // the page through the route-null document kept in `reached`.
+            debugEvent('rates-landing', {source: 'marriott', route: null, ready: state.ready, href: state.href ?? null, document: !!state.document});
+            return unverifiedMarriottRates('landing-unverified');
+        }
         const landing = {pathClass: pathClass(state.route)};
         if (state.route === 'marriott.login') return {status: 'unverified', reason: 'sign-in-landing', landing};
         if (state.route !== 'marriott.rooms') return {status: 'unverified', reason: 'reader-pending', landing};

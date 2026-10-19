@@ -267,7 +267,8 @@ export class HiltonAccountDriver implements AccountDriver {
             try { state = await op.call('tab.wait', {tab: this.tab!, ready: 'interactive', pollMs: 500}); }
             catch (error) { if (!transient(error, op)) throw error; }
             this.live(op);
-            if (state?.document && (state.ready === 'interactive' || state.ready === 'complete') && (!route || state.route === route)) return state;
+            // A route-null document (the any-page channel on an unregistered path) is not a usable tab here.
+            if (state?.document && (state.ready === 'interactive' || state.ready === 'complete') && (route ? state.route === route : state.route !== null)) return state;
             await this.hold(op, 500);
         }
     }

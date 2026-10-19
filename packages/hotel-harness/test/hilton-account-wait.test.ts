@@ -367,7 +367,8 @@ test('human tab: no usable document never triggers navigation; preparation ends 
     const id = p.h.tabId();
     p.h.chrome.navigatePending(id, 'https://www.hilton.com/en/unregistered/'); p.h.chrome.commit(id);
     const started = Date.now();
-    await assert.rejects(p.driver.humanTab(p.h.op), (error: unknown) => pageTimedOut(error) && (error as HotelError).step === 'page-human-preparation-load-timeout');
+    // The any-page channel binds a route-null document there: the page loaded (usable phase), yet it is no usable tab.
+    await assert.rejects(p.driver.humanTab(p.h.op), (error: unknown) => pageTimedOut(error) && (error as HotelError).step === 'page-human-preparation-usable-timeout');
     assert.ok(Date.now() - started < 3000 + 1000, 'within the preparation page step');
     assert.equal(p.h.calls.slice(p.from).some(call => call.method === 'tab.navigate'), false);
 });
