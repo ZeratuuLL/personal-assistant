@@ -159,17 +159,21 @@ export const query: MarriottPublicQuery = {destination: 'Miami, FL, USA', checkI
 export const directHref = buildMarriottDirectResultsUrl(query)!;
 export interface Hotel {name: string; code: string; amount: number | null; miles: number | null; brand?: string}
 export const header = (q = query) => `<label for="destination-search-:R1laj6:-input">Destination</label><input id="destination-search-:R1laj6:-input" name="input-text-Destination" role="textbox" autocomplete="off" type="text" value="${q.destination}"><input id=":R16laj6:" name="input-text-Dates" role="textbox" readonly type="text" value="Nov 23 - 26"><input id=":R4maj6:" name="input-text-Rooms &amp; Guests" role="textbox" readonly type="text" value="1 Room, ${q.adults} Guest${q.adults === 1 ? '' : 's'}">`;
+/** One result card in the live layout of 2026-10-19 (Tampa page-view samples): a cardContainer with
+ * the name button (class title-container, aria-label = name), the "| N mi from destination" text, a
+ * cash link and a View Rates link to availabilityCalendar.mi?propertyCode=…. The outer `.property-card`
+ * keeps the connector's own pagination/scroll authority satisfiable in these fixtures. */
 export function card(hotel: Hotel, extra = ''): string {
-    const data = {lat: 25.76, long: -80.19, brand: hotel.brand ?? 'JW', marshacode: hotel.code, hwsInLanguageMissing: false, currency: 'USD', price: hotel.amount ?? 0, hotelName: hotel.name, propMarkerLabel: hotel.name, propMarkerBedLabel: ''};
-    const rate = `<div><div><a href="/search/availabilityCalendar.mi?propertyCode=${hotel.code}&amp;fromDate=11%2F23%2F2026">${hotel.amount === null ? 'View Rates' : hotel.amount + 'USD / Night'}</a></div></div>`;
-    const distance = hotel.miles === null ? '' : `<div class="distance-section"><span class="distance-value">${hotel.miles} mi from destination</span></div>`;
-    return `<article class="property-card"><div class="details-container standard" data-marsha="${hotel.code}" data-property='${JSON.stringify(data)}'><div><button>${hotel.name}</button></div>${rate}${distance}${extra}</div></article>`;
+    const href = (view: boolean) => `/search/availabilityCalendar.mi?propertyCode=${hotel.code}&amp;isSearch=true${view ? '&amp;currency=' : ''}&amp;showFullPrice=false`;
+    const cash = hotel.amount === null ? '' : `<div><div><a data-testid="propertycard-testid-cash" class="analytics-click custom_click_track" href="${href(false)}">${hotel.amount}USD / Night</a></div></div>`;
+    const distance = hotel.miles === null ? '' : `<span class="distance-value"> | ${hotel.miles} mi from destination</span>`;
+    return `<div class="property-card"><div data-testid="cardContainer-testid" class="px-0 property-card-container container"><div><button class="t-subtitle-xl card-title-xl-to-m title-container hqv-modal-opener" aria-label="${hotel.name}">${hotel.name}</button></div><a data-testid="reviews" href="/en-US/hotels/${hotel.code.toLowerCase()}/reviews/">4.1 (1,012 reviews)</a>${distance}<span> A hotel. </span>${cash}<a aria-label="View Rates" class="view-rates-button-container" href="${href(true)}">View Rates</a>${extra}</div></div>`;
 }
 export function resultsPage(hotels: Hotel[], o: {page?: number; perPage?: number; total?: number; href?: string; q?: MarriottPublicQuery} = {}): string {
     const page = o.page ?? 1, perPage = o.perPage ?? hotels.length, total = o.total ?? hotels.length, from = (page - 1) * perPage + 1, to = from + hotels.length - 1;
     const nextHref = (o.href ?? directHref) + '&page=' + (page + 1);
-    const next = to < total ? `<a aria-label="NextPage" href="${nextHref.replace(/&/g, '&amp;')}">Next</a>` : '<a aria-label="NextPage" class="disabled">Next</a>';
-    return `<header>${header(o.q)}</header><main><button aria-label="Sort by options: Distance dropdown" type="button">Distance</button><span>${from} - ${to} of ${total} Results</span><nav class="shop-pagination"><a class="shop-pagination-item active t-label-s" aria-label="${page}">${page}</a>${next}</nav>${hotels.map(hotel => card(hotel)).join('')}</main>`;
+    const next = to < total ? `<a class="shop-pagination-arrow shop-pagination-next t-font-s" aria-label="NextPage" href="${nextHref.replace(/&/g, '&amp;')}">Next</a>` : '<a class="shop-pagination-arrow shop-pagination-next t-font-s disabled" aria-label="NextPage">Next</a>';
+    return `<header>${header(o.q)}</header><main><div class="results-header-container"><span>${from} - ${to} of ${total} Results</span> Sort by: <button aria-label="Sort by options: Distance dropdown" type="button">Distance</button></div><div class="shop-pagination"><a class="shop-pagination-item active t-label-s" aria-label="${page}">${page}</a>${next}</div>${hotels.map(hotel => card(hotel)).join('')}</main>`;
 }
 /** Wire the NextPage link as the site does: one click loads the next page. */
 export function paginate(page: Page, site: FakeMarriottSite): void {
