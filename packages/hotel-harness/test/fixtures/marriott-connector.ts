@@ -140,7 +140,7 @@ export async function marriottEngineFixture(t: TestContext, router: Router) {
             async open(params) { deadline = Date.now() + params.durationMs!; return {owner: {clientId: connectOptions.hello.clientId, operationId: randomHex(), epoch: local.epoch}, resumeProof: 'f'.repeat(64), deadline}; },
             async call(_reference, method, params, options) {
                 try { await site.latency?.(method, options?.timeoutMs); return await site.dispatch(method, params) as never; }
-                catch (error) { throw error && typeof error === 'object' && 'code' in error && typeof error.code === 'string' ? new ConnectorError(error.code as never) : error; }
+                catch (error) { throw error && typeof error === 'object' && 'code' in error && typeof error.code === 'string' ? new ConnectorError(error.code as never, (error as {diagnostic?: unknown}).diagnostic) : error; }
             },
             async cancel() { return {cancelled: true, effects: 'unknown', cleanup: 'complete'}; },
             async finish() { return {closed: true, cleanup: 'complete'}; },

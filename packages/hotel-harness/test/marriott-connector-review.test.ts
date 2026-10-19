@@ -218,3 +218,59 @@ test('a replacement for another occupancy is never adopted as the requested sear
     assert.ok(replaced);
     assert.equal(f.site.calls.some(call => call.method === 'document.extract' && (call.params as {structured?: string}).structured === 'marriott.property' && f.site.open().find(p => p.document.id === (call.params as {document: {id: string}}).document.id)?.href === wrongHref), false);
 });
+// Live 2026-10-19 (Tampa, extension e146b4c9): "1 - 40 of 96 Results" with 10 cards rendered; five
+// dom.scroll calls of the last card (block center, effect performed) rendered no further card, prepare
+// ran to 2 s before the page step's end and the snapshot's url.observe then timed out: the search failed
+// and lost its 10 priced cards.
+const four: Hotel[] = Array.from({length: 4}, (_, i) => ({...hotel, name: 'Marriott Hotel ' + 'ABCD'[i], code: 'MIA' + 'ABCD'[i], miles: i + 1}));
+/** Page 1 "1 - 4 of 4" with one card rendered; `renders` decides which scrolled element renders the next card. */
+async function lazyRead(t: import('node:test').TestContext, renders: (el: Element) => boolean) {
+    const f = await marriottEngineFixture(t, () => ({html: resultsPage(four.slice(0, 1), {perPage: 4, total: 4}).replace('1 - 1 of 4', '1 - 4 of 4') + '<footer data-testid="common-static-Footer">Footer</footer>', setup: page => {
+        const doc = page.win.document, rendered = {count: 1};
+        page.win.Element.prototype.scrollIntoView = function (this: Element) {
+            if (!renders(this) || rendered.count >= four.length) return;
+            const holder = doc.createElement('div'); holder.innerHTML = resultsPage([four[rendered.count]!]);
+            doc.querySelector('main')!.append(holder.querySelector('.property-card')!); rendered.count++;
+        };
+    }})), op = await f.open();
+    try {
+        const b = new MarriottBrowser(op, fastTiming), opened = await b.open('marriott.search', directHref, Date.now() + 2000);
+        const began = Date.now();
+        const read = await readMarriottResults(b, opened.tab, opened.document, query, {label: query.destination, maxDistanceKm: 48.28032, name: null, brand: null, short: true}, Date.now() + 60000);
+        return {...read, f, ms: Date.now() - began};
+    } finally { await op.close(); }
+}
+test('live: cards that never render on scroll stop after two scrolls and the rendered priced cards are returned', async t => {
+    const {page, f, ms} = await lazyRead(t, () => false);
+    assert.equal(page.status, 'ready');
+    assert.deepEqual(page.properties.map(p => [p.propertyCode, p.amount]), [['MIAA', 401]]);
+    assert.notEqual(page.coverage.catalog.stopReason, 'completed');
+    const used = f.site.calls.map(c => c.method);
+    assert.equal(used.filter(m => m === 'dom.scroll').length, 2, 'two scrolls without growth, then no-scroll');
+    // The stay is proven before any scroll (the URL is final once results are ready).
+    assert.ok(used.lastIndexOf('url.observe', used.indexOf('dom.scroll')) >= 0, 'url.observe before dom.scroll');
+    assert.ok(ms < 20000, 'within the page step');
+});
+test('live: lazy cards that render only from the pagination control or the page bottom are all read', async t => {
+    const {page, f} = await lazyRead(t, el => el.matches('[aria-label="NextPage"], footer'));
+    assert.equal(page.status, 'ready');
+    assert.deepEqual(page.properties.map(p => p.propertyCode), four.map(h => h.code));
+    assert.equal(page.coverage.catalog.stopReason, 'completed');
+    assert.ok(f.site.calls.filter(c => c.method === 'dom.scroll').length >= 3);
+});
+test('live: a url.observe refused document-changed (pageCheck same-probe) on the ready document is retried once', async t => {
+    // Live seq101: url.observe → document-changed {pageCheck: same-probe}; the same document answered 0.3 s later.
+    const f = await marriottEngineFixture(t, () => ({html: resultsPage([hotel])})), op = await f.open();
+    const dispatch = f.site.dispatch.bind(f.site);
+    let refused = 0;
+    f.site.dispatch = async (method, params) => {
+        if (method === 'url.observe' && refused < 1) { refused++; throw Object.assign(new Error('document-changed'), {code: 'document-changed', diagnostic: {pageCheck: 'same-probe'}}); }
+        return dispatch(method, params);
+    };
+    try {
+        const b = new MarriottBrowser(op, fastTiming), opened = await b.open('marriott.search', directHref, Date.now() + 2000);
+        const {page} = await readMarriottResults(b, opened.tab, opened.document, query, {label: query.destination, maxDistanceKm: 48.28032, name: null, brand: null, short: true}, Date.now() + 60000);
+        assert.equal(page.status, 'ready'); assert.equal(page.properties[0]!.propertyCode, hotel.code);
+    } finally { await op.close(); }
+    assert.equal(refused, 1);
+});

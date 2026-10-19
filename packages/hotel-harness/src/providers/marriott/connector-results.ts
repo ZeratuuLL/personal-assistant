@@ -5,6 +5,7 @@ import {actionId, normalizeText, type DocumentHandle, type MarriottBrowser, type
 import {cardSelector, parseCard, readReadiness, readResultsView} from './results-dom.js';
 import {errorClass, traceMarriott} from './search-trace.js';
 import {inPlaceRefusal, refusalChannelText, reloadResultsOnce} from '../../connector/reload.js';
+import {refusalDiagnostic} from '../../../../browser-extension/src/hotel/connector/contract.js';
 import {pageStepMs} from '../../connector/page-budget.js';
 import {tracePageShape} from './page-shape.js';
 import {pageViewWindowMs, tracePageView} from './page-view.js';
@@ -16,7 +17,11 @@ import {pageViewWindowMs, tracePageView} from './page-view.js';
 const reference = 'https://www.marriott.com/search/availabilityCalendar.mi';
 /** Time kept at the end of a page step for its snapshot after the readiness wait and rendering. */
 const snapshotReserveMs = 2000;
-export interface ResultsReadOptions {label: string; maxDistanceKm: number; name: string | null; brand: string | null; responseStatus: boolean; page: number}
+/** Time a lazy-card render (prepare) leaves at the end of its page step for the snapshot. Live
+ * 2026-10-19: prepare ran to 2 s before the step's end and the snapshot's url.observe timed out. */
+const prepareReserveMs = 5000;
+/** `proof`: the requested stay already verified on this document before prepare (no second url.observe). */
+export interface ResultsReadOptions {label: string; maxDistanceKm: number; name: string | null; brand: string | null; responseStatus: boolean; page: number; proof?: MarriottDestinationProof}
 type Readiness = MarriottPriceReadiness;
 const readiness = (): Readiness => ({destination: 'not-evaluated', destinationHint: null, rateHint: null, wait: 'not-needed', waitMs: 0, passes: 1});
 
@@ -30,11 +35,20 @@ const stay = (q: MarriottPublicQuery, label: string) => ({destination: label, ch
 /** A page whose cards were not all rendered (lazy cards left unread). */
 const partial = (page: MarriottPublicPricePage) => page.candidateCount < page.pagination.to - page.pagination.from + 1;
 const scrollRefusals = ['unauthorized-action', 'unauthorized-projection', 'guard-failed', 'node-replaced', 'stale-handle'];
-/** The last rendered result card (dom.read node), scrolled into view to render the next lazy cards. Null: none. */
-async function scrollTarget(b: MarriottBrowser, document: DocumentHandle): Promise<NodeHandle | null> {
-    const cards = await b.call('dom.read', {document, selector: cardSelector, fields: ['node'], limit: 200});
-    return cards.rows.at(-1)?.node ?? null;
+/** The scroll target of a stalled render. Live 2026-10-19 (Tampa, 10 of 40 cards rendered): five
+ * scrolls of the last card into view (block center), 1-2 s apart, rendered no further card. So
+ * the first try (and the first after cards grew) is the pagination control after the cards
+ * (`pager`), then the page bottom (`bottom`: the footer, block end); the last rendered card
+ * stands in for an absent one. Null: nothing to scroll. */
+async function scrollTarget(b: MarriottBrowser, document: DocumentHandle, stalls: number): Promise<{node: NodeHandle; block: 'center' | 'end'; kind: string} | null> {
+    const first = async (selector: string) => (await b.call('dom.read', {document, selector, fields: ['node'], limit: 200})).rows.at(-1)?.node ?? null;
+    const node = stalls === 0 ? await first(pagerSelector) : await first(footerSelector) ?? await first(pagerSelector);
+    if (node) return {node, block: stalls === 0 ? 'center' : 'end', kind: stalls === 0 ? 'pager' : 'bottom'};
+    const card = await first(cardSelector);
+    return card ? {node: card, block: 'end', kind: 'card'} : null;
 }
+const pagerSelector = 'a.shop-pagination-next, [aria-label="NextPage"]';
+const footerSelector = '[data-testid="common-static-Footer"], footer';
 /** The enabled Next control (`a.shop-pagination-next`, aria-label NextPage; the live page marks the
  * last page with class `disabled`) as a dom.read node. Null: none. */
 async function nextControl(b: MarriottBrowser, document: DocumentHandle): Promise<NodeHandle | null> {
@@ -45,29 +59,31 @@ async function nextControl(b: MarriottBrowser, document: DocumentHandle): Promis
     });
     return enabled[0]?.node ?? null;
 }
-/** Lazy cards: render the range's cards by scrolling the last rendered card into view while their count
- * grows (generic dom.scroll). Without a scrollable node the cards already rendered are read (traced `no-scroll`). */
+/** Lazy cards: render the range's cards by scrolling (generic dom.scroll) while their count grows, at
+ * least `hintPollMs` (1 s live) apart. Two scrolls without growth stop (`no-scroll`): the rendered
+ * cards are read. Never past the page step's end less `prepareReserveMs`, so the snapshot keeps its time. */
 async function prepare(b: MarriottBrowser, document: DocumentHandle, until: number): Promise<void> {
-    let scrolled = 0, polls = 0, outcome = 'expired', still = 0, last = -1, scrollable = true, seen: {expected?: number; cards?: number} = {};
-    const began = Date.now();
+    until = Math.min(until, (b.stepEnd ?? Infinity) - prepareReserveMs);
+    let scrolled = 0, polls = 0, outcome = 'expired', stalls = 0, last = -1, seen: {expected?: number; cards?: number} = {};
+    const began = Date.now(), kinds = new Set<string>();
     while (Date.now() < until) {
         polls++;
         const view = await readReadiness(b, document);
         if (view.expected === null) { outcome = 'no-range'; break; }
         seen = {expected: view.expected, cards: view.cards};
         if (view.cards >= view.expected) { outcome = 'cards-ready'; break; }
-        still = view.cards === last ? still + 1 : 0; last = view.cards;
-        if (!scrollable && still >= 2) { outcome = 'no-scroll'; break; }
-        if (scrollable) {
-            const target = await scrollTarget(b, document);
-            if (!target) scrollable = false;
-            else try { await b.call('dom.scroll', {document, node: target, actionId: actionId(), block: 'center'}); scrolled++; }
-            catch (error) { if (!(error instanceof ConnectorError) || !scrollRefusals.includes(error.code)) throw error; scrollable = false; }
-        }
-        await b.pause(Math.min(4 * b.timing.pollMs, Math.max(1, until - Date.now())));
+        if (scrolled) stalls = view.cards > last ? 0 : stalls + 1;
+        last = view.cards;
+        if (stalls >= 2) { outcome = 'no-scroll'; break; }
+        const target = await scrollTarget(b, document, stalls);
+        if (!target) { outcome = 'no-scroll'; break; }
+        try { await b.call('dom.scroll', {document, node: target.node, actionId: actionId(), block: target.block}); scrolled++; kinds.add(target.kind); }
+        catch (error) { if (!(error instanceof ConnectorError) || !scrollRefusals.includes(error.code)) throw error; outcome = 'no-scroll'; break; }
+        if (Date.now() + b.timing.hintPollMs >= until) break;
+        await b.pause(b.timing.hintPollMs);
     }
-    // `expired`/`no-scroll` with cards below expected names the unmet lazy-card render.
-    traceMarriott({step: 'prepare', outcome, ...seen, polls, scrolls: scrolled, ms: Date.now() - began});
+    // `expired`/`no-scroll` with cards below expected names the unmet lazy-card render; `name` the targets scrolled.
+    traceMarriott({step: 'prepare', outcome, ...seen, polls, scrolls: scrolled, ...kinds.size ? {name: [...kinds].join('.')} : {}, ms: Date.now() - began});
 }
 /** One strict snapshot of the current results document. */
 export async function snapshotMarriottResults(b: MarriottBrowser, document: DocumentHandle, q: MarriottPublicQuery, o: ResultsReadOptions): Promise<MarriottPublicPricePage> {
@@ -107,7 +123,7 @@ async function snapshot(b: MarriottBrowser, document: DocumentHandle, q: Marriot
     if (view.range === 'ambiguous') return fail('site-changed');
     if (view.range === null || !view.cards.some(card => card.cash.length > 0)) { ready.destination = 'absent'; return fail('query-unverified', 'missing'); }
     why.unmet = 'requested-stay';
-    const proof = await stayProof(b, document, q, o.label);
+    const proof = o.proof ?? await stayProof(b, document, q, o.label);
     ready.destination = proof === 'ambiguous' ? 'ambiguous' : 'visible';
     if (proof !== 'verified') return fail('query-unverified', proof);
     const {from, to, total} = view.range, pageNumber = o.page, terminal = to === total, cards = view.cards;
@@ -227,8 +243,11 @@ async function readPageOne(b: MarriottBrowser, tab: TabHandle, document: Documen
         await b.pause(b.timing.hintPollMs);
     }
     waited(ready ? 'ready' : 'expired');
-    if (ready) await prepare(b, document, Math.min(waitEnd, Date.now() + b.timing.prepareMs));
-    let page = await snapshotMarriottResults(b, document, q, {...o, responseStatus: true, page: 1});
+    // The URL is final once the results are ready: the stay is verified first, so a slow lazy-card
+    // render can never starve its proof (live 2026-10-19: url.observe timed out after prepare).
+    const proof = ready ? await stayProof(b, document, q, o.label) : undefined;
+    if (proof === 'verified') await prepare(b, document, Math.min(waitEnd, Date.now() + b.timing.prepareMs));
+    let page = await snapshotMarriottResults(b, document, q, {...o, responseStatus: true, page: 1, proof});
     const waitMs = Math.min(120000, Date.now() - began);
     page = replaced ? {...page, documentRead: 'replacement'}
         : polls > 1 ? {...page, readiness: {...page.readiness, destinationHint: seen.range, rateHint: seen.cash > 0, wait: ready ? 'hints-ready' : 'expired', waitMs, passes: 2, window: o.short && !seen.range && !seen.cash ? 'short' : 'ordinary'}} : page;
@@ -264,9 +283,15 @@ export async function settledRequestedStay(b: MarriottBrowser, document: Documen
         await b.pause(b.timing.pollMs);
     }
 }
+const sameProbeRefusal = (error: unknown) => error instanceof ConnectorError && refusalDiagnostic(error.code, error.diagnostic)?.pageCheck === 'same-probe';
 /** matchesMarriottRequestedUrl over the browser-observed public URL projection. */
 export async function requestedStay(b: MarriottBrowser, document: DocumentHandle, q: MarriottPublicQuery, label: string): Promise<boolean> {
-    const observed = await b.call('url.observe', {document, source: 'current-document'});
+    const observe = () => b.call('url.observe', {document, source: 'current-document'});
+    let observed: Awaited<ReturnType<typeof observe>>;
+    // Live 2026-10-19: a ready results document answered url.observe once with `document-changed`
+    // (pageCheck same-probe) and the same document 0.3 s later: one retry after a short pause.
+    try { observed = await observe(); }
+    catch (error) { if (!sameProbeRefusal(error)) throw error; await b.pause(2 * b.timing.pollMs); observed = await observe(); }
     const values = new Map<string, string[]>();
     for (const cell of observed.public) values.set(cell.key, [...values.get(cell.key) ?? [], cell.value]);
     const one = (key: string) => values.get(key)?.length === 1 ? values.get(key)![0]! : undefined;
@@ -308,8 +333,12 @@ async function paginate(b: MarriottBrowser, tab: TabHandle, document: DocumentHa
             if (!state.document || (state.ready !== 'complete' && state.ready !== 'interactive') || state.route !== 'marriott.search') { unmet = state.route !== 'marriott.search' ? 'route' : 'tab-ready'; continue; }
             current = state.document;
             try {
-                await prepare(b, current, Math.min(until, Date.now() + b.timing.prepareMs));
-                const candidate = await snapshotMarriottResults(b, current, q, {...o, responseStatus: false, page: number});
+                // Render and read only once the range advanced: the old page's cards are never scrolled.
+                const view = await readReadiness(b, current);
+                if (!view.ready || view.from !== previous.pagination.to + 1) { unmet = view.ready ? 'range-advance' : 'readiness'; continue; }
+                const proof = await stayProof(b, current, q, o.label);
+                if (proof === 'verified') await prepare(b, current, Math.min(until, Date.now() + b.timing.prepareMs));
+                const candidate = await snapshotMarriottResults(b, current, q, {...o, responseStatus: false, page: number, proof});
                 // The range may advance before the cards are replaced: earlier (nearer) cards are still the old page's.
                 const advanced = candidate.status === 'ready' && candidate.pagination.from === previous.pagination.to + 1 && candidate.pagination.total === previous.pagination.total;
                 const fresh = previous.pagination.lastDistanceKm === null || candidate.pagination.firstDistanceKm === null || candidate.pagination.firstDistanceKm >= previous.pagination.lastDistanceKm;
