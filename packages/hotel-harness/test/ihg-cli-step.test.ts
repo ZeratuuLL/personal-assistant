@@ -27,7 +27,7 @@ test('IHG search error output prints only a step matching the closed grammar',as
    // The whole stderr: one error line, then only the diagnostic path line.
    const lines=child.stderr.split('\n');
    assert.equal(lines.length,3,child.stderr);
-   assert.match(lines[1]!,/^Diagnostic: \S+diagnostic\.json$/);
+   assert.match(lines[1]!,/^Diagnostic: .+diagnostic\.json$/);
    assert.equal(lines[2],'');
    return lines[0]!;
   };

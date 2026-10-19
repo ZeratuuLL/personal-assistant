@@ -4,6 +4,7 @@ import {methods, type Handle, type Method, type Params, type Results} from '../.
 import {ConnectorError} from '../../../browser-extension/src/hotel/connector/transport/wire.js';
 import {HotelError} from '../errors.js';
 import type {RestrictCause} from './path-records.js';
+import {debugEvent} from './debug-log.js';
 
 /** Contract 4b: the one shared page guard. A page step has one origin, taken before its first local
  * initiation or preparation call, and one fixed end: the earliest of origin + 20,000 ms, the original
@@ -422,7 +423,7 @@ export const maxPageRecords = 64;
 const records: PageRecord[] = [];
 export const pageRecords = (): PageRecord[] => records.map(record => ({...record}));
 function keep(record: PageRecord): void {
-    try { records.push(record); if (records.length > maxPageRecords) records.shift(); } catch { /* recording never changes an outcome */ }
+    try { records.push(record); if (records.length > maxPageRecords) records.shift(); debugEvent('page', {...record}); } catch { /* recording never changes an outcome */ }
 }
 
 /** Runs `work` as the outer page step of `guard`. Work must complete the guard explicitly; a return
@@ -432,6 +433,7 @@ function keep(record: PageRecord): void {
  * preparation outcome) is propagated unchanged. */
 export async function withPage<T>(guard: PageGuard, work: (guard: PageGuard) => Promise<T>): Promise<T> {
     let failure: unknown;
+    debugEvent('page-start', {provider: guard.provider, page: guard.kind});
     try {
         let value: T;
         try { value = await scope.run(guard, () => guard.retire(() => work(guard))); }

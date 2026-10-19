@@ -1,9 +1,9 @@
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { marriottPublicPriceStages } from '../../browser-extension/src/hotel/providers/marriott/protocol.js';
 import { accountStepLines,compareHotels,comparisonJSON,renderComparison,validatedAccountStep } from './comparison.js';
+import { debugEnabled,defaultDebugDir,ensureDebugDir,finishDebug,runStamp,startDebug } from './connector/debug-log.js';
 import { connectorStepLines,withConnectorStep } from './connector/diagnostics.js';
 import { pageRecords,pageStepLines } from './connector/page-budget.js';
 import { pathLines,pathRecords } from './connector/path-records.js';
@@ -19,16 +19,22 @@ import { hotelSourceCatalog,isHotelSource,type HotelSource } from './sources.js'
 import type { SearchCriteria } from './types.js';
 
 let selectedSource:HotelSource|undefined;
+let debugDir:string|undefined;
+/** `--debug`: the run log's path, printed once at the end (stderr). */
+function endDebug(code?:string):void{
+  try{const file=finishDebug({code,marriottSearch:marriottTraceRecords()});if(file)console.error(`Debug log: ${file}`);}catch{/* diagnostics only */}
+}
 async function main(): Promise<void> {
   const {values:parsed, positionals} = parseArgs({allowPositionals: true, options: {
     currency:{type:'string'},payments:{type:'string'},'max-distance':{type:'string'},'distance-unit':{type:'string'},'cash-min':{type:'string'},'cash-max':{type:'string'},'points-min':{type:'string'},'points-max':{type:'string'},'points-program':{type:'string'},'arrival-from':{type:'string'},'arrival-through':{type:'string'},nights:{type:'string'},'weekdays-only':{type:'boolean'},
     destination: {type:'string'}, 'check-in':{type:'string'}, 'check-out':{type:'string'}, adults:{type:'string'}, name:{type:'string'}, brand:{type:'string'}, limit:{type:'string'}, 'room-limit':{type:'string'}, refresh:{type:'boolean'}, json:{type:'boolean'},
-    'transport-source':{type:'string'},'transport-profile':{type:'string'},'browser-directory':{type:'string'}, source: {type: 'string',multiple:true}, profile: {type: 'string',multiple:true}, help: {type: 'boolean'}, 'verify-access':{type:'boolean'},
+    'transport-source':{type:'string'},'transport-profile':{type:'string'},'browser-directory':{type:'string'}, source: {type: 'string',multiple:true}, profile: {type: 'string',multiple:true}, help: {type: 'boolean'}, 'verify-access':{type:'boolean'}, debug:{type:'boolean'}, 'debug-dir':{type:'string'},
   }});
   const values={...parsed,source:parsed.source?.[0],profile:parsed.profile?.[0]};
   if(isHotelSource(values.source))selectedSource=values.source;
+  debugDir=values['debug-dir'];
   if (values.help || !positionals.length) {
-    console.log('hotel sources | profiles --source SOURCE | profile add --source SOURCE --profile NAME\nConnection: browser setup --source SOURCE --profile NAME [setup: --transport-source hilton --transport-profile INSTALLED_PROFILE]\nAccount: auth login|check|status|enroll|migrate --source SOURCE --profile NAME\nSearch: search --source SOURCE --profile NAME --destination PLACE --check-in YYYY-MM-DD --check-out YYYY-MM-DD [--adults 1] [--payments cash,points] [--max-distance NUMBER --distance-unit mi|km] [--json]\nCompare: compare --source ihg --source hilton --source marriott --profile NAME with the same search options. Distance applies independently to all targets.\nSources: ihg, hilton, marriott. One room, 1–3 adults, no children. Ordinary Chrome only. Every live call uses the current saved session, at most one Keychain password attempt on positive signed-out evidence, then one bounded human sign-in when needed. There is no hold or automatic retry.\nPrices retain observed fees and cancellation terms; unverified charges and incomplete coverage are labelled. No booking is performed.');
+    console.log('hotel sources | profiles --source SOURCE | profile add --source SOURCE --profile NAME\nConnection: browser setup --source SOURCE --profile NAME [setup: --transport-source hilton --transport-profile INSTALLED_PROFILE]\nAccount: auth login|check|status|enroll|migrate --source SOURCE --profile NAME\nSearch: search --source SOURCE --profile NAME --destination PLACE --check-in YYYY-MM-DD --check-out YYYY-MM-DD [--adults 1] [--payments cash,points] [--max-distance NUMBER --distance-unit mi|km] [--json] [--debug [--debug-dir DIR]]\nCompare: compare --source ihg --source hilton --source marriott --profile NAME with the same search options. Distance applies independently to all targets.\nSources: ihg, hilton, marriott. One room, 1–3 adults, no children. Ordinary Chrome only. Every live call uses the current saved session, at most one Keychain password attempt on positive signed-out evidence, then one bounded human sign-in when needed. There is no hold or automatic retry.\nPrices retain observed fees and cancellation terms; unverified charges and incomplete coverage are labelled. No booking is performed.');
     return;
   }
   if((values['transport-source']!==undefined||values['transport-profile']!==undefined)&&positionals.join(' ')!=='browser setup')throw new HotelError('INVALID_INPUT');
@@ -57,6 +63,9 @@ async function main(): Promise<void> {
     validateCriteria(criteria);
     const stays={checkIn:values['check-in'],checkOut:values['check-out'],arrivalFrom:values['arrival-from'],arrivalThrough:values['arrival-through'],nights:values.nights===undefined?undefined:boundedInteger(values.nights,1,365),weekdaysOnly:values['weekdays-only']};
     const options={refresh:values.refresh};
+    // `--debug`: redacted public payloads and private-call shapes (connector/debug-log.ts).
+    if(values.debug)startDebug({dir:values['debug-dir']??defaultDebugDir(),sources:parsed.source??[],command:searchCommand});
+    else if(values['debug-dir']!==undefined)throw new HotelError('INVALID_INPUT');
     if(searchCommand==='search'&&stays.checkIn!==undefined){
       const stay=expandStays(stays)[0]!;
       const result=await searchHotels({...targets[0]!,...stay,destination:values.destination??'',occupancy,currency,payments},{...criteria,...options});
@@ -66,8 +75,10 @@ async function main(): Promise<void> {
       console.log(values.json?JSON.stringify(comparisonJSON(result),null,2):renderComparison(result));
       if(result.outcomes.every(outcome=>outcome.status!=='success'))process.exitCode=1;
     }
+    endDebug();
     return;
   }
+  if(values.debug||values['debug-dir']!==undefined)throw new HotelError('INVALID_INPUT');
   if((parsed.source?.length??0)>1||(parsed.profile?.length??0)>1)throw new HotelError('INVALID_INPUT');
   validate(values.source, values.profile);
   if(!isHotelSource(values.source))throw new HotelError('INVALID_INPUT');
@@ -97,9 +108,9 @@ main().catch(error => {
   // A Hilton or Marriott account step reaches the diagnostic only if it is a complete step of its closed grammar.
   const diagnosticStep = validatedAccountStep(safe.step);
   try {
-    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'hotel-harness-'));
-    fs.chmodSync(directory, 0o700);
-    log = path.join(directory, 'diagnostic.json');
+    // The run's debug directory (`--debug-dir`, else the default), never the OS temp dir.
+    const directory = ensureDebugDir(debugDir ?? defaultDebugDir());
+    log = path.join(directory, `${selectedSource ?? 'hotel'}-${runStamp()}-diagnostic.json`);
     // Contract 4b: this process's bounded, value-free page records (closed classes, durations, counts).
     const pages=pageRecords();
     // Why each provider's sign-in took its path: closed classes only (proof verdicts, veto cause, saved outcome, human code).
@@ -132,5 +143,6 @@ main().catch(error => {
   try{for(const line of pathLines())console.error(line);}catch{/* diagnostics only */}
   try{for(const line of marriottTraceLines())console.error(line);}catch{/* diagnostics only */}
   console.error(`${selectedSource?hotelSourceCatalog[selectedSource].label:'Hotel'} ${safe.code}: ${safe.message}${publicSuffix}${safe.code==='DESTINATION_AMBIGUOUS'&&safe.step&&selectedSource!=='ihg'&&!safe.step.startsWith('marriott-account')&&!safe.step.startsWith('hilton-account')&&!safe.step.startsWith('connector')&&!safe.step.startsWith('page-')?' '+safe.step:''}\n${log ? `Diagnostic: ${log}` : 'Diagnostic log could not be written.'}`);
+  if(debugEnabled())endDebug(safe.code);
   process.exitCode = 1;
 });

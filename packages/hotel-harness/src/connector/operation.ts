@@ -7,6 +7,7 @@ import {HotelError} from '../errors.js';
 import {HotelConnectorClient, ConnectorError, type OperationReference} from './client.js';
 import {readConnectorDiscovery} from './client-discovery.js';
 import {markBoundary, marked} from './diagnostics.js';
+import {debugClient} from './debug-log.js';
 import {LocalHotelState, type LocalStateSnapshot} from './state.js';
 import {acquireCredentialLane} from './credential-lane.js';
 
@@ -85,6 +86,8 @@ export class LocalHotelOperation {
             // No file lock survives snapshot(), including while all slots/site
             // leases are occupied or while Chrome is absent.
             op.client = await marked((options.connect ?? HotelConnectorClient.connect)({enabled: true, root: op.current.connectionRoot, hello: op.hello, admissionMs, signal: op.signal}), {at: 'connect'});
+            // `--debug` only: public payloads are redacted; sensitive calls stay value-free (debug-log.ts).
+            op.client = debugClient(op.client, options.state.source);
             const opening = op.opening = op.client.open({provider: options.state.source, purpose: options.purpose, durationMs: op.remaining(), admissionMs: Math.min(admissionMs, op.remaining())});
             // An abandoned admission may finish later. Cancel its exact owner;
             // never open another operation or silently release an uncertain lease.

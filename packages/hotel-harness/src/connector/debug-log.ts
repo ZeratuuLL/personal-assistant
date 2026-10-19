@@ -1,0 +1,412 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {performance} from 'node:perf_hooks';
+import {errorCodes, handleKinds, refusalDiagnostic, submissionStages, type Method} from '../../../browser-extension/src/hotel/connector/contract.js';
+import {authorities, endpoints, factValues, probeFacts, registeredFactIds, routeClasses, sdkOperations, structuredAttributes} from '../../../browser-extension/src/hotel/connector/security-registry.js';
+import {urlComparisonRecipes, urlNavigationRecipes, urlObserveSources, urlRefusalClasses, urlTransformRecipes} from '../../../browser-extension/src/hotel/connector/url-policy.js';
+import {profilesRoot} from '../session.js';
+import {currentPage} from './page-budget.js';
+import type {OperationClient} from './operation.js';
+
+/** `--debug`: public website params/results, with sensitive calls kept value-free.
+ * All records (including stage events and stderr) pass through the same redactor.
+ * Disabled (the default), every hook is a no-op; recording never changes an outcome. */
+
+const keyName = /^[A-Za-z0-9_.-]{1,40}$/;
+const maxKeys = 16;
+const set = (...lists: readonly (readonly string[])[]) => new Set(lists.flat());
+const names = (value: object) => Object.keys(value);
+/** Keys whose string value is logged when it is a member of the key's closed set. */
+const enums: Record<string, Set<string>> = {
+    route: set(names(routeClasses)),
+    ready: set(['loading', 'interactive', 'complete', 'unavailable']),
+    pageDisposition: set(['unregistered']),
+    effect: set(['performed', 'not-performed']),
+    effects: set(['none', 'known', 'unknown']),
+    relation: set(['equal', 'equivalent', 'different']),
+    catalog: set(['visible', 'dismissed', 'ambiguous']),
+    limit: set(['nodes', 'rows', 'bytes', 'time', 'buffer']),
+    state: set(['queued', 'active', 'cancelling', 'settling', 'closed', 'present', 'absent', 'visible', 'enabled']),
+    cleanup: set(['complete', 'pending', 'unconfirmed']),
+    ended: set(['completed', 'closed']),
+    mechanical: set(['submitted', 'not-submitted', 'unknown']),
+    stage: set(submissionStages),
+    recipe: set(names(urlTransformRecipes), names(urlComparisonRecipes), names(urlNavigationRecipes)),
+    endpoint: set(names(endpoints), ['hilton.login-observer', 'marriott.login-observer']),
+    authority: set(names(authorities)),
+    operation: set(names(sdkOperations)),
+    source: set(names(urlObserveSources), ['current-document']),
+    purpose: set(['search', 'authentication', 'ihg-anchor', 'sign-in']),
+    provider: set(['hilton', 'ihg', 'marriott']),
+    structured: set(names(structuredAttributes)),
+    block: set(['start', 'center', 'end']),
+    continuation: set(['ihg.destinations-catalog']),
+    refusalClass: set(urlRefusalClasses),
+    routeBefore: set(['none'], names(routeClasses)),
+    routeAfter: set(['none'], names(routeClasses)),
+};
+/** Keys whose integer value is a count, bound or duration (never a price or identifier). */
+const counts = new Set(['visitedNodes', 'keysAddedCount', 'keysRemovedCount', 'durationMs', 'admissionMs', 'maxNodes', 'maxRows', 'maxBytes', 'maxBodyBytes', 'pollMs', 'waitMs']);
+/** Nested objects the extractor descends into (each again allowlist-only). */
+const nested = new Set(['observation', 'before', 'after', 'channel', 'observe']);
+/** Array element enums (closed sets) logged as members. */
+const listEnums: Record<string, Set<string>> = {facts: set(probeFacts), fields: set(['text', 'attributes', 'node', 'echo']), keysAdded: new Set(), keysRemoved: new Set()};
+const factIds = set(registeredFactIds), factValueSet = set(factValues as readonly string[]);
+const attributeNames = set(['role', 'aria-label', 'aria-expanded', 'aria-disabled', 'data-testid', 'data-marsha', 'href', 'readonly', 'checked']);
+
+type Shape = Record<string, unknown>;
+const isHandle = (value: unknown): value is {kind: string; id: unknown} => !!value && typeof value === 'object' && (handleKinds as readonly string[]).includes((value as {kind?: unknown}).kind as string) && typeof (value as {id?: unknown}).id === 'string';
+const sortedNames = (list: Iterable<string>): string[] => [...new Set([...list].filter(name => keyName.test(name)))].sort().slice(0, maxKeys);
+
+interface Run {start: number; file: string; sources: string[]; stderr: boolean; handles: Map<string, number>; privateHandles: Set<string>; calls: number}
+let run: Run | undefined;
+
+const handleLabel = (value: {kind: string; id: unknown}): string => {
+    const handles = run?.handles;
+    if (!handles) return value.kind;
+    const key = value.kind + ':' + String(value.id);
+    let n = handles.get(key);
+    if (n === undefined) handles.set(key, n = handles.size + 1);
+    return `${value.kind}#${n}`;
+};
+/** A fact as `id=value`: a registered id with a closed value, or an integer as its status class. */
+function factLabel(fact: unknown): string | undefined {
+    if (!fact || typeof fact !== 'object') return undefined;
+    const {id, value} = fact as {id?: unknown; value?: unknown};
+    if (typeof id !== 'string' || !factIds.has(id)) return undefined;
+    if (typeof value === 'string' && factValueSet.has(value)) return `${id}=${value}`;
+    if (typeof value === 'boolean') return `${id}=${value}`;
+    if (Number.isInteger(value) && (value as number) >= 0 && (value as number) <= 599) return `${id}=${Math.floor((value as number) / 100)}xx`;
+    return id;
+}
+/** Query key NAMES (validated, sorted, capped) and fragment presence of an href; never a value. */
+function hrefShape(href: unknown): Shape {
+    if (typeof href !== 'string') return {};
+    try {
+        const url = new URL(href);
+        const keys = [...url.searchParams.keys()];
+        return {hrefKeys: sortedNames(keys), hrefKeyCount: keys.length, hrefFragment: url.hash.length > 1};
+    } catch { return {hrefParsed: false}; }
+}
+function arrayShape(key: string, list: unknown[], depth: number): unknown {
+    if (key === 'facts' && list.some(item => item && typeof item === 'object')) return list.map(factLabel).filter(Boolean).slice(0, 64);
+    if (listEnums[key]) return key.startsWith('keys') ? sortedNames(list.filter((v): v is string => typeof v === 'string')) : list.filter((v): v is string => typeof v === 'string' && listEnums[key]!.has(v));
+    if (key === 'rows') {
+        const rows = list.filter((row): row is Record<string, unknown> => !!row && typeof row === 'object');
+        const attrs = rows.flatMap(row => Array.isArray(row.attributes) ? row.attributes.map(a => a && typeof a === 'object' ? (a as {name?: unknown}).name : undefined) : []);
+        const structured = rows.map(row => row.structured && typeof row.structured === 'object' ? (row.structured as {id?: unknown}).id : undefined);
+        return {count: list.length, text: rows.filter(row => typeof row.text === 'string' && row.text.length > 0).length, node: rows.filter(row => isHandle(row.node)).length,
+            echo: rows.filter(row => row.echo !== undefined).length, attributes: sortedNames(attrs.filter((n): n is string => typeof n === 'string' && attributeNames.has(n))),
+            structured: sortedNames(structured.filter((n): n is string => typeof n === 'string' && enums.structured!.has(n)))};
+    }
+    if (key === 'public' && list.some(item => item && typeof item === 'object' && 'key' in item)) {
+        const keys = list.map(item => item && typeof item === 'object' ? (item as {key?: unknown}).key : undefined).filter((k): k is string => typeof k === 'string');
+        return {count: list.length, keys: sortedNames(keys)};
+    }
+    if (key === 'identities') {
+        const shapes: Record<string, number> = {};
+        for (const item of list) { const s = item && typeof item === 'object' ? (item as {shape?: unknown}).shape : undefined; if (s === 'absent' || s === 'invalid' || s === 'valid' || s === 'conflict') shapes[s] = (shapes[s] ?? 0) + 1; }
+        return {count: list.length, ...shapes};
+    }
+    if (list.length && list.every(isHandle)) return list.slice(0, maxKeys).map(handleLabel);
+    return list.length;
+}
+/** The value-free shape of a params or result object. Allowlist only: see the tables above. */
+export function valueFreeShape(value: unknown, depth = 0): Shape | undefined {
+    if (!value || typeof value !== 'object' || Array.isArray(value) || depth > 3) return undefined;
+    const out: Shape = {}, present: string[] = [];
+    for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+        if (!keyName.test(key)) continue;
+        present.push(key);
+        if (key === 'href') { Object.assign(out, hrefShape(item)); continue; }
+        if (typeof item === 'boolean') out[key] = item;
+        else if (typeof item === 'string') { if (enums[key]?.has(item)) out[key] = item; }
+        else if (typeof item === 'number') { if (counts.has(key) && Number.isSafeInteger(item)) out[key] = item; }
+        else if (isHandle(item)) out[key] = handleLabel(item);
+        else if (Array.isArray(item)) out[key] = arrayShape(key, item, depth);
+        else if (item && typeof item === 'object' && nested.has(key)) out[key] = valueFreeShape(item, depth + 1);
+    }
+    if (depth === 0) out.fields = sortedNames(present);
+    return out;
+}
+/** The value-free outcome of a failure: its closed code and, revalidated, the refusal facts. */
+export function failureShape(error: unknown): Shape {
+    const code = error && typeof error === 'object' ? (error as {code?: unknown}).code : undefined;
+    const closed = typeof code === 'string' && (errorCodes as readonly string[]).includes(code) ? code : 'other';
+    const diagnostic = refusalDiagnostic(code, error && typeof error === 'object' ? (error as {diagnostic?: unknown}).diagnostic : undefined);
+    return {outcome: 'error', code: closed, ...diagnostic ? {refusal: valueFreeShape(diagnostic, 1)} : {}};
+}
+
+const redacted = '[redacted]', truncated = '[truncated]';
+const maxRecordBytes = 8192;
+// Substrings deliberately cover compound/provider-specific field names and headers.
+const blockedKey = /password|passwd|card|cvv|cvc|pan|cookie|token|auth|session|member|email|phone|address|consumer|account|balance|profile|user|digest|salt|owner|proof|ticket|secret|credential|identity|identities|first.?name|last.?name|full.?name|display.?name|given.?name|family.?name/i;
+const privateName = /guest|login|member|session|identity|account|consumer|sign-in|signin|uid|payment|gigya|profile|user|credential|observer|password|passwd/i;
+const privateSelector = /password|passwd|credit.?card|card.?number|cvv|cvc|member|email|phone|address|consumer|account|balance|profile|username|first.?name|last.?name|full.?name|given.?name|family.?name|billing/i;
+const handleKey = (value: {kind: string; id: unknown}): string => value.kind + ':' + String(value.id);
+const contextNames = new Set(['route', 'endpoint', 'operation', 'authority', 'recipe', 'purpose']);
+const sensitivePath = (value: unknown): boolean => Array.isArray(value) && value.some(part => typeof part === 'string' && (blockedKey.test(part) || privateName.test(part)));
+
+/** Public calls can still carry personal fields; redact those independently of call mode. */
+function redactString(value: string, depth: number): string {
+    if (depth >= 32) return truncated;
+    // Bodies are sometimes JSON encoded in a string. Walk their fields before applying
+    // text patterns, so short passwords/member numbers cannot hide behind encoding.
+    const trimmed = value.trim();
+    if (/^%(?:7b|5b|22)/i.test(trimmed)) {
+        try { return encodeURIComponent(JSON.stringify(redact(JSON.parse(decodeURIComponent(trimmed)), depth + 1))); } catch { /* not an encoded JSON body */ }
+    }
+    if (/^[\[{"]/.test(trimmed)) {
+        try { return JSON.stringify(redact(JSON.parse(trimmed), depth + 1)); } catch { /* ordinary page text */ }
+    }
+    // Relative hrefs/query references need the same decoded-key policy as full URLs.
+    if (/^(?:\.{0,2}\/|[?#])[^\s<>"']*$/.test(trimmed) || /^[^\s<>"']+\?[^\s<>"']*$/.test(trimmed)) return redactUrl(trimmed, depth + 1);
+    let safe = '', offset = 0;
+    for (const match of value.matchAll(/(?:https?:)?\/\/[^\s<>"']+/gi)) {
+        safe += redactText(value.slice(offset, match.index)) + redactUrl(match[0], depth + 1);
+        offset = match.index + match[0].length;
+    }
+    return safe + redactText(value.slice(offset));
+}
+function redactText(value: string): string {
+    return value
+        .replace(/\bBearer\s+[^\s,;"'<>]+/gi, redacted)
+        .replace(/\b[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi, redacted)
+        .replace(/\beyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g, redacted)
+        .replace(/(?<![A-Za-z0-9+/_-])[A-Za-z0-9+/_-]{32,}={0,2}(?![A-Za-z0-9+/_=-])/g, redacted)
+        .replace(/(?<!\d)(?:\d[ -]?){12,18}\d(?!\d)/g, redacted)
+        // Labelled personal/secret text and header lines are not necessarily JSON.
+        .replace(/\b(password|passwd|(?:credit[ _-]?)?card(?:[ _-]?number)?|cvv|cvc|pan|cookie|set-cookie|authorization|auth|session|token|consumer|profile|user(?:name)?|digest|salt|owner|proof|ticket|credential|member(?:ship)?(?:[ _-]?(?:number|id))?|email|phone|address|account|points[ _-]?balance|(?:first|last|full|display)[ _-]?name|secret)\s*[:=]\s*(?:"[^"\n]*"|'[^'\n]*'|[^\n;,<]+)/gi, '$1=' + redacted);
+}
+function redactUrl(value: string, depth: number): string {
+    try {
+        const relative = !/^(?:https?:)?\/\//i.test(value);
+        const url = new URL(value.startsWith('//') ? 'https:' + value : value, 'https://debug.invalid');
+        if (redactText(url.hostname) !== url.hostname) return redacted;
+        url.username = ''; url.password = '';
+        const search = new URLSearchParams();
+        for (const [key, item] of url.searchParams) search.append(redactText(key), blockedKey.test(key) ? redacted : redactString(item, depth));
+        url.search = search.toString();
+        // Fragments can carry the same credentials as query strings.
+        if (url.hash) {
+            const fragment = decodeURIComponent(url.hash.slice(1));
+            if (fragment.includes('=')) {
+                const parts = new URLSearchParams(fragment), safe = new URLSearchParams();
+                for (const [key, item] of parts) safe.append(redactText(key), blockedKey.test(key) ? redacted : redactString(item, depth));
+                url.hash = safe.toString();
+            } else url.hash = redactText(fragment);
+        }
+        // Encoded tokens in path segments are values too; keep public paths readable.
+        url.pathname = url.pathname.split('/').map(part => {
+            const safe = redactText(decodeURIComponent(part));
+            return safe === decodeURIComponent(part) ? part : encodeURIComponent(safe);
+        }).join('/');
+        if (relative) {
+            const pathname = value.split(/[?#]/, 1)[0]!;
+            const safePath = pathname.split('/').map(part => {
+                const decoded = decodeURIComponent(part), safe = redactText(decoded);
+                return safe === decoded ? part : encodeURIComponent(safe);
+            }).join('/');
+            return safePath + url.search + url.hash;
+        }
+        return value.startsWith('//') ? url.href.slice(6) : url.href;
+    } catch { return redacted; } // A malformed URL must not leak its userinfo.
+}
+function redact(value: unknown, depth = 0, seen = new Set<object>(), headers = false): unknown {
+    if (depth >= 32) return truncated;
+    if (typeof value === 'string') return redactString(value, depth);
+    if (typeof value === 'number' || typeof value === 'bigint') {
+        const text = String(value), safe = redactText(text);
+        return safe === text && typeof value === 'number' ? value : safe;
+    }
+    if (value === null || value === undefined || typeof value === 'boolean') return value;
+    if (typeof value !== 'object') return '[unsupported]';
+    if (isHandle(value)) return handleLabel(value);
+    if (seen.has(value)) return '[circular]';
+    seen.add(value);
+    try {
+        if (Array.isArray(value)) {
+            // Headers may be represented as [name, value] tuples.
+            if (headers && value.length === 2 && typeof value[0] === 'string' && blockedKey.test(value[0])) return [redactText(value[0]), redacted];
+            return value.map(item => redact(item, depth + 1, seen, headers));
+        }
+        const object = value as Shape;
+        const namedSecret = ['name', 'key', 'id'].some(key => typeof object[key] === 'string' && blockedKey.test(object[key] as string));
+        const pathSecret = sensitivePath(object.path) || sensitivePath(object.responsePath);
+        const attributes = Array.isArray(object.attributes) ? object.attributes : [];
+        const privateInput = object.type === 'password' || attributes.some(item => item && typeof item === 'object' &&
+            ['type', 'name', 'id', 'autocomplete'].includes((item as Shape).name as string) && typeof (item as Shape).value === 'string' && privateSelector.test((item as Shape).value as string));
+        const output: Shape = {};
+        for (const [key, item] of Object.entries(object)) {
+            const safeKey = redactText(key);
+            // Path/value cells, name/value headers and password-input rows require
+            // context: their generic `value`/`text` keys alone say nothing private.
+            output[safeKey] = blockedKey.test(key) || ((namedSecret || pathSecret || privateInput) && ['value', 'text', 'content', 'attributes', 'echo'].includes(key))
+                ? redacted : redact(item, depth + 1, seen, /headers/i.test(key));
+        }
+        return output;
+    } finally { seen.delete(value); }
+}
+function privateContext(value: unknown): boolean {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+    const object = value as Shape;
+    for (const [key, item] of Object.entries(object)) {
+        if (contextNames.has(key) && typeof item === 'string' && privateName.test(item)) return true;
+        if (['document', 'node', 'root', 'tab'].includes(key) && isHandle(item) && run?.privateHandles.has(handleKey(item))) return true;
+        if (key === 'selectors' && Array.isArray(item) && item.some(selector => typeof selector === 'string' && privateSelector.test(selector))) return true;
+        if (key === 'observe' && privateContext(item)) return true;
+    }
+    return object.type === 'password';
+}
+function shapeOnly(method: Method, params: unknown): boolean {
+    const page = currentPage();
+    return /^(?:credentials|private|operation|network)\./.test(method) || method === 'human.wait' || privateContext(params) ||
+        !!page && !['search', 'rooms', 'pricing'].includes(page.kind);
+}
+function rememberContext(value: unknown, privateCall: boolean): void {
+    if (!run || !value || typeof value !== 'object') return;
+    const object = value as Shape;
+    // A document is private when its actual route is private. An account SDK read
+    // on a results page does not taint that whole document's later public reads.
+    if (typeof object.route === 'string') {
+        for (const item of [object.document, object.tab]) if (isHandle(item)) {
+            if (privateName.test(object.route)) run.privateHandles.add(handleKey(item));
+            else run.privateHandles.delete(handleKey(item));
+        }
+    }
+    if (privateCall && Array.isArray(object.rows)) for (const row of object.rows) {
+        const node = row && typeof row === 'object' ? (row as Shape).node : undefined;
+        if (isHandle(node)) run.privateHandles.add(handleKey(node));
+    }
+}
+
+export const debugEnabled = (): boolean => run !== undefined;
+const now = (): number => run ? Math.round(performance.now() - run.start) : 0;
+/** Oversized records keep metadata and the longest sanitized JSON preview that fits.
+ * Count UTF-8 bytes including the newline; never split JSON or a Unicode character. */
+function boundedRecord(record: Shape): {record: Shape; json: string} {
+    const safe = redact(record) as Shape, json = JSON.stringify(safe);
+    if (Buffer.byteLength(json) + 1 <= maxRecordBytes) return {record: safe, json};
+    const metadata: Shape = {};
+    for (const key of ['t', 'kind', 'seq', 'source', 'page', 'method', 'outcome', 'code', 'ms']) {
+        const value = safe[key];
+        if (typeof value === 'number' || typeof value === 'string' && value.length < 100) metadata[key] = value;
+    }
+    const prefix = (length: number) => json.slice(0, length > 0 && /[\uD800-\uDBFF]/.test(json[length - 1]!) ? length - 1 : length);
+    const make = (length: number): Shape => ({...metadata, truncated, preview: prefix(length)});
+    let low = 0, high = Math.min(json.length, maxRecordBytes);
+    while (low < high) {
+        const middle = Math.ceil((low + high) / 2);
+        if (Buffer.byteLength(JSON.stringify(make(middle))) + 1 <= maxRecordBytes) low = middle;
+        else high = middle - 1;
+    }
+    const capped = make(low);
+    return {record: capped, json: JSON.stringify(capped)};
+}
+function write(record: Shape): void {
+    if (!run) return;
+    try {
+        const line = boundedRecord({t: now(), ...record});
+        try { fs.appendFileSync(run.file, line.json + '\n', {mode: 0o600}); } catch { /* diagnostics only */ }
+        if (run.stderr) try { process.stderr.write(humanLine(line.record) + '\n'); } catch { /* diagnostics only */ }
+    } catch { /* malformed/unserializable diagnostics never change the operation */ }
+}
+const flat = (value: unknown, prefix = ''): string[] => {
+    if (value === undefined || value === null) return [];
+    if (Array.isArray(value)) return value.length ? [`${prefix}=${JSON.stringify(value)}`] : [];
+    if (typeof value === 'object') return Object.entries(value).flatMap(([k, v]) => flat(v, prefix ? `${prefix}.${k}` : k));
+    return [`${prefix}=${String(value)}`];
+};
+/** The compact human view of the same redacted, capped record (stderr). */
+export function humanLine(record: Shape): string {
+    const {t, kind, source, page, method, outcome, code, ms, timeoutMs, params, result, refusal, ...rest} = record;
+    const head = `[debug +${t}ms]${source ? ' ' + source : ''}${page ? ' [' + page + ']' : ''} ${kind === 'call' ? method : kind}`;
+    if (kind !== 'call' || rest.truncated) return `${head} ${flat(rest).join(' ')}`;
+    const p = {...params as Shape}; delete p.fields;
+    const r = {...result as Shape}; delete r.fields;
+    return `${head}${timeoutMs !== undefined ? ' timeout=' + timeoutMs : ''} ${flat(p).join(' ')} -> ${outcome === 'ok' ? 'ok' : code} ${ms}ms ${flat(outcome === 'ok' ? r : refusal).join(' ')}`.replace(/\s+/g, ' ').trimEnd();
+}
+
+/** A connector call or stage transition outside any run is dropped. */
+export function debugEvent(kind: string, record: Shape): void { if (run) write({kind, ...record}); }
+
+/** The OperationClient that records every call it forwards; the identical client when disabled. */
+export function debugClient(client: OperationClient, source: string): OperationClient {
+    if (!run) return client;
+    const record = async <T>(method: Method, params: unknown, options: {timeoutMs?: number} | undefined, deadline: number | undefined, work: () => Promise<T>): Promise<T> => {
+        const active = run, started = performance.now(), seq = active ? ++active.calls : 0;
+        let base: Shape | undefined, privateCall = true;
+        try {
+            const page = currentPage();
+            privateCall = shapeOnly(method, params);
+            base = {kind: 'call', seq, source, ...page ? {page: page.kind} : {}, method,
+                params: privateCall ? valueFreeShape(params) : redact(params), ...options?.timeoutMs !== undefined ? {timeoutMs: options.timeoutMs} : {},
+                ...deadline !== undefined ? {endInMs: Math.max(0, deadline - Date.now())} : {}};
+        } catch { /* never prevent dispatch because of logging */ }
+        try {
+            const value = await work();
+            try {
+                if (active && run === active && base) {
+                    privateCall ||= privateContext(value);
+                    rememberContext(value, privateCall);
+                    if (privateCall) base.params = valueFreeShape(params);
+                    write({...base, ms: Math.round(performance.now() - started), outcome: 'ok', result: privateCall ? valueFreeShape(value) : redact(value)});
+                }
+            } catch { /* preserve the exact result, even when diagnostics fail */ }
+            return value;
+        } catch (error) {
+            try { if (active && run === active && base) write({...base, ms: Math.round(performance.now() - started), ...failureShape(error)}); } catch { /* preserve the exact error */ }
+            throw error;
+        }
+    };
+    return {
+        open: params => record('operation.open', params, {timeoutMs: params.admissionMs}, undefined, () => client.open(params)),
+        call: (operation, method, params, options) => record(method, params, options, operation.deadline, () => client.call(operation, method, params, options)),
+        cancel: operation => record('operation.cancel', {}, undefined, operation.deadline, () => client.cancel(operation)),
+        finish: operation => record('operation.close', {}, undefined, operation.deadline, () => client.finish(operation)),
+        close: () => client.close(),
+    } as OperationClient;
+}
+
+/** `--debug-dir` default: `<repo parent>/pa-worktrees/run/debug` (or the sibling `run/debug` when
+ * the repository is itself a worktree under `pa-worktrees`) when that `run` directory exists and
+ * belongs to this user's home; else `runs/debug` beside the profile root. Never the OS temp dir. */
+export function defaultDebugDir(): string {
+    try {
+        let dir = path.dirname(fileURLToPath(import.meta.url));
+        while (!fs.existsSync(path.join(dir, 'package.json')) && path.dirname(dir) !== dir) dir = path.dirname(dir);
+        const parent = path.dirname(dir), home = os.homedir() + path.sep;
+        const candidates = [path.join(parent, 'pa-worktrees', 'run'), ...path.basename(parent) === 'pa-worktrees' ? [path.join(parent, 'run')] : []];
+        for (const candidate of candidates) if (candidate.startsWith(home) && fs.statSync(candidate, {throwIfNoEntry: false})?.isDirectory()) return path.join(candidate, 'debug');
+    } catch { /* fall through */ }
+    return path.join(path.dirname(profilesRoot), 'runs', 'debug');
+}
+/** The directory, created private (0700). */
+export function ensureDebugDir(dir: string): string {
+    const resolved = path.resolve(dir);
+    fs.mkdirSync(resolved, {recursive: true, mode: 0o700});
+    return resolved;
+}
+/** UTC, filename-safe, millisecond resolution. */
+export const runStamp = (date = new Date()): string => date.toISOString().replace(/[-:]/g, '').replace(/\.(\d{3})Z$/, '.$1Z');
+
+/** Starts the run log. Returns its path. */
+export function startDebug(options: {dir: string; sources: string[]; command: string; stderr?: boolean}): string {
+    const sources = options.sources.filter(source => enums.provider!.has(source));
+    const file = path.join(ensureDebugDir(options.dir), `${sources.length ? sources.join('+') : 'hotel'}-${runStamp()}.jsonl`);
+    fs.writeFileSync(file, '', {mode: 0o600, flag: 'wx'});
+    run = {start: performance.now(), file, sources, stderr: options.stderr ?? true, handles: new Map(), privateHandles: new Set(), calls: 0};
+    write({kind: 'run', event: 'start', command: /^[a-z ]{1,20}$/.test(options.command) ? options.command : 'other', sources});
+    return file;
+}
+/** Ends the run: the stage records traced elsewhere are appended, then the end record. */
+export function finishDebug(end: {code?: string; marriottSearch?: readonly Shape[]}): string | undefined {
+    if (!run) return undefined;
+    for (const record of end.marriottSearch ?? []) write({kind: 'marriott-trace', source: 'marriott', ...record});
+    write({kind: 'run', event: 'end', calls: run.calls, ...end.code && /^[A-Z_]{1,48}$/.test(end.code) ? {code: end.code} : {}});
+    const file = run.file;
+    run = undefined;
+    return file;
+}

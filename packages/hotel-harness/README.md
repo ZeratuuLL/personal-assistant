@@ -116,6 +116,35 @@ after the one points submission. Page-side loading observations remain guarded
 because readiness and inspection occur in separate injections. No read retry
 repeats a click or password submission.
 
+## Debug logs
+
+`--debug` writes JSONL call and page/path timing records, and a compact view on
+stderr. Public search, results, room and rate calls retain params and results:
+hotel names, prices, points rates, page text, DOM rows and attributes, public URL
+query values, response bodies and HTTP status. Each JSONL record is at most 8 KB
+including its newline; oversized records retain metadata and a sanitized JSON
+`preview` marked `"truncated":"[truncated]"`.
+
+Credentials, human waits, private/operation/network calls, and routes, endpoints
+or SDK operations concerning guests, login, membership, sessions, identity,
+accounts, consumers, payments or profiles retain only value-free shapes. Sensitive
+DOM authorities/selectors and documents on private routes use the same treatment.
+Every record also redacts secret and personal field names, path/value cells,
+header and attribute name/value pairs, encoded JSON bodies, card-like numbers,
+emails, bearer tokens, JWTs and long hex/base64 values. URLs lose userinfo and
+sensitive query/fragment values; private handles use per-run anonymous labels.
+Passwords, credential delivery, payment details, cookies, authorization/session
+headers and personal account fields are excluded. Points rates remain public;
+account points balances are redacted.
+
+`--debug --debug-dir PATH` selects the output directory for search or compare. The
+default is the existing sibling `pa-worktrees/run/debug` or `run/debug` directory
+when available under the user's home, otherwise `runs/debug` beside the profile
+root. Logs use 0600 files in a directory created with 0700 permissions; the default
+never uses the OS temporary directory. Failures write timestamp-prefixed `*-diagnostic.json` files there and
+print its location before the debug-log location. Without `--debug`, no debug log
+is created and connector execution is unchanged.
+
 ## Device state and setup
 
 Saved state belongs in protected device storage; see
