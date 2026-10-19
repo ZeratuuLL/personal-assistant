@@ -82,6 +82,39 @@ async function fragmentRead(t: import('node:test').TestContext, stuck = false) {
 test('fragment-only pagination reaches page 3', async t => {
     assert.equal((await fragmentRead(t)).page.properties.length, 3);
 });
+test('lazy cards render through dom.scroll and the next page through dom.click on dom.read nodes', async t => {
+    // Page 1 shows "1 - 3 of 6 Results" with one card rendered; each scroll of the last card into view
+    // renders the next one (the live lazy list). Page 2 arrives by clicking the NextPage control.
+    const six: Hotel[] = Array.from({length: 6}, (_, i) => ({...hotel, name: 'Marriott Hotel ' + 'ABCDEF'[i], code: 'MIA' + 'ABCDEF'[i], miles: i + 1}));
+    const lazy = (page: Page, cards: Hotel[]) => {
+        const doc = page.win.document, rendered = {count: 1};
+        page.win.Element.prototype.scrollIntoView = function () {
+            if (rendered.count >= cards.length) return;
+            const holder = doc.createElement('div'); holder.innerHTML = resultsPage([cards[rendered.count]!]);
+            doc.querySelector('main')!.append(holder.querySelector('.property-card')!); rendered.count++;
+        };
+    };
+    const f = await marriottEngineFixture(t, href => {
+        const second = href.includes('&page=2');
+        const cards = second ? six.slice(3) : six.slice(0, 3);
+        return {html: resultsPage(cards.slice(0, 1), {page: second ? 2 : 1, perPage: 3, total: 6}).replace(/1 - 1 of 6|4 - 4 of 6/, second ? '4 - 6 of 6' : '1 - 3 of 6'), setup: (page, site) => {
+            lazy(page, cards);
+            const next = page.win.document.querySelector('[aria-label="NextPage"][href]');
+            next?.addEventListener('click', event => { event.preventDefault(); site.navigate(page.tab, (next as HTMLAnchorElement).href); });
+        }};
+    }), op = await f.open();
+    try {
+        const b = new MarriottBrowser(op, fastTiming), opened = await b.open('marriott.search', directHref, Date.now() + 2000);
+        const {page} = await readMarriottResults(b, opened.tab, opened.document, query, {label: query.destination, maxDistanceKm: 48.28032, name: null, brand: null, short: true}, Date.now() + 60000);
+        assert.equal(page.status, 'ready');
+        assert.deepEqual(page.properties.map(p => p.propertyCode), six.map(h => h.code));
+        assert.equal(page.coverage.catalog.stopReason, 'completed');
+    } finally { await op.close(); }
+    const used = f.site.calls.map(c => c.method);
+    assert.ok(used.filter(m => m === 'dom.scroll').length >= 4, 'lazy cards scrolled');
+    assert.equal(used.filter(m => m === 'dom.click').length, 1, 'one Next click');
+    for (const old of ['document.scroll', 'public.click', 'document.extract'] as const) assert.equal(used.includes(old), false, old);
+});
 test('a pagination stop with time left is reported as site-changed, never as the time budget', async t => {
     const {page} = await fragmentRead(t, true);
     assert.ok(page.properties.length < 3);

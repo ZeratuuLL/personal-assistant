@@ -35,6 +35,8 @@ export const wireFixtures: Record<Method, {provider: 'hilton' | 'ihg' | 'marriot
     'dom.read': {provider:'marriott', params:{document, selector:'h1,h2', fields:['text','tag','attributes'], attributeNames:['data-testid'], limit:10}, result:{document, rows:[{tag:'h1', visible:true, text:'Results', attributes:[{name:'data-testid', value:'title'}]}], total:1, visitedNodes:1, ...evidence}},
     'document.extract': {provider:'marriott', params:{...read,fields:['text','node']}, result:dom},
     'document.snapshot': {provider:'marriott', params:read, result:dom},
+    'dom.scroll': {provider:'marriott', params:{document, node, actionId:id, block:'center'}, result:action},
+    'dom.click': {provider:'marriott', params:{document, node, actionId:id}, result:{...action, clicked:true, documentSame:true, urlChanged:false}},
     'document.scroll': {provider:'marriott', params:{...effect,authority:'marriott.catalog',block:'end'}, result:action},
     'document.wait': {provider:'marriott', params:{...read,state:'visible'}, result:{matched:true,...evidence}},
     'sdk.read': {provider:'ihg', params:{document,salt,operation:'ihg.configuration'}, result:observation},

@@ -25,7 +25,9 @@ import {ConnectorError} from '../transport/wire.js';
  * its asynchronous preflight, because the operation became uncertain meanwhile. Nothing reached
  * Chrome: the caller returns the action identity and nothing new is uncertain. */
 class EffectRefused extends PrimitiveError { constructor() { super('effect-unknown'); } }
-const primitiveMethods = ['dom.read', 'destination.observe', 'url.observe', 'url.transform', 'url.compare', 'url.navigate', 'document.probe', 'document.extract', 'document.snapshot', 'document.wait', 'document.scroll', 'sdk.read', 'fetch.read', 'private.prove', 'private.release', 'network.observe', 'network.read', 'network.stop', 'public.click', 'public.fill'] as const;
+const primitiveMethods = ['dom.read', 'dom.scroll', 'dom.click', 'destination.observe', 'url.observe', 'url.transform', 'url.compare', 'url.navigate', 'document.probe', 'document.extract', 'document.snapshot', 'document.wait', 'document.scroll', 'sdk.read', 'fetch.read', 'private.prove', 'private.release', 'network.observe', 'network.read', 'network.stop', 'public.click', 'public.fill'] as const;
+/** Read-only document commands that share their tab's execution fence (contract 5a, `serial`). */
+const sharedReads: readonly string[] = ['fetch.read', 'sdk.read', 'document.probe'];
 export const primitiveCapabilities = primitiveMethods.map(method => methods[method].capability);
 interface DocumentBinding {handle: Handle & {kind: 'document'}; owner: OperationOwner; provider: Provider; tab: Handle; tabId: number; chromeDocument: string; href: string; captures: number;
     /** The registered route this document was opened on. Same-document continuity keeps it while the
@@ -33,7 +35,10 @@ interface DocumentBinding {handle: Handle & {kind: 'document'}; owner: Operation
     route: keyof typeof routeClasses}
 interface PrivateCapture {document: string; source: EndpointId | SdkOperation; raw: CapturedRead; observation: Observation; policy: CapturedObservationPolicy; graph?: ReadDocument; redirectInput?: Record<string, unknown>; configurationConsumed?:boolean; bytes: number}
 interface PrivateUrl {document: string; value: ObservedUrl; source: string; sourceHref: string; node?: Handle; stay?: UrlStay; redirectInput?: Record<string, unknown>; consumed?: boolean}
-interface PricingCacheSlot {href:string;scope:string;createdAt:number;expiresAt:number;uses:number;selection?:PricingCacheSelection;pending:boolean}
+/** `pending`: pricing fetches dispatched whose reply has not arrived. Only the first,
+ * selection-establishing fetch is exclusive; `latched` keeps a slot whose fetch failed its
+ * selection checks (or whose first reply was lost) refusing every later pricing fetch. */
+interface PricingCacheSlot {href:string;scope:string;createdAt:number;expiresAt:number;uses:number;selection?:PricingCacheSelection;pending:number;latched:boolean}
 interface OperationState {pricingCaches:Map<string,PricingCacheSlot>; owner: OperationOwner; urls: Map<string, PrivateUrl>; captures: Map<string, PrivateCapture>; actions: Map<string, {fingerprint: string; result?: unknown}>; privateBytes: number; handles: Set<string>; unknown: boolean;
     /** Contract 5a: bytes reserved by individual in-flight requests (raw buffers, pending action
      * observations), each owned by its request until actual disposal; never refunded at a logical timeout. */
@@ -142,7 +147,13 @@ export class HotelPrimitives implements PrimitiveExecutor {
     private readonly documents = new Map<string, DocumentBinding>();
     private readonly operations = new Map<string, OperationState>();
     private readonly observers = new Map<string, Observer>();
-    private readonly queues = new Map<number, Promise<unknown>>();
+    /** Per tab, the reader/writer execution fence (contract 5a, `serial`): the latest exclusive entry
+     * and the shared entries admitted after it. */
+    private readonly fences = new Map<number, {exclusive?: Promise<unknown>; readers: Set<Promise<unknown>>}>();
+    /** Injections started by a shared (read-only) entry: a later shared entry does not wait for them. */
+    private readonly sharedInjections = new WeakSet<Promise<unknown>>();
+    /** Tabs on which a command (by its signal) currently runs a shared entry. */
+    private readonly sharing = new WeakMap<AbortSignal, Map<number, number>>();
     private readonly inflight = new Map<number, Set<Promise<unknown>>>();
     /** Per operation, every tab it injected into: settle waits for those injections too. */
     private readonly touched = new Map<string, Set<number>>();
@@ -194,25 +205,49 @@ export class HotelPrimitives implements PrimitiveExecutor {
         if (!op.handles.has(handle.id) && op.handles.size >= bounds.handlesPerOperation) throw new PrimitiveError('buffer-exhausted');
         context.bindHandle({handle, tab: tab.id, document, connected: true, quarantined: false}); op.handles.add(handle.id);
     }
-    /** Per-tab physical execution exclusion (contract 5a): one injection at a time per tab,
-     * after every earlier tracked injection on it has actually settled. A caller that must
-     * wait for that fence releases its operation's dispatch tail (`awaitingFence`); callers
-     * bound their own wait, and each `run` re-checks its deadline and signal first, then
-     * reports, synchronously, that its preflight may now run (`admitted`); the effect itself is
-     * revalidated again at its own dispatch boundary (`dispatching`). */
-    private async serial<T>(id: number, run: () => Promise<T>, context?: ExecutionContext): Promise<T> {
-        if (this.queues.has(id) || this.inflight.get(id)?.size) context?.awaitingFence?.();
-        const previous = this.queues.get(id) ?? Promise.resolve();
-        const fence = previous.catch(() => {}).then(async () => { await Promise.allSettled([...(this.inflight.get(id) ?? [])]); });
+    /** Per-tab physical execution exclusion (contract 5a), a reader/writer fence. An exclusive run
+     * (every effect, lifecycle step, attachment or probe pin) starts after every earlier entry on the
+     * tab and every tracked injection on it has actually settled. A shared run (`mode` 'shared': the
+     * read-only document commands fetch.read, sdk.read, document.probe) waits only for the tab's
+     * latest exclusive entry and the injections not started by a shared run; shared runs overlap each
+     * other. A caller that must wait for its fence releases its operation's dispatch tail
+     * (`awaitingFence`); callers bound their own wait, and each `run` re-checks its deadline and
+     * signal first, then reports, synchronously, that its preflight may now run (`admitted`); the
+     * effect itself is revalidated again at its own dispatch boundary (`dispatching`). */
+    private async serial<T>(id: number, run: () => Promise<T>, context?: ExecutionContext, mode: 'exclusive' | 'shared' = 'exclusive'): Promise<T> {
+        const state = this.fences.get(id) ?? {readers: new Set<Promise<unknown>>()};
+        this.fences.set(id, state);
+        const running = [...(this.inflight.get(id) ?? [])];
+        const shared = mode === 'shared';
+        const blocking = shared ? !!state.exclusive || running.some(p => !this.sharedInjections.has(p)) : !!state.exclusive || state.readers.size > 0 || running.length > 0;
+        if (blocking) context?.awaitingFence?.();
+        const before = shared ? [state.exclusive] : [state.exclusive, ...state.readers];
+        const fence = Promise.allSettled(before).then(async () => {
+            const pending = [...(this.inflight.get(id) ?? [])];
+            await Promise.allSettled(shared ? pending.filter(p => !this.sharedInjections.has(p)) : pending);
+        });
         // A run whose caller already retired refuses before doing anything.
-        const work = fence.then(() => { if (context) { checkDeadline(context.deadline, context.signal); context.admitted?.(); } return run(); });
-        this.queues.set(id, work);
-        void work.catch(() => {}).finally(() => { if (this.queues.get(id) === work) this.queues.delete(id); });
+        const work = fence.then(async () => {
+            if (context) { checkDeadline(context.deadline, context.signal); context.admitted?.(); }
+            if (!shared || !context) return run();
+            const held = this.sharing.get(context.signal) ?? new Map<number, number>();
+            held.set(id, (held.get(id) ?? 0) + 1); this.sharing.set(context.signal, held);
+            try { return await run(); } finally { const left = (held.get(id) ?? 1) - 1; if (left) held.set(id, left); else held.delete(id); }
+        });
+        const readers = state.readers;
+        if (shared) readers.add(work);
+        else { state.exclusive = work; state.readers = new Set(); }
+        void work.catch(() => {}).finally(() => {
+            if (shared) readers.delete(work); else if (state.exclusive === work) state.exclusive = undefined;
+            if (!state.exclusive && !state.readers.size && this.fences.get(id) === state) this.fences.delete(id);
+        });
         // The caller's wait for the fence is bounded by its own deadline and signal; the run
         // itself bounds its own steps.
         if (context) await bounded(fence, context.deadline, context.signal);
         return await work;
     }
+    /** Whether any entry holds or waits for this tab's fence. */
+    private queued(id: number): boolean { const state = this.fences.get(id); return !!state && (!!state.exclusive || state.readers.size > 0); }
     async documentForTab(tab: Handle & {kind: 'tab'}, context: ExecutionContext): Promise<Handle & {kind: 'document'}> {
         return (await this.attachDocument(tab, context)).document;
     }
@@ -326,6 +361,7 @@ export class HotelPrimitives implements PrimitiveExecutor {
     private track<T>(tabId: number, pending: Promise<T>, context?: ExecutionContext): Promise<T> {
         const running = this.inflight.get(tabId) ?? new Set<Promise<unknown>>();
         running.add(pending); this.inflight.set(tabId, running);
+        if (context && this.sharing.get(context.signal)?.has(tabId)) this.sharedInjections.add(pending);
         // The command's own raw work, for N1's uncertain-action fence.
         context?.physical?.(pending);
         void pending.finally(() => { running.delete(pending); if (!running.size && this.inflight.get(tabId) === running) this.inflight.delete(tabId); }).catch(() => {});
@@ -392,7 +428,7 @@ export class HotelPrimitives implements PrimitiveExecutor {
     async injectLifecycle<T>(tabId: number, context: ExecutionContext | undefined, owned: boolean, start: () => Promise<T>): Promise<T> {
         if (context) { checkDeadline(context.deadline, context.signal); this.touch(context.owner, tabId); }
         const holding = !!context && !!this.holding.get(context.signal)?.has(tabId);
-        if (!holding && (this.queues.has(tabId) || this.inflight.get(tabId)?.size)) throw new PrimitiveError('timeout');
+        if (!holding && (this.queued(tabId) || this.inflight.get(tabId)?.size)) throw new PrimitiveError('timeout');
         const pending = this.track(tabId, start(), context);
         if (context && !owned) {
             const key = ownerKey(context.owner), set = this.foreign.get(key) ?? new Set<Promise<unknown>>();
@@ -571,6 +607,8 @@ export class HotelPrimitives implements PrimitiveExecutor {
                     let dispatched = false;
                     try {
                         const performed = await read(command.method as DocumentRequest['operation'], p, () => { dispatched = true; });
+                        // dom.click's mechanical receipt: whether the tab still shows this document and its URL changed.
+                        if (command.method === 'dom.click') Object.assign(performed, await this.clickReceipt(binding, context, performed.urlChanged === true));
                         if (p.observe) {
                             // Before was captured inside the guard-and-click injection.
                             // After uses stable reads only. No retry path repeats click.
@@ -599,7 +637,7 @@ export class HotelPrimitives implements PrimitiveExecutor {
                         }
                         // A late completion is uncertain, never an acknowledgment (contract 5a).
                         checkDeadline(context.deadline, context.signal);
-                        action.result = {actionId: performed.actionId, effect: performed.effect, document: performed.document}; return performed;
+                        action.result = command.method === 'dom.click' || command.method === 'dom.scroll' ? structuredClone(performed) : {actionId: performed.actionId, effect: performed.effect, document: performed.document}; return performed;
                     } catch (error) {
                         // The effect injection never started (refused at the dispatch boundary, or the
                         // read-only preflight failed or was retired): nothing reached Chrome, so the
@@ -621,7 +659,7 @@ export class HotelPrimitives implements PrimitiveExecutor {
                         if (raw.length) void Promise.allSettled(raw).then(() => { try { observation.release(); } catch { /* accounting only */ } });
                         else observation.release();
                     }
-                }, context);
+                }, context, sharedReads.includes(command.method) ? 'shared' : 'exclusive');
                 result = await (command.method === 'sdk.read' || command.method === 'fetch.read' || command.method === 'network.observe' ? bounded(execution, context.deadline, context.signal) : execution);
             }
             const reply = {protocol: 1, requestId: command.requestId, owner: command.owner, method: command.method, ok: true, result};
@@ -635,6 +673,22 @@ export class HotelPrimitives implements PrimitiveExecutor {
             this.refusals.record(ownerKey(context.owner), frame, error, fixed.code);
             throw fixed;
         }
+    }
+    /** After a dom.click: one Chrome tab sample and one top-frame href probe. It never throws (the click
+     * was dispatched; a failed sample is no evidence of sameness): `documentSame` only when the probe
+     * answered from this binding's Chrome document, `urlChanged` when the page, Chrome's URL or a
+     * pending navigation shows another URL. */
+    private async clickReceipt(binding: DocumentBinding, context: ExecutionContext, pageChanged: boolean): Promise<{documentSame: boolean; urlChanged: boolean}> {
+        const end = context.deadline - 100;
+        let documentSame = false, urlChanged = pageChanged;
+        try {
+            const tab = await bounded(this.api.tabs.get(binding.tabId), end, context.signal);
+            if (tab.pendingUrl || tab.url && tab.url !== binding.href) urlChanged = true;
+            const probe = await bounded(this.track(binding.tabId, this.api.scripting.executeScript({target: {tabId: binding.tabId, frameIds: [0]}, injectImmediately: true, world: 'ISOLATED', func: this.injections.probes.href, args: []}), context), end, context.signal);
+            documentSame = probe.length === 1 && probe[0]?.documentId === binding.chromeDocument;
+            if (!documentSame || probe[0]?.result !== binding.href) urlChanged = true;
+        } catch { /* no evidence */ }
+        return {documentSame, urlChanged};
     }
     private privateBindings(p: Record<string, any>, binding: DocumentBinding, op: OperationState): {sink: string; value: unknown}[] {
         return (p.privateInputs ?? []).flatMap((input: {pair: string; result: Handle; indices: number[]}) => {
@@ -778,7 +832,7 @@ export class HotelPrimitives implements PrimitiveExecutor {
                 // document (documentIds-targeted probe); then the reviewed route equivalence.
                 if(pricingSlot){
                     const slot={slotUses:pricingSlot.uses,slotAgeMs:Date.now()-pricingSlot.createdAt,selectionPresent:!!pricingSlot.selection,hrefChangedSinceSlot:pricingSlot.href!==binding.href};
-                    if(pricingSlot.pending)throw refuse('unauthorized-endpoint',{branch:'slot-pending',...slot});
+                    if(pricingSlot.latched||!pricingSlot.selection&&pricingSlot.pending>0)throw refuse('unauthorized-endpoint',{branch:'slot-pending',...slot});
                     if(pricingSlot.scope!==scope)throw refuse('unauthorized-endpoint',{branch:'slot-scope',...slot});
                     if(pricingSlot.expiresAt<=Date.now())throw refuse('unauthorized-endpoint',{branch:'slot-expired',...slot});
                     if(pricingSlot.uses>=pricingCache.maxDispatches)throw refuse('unauthorized-endpoint',{branch:'slot-uses',...slot});
@@ -797,12 +851,16 @@ export class HotelPrimitives implements PrimitiveExecutor {
                 }
                 if(!pricingSlot){
                     const bytes=jsonBytes([binding.href,scope])+512;this.charge(op,context,bytes);op.privateBytes+=bytes;
-                    pricingSlot={href:binding.href,scope,createdAt:Date.now(),expiresAt:Math.min(operationDeadline,command.deadline,Date.now()+pricingCache.maxLifetimeMs),uses:0,pending:false};op.pricingCaches.set(binding.handle.id,pricingSlot);
+                    pricingSlot={href:binding.href,scope,createdAt:Date.now(),expiresAt:Math.min(operationDeadline,command.deadline,Date.now()+pricingCache.maxLifetimeMs),uses:0,pending:0,latched:false};op.pricingCaches.set(binding.handle.id,pricingSlot);
                 }
                 request.fetch.pricingCache=pricingSlot.selection;request.deadline=Math.min(request.deadline,pricingSlot.expiresAt);
+                // Revalidated after the asynchronous probe above: a concurrent fetch may have
+                // dispatched meanwhile (contract 5a shared reads).
+                if(pricingSlot.latched||!pricingSlot.selection&&pricingSlot.pending>0||pricingSlot.uses>=pricingCache.maxDispatches)throw refuse('unauthorized-endpoint',{branch:pricingSlot.uses>=pricingCache.maxDispatches?'slot-uses':'slot-pending',slotUses:pricingSlot.uses,selectionPresent:!!pricingSlot.selection});
                 // Reserve before dispatch. A lost initialization reply cannot
-                // trigger another storage lookup or regenerate the flow UUID.
-                pricingSlot.pending=true;pricingSlot.uses++;
+                // trigger another storage lookup or regenerate the flow UUID:
+                // its count is never returned, so the slot keeps refusing.
+                pricingSlot.pending++;pricingSlot.uses++;
             }
             if(p.continuation)request.fetch.continuation=p.continuation;
             if(p.configurationSource){
@@ -829,17 +887,22 @@ export class HotelPrimitives implements PrimitiveExecutor {
             catch (error) { throw tagged(error, {branch: 'capture-reply', reply: 'absent'}); }
             const reply = response.ok ? 'ok' : response.code;
             if(pricingSlot){
+                pricingSlot.pending--;
+                const latch=pricingSlot;
+                try{
                 const selection=response.pricingCache;
                 const slot={reply,slotUses:pricingSlot.uses,slotAgeMs:Date.now()-pricingSlot.createdAt,selectionPresent:!!selection};
                 // A page refusal before any cache selection keeps its own fixed code; the slot
-                // stays pending (latched), so the document still refuses later pricing fetches.
+                // latches, so the document still refuses later pricing fetches.
                 if(!response.ok&&!selection)throw refuse(response.code,{branch:'selection-missing',...slot});
                 if(!selection)throw refuse('unauthorized-endpoint',{branch:'selection-missing',...slot});
                 if(typeof selection.value!=='string'||!/^[A-Za-z0-9-]{1,128}$/.test(selection.value)||!['existing','ephemeral'].includes(selection.origin)||Object.keys(selection).sort().join(',')!=='origin,value')throw refuse('unauthorized-endpoint',{branch:'selection-malformed',...slot});
                 if(pricingSlot.expiresAt<=Date.now())throw refuse('unauthorized-endpoint',{branch:'selection-expired',...slot});
                 if(pricingSlot.selection&&(pricingSlot.selection.value!==selection.value||pricingSlot.selection.origin!==selection.origin))throw refuse('unauthorized-endpoint',{branch:'selection-changed',...slot});
-                // Exact internal envelope; fixed reservation includes its copy.
-                pricingSlot.selection={value:selection.value,origin:selection.origin};pricingSlot.pending=false;
+                // Exact internal envelope; fixed reservation includes its copy. Concurrent replies
+                // agree on this one selection (selection-changed above).
+                pricingSlot.selection??={value:selection.value,origin:selection.origin};
+                }catch(error){latch.latched=true;throw error;}
             }
             if (!response.ok) throw refuse(response.code, {branch: 'capture-reply', reply});
             const capture = response.capture;
@@ -938,7 +1001,7 @@ export class HotelPrimitives implements PrimitiveExecutor {
             for (const tabId of touched ?? []) await bounded(Promise.allSettled([...(this.inflight.get(tabId) ?? [])]), waitEnd);
             if (!state) { this.touched.delete(key); return true; }
             for (const binding of this.documents.values()) if (ownerKey(binding.owner) === key) {
-                const queue = this.queues.get(binding.tabId); if (queue) await bounded(queue.catch(() => {}), waitEnd);
+                const fence = this.fences.get(binding.tabId); if (fence) await bounded(Promise.allSettled([fence.exclusive, ...fence.readers]), waitEnd);
                 await bounded(Promise.allSettled([...(this.inflight.get(binding.tabId) ?? [])]), waitEnd);
                 for (const [id, observer] of this.observers) if (observer.document === binding) {
                     // Observers self-expire. Failed stop must wait for expiry before

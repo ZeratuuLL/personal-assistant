@@ -25,11 +25,12 @@ type Rewrite = (href: string, read: number) => string | undefined;
 /** The rooms page's own history.replaceState: before the n-th pricing read of each document
  * (`between`), or while a pricing fetch is in flight (`during`, through the fixture's pricing hook). */
 class RewritingOperation extends FixtureOperation {
-    private current: any; private reads = new Map<string, number>();
+    private reads = new Map<string, number>();
     constructor(scenario: Scenario, private readonly between?: Rewrite, during?: Rewrite) {
         super({...scenario, pricing: (r, i, page) => {
             const next = during?.(page.href(), i);
-            if (next) this.current.history.replaceState(null, '', next);
+            // The document whose fetch is in flight (lanes price several documents at once).
+            if (next) page.replace(next);
             return scenario.pricing?.(r, i, page);
         }});
     }
@@ -37,7 +38,6 @@ class RewritingOperation extends FixtureOperation {
         const p = params as any;
         if (method === 'fetch.read' && pricing.has(p.endpoint)) {
             const win = (this as any).byDocument.get(p.document.id).win;
-            this.current = win;
             const read = (this.reads.get(p.document.id) ?? 0) + 1; this.reads.set(p.document.id, read);
             const next = this.between?.(win.location.href, read);
             if (next) win.history.replaceState(null, '', next);

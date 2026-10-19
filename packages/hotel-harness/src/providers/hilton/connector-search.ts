@@ -27,11 +27,11 @@ export interface HiltonSearchOptions {
     /** Dispatch a hotel's independent strategy chains together (default `hiltonConcurrentReads`). */
     concurrentReads?: boolean;
 }
-/** The connector runs one operation's commands in order, one at a time (session contract 5a), and
- * one document's reads one at a time (the per-tab fence and the pricing slot). Lanes or concurrent
- * reads would only queue there and spend the short per-read allowances, so both stay off until the
- * extension change in extension-needed.md ships; then lanes go to 3 and reads to true. */
-export const hiltonPricingLanes = 1, hiltonConcurrentReads = false;
+/** The connector lets a read-only command yield its operation's turn once dispatched (session
+ * contract 5a), shares a tab's fence among fetch.read/sdk.read/document.probe, and keeps only a
+ * document's first, selection-establishing pricing fetch exclusive. So hotels are priced in three
+ * lanes and a hotel's independent strategy chains run together. */
+export const hiltonPricingLanes = 3, hiltonConcurrentReads = true;
 /** At most this many Hilton pricing reads in flight across all lanes. The connector keeps its own
  * >=100 ms spacing between dispatches (scheduler.beforeRequest, reserved at the actual grant). */
 export const hiltonReadsInFlight = 3;

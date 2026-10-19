@@ -120,11 +120,12 @@ async function progressWhileHeld(f: Fixture, reference: Awaited<ReturnType<Fixtu
     assert.deepEqual(released.value, {acknowledged: true}); assert.ok(released.ms < 500, `release is immediate (${released.ms} ms)`);
     assert.equal(f.chrome.scripts.length, scripts, 'release injects nothing');
     assert.equal((await f.client.call(reference, 'operation.state', {})).state, 'active');
-    // A same-tab read waits for the fence; it never starts a second injection on A, and while
-    // it waits, a read on the independent tab B is not blocked behind it.
+    // A same-tab exclusive command (dom.read; fetch.read, sdk.read and document.probe share the
+    // fence with the held read) waits for the fence; it never starts a second injection on A, and
+    // while it waits, a read on the independent tab B is not blocked behind it.
     const onA = () => f.chrome.scripts.filter(script => script.documentIds?.[0] === a.chromeDocument).length;
     const beforeA = onA();
-    const queued = elapsed(f.client.call(reference, 'document.probe', probe(a.document), {timeoutMs: 1500}).then(() => 'answered', (error: {code?: string}) => error.code));
+    const queued = elapsed(f.client.call(reference, 'dom.read', {document: a.document, selector: 'title', fields: ['count']}, {timeoutMs: 1500}).then(() => 'answered', (error: {code?: string}) => error.code));
     await settle(50);
     const independent = await elapsed(f.client.call(reference, 'document.probe', probe(b.document)));
     assert.equal(independent.value.document.id, b.document.id); assert.ok(independent.ms < 1000, `the independent tab progressed (${independent.ms} ms)`);

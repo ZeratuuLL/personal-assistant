@@ -119,6 +119,13 @@ const domReadAttributeName = s.text(64, 1, /^[A-Za-z_:][A-Za-z0-9_:.-]*$/);
 const domReadRow = s.object({tag: s.optional(s.text(64, 1, /^[a-z][a-z0-9-]*$/)), visible: s.optional(s.boolean), text: s.optional(s.cleanText(domReadBounds.textPerRow)),
     attributes: s.optional(s.array(s.object({name: domReadAttributeName, value: s.cleanText(domReadBounds.attributeValue)}), domReadBounds.attributeNames)), node: s.optional(node)});
 const domReadResult = s.bounded(s.object({document, rows: s.array(domReadRow, domReadBounds.rows), total: s.integer(0, bounds.domMaxNodes), visitedNodes: s.integer(0, bounds.domMaxNodes), ...evidence}), bounds.domExportBytes);
+/** `dom.scroll` / `dom.click` (hotels.dom.scroll.v1 / hotels.dom.click.v1): generic effects on a node a
+ * `dom.read` of the same owned document returned (authority `dom.read`). Single-use `actionId`. The
+ * connector applies channel invariants only (owned top-frame document of the provider origin, no
+ * credential/payment region, no cross-origin form or link), never hotel knowledge. The click receipt
+ * is mechanical: clicked, whether the tab still shows the same document and whether its URL changed. */
+const domEffectResult = s.object({actionId: s.id, effect: s.enumeration(['performed', 'not-performed']), document});
+const domClickResult = s.object({actionId: s.id, effect: s.enumeration(['performed', 'not-performed']), document, clicked: s.boolean, documentSame: s.boolean, urlChanged: s.boolean});
 const operationState = s.object({state: s.enumeration(['queued', 'active', 'cancelling', 'settling', 'closed']), deadline: s.timestamp, creationStopped: s.boolean});
 export const inputSchemas = {
     'operation.open': s.object({provider: providerSchema, purpose: s.enumeration(['search', 'authentication']), durationMs: s.optional(s.integer(1, bounds.operationMaxMs)), admissionMs: s.optional(s.integer(1, bounds.admissionMaxMs))}),
@@ -139,6 +146,8 @@ export const inputSchemas = {
     'document.probe': s.object({document, facts: s.array(s.enumeration(probeFacts), 16, 1), context: s.optional(urlStay), ...domLimits}),
     'dom.read': s.object({document, selector: s.cleanText(domReadBounds.selectorLength, 1), fields: s.array(s.enumeration(domReadFields), domReadFields.length, 1),
         attributeNames: s.optional(s.array(domReadAttributeName, domReadBounds.attributeNames)), limit: s.optional(s.integer(1, domReadBounds.rows)), maxTextPerRow: s.optional(s.integer(1, domReadBounds.textPerRow)), maxNodes: domLimits.maxNodes}),
+    'dom.scroll': s.object({document, node, actionId: s.id, block: s.optional(s.enumeration(['start', 'center', 'end']))}),
+    'dom.click': s.object({document, node, actionId: s.id}),
     'document.extract': s.object({...scopedRead, fields: s.array(s.enumeration(['text', 'attributes', 'node', 'echo']), 4, 1), structured: s.optional(keys(structuredAttributes))}),
     // A snapshot is a sanitized tree of the same public rows, never HTML, script, screenshot or a body dump.
     'document.snapshot': s.object(scopedRead),
@@ -171,7 +180,7 @@ export const outputSchemas = {
     'url.compare': s.object({document, relation: s.enumeration(['equal', 'equivalent', 'different'])}),
     'url.navigate': actionResult,
     'document.probe': s.object({document, facts: s.array(fact, 16), visitedNodes: s.integer(0, bounds.domMaxNodes), ...evidence}),
-    'dom.read': domReadResult, 'document.extract': domResult, 'document.snapshot': domResult, 'document.scroll': actionResult,
+    'dom.read': domReadResult, 'dom.scroll': domEffectResult, 'dom.click': domClickResult, 'document.extract': domResult, 'document.snapshot': domResult, 'document.scroll': actionResult,
     'document.wait': s.object({matched: s.boolean, ...evidence}),
     'sdk.read': observation, 'fetch.read': observation, 'private.prove': observation, 'private.release': ack,
     'network.observe': s.object({observer: handle('observer'), expiresAt: s.timestamp}),
@@ -183,7 +192,7 @@ export const outputSchemas = {
 export type Results<M extends Method> = s.Infer<typeof outputSchemas[M]>;
 export type Params<M extends Method> = s.Infer<typeof inputSchemas[M]>;
 export interface MethodPolicy {capability: string; defaultTimeoutMs: number; maxTimeoutMs: number; maxOutputBytes: number; cancellation: 'stop-read' | 'settle-resources' | 'effect-unknown-after-dispatch'; lane: 'ordinary' | 'credential'; lease: 'site-sequence' | 'exclusive-auth'; errors: typeof errorCodes}
-const effectMethods: readonly Method[] = ['tab.navigate', 'url.navigate', 'document.scroll', 'public.click', 'public.fill', 'credentials.submit'];
+const effectMethods: readonly Method[] = ['tab.navigate', 'url.navigate', 'document.scroll', 'dom.scroll', 'dom.click', 'public.click', 'public.fill', 'credentials.submit'];
 const resourceMethods: readonly Method[] = ['operation.open', 'operation.cancel', 'operation.close', 'tab.create', 'tab.close', 'tab.retain', 'tab.adopt', 'human.wait', 'network.observe', 'network.stop', 'private.release'];
 const timeouts: Partial<Record<Method, [number, number]>> = {
     'operation.open': [45000, 120000], 'operation.close': [10000, 30000], 'operation.cancel': [10000, 30000],

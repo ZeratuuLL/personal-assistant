@@ -41,8 +41,11 @@ class Tracked extends FixtureOperation {
     }
     reads() { return this.calls.filter(c => c.method === 'sdk.read' || c.method === 'fetch.read').length; }
 }
+/** The order invariants here (release before the next read, one search tab, call positions) are those
+ * of one read chain, so these runs use the one-lane sequential scan; hilton-search-lanes.test.ts
+ * checks release and capture bounds with lanes and concurrent chains on. */
 async function run(op: Tracked, req = request(), options: Record<string, unknown> = {}) {
-    try { return await searchHiltonPrices(op, req, {pause: quick, ...options}); } finally { op.close(); }
+    try { return await searchHiltonPrices(op, req, {pause: quick, lanes: 1, concurrentReads: false, ...options}); } finally { op.close(); }
 }
 
 test('the search requires the release and exact-document read methods', () => {
