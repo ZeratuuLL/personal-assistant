@@ -403,7 +403,7 @@ test('B3-U A3: patched MAIN-world parsing globals cannot fool the page compariso
     assert.equal(f.captures.size, 0);
     f.publish();
     assert.equal(await code(f.execute('document.probe', {document, facts: ['document.ready']})), 'document-changed');
-    assert.equal(await code(f.pin()), 'unauthorized-origin', 'the moved URL is not an observed route');
+    assert.equal(await code(f.pin()), 'document-changed', 'the same document off its registered route is refused against its binding (any-page channel binds only new documents)');
     assert.equal(stateHref(f, document), rooms);
     }
 });

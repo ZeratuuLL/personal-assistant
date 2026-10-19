@@ -83,7 +83,7 @@ export interface Scenario {
 }
 type TabEntry = {fixture: Fixture; document: Handle | null; href: string; destinations: string[]; ready: 'loading' | 'interactive' | 'complete'};
 type Fixture = ReturnType<typeof primitiveFixture>;
-const routeOf = (href: string): Params<'tab.create'>['route'] => {
+const routeOf = (href: string): NonNullable<Params<'tab.create'>['route']> => {
     const path = new URL(href).pathname;
     return path === '/' ? 'ihg.public-root' : path === '/hotels/us/en/reservation' ? 'ihg.home' : path === '/hotels/us/en/find-hotels/hotel-search' ? 'ihg.search' : path === '/hotels/us/en/find-hotels/select-roomrate' ? 'ihg.rooms' : null as never;
 };

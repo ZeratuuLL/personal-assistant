@@ -127,6 +127,28 @@ export function unregisteredPath(href: string, provider: keyof typeof origins): 
             new RegExp(routeClasses[route].path).test(path) || Object.hasOwn(observationPaths, route) && observationPaths[route]!.includes(path)));
     } catch { return false; }
 }
+/** Hotels 1.0 any-page channel: whether `href` is an https URL at `provider`'s exact registered
+ * origin under the generic bounds (length, encoded bytes, controls, percent/UTF-8 encoding,
+ * query entries, no userinfo). Any path, query or fragment. Never an authority, recipe or credential grant. */
+export function originHref(href: unknown, provider: keyof typeof origins): href is string {
+    const u = boundedUrl(href);
+    return !!u && u.protocol === 'https:' && u.origin === origins[provider];
+}
+/** A URL observation of a document on an unregistered path of its provider origin: route
+ * null, every query segment public (the harness interprets them). Null outside originHref. */
+export interface OriginUrl extends Omit<ObservedUrl, 'route'> {route: RouteClass | null}
+export function parseOriginUrl(href: string, provider: keyof typeof origins): OriginUrl | null {
+    if (!originHref(href, provider)) return null;
+    try {
+        const u = new URL(href), rawQuery = href.split('#', 1)[0]!.split('?').slice(1).join('?');
+        const decode = (v: string) => decodeURIComponent(v.replace(/\+/g, ' '));
+        const segments = (rawQuery ? rawQuery.split('&') : []).map(raw => {
+            const at = raw.indexOf('='), key = decode(at < 0 ? raw : raw.slice(0, at)), value = decode(at < 0 ? '' : raw.slice(at + 1));
+            return {raw, key, value, public: true};
+        });
+        return {href, route: null, origin: u.origin, pathname: u.pathname, fragment: u.hash, segments, public: segments.map(({key, value}) => ({key, value}))};
+    } catch { return null; }
+}
 export const urlComparisonRecipes = assemble('urlComparisonRecipes', tables('comparisonRecipes'));
 export type UrlComparisonRecipe = keyof typeof urlComparisonRecipes;
 const comparisonRules: Readonly<Record<string, UrlComparisonRule>> = assemble('urlComparisonRules', tables('comparisonRules'));

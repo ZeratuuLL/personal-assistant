@@ -1,6 +1,6 @@
 // N3 review 1: Marriott's account landing only ends a human sign-in wait. Through the composed
-// runtime it is no route: no tab.create/tab.navigate target, no pinned document, so no probe or
-// fetch can run on it. Rule 11: temporary roots only.
+// runtime it is no route: no route-bound tab.create/tab.navigate target and no route-specific
+// authority; the any-page channel binds only a route-null document. Rule 11: temporary roots only.
 import {isolatedHome} from './fixtures/legacy-install/isolated-home.js';
 import test, {type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
@@ -44,11 +44,14 @@ test('the Marriott account landing grants no navigation or document authority, y
     const signIn = await client.call(reference, 'tab.wait', {tab: created.tab, ready: 'complete'});
     assert.equal(signIn.route, 'marriott.login'); assert.equal(signIn.document?.kind, 'document');
     await assert.rejects(client.call(reference, 'tab.navigate', {tab: created.tab, route: 'marriott.login', href: landing, actionId: randomHex()}), {code: 'unauthorized-origin'});
-    // The site redirects the owned tab to the landing: complete, but no route and no pinned document.
+    // The site redirects the owned tab to the landing: complete, no route; the any-page channel
+    // reports its URL and binds a route-null document that carries no route-specific authority.
     const tabId = [...chrome.tabs.values()].find(tab => tab.url === login)!.id!;
     await chrome.api.tabs.update(tabId, {url: landing});
     const landed = await client.call(reference, 'tab.wait', {tab: created.tab, ready: 'complete'});
-    assert.equal(landed.route, null); assert.equal(landed.document, null, 'the pin is refused (unauthorized-origin) on the landing');
+    assert.equal(landed.route, null); assert.equal(landed.href, landing); assert.equal(landed.document?.kind, 'document');
+    await assert.rejects(client.call(reference, 'fetch.read', {document: landed.document!, endpoint: 'marriott.identity', input: {}, salt: 'b'.repeat(64)}));
+    await assert.rejects(client.call(reference, 'url.navigate', {document: landed.document!, url: {kind: 'private-url', id: 'a'.repeat(32)}, tab: created.tab, recipe: 'marriott.selected-rate', actionId: randomHex()}));
     // The old sign-in document is gone: nothing can be probed or fetched on the landing through it.
     await assert.rejects(client.call(reference, 'document.probe', {document: signIn.document!, facts: ['document.ready']}));
     await assert.rejects(client.call(reference, 'fetch.read', {document: signIn.document!, endpoint: 'marriott.identity', input: {}, salt: 'b'.repeat(64)}));

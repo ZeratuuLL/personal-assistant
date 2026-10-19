@@ -52,8 +52,9 @@ export async function tracePageView(b: MarriottBrowser, document: DocumentHandle
     } catch { return undefined; /* diagnostics only */ } finally { b.stepEnd = outer; }
 }
 
-/** One "detail-view" record of a property detail page (availability calendar or rateListMenu room
- * page) after a detail step failed, so a live `--debug` run captures the layout the dom.read room
+/** One "detail-view" record of a property detail page (availability calendar, rateListMenu room
+ * page, or the unregistered www.marriott.com page the room URL redirected to: the tab's href and its
+ * route-null document) after a detail step failed, so a live `--debug` run captures the layout the dom.read room
  * reader (connector-rooms.ts) was built without (no live sample of either page yet). Generic
  * structure: route, title, headings, URL key names (registered keys via url.observe; the canonical
  * link's key names), room/rate element samples with their classes and test ids, and every button,
@@ -66,7 +67,7 @@ export async function traceDetailView(b: MarriottBrowser, tab: TabHandle, fallba
     const view: Record<string, unknown> = {label};
     try {
         let found = fallback;
-        try { const state = await b.call('tab.state', {tab}); view.route = state.route; view.ready = state.ready; if (state.document) found = state.document as DocumentHandle; } catch (error) { view.route = 'error-' + errorClass(error); }
+        try { const state = await b.call('tab.state', {tab}); view.route = state.route; view.ready = state.ready; view.href = state.href ?? null; if (state.document) found = state.document as DocumentHandle; } catch (error) { view.route = 'error-' + errorClass(error); }
         if (!found) {
             // No document on the tab (still loading): the route and readiness are the sample.
             traceMarriott({step: 'detail-view', name: label, outcome: String(view.route ?? 'none')});
@@ -79,7 +80,7 @@ export async function traceDetailView(b: MarriottBrowser, tab: TabHandle, fallba
         };
         const compact = (rows: Row[]) => rows.map(row => ({...row.tag ? {tag: row.tag} : {}, ...row.text ? {text: row.text} : {}, ...row.attributes?.length ? {attributes: Object.fromEntries(row.attributes.map(a => [a.name, a.value]))} : {}}));
         const keyNames = (href: string | undefined) => { try { return href ? {path: new URL(href, 'https://www.marriott.com').pathname, keys: [...new URL(href, 'https://www.marriott.com').searchParams.keys()]} : null; } catch { return 'unparsed'; } };
-        try { const observed = await b.call('url.observe', {document, source: 'current-document'}); view.urlRoute = observed.route; view.urlKeys = observed.public.map(cell => cell.key); } catch (error) { view.urlKeys = 'error-' + errorClass(error); }
+        try { const observed = await b.call('url.observe', {document, source: 'current-document'}); view.urlRoute = observed.route; view.urlKeys = observed.public.map(cell => cell.key); if (observed.href) view.urlHref = observed.href; } catch (error) { view.urlKeys = 'error-' + errorClass(error); }
         await read('title', {selector: 'title', fields: ['text'], limit: 1, maxTextPerRow: 160}, r => r.rows[0]?.text ?? '');
         await read('canonical', {selector: 'link[rel="canonical"], meta[property="og:url"]', fields: ['attributes'], attributeNames: ['href', 'content'], limit: 2}, r => r.rows.map(row => keyNames(row.attributes?.[0]?.value)));
         await read('headings', {selector: 'h1,h2,h3,h4,[role="heading"]', fields: ['text', 'tag', 'attributes'], attributeNames: ['class', 'data-testid'], limit: 40, maxTextPerRow: 160}, r => ({total: r.total, rows: compact(r.rows)}));

@@ -2,7 +2,7 @@
  * pair, install or negotiate the current 0.3 runtime. N1/N3 implement these schemas.
  */
 import * as s from './schema.js';
-import {urlRefusalClasses, urlStay, urlComparisonRecipes, urlTransformRecipes, urlNavigationRecipes, urlObserveSources, urlPresentation} from './url-policy.js';
+import {originHref, urlRefusalClasses, urlStay, urlComparisonRecipes, urlTransformRecipes, urlNavigationRecipes, urlObserveSources, urlPresentation} from './url-policy.js';
 import {authorities, configurationContinuations, credentialRecipes, echoControls, endpoints, identityPaths, privatePairs, probeFacts, publicValueAllowed, registeredFactIds, structuredAttributes, routeAllowed, routeClasses, sdkOperations, factValues, wireOwnership, type AuthorityId, type EndpointId, type RouteClass, type SdkOperation} from './security-registry.js';
 import {publicEvidenceValue, pathSchema, providerSchema, publicPathAllowed, structuralPathAllowed, publicSelector, type EndpointClass, type Projection} from './policy-schema.js';
 import {readDocuments, readDocumentPolicies, type GraphOperation} from './graphql-registry.js';
@@ -99,10 +99,18 @@ const empty = s.object({});
 const ack = s.object({acknowledged: s.literal(true)});
 const structure = s.object({path: s.array(s.union(s.text(96, 1, /^[A-Za-z_][A-Za-z_0-9-]*$/), s.integer(0, 23999)), 32), responsePath: s.optional(pathSchema), kind: s.enumeration(['absent', 'null', 'string', 'number', 'boolean', 'object', 'array', 'other', 'over-limit']), length: s.optional(s.integer(0, 24000))});
 const observation = s.object({result: privateResult, capturedAt: s.timestamp, salt: s.digest, structure: s.array(structure, 24000), public: s.array(publicCell, 24000), identities: s.array(identity, 8), facts: s.array(fact, 64), ...evidence});
-const urlResult = s.object({document, url: privateUrl, route, public: s.array(s.object({key: s.publicText(96, 1), value: s.schema<string>(v => typeof v === 'string' && publicEvidenceValue(v, 512))}), 128), ...evidence});
+/** Any-page channel: a full https href without userinfo (the harness interprets it). Public URL
+ * data of an owned tab on its provider origin; never a credential, cookie or page value. */
+export const pageHref = s.schema<string>(v => {
+    if (typeof v !== 'string' || !v || v.length > 8192 || /[\x00-\x20\x7f]/.test(v)) return false;
+    try { const u = new URL(v); return u.protocol === 'https:' && !u.username && !u.password; } catch { return false; }
+});
+const urlResult = s.object({document, url: privateUrl, route: s.nullable(route), href: s.optional(pageHref), public: s.array(s.object({key: s.publicText(96, 1), value: s.schema<string>(v => typeof v === 'string' && publicEvidenceValue(v, 512))}), 128), ...evidence});
 const domRow = s.object({node: s.optional(node), text: s.optional(s.publicText(bounds.textLength)), attributes: s.optional(s.array(s.object({name: s.enumeration(['role', 'aria-label', 'aria-expanded', 'aria-disabled', 'data-testid', 'data-marsha', 'href', 'readonly', 'checked']), value: safeEvidenceText(8192)}), 8)), echo: s.optional(s.object({id: echo, value: s.publicText(160), untouched: s.literal(true)})), structured: s.optional(s.object({id: keys(structuredAttributes), cells: s.array(publicCell, 16), facts: s.array(fact, 4)}))});
 const domResult = s.bounded(s.object({document, rows: s.array(domRow, bounds.documentRows), visitedNodes: s.integer(0, bounds.domMaxNodes), ...evidence}), bounds.domExportBytes);
-const tabStateShape = {tab, document: s.nullable(document), route: s.nullable(route), ready: s.enumeration(['loading', 'interactive', 'complete', 'unavailable']), owned: s.literal(true)};
+/** `href`: the owned tab's current URL, only while its top document is on the provider origin
+ * (any path; route null when the path is unregistered). Absent off-origin. */
+const tabStateShape = {tab, document: s.nullable(document), route: s.nullable(route), href: s.optional(pageHref), ready: s.enumeration(['loading', 'interactive', 'complete', 'unavailable']), owned: s.literal(true)};
 const tabState = s.object(tabStateShape);
 /** 2.10.1c (contract 4c): `tab.state`/`tab.wait` may add the closed location fact
  * `pageDisposition: 'unregistered'`, only with `document:null`, `route:null` and guarded
@@ -131,8 +139,9 @@ export const inputSchemas = {
     'operation.open': s.object({provider: providerSchema, purpose: s.enumeration(['search', 'authentication']), durationMs: s.optional(s.integer(1, bounds.operationMaxMs)), admissionMs: s.optional(s.integer(1, bounds.admissionMaxMs))}),
     'operation.resume': s.object({resumeProof: s.digest}),
     'operation.state': empty, 'operation.cancel': empty, 'operation.close': empty,
-    'tab.create': s.object({route, href: s.cleanText(8192, 1), intentId: s.id}),
-    'tab.navigate': s.object({tab, route, href: s.cleanText(8192, 1), actionId: s.id}),
+    // Without `route`: any https URL on the provider's registered origin (url-policy originHref).
+    'tab.create': s.object({route: s.optional(route), href: s.cleanText(8192, 1), intentId: s.id}),
+    'tab.navigate': s.object({tab, route: s.optional(route), href: s.cleanText(8192, 1), actionId: s.id}),
     'tab.state': s.object({tab, observeUnregistered: s.optional(s.literal(true))}),
     'tab.wait': s.object({tab, ready: s.enumeration(['interactive', 'complete']), pollMs: s.optional(s.integer(bounds.pollMinMs, 1000)), observeUnregistered: s.optional(s.literal(true))}),
     'tab.retain': s.object({tab, purpose: s.literal('ihg-anchor')}),
@@ -285,6 +294,7 @@ export function validateCommand(value: unknown, context: ValidationContext): Val
     }
     if (p.provider && p.provider !== context.provider) return fail('ownership-mismatch');
     if (p.route && (routeClasses[p.route as RouteClass].provider !== context.provider || !routeAllowed(p.route, p.href))) return fail('unauthorized-origin');
+    if ((value.method === 'tab.create' || value.method === 'tab.navigate') && p.route === undefined && !originHref(p.href, context.provider)) return fail('unauthorized-origin');
     if (retainedPurposeOwner(p.purpose) && retainedPurposeOwner(p.purpose) !== context.provider) return fail('unauthorized-action');
     if (p.authority) {
         const rule = authorities[p.authority as AuthorityId];
@@ -355,7 +365,10 @@ export function replyMatchesCommand(value: unknown, command: Command, capture?: 
     // 2.10.1c: the location fact only answers a request that asked for it; a complete wait stays complete.
     if (result.pageDisposition !== undefined && (params.observeUnregistered !== true || value.method === 'tab.wait' && params.ready === 'complete' && result.ready !== 'complete')) return false;
     if (value.method === 'operation.open' && (result.owner.clientId !== command.owner.clientId || result.owner.operationId !== command.owner.operationId || result.owner.epoch !== command.owner.epoch || result.deadline > command.deadline)) return false;
-    if (value.method === 'url.observe' || value.method === 'url.transform') {
+    if ((value.method === 'url.observe' || value.method === 'url.transform') && result.route === null) {
+        // An unregistered-path document of the provider origin: the current document only.
+        if (value.method !== 'url.observe' || params.source !== 'current-document' || typeof result.href !== 'string') return false;
+    } else if (value.method === 'url.observe' || value.method === 'url.transform') {
         const rule = routeClasses[result.route as RouteClass];
         const extra = Object.keys(urlPresentation[result.route as RouteClass] ?? {});
         if (result.public.some((v: any) => presentationValues.some(([key, fixed]) => v.key === key && v.value !== fixed))) return false;
@@ -409,7 +422,7 @@ export type Reply<M extends Method = Method> = {[K in M]: {protocol: 1; requestI
  * open proposes a fresh operationId bound to the authenticated clientId; epoch
  * comes from the connector. Reconnect retains that tuple and its resume proof.
  */
-export interface TabCreationIntent {intentId: string; owner: OperationOwner; provider: 'hilton' | 'ihg' | 'marriott'; route: RouteClass; stage: 'intent-recorded' | 'staging-created' | 'ledger-recorded' | 'navigated'; tab: Handle | null}
+export interface TabCreationIntent {intentId: string; owner: OperationOwner; provider: 'hilton' | 'ihg' | 'marriott'; route: RouteClass | null; stage: 'intent-recorded' | 'staging-created' | 'ledger-recorded' | 'navigated'; tab: Handle | null}
 export interface RetainedResourceBinding {
     resource: Handle & {kind: 'retained-resource'};
     /** Ruling 6: the exact stored `hotelInstallationIdV1` (64 lowercase hex,

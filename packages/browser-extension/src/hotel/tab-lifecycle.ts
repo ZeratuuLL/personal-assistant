@@ -5,7 +5,7 @@ import { origins, type Provider } from './connector/policy-schema.js';
 import { routeAllowed, routeClasses, signInLanding, type RouteClass } from './connector/security-registry.js';
 import { LifecycleDeadline, TabLifecycleError, absentTab, lifecycleId } from './tab-lifecycle-deadline.js';
 import { record } from './connector/schema.js';
-import {observedRoute, parseObservedUrl, urlNavigationRecipes} from './connector/url-policy.js';
+import {observedRoute, originHref, parseObservedUrl, urlNavigationRecipes} from './connector/url-policy.js';
 import {packagedInjections} from './connector/primitives/packaged-injections.js';
 import type {documentPinProbe} from './connector/primitives/probe-page.js';
 
@@ -202,14 +202,20 @@ export class HotelTabLifecycle {
         // operation's provider that the visible URL satisfies, else null. Null is never positive
         // unregistered-page evidence (a registered path with a rejected query or fragment is null too).
         const satisfies = (route: RouteClass) => !!tab.url && (routeAllowed(route, tab.url) || !!parseObservedUrl(route, tab.url));
-        const route = satisfies(item.route) ? item.route : (Object.keys(routeClasses) as RouteClass[]).find(other => routeClasses[other].provider === item.provider && satisfies(other)) ?? null;
-        return {tab: {...item.tab!, kind: 'tab'}, document: null, route, ready: tab.status === 'complete' ? 'complete' : 'loading', owned: true};
+        const route = item.route !== null && satisfies(item.route) ? item.route : (Object.keys(routeClasses) as RouteClass[]).find(other => routeClasses[other].provider === item.provider && satisfies(other)) ?? null;
+        // Any-page channel: the current URL whenever the tab shows the provider origin (any path).
+        const href = originHref(tab.url, item.provider) ? {href: tab.url} : {};
+        return {tab: {...item.tab!, kind: 'tab'}, document: null, route, ...href, ready: tab.status === 'complete' ? 'complete' : 'loading', owned: true};
+    }
+    /** A registered route's URL, or (no route) any https URL on the provider's registered origin. */
+    private targetAllowed(provider: Provider, params: {route?: RouteClass; href: string}): boolean {
+        return params.route === undefined ? originHref(params.href, provider) : routeClasses[params.route].provider === provider && routeAllowed(params.route, params.href);
     }
     async create(owner: OperationOwner, params: Params<'tab.create'>, deadline: LifecycleDeadline): Promise<Results<'tab.create'>> {
         if (!inputSchemas['tab.create'].check(params)) throw new TabLifecycleError('invalid-input');
         return this.transaction(deadline, async (state, save, check) => {
             const op = this.operation(state, owner);
-            if (routeClasses[params.route].provider !== op.provider || !routeAllowed(params.route, params.href)) throw new TabLifecycleError('unauthorized-origin');
+            if (!this.targetAllowed(op.provider, params)) throw new TabLifecycleError('unauthorized-origin');
             if (this.stopped(op)) throw new TabLifecycleError('cleanup-unconfirmed');
             const prior = op.intents.find(i => i.intentId === params.intentId);
             // Intent IDs are single use, even after confirmed close. Never recreate on reconnect.
@@ -222,7 +228,7 @@ export class HotelTabLifecycle {
             if (!permitted) throw new TabLifecycleError('permission-required');
             const window = (await deadline.call(() => this.api.windows.getAll({windowTypes: ['normal']}))).find(w => w.type === 'normal' && Number.isSafeInteger(w.id));
             if (!window) throw new TabLifecycleError('internal-error');
-            const item: DurableTabIntent = {intentId: params.intentId, owner: {...owner}, provider: op.provider, route: params.route,
+            const item: DurableTabIntent = {intentId: params.intentId, owner: {...owner}, provider: op.provider, route: params.route ?? null,
                 stage: 'intent-recorded', tab: null, tabId: null, stagingToken: lifecycleId(), quarantined: false, closed: false, closing: false, humanUntil: null, openerIntentId: null, providerNavigation: false};
             op.intents.push(item);
             await save(); // Intent precedes tabs.create, including its ambiguous/crashed return.
@@ -610,7 +616,7 @@ export class HotelTabLifecycle {
         if (!inputSchemas['human.wait'].check(params)) throw new TabLifecycleError('invalid-input');
         return this.transaction(deadline, async (state, save, check) => {
             const op = this.operation(state, owner), item = this.intent(op, params.tab);
-            if (op.ended || !['hilton.login', 'marriott.login', 'ihg.home'].includes(item.route)) throw new TabLifecycleError('unauthorized-action');
+            if (op.ended || item.route === null || !['hilton.login', 'marriott.login', 'ihg.home'].includes(item.route)) throw new TabLifecycleError('unauthorized-action');
             const tab = await this.read(item, deadline); check();
             if (!tab.url || !routeAllowed(item.route, tab.url) || tab.pendingUrl !== undefined || !Number.isSafeInteger(tab.windowId)) throw new TabLifecycleError('unauthorized-action');
             item.humanUntil = Math.min(item.humanUntil ?? Date.now() + bounds.humanWaitMs, deadline.end, Date.now() + (params.durationMs ?? bounds.humanWaitMs));
@@ -657,7 +663,7 @@ export class HotelTabLifecycle {
         if (!inputSchemas['tab.navigate'].check(params)) throw new TabLifecycleError('invalid-input');
         return this.transaction(deadline, async (state, save, check) => {
             const op = this.operation(state, owner), item = this.intent(op, params.tab);
-            if (routeClasses[params.route].provider !== op.provider || !routeAllowed(params.route, params.href)) throw new TabLifecycleError('unauthorized-origin');
+            if (!this.targetAllowed(op.provider, params)) throw new TabLifecycleError('unauthorized-origin');
             if (this.stopped(op)) throw new TabLifecycleError('cleanup-unconfirmed');
             await this.read(item, deadline); check();
             if (this.closeClaims.has(this.ownerKey(owner))) throw new TabLifecycleError('cleanup-unconfirmed');
@@ -667,7 +673,7 @@ export class HotelTabLifecycle {
                 const update = () => this.api.tabs.update(item.tabId!, {url: params.href});
                 await deadline.call(() => this.dispatchEffect ? this.dispatchEffect(deadline, update) : update());
                 check();
-                item.route = params.route; item.stage = 'navigated';
+                item.route = params.route ?? null; item.stage = 'navigated';
                 await save();
                 const current = await this.read(item, deadline);
                 check();

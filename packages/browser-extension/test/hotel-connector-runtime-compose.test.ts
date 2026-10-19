@@ -367,7 +367,7 @@ test('2.10.1 slow initial pin: tab.state (omitted-timeout 2.5 s default) returns
     const started = Date.now();
     const state = await client.call(reference, 'tab.state', {tab: created.tab});
     assert.ok(Date.now() - started < methods['tab.state'].defaultTimeoutMs, 'answered inside the legacy default budget');
-    assert.deepEqual({...state, tab: undefined}, {tab: undefined, document: null, route: 'ihg.home', ready: 'complete', owned: true}, 'the acquired lifecycle state, no synthesized document');
+    assert.deepEqual({...state, tab: undefined}, {tab: undefined, document: null, route: 'ihg.home', href: 'https://www.ihg.com/hotels/us/en/reservation', ready: 'complete', owned: true}, 'the acquired lifecycle state, no synthesized document');
     assert.equal(count(isPin), 1); assert.equal(count(isKernelPin), 0);
     const timing = records.at(-1)!;
     assert.deepEqual([timing.kind, timing.method, timing.provider, timing.lifecycle, timing.attachment, timing.identity], ['attachment-timing', 'tab.state', 'ihg', 'completed', 'timeout', 'timeout']);

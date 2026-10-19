@@ -43,7 +43,8 @@ export interface TabLedgerState {
 const tabHandle = s.object({kind: s.literal('tab'), id: s.id});
 const intentSchema = s.object({
     intentId: s.id, owner: ownerSchema, provider: providerSchema,
-    route: s.enumeration(Object.keys(routeClasses) as (keyof typeof routeClasses)[]),
+    // Null: an intent opened on an unregistered https path of the provider origin.
+    route: s.nullable(s.enumeration(Object.keys(routeClasses) as (keyof typeof routeClasses)[])),
     stage: s.enumeration(['intent-recorded', 'staging-created', 'ledger-recorded', 'navigated']),
     tab: s.nullable(tabHandle), tabId: s.nullable(s.integer(0, 2147483647)), stagingToken: s.id,
     quarantined: s.boolean, closed: s.boolean, closing: s.boolean, humanUntil: s.nullable(s.timestamp),
@@ -82,7 +83,7 @@ function validState(value: unknown): value is TabLedgerState {
         owners.add(key);
         const intents = new Set<string>();
         for (const item of op.intents) {
-            if (!sameTabOwner(item.owner, op.owner) || item.provider !== op.provider || routeClasses[item.route].provider !== op.provider || intents.has(item.intentId) || tokens.has(item.stagingToken)) return false;
+            if (!sameTabOwner(item.owner, op.owner) || item.provider !== op.provider || item.route !== null && routeClasses[item.route].provider !== op.provider || intents.has(item.intentId) || tokens.has(item.stagingToken)) return false;
             intents.add(item.intentId); tokens.add(item.stagingToken);
             if ((item.tab === null) !== (item.tabId === null) || item.stage !== 'intent-recorded' && item.tab === null) return false;
             if (item.tab) {

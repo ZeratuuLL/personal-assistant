@@ -237,6 +237,19 @@ interactive wait; a complete wait still waits for Chrome complete. No handle is
 issued, and no kernel, DOM walk, SDK, fetch, action or identity read runs on the
 page. Every inconclusive probe returns the plain state.
 
+Any-page channel (Hotels 1.0). Page knowledge belongs to the harness. A tab result
+carries `href`, the full current URL, whenever the tab shows an https page of the
+provider's registered origin (`originHref`; never userinfo, absent off-origin, where
+the existing ownership refusal applies). Without `observeUnregistered`, a tab on an
+unregistered path of that origin binds a document handle with `route: null`. Its
+binding rebases on any same-origin URL of the same Chrome document. `dom.read`,
+`dom.scroll`, `dom.click`, generic `document.probe` facts and `url.observe`
+(`current-document`, with `href` and every query key/value) work on it. Route-bound
+authorities, `url.transform`/`url.compare`/`url.navigate` recipes, captures and
+credential delivery stay route-bound and refuse it. `tab.create` and `tab.navigate`
+without `route` may target any `originHref` URL. With `route`, `routeAllowed` still
+applies. A request with `observeUnregistered` keeps the 4c behaviour above.
+
 Omitted timeouts keep the wire defaults: 2.5 s for `tab.state` and
 `document.probe`, and 30 s for `tab.wait`. A client that negotiated
 `hotels.tab-observation-budget.v1` may explicitly request up to 60 s for those

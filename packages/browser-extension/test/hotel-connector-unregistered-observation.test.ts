@@ -1,7 +1,8 @@
 // 2.10.1c (contract 4c): guarded observation of an unregistered provider page and the
 // current-route tab state, through the real fixture CLI host -> worker sessions -> composed
 // executor -> synthetic Chrome. Only the fixed generic pin and exact-document readiness
-// probes may run on an unregistered page; the location fact needs the explicit opt-in.
+// probes may run on an unregistered page under the explicit opt-in (the location fact); without
+// it the any-page channel binds a route-null document and reports the URL.
 // Rule 11: temporary roots only.
 import {isolatedHome} from './fixtures/legacy-install/isolated-home.js';
 import test, {type TestContext} from 'node:test';
@@ -73,17 +74,20 @@ for (const provider of ['ihg', 'marriott'] as const) {
         const f = await observed(t, provider);
         const records: RefusalRecord[] = [];
         setAttachmentSink(record => { records.push(record); }); t.after(() => setAttachmentSink(record => console.info('hotel-connector-attachment ' + JSON.stringify(record))));
-        const before = f.chrome.scripts.length;
-        await f.land(start[provider].landing + '?session=' + canary);
-        // A legacy observation keeps its exact shape: no disposition key at all.
+        const landing = start[provider].landing + '?session=' + canary;
+        await f.land(landing);
+        // Without the opt-in (any-page channel): the full URL and a route-null document; no disposition key.
         const legacy = await f.state({});
-        assert.deepEqual({...legacy, tab: undefined}, {tab: undefined, document: null, route: null, ready: 'complete', owned: true});
+        assert.deepEqual({...legacy, tab: undefined, document: undefined}, {tab: undefined, document: undefined, route: null, href: landing, ready: 'complete', owned: true});
+        assert.equal(legacy.document?.kind, 'document');
         assert.equal(Object.hasOwn(legacy, 'pageDisposition'), false);
+        const before = f.chrome.scripts.length;
         const seen = await f.state();
-        assert.deepEqual({...seen, tab: undefined}, {tab: undefined, ...disposition, ready: 'complete'});
+        assert.deepEqual({...seen, tab: undefined, href: undefined}, {tab: undefined, href: undefined, ...disposition, ready: 'complete'});
+        assert.equal(seen.href, landing, 'the opted-in observation also reports the URL');
         assert.deepEqual(seen.tab, f.tab);
         const waited = await f.wait('complete');
-        assert.deepEqual({...waited, tab: undefined}, {tab: undefined, ...disposition, ready: 'complete'}, 'a complete wait on the opt-in reports the same fact');
+        assert.deepEqual({...waited, tab: undefined, href: undefined}, {tab: undefined, href: undefined, ...disposition, ready: 'complete'}, 'a complete wait on the opt-in reports the same fact');
         const interactive = await f.wait('interactive');
         assert.equal(interactive.pageDisposition, 'unregistered');
         // Zero provider kernel, DOM walk, SDK, fetch, action or credential work on the landing.
@@ -91,8 +95,8 @@ for (const provider of ['ihg', 'marriott'] as const) {
         assert.ok(after.length > 0 && after.every(generic), 'only the fixed generic pin/readiness probes ran');
         assert.ok(after.every(script => script.world === 'ISOLATED'));
         for (const script of after.filter(script => script.func === bundledPrimitiveInjections.probes.ready)) assert.equal(script.documentIds?.length, 1, 'readiness targets the exact pinned document');
-        // Secret canaries: neither the private URL nor page content leaves the worker.
-        for (const value of [legacy, seen, waited, interactive, records]) { const text = JSON.stringify(value); assert.ok(!text.includes(canary) && !text.includes('account-mgmt') && !text.includes('myAccount'), text); }
+        // Secret canaries: page content never leaves the worker; the URL only as the reported href.
+        for (const value of [legacy, seen, waited, interactive, records].map(v => Array.isArray(v) ? v : {...v, href: undefined})) { const text = JSON.stringify(value); assert.ok(!text.includes(canary) && !text.includes('account-mgmt') && !text.includes('myAccount'), text); }
         assert.deepEqual(await f.client.finish(f.reference), {closed: true, cleanup: 'complete'});
     });
 
@@ -103,14 +107,15 @@ for (const provider of ['ihg', 'marriott'] as const) {
         const pending = f.wait('interactive', undefined, 20000);
         await f.land(start[provider].landing);
         const waited = await pending;
-        assert.deepEqual({...waited, tab: undefined}, {tab: undefined, ...disposition, ready: 'interactive'});
+        assert.deepEqual({...waited, tab: undefined, href: undefined}, {tab: undefined, href: undefined, ...disposition, ready: 'interactive'});
         assert.ok(Date.now() - started < 3000, 'no wait for Chrome complete or the cap');
         assert.equal(f.chrome.tabs.get(f.id)!.status, 'loading', 'Chrome still reports loading');
         assert.ok(f.chrome.scripts.slice(before).every(generic));
         assert.equal((await f.state()).pageDisposition, 'unregistered');
-        // Legacy semantics are unchanged: without the opt-in nothing ends the interactive wait,
-        // and a complete wait (even opted in) still waits for Chrome complete.
-        await assert.rejects(f.wait('interactive', {}, 500), {code: 'timeout'});
+        // Without the opt-in the any-page channel ends the interactive wait with a route-null
+        // document; a complete wait (even opted in) still waits for Chrome complete.
+        const channel = await f.wait('interactive', {}, 2000);
+        assert.deepEqual([channel.ready, channel.route, channel.document?.kind, channel.href, channel.pageDisposition], ['interactive', null, 'document', start[provider].landing, undefined]);
         await assert.rejects(f.wait('complete', undefined, 500), {code: 'timeout'});
         f.chrome.finishLoading(f.id);
         assert.equal((await f.wait('complete')).ready, 'complete');
@@ -232,7 +237,7 @@ test('old-document refusal: a pinned Marriott sign-in document departing to the 
     while (f.chrome.documents.get(f.id)?.dom.window.location.href !== marriottLanding) await settle(5);
     await assert.rejects(f.client.call(f.reference, 'document.probe', {document: f.signIn, facts: ['document.ready']}), {code: 'document-changed'}, 'the connector\'s exact-document/current-URL checks refuse the old document');
     const seen = await f.state();
-    assert.deepEqual({...seen, tab: undefined}, {tab: undefined, ...disposition, ready: 'complete'}, 'the explicit observation supplies the unsupported-route fact');
+    assert.deepEqual({...seen, tab: undefined, href: undefined}, {tab: undefined, href: undefined, ...disposition, ready: 'complete'}, 'the explicit observation supplies the unsupported-route fact');
     await assert.rejects(f.client.call(f.reference, 'document.probe', {document: f.signIn, facts: ['document.ready']}), {code: 'document-changed'}, 'the observation never revives the old document');
     assert.deepEqual(await f.client.finish(f.reference), {closed: true, cleanup: 'complete'});
 });

@@ -127,6 +127,12 @@ export class ComposedExecutor implements PrimitiveExecutor {
                     let interactive: AttachmentTimer | undefined;
                     const params = command.params as Params<'tab.wait'>, observe = params.observeUnregistered === true;
                     return await this.observed(command.method, context, () => this.lifecycle.wait(owner, params, deadline, async current => {
+                        if (observe && current.route === null) {
+                            // An opted-in request keeps the guarded location fact on an unregistered path.
+                            context.bindHandle({handle: current.tab, tab: current.tab.id, connected: true, quarantined: false});
+                            const observed = await this.unregistered(current, context);
+                            return observed.pageDisposition === 'unregistered' ? observed : undefined;
+                        }
                         const timer = new AttachmentTimer();
                         const attached = await this.attach(current, context, command.method, timer, result => result.ready === 'interactive');
                         if (attached.ready === 'interactive') { interactive = timer; return attached; }
@@ -161,6 +167,13 @@ export class ComposedExecutor implements PrimitiveExecutor {
             if (attached) { if (timer.phases.lifecycle) attached.phases.lifecycle = timer.phases.lifecycle; this.record(context, method, attached); }
             else this.record(context, method, timer);
             return state;
+        }
+        // An opted-in request (account flows) keeps the guarded location fact on an unregistered
+        // path; every other request binds the any-page channel's route-null document there.
+        if (observe && state.route === null) {
+            context.bindHandle({handle: state.tab, tab: state.tab.id, connected: true, quarantined: false});
+            this.record(context, method, timer);
+            return this.unregistered(state, context);
         }
         const attached = await this.attach(state, context, method, timer);
         return observe ? this.unregistered(attached, context) : attached;
