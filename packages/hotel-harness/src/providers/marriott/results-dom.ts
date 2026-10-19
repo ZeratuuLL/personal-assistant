@@ -18,7 +18,8 @@ const summarySelector = '[class*="result" i], [data-testid*="result" i]';
 const range = /^(\d+)\s*[-–]\s*(\d+)\s+of\s+(\d+)\s+Results\b/i;
 
 export interface ResultsRange {from: number; to: number; total: number}
-export interface DomCard {name: string | null; nameAmbiguous: boolean; code: string | null; codeAmbiguous: boolean; cash: string[]; text: string}
+/** `link`: the card's own rates link (View Rates, else the cash link), absolute on www.marriott.com. */
+export interface DomCard {name: string | null; nameAmbiguous: boolean; code: string | null; codeAmbiguous: boolean; cash: string[]; text: string; link: string | null}
 
 const attribute = (row: Row, name: string) => row.attributes?.find(a => a.name === name)?.value;
 /** The nightly USD amount of one cash label ("289USD / Night"), else null. */
@@ -35,6 +36,10 @@ export const codeOf = (href: string): string | null => {
         return code.length === 1 && /^[A-Z0-9]{3,10}$/.test(code[0]!) ? code[0]! : null;
     } catch { return null; }
 };
+/** A card's availabilityCalendar link as an absolute www.marriott.com URL, else null. */
+export const absoluteRatesLink = (href: string): string | null => {
+    try { const u = new URL(href, 'https://www.marriott.com'); return u.origin === 'https://www.marriott.com' && u.pathname === '/search/availabilityCalendar.mi' && !u.username && !u.password ? u.href : null; } catch { return null; }
+};
 
 /** The unique results range among the summary texts (nested copies count once); two different ranges are ambiguous. */
 export function rangeFrom(rows: Row[]): ResultsRange | null | 'ambiguous' {
@@ -47,7 +52,7 @@ export function rangeFrom(rows: Row[]): ResultsRange | null | 'ambiguous' {
 export function cardsFrom(rows: Row[]): DomCard[] {
     const cards: DomCard[] = [];
     for (const row of rows) {
-        if (attribute(row, 'data-testid') === 'cardContainer-testid') { cards.push({name: null, nameAmbiguous: false, code: null, codeAmbiguous: false, cash: [], text: row.text ?? ''}); continue; }
+        if (attribute(row, 'data-testid') === 'cardContainer-testid') { cards.push({name: null, nameAmbiguous: false, code: null, codeAmbiguous: false, cash: [], text: row.text ?? '', link: null}); continue; }
         const card = cards.at(-1);
         if (!card) continue;
         if (row.tag === 'button') {
@@ -58,6 +63,9 @@ export function cardsFrom(rows: Row[]): DomCard[] {
         } else if (row.tag === 'a') {
             const code = codeOf(attribute(row, 'href') ?? '');
             if (code) { if (card.code !== null && card.code !== code) card.codeAmbiguous = true; card.code ??= code; }
+            const link = code ? absoluteRatesLink(attribute(row, 'href') ?? '') : null;
+            // The View Rates link outranks the cash link (same calendar page, the card's own entry).
+            if (link && (card.link === null || attribute(row, 'aria-label') === 'View Rates')) card.link = link;
             if (attribute(row, 'data-testid') === cashTestId) card.cash.push(row.text?.trim() ?? '');
         }
     }
@@ -82,7 +90,7 @@ export async function readReadiness(b: MarriottBrowser, document: DocumentHandle
     return {range: expected !== null, cash: cash.total, cards, ready: expected !== null && cash.total > 0, expected, from: found && found !== 'ambiguous' ? found.from : null};
 }
 
-export interface ParsedCard {name: string; propertyCode: string; amount: number | null; miles: number | null; invalidRate: boolean}
+export interface ParsedCard {name: string; propertyCode: string; amount: number | null; miles: number | null; invalidRate: boolean; link: string | null}
 /** One card → its public fields, or the closed failure reason it gave. */
 export function parseCard(card: DomCard): ParsedCard | 'name-missing' | 'name-ambiguous' | 'rate-ambiguous' {
     if (card.nameAmbiguous) return 'name-ambiguous';
@@ -90,5 +98,5 @@ export function parseCard(card: DomCard): ParsedCard | 'name-missing' | 'name-am
     if (card.code === null || card.codeAmbiguous) return 'rate-ambiguous';
     const amounts = new Set(card.cash.map(nightly).filter((v): v is number => v !== null));
     if (amounts.size > 1) return 'rate-ambiguous';
-    return {name: card.name, propertyCode: card.code, amount: amounts.size ? [...amounts][0]! : null, miles: cardMiles(card.text), invalidRate: card.cash.some(text => nightly(text) === null)};
+    return {name: card.name, propertyCode: card.code, amount: amounts.size ? [...amounts][0]! : null, miles: cardMiles(card.text), invalidRate: card.cash.some(text => nightly(text) === null), link: card.link};
 }

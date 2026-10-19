@@ -63,7 +63,7 @@ export class FakeMarriottSite {
         const page = tab.page!, route = observedRoute(page.win.location.href, 'marriott');
         // 4c: only an opted-in observation of an unregistered provider page carries the disposition.
         const unregistered = observeUnregistered && !page.document && route === null && new URL(page.win.location.href).origin === 'https://www.marriott.com';
-        return {tab: tab.handle, document: page.document, route, ready: 'complete' as const, owned: true as const, ...unregistered ? {pageDisposition: 'unregistered' as const} : {}};
+        return {tab: tab.handle, document: page.document, route, href: page.win.location.href, ready: 'complete' as const, owned: true as const, ...unregistered ? {pageDisposition: 'unregistered' as const} : {}};
     }
     async dispatch(method: Method, params: any): Promise<unknown> {
         this.calls.push({method, params: structuredClone(params)});

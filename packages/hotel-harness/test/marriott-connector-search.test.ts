@@ -75,14 +75,16 @@ test('the observed room card becomes two flexible stay totals ahead of the night
     assert.match(notes(result), /JW Marriott Miami: 2 verified stay total\(s\)/);
     assert.match(renderHotels(authenticatedFixture(result), {}), /Guest room, 2 Double \| cash \| USD 805\.00 total with taxes\/fees \| refundable \| Stay Longer and Save \| cancel by 2026-11-21/);
 });
-test('room points run in the site points mode and add the observed reward stay next to unchanged cash offers', async t => {
-    const {result} = await run(t, site([jw]), both);
+test('room points stay unverified without a sampled points control; no points URL is requested and cash is unchanged', async t => {
+    const {f, result} = await run(t, site([jw]), both);
     validateHotelResult(result, both);
-    const offers = result.hotels[0]!.offers, reward = offers.find(offer => offer.providerEvidence?.kind === 'reward-room-points')!;
+    const offers = result.hotels[0]!.offers;
     assert.deepEqual(offers.filter(offer => offer.payment === 'cash').map(offer => offer.cash?.total), [948, 805, undefined]);
-    assert.deepEqual({points: reward.points, rateName: reward.rateName, cancellation: reward.cancellation, proof: reward.providerEvidence}, {points: {program: 'Marriott Bonvoy', amount: 151000}, rateName: 'Redemption',
-        cancellation: {refundable: true, description: 'Free cancellation before or on Nov 21, 2026', deadline: '2026-11-21'}, proof: {kind: 'reward-room-points', unitLabel: 'Points / Stay', audienceLabel: 'Member Rate', roomMatch: 'cash-room'}});
-    assert.match(renderHotels(authenticatedFixture(result), {}), /151,000 Marriott Bonvoy points for the stay/);
+    assert.ok(!offers.some(offer => offer.providerEvidence?.kind === 'reward-room-points'));
+    assert.equal(result.hotels[0]!.paymentCoverage.points.status, 'unverified');
+    // Only the card's own rates link opened the room page: no direct room or points URL.
+    assert.ok(!f.site.calls.some(call => call.method === 'tab.navigate' || (call.method === 'tab.create' && (call.params as {href: string}).href.includes('/reservation/rateListMenu.mi'))));
+    assert.ok(f.site.calls.some(call => call.method === 'tab.create' && (call.params as {href: string}).href === 'https://www.marriott.com/search/availabilityCalendar.mi?propertyCode=MIAJW&isSearch=true&currency=&showFullPrice=false'));
 });
 test('a distance-selected property without a nightly price is an explicit completed attempt', async t => {
     // Readiness needs one priced card on the page: a farther priced hotel beyond the distance limit.
