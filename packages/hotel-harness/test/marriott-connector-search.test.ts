@@ -85,7 +85,8 @@ test('room points run in the site points mode and add the observed reward stay n
     assert.match(renderHotels(authenticatedFixture(result), {}), /151,000 Marriott Bonvoy points for the stay/);
 });
 test('a distance-selected property without a nightly price is an explicit completed attempt', async t => {
-    const {result} = await run(t, site([{...jw, amount: null}]));
+    // Readiness needs one priced card on the page: a farther priced hotel beyond the distance limit.
+    const {result} = await run(t, site([{...jw, amount: null}, {name: 'Courtyard Fort Lauderdale', code: 'FLLCY', amount: 199, miles: 40}]));
     assert.equal(result.scan.attempts.attempted, 1); assert.equal(result.hotels[0]!.offers.length, 0);
     assert.equal(result.hotels[0]!.paymentCoverage.cash.status, 'unverified');
 });

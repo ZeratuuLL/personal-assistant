@@ -61,7 +61,7 @@ test('live 2026-10-19: a page 1 whose shell wait fails still leaves one page-vie
     const dispatch = f.site.dispatch.bind(f.site);
     let refused = false;
     f.site.dispatch = (async (method: any, params: any) => {
-        if (method === 'document.probe' && params?.facts?.includes('marriott.destination-hint')) { refused = true; throw {code: 'internal-error'}; }
+        if (method === 'dom.read' && !refused) { refused = true; throw {code: 'internal-error'}; }
         return dispatch(method, params);
     }) as typeof f.site.dispatch;
     try {
@@ -74,6 +74,7 @@ test('live 2026-10-19: a page 1 whose shell wait fails still leaves one page-vie
     const views = records.filter(r => r.step === 'page-view');
     assert.equal(views.length, 1);
     assert.match(views[0]!.view!, /^title="Hotels Near Miami" h\(1\)=\[Find Your Hotel\]/);
-    const calls = f.site.calls.map(c => c.method), failed = calls.lastIndexOf('document.probe');
-    assert.ok(calls.slice(failed).includes('tab.state'), 'the current document comes from tab.state');
+    // The refused readiness read never reached the site; the page-view's first read follows a tab.state.
+    const calls = f.site.calls.map(c => c.method), view = calls.indexOf('dom.read');
+    assert.equal(calls[view - 1], 'tab.state', 'the current document comes from tab.state');
 });

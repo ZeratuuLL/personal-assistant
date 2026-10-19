@@ -8,7 +8,7 @@ import {errorClass, traceMarriott} from './search-trace.js';
  * authorities returned nothing (live 2026-10-19: catalog, query-echo and hint reads all empty on a
  * loaded page). Generic structure only (title, h1–h3, property-card counts, result-count text,
  * visible alert/error text, data-testid names); it is diagnostics: it never throws, never changes an
- * outcome and gets its own short window after the page step. Result parsing does not use it yet. */
+ * outcome and gets its own short window after the page step. Result parsing reads the same channel (results-dom.ts). */
 export const pageViewWindowMs = 8000;
 const maxView = 1600;
 type Row = Results<'dom.read'>['rows'][number];

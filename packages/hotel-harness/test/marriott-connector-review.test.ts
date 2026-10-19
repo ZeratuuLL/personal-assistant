@@ -65,7 +65,7 @@ const fragmentSetup = (counter: {clicks: number}) => (page: Page) => {
         page.win.history.replaceState(null, '', directHref + '#/' + clicks + '/');
         const next = doc.createElement('div'); next.innerHTML = resultsPage([hotels[clicks]!], {page: clicks + 1, perPage: 1, total: 3});
         doc.querySelector('.property-card')!.innerHTML = next.querySelector('.property-card')!.innerHTML;
-        doc.querySelector('main > span')!.textContent = next.querySelector('main > span')!.textContent;
+        doc.querySelector('.results-header-container > span')!.textContent = next.querySelector('.results-header-container > span')!.textContent;
         const active = doc.querySelector('.shop-pagination-item')!; active.textContent = String(clicks + 1); active.setAttribute('aria-label', String(clicks + 1));
         if (clicks === 2) doc.querySelector('[aria-label="NextPage"]')!.classList.add('disabled');
     });
@@ -113,7 +113,7 @@ test('a ready same-URL replacement of the initial success shell is adopted as th
     const dispatch = f.site.dispatch.bind(f.site);
     let replaced = false;
     f.site.dispatch = async (method, params) => {
-        if (!replaced && method === 'document.probe' && params.facts?.includes('marriott.destination-hint')) {
+        if (!replaced && method === 'dom.read') {
             replaced = true;
             const old = f.site.open().find(p => p.document.id === params.document.id)!;
             old.fixture.replaceDocument();
@@ -152,7 +152,7 @@ test('live: a shell that rewrites its URL in place keeps its document; the stay 
     const dispatch = f.site.dispatch.bind(f.site);
     let rewritten = false;
     f.site.dispatch = async (method, params) => {
-        if (!rewritten && method === 'document.probe' && params.facts?.includes('marriott.destination-hint')) {
+        if (!rewritten && method === 'dom.read') {
             // The site's own history.replaceState on the shell: the same document, an inequivalent URL.
             rewritten = true;
             const shell = f.site.open().find(p => p.document?.id === params.document.id)!;
@@ -171,7 +171,7 @@ test('a replacement for another occupancy is never adopted as the requested sear
     const dispatch = f.site.dispatch.bind(f.site);
     let replaced = false;
     f.site.dispatch = async (method, params) => {
-        if (!replaced && method === 'document.probe' && params.facts?.includes('marriott.destination-hint')) {
+        if (!replaced && method === 'dom.read') {
             replaced = true;
             const old = f.site.open().find(p => p.document.id === params.document.id)!;
             old.fixture.replaceDocument();
