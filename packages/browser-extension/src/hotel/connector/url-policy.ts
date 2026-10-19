@@ -55,6 +55,13 @@ export function parseObservedUrl(route: RouteClass, href: string): ObservedUrl |
 export function observedRoute(href: string, provider: keyof typeof origins): RouteClass | null {
     return (Object.keys(routeClasses) as RouteClass[]).find(route => routeClasses[route].provider === provider && parseObservedUrl(route, href)) ?? null;
 }
+/** Whether `afterHref` is a same-origin observation on the same registered route as
+ * `beforeHref`. No query comparison: the page may rewrite its own URL in place. */
+export function sameObservedRoute(beforeHref: string, afterHref: string, provider: keyof typeof origins): boolean {
+    const route = observedRoute(beforeHref, provider);
+    const before = route ? parseObservedUrl(route, beforeHref) : null, after = route ? parseObservedUrl(route, afterHref) : null;
+    return !!before && !!after && observedRoute(afterHref, provider) === route && before.origin === after.origin;
+}
 /** 2.10.1c (contract 4c), private: whether a browser-observed `href` is a safely parsed URL
  * at `provider`'s exact permitted origin whose path lies outside every registered navigation
  * and observation path of that provider. It applies the same overall bounds as

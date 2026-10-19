@@ -99,7 +99,7 @@ test('unreviewed rewrites fail closed with a value-free step and send no later p
     for (const [name, change] of rejected) {
         const {error, op} = await failed((href, read) => read === 2 ? change(href) : undefined);
         assert.equal(error.code, 'SITE_CHANGED', name);
-        assert.match(error.step ?? '', /-code-(document-changed|unauthorized-origin)(-|$)/, name);
+        assert.match(error.step ?? '', /-code-(document-changed|unauthorized-origin|unauthorized-endpoint)(-|$)/, name);
         assert.doesNotMatch(JSON.stringify({step: error.step, message: error.message}), /canary|https?:|MIA|placeId|EUR/, name);
         assert.equal(op.requests.length, 1, name + ': only the read before the rewrite was sent');
     }

@@ -6,7 +6,7 @@
 import {isolatedHome} from './fixtures/legacy-install/isolated-home.js';
 import test, {type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
-import {bundledPrimitiveInjections, primitiveFixture, salt} from './fixtures/hotel-primitives.js';
+import {bundledPrimitiveInjections, primitiveFixture, salt, searchURL} from './fixtures/hotel-primitives.js';
 import {allCapabilitiesHello, chromeMock, connectionRoot} from './fixtures/hotel-connector-runtime.js';
 import {randomHex} from '../src/hotel/connector/transport/wire.js';
 import {ConnectorRuntime} from '../src/hotel/connector/runtime/composition.js';
@@ -177,7 +177,7 @@ test('2.7.1: the two pair facts of a rejected IHG results pair; unknown outside 
 });
 
 const build = 'c'.repeat(64);
-const pages = (url: string) => /^https:\/\/www\.(hilton|ihg)\.com\//.test(url) ? '<main><h1>Results</h1></main>' : undefined;
+const pages = (url: string) => /^https:\/\/www\.(hilton|ihg|marriott)\.com\//.test(url) ? '<main><h1>Results</h1></main>' : undefined;
 
 async function runtimeFixture(t: TestContext) {
     const root = await connectionRoot(build);
@@ -196,7 +196,7 @@ async function runtimeFixture(t: TestContext) {
     const client = await HotelConnectorClient.connect({enabled: true, root: root.root, hello: allCapabilitiesHello(), admissionMs: 8000});
     clients.push(client);
     /** One owned, pinned provider page. `rewrite` is the page's own history.replaceState, which Chrome reports as the tab URL. */
-    const open = async (provider: 'hilton' | 'ihg', route: 'hilton.rooms' | 'ihg.search', href: string) => {
+    const open = async (provider: 'hilton' | 'ihg' | 'marriott', route: 'hilton.rooms' | 'ihg.search' | 'marriott.search', href: string) => {
         if (!references.has(provider)) references.set(provider, await client.open({provider, purpose: 'search', admissionMs: 5000}));
         const reference = references.get(provider)!;
         const created = await client.call(reference, 'tab.create', {route, href, intentId: randomHex()});
@@ -212,7 +212,7 @@ async function runtimeFixture(t: TestContext) {
     return {chrome, client, open};
 }
 
-test('B4 composed: a Hilton rooms page that reorders and re-encodes its query keeps its document; other rewrites are refused', async t => {
+test('B4 composed: a Hilton rooms page that rewrites its query in place keeps its document; leaving the route is refused', async t => {
     const {client, open} = await runtimeFixture(t);
     const page = await open('hilton', 'hilton.rooms', rooms);
     const here = await client.call(page.reference, 'url.observe', {document: page.document, source: 'current-document'});
@@ -226,7 +226,9 @@ test('B4 composed: a Hilton rooms page that reorders and re-encodes its query ke
     // An accepted rewrite grants no construction or navigation authority.
     await assert.rejects(client.call(page.reference, 'tab.navigate', {tab: page.tab, route: 'hilton.rooms', href: rooms + '&flow=rooms', actionId: randomHex()}), {code: 'unauthorized-origin'});
     await assert.rejects(client.call(page.reference, 'tab.create', {route: 'hilton.rooms', href: rooms + '&flow=rooms', intentId: randomHex()}), {code: 'unauthorized-origin'});
-    for (const bad of [reversed(rooms) + '&flow=rooms', reversed(rooms) + '&placeId=private-canary', set(rooms, 'displayCurrency', 'EUR'), rooms + '&ctyhocn=TPAHHHX']) {
+    page.rewrite(set(rooms, 'displayCurrency', 'EUR'));
+    assert.equal((await page.probe()).facts[0]!.value, 'complete', 'a changed stay value on the same route keeps the document');
+    for (const bad of [reversed(rooms) + '&flow=rooms', reversed(rooms) + '&placeId=private-canary', rooms.replace('/rooms/', '/payment/'), rooms + '&ctyhocn=TPAHHHX']) {
         const fresh = await open('hilton', 'hilton.rooms', rooms);
         fresh.rewrite(reversed(rooms));
         await fresh.probe();
@@ -237,7 +239,7 @@ test('B4 composed: a Hilton rooms page that reorders and re-encodes its query ke
     await page.close();
 });
 
-test('B4 composed: IHG results accept setPMCookies, reorder and an added qSrt=sBR; a changed stay, another path and a replaced document are refused', async t => {
+test('B4 composed: IHG results accept in-place rewrites on the route (setPMCookies, reorder, qSrt=sBR, a changed stay); another path and a replaced document are refused', async t => {
     const {chrome, client, open} = await runtimeFixture(t);
     const page = await open('ihg', 'ihg.search', results);
     const here = await client.call(page.reference, 'url.observe', {document: page.document, source: 'current-document'});
@@ -248,8 +250,9 @@ test('B4 composed: IHG results accept setPMCookies, reorder and an added qSrt=sB
     await page.probe();
     assert.equal((await client.call(page.reference, 'url.compare', {document: page.document, url: here.url, recipe: 'ihg.search-presentation'})).relation, 'equivalent');
     page.rewrite(set(results, 'qAdlt', '1') + '&setPMCookies=true&qSrt=sBR');
-    assert.equal((await client.call(page.reference, 'url.compare', {document: page.document, url: here.url, recipe: 'ihg.search-presentation'})).relation, 'different');
-    await assert.rejects(page.probe(), {code: 'document-changed'});
+    // The harness verifies the stay; the channel keeps the document and reports the same route as equivalent.
+    assert.equal((await client.call(page.reference, 'url.compare', {document: page.document, url: here.url, recipe: 'ihg.search-presentation'})).relation, 'equivalent');
+    await page.probe();
     // A foreign path on the same origin.
     const other = await open('ihg', 'ihg.search', results);
     other.rewrite(results.replace('/hotel-search?', '/hotel-search-other?'));
@@ -261,6 +264,30 @@ test('B4 composed: IHG results accept setPMCookies, reorder and an added qSrt=sB
     await assert.rejects(replaced.probe());
     assert.ok(replaced.executedIn().every(id => id === before), 'no injection reached the replacement');
     for (const p of [page, other, replaced]) await p.close();
+});
+
+test('live regression: IHG results and a Marriott results shell rewrite their own URL in place; the binding rebases and later reads and tab.state continue', async t => {
+    const {client, open} = await runtimeFixture(t);
+    // IHG (aa6b9b5 live): the page first adds qSrt=sBR, then changes an unregistered key's value; stay keys unchanged.
+    const ihg = await open('ihg', 'ihg.search', results);
+    for (const next of [results + '&qSrt=sBR', results + '&qSrt=sBR&qWch=0', results + '&qSrt=sDD&qWch=1']) {
+        ihg.rewrite(next);
+        assert.equal((await ihg.probe()).facts[0]!.value, 'complete', next);
+        const state = await client.call(ihg.reference, 'tab.state', {tab: ihg.tab});
+        assert.equal(state.document?.id, ihg.document.id, 'tab.state keeps the same document handle');
+        const here = await client.call(ihg.reference, 'url.observe', {document: ihg.document, source: 'current-document'});
+        assert.equal(here.public.find(v => v.key === 'qAdlt')?.value, '2', 'the observed stay is reported for the harness to verify');
+    }
+    // Marriott (live): the direct results URL loads a shell that rewrites its URL in place.
+    const marriott = await open('marriott', 'marriott.search', searchURL);
+    const shell = reversed(set(searchURL, 'fromDate', '11/23/2026')) + '&isSearch=true&deviceType=desktop-web&view=list';
+    marriott.rewrite(shell);
+    assert.equal((await marriott.probe()).facts[0]!.value, 'complete');
+    assert.equal((await client.call(marriott.reference, 'tab.state', {tab: marriott.tab})).document?.id, marriott.document.id);
+    // Leaving the registered route still refuses.
+    marriott.rewrite(searchURL.replace('findHotels.mi', 'findHotels2.mi'));
+    await assert.rejects(marriott.probe(), (e: any) => ['document-changed', 'unauthorized-origin'].includes(e.code));
+    for (const p of [ihg, marriott]) await p.close();
 });
 
 test('B4 composed: a visible pending navigation is refused; a hidden foreign destination cannot carry an injection across', async t => {

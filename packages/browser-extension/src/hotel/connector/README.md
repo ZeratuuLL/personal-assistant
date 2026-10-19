@@ -58,12 +58,17 @@ document lookup, works after navigation or tab closure, and leaves request
 records, quotas, actions and pricing slots unchanged. Observer bodies are capped and yield
 only registered finite facts; request credentials never enter observation state.
 
+A same-document URL change that stays on the binding's registered route (same origin,
+same `observedRoute`, parsed by it) rebases the binding: the page may rewrite its own
+query in place, and the harness verifies the stay from what it observes. `url.compare`
+reports such a pair `equivalent`. Another route or origin, or a replaced document, refuses.
+
 N1's execution hooks register handles/capture policies and account for retained
 private payloads alongside replay/outbound buffers. Fetches reserve capacity before
 dispatch. Network observers reserve their maximum concurrent bounded read budget.
 Throttling calls and awaits `report429`. Exceptions expose fixed error codes only,
 with one closed exception: a `document-changed` refusal from `rebase()`'s failed
-URL equivalence check (refresh `rebase-inequivalent` or post-capture `capture-rebase`)
+route check (refresh `rebase-inequivalent` or post-capture `capture-rebase`)
 of a registered continuity read (`readContinuitySources`) on an `ihg.search` binding
 carries an optional `diagnostic`. It holds the existing `urlRefusalClasses` value and
 the `url-policy.ts` `urlRefusalFacts` booleans `addedUnregisteredOnly` and

@@ -299,14 +299,8 @@ export async function captureHotelCore(request: CaptureRequest, provider: Captur
         if (a === undefined || b === undefined) return false;
         // Registered keys are singletons in each href.
         const single = (segments: string) => keysOf(segments, key => !(listed(d.query, key) || pair(d.presentation, key) !== undefined) || values(segments, key).count === 1);
-        if (!single(a) || !single(b)) return false;
-        if (before === after) return true;
-        const ignored = (key: string) => d.ignorePresentation && pair(d.presentation, key) !== undefined;
-        return keysOf(b, key => {
-            if (ignored(key) || values(a, key).count > 0) return true;
-            const added = pair(d.addedAfter, key);
-            return added !== undefined && values(b, key).list === added + '\u0002';
-        }) && keysOf(a, key => ignored(key) || values(a, key).list === values(b, key).list);
+        // Same origin and route path is enough: the page may rewrite its own query in place.
+        return single(a) && single(b);
     };
     const pinned = () => window === window.top && location.origin === request.origin && (location.href === request.href || equivalentRead(request.href, location.href));
     if (!pinned()) return fail('unauthorized-origin');

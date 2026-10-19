@@ -11,7 +11,7 @@ import {JSDOM} from 'jsdom';
 import {webcrypto} from 'node:crypto';
 import {bundledPrimitiveInjections, catalogHTML, salt, searchURL} from './fixtures/hotel-primitives.js';
 import {lagFixture} from './fixtures/hotel-read-url-lag.js';
-import {equivalentObservedUrls} from '../src/hotel/connector/url-policy.js';
+import {sameObservedRoute} from '../src/hotel/connector/url-policy.js';
 import {routeClasses, type RouteClass} from '../src/hotel/connector/security-registry.js';
 import {hilton as hiltonRegistry} from '../src/hotel/connector/registry/hilton.js';
 import {ihg as ihgRegistry} from '../src/hotel/connector/registry/ihg.js';
@@ -111,54 +111,55 @@ async function captureAccepts(provider: 'hilton' | 'ihg', before: string, after:
 const tables: {provider: Provider; route: RouteClass; positives: [string, string][]; negatives: [string, string][]}[] = [
     {provider: 'hilton', route: 'hilton.rooms', positives: [
         [rooms, reversed(rooms)], [rooms, rooms.replace('ctyhocn=', 'c%74yhocn=')], [rooms, reversed(rooms.replace('USD', '%55SD'))], [rooms, rooms.replace('2026-11-04', '2026%2D11%2D04')],
+        // In-place rewrites on the same registered route (changed stay values, added or removed keys): the harness verifies the stay.
+        [rooms, without(rooms, 'displayCurrency')], [rooms, set(rooms, 'displayCurrency', 'EUR')], [rooms, set(rooms, 'ctyhocn', 'TPADTHF')],
     ], negatives: [
-        [rooms, rooms + '&flow=rooms'], [rooms, without(rooms, 'displayCurrency')], [rooms, set(rooms, 'displayCurrency', 'EUR')], [rooms, rooms + '&ctyhocn=TPAHHHX'],
-        [rooms, set(rooms, 'ctyhocn', 'TPADTHF')], [rooms, rooms.replace('/rooms/', '/payment/')], [rooms, rooms.replace('www.hilton.com', 'm.hilton.com')], [rooms, rooms + '#top'],
-        [rooms, rooms.replace('USD', 'US%FF')], [rooms, set(rooms, 'displayCurrency', 'U'.repeat(600))], [rooms, rooms + '&' + Array.from({length: 130}, (_, i) => 'k' + i).join('&')],
-        [rooms, rooms + '&x=' + 'a'.repeat(8200)], [rooms, rooms + '&&'],
-        // Invalid registered multiplicity/value in both: the worker refuses, so the page must too.
-        [rooms + '&ctyhocn=TPAHHHX', reversed(rooms + '&ctyhocn=TPAHHHX')], [set(rooms, 'displayCurrency', '<USD>'), reversed(set(rooms, 'displayCurrency', '<USD>'))],
-        [rooms + '&flow=rooms', reversed(rooms + '&flow=rooms')], [set(rooms, 'displayCurrency', 'password=x'), reversed(set(rooms, 'displayCurrency', 'password=x'))],
+        [rooms, rooms + '&flow=rooms'], [rooms, rooms + '&ctyhocn=TPAHHHX'], [rooms, rooms.replace('/rooms/', '/payment/')],
+        [rooms, rooms.replace('www.hilton.com', 'm.hilton.com')], [rooms, rooms + '#top'], [rooms, rooms.replace('USD', 'US%FF')],
+        [rooms, set(rooms, 'displayCurrency', 'U'.repeat(600))], [rooms, rooms + '&' + Array.from({length: 130}, (_, i) => 'k' + i).join('&')], [rooms, rooms + '&x=' + 'a'.repeat(8200)],
+        [rooms + '&ctyhocn=TPAHHHX', reversed(rooms + '&ctyhocn=TPAHHHX')], [set(rooms, 'displayCurrency', '<USD>'), reversed(set(rooms, 'displayCurrency', '<USD>'))], [rooms + '&flow=rooms', reversed(rooms + '&flow=rooms')],
+        [set(rooms, 'displayCurrency', 'password=x'), reversed(set(rooms, 'displayCurrency', 'password=x'))],
     ]},
     {provider: 'ihg', route: 'ihg.search', positives: [
         [results, reversed(results)], [results, results + '&setPMCookies=true'], [results, reversed(results) + '&setPMCookies=true'], [results, results.replace('Tampa%2C%20FL', 'Tampa%2C+FL')],
         [results + '&x=a&x=b', results.replace('?', '?x=a&x=b&')], [results + '&setPMCookies=true', reversed(results + '&setPMCookies=true')],
+        // In-place rewrites on the same registered route (changed stay values, added or removed keys): the harness verifies the stay.
+        [results + '&setPMCookies=true', results], [results, set(results, 'qAdlt', '1') + '&qSrt=sBR'], [results + '&qSrt=sBR', results], [results, set(results, 'qAdlt', '1')], [results, without(results, 'qRtP')], [results + '&x=a&x=b', results + '&x=b&x=a'], [results + '&x=a', results + '&x=c'],
     ], negatives: [
-        [results + '&setPMCookies=true', results], [results, results + '&setPMCookies=false'], [results, results + '&setPMCookies=TRUE'], [results, results + '&setPMCookies=true&setPMCookies=true'],
-        // 2.7.2: [results, results + '&qSrt=sBR'] is worker-equivalent now (the page copies may stay stricter).
-        [results, set(results, 'qAdlt', '1') + '&qSrt=sBR'], [results + '&qSrt=sBR', results], [results, set(results, 'qAdlt', '1')], [results, results + '&qAdlt=2'], [results, without(results, 'qRtP')],
-        [results + '&x=a&x=b', results + '&x=b&x=a'], [results + '&x=a', results + '&x=c'], [results, results.replace('hotel-search', 'select-roomrate')], [results, results + '#top'],
+        [results, results + '&setPMCookies=false'], [results, results + '&setPMCookies=TRUE'], [results, results + '&setPMCookies=true&setPMCookies=true'],
+        [results, results + '&qAdlt=2'], [results, results.replace('hotel-search', 'select-roomrate')], [results, results + '#top'],
         [results, results + '&bad=%FF'], [results, results + '&long=' + 'a'.repeat(8200)], [results, results + '&' + Array.from({length: 130}, (_, i) => 'k' + i).join('&')],
-        [results + '&qAdlt=2', reversed(results + '&qAdlt=2')], [set(results, 'qDest', 'a@example.com'), reversed(set(results, 'qDest', 'a@example.com'))],
-        [results + '&setPMCookies=false', reversed(results + '&setPMCookies=false')],
+        [results + '&qAdlt=2', reversed(results + '&qAdlt=2')], [set(results, 'qDest', 'a@example.com'), reversed(set(results, 'qDest', 'a@example.com'))], [results + '&setPMCookies=false', reversed(results + '&setPMCookies=false')],
     ]},
     {provider: 'marriott', route: 'marriott.search', positives: [
         [search, search + '#/0/'], [search, search + '&deviceType=desktop-web&view=list'], [search, reversed(search) + '&view=list#/3/'], [search, search.replace('Miami', '%4Diami')],
         [search + '&deviceType=desktop-web', search + '#/12/'], [search + '#/1/', search + '#/2/'],
+        // In-place rewrites on the same registered route (changed stay values, added or removed keys): the harness verifies the stay.
+        [search, search + '&opaque=a'], [search, set(search, 'fromDate', '2026-11-24')], [search, without(search, 'roomCount')],
     ], negatives: [
-        [search, search + '#/x/'], [search, search + '#/0'], [search, search + '&view=grid'], [search, search + '&view=list&view=list'], [search, search + '&deviceType=mobile'],
-        [search, search + '&opaque=a'], [search, set(search, 'fromDate', '2026-11-24')], [search, without(search, 'roomCount')], [search, search.replace('findHotels.mi', 'findHotels2.mi')],
+        [search, search + '#/x/'], [search, search + '#/0'], [search, search + '&view=grid'],
+        [search, search + '&view=list&view=list'], [search, search + '&deviceType=mobile'], [search, search.replace('findHotels.mi', 'findHotels2.mi')],
         [search, search.replace('www.marriott.com', 'm.marriott.com')], [search + '&fromDate=2026-11-23', reversed(search + '&fromDate=2026-11-23')], [search, search + '&fromDate=2026-11-23'],
         [search + '&view=grid', reversed(search + '&view=grid')], [search, search.replace('Miami', 'Mi%FFami')],
     ]},
 ];
 
-test('B3-U table: page acceptance is a subset of the worker comparator, and both accept every reviewed positive', async () => {
+test('B3-U table: page acceptance is a subset of the worker route rule, and both accept every same-route rewrite', async () => {
     let checked = 0;
     for (const {provider, route, positives, negatives} of tables) {
         for (const [before, after] of positives) {
-            assert.equal(equivalentObservedUrls(before, after, route), true, `worker positive ${route}: ${after.slice(0, 200)}`);
+            assert.equal(sameObservedRoute(before, after, provider), true, `worker positive ${route}: ${after.slice(0, 200)}`);
             assert.equal(await documentAccepts(provider, before, after), true, `document positive ${route}: ${after.slice(0, 200)}`);
             if (provider !== 'marriott') assert.equal(await captureAccepts(provider, before, after), true, `capture positive ${route}: ${after.slice(0, 200)}`);
             checked++;
         }
         for (const [before, after] of negatives) {
-            const worker = equivalentObservedUrls(before, after, route), href = new URL(after).href;
+            const worker = sameObservedRoute(before, after, provider), href = new URL(after).href;
             // Page subset: whenever a page copy accepts, the worker accepts the same pair.
             const pageDocument = await documentAccepts(provider, before, after);
             assert.ok(!pageDocument || worker, `document page accepted what the worker refuses ${route}: ${after.slice(0, 200)}`);
             if (provider !== 'marriott') { const pageCapture = await captureAccepts(provider, before, after); assert.ok(!pageCapture || worker, `capture ${route}: ${after.slice(0, 200)}`); assert.equal(pageCapture, false, `capture negative ${route}: ${after.slice(0, 200)}`); }
-            // Every listed negative is refused by both (the reverse of a directional rule included).
+            // Every listed negative leaves the registered route (or is malformed) for both.
             assert.equal(worker && href === after, false, `worker negative ${route}: ${after.slice(0, 200)}`);
             assert.equal(pageDocument, false, `document negative ${route}: ${after.slice(0, 200)}`);
             checked++;
@@ -210,7 +211,7 @@ test('B3-U lag (Hilton, symmetric rewrite): reads continue while Chrome lags; th
     assert.equal(counter.sent, sent + 1);
 });
 
-test('B3-U lag (IHG, directional setPMCookies): forward capture accepted; the backward removal is refused by the worker comparator before any page rebase', async t => {
+test('B3-U lag (IHG, setPMCookies): forward capture accepted; the backward removal while the page lags is refused by the page rebase before any read', async t => {
     const f = lagFixture({provider: 'ihg', href: results}); t.after(f.close);
     const document = await f.pin();
     const B = reversed(results) + '&setPMCookies=true';
@@ -221,7 +222,7 @@ test('B3-U lag (IHG, directional setPMCookies): forward capture accepted; the ba
     const back = f.injections.length;
     for (const read of [() => f.execute('sdk.read', {document, operation: 'ihg.configuration', salt}), () => f.execute('document.probe', {document, facts: ['document.ready']})])
         assert.equal(await code(read()), 'document-changed');
-    assert.equal(f.injections.length, back, 'the worker comparator refused: nothing was injected, not even a page rebase');
+    assert.deepEqual(reads(f, back), [], 'no read injected'); assert.equal(rebases(f, back), 2, 'refused at the page rebase');
     assert.equal(await code(f.pin()), 'document-changed');
     f.publish();
     const after = f.injections.length;
@@ -310,7 +311,7 @@ test('B3-U eligibility on Hilton/IHG: unlisted sources, account contexts and oth
     assert.equal(g.captures.size, 0);
 });
 
-test('B3-U negatives: replacement, pending navigations, foreign path, changed stay, opaque order, malformed and oversized URLs, expiry', async t => {
+test('B3-U negatives: replacement, pending navigations, foreign path, malformed and oversized URLs, expiry', async t => {
     const probe = (f: ReturnType<typeof lagFixture>, document: any, deadline?: number) => f.execute('document.probe', {document, facts: ['document.ready']}, deadline);
     const counter = {sent: 0};
     // Same URL, new Chrome documentId: no injection reaches the replacement.
@@ -340,11 +341,11 @@ test('B3-U negatives: replacement, pending navigations, foreign path, changed st
         assert.notEqual(await code(probe(g, other)), 'ok');
         assert.ok(g.injections.filter(i => i.ran && i.kind !== 'pin').every(i => i.documentId === old));
     }
-    // URL changes outside the rule, while Chrome lags: every read refuses before a fetch or capture.
+    // URL changes off the registered route, while Chrome lags: every read refuses before a fetch or capture.
     const bad: [Provider, string, string][] = [
-        ['hilton', rooms, rooms.replace('/rooms/', '/payment/')], ['hilton', rooms, set(rooms, 'ctyhocn', 'TPADTHF')], ['hilton', rooms, without(rooms, 'room1NumAdults')], ['hilton', rooms, rooms + '&ctyhocn=TPAHHHX'],
+        ['hilton', rooms, rooms.replace('/rooms/', '/payment/')], ['hilton', rooms, rooms + '&ctyhocn=TPAHHHX'],
         ['hilton', rooms, rooms.replace('USD', 'US%FF')], ['hilton', rooms, rooms + '&x=' + 'a'.repeat(8200)], ['hilton', rooms, rooms + '#/0/'],
-        ['ihg', results + '&x=a&x=b', results + '&x=b&x=a'], ['ihg', results + '&x=a', results + '&x=c'], ['ihg', results, set(results, 'qAdlt', '1') + '&qSrt=sBR'], ['ihg', results + '&setPMCookies=true', results],
+        ['ihg', results, results.replace('hotel-search', 'select-roomrate')], ['ihg', results, results + '&setPMCookies=false'],
     ];
     for (const [provider, A, B] of bad) {
         const sent: number = counter.sent;
@@ -367,16 +368,16 @@ test('B3-U negatives: replacement, pending navigations, foreign path, changed st
     }
 });
 
-test('B3-U A3: patched MAIN-world parsing globals cannot fool the page comparison, and a changed stay key is refused by the worker on its own', async t => {
+test('B3-U A3: patched MAIN-world parsing globals cannot fool the page comparison, and a move off the route is refused by the worker on its own', async t => {
     const counter: {sent: number; during?: () => void} = {sent: 0};
     const f = lagFixture({provider: 'hilton', href: rooms, setup: hiltonSetup(counter)}); t.after(f.close);
     const document = await f.pin();
-    const changed = set(rooms, 'ctyhocn', 'TPADTHF');
+    const changed = rooms.replace('/rooms/', '/payment/');
     f.rewrite(changed);
     // The patch is visible to MAIN-world injections only (an ISOLATED world has its own globals).
     const win = f.win as any, nativeDecode = win.decodeURIComponent, NativeURL = win.URL, nativeStringify = win.JSON.stringify;
     const patch = (on: boolean) => {
-        win.decodeURIComponent = on ? (v: string) => nativeDecode(v).replace('TPADTHF', 'TPAHHHX') : nativeDecode;
+        win.decodeURIComponent = on ? (v: string) => nativeDecode(v).replace('/payment/', '/rooms/') : nativeDecode;
         win.URL = on ? class extends NativeURL {} : NativeURL;
         win.JSON.stringify = on ? (v: unknown, ...rest: unknown[]) => typeof v === 'object' ? '[]' : nativeStringify(v, ...rest) : nativeStringify;
     };
@@ -385,7 +386,7 @@ test('B3-U A3: patched MAIN-world parsing globals cannot fool the page compariso
     assert.equal(await code(f.execute('fetch.read', {document, endpoint: 'hilton.availability', input: availability, salt})), 'unauthorized-origin');
     assert.equal(counter.sent, 0, 'refused before the fetch');
     // Worker layer on its own (a fresh document; the refused pricing read above latched its
-    // slot): the page is exact at entry and changes the stay key during the fetch, so the
+    // slot): the page is exact at entry and leaves its route during the fetch, so the
     // page cannot refuse; the worker's comparison refuses the returned href.
     counter.sent = 0;
     const g = lagFixture({provider: 'hilton', href: rooms, setup: hiltonSetup(counter)}); t.after(g.close);
@@ -402,7 +403,7 @@ test('B3-U A3: patched MAIN-world parsing globals cannot fool the page compariso
     assert.equal(f.captures.size, 0);
     f.publish();
     assert.equal(await code(f.execute('document.probe', {document, facts: ['document.ready']})), 'document-changed');
-    assert.equal(await code(f.pin()), 'document-changed');
+    assert.equal(await code(f.pin()), 'unauthorized-origin', 'the moved URL is not an observed route');
     assert.equal(stateHref(f, document), rooms);
     }
 });

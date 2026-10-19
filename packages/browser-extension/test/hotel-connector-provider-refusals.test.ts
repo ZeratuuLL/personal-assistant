@@ -18,11 +18,11 @@ import {urlRefusalClasses} from '../src/hotel/connector/url-policy.js';
 const build = 'c'.repeat(64);
 const rooms = 'https://www.hilton.com/en/book/reservation/rooms/?ctyhocn=TPAHHHX&arrivalDate=2026-11-04&departureDate=2026-11-06&room1NumAdults=2&displayCurrency=USD';
 const results = 'https://www.ihg.com/hotels/us/en/find-hotels/hotel-search?qDest=Tampa%2C%20FL&qCiD=4&qCoD=6&qCiMy=102026&qCoMy=102026&qAdlt=2&qRms=1&qChld=0&qRtP=6CBARC';
-// B3-U: an equivalent rewrite while Chrome lags is no longer a refusal for a registered read, so the
-// page-pin refusal triggers below use a non-equivalent lagging rewrite (an added key). 2.7.2: an IHG
-// addition of unregistered keys alone is equivalent, so the IHG trigger also changes a registered key.
+// An in-place rewrite on the same registered route (even a changed stay key) keeps the document; the
+// harness verifies the stay. The refusal triggers below therefore move the page off its route (path).
 const set = (href: string, key: string, value: string) => { const u = new URL(href); u.searchParams.set(key, value); return u.href; };
-const roomsAdded = rooms + '&flow=rooms', resultsAdded = set(results, 'qAdlt', '1') + '&qSrt=sBR';
+const roomsMoved = rooms.replace('/rooms/?', '/elsewhere/?'), resultsMoved = results.replace('/hotel-search?', '/hotel-elsewhere?');
+const resultsRewritten = set(results, 'qAdlt', '1') + '&qSrt=sBR';
 const reversed = (href: string) => href.split('?')[0] + '?' + href.split('?')[1]!.split('&').reverse().join('&');
 const pages = (url: string) => /^https:\/\/www\.(hilton|ihg)\.com\//.test(url) ? '<main><h1>Results</h1></main>' : undefined;
 const availability = {arrivalDate: '2026-11-04', departureDate: '2026-11-06', ctyhocn: 'TPAHHHX', language: 'en', numAdults: 2, numChildren: 0, numRooms: 1, displayCurrency: 'USD', specialRates: {hhonors: false}, knownGuest: true, modifyingReservation: false, childAges: null, adjoiningRoomStay: false};
@@ -84,9 +84,9 @@ test('B2-P H-e: a Hilton pricing fetch refused by the page before any cache sele
     const page = await open('hilton', 'hilton.rooms', rooms);
     // Control: a non-pricing endpoint on the same disagreement already reported the page code.
     const other = await open('hilton', 'hilton.rooms', rooms);
-    other.rewrite(roomsAdded, false);
+    other.rewrite(roomsMoved, false);
     assert.equal(await other.code(other.call('fetch.read', {endpoint: 'hilton.catalog', input: catalog, salt})), 'unauthorized-origin');
-    page.rewrite(roomsAdded, false);
+    page.rewrite(roomsMoved, false);
     assert.equal(await page.code(page.call('fetch.read', {endpoint: 'hilton.availability', input: availability, salt})), 'unauthorized-origin');
     // Chrome and the page agree again; the slot's pending reservation still refuses (fail closed).
     page.rewrite(rooms, true); page.win().history.replaceState(null, '', rooms);
@@ -100,8 +100,9 @@ test('B2-P recorder: IHG results sdk.read separates the page pin, a reported ine
     const {open} = await runtimeFixture(t);
     const rows: Record<string, [string, RefusalRecord | undefined]> = {};
     for (const [label, next, chromeSees] of [
-        ['control', undefined, true], ['equivalent-sees', reversed(results) + '&setPMCookies=true', true], ['added-key-sees', resultsAdded, true], ['unregistered-added-sees', results + '&qSrt=sBR', true],
-        ['equivalent-lags', reversed(results) + '&setPMCookies=true', false], ['added-key-lags', resultsAdded, false], ['replaced', undefined, true],
+        ['control', undefined, true], ['equivalent-sees', reversed(results) + '&setPMCookies=true', true], ['moved-sees', resultsMoved, true], ['unregistered-added-sees', results + '&qSrt=sBR', true],
+        ['rewritten-sees', resultsRewritten, true], ['rewritten-lags', resultsRewritten, false],
+        ['equivalent-lags', reversed(results) + '&setPMCookies=true', false], ['moved-lags', resultsMoved, false], ['replaced', undefined, true],
     ] as const) {
         const page = await open('ihg', 'ihg.search', results);
         if (next) page.rewrite(next, chromeSees);
@@ -114,13 +115,15 @@ test('B2-P recorder: IHG results sdk.read separates the page pin, a reported ine
     assert.deepEqual(rows.control, ['ok', undefined]);
     assert.deepEqual(rows['equivalent-sees'], ['ok', undefined]);
     assert.deepEqual(rows['unregistered-added-sees'], ['ok', undefined]);
+    assert.deepEqual(rows['rewritten-sees'], ['ok', undefined]);
+    assert.deepEqual(rows['rewritten-lags'], ['ok', undefined]);
     const common = {provider: 'ihg', method: 'sdk.read', source: 'ihg.configuration'};
-    assert.equal(rows['added-key-sees']![0], 'document-changed');
-    assert.deepEqual(pick(rows['added-key-sees']![1], 'provider', 'method', 'source', 'branch', 'code', 'refusalClass', 'visiblePending', 'handleReadyInteractive'),
-        {...common, branch: 'rebase-inequivalent', code: 'document-changed', refusalClass: 'added-key', visiblePending: false, handleReadyInteractive: false});
+    assert.equal(rows['moved-sees']![0], 'document-changed');
+    assert.deepEqual(pick(rows['moved-sees']![1], 'provider', 'method', 'source', 'branch', 'code', 'refusalClass', 'visiblePending', 'handleReadyInteractive'),
+        {...common, branch: 'rebase-inequivalent', code: 'document-changed', refusalClass: 'path', visiblePending: false, handleReadyInteractive: false});
     // B3-U: the registered ihg.configuration read continues on the same document while Chrome lags.
     assert.deepEqual(rows['equivalent-lags'], ['ok', undefined]);
-    for (const label of ['added-key-lags']) {
+    for (const label of ['moved-lags']) {
         assert.equal(rows[label]![0], 'unauthorized-origin');
         // The page's exact pin refused; the worker saw no URL change, so no class is claimed.
         assert.deepEqual(pick(rows[label]![1], 'provider', 'method', 'source', 'branch', 'code', 'reply', 'refusalClass', 'tabUrlRebased', 'captureIndex'),
@@ -135,7 +138,7 @@ test('B2-P recorder: a Hilton pricing fetch on a lagging page records selection-
     const seen = records(t);
     const {open} = await runtimeFixture(t);
     const page = await open('hilton', 'hilton.rooms', rooms);
-    page.rewrite(roomsAdded, false);
+    page.rewrite(roomsMoved, false);
     assert.equal(await page.code(page.call('fetch.read', {endpoint: 'hilton.availability', input: availability, salt})), 'unauthorized-origin');
     page.rewrite(rooms, true); page.win().history.replaceState(null, '', rooms);
     assert.equal(await page.code(page.call('fetch.read', {endpoint: 'hilton.availability', input: availability, salt})), 'unauthorized-endpoint');
@@ -156,10 +159,10 @@ test('2.7.1 composed runtime: both comparison-rejection paths carry the original
     const {ihgErrorDisplay} = await import('../../hotel-harness/src/providers/ihg/errors.js');
     const failure = (work: Promise<unknown>) => work.then(() => assert.fail('expected a refusal'), (error: any) => error);
     const config = `window.APIGEE_ENDPOINT='https://apis.ihg.com/'; window.APIGEE_APIKEY_VALUE='private-api-key'; window.IHG_Page={Data:{brand:'6c',language:'en',country:'us',locale:'en_US'}};`;
-    const addition = {refusalClass: 'added-key', addedUnregisteredOnly: false, registeredSame: false};
-    // Refresh (rebase-inequivalent): the page adds an unregistered key, changes a stay key and Chrome reports it.
+    const addition = {refusalClass: 'path', addedUnregisteredOnly: false, registeredSame: false};
+    // Refresh (rebase-inequivalent): the page moves off its route and Chrome reports it.
     const refreshed = await open('ihg', 'ihg.search', results);
-    refreshed.rewrite(resultsAdded, true);
+    refreshed.rewrite(resultsMoved, true);
     const first = await failure(refreshed.call('sdk.read', {operation: 'ihg.configuration', salt}));
     assert.equal(first.code, 'document-changed');
     assert.deepEqual(first.diagnostic, addition);
@@ -168,27 +171,27 @@ test('2.7.1 composed runtime: both comparison-rejection paths carry the original
     const captured = await open('ihg', 'ihg.search', results);
     captured.win().eval(config);
     let fetches = 0;
-    captured.win().fetch = (async () => { fetches++; captured.rewrite(set(results, 'qAdlt', '1') + '&qSrt=sBR', false); return new Response('[]', {headers: {'content-type': 'application/json'}}); }) as never;
+    captured.win().fetch = (async () => { fetches++; captured.rewrite(resultsMoved, false); return new Response('[]', {headers: {'content-type': 'application/json'}}); }) as never;
     const second = await failure(captured.call('fetch.read', {endpoint: 'ihg.destinations', input: {destination: 'Tampa', chainCode: '6c'}, salt}));
     assert.equal(fetches, 1);
     assert.equal(second.code, 'document-changed');
-    assert.deepEqual(second.diagnostic, {refusalClass: 'added-key', addedUnregisteredOnly: false, registeredSame: false});
+    assert.deepEqual(second.diagnostic, addition);
     assert.equal(seen.at(-1)!.branch, 'capture-rebase');
-    for (const [error, suffix] of [[first, '-class-added-key-added-only-no-registered-not-established'], [second, '-class-added-key-added-only-no-registered-not-established']]) {
+    for (const [error, suffix] of [[first, '-class-path-added-only-no-registered-not-established'], [second, '-class-path-added-only-no-registered-not-established']]) {
         const step = 'ihg-catalog-destination-request-code-document-changed' + ihgRefusalSuffix(error);
         assert.equal(step, 'ihg-catalog-destination-request-code-document-changed' + suffix);
         assert.deepEqual(ihgErrorDisplay(step), ['Stage: catalog-destination-request', 'Step: ' + step]);
     }
     // The same pair on a non-read method, and another provider's rejected pair, carry none.
     const probed = await open('ihg', 'ihg.search', results);
-    probed.rewrite(resultsAdded, true);
+    probed.rewrite(resultsMoved, true);
     const third = await failure(probed.call('document.probe', {facts: ['document.ready']}));
     assert.equal(third.code, 'document-changed'); assert.equal(third.diagnostic, undefined);
     const hilton = await open('hilton', 'hilton.rooms', rooms);
-    hilton.rewrite(roomsAdded, true);
+    hilton.rewrite(roomsMoved, true);
     const fourth = await failure(hilton.call('fetch.read', {endpoint: 'hilton.catalog', input: catalog, salt}));
     assert.equal(fourth.code, 'document-changed'); assert.equal(fourth.diagnostic, undefined);
-    assert.equal(seen.at(-1)!.refusalClass, 'added-key', 'the worker-local class is unchanged');
+    assert.equal(seen.at(-1)!.refusalClass, 'path', 'the worker-local class is unchanged');
     for (const error of [first, second, third, fourth]) assert.doesNotMatch(JSON.stringify({...error, message: error.message}), /https?:|Tampa|qSrt|sBR|private-api-key/);
     valueFree(seen);
 });
@@ -196,7 +199,7 @@ test('2.7.1 composed runtime: both comparison-rejection paths carry the original
 test('2.7.1 composed runtime: a client that did not opt in receives the code-only refusal, unchanged', async t => {
     const {open} = await runtimeFixture(t);
     const page = await open('ihg', 'ihg.search', results);
-    page.rewrite(resultsAdded, true);
+    page.rewrite(resultsMoved, true);
     const error = await page.call('sdk.read', {operation: 'ihg.configuration', salt}).then(() => assert.fail('expected a refusal'), (e: any) => e);
     assert.equal(error.code, 'document-changed', 'the original code, not a transport failure');
     assert.equal(error.diagnostic, undefined);
@@ -207,12 +210,12 @@ async function scenario(t: TestContext) {
     const {chrome, open} = await runtimeFixture(t);
     const codes: string[] = [];
     const ihg = await open('ihg', 'ihg.search', results);
-    ihg.rewrite(resultsAdded, false);
+    ihg.rewrite(resultsMoved, false);
     codes.push(await ihg.code(ihg.call('sdk.read', {operation: 'ihg.configuration', salt})));
-    ihg.rewrite(resultsAdded, true);
+    ihg.rewrite(resultsMoved, true);
     codes.push(await ihg.code(ihg.call('sdk.read', {operation: 'ihg.configuration', salt})));
     const hilton = await open('hilton', 'hilton.rooms', rooms);
-    hilton.rewrite(roomsAdded, false);
+    hilton.rewrite(roomsMoved, false);
     codes.push(await hilton.code(hilton.call('fetch.read', {endpoint: 'hilton.availability', input: availability, salt})));
     codes.push(await hilton.code(hilton.call('fetch.read', {endpoint: 'hilton.availability', input: availability, salt})));
     return {codes, scripts: chrome.scripts.length, executed: chrome.executed.length, tabs: chrome.tabs.size};
@@ -239,7 +242,7 @@ test('B2-P recorder: a document handed out at interactive under a loading tab is
     const {open} = await runtimeFixture(t, url => url.startsWith('https://www.ihg.com/'));
     const page = await open('ihg', 'ihg.search', results);
     assert.equal(page.ready, 'interactive');
-    page.rewrite(resultsAdded, false);
+    page.rewrite(resultsMoved, false);
     assert.equal(await page.code(page.call('sdk.read', {operation: 'ihg.configuration', salt})), 'unauthorized-origin');
     assert.deepEqual(pick(seen.at(-1), 'branch', 'reply', 'handleReadyInteractive'), {branch: 'capture-reply', reply: 'unauthorized-origin', handleReadyInteractive: true});
     valueFree(seen);

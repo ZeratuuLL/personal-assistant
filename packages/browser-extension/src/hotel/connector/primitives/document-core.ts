@@ -139,11 +139,9 @@ export function hotelDocumentCore(request: DocumentRequest, afterFocus: boolean,
                 }
                 return values;
             };
-            let a = parse(before), b = parse(after);
-            if (before === after) return true;
-            if (d.ignorePresentation) { a = a.filter(([key]) => !d.presentation.some(([name]) => name === key)); b = b.filter(([key]) => !d.presentation.some(([name]) => name === key)); }
-            for (const [key, value] of d.addedAfter) if (!a.some(([name]) => name === key) && b.find(([name]) => name === key)?.[1][0] === value) b = b.filter(([name]) => name !== key);
-            return a.length === b.length && a.every(([key, list]) => JSON.stringify(list) === JSON.stringify(b.find(([name]) => name === key)?.[1]));
+            // Same origin and route path is enough: the page may rewrite its own query in place.
+            parse(before); parse(after);
+            return true;
         } catch { return false; }
     };
     // One invocation-local predicate for every href check of this request.
