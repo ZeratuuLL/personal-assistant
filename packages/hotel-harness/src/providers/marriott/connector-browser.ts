@@ -1,8 +1,8 @@
-import {bounds, type Handle, type Method, type Params, type Results} from '../../../../browser-extension/src/hotel/connector/contract.js';
+import {bounds, methods, type Handle, type Method, type Params, type Results} from '../../../../browser-extension/src/hotel/connector/contract.js';
 import {randomHex} from '../../../../browser-extension/src/hotel/connector/transport/wire.js';
 import {ConnectorError} from '../../connector/client.js';
 import type {LocalHotelOperation} from '../../connector/operation.js';
-import {currentPage} from '../../connector/page-budget.js';
+import {currentPage, pageStepMs} from '../../connector/page-budget.js';
 import {HotelError} from '../../errors.js';
 import {errorClass, slowCallMs, traceMarriott} from './search-trace.js';
 
@@ -13,7 +13,8 @@ export type TabState = Results<'tab.state'>;
 export type Rows = Results<'document.extract'>['rows'];
 
 /** Every fixed wait of the 0.3 Marriott flows. Tests shrink these; the
- * production values are the original ones. */
+ * production values are the original ones, except `shortShellMs`: the direct shell's window from
+ * the page step's start, the 20 s page budget (live, the shell needs more than 8 s). */
 export interface MarriottTiming {
     pollMs: number; settleMs: number; accountGapMs: number; prepareMs: number;
     hintPollMs: number; shortShellMs: number; ordinaryShellMs: number;
@@ -22,7 +23,7 @@ export interface MarriottTiming {
 }
 export const marriottTiming: MarriottTiming = {
     pollMs: 250, settleMs: 12000, accountGapMs: 3000, prepareMs: 12000,
-    hintPollMs: 1000, shortShellMs: 8000, ordinaryShellMs: 30000,
+    hintPollMs: 1000, shortShellMs: pageStepMs, ordinaryShellMs: 30000,
     expandMs: 8000, suggestionMs: 10000, navigationMs: 8000,
     cashBudgetMs: 180000, ratesBudgetMs: 240000, rewardBudgetMs: 300000,
 };
@@ -69,6 +70,9 @@ export class MarriottBrowser {
      * owned tabs is settlement and stays possible; no other exemption exists. */
     /** A search collection browser records its failed and slow calls (value-free, search-trace.ts). */
     traced = false;
+    /** The end of the current results page step (connector-results.ts), which is not a PageGuard step:
+     * each call then gets the time left in it, capped only by the contract's per-method maximum. */
+    stepEnd: number | undefined;
     constructor(readonly op: Operation, readonly timing: MarriottTiming = marriottTiming, private readonly observer?: CallObserver, private readonly ceiling?: number) {}
     /** The observer only labels: it can neither suppress nor replace the call, its result or its error.
      * Inside a page step (contract 4b) every call passes that step's shared guard. */
@@ -76,7 +80,9 @@ export class MarriottBrowser {
         if (this.ceiling !== undefined && method !== 'tab.close' && (this.op.commands ?? 0) >= this.ceiling) return Promise.reject(new MarriottBudgetStop());
         try { this.observer?.call?.(method); } catch { /* observation never interferes */ }
         const page = currentPage();
-        const result = page ? page.call(this.op, method, params) : this.op.call(method, params);
+        const left = !page && this.stepEnd !== undefined && method !== 'tab.close' ? this.stepEnd - Date.now() : undefined;
+        if (left !== undefined && left < 1) return Promise.reject(new ConnectorError('timeout'));
+        const result = page ? page.call(this.op, method, params) : left !== undefined ? this.op.call(method, params, {timeoutMs: Math.floor(Math.min(left, methods[method].maxTimeoutMs))}) : this.op.call(method, params);
         const fail = this.observer?.fail;
         if (fail) result.then(undefined, error => { try { fail(error); } catch { /* observation never interferes */ } });
         if (this.traced) {

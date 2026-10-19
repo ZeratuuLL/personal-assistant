@@ -2,7 +2,8 @@ import test, {type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
 import type {HotelQuery} from '../src/types.js';
 import {HotelError} from '../src/errors.js';
-import {marriottSearchMethods} from '../src/providers/marriott/connector-browser.js';
+import {marriottSearchMethods, marriottTiming} from '../src/providers/marriott/connector-browser.js';
+import {pageStepMs} from '../src/connector/page-budget.js';
 import {readMarriottConnectorPrices, searchMarriottThroughConnector} from '../src/providers/marriott/connector-search.js';
 import {marriottRoomCode} from '../src/providers/marriott/room-offers.js';
 import {renderHotels, validateHotelResult} from '../src/search.js';
@@ -102,6 +103,29 @@ test('an exact direct static shell is retried once, then the main-site form sele
     // Two shells, the form's own results URL, then the property's fresh detail tab.
     assert.equal(direct, 4); assert.equal(result.hotels[0]!.name, jw.name);
     assert.ok(f.site.calls.some(call => call.method === 'public.fill') && f.site.calls.some(call => call.method === 'destination.observe'));
+});
+test('live: a direct shell rendered after the short window, then a results extract slower than the contract default, still prices', async t => {
+    // Live e82f0a3: the shell renders real results only after more than 8 s, then the heavy results DOM
+    // makes one document.extract exceed the 2.5 s contract default. The shell wait now spans the page's
+    // 20 s budget and each results call carries the time left in it (capped at the contract maximum).
+    assert.equal(marriottTiming.shortShellMs, pageStepMs);
+    let rendered = false, slowed = false;
+    const router: Router = (href, s) => href.startsWith(directHref) ? {html: '<main><p>Loading</p></main>', setup: page => {
+        httpSuccess(page);
+        setTimeout(() => { page.win.document.body.innerHTML = resultsPage([jw]); rendered = true; }, 400);
+    }} : site([jw])(href, s);
+    const f = await marriottEngineFixture(t, router), op = await f.open();
+    f.site.latency = async (method, timeoutMs) => {
+        if (method !== 'document.extract' || !rendered || slowed) return;
+        slowed = true;
+        await new Promise(resolve => setTimeout(resolve, 2700));
+        if ((timeoutMs ?? 2500) < 2700) throw Object.assign(new Error('slow extract'), {code: 'timeout'});
+    };
+    try {
+        const result = await searchMarriottThroughConnector(op, cash, {}, {timing: {...fastTiming, shortShellMs: 1500, ordinaryShellMs: 3000}});
+        validateHotelResult(result, cash);
+        assert.ok(slowed); assert.equal(result.hotels[0]!.name, jw.name);
+    } finally { await op.close(); }
 });
 test('several matching suggestions are reported as destination choices', async t => {
     const router: Router = (href, s) => href === 'https://www.marriott.com/' ? {html: homePage(['Miami, FL, USA', 'Miami FL USA']), setup: page => destinationForm(page, s, () => directHref)} :
