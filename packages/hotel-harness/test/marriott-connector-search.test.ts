@@ -161,3 +161,32 @@ test('the legacy card shape with a Go To Details button still reaches the room t
     const {result} = await run(t, site([jw], href => href.startsWith(directHref) ? {html: legacy([jw]), setup: paginate} : null));
     assert.deepEqual(result.hotels[0]!.offers.map(offer => offer.cash?.total), [948, 805, undefined]);
 });
+
+// Live 2026-10-19: the card link lands on a bare /reservation/rateListMenu.mi (no query keys); the
+// stay is only in the header ("STAY DATES (2 NIGHTS) Wed, Nov 04Fri, Nov 06", no year) and the
+// occupancy button ("1 Room, 2 Guests"); rooms are div.room-container with span.room-name.
+const bareRooms = 'https://www.marriott.com/reservation/rateListMenu.mi';
+const liveRows = (rows: string[]) => rows.map(row => row === 'Select' ? '<button type="button">Select</button>' : `<div>${row}</div>`).join('');
+const liveRoomsPage = (rooms: RoomCard[], o: {header?: string; extra?: string} = {}) => `<main><div class="search-header"><button type="button" class="hover-60 new-search-hover-60">${o.header ?? 'STAY DATES (3 NIGHTS) Mon, Nov 23Thu, Nov 26'}</button><button type="button" class="search__rates t-font-s search-button">1 Room, 2 Guests</button><button type="button" class="t-font-s search-button">Lowest Regular Rate</button><input id="b6733e53" name="useRewardsPoints" type="checkbox" class="use-point-new-search" aria-label="useRewardsPoints" role="checkbox"><label for="b6733e53">Use Points/Awards</label><button type="button" class="find-btn new-edit-button" role="link">Edit</button></div>${o.extra ?? ''}<h1 data-testid="book-Title">Select a Room and Rate</h1><input type="checkbox" id="Showwithtaxesandfees" data-testid="showFullPrice"><label for="Showwithtaxesandfees">Show with taxes and fees</label><div data-testid="roomdetails">${rooms.map(room => `<div class="room-container mb-3"><span class="t-font-s room-name">${room.name}</span>${liveRows(room.preface)}<button type="button" data-testid="rate-button">View Rates</button><div class="rates"></div></div>`).join('')}</div></main>`;
+const liveExpand = (page: Page, rooms: RoomCard[]) => {
+    for (const [index, button] of [...page.win.document.querySelectorAll('[data-testid="rate-button"]')].entries())
+        button.addEventListener('click', () => setTimeout(() => { button.textContent = 'Hide Rates'; button.closest('.room-container')!.querySelector('.rates')!.innerHTML = rooms[index]!.segments.map(liveRows).join(''); }, 10));
+};
+const liveSite = (o: {header?: string; extra?: string} = {}) => site([jw], href => href.includes('/search/availabilityCalendar.mi') ? {redirect: bareRooms}
+    : href === bareRooms ? {html: liveRoomsPage([cashRoom, otherRoom], o), setup: (page: Page) => liveExpand(page, [cashRoom, otherRoom])} : null);
+test('live 2026-10-19: a bare room URL proves the stay by its yearless header and occupancy, and room-container cards price', async t => {
+    const {result} = await run(t, liveSite(), cash);
+    validateHotelResult(result, cash);
+    assert.deepEqual(result.hotels[0]!.offers.map(offer => offer.cash?.total), [948, 805, undefined]);
+    assert.deepEqual(result.hotels[0]!.offers[0]!.rooms, [{code: marriottRoomCode(observedRoomName), name: observedRoomName, quantity: 1}]);
+});
+test('live 2026-10-19: another header stay, nights count or a different hotel named on the page is a header mismatch', async t => {
+    for (const o of [{header: 'STAY DATES (3 NIGHTS) Tue, Nov 24Fri, Nov 27'}, {header: 'STAY DATES (2 NIGHTS) Mon, Nov 23Thu, Nov 26'}, {extra: '<div class="hotel-name">Courtyard Miami Downtown</div>'}]) {
+        const {result} = await run(t, liveSite(o), cash);
+        assert.deepEqual(result.hotels[0]!.offers.map(offer => offer.productLabel), ['Public nightly-from cash'], JSON.stringify(o));
+        assert.match(result.hotels[0]!.paymentCoverage.cash.detail!, /did not show the verified hotel, dates and occupancy/);
+    }
+    // The page naming this hotel is its identity.
+    const {result} = await run(t, liveSite({extra: `<div class="hotel-name">${jw.name}</div>`}), cash);
+    assert.deepEqual(result.hotels[0]!.offers.map(offer => offer.cash?.total), [948, 805, undefined]);
+});
