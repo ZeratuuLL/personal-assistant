@@ -25,6 +25,10 @@ const searchSuffix=new RegExp('^(?:-at-'+any(Object.keys(methods).map(method=>me
 // results-navigation stage. Closed vocabulary; the window-end exits name the last sample.
 const lastSamples=['none','absent','root','route','observed','timeout','document-changed','document-changed-absent','document-changed-same'];
 const navigationExit=new RegExp('^-exit-(?:'+any(['observe-route','observe-stay','compare-different','replaced','late'])+'|'+any(['no-results-document','unobserved','unsettled'])+'-'+any(lastSamples)+')$');
+// Results continuity refusals (live round 4): one fixed, value-free reason before a results-page
+// read or after the catalog response; the allowance-end exits name the last sample.
+const continuityPhases=['catalog-destination-request','results-request','results-response-document'];
+const continuityExit=new RegExp('^-exit-continuity-(?:'+any(['late','compare-different','timeout','replaced'])+'|ended-'+any(['none','not-ready','document-changed','document-changed-same','document-changed-absent'])+')$');
 export function ihgErrorDisplay(step:string|undefined):string[]{
  if(step==='ihg-host-timeout')return ['Browser connection: request timed out; search stage unavailable.'];
  if(step==='ihg-host-cancelled')return ['Browser connection: request cancelled; search stage unavailable.'];
@@ -37,6 +41,7 @@ export function ihgErrorDisplay(step:string|undefined):string[]{
   for(const suffix of suffixes.get(rest)??[])matches.push(['Stage: '+phase,...suffix]);
   if(searchSuffix.test(rest))matches.push(['Stage: '+phase,'Step: '+step]);
   if(phase==='results-navigation'&&navigationExit.test(rest))matches.push(['Stage: '+phase,'Step: '+step]);
+  if(continuityPhases.includes(phase)&&continuityExit.test(rest))matches.push(['Stage: '+phase,'Step: '+step]);
  }
  return matches.length===1?matches[0]!:[];
 }
