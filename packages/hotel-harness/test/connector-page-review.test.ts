@@ -78,7 +78,7 @@ test('finding 2: Hilton credential preparation keeps a restrictive login shape; 
     } finally { op.close(); }
 });
 
-test('finding 2: a lost combined-form candidate (Hilton) and a contradicted single-form candidate (Marriott) keep the veto', async t => {
+test('a combined-form candidate (Hilton) or single-form candidate (Marriott) that re-renders between samples restarts the pair without a veto', async t => {
     const op = new FixtureOperation({signedIn: false});
     let probes = 0;
     const call = op.call.bind(op);
@@ -92,7 +92,7 @@ test('finding 2: a lost combined-form candidate (Hilton) and a contradicted sing
     try {
         const {value, restrictions} = await counted('hilton', () => driver.credentialDocument(op, () => driver.humanTab(op)), 'credential-preparation');
         assert.equal((value as {kind?: string}).kind, 'document', 'a later stable pair prepares the document');
-        assert.ok(restrictions() >= 1, 'the lost candidate vetoed saved recovery');
+        assert.equal(restrictions(), 0, 'a re-rendered sign-in form is ordinary page behaviour');
     } finally { op.close(); }
     const f = await marriottEngineFixture(t, href => new URL(href).pathname === '/sign-in.mi' ? {html: signIn} : {html: '<main></main>'});
     const mop = await f.open('authentication');
@@ -107,11 +107,11 @@ test('finding 2: a lost combined-form candidate (Hilton) and a contradicted sing
     const marriott = new MarriottAccountDriver({...fastTiming, accountGapMs: 5});
     const prepared = await counted('marriott', () => marriott.credentialDocument(mop, () => marriott.humanTab(mop)), 'credential-preparation');
     assert.equal((prepared.value as {kind?: string}).kind, 'document');
-    assert.ok(prepared.restrictions() >= 1, 'the contradicted candidate vetoed saved recovery');
+    assert.equal(prepared.restrictions(), 0, 'a re-rendered sign-in form is ordinary page behaviour');
     await marriott.settle(mop).catch(() => undefined);
 });
 
-test('finding 3: IHG — a changed first continuity sample of a signed-out read vetoes; an ownership failure there is terminal', async t => {
+test('finding 3: IHG — a changed first continuity sample of a signed-out read restarts the pair without a veto; an ownership failure there is terminal', async t => {
     for (const fault of ['changed', 'ownership'] as const) {
         const pages = new IhgFixtureOperation({account: 'signed-out'});
         t.after(() => pages.close());
@@ -130,7 +130,7 @@ test('finding 3: IHG — a changed first continuity sample of a signed-out read 
         }) as typeof pages.call;
         const {value, restrictions} = await counted('ihg', () => new IhgAccountDriver({pause: async () => {}}).prove(pages, salt));
         if (fault === 'ownership') assert.ok(value instanceof ConnectorError && value.code === 'ownership-mismatch', String(value));
-        else { assert.deepEqual(value, {status: 'signed-out'}, 'a later clean pair still proves the negative'); assert.ok(restrictions() >= 1, 'but the lost candidate keeps the veto'); }
+        else { assert.deepEqual(value, {status: 'signed-out'}, 'a later clean pair still proves the negative'); assert.equal(restrictions(), 0, 'a reload of a signed-out page is no veto'); }
     }
 });
 

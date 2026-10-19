@@ -131,9 +131,10 @@ export class MarriottAccountDriver implements AccountDriver {
         }
     }
     /** Credential preparation: the owned sign-in tab shows the fixed fill's single form, unchanged
-     * across two reads of one current interactive-or-better document. The account-auth observer is
-     * installed on that document just before it is handed to the submission; its failure is
-     * visible, never a no-observer branch. */
+     * across two reads of one current interactive-or-better document. A reload or re-render between
+     * the two reads is ordinary page behaviour: the pair restarts, with no saved veto. The
+     * account-auth observer is installed on that document just before it is handed to the
+     * submission; its failure is visible, never a no-observer branch. */
     async credentialDocument(op: LocalHotelOperation, openTab: () => Promise<Params<'human.wait'>['tab']>): Promise<DocumentHandle> {
         return this.step(op, 'credential-preparation', async page => {
             const tab = await openTab() as TabHandle;
@@ -143,13 +144,11 @@ export class MarriottAccountDriver implements AccountDriver {
             const sample = async (): Promise<DocumentHandle | undefined> => {
                 const state = await this.loginReady(browser, tab);
                 const document = state !== 'unregistered' && state.route === 'marriott.login' && state.document ? state.document as DocumentHandle : undefined;
-                if (!document) { if (previous !== undefined) page.restrict('candidate-continuity-lost'); throw new HotelError('SITE_CHANGED', 'marriott-account-login-form-unavailable'); }
+                if (!document) throw new HotelError('SITE_CHANGED', 'marriott-account-login-form-unavailable');
                 const facts = await this.probe(browser, document, readinessFacts);
                 const stop = noticeStop(facts?.['notice-class']);
                 if (stop) { if (stop.code === 'VERIFICATION_REQUIRED') page.complete(); throw stop; }
                 const ready = !!facts && facts.forms === 'one' && facts.passwords === 'one' && facts['notice-class'] === 'none' && ['ready', 'submit-disabled'].includes(facts.reason!);
-                // A counted form candidate that is lost or contradicted keeps the saved veto.
-                if (previous !== undefined && !(ready && previous === document.id)) page.restrict('sample-contradicted');
                 if (ready) page.usable();
                 if (ready && previous === document.id) {
                     const observer = (await browser.call('network.observe', {document, endpoint: 'marriott.login-observer', durationMs: 30000})).observer as ObserverHandle;
@@ -160,10 +159,8 @@ export class MarriottAccountDriver implements AccountDriver {
                 await browser.pause(this.timing.pollMs);
                 return undefined;
             };
-            // After a counted form candidate, the guard keeps the saved veto whenever any observation of
-            // the next sample, the readiness polling included, does not confirm that same document.
             for (;;) {
-                const document = previous === undefined ? await sample() : await page.counted({id: previous}, sample);
+                const document = await sample();
                 if (document) return document;
             }
         }, true);
@@ -277,7 +274,9 @@ export class MarriottAccountDriver implements AccountDriver {
     /** D1: the owned sign-in tab on `marriott.login` with one form, one password and no notice.
      * The second sample must show the same document as the first. A positively observed non-form
      * landing (another route or an unregistered page) is `null`; a failed or timed-out read is
-     * `failed` and sets the saved veto: it is never positive absence. */
+     * `failed` and sets the saved veto: it is never positive absence. A second sample that finds the
+     * sign-in page reloaded, re-rendered or elsewhere is no page evidence (`null`), never a veto: the
+     * proof then needs the independent identity or session evidence. */
     private async loginSample(browser: MarriottBrowser, page: PageGuard, previous?: DocumentHandle): Promise<LoginSample> {
         let state: Results<'tab.state'> | 'unregistered';
         try {
@@ -295,16 +294,15 @@ export class MarriottAccountDriver implements AccountDriver {
             if (error.code === 'timeout') { page.restrict('read-timeout'); return 'failed'; }
             throw error;
         }
-        // A positive non-form landing is no page evidence; on the second sample it also ends the
-        // counted candidate (veto).
-        if (state === 'unregistered' || state.pageDisposition === 'unregistered' || state.route !== 'marriott.login' || !state.document) { if (previous) page.restrict('candidate-continuity-lost'); return null; }
-        if (previous && state.document.id !== previous.id) { page.restrict('context-changed'); return 'context-changed'; }
+        // A positive non-form landing, or a different sign-in document on the second sample, is no page evidence.
+        if (state === 'unregistered' || state.pageDisposition === 'unregistered' || state.route !== 'marriott.login' || !state.document) return null;
+        if (previous && state.document.id !== previous.id) return null;
         let facts;
         this.trace.enter(previous ? 'login-shape-2' : 'login-shape-1');
         try { facts = (await browser.call('document.probe', {document: state.document, facts: ['marriott.login-shape.forms', 'marriott.login-shape.passwords', 'marriott.login-shape.notice-class']})).facts; }
         catch (error) {
             if (!(error instanceof ConnectorError)) throw error;
-            if (contextCodes.includes(error.code)) { page.restrict('context-changed'); return previous ? 'context-changed' : 'failed'; }
+            if (contextCodes.includes(error.code)) { if (previous) return null; page.restrict('context-changed'); return 'failed'; }
             if (error.code === 'timeout') { page.restrict('read-timeout'); return 'failed'; }
             throw error;
         }
@@ -313,7 +311,6 @@ export class MarriottAccountDriver implements AccountDriver {
         const stop = noticeStop(value('marriott.login-shape.notice-class'));
         if (stop) throw stop;
         const form = value('marriott.login-shape.forms') === 'one' && value('marriott.login-shape.passwords') === 'one' && value('marriott.login-shape.notice-class') === 'none';
-        if (previous && !form) page.restrict('sample-contradicted');
         return form ? state.document as DocumentHandle : null;
     }
     /** userDetails. A numeric member (any status), or a successful status with a member that

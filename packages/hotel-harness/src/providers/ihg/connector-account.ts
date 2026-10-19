@@ -282,10 +282,11 @@ export class IhgAccountDriver implements AccountDriver {
     }
     /** ihgAccountPage + the pin continuity around it. A signed-out answer counts only if a
      * second read, 1.5 s later in the same document, gives the same reason (no UID compared). Each
-     * observed stop is kept before any continuity check. From the first classified read on, whether
-     * authenticated or signed-out, the read is a counted candidate under the guard (contract 4b): a
-     * sample that does not confirm its document, a refused read or a contradictory second read keeps
-     * the saved veto, and so does any failure while it is unconfirmed. */
+     * observed stop is kept before any continuity check. An authenticated read is a counted candidate
+     * under the guard (contract 4b): a sample that does not confirm its document keeps the saved veto.
+     * A signed-out read is not: a reload, redirect or different signed-out reason before its second
+     * read is ordinary page behaviour, and the pair simply restarts. Only an authenticated second read
+     * contradicts it (saved veto). */
     private async classify(op: IhgOperation, page: PageGuard, salt: string, delivered: Observation['result'][]): Promise<Inspected> {
         const changed = pending('document-changing');
         try {
@@ -297,19 +298,18 @@ export class IhgAccountDriver implements AccountDriver {
             // Ordinary loading before a candidate exists: a changed sample is no restriction.
             if (one.state === 'pending') return await this.sample(op, document) === 'changed' ? {state: changed} : {state: one, document};
             page.usable();
-            return await page.counted(document, async (): Promise<Inspected> => {
-                if (await this.sample(op, document) === 'changed') return {state: changed};
-                if (one.state === 'authenticated') return {state: one, document};
-                const unconfirmed = pending('ihg-signed-out-unconfirmed');
-                await page.hold(1500, (wait, signal) => this.sleep(wait, signal), op.signal);
-                if (await this.sample(op, document) === 'changed') return {state: unconfirmed};
-                const two = await read();
-                if (isStop(two)) { page.restrict('provider-stop'); return {state: two, document}; }
-                if (await this.sample(op, document) === 'changed') return {state: unconfirmed};
-                if (two.state === 'signed-out' && two.stage === one.stage) return {state: two, document};
-                page.restrict('sample-contradicted');
-                return {state: two.state === 'pending' || two.state === 'signed-out' ? unconfirmed : two, document};
-            });
+            if (one.state === 'authenticated') return await page.counted(document, async (): Promise<Inspected> => await this.sample(op, document) === 'changed' ? {state: changed} : {state: one, document});
+            if (await this.sample(op, document) === 'changed') return {state: changed};
+            const unconfirmed = pending('ihg-signed-out-unconfirmed');
+            await page.hold(1500, (wait, signal) => this.sleep(wait, signal), op.signal);
+            if (await this.sample(op, document) === 'changed') return {state: unconfirmed};
+            const two = await read();
+            if (isStop(two)) { page.restrict('provider-stop'); return {state: two, document}; }
+            if (await this.sample(op, document) === 'changed') return {state: unconfirmed};
+            if (two.state === 'signed-out' && two.stage === one.stage) return {state: two, document};
+            if (two.state !== 'authenticated') return {state: unconfirmed};
+            page.restrict('sample-contradicted');
+            return {state: two, document};
         } catch (error) {
             if (!(error instanceof ConnectorError)) throw error;
             if (error.code === 'unauthorized-origin') throw new HotelError('SITE_CHANGED', 'ihg-account-origin-mismatch');

@@ -301,8 +301,9 @@ export class HiltonAccountDriver implements AccountDriver {
     }
     /** Observed live: Hilton's login app renders its form after the sign-in document is interactive,
      * and the fixed fill then finds no form. As in 0.3, wait for a combined form with its Sign In
-     * control, read the same on two samples 750 ms apart, before the credential is filled. Shares the
-     * credential-preparation page step with the nested human-tab preparation. */
+     * control, read the same on two samples 750 ms apart, before the credential is filled. A reload or
+     * re-render between the samples is ordinary page behaviour: the pair restarts, with no saved veto.
+     * Shares the credential-preparation page step with the nested human-tab preparation. */
     async credentialDocument(operation: HiltonOperation, openTab: () => Promise<Params<'human.wait'>['tab']>): Promise<Handle & {kind: 'document'}> {
         return this.step(operation, 'credential-preparation', async op => {
             const tab = await openTab();
@@ -328,19 +329,15 @@ export class HiltonAccountDriver implements AccountDriver {
                         shape = fact('login.submit') === 'sign-in' ? fact('login.shape') : 'pending';
                     } catch (error) { if (!transient(error, op)) throw error; }
                     this.live(op);
-                    // A counted combined-form candidate that is lost or contradicted keeps the saved veto.
-                    if (previous !== undefined && !(shape === 'combined' && previous === state.document.id)) op.page.restrict('sample-contradicted');
                     if (shape === 'combined') op.page.usable();
                     if (shape === 'combined' && previous === state.document.id) return state.document as Handle & {kind: 'document'};
                     previous = shape === 'combined' ? state.document.id : undefined;
-                } else { if (previous !== undefined) op.page.restrict('candidate-continuity-lost'); previous = undefined; }
+                } else previous = undefined;
                 await this.hold(op, 750);
                 return undefined;
             };
-            // After a counted combined-form candidate, the guard keeps the saved veto whenever any
-            // observation of the next sample does not confirm that same document.
             for (;;) {
-                const document = previous === undefined ? await sample() : await op.page.counted({id: previous}, sample);
+                const document = await sample();
                 if (document) return document;
             }
         }, true);
@@ -459,9 +456,10 @@ export class HiltonAccountDriver implements AccountDriver {
             inspection = !native.attempted && native.inspection.state === 'pending' && native.inspection.stage === 'native-session-missing' ? sdk : native.inspection;
             if (isStop(inspection)) return inspection;
         }
-        // A counted candidate (a first signed-out branch or eligible form sample) that loses its
-        // continuity or meets a contradictory sample sets the saved veto (contract 4b). Ordinary
-        // loading before any candidate exists sets none.
+        // A signed-out candidate (a first signed-out branch or eligible form sample) that loses its
+        // continuity or meets a different signed-out sample is ordinary page behaviour: it is not
+        // confirmed, and sets no saved veto. Only an authenticated sample contradicting it, or an
+        // authenticated candidate losing its continuity, sets the veto (contract 4b).
         if (inspection.state === 'pending' && inspection.stage === 'sdk-missing-login-app') {
             const sampleLogin = async (): Promise<HiltonInspection | {state: 'eligible'; shape: string}> => {
                 if (await this.snapshot(op, document, outcomes) !== 'same') return pending('document-changing');
@@ -498,7 +496,7 @@ export class HiltonAccountDriver implements AccountDriver {
                 let two: Awaited<ReturnType<typeof sampleLogin>>;
                 try { await this.hold(op, 1500); two = await sampleLogin(); }
                 catch (error) { op.page.restrict('sample-failed'); throw error; }
-                if (two.state !== 'eligible' || two.shape !== one.shape) op.page.restrict('sample-contradicted');
+                if (two.state === 'authenticated') op.page.restrict('sample-contradicted');
                 inspection = two.state !== 'eligible' ? two : two.shape !== one.shape ? pending('sdk-missing-login-app') :
                     {state: 'signed-out', stage: two.shape === 'identifier-only' ? 'sdk-missing-stable-identifier-form' : two.shape === 'password-only' ? 'sdk-missing-stable-password-form' : 'sdk-missing-stable-login-form'};
             }
@@ -523,7 +521,7 @@ export class HiltonAccountDriver implements AccountDriver {
                 }
             } catch (error) { op.page.restrict('sample-failed'); throw error; }
             if (stable) inspection = {state: 'signed-out', stage: branch === 'sdk-false-password-field' ? 'sdk-false-stable-password-field' : 'sdk-false-stable-signin-control'};
-            else op.page.restrict('sample-contradicted');
+            else if (inspection.state === 'authenticated') op.page.restrict('sample-contradicted');
         }
         this.note(trace => trace.enter('document-sample'));
         outcomes.observe(inspection);
@@ -532,7 +530,7 @@ export class HiltonAccountDriver implements AccountDriver {
         try { last = await this.snapshot(op, document, outcomes); }
         catch (error) { if (candidate) op.page.restrict('sample-failed'); throw error; }
         // Continuity can invalidate a candidate, never erase a stop already in the ledger.
-        if (last !== 'same') { if (candidate) op.page.restrict('candidate-continuity-lost'); outcomes.interrupt(last === 'changed' ? outcomes.changed() : pending('document-changing')); }
+        if (last !== 'same') { if (inspection.state === 'authenticated') op.page.restrict('candidate-continuity-lost'); outcomes.interrupt(last === 'changed' ? outcomes.changed() : pending('document-changing')); }
         else outcomes.confirm(inspection);
         return inspection;
     }

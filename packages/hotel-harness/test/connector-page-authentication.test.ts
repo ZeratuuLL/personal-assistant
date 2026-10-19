@@ -195,7 +195,7 @@ test('A3: Hilton SDK-false samples are 1,500 ms and 3,000 ms apart on the contro
     await driver.settle(op);
 });
 
-test('A3/A2: a Hilton branch change before the final sample discards the candidate and vetoes; the later clean negative cannot clear it', async t => {
+test('A3/A2: a Hilton branch change before the final sample discards the candidate without a veto; a later clean negative proves it', async t => {
     const clock = pageClock(t), op = new FixtureOperation({signedIn: false});
     t.after(() => op.close());
     let reads = 0;
@@ -211,11 +211,11 @@ test('A3/A2: a Hilton branch change before the final sample discards the candida
     const {value, restrictions} = await vetoed(() => driver.prove(op, salt));
     assert.deepEqual(value, {status: 'signed-out'}, 'a fresh inspection later proves the negative');
     assert.ok(reads >= 6, 'the discarded candidate was not reused');
-    assert.ok(restrictions >= 1, 'the contradictory sample set the veto');
+    assert.equal(restrictions, 0, 'a different signed-out sample is ordinary page behaviour, never a veto');
     await driver.settle(op);
 });
 
-test('A3: the IHG negative pair is 1,500 ms apart on one document; a replacement between the reads vetoes and is never a negative', async t => {
+test('A3: the IHG negative pair is 1,500 ms apart on one document; a replacement between the reads restarts the pair without a veto', async t => {
     for (const replaced of [false, true]) {
         const clock = pageClock(t), pages = new IhgFixtureOperation({account: 'signed-out'});
         t.after(() => pages.close());
@@ -235,7 +235,7 @@ test('A3: the IHG negative pair is 1,500 ms apart on one document; a replacement
             assert.deepEqual(value, {status: 'signed-out'});
             assert.equal(reads[1]!.at - reads[0]!.at, 1500); assert.equal(reads[0]!.document, reads[1]!.document);
             assert.equal(restrictions, 0);
-        } else assert.ok(restrictions >= 1, 'the lost continuity of the counted candidate set the veto');
+        } else { assert.deepEqual(value, {status: 'signed-out'}, 'a later clean pair proves the negative'); assert.equal(restrictions, 0, 'a reload between signed-out reads is no veto'); }
     }
 });
 

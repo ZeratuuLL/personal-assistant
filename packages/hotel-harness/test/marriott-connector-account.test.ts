@@ -142,13 +142,13 @@ test('D1: identity other plus a redirect stays unavailable even when the session
     assert.equal(r.result.status, 'unavailable');
 });
 test('D1: a sign-in tab that changes between the two samples is a changed context or unavailable, never signed-out', async t => {
-    await t.test('the sign-in document is replaced', async child => {
+    await t.test('the sign-in document is replaced (no page evidence, never a veto)', async child => {
         let count = 0;
         const r = await proveOnce(child, 'form', site => {
             site.session = () => ({status: 500, body: {}});
             site.identity = () => { if (++count === 2) void site.load(loginTab(site)!, 'https://www.marriott.com/sign-in.mi'); return {status: 200, body: {status: 'FAILURE'}}; };
         });
-        assert.equal(r.result.status, 'context-changed');
+        assert.equal(r.result.status, 'unavailable');
     });
     await t.test('the sign-in tab leaves the login route', async child => {
         let count = 0;
