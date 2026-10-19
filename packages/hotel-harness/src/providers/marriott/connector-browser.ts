@@ -30,7 +30,7 @@ export const marriottTiming: MarriottTiming = {
 
 /** The connector methods a Marriott engine run needs; callers pass these as
  * `requiredMethods` when they open the operation. */
-export const marriottSearchMethods = ['tab.create', 'tab.navigate', 'tab.state', 'tab.wait', 'tab.close', 'document.probe', 'document.extract', 'document.scroll',
+export const marriottSearchMethods = ['dom.read', 'tab.create', 'tab.navigate', 'tab.state', 'tab.wait', 'tab.close', 'document.probe', 'document.extract', 'document.scroll',
     'public.click', 'public.fill', 'destination.observe', 'url.observe', 'url.transform', 'url.compare', 'url.navigate', 'fetch.read', 'private.release'] as const satisfies readonly Method[];
 export const marriottAccountMethods = ['tab.create', 'tab.state', 'tab.wait', 'tab.close', 'fetch.read', 'document.probe', 'network.observe', 'network.read', 'network.stop', 'human.wait', 'private.release'] as const satisfies readonly Method[];
 

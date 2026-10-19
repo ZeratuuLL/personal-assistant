@@ -6,6 +6,7 @@ import {errorClass, traceMarriott} from './search-trace.js';
 import {inPlaceRefusal, refusalChannelText, reloadResultsOnce} from '../../connector/reload.js';
 import {pageStepMs} from '../../connector/page-budget.js';
 import {tracePageShape} from './page-shape.js';
+import {tracePageView} from './page-view.js';
 
 /** Port of 0.3 `results-page.ts` collect/prepare and the tab adapter's
  * pagination over `marriott.catalog`, `marriott.query-echo` and
@@ -164,7 +165,11 @@ async function readResults(b: MarriottBrowser, tab: TabHandle, document: Documen
     // Page 1 as one page step (prepare, snapshot, any shell wait): over 20 s is marked OVER-20s.
     const first = (outcome: string) => traceMarriott({step: 'page', page: 1, outcome, ms: Date.now() - began});
     // A page 1 that ended unverified or unpriced also leaves one value-free shape record (page-shape.ts).
-    const shape = (end: DocumentHandle) => page.status === 'query-unverified' || page.status === 'pricing-unavailable' ? tracePageShape(b, tab, end, deadline) : undefined;
+    // Any page 1 that did not end ready also leaves one compact page-view record (page-view.ts, generic dom.read).
+    const shape = async (end: DocumentHandle) => {
+        if (page.status !== 'ready') await tracePageView(b, end, deadline);
+        if (page.status === 'query-unverified' || page.status === 'pricing-unavailable') await tracePageShape(b, tab, end, deadline);
+    };
     await prepare(b, document, Math.min(deadline, Date.now() + b.timing.prepareMs));
     let page: MarriottPublicPricePage = await snapshotMarriottResults(b, document, q, {...o, responseStatus: true, page: 1}), staticShell = false;
     if (shellEligible(page)) {

@@ -38,3 +38,19 @@ test('a ready page 1 records no shape', async t => {
     assert.equal(page.status, 'ready');
     assert.equal(marriottTraceRecords().some(r => r.step === 'shape'), false);
 });
+test('live 2026-10-19: a not-ready page 1 leaves one compact page-view record read through dom.read', async t => {
+    const html = '<title>Hotels Near Miami</title><main><h1>Find Your Hotel</h1><h2 data-testid="results-header">1 - 20 of 75 Results</h2><div class="property-card-container" data-testid="property-card-1">Card</div><div role="alert">We are unable to process your request</div><input type="password" value="pw-marker"></main>';
+    const page = await read(t, html, httpSuccess);
+    assert.notEqual(page.status, 'ready');
+    const views = marriottTraceRecords().filter(r => r.step === 'page-view');
+    assert.equal(views.length, 1);
+    const view = views[0]!.view!;
+    assert.match(view, /^title="Hotels Near Miami" h\(2\)=\[Find Your Hotel \| 1 - 20 of 75 Results\] cards=1 results=\[1 - 20 of 75 Results\] alerts=\[We are unable to process your request\] testids\(2\)=\[results-header,property-card-1\]$/);
+    assert.ok(!view.includes('pw-marker'));
+    assert.match(marriottTraceLines()[0]!, /page-view title="Hotels Near Miami"/);
+});
+test('a ready page 1 records no page-view', async t => {
+    const page = await read(t, resultsPage([{name: 'JW Marriott Miami', code: 'MIAJW', amount: 401, miles: 1}]));
+    assert.equal(page.status, 'ready');
+    assert.equal(marriottTraceRecords().some(r => r.step === 'page-view'), false);
+});

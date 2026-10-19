@@ -5,18 +5,22 @@ import {HotelError} from '../../errors.js';
 /** Value-free records of where one Marriott search spent its time (failure diagnostics only). Every
  * string is a closed token from the code itself (step, stage, connector method and error code, page
  * status, unmet wait condition) and every number a bounded integer: no hotel name, price, URL, query
- * value or account data. Recording never changes an outcome and never throws. */
-export const marriottTraceSteps = ['stage', 'prepare', 'snapshot', 'shell-wait', 'page', 'enrich', 'call-failed', 'call-slow', 'shape', 'end'] as const;
+ * value or account data. The one exception is `page-view` (page-view.ts): the compact public page
+ * text (title, headings, result count, alerts, test IDs) a not-ready results page 1 showed, read
+ * through the generic `dom.read` channel. Recording never changes an outcome and never throws. */
+export const marriottTraceSteps = ['stage', 'prepare', 'snapshot', 'shell-wait', 'page', 'enrich', 'call-failed', 'call-slow', 'shape', 'page-view', 'end'] as const;
 export type MarriottTraceStep = typeof marriottTraceSteps[number];
 const tokenFields = ['name', 'outcome', 'method', 'code', 'unmet'] as const;
 const countFields = ['ms', 'page', 'cards', 'shells', 'expected', 'priced', 'polls', 'scrolls'] as const;
-export type MarriottTraceRecord = {step: MarriottTraceStep; at: number; over?: true; channel?: string; shape?: string}
+export type MarriottTraceRecord = {step: MarriottTraceStep; at: number; over?: true; channel?: string; shape?: string; view?: string}
     & Partial<Record<typeof tokenFields[number], string>> & Partial<Record<typeof countFields[number], number>>;
 type Input = Omit<MarriottTraceRecord, 'at' | 'over'>;
 /** connector/reload.ts refusalChannelText: closed facts and validated key names only. */
 const channelText = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9_.>+-]{1,1600}$/.test(value);
 /** page-shape.ts: space-separated closed tokens, counts and validated key names only. */
 const shapeText = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9_.+\/ -]{1,1600}$/.test(value);
+/** page-view.ts: one line of public page text, bounded. */
+const viewText = (value: unknown): value is string => typeof value === 'string' && /^[^\x00-\x1f\x7f]{1,1600}$/.test(value);
 
 export const maxMarriottTraceRecords = 96;
 /** A call slower than this (but still answered) is recorded. */
@@ -38,6 +42,7 @@ export function traceMarriott(input: Input): void {
         for (const field of countFields) if (count(input[field])) record[field] = Math.round(input[field]!);
         if (channelText(input.channel)) record.channel = input.channel;
         if (shapeText(input.shape)) record.shape = input.shape;
+        if (input.step === 'page-view' && viewText(input.view)) record.view = input.view;
         if ((record.ms ?? 0) > pageStepMs) record.over = true;
         records.push(record);
         if (records.length > maxMarriottTraceRecords) records.shift();
@@ -67,6 +72,7 @@ const words = (r: MarriottTraceRecord): string => {
     if (r.over) parts.push('OVER-20s');
     if (r.channel) parts.push('channel ' + r.channel);
     if (r.shape) parts.push(r.shape);
+    if (r.view) parts.push(r.view);
     return `+${r.at} ${parts.join(' ')}`;
 };
 /** One stderr line when records exist (the latest 40, the rest stay in the diagnostic file). */
