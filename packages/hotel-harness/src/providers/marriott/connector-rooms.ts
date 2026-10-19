@@ -86,7 +86,7 @@ export async function marriottRateLanding(b: MarriottBrowser, property: RateProp
         if (state.route === 'marriott.login') return {status: 'unverified', reason: 'sign-in-landing', landing};
         if (state.route !== 'marriott.rooms') return {status: 'unverified', reason: 'reader-pending', landing};
         const document = state.document as DocumentHandle;
-        const proof = await roomStay(b, document, q, property.propertyCode);
+        const proof = await roomStay(b, document, q, property.propertyCode, property.name);
         if (!proof.stay) return {status: 'unverified', reason: 'header-mismatch', landing};
         if (proof.points) return {status: 'unverified', reason: 'points-mode-active', landing};
         reached.landing = {tab: reached.tab, document};
@@ -99,14 +99,28 @@ export async function marriottRateLanding(b: MarriottBrowser, property: RateProp
     }
 }
 const isoDate = (v: string | undefined) => v && /^\d\d\/\d\d\/\d{4}$/.test(v) ? `${v.slice(6)}-${v.slice(0, 2)}-${v.slice(3, 5)}` : v;
-const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-/** "Nov 23" for 2026-11-23 (the 0.3 room header's stay dates). */
-const shortDate = (iso: string) => `${months[Number(iso.slice(5, 7)) - 1]} ${Number(iso.slice(8, 10))}`;
+const weekdays = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'], monthKeys = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+/** The room header's stay (live 2026-10-19: "STAY DATES (2 NIGHTS) Wed, Nov 04Fri, Nov 06", no year,
+ * the two dates concatenated): nights, then weekday, month and day of check-in and check-out. */
+const stayDates = /stay dates\s*\((\d{1,2}) nights?\)\s*(sun|mon|tue|wed|thu|fri|sat),\s*(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\s+(\d{1,2})\s*(sun|mon|tue|wed|thu|fri|sat),\s*(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\s+(\d{1,2})(?![0-9])/;
+/** The header's occupancy ("1 Room, 2 Guests"). */
+const occupancy = /^(\d{1,2}) rooms?, (\d{1,2}) guests?$/;
+/** A yearless header date against a requested ISO date: month, day and weekday (the year is the request's). */
+const sameDay = (iso: string, weekday: string, month: string, day: string) => {
+    const date = new Date(iso + 'T00:00:00Z');
+    return monthKeys.indexOf(month) === date.getUTCMonth() && Number(day) === date.getUTCDate() && weekdays.indexOf(weekday) === date.getUTCDay();
+};
+const nightsOf = (q: MarriottPublicQuery) => Math.round((Date.parse(q.checkOut + 'T00:00:00Z') - Date.parse(q.checkIn + 'T00:00:00Z')) / 86400000);
+/** Elements that may name the property on the room page (none seen live yet). */
+const identitySelector = '[class*="hotel-name" i], [class*="property-name" i], [data-testid*="hotel-name" i], [data-testid*="property-name" i]';
 /** The room page's stay: its own URL (url.observe current-document) when it carries the dates —
- * the property and the requested stay, and whether it is the site's points mode; otherwise (a
- * search-flow room URL without dates) the page's own stay text: one header row naming both dates
- * and a row naming the guests, with any URL property code matching. */
-export async function roomStay(b: MarriottBrowser, document: DocumentHandle, q: MarriottPublicQuery, code: string): Promise<{stay: boolean; points: boolean}> {
+ * the property and the requested stay, and whether it is the site's points mode. Otherwise (live
+ * 2026-10-19: the search-flow room URL carries no query keys) the page's own header: every stay-dates
+ * header must match the requested dates (month, day, weekday; year from the request) and nights, and
+ * an occupancy row must read 1 room and the requested guests. The hotel is the page's own property
+ * name when the page shows one (it must then be this property's); otherwise the card link this tab
+ * opened (its propertyCode) is the identity. */
+export async function roomStay(b: MarriottBrowser, document: DocumentHandle, q: MarriottPublicQuery, code: string, hotel: string): Promise<{stay: boolean; points: boolean}> {
     const observed = await b.call('url.observe', {document, source: 'current-document'});
     const one = (key: string) => { const values = observed.public.filter(cell => cell.key === key); return values.length === 1 ? values[0]!.value : undefined; };
     const rooms = one('roomCount'), children = one('childrenCount'), propertyCode = one('propertyCode');
@@ -114,17 +128,26 @@ export async function roomStay(b: MarriottBrowser, document: DocumentHandle, q: 
     if (observed.route !== 'marriott.rooms' || propertyCode !== undefined && propertyCode.toUpperCase() !== code.toUpperCase() || rooms !== undefined && rooms !== '1' || children !== undefined && children !== '0') return {stay: false, points};
     if (one('fromDate') !== undefined || one('toDate') !== undefined)
         return {stay: propertyCode !== undefined && isoDate(one('fromDate')) === q.checkIn && isoDate(one('toDate')) === q.checkOut && one('numAdultsPerRoom') === String(q.adults), points};
-    const read = await b.call('dom.read', {document, selector: 'header button, header span, h1, h2, h3, [class*="date" i], [class*="guest" i]', fields: ['text'], limit: 200, maxTextPerRow: 240});
-    const texts = read.rows.map(row => normalizeText(row.text ?? '')), from = normalizeText(shortDate(q.checkIn)), to = normalizeText(shortDate(q.checkOut));
-    const word = (text: string, value: string) => new RegExp(`(?:^|[^a-z0-9])${value}(?![0-9])`).test(text);
-    const dates = texts.some(text => word(text, from) && word(text, to)), guests = texts.some(text => new RegExp(`(?:^|[^0-9])${q.adults} guests?\\b`).test(text));
-    return {stay: dates && guests, points};
+    const read = await b.call('dom.read', {document, selector: 'button, header span', fields: ['text'], limit: 200, maxTextPerRow: 240});
+    const texts = read.rows.map(row => normalizeText(row.text ?? '').replace(/‌/g, '').trim());
+    const headers = texts.flatMap(text => { const m = stayDates.exec(text); return m ? [m] : []; });
+    const dates = headers.length > 0 && headers.every(m => Number(m[1]) === nightsOf(q) && sameDay(q.checkIn, m[2]!, m[3]!, m[4]!) && sameDay(q.checkOut, m[5]!, m[6]!, m[7]!));
+    const guests = texts.flatMap(text => { const m = occupancy.exec(text); return m ? [m] : []; });
+    const occupied = guests.length > 0 && guests.every(m => m[1] === '1' && Number(m[2]) === q.adults);
+    const names = (await b.call('dom.read', {document, selector: identitySelector, fields: ['text'], limit: 20, maxTextPerRow: 240})).rows.map(row => normalizeText(row.text ?? '')).filter(Boolean);
+    const identity = names.length === 0 ? 'link' : names.includes(normalizeText(hotel)) ? 'page' : 'mismatch';
+    debugEvent('rates-stay', {source: 'marriott', proof: 'header', headers: headers.length, dates, occupancy: guests.length, occupied, identity});
+    return {stay: dates && occupied && identity !== 'mismatch', points};
 }
 
 // ---- Room page reads (dom.read) ----
-const roomRoot = '[class*="room-card"]', rateButton = 'button[data-testid="rate-button"]';
+/** Room card roots: the 0.3 `room-card` and the live 2026-10-19 `div.room-container` (with `span.room-name`). */
+const roomRoots = ['[class*="room-card"]', 'div.room-container'], rateButton = 'button[data-testid="rate-button"]';
+const roomClass = /room-card|(?:^|\s)room-container(?:\s|$)/;
 /** Card elements in document order; graphics carry no text rows. */
-const cardRows = `${roomRoot}, ${roomRoot} *:not(svg):not(path):not(g):not(use):not(img):not(picture):not(source)`;
+const cardRows = roomRoots.flatMap(root => [root, `${root} *:not(svg):not(path):not(g):not(use):not(img):not(picture):not(source)`]).join(', ');
+const rateButtons = roomRoots.map(root => `${root} ${rateButton}`).join(', ');
+const roomHeads = 'h1,h2,h3,h4,h5,h6,[role="heading"],span.room-name';
 interface RoomCardView {name: string | null; label: string | null; buttons: number; firstButton: number; rows: string[]; omitted: number}
 /** The room cards of one dom.read prefix (≤ 200 elements in document order). A `[class*="room-card"]`
  * element starts a card unless its text lies inside the current card's (a nested wrapper). A card is
@@ -132,7 +155,7 @@ interface RoomCardView {name: string | null; label: string | null; buttons: numb
  * card counts one omitted row, so it can never parse. `name` only for a single heading of the card
  * that is unique on the page (and neither the hotel name nor "Select a Room and Rate"). */
 async function readRooms(b: MarriottBrowser, document: DocumentHandle, hotel: string): Promise<RoomCardView[]> {
-    const heads = await b.call('dom.read', {document, selector: 'h1,h2,h3,h4,h5,h6,[role="heading"]', fields: ['text'], limit: 200, maxTextPerRow: 240});
+    const heads = await b.call('dom.read', {document, selector: roomHeads, fields: ['text'], limit: 200, maxTextPerRow: 240});
     const counts = new Map<string, number>();
     for (const row of heads.rows) if (row.text) counts.set(normalizeText(row.text), (counts.get(normalizeText(row.text)) ?? 0) + 1);
     const read = await b.call('dom.read', {document, selector: cardRows, fields: ['text', 'tag', 'attributes'], attributeNames: ['class', 'data-testid', 'role'], limit: 200, maxTextPerRow: 2000});
@@ -141,7 +164,7 @@ async function readRooms(b: MarriottBrowser, document: DocumentHandle, hotel: st
     let buttons = 0;
     for (const row of read.rows) {
         const text = row.text ?? '', current = cards.at(-1);
-        if (/room-card/.test(attr(row, 'class') ?? '') && !(current && current.text.includes(text))) {
+        if (roomClass.test(attr(row, 'class') ?? '') && !(current && current.text.includes(text))) {
             if (current) current.complete = true;
             cards.push({text, heads: [], label: null, buttons: 0, firstButton: buttons, elements: [text], complete: false});
             continue;
@@ -149,7 +172,7 @@ async function readRooms(b: MarriottBrowser, document: DocumentHandle, hotel: st
         if (!current) continue;
         current.elements.push(text);
         if (row.tag === 'button' && attr(row, 'data-testid') === 'rate-button') { current.buttons++; current.label ??= text.trim(); buttons++; }
-        if (/^h[1-6]$/.test(row.tag ?? '') || attr(row, 'role') === 'heading') current.heads.push(text);
+        if (/^h[1-6]$/.test(row.tag ?? '') || attr(row, 'role') === 'heading' || row.tag === 'span' && /(?:^|\s)room-name(?:\s|$)/.test(attr(row, 'class') ?? '')) current.heads.push(text);
     }
     const last = cards.at(-1);
     if (last && read.complete && read.limit === null) last.complete = true;
@@ -169,7 +192,7 @@ async function nodeAt(b: MarriottBrowser, document: DocumentHandle, selector: st
     const row = read.rows[index];
     return row?.node && same(row) ? row.node as NodeHandle : null;
 }
-const rateButtonNode = (b: MarriottBrowser, document: DocumentHandle, index: number) => nodeAt(b, document, `${roomRoot} ${rateButton}`, index, row => ['View Rates', 'Hide Rates'].includes(row.text?.trim() ?? ''));
+const rateButtonNode = (b: MarriottBrowser, document: DocumentHandle, index: number) => nodeAt(b, document, rateButtons, index, row => ['View Rates', 'Hide Rates'].includes(row.text?.trim() ?? ''));
 /** The tax checkbox by position (attributes only: `checked` is the attribute, never the live property). */
 interface Box {index: number; checked: boolean; key: string}
 const boxAttributes = ['id', 'name', 'data-testid', 'aria-label', 'checked', 'aria-checked'];
