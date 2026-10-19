@@ -33,10 +33,9 @@ const scrollRefusals = ['unauthorized-action', 'unauthorized-projection', 'guard
 /** A node the connector lets this harness scroll to: the last catalog card (`marriott.catalog`), else
  * the Next control (`marriott.pagination`). dom.read nodes carry no effect authority. Null: none. */
 async function scrollTarget(b: MarriottBrowser, document: DocumentHandle): Promise<{node: NodeHandle; authority: 'marriott.catalog' | 'marriott.pagination'} | null> {
-    for (const [authority, selectors] of [['marriott.catalog', ['.property-card']], ['marriott.pagination', ['[aria-label="NextPage"]']]] as const) {
-        try { const node = (await b.rows({document, authority, selectors: [...selectors], fields: ['node']})).at(-1)?.node; if (node) return {node, authority}; }
-        catch (error) { if (!(error instanceof ConnectorError) || !scrollRefusals.includes(error.code)) throw error; }
-    }
+    // Live 2026-10-19: both built-in lookups (`marriott.catalog` cards, `marriott.pagination` Next) run to
+    // their 10 s call timeout on the current layout. Until a generic channel scroll exists, no target.
+    void b; void document;
     return null;
 }
 /** Lazy cards: render the range's cards by scrolling toward the list's end while their count grows.
@@ -75,13 +74,8 @@ export async function snapshotMarriottResults(b: MarriottBrowser, document: Docu
 /** The requested stay: an untouched native destination echo when the connector still finds one, else
  * the document's own URL (url.observe: destination, dates, rooms, guests). */
 async function stayProof(b: MarriottBrowser, document: DocumentHandle, q: MarriottPublicQuery, label: string): Promise<MarriottDestinationProof> {
-    const echoes = await b.rows({document, authority: 'marriott.query-echo', selectors: ['input', 'button'], fields: ['echo']});
-    const destinations = echoes.filter(row => row.echo?.id === 'marriott.destination');
-    if (destinations.length > 1) return 'ambiguous';
-    if (destinations.length === 1) {
-        const value = destinations[0]!.echo!.value;
-        if (value.trim() !== '') return !safeMarriottText(value, 160) ? 'unsafe' : normalizeMarriottPlace(value) !== normalizeMarriottPlace(q.destination) ? 'mismatch' : 'verified';
-    }
+    // Live 2026-10-19: the built-in `marriott.query-echo` lookup runs to its call timeout on the current
+    // layout, so the stay is proven from the document's own URL only.
     return await requestedStay(b, document, q, label) ? 'verified' : 'mismatch';
 }
 /** `why.unmet` names the last check reached (value-free); a failed check leaves its name. */
@@ -293,8 +287,9 @@ async function paginate(b: MarriottBrowser, tab: TabHandle, document: DocumentHa
         // own `marriott.pagination` authority: dom.read nodes carry no effect authority. A refusal stops
         // at the pages read (live click authority unverified on the 2026-10-19 layout).
         let next: NodeHandle | undefined;
-        try { next = (await b.rows({document: current, authority: 'marriott.pagination', selectors: ['[aria-label="NextPage"]'], fields: ['node']}))[0]?.node; }
-        catch (error) { if (!(error instanceof ConnectorError) || !scrollRefusals.includes(error.code)) throw error; }
+        // Live 2026-10-19: the built-in `marriott.pagination` lookup runs to its 10 s call timeout on the
+        // current layout; until a generic channel click exists, paging stops at the pages read.
+        void scrollRefusals;
         if (!next) { stop = 'site-changed'; unmet = 'next-control'; step('no-next'); break; }
         try { await b.call('public.click', {document: current, node: next, authority: 'marriott.pagination', actionId: actionId(), guards: []}); }
         catch (error) { if (!(error instanceof ConnectorError) || !scrollRefusals.includes(error.code)) throw error; stop = 'site-changed'; unmet = 'next-click-refused'; step('no-next'); break; }
