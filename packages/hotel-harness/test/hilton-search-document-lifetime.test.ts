@@ -53,6 +53,8 @@ class Chrome extends FixtureOperation {
     win(documentId: string) { return (this as any).byDocument.get(documentId).win; }
 }
 const postCheck = (op: Chrome) => op.calls.filter(c => c.method === 'document.probe').length;
+/** The search status, and the one hotel's status and quote count. */
+const unverified = (raw: Awaited<ReturnType<typeof searchHiltonPrices>>) => [raw.status, raw.hotels[0]?.prices.status, raw.hotels[0]?.prices.quotes.length];
 async function run(op: Chrome, req = request(), options: Record<string, unknown> = {}) {
     try { return await searchHiltonPrices(op, req, {pause: quick, ...options}); } finally { op.close(); }
 }
@@ -265,11 +267,13 @@ test('a pricing continuity refusal retries only when one state read shows a diff
         assert.match(step, /^hilton-pricing-site-changed-[a-z-]+-hotel-1-reads-\d+-at-fetch-[a-z]+-code-document-changed(-after-complete-(?:route|no-route))?$/);
         assert.equal(op.count('tab.navigate'), 1);
     }
-    // Other pricing refusals never retry.
+    // Other pricing refusals never retry. A pricing-slot refusal after an earlier fetch returned
+    // leaves that hotel unverified; the others end the search.
     for (const code of ['unauthorized-endpoint', 'access-denied', 'internal-error'] as const) {
         const op = new Chrome();
         op.hook = (method, params, _options, chrome) => { if (isPricing(method, params) && chrome.requests.length === 1) throw new ConnectorError(code); return undefined; };
-        await failed(op);
+        if (code === 'unauthorized-endpoint') assert.deepEqual(unverified(await run(op)), ['partial', 'site-changed', 0], code);
+        else await failed(op);
         assert.equal(op.count('tab.navigate'), 1, code);
         assert.equal(op.count('tab.state'), 0, code);
     }
@@ -590,10 +594,12 @@ test('B3-H live label: a page refusal on unusable guest metadata is observed as 
     assert.equal(await observed(op), 'after-fetch-metadata-unusable');
 });
 
-test('B3-H live label: a page refusal on a withdrawn pricing configuration is observed as after-fetch-metadata-ok', async () => {
+test('B3-H live label: a page refusal on a withdrawn pricing configuration (after-fetch-metadata-ok) leaves the hotel unverified', async () => {
     const op = new Chrome();
     op.hook = beforePayment(win => { win.__ENV = undefined; });
-    assert.equal(await observed(op), 'after-fetch-metadata-ok');
+    assert.deepEqual(unverified(await run(op)), ['partial', 'site-changed', 0]);
+    assert.equal(op.requests.length, 2, 'no payment request reached the network');
+    assert.equal(op.count('tab.navigate'), 1, 'unauthorized-endpoint is never retried');
 });
 
 test('B3-H candidate 1: a second unpublished equivalent rewrite permits the payment fetch', async () => {
@@ -608,8 +614,9 @@ test('B3-H candidate 1: a second unpublished equivalent rewrite permits the paym
 test('B3-H candidate 1: a second unpublished non-equivalent rewrite still refuses the payment fetch', async () => {
     const op = new Chrome();
     doubleRewrite(op, href => href + '&unregistered=1');
-    const step = await failed(op);
-    assert.match(step, /^hilton-pricing-site-changed-payment-totals-hotel-1-reads-\d+-at-fetch-payment-code-unauthorized-endpoint/);
+    const raw = await run(op, request(['points']));
+    assert.deepEqual(unverified(raw), ['partial', 'site-changed', 0]);
+    assert.equal(raw.hotels[0]!.prices.phase, 'payment-totals');
     assert.equal(op.requests.length, 2, 'no payment request reached the network');
     assert.equal(op.count('tab.navigate'), 1, 'unauthorized-endpoint is never retried');
 });
