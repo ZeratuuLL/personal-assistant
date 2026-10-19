@@ -52,12 +52,16 @@ export class MarriottBudgetStop extends Error { constructor() { super('result-bu
  * reads the route (1) and userDetails twice (2); it may sample the sign-in tab (create 1, a
  * complete wait of one call a poll, a shape probe 1, then a second sample 2), prove the same
  * document (1), read the session (1) and release its three captures (3). Settlement closes the
- * two account tabs; the search run's cleanup closes the at most two tabs it owns (results and one
- * property). Search operations submit no credential and observe no network. */
+ * two account tabs; the search run's cleanup closes the at most `1 + marriottDetailTabs` tabs it
+ * owns (results and the concurrent property details). Search operations submit no credential and
+ * observe no network. */
 export function marriottCompletionRecords(timing: MarriottTiming): number {
     const polls = Math.ceil(timing.settleMs / timing.pollMs) + 2;
-    return 1 + 2 * polls + 1 + 2 + (1 + polls + 1) + 2 + 1 + 1 + 3 + 2 + 2;
+    return 1 + 2 * polls + 1 + 2 + (1 + polls + 1) + 2 + 1 + 1 + 3 + 2 + 1 + marriottDetailTabs;
 }
+
+/** Property details run in waves of at most this many tabs (each its own room page). */
+export const marriottDetailTabs = 2;
 
 export interface CallObserver { call?: (method: Method) => void; fail?: (error: unknown) => void }
 type Operation = Pick<LocalHotelOperation, 'call' | 'check'> & Partial<Pick<LocalHotelOperation, 'commands'>>;
@@ -74,6 +78,8 @@ export class MarriottBrowser {
      * each call then gets the time left in it, capped only by the contract's per-method maximum. */
     stepEnd: number | undefined;
     constructor(readonly op: Operation, readonly timing: MarriottTiming = marriottTiming, private readonly observer?: CallObserver, private readonly ceiling?: number) {}
+    /** The same operation, budget and tracing with its own `stepEnd`: one per concurrent property detail. */
+    fork(): MarriottBrowser { const fork = new MarriottBrowser(this.op, this.timing, this.observer, this.ceiling); fork.traced = this.traced; return fork; }
     /** The observer only labels: it can neither suppress nor replace the call, its result or its error.
      * Inside a page step (contract 4b) every call passes that step's shared guard. */
     call<M extends Method>(method: M, params: Params<M>): Promise<Results<M>> {

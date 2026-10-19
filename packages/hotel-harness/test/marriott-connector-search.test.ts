@@ -101,8 +101,8 @@ test('an exact direct static shell is retried once, then the main-site form sele
         href.startsWith(directHref) && direct++ < 2 ? {html: '<main><p>Loading</p></main>', setup: httpSuccess} : site([jw])(href, s);
     const {f, result} = await run(t, router);
     validateHotelResult(result, cash);
-    // Two shells, the form's own results URL, then the property's fresh detail tab.
-    assert.equal(direct, 4); assert.equal(result.hotels[0]!.name, jw.name);
+    // Two shells, then the form's own results URL; the property's room page opens directly (no results reload).
+    assert.equal(direct, 3); assert.equal(result.hotels[0]!.name, jw.name);
     assert.ok(f.site.calls.some(call => call.method === 'public.fill') && f.site.calls.some(call => call.method === 'destination.observe'));
 });
 test('live: a direct shell rendered after the short window, then a results extract slower than the contract default, still prices', async t => {

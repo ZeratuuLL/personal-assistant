@@ -59,14 +59,21 @@ export async function tracePageView(b: MarriottBrowser, document: DocumentHandle
  * link's key names), room/rate element samples with their classes and test ids, and every button,
  * link-button, checkbox, switch and label with its identifying attributes. Diagnostics only: it runs
  * only while the debug log is on, never throws or changes an outcome, and has its own short window. */
-export async function traceDetailView(b: MarriottBrowser, tab: TabHandle, fallback: DocumentHandle, deadline: number, label: string): Promise<void> {
+export async function traceDetailView(b: MarriottBrowser, tab: TabHandle, fallback: DocumentHandle | null, deadline: number, label: string): Promise<void> {
     if (!debugEnabled()) return;
     const outer = b.stepEnd;
     b.stepEnd = Math.min(deadline, Date.now() + pageViewWindowMs);
     const view: Record<string, unknown> = {label};
     try {
-        let document = fallback;
-        try { const state = await b.call('tab.state', {tab}); view.route = state.route; view.ready = state.ready; if (state.document) document = state.document as DocumentHandle; } catch (error) { view.route = 'error-' + errorClass(error); }
+        let found = fallback;
+        try { const state = await b.call('tab.state', {tab}); view.route = state.route; view.ready = state.ready; if (state.document) found = state.document as DocumentHandle; } catch (error) { view.route = 'error-' + errorClass(error); }
+        if (!found) {
+            // No document on the tab (still loading): the route and readiness are the sample.
+            traceMarriott({step: 'detail-view', name: label, outcome: String(view.route ?? 'none')});
+            debugEvent('detail-view', {source: 'marriott', view} as never);
+            return;
+        }
+        const document = found;
         const read = async (key: string, params: Omit<Params<'dom.read'>, 'document'>, use: (result: Results<'dom.read'>) => unknown) => {
             try { view[key] = use(await b.call('dom.read', {document, ...params})); } catch (error) { view[key] = 'error-' + errorClass(error); }
         };

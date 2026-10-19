@@ -4,17 +4,14 @@ import type {MarriottPublicQuery} from '../../../../browser-extension/src/hotel/
 import {ConnectorError} from '../../connector/client.js';
 import {actionId, MarriottBudgetStop, normalizeText, type DocumentHandle, type MarriottBrowser, type NodeHandle, type TabHandle} from './connector-browser.js';
 import {boundedRoomRows} from './connector-rows.js';
-import {cardSelector, codeOf, nightly} from './results-dom.js';
 import {marriottRoomFeeStatement} from './room-offers.js';
 
-/** Rate landing, room rates and room points over the generic `dom.read` / `dom.click` channel: the
- * extension's built-in `marriott.rate-link` (and its url.navigate recipe) no longer matches the live
- * results layout (2026-10-19: every property ended `context-changed`), so the card's own cash (else
- * View Rates) link is clicked in place and the room page is read with harness selectors.
- *
- * Results side (live samples): the card link is `a[data-testid="propertycard-testid-cash"]` (else
- * `a[aria-label="View Rates"]`) to /search/availabilityCalendar.mi?propertyCode=…; that page redirects
- * to /reservation/rateListMenu.mi (marriott.rooms).
+/** Room rates and room points over the generic `dom.read` / `dom.click` channel, on the property's
+ * own room-rates page opened directly: /reservation/rateListMenu.mi (marriott.rooms) with the
+ * property code from its verified results card and the requested stay, the dates as MM/DD/YYYY as
+ * the results URL carries them. The results list is never reloaded and no card link is clicked
+ * (live b48804d: re-reading the results list per property cost a whole 20 s page step before any
+ * detail page was reached). The points room page is the same URL with useRewardsPoints=true.
  *
  * Room side (NOT yet sampled live under the current layout; the shapes are the 0.3 observations the
  * room parsers and fixtures were built from, and every one is a checked guess that fails per hotel):
@@ -22,8 +19,7 @@ import {marriottRoomFeeStatement} from './room-offers.js';
  * Hide Rates) and an h1–h6 room name; the stay is proven by the room page's own URL (propertyCode,
  * fromDate, toDate, numAdultsPerRoom, roomCount, useRewardsPoints); taxes and fees are proven by the
  * card text ("Taxes and all fees included"), not by a checkbox state, because `dom.read` exports
- * attributes only (a React-controlled `checked` property is not visible); the points search is Edit →
- * the `useRewardsPoints` checkbox → Update, proven by the new document's `useRewardsPoints=true`. */
+ * attributes only (a React-controlled `checked` property is not visible). */
 type Row = Results<'dom.read'>['rows'][number];
 type Landing = {tab: TabHandle; document: DocumentHandle};
 /** Cancellation and a local budget stop always unwind; other refusals become a reader reason. */
@@ -35,21 +31,28 @@ const attr = (row: Row, name: string) => row.attributes?.find(a => a.name === na
 const roomsRead = {read: 'marriott.rooms', other: 'complete'} as const;
 const pathClass = (route: string | null): typeof marriottRateLandingPaths[number] => route === 'marriott.rooms' ? 'reservation' : route === 'marriott.availability-calendar' ? 'availability-calendar' : route === 'marriott.search' ? 'search-results' : route === 'marriott.login' ? 'sign-in' : 'other';
 
+const displayDate = (iso: string) => `${iso.slice(5, 7)}/${iso.slice(8, 10)}/${iso.slice(0, 4)}`;
+/** The property's room-rates URL for the requested stay (registered marriott.rooms keys only). */
+export function marriottRoomsUrl(q: MarriottPublicQuery, propertyCode: string, points = false): string {
+    return `https://www.marriott.com/reservation/rateListMenu.mi?propertyCode=${encodeURIComponent(propertyCode)}&fromDate=${displayDate(q.checkIn)}&toDate=${displayDate(q.checkOut)}&roomCount=1&numAdultsPerRoom=${q.adults}${points ? '&useRewardsPoints=true' : ''}`;
+}
+
 export interface RateProperty {name: string; propertyCode: string; amount: number}
-/** The verified card's own rate link (dom.read), one dom.click, then the room step on the room page only. */
-export async function marriottRateLanding(b: MarriottBrowser, tab: TabHandle, cash: DocumentHandle, property: RateProperty, q: MarriottPublicQuery, end: number, reached: {landing: Landing | null}): Promise<MarriottRatesPart> {
+/** Where a detail got to: its tab (as soon as it exists), its last known document, and the verified room page. */
+export interface DetailReach {tab: TabHandle | null; document: DocumentHandle | null; landing: Landing | null}
+/** One new tab straight on the property's room page, then the room step on the room page only.
+ * `owned` learns the tab before any wait, so a failed landing still leaves it to cleanup. */
+export async function marriottRateLanding(b: MarriottBrowser, property: RateProperty, q: MarriottPublicQuery, end: number, reached: DetailReach, owned: (tab: TabHandle) => void): Promise<MarriottRatesPart> {
     try {
-        const link = await rateLink(b, cash, property);
-        if (typeof link === 'string') return unverifiedMarriottRates(link);
-        try { await b.call('dom.click', {document: cash, node: link, actionId: actionId()}); }
-        catch (error) { quiet(error); if (!(error instanceof ConnectorError) || error.code !== 'effect-unknown') return unverifiedMarriottRates('navigation-unverified'); }
         let state;
-        try { state = await b.ready(tab, Math.min(end, Date.now() + b.timing.settleMs), cash, roomsRead); }
-        catch (error) { quiet(error); return unverifiedMarriottRates('landing-unverified'); }
-        // The calendar link redirects to the room page; settle on that document.
-        if (state.route === 'marriott.availability-calendar') {
-            try { state = await b.ready(tab, Math.min(end, Date.now() + b.timing.settleMs), state.document, roomsRead); } catch (error) { quiet(error); }
+        try {
+            const opened = await b.open('marriott.rooms', marriottRoomsUrl(q, property.propertyCode), Math.min(end, Date.now() + b.timing.settleMs), roomsRead, tab => { reached.tab = tab; owned(tab); });
+            state = opened.state;
+        } catch (error) {
+            quiet(error);
+            return unverifiedMarriottRates(reached.tab ? 'landing-unverified' : 'navigation-unverified');
         }
+        if (state.document) reached.document = state.document as DocumentHandle;
         if (state.route === null) return unverifiedMarriottRates('landing-unverified');
         const landing = {pathClass: pathClass(state.route)};
         if (state.route === 'marriott.login') return {status: 'unverified', reason: 'sign-in-landing', landing};
@@ -57,7 +60,7 @@ export async function marriottRateLanding(b: MarriottBrowser, tab: TabHandle, ca
         const proof = await roomStay(b, state.document!, q, property.propertyCode);
         if (!proof.stay) return {status: 'unverified', reason: 'header-mismatch', landing};
         if (proof.points) return {status: 'unverified', reason: 'points-mode-active', landing};
-        reached.landing = {tab, document: state.document!};
+        reached.landing = {tab: reached.tab!, document: state.document!};
         const step = await marriottRoomRates(b, state.document!, property.name, end);
         if (step.reason === 'context-changed') return unverifiedMarriottRates('context-changed');
         return {status: 'unverified', reason: step.reason, landing, ...(step.room ? {room: step.room} : {})} as MarriottRatesPart;
@@ -65,18 +68,6 @@ export async function marriottRateLanding(b: MarriottBrowser, tab: TabHandle, ca
         quiet(error);
         return unverifiedMarriottRates('context-changed');
     }
-}
-/** The card links of the verified property (by its propertyCode): its cash link showing the verified
- * nightly amount, else its View Rates link; one, or a closed reason. */
-async function rateLink(b: MarriottBrowser, document: DocumentHandle, property: RateProperty): Promise<NodeHandle | 'link-not-found' | 'link-ambiguous'> {
-    // Only this property's links are read (and get node handles): its code is [A-Z0-9]{3,10} (results-dom.ts).
-    const code = property.propertyCode, selector = `${cardSelector} a[href*="propertyCode=${code}&"], ${cardSelector} a[href$="propertyCode=${code}"]`;
-    const read = await b.call('dom.read', {document, selector, fields: ['text', 'attributes', 'node'], attributeNames: ['href', 'data-testid', 'aria-label'], limit: 20, maxTextPerRow: 160});
-    const own = read.rows.filter(row => codeOf(attr(row, 'href') ?? '') === code);
-    const priced = own.filter(row => attr(row, 'data-testid') === 'propertycard-testid-cash' && nightly(row.text ?? '') === property.amount);
-    const views = own.filter(row => attr(row, 'aria-label') === 'View Rates' || row.text?.trim() === 'View Rates');
-    const chosen = priced.length ? priced : views;
-    return chosen.length === 1 && chosen[0]!.node ? chosen[0]!.node as NodeHandle : chosen.length > 1 ? 'link-ambiguous' : 'link-not-found';
 }
 const isoDate = (v: string | undefined) => v && /^\d\d\/\d\d\/\d{4}$/.test(v) ? `${v.slice(6)}-${v.slice(0, 2)}-${v.slice(3, 5)}` : v;
 /** The room page's own URL (url.observe current-document): the property and the requested stay, and
@@ -139,10 +130,10 @@ async function nodeAt(b: MarriottBrowser, document: DocumentHandle, selector: st
     return row?.node && same(row) ? row.node as NodeHandle : null;
 }
 const rateButtonNode = (b: MarriottBrowser, document: DocumentHandle, index: number) => nodeAt(b, document, `${roomRoot} ${rateButton}`, index, row => ['View Rates', 'Hide Rates'].includes(row.text?.trim() ?? ''));
-/** The tax and points checkboxes by position (attributes only: `checked` is the attribute, never the live property). */
+/** The tax checkbox by position (attributes only: `checked` is the attribute, never the live property). */
 interface Box {index: number; checked: boolean; key: string}
 const boxAttributes = ['id', 'name', 'data-testid', 'aria-label', 'checked', 'aria-checked'];
-async function roomControls(b: MarriottBrowser, document: DocumentHandle): Promise<{taxes: Box | null | 'ambiguous'; points: Box | null | 'ambiguous'}> {
+async function roomControls(b: MarriottBrowser, document: DocumentHandle): Promise<{taxes: Box | null | 'ambiguous'}> {
     const boxes = await b.call('dom.read', {document, selector: 'input[type="checkbox"]', fields: ['attributes'], attributeNames: boxAttributes, limit: 200});
     const labels = await b.call('dom.read', {document, selector: 'label[for]', fields: ['text', 'attributes'], attributeNames: ['for'], limit: 200, maxTextPerRow: 120});
     const labelled = (row: Row, pattern: RegExp) => pattern.test(attr(row, 'aria-label') ?? '') || labels.rows.some(label => attr(label, 'for') === attr(row, 'id') && pattern.test(label.text?.trim() ?? ''));
@@ -152,16 +143,9 @@ async function roomControls(b: MarriottBrowser, document: DocumentHandle): Promi
         const {row, index} = found[0]!;
         return {index, checked: attr(row, 'checked') !== undefined || attr(row, 'aria-checked') === 'true', key: JSON.stringify([attr(row, 'id'), attr(row, 'name'), attr(row, 'data-testid')])};
     };
-    return {taxes: one(row => attr(row, 'data-testid') === 'showFullPrice' || labelled(row, /^show with taxes and fees$/i)),
-        points: one(row => attr(row, 'name') === 'useRewardsPoints' || /useRewardsPoints/i.test(attr(row, 'id') ?? ''))};
+    return {taxes: one(row => attr(row, 'data-testid') === 'showFullPrice' || labelled(row, /^show with taxes and fees$/i))};
 }
 const boxNode = (b: MarriottBrowser, document: DocumentHandle, box: Box) => nodeAt(b, document, 'input[type="checkbox"]', box.index, row => JSON.stringify([attr(row, 'id'), attr(row, 'name'), attr(row, 'data-testid')]) === box.key, boxAttributes);
-/** The one button whose text is exactly one of `texts`, as a node handle. */
-async function textButton(b: MarriottBrowser, document: DocumentHandle, texts: string[]): Promise<NodeHandle | null> {
-    const read = await b.call('dom.read', {document, selector: 'button', fields: ['text'], limit: 200, maxTextPerRow: 40});
-    const found = read.rows.flatMap((row, index) => texts.includes(row.text?.trim() ?? '') ? [index] : []);
-    return found.length === 1 ? nodeAt(b, document, 'button', found[0]!, row => texts.includes(row.text?.trim() ?? '')) : null;
-}
 async function stable<T>(b: MarriottBrowser, until: number, read: () => Promise<T>, key: (value: T) => string | null): Promise<T | null> {
     let previous: string | null = null;
     while (Date.now() < until) {
@@ -239,36 +223,17 @@ export async function marriottRoomRates(b: MarriottBrowser, document: DocumentHa
         return stop('context-changed');
     }
 }
-/** After the cash room step on the same tab: Edit (when no Update is shown), one click of the
- * useRewardsPoints box, Update, then one new room document whose own URL proves the stay in points
- * mode, and one named reward card (the cash room's, else the first named one). */
+/** After the cash room step on the same tab: the same room URL with useRewardsPoints=true (one
+ * tab.navigate), then one new room document whose own URL proves the stay in points mode, and one
+ * named reward card (the cash room's, else the first named one). */
 export async function marriottRoomPoints(b: MarriottBrowser, landing: Landing, q: MarriottPublicQuery, hotel: string, code: string, cash: {name: string | null; rows: string[] | null}, end: number): Promise<MarriottRoomPointsPart> {
-    const stop = unverifiedMarriottRoomPoints, updates = ['Update', 'Update Search'];
-    let stage: 'ready' | 'edit' | 'form' | 'select' | 'submit' | 'mode' | 'read' = 'ready', document = landing.document;
+    const stop = unverifiedMarriottRoomPoints;
+    let stage: 'mode' | 'read' = 'mode', document = landing.document;
     try {
-        const box = (await roomControls(b, document)).points;
-        if (box === null || box === 'ambiguous') return stop('points-control-unverified');
-        if (box.checked) return stop('points-mode-unverified');
-        stage = 'edit';
-        if (!await textButton(b, document, updates)) {
-            const edit = await textButton(b, document, ['Edit']);
-            if (!edit) return stop('points-control-unverified');
-            if (await click(b, document, edit) === 'replaced') return stop('points-actuation-unverified');
-            stage = 'form';
-            if (!await stable(b, Math.min(end, Date.now() + 4000), () => textButton(b, document, updates), node => node ? node.id : null)) return stop('points-control-unverified');
-        }
-        stage = 'select';
-        const unchecked = (await roomControls(b, document)).points;
-        if (unchecked === null || unchecked === 'ambiguous' || unchecked.checked) return stop('points-mode-unverified');
-        const boxHandle = await boxNode(b, document, unchecked);
-        if (!boxHandle) return stop('points-control-unverified');
-        if (await click(b, document, boxHandle) === 'replaced') return stop('points-actuation-unverified');
-        stage = 'submit';
-        const submit = await textButton(b, document, updates);
-        if (!submit || await click(b, document, submit) === 'replaced') return stop('points-actuation-unverified');
-        stage = 'mode';
+        try { await b.call('tab.navigate', {tab: landing.tab, route: 'marriott.rooms', href: marriottRoomsUrl(q, code, true), actionId: actionId()}); }
+        catch (error) { quiet(error); if (!(error instanceof ConnectorError) || error.code !== 'effect-unknown') return stop('points-actuation-unverified'); }
         let state;
-        try { state = await b.ready(landing.tab, Math.min(end, Date.now() + 12000), landing.document, roomsRead); }
+        try { state = await b.ready(landing.tab, Math.min(end, Date.now() + b.timing.settleMs), landing.document, roomsRead); }
         catch (error) { quiet(error); return stop('landing-unverified'); }
         if (state.route === null) return stop('foreign-landing');
         if (state.route !== 'marriott.rooms') return stop('landing-unverified');
@@ -299,7 +264,7 @@ export async function marriottRoomPoints(b: MarriottBrowser, landing: Landing, q
         return {status: 'unverified', reason: read.change === 'changed' ? 'points-unparsed' : 'expand-unverified', room};
     } catch (error) {
         quiet(error);
-        if (error instanceof ConnectorError && error.code === 'timeout') return stop(stage === 'edit' || stage === 'select' || stage === 'submit' ? 'points-actuation-unverified' : stage === 'form' ? 'points-control-unverified' : stage === 'read' ? 'expand-unverified' : 'timeout');
+        if (error instanceof ConnectorError && error.code === 'timeout') return stop(stage === 'read' ? 'expand-unverified' : 'timeout');
         return stop('context-changed');
     }
 }
