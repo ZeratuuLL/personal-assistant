@@ -336,7 +336,8 @@ test('G2 same-document history cannot reset untouched echoes and global accessor
     const node = nodeFrom(await f.execute('document.extract', {document, authority: 'marriott.destination', selectors: ['input'], fields: ['node']}));
     await f.execute('public.fill', {document, node, authority: 'marriott.destination', actionId: actionId(), value: 'Boston', guards: []});
     f.win.history.pushState({}, '', searchURL.replace('Miami', 'Boston'));
-    await rejectsCode(f.pin(), 'document-changed');
+    // A same-route in-place change rebases the same binding; its page state (echo taint) is kept, never reset.
+    assert.equal((await f.pin()).id, document.id);
     const g = primitiveFixture({href: 'https://www.ihg.com/hotels/us/en/reservation', provider: 'ihg', html: ''}); t.after(g.close); const gd = await g.pin();
     g.win.eval(`window.getterCalls=0; Object.defineProperty(window,'APIGEE_APIKEY_VALUE',{get(){window.getterCalls++;return 'private-key'}, configurable:true});`);
     await g.execute('sdk.read', {document: gd, operation: 'ihg.configuration', salt});

@@ -4,7 +4,7 @@ import {authorities, configurationContinuations, endpoints, sdkOperations, priva
 import {origins, providers, type EndpointClass, type Projection, type Provider} from '../policy-schema.js';
 import {readDocuments, readDocumentPolicies, type GraphOperation} from '../graphql-registry.js';
 import {validateReadDocument, type ReadDocument} from '../graphql-policy.js';
-import {parseObservedUrl, observedRoute, unregisteredPath, equivalentObservedUrls, transformObservedUrl, retainedInputMatches, urlRefusalClass, urlRefusalFacts, urlRefusalFactRoutes, urlComparisonRecipes, urlNavigationRecipes, urlObserveSources, urlTransformRecipes, type ObservedUrl, type UrlStay} from '../url-policy.js';
+import {parseObservedUrl, observedRoute, sameObservedRoute, unregisteredPath, equivalentObservedUrls, transformObservedUrl, retainedInputMatches, urlRefusalClass, urlRefusalFacts, urlRefusalFactRoutes, urlComparisonRecipes, urlNavigationRecipes, urlObserveSources, urlTransformRecipes, type ObservedUrl, type UrlStay} from '../url-policy.js';
 import type {PricingCacheRule, UrlObserveSourceRule} from '../registry/shared.js';
 import {jsonBytes} from '../schema.js';
 import {PrimitiveError, publicValue, opaqueHandle, ownerKey, atPath, bounded, checkDeadline, pause} from './common.js';
@@ -422,7 +422,9 @@ export class HotelPrimitives implements PrimitiveExecutor {
     private async rebase(binding: DocumentBinding, href: string, context: ExecutionContext, branch: 'rebase-inequivalent' | 'capture-rebase' = 'rebase-inequivalent', read?: {method?: string; source?: string}): Promise<void> {
         if (binding.href === href) return;
         const route = observedRoute(binding.href, binding.provider);
-        if (!route || !equivalentObservedUrls(binding.href, href, route)) {
+        // A same-document URL change on the same registered route rebases; the harness
+        // verifies the stay from what it observes. Another route or origin still refuses.
+        if (!route || !sameObservedRoute(binding.href, href, binding.provider)) {
             const refusalClass = route ? urlRefusalClass(binding.href, href, route) ?? undefined : undefined;
             const continuity = read?.source && Object.hasOwn(readContinuitySources, read.source) ? readContinuitySources[read.source] : undefined;
             const exported = route && continuity && urlRefusalFactRoutes.includes(route) && continuity.method === read!.method && continuity.route === route
@@ -651,7 +653,9 @@ export class HotelPrimitives implements PrimitiveExecutor {
         if (command.method === 'url.compare') {
             const recipe = urlComparisonRecipes[p.recipe as keyof typeof urlComparisonRecipes];
             if (!(recipe.routes as readonly string[]).includes(entry!.value.route)) throw new PrimitiveError('unauthorized-action');
-            return {document: binding.handle, relation: entry!.value.href === currentHref ? 'equal' : equivalentObservedUrls(entry!.value.href, currentHref, entry!.value.route) ? 'equivalent' : 'different'};
+            // Same registered route is `equivalent`: the page may rewrite its own query in place; the
+            // harness verifies the stay from its own observation.
+            return {document: binding.handle, relation: entry!.value.href === currentHref ? 'equal' : sameObservedRoute(entry!.value.href, currentHref, binding.provider) && observedRoute(entry!.value.href, binding.provider) === entry!.value.route ? 'equivalent' : 'different'};
         }
         if (currentHref !== binding.href) throw new PrimitiveError('document-changed');
         if (command.method === 'url.navigate') return this.navigate(command,context,binding,op,entry!);
@@ -692,7 +696,7 @@ export class HotelPrimitives implements PrimitiveExecutor {
         if (entry.consumed) throw new PrimitiveError('effect-unknown');
         if (entry.value.fragment || !parseObservedUrl(recipe.route,entry.value.href)) throw new PrimitiveError('guard-failed');
         const sourceRoute = observedRoute(entry.sourceHref,binding.provider);
-        if (!sourceRoute || !equivalentObservedUrls(entry.sourceHref,binding.href,sourceRoute)) throw new PrimitiveError('document-changed');
+        if (!sourceRoute || !sameObservedRoute(entry.sourceHref,binding.href,binding.provider)) throw new PrimitiveError('document-changed');
         const {authority: linkAuthority} = workerLookups.navigationGuard(p.recipe, entry);
         if (op.actions.size >= bounds.handlesPerOperation) throw new PrimitiveError('buffer-exhausted');
         const bytes = 2 * jsonBytes(command.params) + 512;

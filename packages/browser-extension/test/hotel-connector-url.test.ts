@@ -283,6 +283,7 @@ test('4a public reply validation and DOM text cannot launder private URL materia
     const snapshot = await f.execute('document.snapshot', {document,authority:'marriott.catalog',selectors:['.property-card']});
     assert.doesNotMatch(JSON.stringify(snapshot), /sensitiveurlcanary|opaque|https?:/);
     f.win.history.replaceState(null,'',searchURL + '&opaque=changed');
-    assert.equal((await f.execute('url.compare',{document,url:result.url,recipe:'marriott.results-presentation'})).relation,'different');
-    await assert.rejects(f.execute('document.snapshot',{document,authority:'marriott.catalog',selectors:['.property-card']}),(e:any)=>e.code==='document-changed');
+    assert.equal((await f.execute('url.compare',{document,url:result.url,recipe:'marriott.results-presentation'})).relation,'equivalent');
+    // A same-route in-place rewrite rebases the binding; the snapshot still carries no URL material.
+    assert.doesNotMatch(JSON.stringify(await f.execute('document.snapshot',{document,authority:'marriott.catalog',selectors:['.property-card']})), /sensitiveurlcanary|opaque|https?:/);
 });

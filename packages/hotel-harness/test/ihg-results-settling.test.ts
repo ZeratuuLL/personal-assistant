@@ -27,6 +27,8 @@ const directional = (href: string) => href + '&setPMCookies=true';
 const unregistered = (href: string) => href + '&qSrt=sBR';
 // 2.7.2: an unregistered addition alone is equivalent for the worker; with a changed stay key it is not.
 const changedStay = (href: string) => href.replace('qAdlt=2', 'qAdlt=1') + '&qSrt=sBR';
+// Off the registered route: the observed parser refuses an invalid presentation value, so the connector refuses it.
+const offRoute = (href: string) => href + '&setPMCookies=false';
 type Hook = (method: string, params: any, options: any, op: Chrome) => Promise<unknown> | unknown;
 const codeOf = (error: unknown) => error instanceof ConnectorError ? error.code : 'internal-error';
 
@@ -132,7 +134,8 @@ test('a permitted rewrite between the samples settles on its re-observation; a n
         op.hook = rewriteAtFirstCompare(change);
         const error = await failing(op);
         assert.equal(error.code, 'SITE_CHANGED');
-        assert.equal(error.step, 'ihg-results-navigation-exit-compare-different');
+        // The connector rebases the in-place rewrite; the harness's own stay check refuses it.
+        assert.equal(error.step, 'ihg-results-navigation-exit-observe-stay');
         assert.equal(op.resultsReads(), 0, 'no read of the results document');
         assert.equal(op.log.catalogs.length, 0);
     }
@@ -194,9 +197,9 @@ test('results configuration polling treats a page-pin origin refusal as pending 
     assert.equal((await run(equivalent)).status, 'complete');
     assert.deepEqual(equivalent.refused.filter(r => r.method === 'sdk.read:ihg.configuration'), [], 'an equivalent rewrite is not refused');
     assert.equal(equivalent.log.catalogs.length, 1);
-    // A non-equivalent drift (an unregistered key) is refused at the page pin: pending, until it clears.
+    // A drift off the registered route (an invalid presentation value) is refused at the page pin: pending, until it clears.
     const op = new Chrome({hotels});
-    op.hook = lag(atResultsConfig, unregistered, 4, true);
+    op.hook = lag(atResultsConfig, offRoute, 4, true);
     const raw = await run(op);
     assert.equal(raw.status, 'complete', raw.phase);
     const refusals = op.refused.filter(r => r.method === 'sdk.read:ihg.configuration').map(r => r.code);
@@ -204,7 +207,7 @@ test('results configuration polling treats a page-pin origin refusal as pending 
     assert.equal(op.log.catalogs.length, 1);
     // The window runs out: the refusal stands with its historical value-free label.
     const never = new Chrome({hotels});
-    never.hook = lag(atResultsConfig, unregistered);
+    never.hook = lag(atResultsConfig, offRoute);
     const expired = await failing(never, {configWaitMs: 100});
     // A repeated poll still in flight when the window ends leaves the preceding refusal standing,
     // without the method marker (the method in flight was that poll).
@@ -212,7 +215,7 @@ test('results configuration polling treats a page-pin origin refusal as pending 
     assert.equal(never.log.destinations.length, 1, 'no results-page request');
     // The tab shows another document meanwhile: the refusal stands at once.
     const other = new Chrome({hotels});
-    const pending = lag(atResultsConfig, unregistered);
+    const pending = lag(atResultsConfig, offRoute);
     other.hook = (method, params, options, chrome) => method === 'tab.state' && chrome.navigated ? {tab: params.tab, document: {kind: 'document', id: 'f'.repeat(32)}, route: 'ihg.search', ready: 'complete', owned: true} : pending(method, params, options, chrome);
     const replaced = await failing(other);
     assert.equal(replaced.step, 'ihg-property-projection-at-sdk-read-code-unauthorized-origin');
@@ -271,13 +274,13 @@ test('2.7.2 live round 4: the results page adds an unregistered key to its own U
 });
 
 test('live round 4: the results page changes its own URL non-equivalently after the catalog response; the step names the continuity sample', async () => {
-    // The page adds an unregistered key and changes a stay key, and Chrome reports it: the connector
+    // The page moves its own URL to another registered route, and Chrome reports it: the connector
     // does not rebase the pinned document and the tab shows no document for it until the allowance ends.
     const op = new Chrome({hotels});
     let page: any;
     op.hook = (method, params, _options, chrome) => {
         // The first continuity probe after the catalog response.
-        if (!page && method === 'document.probe' && chrome.log.catalogs.length) { page = chrome.pageOf(params.document); chrome.rewrite(page, changedStay); chrome.publish(page); }
+        if (!page && method === 'document.probe' && chrome.log.catalogs.length) { page = chrome.pageOf(params.document); chrome.rewrite(page, href => href.replace('hotel-search', 'select-roomrate')); chrome.publish(page); }
         return undefined;
     };
     const error = await failing(op, {budgetMs: 51500});
@@ -290,8 +293,8 @@ test('live round 4: the results page changes its own URL non-equivalently after 
 test('a one-shot continuation or catalog read refused at the page pin is never retried', async () => {
     for (const [endpoint, step] of [['ihg.destinations', 'ihg-catalog-destination-request-code-unauthorized-origin'], ['ihg.catalog', 'ihg-results-request-code-unauthorized-origin']] as const) {
         const op = new Chrome({hotels});
-        // A non-equivalent drift (an unregistered key) is refused at the page pin.
-        op.hook = lag((method, params, chrome) => method === 'fetch.read' && params.endpoint === endpoint && chrome.resultsPage(params), unregistered, 1, true);
+        // A drift off the registered route is refused at the page pin.
+        op.hook = lag((method, params, chrome) => method === 'fetch.read' && params.endpoint === endpoint && chrome.resultsPage(params), offRoute, 1, true);
         const error = await failing(op);
         assert.equal(error.step, step);
         assert.equal(op.calls.filter(c => c.method === 'fetch.read' && c.params.endpoint === endpoint && c.params.document.id !== op.root).length, 1, endpoint + ' is attempted once');
@@ -396,7 +399,7 @@ test('configuration polling starts no read after its window, clamps each repeate
     // Every repeated configuration poll is clamped to the time left in its window.
     const clamped = new Chrome({hotels});
     const asked: (number | undefined)[] = [];
-    const lagged = lag((method, params, chrome) => method === 'sdk.read' && params.operation === 'ihg.configuration' && chrome.resultsPage(params), unregistered, 4, true);
+    const lagged = lag((method, params, chrome) => method === 'sdk.read' && params.operation === 'ihg.configuration' && chrome.resultsPage(params), offRoute, 4, true);
     clamped.hook = (method, params, options, chrome) => { if (method === 'sdk.read' && params.operation === 'ihg.configuration' && chrome.resultsPage(params)) asked.push(options?.timeoutMs); return lagged(method, params, options, chrome); };
     assert.equal((await run(clamped, {configWaitMs: 2000})).status, 'complete');
     assert.ok(asked.length >= 2 && asked[0] === undefined && asked.slice(1).every(ms => typeof ms === 'number' && ms >= 1 && ms <= 2000), 'clamped: ' + asked);
@@ -443,7 +446,7 @@ test('live 4.3 model: each results-navigation exit names itself, value-free', as
     const inequivalent = new Chrome({hotels});
     let page: any;
     inequivalent.hook = (method, params, _options, chrome) => {
-        if (!page && method === 'url.observe' && params.source === 'current-document' && chrome.resultsPage(params)) { page = chrome.pageOf(params.document); chrome.rewrite(page, changedStay); chrome.publish(page); }
+        if (!page && method === 'url.observe' && params.source === 'current-document' && chrome.resultsPage(params)) { page = chrome.pageOf(params.document); chrome.rewrite(page, offRoute); chrome.publish(page); }
         return undefined;
     };
     const stuck = await failing(inequivalent, {navigationWaitMs: 400});
@@ -468,8 +471,8 @@ test('live 4.3 model: each results-navigation exit names itself, value-free', as
         if (!changed && method === 'url.observe' && params.source === 'current-document' && chrome.resultsPage(params)) { changed = true; const results = chrome.pageOf(params.document); chrome.rewrite(results, href => href.replace('qAdlt=2', 'qAdlt=1')); chrome.publish(results); }
         return undefined;
     };
-    // An adult-count change is not equivalent either: the pinned handle cannot follow it.
-    assert.match((await failing(stay, {navigationWaitMs: 400})).step!, /^ihg-results-navigation-exit-unobserved-(document-changed(-absent)?|timeout)$/);
+    // The connector rebases the in-place rewrite; the harness's own stay check refuses the adult-count change.
+    assert.equal((await failing(stay, {navigationWaitMs: 400})).step, 'ihg-results-navigation-exit-observe-stay');
 });
 
 test('live 4.3 model: a results URL that keeps drifting equivalently settles on its Chrome-confirmed observation (0.3 tolerance)', async () => {
@@ -508,11 +511,11 @@ test('ihg-rewrite-1: a results read refused document-changed names its cause, va
     // 2.7.1: the worker's refresh rejected the pinned/Chrome pair; its class and facts follow.
     const step = (cause: string) => new RegExp('^ihg-property-projection(?:-at-sdk-read)?-code-document-changed-url-' + cause + '-class-added-key-added-only-no-registered-not-established$');
     // The page rewrote its own URL non-equivalently (an unregistered key and a changed stay key) and Chrome reports it.
-    assert.match(await classified((page, op) => { op.rewrite(page, changedStay); op.publish(page); }), step('different-tab-absent'));
+    assert.match(await classified((page, op) => { op.rewrite(page, offRoute); op.publish(page); }), step('different-tab-absent'));
     // The page did not move; Chrome reports another URL (its side moved: a URL the page does not show).
-    assert.match(await classified(page => { const href = page.win.location.href; page.api.tabs.get = async () => ({id: 5, url: changedStay(href)}); }), step('equal-tab-absent'));
+    assert.match(await classified(page => { const href = page.win.location.href; page.api.tabs.get = async () => ({id: 5, url: offRoute(href)}); }), step('equal-tab-absent'));
     // The page drifted equivalently while Chrome reports a non-equivalent URL.
-    assert.match(await classified((page, op) => { const href = page.win.location.href; op.rewrite(page, symmetric); page.api.tabs.get = async () => ({id: 5, url: changedStay(href)}); }), step('equivalent-tab-absent'));
+    assert.match(await classified((page, op) => { const href = page.win.location.href; op.rewrite(page, symmetric); page.api.tabs.get = async () => ({id: 5, url: offRoute(href)}); }), step('equivalent-tab-absent'));
 });
 
 test('ihg-rewrite-1: the optional classification never costs the step or the cleanup', async () => {

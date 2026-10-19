@@ -145,7 +145,7 @@ test('the observed Design Hotels name button repeats the name in aria-label', as
         assert.equal(page.status, 'ready'); assert.equal(page.properties[0]!.name, h.name);
     } finally { await op.close(); }
 });
-test('live: a shell rewritten in place (refused, no replacement) is reloaded once at the direct URL, the stay verified, and read', async t => {
+test('live: a shell that rewrites its URL in place keeps its document; the stay is verified and read without a refusal', async t => {
     // Live bfec7b0: shell-wait short replacement-refused unmet both-hints, then price-read site-changed document-changed.
     let loads = 0;
     const f = await marriottEngineFixture(t, href => href.startsWith(directHref) ? loads++ === 0 ? {html: '<main>Loading</main>', setup: httpSuccess} : {html: resultsPage([hotel])} : {html: '<main></main>'}), op = await f.open();
@@ -162,9 +162,8 @@ test('live: a shell rewritten in place (refused, no replacement) is reloaded onc
     };
     try { assert.equal((await searchMarriottThroughConnector(op, q, {}, {timing: fastTiming})).hotels[0]!.name, hotel.name); } finally { await op.close(); }
     assert.ok(rewritten);
-    const reloads = f.site.calls.filter(call => call.method === 'tab.navigate');
-    assert.equal(reloads.length, 1, 'one bounded reload');
-    assert.equal((reloads[0]!.params as {href: string}).href, directHref);
+    // The connector rebases the same-route rewrite (no document-changed), so no reload is needed.
+    assert.equal(f.site.calls.filter(call => call.method === 'tab.navigate').length, 0, 'no reload');
 });
 test('a replacement for another occupancy is never adopted as the requested search', async t => {
     const wrong = {...query, adults: 1}, wrongHref = buildMarriottDirectResultsUrl(wrong)!;
