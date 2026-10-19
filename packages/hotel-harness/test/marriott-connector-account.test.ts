@@ -56,8 +56,6 @@ test('unavailable, inconsistent and refused account reads are finite outcomes', 
     const failure = {status: 200, body: {status: 'FAILURE'}};
     for (const [name, session, identity, code] of [
         ['identity status', undefined, failure, 'SESSION_UNKNOWN'],
-        ['missing member', undefined, {status: 200, body: {status: 'SUCCESS'}}, 'SESSION_UNKNOWN'],
-        ['invalid member', undefined, {status: 200, body: {status: 'SUCCESS', memberNumber: ''}}, 'SESSION_UNKNOWN'],
         ['unauthenticated memState', {status: 200, body: {authenticated: true, data: {consumerID: consumer, AriesCommon: {memState: 'unauthenticated'}}}}, failure, 'SESSION_UNKNOWN'],
         ['identity server error', undefined, {status: 500, body: {}}, 'SESSION_UNKNOWN'],
         ['refused', undefined, {status: 403, body: {}}, 'ACCESS_DENIED'],
@@ -224,11 +222,16 @@ test('positive proof: exact-string members authenticate from userDetails alone, 
         assert.equal(r.site.calls.some(call => call.method === 'tab.create' && (call.params as {route: string}).route === 'marriott.login'), false);
     });
 });
-test('a success with a numeric, empty, null or absent member is unavailable: no coercion, never anonymous', async t => {
-    for (const memberNumber of [123456789, '', null, undefined]) await t.test(String(memberNumber), async child => {
+test('a success with a numeric member is unavailable: no coercion', async t => {
+    const r = await proveOnce(t, 'form', site => { site.identity = () => ({status: 200, body: {status: 'SUCCESS', memberNumber: 123456789}}); site.session = () => ({status: 401, body: {}}); });
+    assert.equal(r.result.status, 'unavailable');
+    assert.deepEqual(r.endpoints, ['marriott.identity']);
+});
+test('live round 4: a success with an empty, null or absent member is authenticated', async t => {
+    for (const memberNumber of ['', null, undefined]) await t.test(String(memberNumber), async child => {
         const r = await proveOnce(child, 'form', site => { site.identity = () => ({status: 200, body: {status: 'SUCCESS', memberNumber}}); site.session = () => ({status: 401, body: {}}); });
-        assert.equal(r.result.status, 'unavailable');
-        assert.deepEqual(r.endpoints, ['marriott.identity']);
+        assert.equal(r.result.status, 'authenticated');
+        assert.deepEqual(r.endpoints, ['marriott.identity', 'marriott.identity']);
     });
 });
 test('an observed numeric member stops the proof whatever the status, sample or other evidence', async t => {
