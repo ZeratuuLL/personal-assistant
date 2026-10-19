@@ -13,7 +13,7 @@ import {readMarriottResults, requestedStay, resultsRead, settledRequestedStay} f
 import {marriottRateLanding, type DetailReach} from './connector-rooms.js';
 import {pageStepMs} from '../../connector/page-budget.js';
 import {traceDetailView} from './page-view.js';
-import {parseMarriottRoomOffers} from './room-offers.js';
+import {isMarriottCardRows, parseMarriottRoomCards, parseMarriottRoomOffers} from './room-offers.js';
 import {attestHotelResult} from './evidence.js';
 import {assertMarriottPublicQuery, normalizeMarriottPublicPrices} from './normalize.js';
 import {errorClass, traceMarriott} from './search-trace.js';
@@ -237,10 +237,15 @@ class MarriottSearchRun {
             outcome = detail.rates.reason ?? 'rates';
             result.attempts.attempted++; result.attempts.noVerifiedPrice++; counted = true;
             const rates = detail.rates, cashRoom = rates.room;
-            const cashParsed = rates.reason === 'rates-unparsed' && cashRoom ? parseMarriottRoomOffers(cashRoom, this.q) : null;
+            // Live room cards (canonical card rows): expanded rates, else the card's from-price (a partial read, sampled).
+            const cards = cashRoom && isMarriottCardRows(cashRoom.rows) ? parseMarriottRoomCards(cashRoom, this.q) : null;
+            const cashParsed = cards ? (cards.status === 'parsed' && cards.quote === 'rates' ? cards : {status: 'unparsed' as const, reason: cards.status === 'parsed' ? 'from-price' : cards.reason})
+                : rates.reason === 'rates-unparsed' && cashRoom ? parseMarriottRoomOffers(cashRoom, this.q) : null;
             if (cashParsed?.status !== 'parsed') {
-                failure = 'rates-' + (cashParsed ? cashParsed.reason : rates.reason);
-                await sample(reached.tab, reached.landing?.document ?? reached.document, failure, ratesDeadline);
+                const label = 'rates-' + (cashParsed ? cashParsed.reason : rates.reason);
+                // A from-price still prices the stay: sampled, but no layout failure for the repeated-failure stop.
+                if (label !== 'rates-from-price') failure = label;
+                await sample(reached.tab, reached.landing?.document ?? reached.document, label, ratesDeadline);
             }
             if (request.roomPoints) {
                 // No direct points URL and no sampled points control: unverified; the room page is sampled for the next round.
