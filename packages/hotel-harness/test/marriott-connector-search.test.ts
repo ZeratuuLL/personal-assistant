@@ -190,3 +190,23 @@ test('live 2026-10-19: another header stay, nights count or a different hotel na
     const {result} = await run(t, liveSite({extra: `<div class="hotel-name">${jw.name}</div>`}), cash);
     assert.deepEqual(result.hotels[0]!.offers.map(offer => offer.cash?.total), [948, 805, undefined]);
 });
+test('live 2026-10-19: a room list rendered seconds after the header is waited for, then priced', async t => {
+    // Live: the header and stay rendered at once, the RateCardV2 room list over 6 s later (past the card read's own window).
+    const late = site([jw], href => href.includes('/search/availabilityCalendar.mi') ? {redirect: bareRooms}
+        : href === bareRooms ? {html: liveRoomsPage([]), setup: (page: Page) => setTimeout(() => {
+            page.win.document.querySelector('[data-testid="roomdetails"]')!.outerHTML = liveRoomsPage([cashRoom, otherRoom]).match(/<div data-testid="roomdetails">.*<\/div><\/main>$/)![0].replace(/<\/main>$/, '');
+            liveExpand(page, [cashRoom, otherRoom]);
+        }, 6500)} : null);
+    const {result} = await run(t, late, cash);
+    assert.deepEqual(result.hotels[0]!.offers.map(offer => offer.cash?.total), [948, 805, undefined]);
+});
+test('live 2026-10-19: RateCardV2 room cards named by h3.room-name price, the page hotel name proving the property', async t => {
+    const v2 = (rooms: RoomCard[]) => liveRoomsPage(rooms, {extra: `<h3 class="hotel-name mb-3">${jw.name}</h3>`}).replace(/<div class="room-container mb-3"><span class="t-font-s room-name">([^<]*)<\/span>/g, '<div class="sc-8ed08ba5-1 mb-4 drop-shadow false" data-testid="RateCardV2"><h3 class="standard room-name">$1</h3><a class="room-detail-link">Room Details</a>');
+    const router = site([jw], href => href.includes('/search/availabilityCalendar.mi') ? {redirect: bareRooms}
+        : href === bareRooms ? {html: v2([cashRoom, otherRoom]), setup: (page: Page) => {
+            for (const [index, button] of [...page.win.document.querySelectorAll('[data-testid="rate-button"]')].entries())
+                button.addEventListener('click', () => setTimeout(() => { button.textContent = 'Hide Rates'; button.closest('[data-testid="RateCardV2"]')!.querySelector('.rates')!.innerHTML = [cashRoom, otherRoom][index]!.segments.map(liveRows).join(''); }, 10));
+        }} : null);
+    const {result} = await run(t, router, cash);
+    assert.deepEqual(result.hotels[0]!.offers.map(offer => offer.cash?.total), [948, 805, undefined]);
+});

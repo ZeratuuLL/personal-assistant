@@ -6,7 +6,7 @@ import {observedRoute} from '../../browser-extension/src/hotel/connector/url-pol
 import type {HotelQuery, HotelResult} from '../src/types.js';
 import {validateHotelResult} from '../src/search.js';
 import {searchMarriottThroughConnector} from '../src/providers/marriott/connector-search.js';
-import {MarriottBrowser, MarriottBudgetStop, marriottCommandBudget, marriottCompletionRecords, marriottTiming, type DocumentHandle, type TabHandle} from '../src/providers/marriott/connector-browser.js';
+import {MarriottBrowser, MarriottBudgetStop, marriottCommandBudget, marriottCompletionRecords, marriottDetailTabs, marriottTiming, type DocumentHandle, type TabHandle} from '../src/providers/marriott/connector-browser.js';
 import {LocalHotelOperation} from '../src/connector/operation.js';
 import {HotelError} from '../src/errors.js';
 import {marriottRoomRates} from '../src/providers/marriott/connector-rooms.js';
@@ -263,7 +263,7 @@ test('a lagging page URL settles by observation only; the direct navigation is n
     assert.ok(f.site.calls.filter(call => call.method === 'url.observe').length > 4);
 });
 const ratesLink = (code: string) => `https://www.marriott.com/search/availabilityCalendar.mi?propertyCode=${code}&isSearch=true&currency=&showFullPrice=false`;
-test('live 2026-10-19: rateListMenu is never requested directly; each detail opens its card\'s own rates link, two at a time', async t => {
+test('live 2026-10-19: rateListMenu is never requested directly; each detail opens its card\'s own rates link, one at a time', async t => {
     // Live: a new tab straight on /reservation/rateListMenu.mi redirected to expiredSession.mi (the room
     // page is served only from within the search flow). Each property's detail now opens its results
     // card's own View Rates link in a new tab without a route; the site redirects it to the room page.
@@ -288,8 +288,8 @@ test('live 2026-10-19: rateListMenu is never requested directly; each detail ope
     const rooms = f.site.calls.filter(call => call.method === 'tab.create' && (call.params as {route?: string}).route === undefined).map(call => (call.params as {href: string}).href);
     assert.deepEqual(rooms, ['MIA001', 'MIA002', 'MIA003'].map(ratesLink));
     assert.ok(!f.site.calls.some(call => call.method === 'tab.navigate' || call.method === 'url.navigate'));
-    // Two property details at a time, never more.
-    assert.equal(peak, 2);
+    // One property detail at a time (the room page's state is session-side).
+    assert.equal(peak, marriottDetailTabs);
     assert.ok([...f.site.tabs.values()].every(tab => tab.closed));
 });
 test('a detail landing on expiredSession.mi stops all detail work at once and keeps the cash results', async t => {
