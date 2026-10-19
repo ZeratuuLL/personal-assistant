@@ -4,7 +4,6 @@ import {ConnectorError, randomHex} from '../../../../browser-extension/src/hotel
 import {ScanLedger} from '../../../../browser-extension/src/hotel/distance-scan.js';
 import {defaultHiltonMaxDistanceKm, emptyProfilePriceResult as emptyPriceResult, hiltonNativePriceReasons, hiltonNativeRoomReasons, hiltonNativeShopReasons, priceResponseLimit, profilePriceResultMatchesRequest as priceResultMatchesRequest, validHiltonNativePriceResult, validHiltonProfilePriceRequest as validHiltonPriceRequest, type HiltonProfilePriceRequest as HiltonPriceRequest, type HiltonProfilePriceResult as HiltonPriceResult} from '../../../../browser-extension/src/hotel/providers/hilton/protocol.js';
 import type {HiltonCatalog, HiltonCatalogFailureReason} from '../../../../browser-extension/src/hotel/providers/hilton/search-page.js';
-import {hiltonBookingURL} from '../../../../browser-extension/src/hotel/providers/hilton/search.js';
 import {HotelError} from '../../errors.js';
 import {validatePriceEvidence} from '../../result.js';
 import {distanceScanPolicies} from '../../sources.js';
@@ -15,6 +14,7 @@ import {parseCatalog} from './connector-catalog.js';
 import type {HiltonOperation} from './connector-observation.js';
 import {HiltonReleaseFailure, hiltonConnectorPrices, probePinnedDocument, releaseResult, type HiltonPricingTrace, type PinnedDocumentCheck} from './connector-pricing.js';
 import {hiltonResult, validateHiltonEvidence} from './normalize.js';
+import {hiltonBookingURL, hiltonReadDocuments, hiltonSearchURL} from './requests.js';
 import {assertHiltonQuerySupported, hiltonPriceFailureStep} from './search.js';
 
 export const hiltonSearchMethods = ['tab.create', 'tab.navigate', 'tab.state', 'tab.wait', 'tab.close', 'sdk.read', 'fetch.read', 'document.probe', 'private.release'] as const satisfies readonly Method[];
@@ -50,8 +50,14 @@ export function labelHiltonStop(error: unknown, location: HiltonStopLocation | u
     return step ? new HotelError(error.code, step) : error;
 }
 
-/** Per-hotel cap on the exact-document check after pricing. */
+/** Per-hotel cap on the exact-document check after pricing. Pricing leaves exactly this much of
+ * the search budget for it; the final account proof runs after this work, outside the budget. */
 const hotelReadyCapMs = 15000;
+/** A property starts (and a fresh-document retry runs) only with room for its exact-document check
+ * plus 1.5x the slowest property this search has seen, and never less than one 20 s page step. */
+const hotelMinimumMs = 20000;
+/** Rooms-configuration poll pause: page-local reads only, no provider request. */
+const roomsConfigurationPollMs = 250;
 const catalogError = (code: string): {status: HiltonCatalog['status']; failure: HiltonCatalogFailureReason} =>
     code === 'network-error' ? {status: 'network-error', failure: 'request-failed'} : code === 'access-denied' ? {status: 'access-denied', failure: 'http-response'} : code === 'rate-limited' ? {status: 'rate-limited', failure: 'http-response'} :
     code === 'unauthorized-endpoint' ? {status: 'site-changed', failure: 'environment-contract'} : code === 'oversized' || code === 'redirect-refused' ? {status: 'site-changed', failure: 'response-contract'} :
@@ -81,7 +87,7 @@ export async function searchHiltonPrices(operation: HiltonOperation, req: Hilton
     op.signal.addEventListener('abort', stopped, {once: true});
     try {
         phase = 'catalog';
-        const searchURL = 'https://www.hilton.com/en/search/?query=' + encodeURIComponent(req.query.destination);
+        const searchURL = hiltonSearchURL(req.query.destination);
         const created = await tabCreate(op, 'hilton.search', searchURL);
         tab = created.tab;
         const ready = await tabReady(op, tab, 'interactive');
@@ -101,7 +107,7 @@ export async function searchHiltonPrices(operation: HiltonOperation, req: Hilton
         let catalogResult: Parameters<typeof releaseResult>[1] | undefined;
         try {
             progress = 'fetch-sent';
-            const observation = await op.call('fetch.read', {document: ready.document, endpoint: 'hilton.catalog', input: {address: req.query.destination, language: 'en', placeId: null, queryLimit: 150}, salt});
+            const observation = await op.call('fetch.read', {document: ready.document, endpoint: 'hilton.catalog', query: hiltonReadDocuments['hilton.catalog'], input: {address: req.query.destination, language: 'en', placeId: null, queryLimit: 150}, salt});
             catalogResult = observation.result;
             progress = 'response-received';
             catalog = parseCatalog(observation, req.query.destination);
@@ -123,10 +129,13 @@ export async function searchHiltonPrices(operation: HiltonOperation, req: Hilton
             const selected = candidates.filter(h => h.distanceKm !== null && h.distanceKm <= req.maxDistanceKm).sort((a, b) => a.distanceKm! - b.distanceKm! || a.code.localeCompare(b.code));
             result.scan.catalog = {hotels: catalog.hotels.length, matching: candidates.length, withinDistance: selected.length, distanceUnknown: candidates.filter(h => h.distanceKm === null).length, extent: 'provider-defined', stopReason: 'completed'};
             const ledger = new ScanLedger();
+            let slowestHotelMs = 0;
+            const roomFor = () => within() >= hotelReadyCapMs + Math.max(hotelMinimumMs, Math.ceil(slowestHotelMs * 1.5));
             for (let hotelIndex = 0; hotelIndex < selected.length; hotelIndex++) {
                 const hotel = selected[hotelIndex]!;
                 hotelNumber = hotelIndex + 1; retries = 0; delete trace.at; delete trace.code; delete trace.seen; settled = '';
-                if (within() < 45000) { result.status = 'partial'; result.scan.attempts = ledger.coverage('time-budget'); break; }
+                if (!roomFor()) { result.status = 'partial'; result.scan.attempts = ledger.coverage('time-budget'); break; }
+                const hotelStarted = Date.now();
                 // B3-H: valid prices are kept on exact-document evidence (a bounded ready/same probe of the
                 // priced document), whatever Chrome reports about loading. A replaced document gets the one
                 // existing fresh-document retry, which discards that attempt's prices.
@@ -153,13 +162,13 @@ export async function searchHiltonPrices(operation: HiltonOperation, req: Hilton
                             await releaseResult(op, config.result);
                             if (Date.now() > end) throw new ConnectorError('timeout');
                             if (pricing) break;
-                            await pause(Math.min(750, end - Date.now()), op.signal);
+                            await pause(Math.min(roomsConfigurationPollMs, end - Date.now()), op.signal);
                         }
                         left(1);
                     } catch (error) { trace.at = 'rooms-configuration'; trace.code = error instanceof ConnectorError ? error.code : 'internal-error'; throw error; }
                     at = undefined;
                     const {destination: _destination, ...query} = req.query;
-                    const prices = await hiltonConnectorPrices(op, page.document, salt, {...query, ctyhocn: hotel.code, timeoutMs: left(Math.max(1, within() - 25000))}, trace, {tab: tab!, pause, spent: previous?.prices.requestCount});
+                    const prices = await hiltonConnectorPrices(op, page.document, salt, {...query, ctyhocn: hotel.code, timeoutMs: left(Math.max(1, within() - hotelReadyCapMs))}, trace, {tab: tab!, pause, spent: previous?.prices.requestCount});
                     let check: PinnedDocumentCheck;
                     at = 'state';
                     try {
@@ -178,12 +187,15 @@ export async function searchHiltonPrices(operation: HiltonOperation, req: Hilton
                     return {page: page as Attempt['page'], prices, check};
                 };
                 let attempt = await priceOnce();
+                // The attempt just made counts toward the room a retry needs.
+                slowestHotelMs = Math.max(slowestHotelMs, Date.now() - hotelStarted);
                 if (!attempt.check.ok) {
                     retries = 1;
                     // The retry needs the same budget as a new property; without it the run fails closed here.
-                    if (within() >= 45000) { delete trace.at; delete trace.code; delete trace.seen; attempt = await priceOnce(attempt); }
+                    if (roomFor()) { delete trace.at; delete trace.code; delete trace.seen; attempt = await priceOnce(attempt); }
                 }
                 const {prices, check} = attempt;
+                slowestHotelMs = Math.max(slowestHotelMs, Date.now() - hotelStarted);
                 if (check.state && (!check.state.document || ['document-changed', 'unauthorized-origin'].includes(trace.code ?? ''))) settled = `-after-${check.state.ready}-${check.state.route ? 'route' : 'no-route'}`;
                 if (!check.ok) { trace.at = check.reason === 'different' ? 'document-different' : 'document-absent'; delete trace.code; throw new ConnectorError('document-changed'); }
                 if (!validHiltonNativePriceResult(prices)) { trace.at = 'result'; delete trace.code; throw new ConnectorError('document-changed'); }
