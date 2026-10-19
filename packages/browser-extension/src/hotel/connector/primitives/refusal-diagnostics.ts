@@ -17,7 +17,7 @@ import {PrimitiveError} from './common.js';
 
 export const refusalBranches = ['contract', 'public-root', 'authority', 'refresh-no-url', 'refresh-pending', 'rebase-inequivalent', 'private-input', 'scope-alternates',
     'slot-pending', 'slot-scope', 'slot-expired', 'slot-uses', 'slot-document-probe', 'slot-route',
-    'selection-missing', 'selection-malformed', 'selection-changed', 'selection-expired', 'capture-reply', 'capture-rebase'] as const;
+    'selection-missing', 'selection-malformed', 'selection-changed', 'selection-expired', 'capture-reply', 'capture-rebase', 'navigate-source'] as const;
 export type RefusalBranch = typeof refusalBranches[number];
 export const slotAgeBuckets = ['<1s', '<10s', '<60s', '<240s', '>=240s'] as const;
 const flags = ['selectionPresent', 'hrefChangedSinceSlot', 'sameDocumentProbe', 'routeEquivalent', 'tabUrlRebased', 'visiblePending', 'handleReadyInteractive'] as const;
@@ -74,8 +74,8 @@ export class AttachmentTimer {
 
 const details = new WeakMap<object, RefusalDetail>();
 /** A PrimitiveError carrying its refusal branch for the recorder. `exported` (2.7.1) is the
- * separate closed diagnostic that crosses the wire; only executor.ts `rebase()` supplies it,
- * at its failed equivalence check. The recorder never reads it. */
+ * separate closed diagnostic that crosses the wire; only executor.ts `rebase()` (and the
+ * url.navigate source check) supplies it, at a failed same-document check. The recorder never reads it. */
 export function refuse(code: ErrorCode, detail: RefusalDetail, exported?: RefusalDiagnostic): PrimitiveError {
     const error = new PrimitiveError(code, exported); details.set(error, detail); return error;
 }

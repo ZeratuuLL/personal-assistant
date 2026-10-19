@@ -137,7 +137,10 @@ test('R2 numbered fragment pin preservation requires the same Chrome document an
     f.win.history.replaceState(null, '', href + '#/1/'); f.replaceDocument();
     await assert.rejects(f.execute('url.compare', {document, url:observed.url, recipe:'marriott.results-presentation'}), (e:any) => e.code === 'document-changed');
     const g = primitiveFixture({href}); t.after(g.close); const gd = await g.pin();
+    // A duplicated registered key and fragment on the same route path continue; leaving the path refuses.
     g.win.history.replaceState(null, '', href + '&fromDate=x#/1/');
+    assert.ok(await g.execute('document.probe', {document:gd, facts:['document.ready']}));
+    g.win.history.replaceState(null, '', '/search/other.mi');
     await assert.rejects(g.execute('document.probe', {document:gd, facts:['document.ready']}), (e:any) => e.code === 'document-changed');
 });
 

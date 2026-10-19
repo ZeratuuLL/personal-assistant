@@ -151,7 +151,7 @@ test('B2-P recorder: a Hilton pricing fetch on a lagging page records selection-
     valueFree(seen);
 });
 
-test('2.7.1 composed runtime: both comparison-rejection paths carry the original class and pair facts across the real transport; no other site or provider does', async t => {
+test('2.7.1 composed runtime: both comparison-rejection paths carry the original class and pair facts across the real transport; every rebase refusal carries only the channel facts elsewhere', async t => {
     const seen = records(t);
     // New client <-> new connector: the client's hello opts in (minor-1 range; the connector still advertises 1.0).
     const {open} = await runtimeFixture(t, undefined, {...allCapabilitiesHello(), protocols: [{major: 1, minMinor: 0, maxMinor: refusalDiagnosticMinor}]});
@@ -159,7 +159,9 @@ test('2.7.1 composed runtime: both comparison-rejection paths carry the original
     const {ihgErrorDisplay} = await import('../../hotel-harness/src/providers/ihg/errors.js');
     const failure = (work: Promise<unknown>) => work.then(() => assert.fail('expected a refusal'), (error: any) => error);
     const config = `window.APIGEE_ENDPOINT='https://apis.ihg.com/'; window.APIGEE_APIKEY_VALUE='private-api-key'; window.IHG_Page={Data:{brand:'6c',language:'en',country:'us',locale:'en_US'}};`;
-    const addition = {refusalClass: 'path', addedUnregisteredOnly: false, registeredSame: false};
+    // Every rebase refusal also carries the value-free channel facts (origin/path/route/fragment/key names).
+    const moved = (routeBefore: string) => ({originSame: true, pathSame: false, routeBefore, routeAfter: 'none', fragmentBefore: false, fragmentAfter: false, keysAdded: [], keysRemoved: [], keysAddedCount: 0, keysRemovedCount: 0});
+    const addition = {refusalClass: 'path', addedUnregisteredOnly: false, registeredSame: false, channel: moved('ihg.search')};
     // Refresh (rebase-inequivalent): the page moves off its route and Chrome reports it.
     const refreshed = await open('ihg', 'ihg.search', results);
     refreshed.rewrite(resultsMoved, true);
@@ -186,11 +188,11 @@ test('2.7.1 composed runtime: both comparison-rejection paths carry the original
     const probed = await open('ihg', 'ihg.search', results);
     probed.rewrite(resultsMoved, true);
     const third = await failure(probed.call('document.probe', {facts: ['document.ready']}));
-    assert.equal(third.code, 'document-changed'); assert.equal(third.diagnostic, undefined);
+    assert.equal(third.code, 'document-changed'); assert.deepEqual(third.diagnostic, {channel: moved('ihg.search')});
     const hilton = await open('hilton', 'hilton.rooms', rooms);
     hilton.rewrite(roomsMoved, true);
     const fourth = await failure(hilton.call('fetch.read', {endpoint: 'hilton.catalog', input: catalog, salt}));
-    assert.equal(fourth.code, 'document-changed'); assert.equal(fourth.diagnostic, undefined);
+    assert.equal(fourth.code, 'document-changed'); assert.deepEqual(fourth.diagnostic, {channel: moved('hilton.rooms')});
     assert.equal(seen.at(-1)!.refusalClass, 'path', 'the worker-local class is unchanged');
     for (const error of [first, second, third, fourth]) assert.doesNotMatch(JSON.stringify({...error, message: error.message}), /https?:|Tampa|qSrt|sBR|private-api-key/);
     valueFree(seen);

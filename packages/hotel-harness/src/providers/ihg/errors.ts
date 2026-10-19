@@ -20,7 +20,9 @@ const any=(values:readonly string[])=>'(?:'+values.join('|')+')';
 // original refusal's class and pair facts, in exactly one of two positions: after that
 // classification, or directly after -code-document-changed.
 const refusalClass='-class-'+any(urlRefusalClasses)+'-added-only-'+any(['yes','no','unknown'])+'-registered-'+any(['same','not-established','unknown']);
-const searchSuffix=new RegExp('^(?:-at-'+any(Object.keys(methods).map(method=>method.replace('.','-')))+')?(?:-code-'+any(errorCodes)+'|-code-document-changed(?:-url-'+any(['equal','equivalent','different'])+'-tab-'+any(['same','absent','other'])+')?(?:'+refusalClass+')?)$');
+// Then the connector's value-free channel facts (connector/reload.ts refusalChannelText).
+const channelFacts='-channel-origin-same-(?:yes|no)_path-same-(?:yes|no)_route-[a-z0-9.-]+>[a-z0-9.-]+_fragment-(?:yes|no)>(?:yes|no)_added-[A-Za-z0-9_.+-]+-n[0-9]+_removed-[A-Za-z0-9_.+-]+-n[0-9]+';
+const searchSuffix=new RegExp('^(?:-at-'+any(Object.keys(methods).map(method=>method.replace('.','-')))+')?(?:-code-'+any(errorCodes)+'|-code-document-changed(?:-url-'+any(['equal','equivalent','different'])+'-tab-'+any(['same','absent','other'])+')?(?:'+refusalClass+')?(?:'+channelFacts+')?)$');
 // Results acquisition refusals (B3-I): one fixed, value-free exit label after the
 // results-navigation stage. Closed vocabulary; the window-end exits name the last sample.
 const lastSamples=['none','absent','root','route','observed','timeout','document-changed','document-changed-absent','document-changed-same'];
@@ -32,7 +34,7 @@ const continuityExit=new RegExp('^-exit-continuity-(?:'+any(['late','compare-dif
 export function ihgErrorDisplay(step:string|undefined):string[]{
  if(step==='ihg-host-timeout')return ['Browser connection: request timed out; search stage unavailable.'];
  if(step==='ihg-host-cancelled')return ['Browser connection: request cancelled; search stage unavailable.'];
- if(!step||step.length>512)return [];
+ if(!step||step.length>2048)return [];
  const matches:string[][]=[];
  for(const phase of ihgPricePhases){
   const prefix='ihg-'+phase;

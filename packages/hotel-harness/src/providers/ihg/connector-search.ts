@@ -7,7 +7,7 @@ import {emptyIhgProfilePriceResult as emptyIhgPriceResult, fallbackIhgPriceRewar
 import {validIhgOffersPageResult, type IhgOffersPageResult} from '../../../../browser-extension/src/hotel/providers/ihg/search-page.js';
 import {defaultIhgMaxDistanceKm} from '../../request.js';
 import {HotelError} from '../../errors.js';
-import {inPlaceRefusal, reloadResultsOnce} from '../../connector/reload.js';
+import {inPlaceRefusal, refusalChannelText, reloadResultsOnce} from '../../connector/reload.js';
 import {validatePriceEvidence} from '../../result.js';
 import type {HotelQuery, HotelResult, SearchCriteria} from '../../types.js';
 import {delay, tabCreate, tabReady} from './connector-account.js';
@@ -433,7 +433,7 @@ export async function searchIhgPrices(operation: IhgOperation, request: IhgPrice
         // included) leaves the step and the cleanup exactly as they were.
         // 2.7.1: the original refusal's own class follows those samples, or directly follows
         // -code-document-changed when they were skipped. It costs no read.
-        const original = suffix.endsWith('-code-document-changed') ? ihgRefusalSuffix(refusal) : '';
+        const channel = refusalChannelText(refusal), original = suffix.endsWith('-code-document-changed') ? ihgRefusalSuffix(refusal) + (channel ? '-channel-' + channel : '') : '';
         if (classify && pinned && tab && suffix.endsWith('-code-document-changed') && !op.signal.aborted) {
             try {
                 const end = Date.now() + Math.min(diagnosticBudgetMs, op.remaining() - cleanupReserveMs), left = () => end - Date.now();

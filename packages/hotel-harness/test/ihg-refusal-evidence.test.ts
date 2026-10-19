@@ -82,11 +82,10 @@ function displayed(error: ConnectorError, step: string) {
     return full;
 }
 const evidence = (cls: string, added: string, registered: string) => '-class-' + cls + '-added-only-' + added + '-registered-' + registered;
-const opaque = results + '&x=a&x=b', pm = results + '&setPMCookies=true', missing = results.replace('&qChld=0', '');
+const opaque = results + '&x=a&x=b', pm = results + '&setPMCookies=true', missing = results.replace('&qChld=0', ''), moved = results.replace('/hotel-search?', '/hotel-search-other?');
 const rows: [string, string, string, string, string, string][] = [
-    // label, before, after, class, added-only, registered. Each leaves the registered route (the observed parser refuses it).
-    ['duplicated registered key', results, results + '&qRms=1', 'changed-value', 'no', 'not-established'],
-    ['invalid presentation with unchanged stay', results, results + '&y=1&setPMCookies=false', 'added-key', 'no', 'not-established'],
+    // label, before, after, class, added-only, registered. Each leaves the route's path or the generic bounds.
+    ['another path', results, moved, 'path', 'no', 'not-established'],
     ['malformed', results, results + '&y=%FF', 'malformed', 'no', 'not-established'],
     ['oversized', results, results + '&y=' + 'a'.repeat(8192), 'malformed', 'no', 'not-established'],
 ];
@@ -101,6 +100,8 @@ const accepted: [string, string, string][] = [
     ['a value added to a present key', opaque, opaque + '&x=c'], ['reordered opaque duplicates', opaque, opaque.replace('x=a&x=b', 'x=b&x=a')],
     ['duplicated opaque key added to a present key', opaque, opaque + '&x=a'], ['removal of setPMCookies=true alone', pm, results],
     ['removal of setPMCookies=true plus an opaque addition', pm, results + '&y=1'], ['missing required stay key after', results, missing + '&y=1'],
+    // Query keys/values and fragments do not matter for continuity (path + generic bounds only).
+    ['duplicated registered key', results, results + '&qRms=1'], ['invalid presentation with unchanged stay', results, results + '&y=1&setPMCookies=false'], ['a fragment', results, results + '#top'],
 ];
 test('composed: an IHG results page that rewrites its query in place on the registered route keeps its binding and the read continues', async t => {
     for (const [label, before, after] of accepted) {
@@ -127,15 +128,16 @@ test('2.7.1 composed refresh path (rebase-inequivalent): every reviewed case cro
             // The frame itself carries only the code and the closed fields.
             const frame = JSON.parse(page.frames.at(-1)!);
             assert.deepEqual(Object.keys(frame.error).sort(), ['code', 'diagnostic']);
-            assert.ok(Object.keys(frame.error.diagnostic).every(key => ['refusalClass', 'addedUnregisteredOnly', 'registeredSame'].includes(key)));
-            assert.doesNotMatch(page.frames.at(-1)!, /https?:|Miami|qDest|"x"|"y"|private-api-key/);
+            assert.ok(Object.keys(frame.error.diagnostic).every(key => ['refusalClass', 'addedUnregisteredOnly', 'registeredSame', 'channel'].includes(key)));
+            assert.equal(frame.error.diagnostic.channel.routeBefore, 'ihg.search', label);
+            // Channel facts may name query keys (never values).
+            assert.doesNotMatch(page.frames.at(-1)!, /https?:|Miami|qDest|%FF|aaaa|private-api-key/);
         });
     }
 });
 
 test('2.7.1 composed post-capture path (capture-rebase): the rejected pair is the pinned href and the page href after the read', async t => {
-    for (const [label, after, cls, added, registered] of [['duplicated registered key', results + '&qRms=1', 'changed-value', 'no', 'not-established'],
-        ['invalid presentation with unchanged stay', results + '&y=1&setPMCookies=false', 'added-key', 'no', 'not-established']] as const) {
+    for (const [label, after, cls, added, registered] of [['another path', moved, 'path', 'no', 'not-established']] as const) {
         await t.test(label, async t => {
             const before = label.startsWith('removal') ? pm : results;
             const page = await composed(t, before);
@@ -184,11 +186,13 @@ test('2.7.1 composed: refusals that are not the failed comparison of an actual p
     });
     await t.test('the same rejected pair on a method that is not a registered results read', async t => {
         const page = await composed(t, results);
-        page.rewrite(results + '&qRms=1');
+        page.rewrite(moved);
         const error = await page.probe();
         assert.equal(error.code, 'document-changed');
-        // The worker still records its local class; nothing crosses the wire for this method.
-        none(error, 'ihg-property-projection-at-document-probe-code-document-changed', page.branch(), 'rebase-inequivalent');
+        // The worker still records its local class; only the value-free channel facts cross the wire for this method.
+        assert.equal(page.branch(), 'rebase-inequivalent');
+        assert.deepEqual(error.diagnostic, {channel: {originSame: true, pathSame: false, routeBefore: 'ihg.search', routeAfter: 'none', fragmentBefore: false, fragmentAfter: false, keysAdded: [], keysRemoved: [], keysAddedCount: 0, keysRemovedCount: 0}});
+        assert.equal(displayed(error, 'ihg-property-projection-at-document-probe-code-document-changed'), 'ihg-property-projection-at-document-probe-code-document-changed', 'no class suffix');
     });
 });
 

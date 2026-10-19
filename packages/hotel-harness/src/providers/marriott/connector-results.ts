@@ -3,7 +3,7 @@ import {marriottManagedValues, normalizeMarriottPlace, type MarriottPublicQuery}
 import {ConnectorError} from '../../connector/client.js';
 import {actionId, normalizeText, type DocumentHandle, type MarriottBrowser, type NodeHandle, type Rows, type TabHandle} from './connector-browser.js';
 import {errorClass, traceMarriott} from './search-trace.js';
-import {inPlaceRefusal, reloadResultsOnce} from '../../connector/reload.js';
+import {inPlaceRefusal, refusalChannelText, reloadResultsOnce} from '../../connector/reload.js';
 import {pageStepMs} from '../../connector/page-budget.js';
 
 /** Port of 0.3 `results-page.ts` collect/prepare and the tab adapter's
@@ -174,16 +174,16 @@ async function readResults(b: MarriottBrowser, tab: TabHandle, document: Documen
         // ready replacement; all old-document evidence is discarded.
         const replaceable = short;
         let polls = 0;
-        const shellDone = (outcome: string) => traceMarriott({step: 'shell-wait', outcome, name: short && !restored ? 'short' : 'ordinary', unmet: destinationHint ? (rateHint ? 'none' : 'rate-hint') : rateHint ? 'destination-hint' : 'both-hints', polls, ms: Date.now() - started});
+        const shellDone = (outcome: string, refusal?: unknown) => traceMarriott({step: 'shell-wait', outcome, name: short && !restored ? 'short' : 'ordinary', unmet: destinationHint ? (rateHint ? 'none' : 'rate-hint') : rateHint ? 'destination-hint' : 'both-hints', polls, ms: Date.now() - started, ...refusal ? {channel: refusalChannelText(refusal)} : {}});
         while (Date.now() < cutoff) {
             polls++;
             await b.pause(Math.min(b.timing.hintPollMs, Math.max(1, cutoff - Date.now())));
             let facts;
             try { facts = (await b.call('document.probe', {document, facts: ['marriott.destination-hint', 'marriott.rate-hint']})).facts; }
             catch (error) {
-                if (!replaceable || !(error instanceof ConnectorError) || !['document-changed', 'stale-handle'].includes(error.code)) { shellDone('error'); throw error; }
+                if (!replaceable || !(error instanceof ConnectorError) || !['document-changed', 'stale-handle'].includes(error.code)) { shellDone('error', error); throw error; }
                 const replacement = await adoptReplacement(b, tab, document, q, o.label, Math.min(deadline, Date.now() + b.timing.navigationMs));
-                shellDone(replacement ? 'replacement' : 'replacement-refused');
+                shellDone(replacement ? 'replacement' : 'replacement-refused', error);
                 if (!replacement) {
                     // Live: no replacement appears because the refused document is the same one, its URL
                     // rewritten in place (connector/reload.ts). One reload at the direct results URL of

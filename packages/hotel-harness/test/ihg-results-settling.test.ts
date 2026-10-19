@@ -27,8 +27,8 @@ const directional = (href: string) => href + '&setPMCookies=true';
 const unregistered = (href: string) => href + '&qSrt=sBR';
 // 2.7.2: an unregistered addition alone is equivalent for the worker; with a changed stay key it is not.
 const changedStay = (href: string) => href.replace('qAdlt=2', 'qAdlt=1') + '&qSrt=sBR';
-// Off the registered route: the observed parser refuses an invalid presentation value, so the connector refuses it.
-const offRoute = (href: string) => href + '&setPMCookies=false';
+// Off the registered route: another path (query keys and values do not matter for continuity).
+const offRoute = (href: string) => href.replace('/hotel-search?', '/hotel-search-other?');
 type Hook = (method: string, params: any, options: any, op: Chrome) => Promise<unknown> | unknown;
 const codeOf = (error: unknown) => error instanceof ConnectorError ? error.code : 'internal-error';
 
@@ -509,7 +509,7 @@ test('ihg-rewrite-1: a results read refused document-changed names its cause, va
         return error.step!;
     };
     // 2.7.1: the worker's refresh rejected the pinned/Chrome pair; its class and facts follow.
-    const step = (cause: string) => new RegExp('^ihg-property-projection(?:-at-sdk-read)?-code-document-changed-url-' + cause + '-class-added-key-added-only-no-registered-not-established$');
+    const step = (cause: string) => new RegExp('^ihg-property-projection(?:-at-sdk-read)?-code-document-changed-url-' + cause + '-class-path-added-only-no-registered-not-established-channel-origin-same-yes_path-same-no_route-ihg\\.search>none_fragment-no>no_added-none-n0_removed-none-n0$');
     // The page rewrote its own URL non-equivalently (an unregistered key and a changed stay key) and Chrome reports it.
     assert.match(await classified((page, op) => { op.rewrite(page, offRoute); op.publish(page); }), step('different-tab-absent'));
     // The page did not move; Chrome reports another URL (its side moved: a URL the page does not show).

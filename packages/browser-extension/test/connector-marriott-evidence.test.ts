@@ -158,15 +158,15 @@ test('R2 Marriott hints retain source private-context exclusions and exact contr
     }
 });
 
-test('R2 Marriott mid-read in-place rewrites on the same route keep the read; malformed or foreign fragments refuse',async()=>{
+test('R2 Marriott mid-read in-place rewrites on the same route path keep the read; malformed encoding refuses',async()=>{
     for(const suffix of ['&view=list#/0/','&deviceType=desktop-web#/234/','&view=grid','&opaque=changed','#/0','&view=list&view=list','&fromDate=11%2F23%2F2026','&view=%ZZ']){
         const f=fixture();try{
             const document=await f.pin(),walk=f.win.document.createTreeWalker.bind(f.win.document);let changed=false;
             f.win.document.createTreeWalker=((...args:any[])=>{const walker=(walk as any)(...args),next=walker.nextNode.bind(walker);walker.nextNode=()=>{if(!changed){changed=true;f.win.history.replaceState(null,'',f.win.location.href+suffix);}return next()};return walker}) as typeof walk;
             const read=f.execute('document.probe',{document,facts:['marriott.destination-hint','marriott.rate-hint']});
-            // An unregistered key's in-place change keeps the read; a duplicated or foreign presentation
-            // value, an unregistered fragment or malformed encoding is not the registered route.
-            if(['&view=list#/0/','&deviceType=desktop-web#/234/','&opaque=changed'].includes(suffix))assert.ok((await read).facts.every((fact:any)=>fact.value==='true'),suffix);
+            // Continuity is origin + route path + generic bounds: query keys/values and fragments do not
+            // matter (the harness verifies the stay); only malformed encoding refuses.
+            if(suffix!=='&view=%ZZ')assert.ok((await read).facts.every((fact:any)=>fact.value==='true'),suffix);
             else await assert.rejects(read,(e:any)=>e.code==='document-changed',suffix);
         }finally{f.close();}
     }

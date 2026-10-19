@@ -118,28 +118,15 @@ export function hotelDocumentCore(request: DocumentRequest, afterFocus: boolean,
         if (!continuity) return false;
         const d = continuity;
         try {
-            const publicText = (v: string) => v.length <= 512 && !/[\x00-\x1f\x7f]/.test(v) && !/[<>]|\bbearer\s|(?:api[_-]?key|access[_-]?token|refresh[_-]?token|secret|authorization|password|passcode|credential|username)\s*[:=]/i.test(v)
-                && v.split('@').every((piece, i, pieces) => i === 0 || !(/[A-Za-z0-9.+_-]$/.test(pieces[i - 1]!) && /^[A-Za-z0-9.-]+\.[A-Za-z]{2,}/.test(piece)));
+            // Generic bounds, same origin and the route's path only: the page may rewrite its own
+            // query and fragment in place; the harness verifies the stay.
             const parse = (raw: string) => {
                 if (typeof raw !== 'string' || !raw || raw.length > 8192 || /[\x00-\x20\x7f]/.test(raw)) throw 0;
-                decodeURIComponent(raw); const u = new URL(raw), hash = raw.indexOf('#');
-                if (u.origin !== d.origin || u.pathname !== d.path || u.username || u.password || hash >= 0 && !(d.numberedFragment && /^#\/[0-9]+\/$/.test(raw.slice(hash)))) throw 0;
-                const query = raw.split('#', 1)[0]!.split('?').slice(1).join('?'), parts = query ? query.split('&') : [];
-                if (parts.length > 128) throw 0;
-                const values: [string, string[]][] = [];
-                for (const part of parts) {
-                    const at = part.indexOf('='), decode = (v: string) => decodeURIComponent(v.replace(/\+/g, ' '));
-                    const key = decode(at < 0 ? part : part.slice(0, at)), value = decode(at < 0 ? '' : part.slice(at + 1));
-                    const fixed = d.presentation.find(([name]) => name === key);
-                    let entry = values.find(([name]) => name === key);
-                    if (d.query.includes(key) || fixed) { if (entry || !publicText(value) || fixed && fixed[1] !== value) throw 0; }
-                    else if (d.registeredOnly) throw 0;
-                    if (!entry) values.push(entry = [key, []]);
-                    entry[1].push(value);
-                }
-                return values;
+                decodeURIComponent(raw); const u = new URL(raw);
+                if (u.origin !== d.origin || u.pathname !== d.path || u.username || u.password) throw 0;
+                const query = raw.split('#', 1)[0]!.split('?').slice(1).join('?');
+                if (query && query.split('&').length > 128) throw 0;
             };
-            // Same origin and route path is enough: the page may rewrite its own query in place.
             parse(before); parse(after);
             return true;
         } catch { return false; }

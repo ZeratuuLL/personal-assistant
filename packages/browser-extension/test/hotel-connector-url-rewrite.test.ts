@@ -14,6 +14,8 @@ import {transportConfigurationFile} from '../src/hotel/connector/runtime/configu
 import {equivalentObservedUrls, parseObservedUrl, urlComparisonRecipes, urlRefusalClass, urlRefusalClasses, urlRefusalFactRoutes, urlRefusalFacts} from '../src/hotel/connector/url-policy.js';
 import {routeAllowed} from '../src/hotel/connector/security-registry.js';
 import {HotelConnectorClient} from '../../hotel-harness/src/connector/client.js';
+import {refusalDiagnosticMinor} from '../src/hotel/connector/contract.js';
+import {refusalChannelText} from '../../hotel-harness/src/connector/reload.js';
 
 const rooms = 'https://www.hilton.com/en/book/reservation/rooms/?ctyhocn=TPAHHHX&arrivalDate=2026-11-04&departureDate=2026-11-06&room1NumAdults=2&displayCurrency=USD';
 const results = 'https://www.ihg.com/hotels/us/en/find-hotels/hotel-search?qDest=Tampa%2C%20FL&qCiD=4&qCoD=6&qCiMy=102026&qCoMy=102026&qAdlt=2&qRms=1&qChld=0&qRtP=6CBARC';
@@ -179,7 +181,7 @@ test('2.7.1: the two pair facts of a rejected IHG results pair; unknown outside 
 const build = 'c'.repeat(64);
 const pages = (url: string) => /^https:\/\/www\.(hilton|ihg|marriott)\.com\//.test(url) ? '<main><h1>Results</h1></main>' : undefined;
 
-async function runtimeFixture(t: TestContext) {
+async function runtimeFixture(t: TestContext, hello: ReturnType<typeof allCapabilitiesHello> = allCapabilitiesHello()) {
     const root = await connectionRoot(build);
     const chrome = chromeMock({extensionId: root.connection.extensionId, pages});
     Object.assign(chrome.local, root.storage);
@@ -193,7 +195,7 @@ async function runtimeFixture(t: TestContext) {
         chrome.dispose(); root.cleanup();
     });
     assert.equal(await runtime.activate(), true);
-    const client = await HotelConnectorClient.connect({enabled: true, root: root.root, hello: allCapabilitiesHello(), admissionMs: 8000});
+    const client = await HotelConnectorClient.connect({enabled: true, root: root.root, hello, admissionMs: 8000});
     clients.push(client);
     /** One owned, pinned provider page. `rewrite` is the page's own history.replaceState, which Chrome reports as the tab URL. */
     const open = async (provider: 'hilton' | 'ihg' | 'marriott', route: 'hilton.rooms' | 'ihg.search' | 'marriott.search', href: string) => {
@@ -228,7 +230,14 @@ test('B4 composed: a Hilton rooms page that rewrites its query in place keeps it
     await assert.rejects(client.call(page.reference, 'tab.create', {route: 'hilton.rooms', href: rooms + '&flow=rooms', intentId: randomHex()}), {code: 'unauthorized-origin'});
     page.rewrite(set(rooms, 'displayCurrency', 'EUR'));
     assert.equal((await page.probe()).facts[0]!.value, 'complete', 'a changed stay value on the same route keeps the document');
-    for (const bad of [reversed(rooms) + '&flow=rooms', reversed(rooms) + '&placeId=private-canary', rooms.replace('/rooms/', '/payment/'), rooms + '&ctyhocn=TPAHHHX']) {
+    // Query keys/values and fragments no longer matter for continuity; only the path (or origin/bounds) does.
+    for (const ok of [reversed(rooms) + '&flow=rooms', reversed(rooms) + '&placeId=private-canary', rooms + '&ctyhocn=TPAHHHX', rooms + '#top']) {
+        const fresh = await open('hilton', 'hilton.rooms', rooms);
+        fresh.rewrite(ok);
+        assert.equal((await fresh.probe()).facts[0]!.value, 'complete', ok);
+        await fresh.close();
+    }
+    for (const bad of [rooms.replace('/rooms/', '/payment/'), rooms.replace('USD', 'US%FF')]) {
         const fresh = await open('hilton', 'hilton.rooms', rooms);
         fresh.rewrite(reversed(rooms));
         await fresh.probe();
@@ -288,6 +297,31 @@ test('live regression: IHG results and a Marriott results shell rewrite their ow
     marriott.rewrite(searchURL.replace('findHotels.mi', 'findHotels2.mi'));
     await assert.rejects(marriott.probe(), (e: any) => ['document-changed', 'unauthorized-origin'].includes(e.code));
     for (const p of [ihg, marriott]) await p.close();
+});
+
+test('live regression: a Marriott results shell rewrite that adds a fragment and changes a fixed presentation value keeps the document; leaving the path refuses with value-free channel facts', async t => {
+    const {client, open} = await runtimeFixture(t, {...allCapabilitiesHello(), protocols: [{major: 1, minMinor: 0, maxMinor: refusalDiagnosticMinor}]});
+    const marriott = await open('marriott', 'marriott.search', searchURL);
+    const here = await client.call(marriott.reference, 'url.observe', {document: marriott.document, source: 'current-document'});
+    // Neither URL passes parseObservedUrl (unregistered fragment, view=grid is not the registered view=list).
+    const shell = searchURL + '&view=grid&opaque=1#results';
+    assert.equal(parseObservedUrl('marriott.search', shell), null);
+    marriott.rewrite(shell);
+    assert.equal((await marriott.probe()).facts[0]!.value, 'complete');
+    assert.equal((await client.call(marriott.reference, 'tab.state', {tab: marriott.tab})).document?.id, marriott.document.id);
+    assert.equal((await client.call(marriott.reference, 'url.compare', {document: marriott.document, url: here.url, recipe: 'marriott.results-presentation'})).relation, 'equivalent');
+    marriott.rewrite(searchURL + '&view=grid#/x/');
+    assert.equal((await marriott.probe()).facts[0]!.value, 'complete', 'a second in-place rewrite from an unparsed href also continues');
+    // Navigation authority is unchanged: the rewritten URL is not a constructible target.
+    await assert.rejects(client.call(marriott.reference, 'tab.navigate', {tab: marriott.tab, route: 'marriott.search', href: shell, actionId: randomHex()}), {code: 'unauthorized-origin'});
+    marriott.rewrite(searchURL.replace('findHotels.mi', 'findHotels2.mi') + '&secret=private-canary');
+    const error = await marriott.probe().then(() => assert.fail('expected a refusal'), (e: any) => e);
+    assert.equal(error.code, 'document-changed');
+    assert.deepEqual(error.diagnostic?.channel, {originSame: true, pathSame: false, routeBefore: 'marriott.search', routeAfter: 'none', fragmentBefore: true, fragmentAfter: false,
+        keysAdded: ['secret'], keysRemoved: ['view'], keysAddedCount: 1, keysRemovedCount: 1});
+    assert.doesNotMatch(JSON.stringify(error.diagnostic), /private-canary|https?:|Miami/);
+    assert.equal(refusalChannelText(error), 'origin-same-yes_path-same-no_route-marriott.search>none_fragment-yes>no_added-secret-n1_removed-view-n1');
+    await marriott.close();
 });
 
 test('B4 composed: a visible pending navigation is refused; a hidden foreign destination cannot carry an injection across', async t => {

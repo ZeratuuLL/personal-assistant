@@ -55,12 +55,57 @@ export function parseObservedUrl(route: RouteClass, href: string): ObservedUrl |
 export function observedRoute(href: string, provider: keyof typeof origins): RouteClass | null {
     return (Object.keys(routeClasses) as RouteClass[]).find(route => routeClasses[route].provider === provider && parseObservedUrl(route, href)) ?? null;
 }
-/** Whether `afterHref` is a same-origin observation on the same registered route as
- * `beforeHref`. No query comparison: the page may rewrite its own URL in place. */
-export function sameObservedRoute(beforeHref: string, afterHref: string, provider: keyof typeof origins): boolean {
-    const route = observedRoute(beforeHref, provider);
-    const before = route ? parseObservedUrl(route, beforeHref) : null, after = route ? parseObservedUrl(route, afterHref) : null;
-    return !!before && !!after && observedRoute(afterHref, provider) === route && before.origin === after.origin;
+/** Generic URL bounds only: length, encoded bytes, controls, percent/UTF-8 encoding, query
+ * entries, no userinfo. No query key, value or fragment rule. */
+function boundedUrl(href: unknown): URL | null {
+    try {
+        if (typeof href !== 'string' || !href || href.length > 8192 || new TextEncoder().encode(href).length > 32768 || /[\x00-\x20\x7f]/.test(href)) return null;
+        decodeURIComponent(href);
+        const u = new URL(href), rawQuery = href.split('#', 1)[0]!.split('?').slice(1).join('?');
+        if (u.username || u.password || rawQuery && rawQuery.split('&').length > 128) return null;
+        return u;
+    } catch { return null; }
+}
+const pathMatches = (route: RouteClass, u: URL): boolean => {
+    const rule = routeClasses[route];
+    return !!rule && u.origin === origins[rule.provider] && (new RegExp(rule.path).test(u.pathname) || Object.hasOwn(observationPaths, route) && observationPaths[route]!.includes(u.pathname));
+};
+/** Same-document continuity: `href` is at `route`'s exact origin, its path still matches the
+ * route's registered path pattern, and it passes only the generic bounds. Query keys, values and
+ * fragments do not matter: the page may rewrite its own URL in place and the harness verifies
+ * the stay. Grants no navigation, opening or observation authority. */
+export function onRoutePath(route: RouteClass, href: string): boolean {
+    const u = boundedUrl(href);
+    return !!u && pathMatches(route, u);
+}
+/** The first registered route of `provider` whose path `href` matches under the generic bounds. */
+export function pathRoute(href: string, provider: keyof typeof origins): RouteClass | null {
+    const u = boundedUrl(href);
+    return u ? (Object.keys(routeClasses) as RouteClass[]).find(route => routeClasses[route].provider === provider && pathMatches(route, u)) ?? null : null;
+}
+/** Value-free channel facts of a refused same-document URL pair: never a URL or value. Key
+ * names are listed only when they match keyName (at most 16 each); the counts are complete. */
+export interface UrlChannelFacts {originSame: boolean; pathSame: boolean; routeBefore: string; routeAfter: string; fragmentBefore: boolean; fragmentAfter: boolean; keysAdded: string[]; keysRemoved: string[]; keysAddedCount: number; keysRemovedCount: number}
+export const urlChannelKeyName = /^[A-Za-z0-9_.-]{1,40}$/;
+export function urlChannelFacts(beforeHref: string, afterHref: string, provider: keyof typeof origins, routeBefore?: RouteClass | null): UrlChannelFacts {
+    const parse = (href: string) => {
+        try {
+            if (typeof href !== 'string' || href.length > 8192) return null;
+            const u = new URL(href), query = href.split('#', 1)[0]!.split('?').slice(1).join('?'), keys = new Set<string>();
+            for (const segment of query ? query.split('&').slice(0, 128) : []) {
+                const at = segment.indexOf('='), raw = at < 0 ? segment : segment.slice(0, at);
+                let key: string; try { key = decodeURIComponent(raw.replace(/\+/g, ' ')); } catch { key = '\u0000' + raw; }
+                keys.add(key);
+            }
+            return {origin: u.origin, pathname: u.pathname, fragment: href.includes('#'), keys};
+        } catch { return null; }
+    };
+    const a = parse(beforeHref), b = parse(afterHref);
+    const added = a && b ? [...b.keys].filter(k => !a.keys.has(k)) : [], removed = a && b ? [...a.keys].filter(k => !b.keys.has(k)) : [];
+    const names = (keys: string[]) => keys.filter(k => urlChannelKeyName.test(k)).slice(0, 16);
+    return {originSame: !!a && !!b && a.origin === b.origin, pathSame: !!a && !!b && a.origin === b.origin && a.pathname === b.pathname,
+        routeBefore: routeBefore ?? pathRoute(beforeHref, provider) ?? 'none', routeAfter: pathRoute(afterHref, provider) ?? 'none',
+        fragmentBefore: !!a?.fragment, fragmentAfter: !!b?.fragment, keysAdded: names(added), keysRemoved: names(removed), keysAddedCount: added.length, keysRemovedCount: removed.length};
 }
 /** 2.10.1c (contract 4c), private: whether a browser-observed `href` is a safely parsed URL
  * at `provider`'s exact permitted origin whose path lies outside every registered navigation
