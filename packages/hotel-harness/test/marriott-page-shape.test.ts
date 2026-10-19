@@ -1,0 +1,40 @@
+import test, {type TestContext} from 'node:test';
+import assert from 'node:assert/strict';
+import {MarriottBrowser} from '../src/providers/marriott/connector-browser.js';
+import {readMarriottResults} from '../src/providers/marriott/connector-results.js';
+import {marriottTraceLines, marriottTraceRecords, resetMarriottTrace} from '../src/providers/marriott/search-trace.js';
+import {directHref, fastTiming, header, marriottEngineFixture, query, resultsPage, type Page} from './fixtures/marriott-connector.js';
+
+const httpSuccess = (page: Page) => Object.defineProperty(page.win.performance, 'getEntriesByType', {configurable: true, value: () => [{responseStatus: 200}]});
+const read = async (t: TestContext, html: string, setup?: (page: Page) => void) => {
+    resetMarriottTrace();
+    const f = await marriottEngineFixture(t, () => ({html, setup})), op = await f.open();
+    try {
+        const b = new MarriottBrowser(op, fastTiming), opened = await b.open('marriott.search', directHref, Date.now() + 2000);
+        return (await readMarriottResults(b, opened.tab, opened.document, query, {label: query.destination, maxDistanceKm: 48.28032, name: null, brand: null, short: true}, Date.now() + 60000)).page;
+    } finally { await op.close(); }
+};
+
+test('live 2ddf0a1: a query-unverified page 1 leaves one value-free shape record', async t => {
+    const page = await read(t, '<main>Loading</main>', httpSuccess);
+    assert.equal(page.status, 'query-unverified');
+    const shapes = marriottTraceRecords().filter(r => r.step === 'shape');
+    assert.equal(shapes.length, 1);
+    const shape = shapes[0]!.shape!;
+    assert.match(shape, /^route marriott\.search keys [A-Za-z0-9_.+-]+ fragment unobservable tab marriott\.search\/complete tab-same true ready complete app-shell false refusal false challenge false cards 0 catalog-rows 0 summary 0 echo-dest 0 dest-empty n\/a echo-dates 0 echo-guests 0$/);
+    assert.ok(shape.includes('destinationAddress.destination'));
+    // Names only: no query value reaches the record.
+    for (const value of ['Miami', '2026', '11%2F']) assert.ok(!shape.includes(value), value);
+    assert.match(marriottTraceLines()[0]!, /; \+\d+ shape route marriott\.search /);
+});
+test('an empty destination echo is reported as present and empty, never its value', async t => {
+    const page = await read(t, `<header>${header({...query, destination: ''})}</header><main>Loading</main>`);
+    assert.equal(page.status, 'query-unverified');
+    const shape = marriottTraceRecords().find(r => r.step === 'shape')!.shape!;
+    assert.match(shape, / echo-dest 1 dest-empty true echo-dates 1 echo-guests 1$/);
+});
+test('a ready page 1 records no shape', async t => {
+    const page = await read(t, resultsPage([{name: 'JW Marriott Miami', code: 'MIAJW', amount: 401, miles: 1}]));
+    assert.equal(page.status, 'ready');
+    assert.equal(marriottTraceRecords().some(r => r.step === 'shape'), false);
+});
