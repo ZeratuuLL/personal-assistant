@@ -187,7 +187,14 @@ export async function searchHiltonPrices(operation: HiltonOperation, req: Hilton
                 if (check.state && (!check.state.document || ['document-changed', 'unauthorized-origin'].includes(trace.code ?? ''))) settled = `-after-${check.state.ready}-${check.state.route ? 'route' : 'no-route'}`;
                 if (!check.ok) { trace.at = check.reason === 'different' ? 'document-different' : 'document-absent'; delete trace.code; throw new ConnectorError('document-changed'); }
                 if (!validHiltonNativePriceResult(prices)) { trace.at = 'result'; delete trace.code; throw new ConnectorError('document-changed'); }
-                if (fatal[prices.status]) {
+                // Live (extension d8615bf): a same-document URL rewrite during pricing is refused by the
+                // pricing slot at the next pricing fetch on this document (after an earlier one returned,
+                // guest metadata still usable). Like the earlier capture-rebase refusal, only this hotel is
+                // unverified: the refused fetch was never sent, its prices carry no quote, and the scan goes
+                // on. Every other unauthorized-endpoint stays fatal.
+                const refused: HiltonPricingTrace = trace;
+                const slotRefused = prices.status === 'site-changed' && refused.at?.startsWith('fetch-') === true && refused.code === 'unauthorized-endpoint' && refused.seen?.fetch === 'after-fetch' && refused.seen.metadata === 'metadata-ok' && prices.quotes.length === 0;
+                if (fatal[prices.status] && !slotRefused) {
                     result = emptyPriceResult(req, fatal[prices.status]!, phase);
                     result.nativeFailure = {status: prices.status, phase: prices.phase, ...prices.reason ? {reason: prices.reason} : {}};
                     break;

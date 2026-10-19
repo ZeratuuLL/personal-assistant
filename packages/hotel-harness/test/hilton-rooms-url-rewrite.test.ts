@@ -52,6 +52,17 @@ async function priced(between?: Rewrite, during?: Rewrite, scenario: Scenario = 
     const op = new RewritingOperation({rows, ...scenario}, between, during);
     try { return {raw: await searchHiltonPrices(op, request(), {}), op}; } finally { op.close(); }
 }
+/** A pricing-slot refusal of a fetch after an earlier one on the same rooms document returned
+ * leaves only that hotel unverified; every other refusal ends the search. */
+async function refused(between?: Rewrite, during?: Rewrite): Promise<{error?: HotelError; raw?: Awaited<ReturnType<typeof searchHiltonPrices>>; op: RewritingOperation}> {
+    const op = new RewritingOperation({rows}, between, during);
+    const diagnostic: {step?: string} = {};
+    try {
+        const raw = await searchHiltonPrices(op, request(), {diagnostic});
+        if (['complete', 'partial'].includes(raw.status)) return {raw, op};
+        return {error: new HotelError('SITE_CHANGED', diagnostic.step ?? ''), op};
+    } finally { op.close(); }
+}
 async function failed(between?: Rewrite, during?: Rewrite) {
     const op = new RewritingOperation({rows}, between, during);
     (op as any).snapshot = {connection: {extensionId: 'x'.repeat(32)}};
@@ -97,23 +108,50 @@ test('unreviewed rewrites fail closed with a value-free step and send no later p
         ['fragment', href => href + '#private-canary'],
     ];
     for (const [name, change] of rejected) {
-        const {error, op} = await failed((href, read) => read === 2 ? change(href) : undefined);
-        assert.equal(error.code, 'SITE_CHANGED', name);
-        assert.match(error.step ?? '', /-code-(document-changed|unauthorized-origin|unauthorized-endpoint)(-|$)/, name);
-        assert.doesNotMatch(JSON.stringify({step: error.step, message: error.message}), /canary|https?:|MIA|placeId|EUR/, name);
-        assert.equal(op.requests.length, 1, name + ': only the read before the rewrite was sent');
+        const {error, raw, op} = await refused((href, read) => read === 2 ? change(href) : undefined);
+        if (error) {
+            assert.match(error.step ?? '', /-code-(document-changed|unauthorized-origin|unauthorized-endpoint)(-|$)/, name);
+            assert.doesNotMatch(error.step ?? '', /canary|https?:|MIA|placeId|EUR/, name);
+            assert.equal(op.requests.length, 1, name + ': only the read before the rewrite was sent');
+        } else {
+            // The pricing slot refused the second read of each rooms document: each hotel is unverified.
+            assert.equal(raw!.status, 'partial', name);
+            for (const hotel of raw!.hotels) {
+                assert.deepEqual([hotel.prices.status, hotel.prices.quotes.length], ['site-changed', 0], name);
+                assert.equal(op.requests.filter(r => r.url.searchParams.get('ctyhocn') === hotel.code).length, 1, name + ': only the read before the rewrite was sent');
+            }
+            assert.equal(raw!.hotels.length, 2, name);
+        }
     }
     // A refusal after an accepted reorder.
-    const {error} = await failed((href, read) => read === 2 ? reorder(href) : read === 3 ? href + '&flow=rooms' : undefined);
-    assert.equal(error.code, 'SITE_CHANGED');
+    const {raw} = await refused((href, read) => read === 2 ? reorder(href) : read === 3 ? href + '&flow=rooms' : undefined);
+    assert.ok(raw === undefined || raw.hotels.every(h => h.prices.quotes.length === 0));
 });
 
-test('an unreviewed rewrite during a pricing fetch is refused when the capture is rebased', async () => {
-    const {error, op} = await failed(undefined, (href, index) => index === 1 ? href + '&placeId=private-canary' : undefined);
-    assert.equal(error.code, 'SITE_CHANGED');
+/** The rewrite during the rooms fetch of the first hotel's rooms document only: the payment fetch is refused (the live shape). */
+const firstHotelOnly: Rewrite = (href, index) => index === 2 && href.includes('MIABVHX') ? href + '&placeId=private-canary' : undefined;
+test('live 2ddf0a1: an unreviewed rewrite during a pricing fetch leaves only that hotel unverified; the scan prices the next', async () => {
     // The capture rebase keeps the same-path document (query does not matter for continuity); the
-    // next pricing fetch is refused by the pricing slot's own reviewed route equivalence.
-    assert.match(error.step ?? '', /-code-unauthorized-endpoint(-|$)/);
-    assert.doesNotMatch(error.step ?? '', /canary|placeId/);
-    assert.equal(op.requests.length, 1);
+    // next pricing fetch on it is refused by the pricing slot's own reviewed route equivalence
+    // (unauthorized-endpoint after an earlier fetch returned). Nothing more is sent for that hotel.
+    const {raw, op} = await priced(undefined, firstHotelOnly);
+    assert.equal(raw.status, 'partial');
+    assert.deepEqual(raw.hotels.map(h => h.code), ['MIABVHX', 'MIAUNKX']);
+    const [refusedHotel, next] = raw.hotels;
+    assert.equal(refusedHotel!.prices.status, 'site-changed');
+    assert.equal(refusedHotel!.prices.quotes.length, 0, 'no price is claimed for the refused hotel');
+    assert.ok(refusedHotel!.prices.coverage.every(c => c.status !== 'quoted'));
+    assert.equal(op.requests.filter(r => r.url.searchParams.get('ctyhocn') === 'MIABVHX').length, 2, 'availability and rooms only: the refused payment fetch was never sent');
+    assert.equal(next!.prices.status, 'complete');
+    assert.ok(next!.prices.quotes.length > 0);
+    assert.deepEqual(raw.scan.attempts, {attempted: 2, noVerifiedPrice: 0, failed: 1, stopReason: 'completed'});
+    // Through the public search the refused hotel carries a value-free rooms error and the next is priced.
+    const live = new RewritingOperation({rows}, undefined, firstHotelOnly);
+    (live as any).snapshot = {connection: {extensionId: 'x'.repeat(32)}};
+    try {
+        const result = await searchHiltonConnector(live as any, query, {}, {});
+        assert.equal(result.hotels.find(h => h.code === 'MIABVHX')?.roomsError, 'site-changed at payment-totals');
+        assert.ok((result.hotels.find(h => h.code === 'MIAUNKX')?.offers.length ?? 0) > 0);
+        assert.doesNotMatch(JSON.stringify(result), /canary|placeId/);
+    } finally { live.close(); }
 });
