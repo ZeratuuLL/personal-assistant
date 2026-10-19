@@ -4,6 +4,7 @@ import {ConnectorError} from '../../connector/client.js';
 import type {LocalHotelOperation} from '../../connector/operation.js';
 import {currentPage} from '../../connector/page-budget.js';
 import {HotelError} from '../../errors.js';
+import {errorClass, slowCallMs, traceMarriott} from './search-trace.js';
 
 export type TabHandle = Handle & {kind: 'tab'};
 export type DocumentHandle = Handle & {kind: 'document'};
@@ -66,6 +67,8 @@ export class MarriottBrowser {
     /** `ceiling`: a collection browser refuses, locally and before submission, every call but
      * `tab.close` once the operation's command count reaches it (`MarriottBudgetStop`). Closing
      * owned tabs is settlement and stays possible; no other exemption exists. */
+    /** A search collection browser records its failed and slow calls (value-free, search-trace.ts). */
+    traced = false;
     constructor(readonly op: Operation, readonly timing: MarriottTiming = marriottTiming, private readonly observer?: CallObserver, private readonly ceiling?: number) {}
     /** The observer only labels: it can neither suppress nor replace the call, its result or its error.
      * Inside a page step (contract 4b) every call passes that step's shared guard. */
@@ -76,6 +79,12 @@ export class MarriottBrowser {
         const result = page ? page.call(this.op, method, params) : this.op.call(method, params);
         const fail = this.observer?.fail;
         if (fail) result.then(undefined, error => { try { fail(error); } catch { /* observation never interferes */ } });
+        if (this.traced) {
+            // Context changes are the reads' ordinary loading; every other failure and a slow answer are kept.
+            const started = Date.now(), ms = () => Date.now() - started;
+            result.then(() => { if (ms() >= slowCallMs) traceMarriott({step: 'call-slow', method, ms: ms()}); },
+                error => { const code = errorClass(error); if (!['document-changed', 'stale-handle', 'node-replaced'].includes(code)) traceMarriott({step: 'call-failed', method, code, ms: ms()}); });
+        }
         return result;
     }
     /** A sparse pause; inside a page step it is clamped to that step's end. */

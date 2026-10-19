@@ -13,6 +13,7 @@ import {readMarriottResults, requestedStay, resultsRead, settledRequestedStay} f
 import {marriottRateLanding, marriottRoomPoints} from './connector-rooms.js';
 import {attestHotelResult} from './evidence.js';
 import {assertMarriottPublicQuery, normalizeMarriottPublicPrices} from './normalize.js';
+import {errorClass, traceMarriott} from './search-trace.js';
 
 /** Port of 0.3 `performMarriottPublicPriceSearch` (extension) and
  * `readMarriottPrices` (harness) onto one local connector operation. The
@@ -32,7 +33,10 @@ interface Attempt {result: MarriottPublicPriceResult; staticShell: boolean}
 class MarriottSearchRun {
     private readonly tabs = new Set<TabHandle>();
     private leaked = false;
-    private stage: Stage = 'initialize';
+    private stageValue: Stage = 'initialize';
+    private get stage(): Stage { return this.stageValue; }
+    /** Each stage entry is traced (value-free) so a stall names where it was. */
+    private set stage(stage: Stage) { this.stageValue = stage; traceMarriott({step: 'stage', name: stage}); }
     constructor(private readonly b: MarriottBrowser, private readonly request: MarriottPublicPriceRequest) {}
     private get q(): MarriottPublicQuery { return this.request.query; }
     /** The home form is acted on (complete); a results document is only read. */
@@ -98,6 +102,8 @@ class MarriottSearchRun {
             // A budget stop reaching here came before verified cash: no result, after cleanup.
             if (error instanceof MarriottBudgetStop) budget = error;
             result = {...emptyMarriottPublicPrices(this.request, Date.now() >= deadline ? 'timeout' : statusOf(error)), diagnostic: this.diagnostic()};
+            // `unmet: cash-deadline` when the stop came at or after the cash budget's end, else the thrown class decided.
+            traceMarriott({step: 'end', name: this.stage, outcome: result.status, code: error instanceof Failure ? 'failure-' + error.status : errorClass(error), ...Date.now() >= deadline ? {unmet: 'cash-deadline'} : {}, ms: Date.now() - started});
             staticShell = false;
         }
         this.stage = 'cleanup';
@@ -159,6 +165,8 @@ class MarriottSearchRun {
         result.attempts = {attempted: 0, noVerifiedPrice: 0, failed: 0, stopReason: request.rates ? (selected === 0 ? 'completed' : 'time-budget') : (selected === 0 ? 'completed' : 'not-requested')};
         result.details = page.properties.map(property => ({propertyCode: property.propertyCode, ...(request.rates ? {rates: unverifiedMarriottRates('cash-not-ready')} : {}), ...(request.roomPoints ? {roomPoints: unverifiedMarriottRoomPoints('cash-not-ready')} : {})}));
         if (!request.rates) return;
+        // Enrichment keeps the protocol stage `price-read`; the trace names it apart.
+        traceMarriott({step: 'stage', name: 'enrich', cards: page.properties.length});
         const bytes = () => new TextEncoder().encode(JSON.stringify(result)).length;
         for (let index = 0; index < page.properties.length && Date.now() + 15000 < ratesDeadline; index++) {
             const property = page.properties[index]!, detail = result.details[index]!;
@@ -170,7 +178,8 @@ class MarriottSearchRun {
             }
             if (bytes() > 104 * 1024) { result.attempts.stopReason = 'result-budget'; break; }
             const href = buildMarriottDirectResultsUrl(this.q)!;
-            let tab: TabHandle | undefined, counted = false, stopped = false;
+            let tab: TabHandle | undefined, counted = false, stopped = false, outcome = 'error';
+            const began = Date.now();
             try {
                 const opened = await this.b.open('marriott.search', href, Math.min(ratesDeadline, Date.now() + t.navigationMs), resultsRead, created => { tab = created; this.tabs.add(created); });
                 const read = await readMarriottResults(this.b, opened.tab, opened.document, this.q, {label: this.q.destination, maxDistanceKm: request.maxDistanceKm, name: request.name, brand: request.brand, short: false, stopAtPage: property.sourcePage}, ratesDeadline);
@@ -178,6 +187,7 @@ class MarriottSearchRun {
                 if (!observed || observed.sourcePage !== property.sourcePage || observed.name !== property.name || observed.amount !== property.amount) throw new Failure('site-changed');
                 const before = {...detail}, reached: Parameters<typeof marriottRateLanding>[7] = {landing: null};
                 detail.rates = await marriottRateLanding(this.b, opened.tab, read.document, property.name, property.amount, this.q, ratesDeadline, reached);
+                outcome = detail.rates.reason ?? 'rates';
                 result.attempts.attempted++; result.attempts.noVerifiedPrice++; counted = true;
                 if (request.roomPoints) {
                     const rates = detail.rates, cashRoom = rates.room;
@@ -190,6 +200,7 @@ class MarriottSearchRun {
                     break;
                 }
             } catch (error) {
+                outcome = error instanceof Failure ? 'failure-' + error.status : errorClass(error);
                 if (!(error instanceof MarriottBudgetStop)) throw error;
                 // The collection ceiling was reached inside this property: it is unfinished (its
                 // rates, else its points, say result-budget) and no later property is attempted.
@@ -201,6 +212,7 @@ class MarriottSearchRun {
                 result.attempts.stopReason = result.attempts.attempted < selected ? 'result-budget' : 'completed';
                 stopped = true;
             } finally {
+                traceMarriott({step: 'enrich', page: index + 1, outcome, ms: Date.now() - began});
                 // A fresh navigation per property keeps its own evidence; never hold two.
                 if (tab) await this.close(tab);
             }
@@ -225,6 +237,7 @@ export async function readMarriottConnectorPrices(op: LocalHotelOperation, query
     if ((criteria.maxDistanceKm ?? defaultMarriottMaxDistanceKm) > marriottMaxDistanceKm) throw new HotelError('INVALID_SEARCH', 'max-distance');
     // Collection stops before the completion reserve; the account driver's proofs use their own browser.
     const b = new MarriottBrowser(op, options.timing ?? marriottTiming, undefined, marriottCommandBudget.ceiling);
+    b.traced = true;
     let request = priceRequest(query, criteria, 'search-public-prices-direct-v1'), attempt = await new MarriottSearchRun(b, request).run();
     let directRetry: string | undefined, directShell: Attempt | undefined;
     if (attempt.result.status !== 'ready' && attempt.staticShell) {
