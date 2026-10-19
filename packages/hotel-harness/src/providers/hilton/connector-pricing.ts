@@ -5,6 +5,19 @@ import {hiltonReadDocuments} from './requests.js';
 import {at, factOf, identityOf, rebuildTree, rootKind, truncated, type HiltonOperation, type Observation} from './connector-observation.js';
 
 export const hiltonPriceRequestCap = 60;
+/** Live (bbb50f2, lanes 3): every Hilton pricing fetch reserved the endpoint default 2 MiB body
+ * (plus 32 KiB) of the operation's fixed 8 MiB budget while in flight, next to the command bytes
+ * the session retains for the whole operation; three lanes then hit `buffer-exhausted` at about
+ * 430 calls. Observed bodies are small (availability <= 17 room types, rooms <= 5 rates on one
+ * room type, payment one rate with <= 302 points increments: projections of about 30 KiB), so
+ * the registry's own Hilton guest bound is ample and three in flight reserve under 1 MiB. */
+export const hiltonPricingBodyBytes = 262144;
+/** The connector's pricing slot of a document (its cache-id selection) lives no longer than the
+ * deadline of the fetch that opened it. Live, a hotel's pricing spanned up to 15 s sequentially and
+ * longer with lanes, so with the 15 s per-request allowance its last fetches were refused
+ * `unauthorized-endpoint`. The opening fetch therefore asks for the endpoint's maximum (30 s); the
+ * wait is a bound only, never a delay. */
+export const hiltonPricingSlotMs = 30000;
 /** Per-property pricing: line-for-line port of hiltonNativePrices (search-page.ts)
  * onto fetch.read observations. The three reads are `hilton.availability`,
  * `hilton.rooms` and `hilton.payment`; guest id, cache id and request metadata are
@@ -46,7 +59,8 @@ export interface PinnedDocumentCheck {ok: boolean; reason?: 'absent' | 'differen
 /** B3-H settling rule (A1): a bounded read-only ready/same probe of the exact pinned document.
  * Success needs complete evidence from that document with an interactive or complete DOM,
  * replied before `end`. A `document-changed` refusal is pending only while `tab.state` shows no
- * document or the pinned one; a different document stops. Every other refusal is thrown. Each
+ * document or the pinned one; a different document stops. A probe that timed out is no evidence
+ * and polling goes on. Every other refusal is thrown. Each
  * probe, state read and pause is clamped to `end`; nothing renews it, and polling never repeats a
  * fetch, action or navigation. An absent document is never evidence of the same document. */
 export async function probePinnedDocument(op: HiltonOperation, tab: Handle & {kind: 'tab'}, document: Handle & {kind: 'document'}, end: number, pause: Pause): Promise<PinnedDocumentCheck> {
@@ -59,10 +73,15 @@ export async function probePinnedDocument(op: HiltonOperation, tab: Handle & {ki
             const fact = (id: string) => probe.facts.find(f => f.id === id)?.value;
             if (probe.complete && fact('document.same') === 'true' && ['interactive', 'complete'].includes(String(fact('document.ready')))) return {ok: true};
         } catch (error) {
-            if (!(error instanceof ConnectorError) || error.code !== 'document-changed') throw error;
-            if (left() <= 0) break; // An exhausted window starts no state read.
-            state = await op.call('tab.state', {tab}, {timeoutMs: Math.max(1, Math.min(2500, left()))});
-            if (state.document && state.document.id !== document.id) return {ok: false, reason: 'different', state};
+            // Live (lanes 3): a busy page let single probes miss their 2.5 s reply bound. A timed-out
+            // read-only probe is no evidence either way; polling goes on inside the same window.
+            const missed = error instanceof ConnectorError && error.code === 'timeout' && !op.signal.aborted;
+            if (!missed && (!(error instanceof ConnectorError) || error.code !== 'document-changed')) throw error;
+            if (!missed) {
+                if (left() <= 0) break; // An exhausted window starts no state read.
+                state = await op.call('tab.state', {tab}, {timeoutMs: Math.max(1, Math.min(2500, left()))});
+                if (state.document && state.document.id !== document.id) return {ok: false, reason: 'different', state};
+            }
         }
         if (left() <= 0) break;
         await pause(Math.max(1, Math.min(250, left())), op.signal);
@@ -171,8 +190,10 @@ export async function hiltonConnectorPrices(op: HiltonOperation, document: Handl
                 // An allowance the settle used up is never turned into a new one: no fetch is sent.
                 const remaining = end - Date.now();
                 if (remaining <= 0) throw new ConnectorError('timeout');
+                // The document's first pricing fetch opens its pricing slot: it gets the slot's lifetime.
+                const timeoutMs = requestCount === 0 ? Math.max(remaining, Math.min(hiltonPricingSlotMs, deadline - Date.now())) : remaining;
                 requestCount++; sent = true;
-                observation = await op.call('fetch.read', {document, endpoint: `hilton.${kind}`, query: hiltonReadDocuments[`hilton.${kind}`], input: variables, salt}, {timeoutMs: remaining});
+                observation = await op.call('fetch.read', {document, endpoint: `hilton.${kind}`, query: hiltonReadDocuments[`hilton.${kind}`], input: variables, salt, maxBodyBytes: hiltonPricingBodyBytes}, {timeoutMs});
                 returned++;
             } catch (error) {
                 if (error instanceof ConnectorError && error.code === 'cancelled') throw error;
