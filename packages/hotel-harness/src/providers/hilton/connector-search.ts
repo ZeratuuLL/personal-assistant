@@ -294,6 +294,15 @@ export async function searchHiltonPrices(operation: HiltonOperation, req: Hilton
                     if (outcome.kind === 'no-room') { result.status = 'partial'; result.scan.attempts = ledger.coverage('time-budget'); return end(hotelIndex); }
                     if (outcome.kind === 'error') { thrown = {error: outcome.error}; return end(hotelIndex); }
                     const {prices, slotRefused} = outcome;
+                    // Live (7c6e0d4): after 11 priced hotels, hotel 12's payment-totals fetch came back
+                    // session-required; an immediate rerun was fine. The session ended mid-search: hotels
+                    // already verified are kept, this hotel and every later one stay unattempted, and no
+                    // sign-in is retried inside this search.
+                    if (prices.status === 'session-required' && hotelIndex > 0) {
+                        result.status = 'partial';
+                        result.scan.attempts = ledger.coverage('session-lost');
+                        return end(hotelIndex);
+                    }
                     if (fatal[prices.status] && !slotRefused) {
                         result = emptyPriceResult(req, fatal[prices.status]!, phase);
                         result.nativeFailure = {status: prices.status, phase: prices.phase, ...prices.reason ? {reason: prices.reason} : {}};
@@ -394,6 +403,7 @@ export async function searchHiltonConnector(op: HiltonSearchOperation, query: Ho
     const raw = await searchHiltonPrices(op, request, {...deps, diagnostic});
     if (!['complete', 'partial'].includes(raw.status)) throw new HotelError(statusCodes[raw.status as keyof typeof statusCodes] ?? 'SITE_CHANGED', hiltonPriceFailureStep(raw) + (raw.phase === 'booking' || raw.phase === 'pricing' ? diagnostic.step ?? '' : ''));
     const result = authenticatedHiltonResult(query, raw, criteria);
-    if (deps.cacheDirectory) writeHiltonCache(deps.cacheDirectory, key, raw);
+    // A session lost mid-search was transient live; its partial result is never reused.
+    if (deps.cacheDirectory && raw.scan.attempts.stopReason !== 'session-lost') writeHiltonCache(deps.cacheDirectory, key, raw);
     return result;
 }

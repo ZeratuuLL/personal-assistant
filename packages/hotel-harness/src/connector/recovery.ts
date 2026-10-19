@@ -277,7 +277,10 @@ export class HotelRecoveryPolicy {
         if (proof.status === 'authenticated') return proof;
         return this.human(salt, proof.status === 'human-required' && proof.code === 'VERIFICATION_REQUIRED' ? 'VERIFICATION_REQUIRED' : 'LOGIN_UNCONFIRMED');
     }
-    async run<T>(work: (operation: LocalHotelOperation) => Promise<T>): Promise<T> {
+    /** `sessionLost` marks a work value that already reports its session ending mid-work (kept
+     * partial results, nothing claimed after the loss): a signed-out final proof then confirms
+     * that outcome instead of discarding it. */
+    async run<T>(work: (operation: LocalHotelOperation) => Promise<T>, sessionLost?: (value: T) => boolean): Promise<T> {
         if (this.used) throw new ConnectorError('effect-unknown');
         this.used = true;
         this.invocation.assertOpen();
@@ -305,7 +308,9 @@ export class HotelRecoveryPolicy {
         // The final session may belong to another member than the first: only a signed-in
         // session is required before publishing.
         await latched(async () => {
-            this.authenticated(await this.prove(salt, 'final-proof'));
+            const proof = await this.prove(salt, 'final-proof');
+            if (proof.status === 'signed-out' && sessionLost?.(value)) return;
+            this.authenticated(proof);
             await this.operation.outsideLocks(() => this.driver.settle(this.operation));
         });
         return value;

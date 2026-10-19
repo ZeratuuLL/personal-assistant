@@ -84,13 +84,40 @@ test('the mile value needs a kilometre witness within 0.2 km', async () => {
 });
 test('a refusal while pricing ends the scan with the refusal status and no hotels', async () => {
     for (const [status, outcome] of [[403, 'access-denied'], [429, 'rate-limited'], [401, 'signed-out']] as const) {
-        const {raw} = await run({pricing: r => codeOf(r.url) === 'MIAUNKX' ? new Response('', {status}) : undefined});
+        // A session refusal at the first hotel has nothing verified to keep.
+        const {raw} = await run({pricing: r => codeOf(r.url) === (status === 401 ? 'MIABVHX' : 'MIAUNKX') ? new Response('', {status}) : undefined});
         assert.equal(raw.status, outcome);
         assert.equal(raw.hotels.length, 0);
         assert.equal(raw.phase, 'pricing');
         assert.equal(raw.nativeFailure?.status, ({403: 'access-denied', 429: 'rate-limited', 401: 'session-required'} as Record<number, string>)[status]);
         assert.equal(priceResultMatchesRequest(raw, request()), true);
     }
+});
+// Live (7c6e0d4, lanes 3): after 11 priced hotels, hotel 12's payment-totals fetch came back session-required
+// (hilton-pricing-session-required-payment-totals-hotel-12-reads-139) and the whole search ended SIGNED_OUT.
+test('a session lost mid-search keeps the hotels already priced and stops as partial session-lost', async () => {
+    const lost = {pricing: (r: {url: URL}) => codeOf(r.url) === 'MIAUNKX' && original(r) === 'getShopPaymentOptions' ? new Response('', {status: 401}) : undefined};
+    const {raw} = await run(lost);
+    assert.equal(raw.status, 'partial');
+    assert.equal(raw.phase, 'completed');
+    assert.deepEqual(raw.hotels.map(h => h.code), ['MIABVHX']);
+    assert.deepEqual(raw.scan.attempts, {attempted: 1, noVerifiedPrice: 0, failed: 0, stopReason: 'session-lost'});
+    assert.equal(raw.nativeFailure, null);
+    assert.equal(priceResultMatchesRequest(raw, request()), true);
+    const rendered = hiltonResult(query, raw, {});
+    assert.deepEqual(rendered.hotels.map(h => [h.code, h.offers.map(o => o.cash?.amount)]), [['MIABVHX', [660, 594]]]);
+    const note = rendered.notes.find(n => n.code === 'hilton-session-lost');
+    assert.match(note?.detail ?? '', /session ended mid-search after 1 attempted hotel\b.*no cash, points or member prices are claimed after that point \(2 remaining hotels not attempted\)/);
+    assert.match(rendered.paymentCoverage.cash.detail ?? '', /2 distance-selected hotels were not attempted because the scan stopped for session-lost/);
+    // The partial result is returned, never cached: the loss was transient live.
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'hilton-session-lost-'));
+    const op = new FixtureOperation({rows, ...lost}); (op as any).snapshot = {connection: {extensionId: 'x'.repeat(32)}};
+    try {
+        const result = await searchHiltonConnector(op as FixtureOperation & {snapshot: {connection: {extensionId: string}}}, query, {}, {cacheDirectory: directory});
+        assert.deepEqual(result.hotels.map(h => h.code), ['MIABVHX']);
+        assert.equal(result.scan.attempts.stopReason, 'session-lost');
+        assert.equal(fs.existsSync(path.join(directory, '.hotel-cache', 'hilton-native')) && fs.readdirSync(path.join(directory, '.hotel-cache', 'hilton-native')).length > 0, false);
+    } finally { op.close(); fs.rmSync(directory, {recursive: true, force: true}); }
 });
 test('a mixed-payment contract failure keeps priced hotels and stops later properties as partial', async () => {
     const req = request({}, ['cash', 'cash_points']);
