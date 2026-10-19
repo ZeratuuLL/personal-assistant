@@ -2,6 +2,7 @@ import type {Results} from '../../../../browser-extension/src/hotel/connector/co
 import {unverifiedMarriottRates, type MarriottRatesPart, type MarriottRoomEvidence, type marriottRateLandingPaths} from '../../../../browser-extension/src/hotel/providers/marriott/protocol.js';
 import type {MarriottPublicQuery} from '../../../../browser-extension/src/hotel/providers/marriott/query.js';
 import {ConnectorError} from '../../connector/client.js';
+import {pageStepMs} from '../../connector/page-budget.js';
 import {debugEvent} from '../../connector/debug-log.js';
 import {randomHex} from '../../../../browser-extension/src/hotel/connector/transport/wire.js';
 import {actionId, MarriottBudgetStop, normalizeText, type DocumentHandle, type MarriottBrowser, type NodeHandle, type TabHandle, type TabState} from './connector-browser.js';
@@ -86,6 +87,8 @@ export async function marriottRateLanding(b: MarriottBrowser, property: RateProp
         if (state.route === 'marriott.login') return {status: 'unverified', reason: 'sign-in-landing', landing};
         if (state.route !== 'marriott.rooms') return {status: 'unverified', reason: 'reader-pending', landing};
         const document = state.document as DocumentHandle;
+        // The room list renders seconds after the header (live 2026-10-19): wait for it before any proof or read.
+        await roomsRendered(b, document, Math.min(end - roomReadReserveMs, Date.now() + pageStepMs));
         const proof = await roomStay(b, document, q, property.propertyCode, property.name);
         if (!proof.stay) return {status: 'unverified', reason: 'header-mismatch', landing};
         if (proof.points) return {status: 'unverified', reason: 'points-mode-active', landing};
@@ -97,6 +100,28 @@ export async function marriottRateLanding(b: MarriottBrowser, property: RateProp
         quiet(error);
         return unverifiedMarriottRates('context-changed');
     }
+}
+/** The room step after the list rendered: card choice, one View Rates click and its settling. */
+const roomReadReserveMs = 8000;
+/** Rendered room content: a room card, or a money amount or points figure in the rate list. */
+const renderedRoots = '[data-testid="RateCardV2"], div.room-container, [class*="room-card"], [data-testid="ratelist"]';
+const renderedText = /\d[\d,]*(?:\.\d{2})?\s?USD\b|\$\s?\d|\b\d[\d,]* Points\b/i;
+/** Polls (about 1 s apart) until the room list shows rendered room or rate content, or `until`; it
+ * never fails the detail: an unrendered list is then read as it is (and sampled when it misses). */
+export async function roomsRendered(b: MarriottBrowser, document: DocumentHandle, until: number): Promise<boolean> {
+    const began = Date.now();
+    let polls = 0;
+    try {
+        while (true) {
+            polls++;
+            const read = await b.call('dom.read', {document, selector: renderedRoots, fields: ['text'], limit: 20, maxTextPerRow: 400});
+            if (read.rows.some(row => renderedText.test((row.text ?? '').replace(/\u200c/g, '')))) { debugEvent('rooms-rendered', {source: 'marriott', rendered: true, polls, ms: Date.now() - began}); return true; }
+            if (Date.now() + b.timing.hintPollMs >= until) break;
+            await b.pause(b.timing.hintPollMs);
+        }
+    } catch (error) { quiet(error); if (!(error instanceof ConnectorError) || !['timeout', 'document-changed', 'stale-handle'].includes(error.code)) throw error; }
+    debugEvent('rooms-rendered', {source: 'marriott', rendered: false, polls, ms: Date.now() - began});
+    return false;
 }
 const isoDate = (v: string | undefined) => v && /^\d\d\/\d\d\/\d{4}$/.test(v) ? `${v.slice(6)}-${v.slice(0, 2)}-${v.slice(3, 5)}` : v;
 const weekdays = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'], monthKeys = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
@@ -142,7 +167,7 @@ export async function roomStay(b: MarriottBrowser, document: DocumentHandle, q: 
 
 // ---- Room page reads (dom.read) ----
 /** Room card roots: the 0.3 `room-card` and the live 2026-10-19 `div.room-container` (with `span.room-name`). */
-const roomRoots = ['[class*="room-card"]', 'div.room-container'], rateButton = 'button[data-testid="rate-button"]';
+const roomRoots = ['[class*="room-card"]', 'div.room-container', '[data-testid="RateCardV2"]'], rateButton = 'button[data-testid="rate-button"]';
 const roomClass = /room-card|(?:^|\s)room-container(?:\s|$)/;
 /** Card elements in document order; graphics carry no text rows. */
 const cardRows = roomRoots.flatMap(root => [root, `${root} *:not(svg):not(path):not(g):not(use):not(img):not(picture):not(source)`]).join(', ');
@@ -164,7 +189,7 @@ async function readRooms(b: MarriottBrowser, document: DocumentHandle, hotel: st
     let buttons = 0;
     for (const row of read.rows) {
         const text = row.text ?? '', current = cards.at(-1);
-        if (roomClass.test(attr(row, 'class') ?? '') && !(current && current.text.includes(text))) {
+        if ((roomClass.test(attr(row, 'class') ?? '') || attr(row, 'data-testid') === 'RateCardV2') && !(current && current.text.includes(text))) {
             if (current) current.complete = true;
             cards.push({text, heads: [], label: null, buttons: 0, firstButton: buttons, elements: [text], complete: false});
             continue;

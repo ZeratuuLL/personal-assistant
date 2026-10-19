@@ -97,6 +97,32 @@ export async function traceDetailView(b: MarriottBrowser, tab: TabHandle, fallba
         await into('roomContainers', {selector: 'div.room-container', fields: ['text', 'attributes'], attributeNames: ['class', 'data-testid'], limit: 2, maxTextPerRow: 2000}, r => ({total: r.total, rows: compact(r.rows)}));
         await into('roomContainerRows', {selector: 'div.room-container .room-name, div.room-container button, div.room-container [role="button"], div.room-container [class*="rate" i], div.room-container [data-testid], div.room-container [class*="price" i], div.room-container [class*="points" i]', fields: ['text', 'tag', 'attributes'], attributeNames: ['class', 'data-testid', 'aria-label', 'aria-expanded', 'role', 'type'], limit: 100, maxTextPerRow: 200}, r => ({total: r.total, rows: compact(r.rows)}));
         debugEvent('room-view', {source: 'marriott', room} as never);
+        // Broad, generic room-page layout (live 2026-10-19: the room list renders late and differently),
+        // in several records, each well under the 32 KiB record cap.
+        const part = async (kind: string, key: string, params: Omit<Params<'dom.read'>, 'document'>, use: (result: Results<'dom.read'>) => unknown) => {
+            let value: unknown;
+            try { value = use(await b.call('dom.read', {document, ...params})); } catch (error) { value = 'error-' + errorClass(error); }
+            debugEvent(kind, {source: 'marriott', label, [key]: value} as never);
+        };
+        const ident = ['class', 'data-testid', 'id', 'role', 'aria-label', 'type', 'href'];
+        await part('room-view-main', 'main', {selector: 'main > section, main > div, [data-testid="book-PageRenderer"] > div, [data-testid="book-PageRenderer"] > section, .rate-list-menu > div, .rate-list-menu > section', fields: ['text', 'tag', 'attributes'], attributeNames: ['class', 'data-testid'], limit: 40, maxTextPerRow: 300}, r => ({total: r.total, rows: compact(r.rows)}));
+        const classes = '[class*="room" i], [class*="rate" i], [class*="price" i], [class*="offer" i], [class*="card" i], [class*="tile" i], [data-testid*="room" i], [data-testid*="rate" i], [data-testid*="price" i], [data-testid*="offer" i], [data-testid*="card" i], [data-testid*="tile" i]';
+        let classRows: ReturnType<typeof compact> | string = [];
+        try { const r = await b.call('dom.read', {document, selector: classes, fields: ['text', 'tag', 'attributes'], attributeNames: ['class', 'data-testid'], limit: 80, maxTextPerRow: 300}); classRows = compact(r.rows); room.classTotal = r.total; } catch (error) { classRows = 'error-' + errorClass(error); }
+        if (typeof classRows === 'string') debugEvent('room-view-classes', {source: 'marriott', label, classes: classRows} as never);
+        else for (let i = 0; i < Math.max(1, classRows.length); i += 40) debugEvent('room-view-classes', {source: 'marriott', label, from: i, classes: classRows.slice(i, i + 40)} as never);
+        await part('room-view-controls', 'controls', {selector: 'button, a', fields: ['text', 'tag', 'attributes'], attributeNames: ident, limit: 80, maxTextPerRow: 120}, r => ({total: r.total, rows: compact(r.rows).map(row => ({...row, ...row.attributes?.href ? {attributes: {...row.attributes, href: row.attributes.href.split('?')[0]!}} : {}}))}));
+        const money = /\b(?:USD|\$)\s?\d|\d\s?USD\b|\d[\d,]* Points/i;
+        // Money and points texts (innermost elements): the rate list first; when it shows none, the whole body.
+        const moneyRead = async (scope: string) => { const r = await b.call('dom.read', {document, selector: scope, fields: ['text', 'tag', 'attributes'], attributeNames: ['class', 'data-testid'], limit: 200, maxTextPerRow: 160}); return r.rows.some(row => row.text && money.test(row.text)) ? r : null; };
+        let hits: unknown;
+        try {
+            const r = await moneyRead('[data-testid="ratelist"] *:not(svg):not(path), [data-testid="roomdetails"] *:not(svg):not(path)') ?? await moneyRead('body *:not(script):not(style):not(svg):not(path)');
+            // An element whose next row (its first descendant) also matches inside its text is a wrapper: skipped.
+            const rows = r?.rows ?? [];
+            hits = {read: rows.length, total: r?.total ?? 0, rows: rows.flatMap((row, i) => row.text && money.test(row.text) && !(rows[i + 1]?.text && money.test(rows[i + 1]!.text!) && row.text.includes(rows[i + 1]!.text!)) ? [{at: i, ...compact([row])[0]}] : []).slice(0, 40)};
+        } catch (error) { hits = 'error-' + errorClass(error); }
+        debugEvent('room-view-money', {source: 'marriott', label, money: hits} as never);
         // The header's points control and its Edit / Update buttons, with their identifying attributes.
         await read('pointsControls', {selector: 'input[name="useRewardsPoints"], input[aria-label="useRewardsPoints"], label[for], button[class*="edit" i], button[class*="update" i], button[role="link"]', fields: ['text', 'tag', 'attributes'], attributeNames: ['id', 'name', 'type', 'class', 'aria-label', 'role', 'checked', 'aria-checked', 'for', 'disabled'], limit: 40, maxTextPerRow: 120}, r => ({total: r.total, rows: compact(r.rows).filter(row => row.tag !== 'label' || /point|award/i.test(row.text ?? ''))}));
         // Any element that may name the property (hotel identity on the room page).
