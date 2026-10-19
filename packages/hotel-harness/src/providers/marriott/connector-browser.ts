@@ -61,7 +61,9 @@ export function marriottCompletionRecords(timing: MarriottTiming): number {
 }
 
 /** Property details run in waves of at most this many tabs (each its own room page). */
-export const marriottDetailTabs = 2;
+// One at a time: the live room page URL carries no keys (server-side session state), so two
+// concurrent detail tabs could render each other's property.
+export const marriottDetailTabs = 1;
 
 export interface CallObserver { call?: (method: Method) => void; fail?: (error: unknown) => void }
 type Operation = Pick<LocalHotelOperation, 'call' | 'check'> & Partial<Pick<LocalHotelOperation, 'commands'>>;
