@@ -73,13 +73,13 @@ export async function readResultsView(b: MarriottBrowser, document: DocumentHand
     return {range: rangeFrom(summary.rows), cards, total: cards.length};
 }
 /** Readiness: one results range and at least one rendered card with a cash link (no fixed hint probes). */
-export interface Readiness {range: boolean; cash: number; cards: number; ready: boolean; expected: number | null}
+export interface Readiness {range: boolean; cash: number; cards: number; ready: boolean; expected: number | null; from: number | null}
 export async function readReadiness(b: MarriottBrowser, document: DocumentHandle): Promise<Readiness> {
     const summary = await b.call('dom.read', {document, selector: summarySelector, fields: ['text'], limit: 200, maxTextPerRow: 160});
     const cash = await b.call('dom.read', {document, selector: `${cardSelector} a[data-testid="${cashTestId}"]`, fields: ['count']});
     const found = rangeFrom(summary.rows), expected = found && found !== 'ambiguous' ? found.to - found.from + 1 : null;
     const cards = (await b.call('dom.read', {document, selector: cardSelector, fields: ['count']})).total;
-    return {range: expected !== null, cash: cash.total, cards, ready: expected !== null && cash.total > 0, expected};
+    return {range: expected !== null, cash: cash.total, cards, ready: expected !== null && cash.total > 0, expected, from: found && found !== 'ambiguous' ? found.from : null};
 }
 
 export interface ParsedCard {name: string; propertyCode: string; amount: number | null; miles: number | null; invalidRate: boolean}
