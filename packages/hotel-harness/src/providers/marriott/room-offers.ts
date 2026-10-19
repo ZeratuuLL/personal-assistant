@@ -200,3 +200,63 @@ export function parseMarriottRoomPoints(room: MarriottRoomPointsEvidence, query:
     }
     return rates.length ? { status: 'parsed', room: room.name, roomCode: marriottRoomCode(room.name), match: room.match, rates, skipped } : fail('no-reward-rate');
 }
+
+// ---- Live 2026-10-19 room cards ([data-testid="RateCardV2"]) ----
+// The harness reads each card's parts by element (connector-rooms.ts) and records them as canonical
+// rows: [room name, tax-control row, "Rates from", "<n>USD Avg / Night", [fee label], "<t> Total Per
+// Room", "View Rates" | "Hide Rates", then per expanded rate: "Rate: <title>", ["Most Popular"],
+// ["Description: …"], [fee label], <audience>, "<n>USD Avg / Night", "<t> Total Per Room", "Select"].
+// Observed: no cancellation line on flexible rates; prices reflect the page's "Show with taxes and
+// fees" control, whose state is recorded only when the checkbox is proven checked.
+export const marriottCardTaxesChecked = 'Show with taxes and fees: checked', marriottCardTaxesUnverified = 'Show with taxes and fees: not proven checked';
+export const marriottCardRatePrefix = 'Rate: ', marriottCardDescriptionPrefix = 'Description: ';
+export const isMarriottCardRows = (rows: readonly string[]) => rows[1] === marriottCardTaxesChecked || rows[1] === marriottCardTaxesUnverified;
+export type MarriottCardTaxes = 'checked' | 'unverified';
+export type MarriottCardParse = {
+    status: 'parsed'; quote: 'rates'; room: string; roomCode: string; taxes: MarriottCardTaxes; feeLabel: string | null; rates: MarriottRoomRate[]; skipped: number;
+} | {
+    status: 'parsed'; quote: 'from'; room: string; roomCode: string; taxes: MarriottCardTaxes; feeLabel: string | null; total: number; skipped: number;
+} | {status: 'unparsed'; reason: MarriottRoomParseFailure; skipped: number};
+const nightlyRow = (row: string | undefined) => { const m = /^(.+?)\s?USD Avg \/ Night$/.exec(row ?? ''); return m ? marriottUsdCents(m[1]!) : null; };
+const totalRow = (row: string | undefined) => { const m = /^(.+) Total Per Room$/.exec(row ?? ''); return m ? marriottUsdCents(m[1]!) : null; };
+const feeRow = (row: string | undefined) => !!row && /^Includes [\d,]+(?:\.\d{2})? USD [A-Za-z ]{1,40} Fee$/.test(row);
+/** The live card rows: the expanded flexible rates (each total proven against its nightly figure and
+ * the nights); when the card was not expanded or its rates do not parse, the card's own from-price
+ * stay total ("Rates from" … "Total Per Room", possibly a restricted rate). */
+export function parseMarriottRoomCards(room: MarriottRoomEvidence, query: Pick<HotelQuery, 'checkIn' | 'checkOut'>): MarriottCardParse {
+    let skipped = 0;
+    const fail = (reason: MarriottRoomParseFailure): MarriottCardParse => ({status: 'unparsed', reason, skipped});
+    if (room.name === null) return fail('room-unnamed');
+    const rows = room.rows;
+    if (room.omitted !== 0 || rows[0] !== room.name || !isMarriottCardRows(rows)) return fail('rows-incomplete');
+    const taxes: MarriottCardTaxes = rows[1] === marriottCardTaxesChecked ? 'checked' : 'unverified';
+    const nights = Math.round((Date.parse(query.checkOut + 'T00:00:00Z') - Date.parse(query.checkIn + 'T00:00:00Z')) / 86400000);
+    if (!Number.isSafeInteger(nights) || nights < 1 || nights > 30) return fail('segment-shape');
+    const aligned = (nightly: number, total: number) => Math.abs(nightly * nights - total) < 100 * nights;
+    // Summary: "Rates from", nightly, [fee], total, button.
+    let i = 2;
+    if (rows[i++] !== 'Rates from') return fail('preface-mismatch');
+    const fromNightly = nightlyRow(rows[i++]);
+    const feeLabel = feeRow(rows[i]) ? rows[i++]! : null;
+    const fromTotal = totalRow(rows[i++]), button = rows[i++];
+    if (fromNightly === null || fromTotal === null || !aligned(fromNightly, fromTotal) || !['View Rates', 'Hide Rates'].includes(button ?? '')) return fail('preface-mismatch');
+    const code = marriottRoomCode(room.name);
+    const from = (): MarriottCardParse => ({status: 'parsed', quote: 'from', room: room.name!, roomCode: code, taxes, feeLabel, total: fromTotal / 100, skipped});
+    if (i === rows.length) return from();
+    // Expanded rates that do not parse (or hold no flexible rate) fall back to the card's own from-price.
+    if (button !== 'Hide Rates' || room.change !== 'changed') return from();
+    const rates: MarriottRoomRate[] = [];
+    while (i < rows.length) {
+        const title = rows[i]?.startsWith(marriottCardRatePrefix) ? rows[i++]!.slice(marriottCardRatePrefix.length) : null;
+        if (!title) return from();
+        if (rows[i] === 'Most Popular') i++;
+        const description = rows[i]?.startsWith(marriottCardDescriptionPrefix) ? rows[i++]!.slice(marriottCardDescriptionPrefix.length) : '';
+        if (feeRow(rows[i])) i++;
+        const audience = rows[i++], nightly = nightlyRow(rows[i++]), total = totalRow(rows[i++]);
+        if (rows[i++] !== 'Select' || nightly === null || total === null || !aligned(nightly, total) || !audience) return from();
+        if (!['Member Rate', 'Non-Member Rate'].includes(audience) || marriottRestrictedRateTitle(title) || marriottRestrictedRateTitle(description) || /package|breakfast|resort credit|parking/i.test(title + ' ' + description)) { skipped++; continue; }
+        rates.push({title, audience: audience as MarriottRoomAudience, total: total / 100, cancellation: null, deadline: null});
+        if (rates.length + skipped > marriottRoomRateLimit) return from();
+    }
+    return rates.length ? {status: 'parsed', quote: 'rates', room: room.name, roomCode: code, taxes, feeLabel, rates, skipped} : from();
+}

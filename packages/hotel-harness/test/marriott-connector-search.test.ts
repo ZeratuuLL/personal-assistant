@@ -200,13 +200,51 @@ test('live 2026-10-19: a room list rendered seconds after the header is waited f
     const {result} = await run(t, late, cash);
     assert.deepEqual(result.hotels[0]!.offers.map(offer => offer.cash?.total), [948, 805, undefined]);
 });
-test('live 2026-10-19: RateCardV2 room cards named by h3.room-name price, the page hotel name proving the property', async t => {
-    const v2 = (rooms: RoomCard[]) => liveRoomsPage(rooms, {extra: `<h3 class="hotel-name mb-3">${jw.name}</h3>`}).replace(/<div class="room-container mb-3"><span class="t-font-s room-name">([^<]*)<\/span>/g, '<div class="sc-8ed08ba5-1 mb-4 drop-shadow false" data-testid="RateCardV2"><h3 class="standard room-name">$1</h3><a class="room-detail-link">Room Details</a>');
-    const router = site([jw], href => href.includes('/search/availabilityCalendar.mi') ? {redirect: bareRooms}
-        : href === bareRooms ? {html: v2([cashRoom, otherRoom]), setup: (page: Page) => {
-            for (const [index, button] of [...page.win.document.querySelectorAll('[data-testid="rate-button"]')].entries())
-                button.addEventListener('click', () => setTimeout(() => { button.textContent = 'Hide Rates'; button.closest('[data-testid="RateCardV2"]')!.querySelector('.rates')!.innerHTML = [cashRoom, otherRoom][index]!.segments.map(liveRows).join(''); }, 10));
-        }} : null);
-    const {result} = await run(t, router, cash);
-    assert.deepEqual(result.hotels[0]!.offers.map(offer => offer.cash?.total), [948, 805, undefined]);
+// Live 2026-10-19 room cards (room-view samples, Le Méridien Tampa; amounts scaled to this 3-night stay): RateCardV2 with h3.room-name,
+// a collapsed from-price summary and View Rates; the click re-renders the card with li.rate__slide rates.
+interface Slide {title: string; popular?: boolean; description?: string; nightly: number; total: number}
+const observedSlides: Slide[] = [
+    {title: 'Flexible Rate', popular: true, nightly: 232, total: 695},
+    {title: 'Prepay Non-refundable', description: 'Changes up to 7 days prior to stay, prepay in full, non-refundable if cancelled more than 1 day after booking', nightly: 193, total: 579},
+    {title: 'Stay for Breakfast Rate', description: 'Includes breakfast for 2 adults daily', nightly: 265, total: 795},
+    {title: 'Semi-Flexible Rate', nightly: 220, total: 661},
+];
+const fee = '<div class="taxes-label mb-1">Includes 30 USD Destination Fee</div>';
+const slideHtml = (slide: Slide, clone = false) => `<li class="rate__slide${clone ? ' glide__slide--clone' : ''}"><div class="rate-card-content card-container"><div class="pt-3 px-3"><h4 class="rate-title">${slide.title}</h4> ${slide.popular ? '<span>MOST POPULAR</span> ' : ''}${slide.description ? `<p class="rate-description shorten-description">${slide.description}</p> ` : ''}${fee} </div><div class="p-3 rate-details dark-bg"><div data-testid="ratedetails" class="sc-bf960ec3-0"><div class="rate-details-wrapper"><div class="rate-name-wrapper"><span class="rate-name">Member Rate</span></div> <div class="price">${slide.nightly}USD Avg / Night</div> <div>${slide.total} Total Per Room</div></div></div> <button type="button">Select</button></div></div></li>`;
+const v2Card = (name: string, nightly: number, total: number, slides: Slide[] | null) => `<div class="sc-8ed08ba5-1 knfsLD mb-4 drop-shadow false" data-testid="RateCardV2"><div class="d-flex flex-column flex-md-row"><div data-testid="RoomImageCarousel"></div><div class="room-desc"><div class="room-inline-name-link"><h3 class="standard room-name">${name}</h3> <a class="room-detail-link">Room Details</a></div> <div data-testid="ratedetails"><div class="rate-details-wrapper"><div class="d-flex rate-card"><div class="rate-details"><span class="rate-from">Rates from</span> <div class="price">${nightly}USD Avg / Night</div> ${fee} <div>${total} Total Per Room</div></div> <button type="button" class="ml-2 p-3 btn-container" data-testid="rate-button">${slides ? 'Hide Rates' : 'View Rates'}</button></div></div></div></div></div><div class="rate-card collapsed">${slides ? `<ul>${slides.map(slide => slideHtml(slide)).join('')}${slides[0] ? slideHtml(slides[0], true) : ''}</ul>` : ''}</div></div>`;
+const v2Rooms = [{name: 'Deluxe Guest room, 2 Queen, Corner room', nightly: 193, total: 579}, {name: 'Guest room, 1 King', nightly: 193, total: 579}];
+const v2Page = (o: {checked?: boolean} = {}) => liveRoomsPage([], {extra: `<h3 class="hotel-name mb-3">${jw.name}</h3>`}).replace(/<input type="checkbox" id="Showwithtaxesandfees"[^>]*><label[^>]*>Show with taxes and fees<\/label>/, `<fieldset class="full-price-input" data-testid="book-Checkbox"><input type="checkbox" class="custom_click_track" data-testid="showFullPrice"${o.checked ? ' checked' : ''}><label>Show with taxes and fees</label></fieldset>`).replace('<div data-testid="roomdetails"></div>', `<div data-testid="roomdetails"><section data-testid="ratelist">${v2Rooms.map(room => v2Card(room.name, room.nightly, room.total, null)).join('')}</section></div>`);
+/** View Rates replaces the whole card (React re-render) with its expanded version after `delayMs`; `slides` null never expands. */
+const v2Site = (o: {checked?: boolean; slides?: Slide[] | null; delayMs?: number} = {}) => site([jw], href => href.includes('/search/availabilityCalendar.mi') ? {redirect: bareRooms}
+    : href === bareRooms ? {html: v2Page(o), setup: (page: Page) => {
+        const wire = () => page.win.document.querySelectorAll('[data-testid="RateCardV2"]').forEach((card, index) => card.querySelector('[data-testid="rate-button"]')!.addEventListener('click', () => setTimeout(() => {
+            if (o.slides === null) return;
+            const room = v2Rooms[index]!;
+            card.outerHTML = v2Card(room.name, room.nightly, room.total, o.slides ?? observedSlides);
+        }, o.delayMs ?? 30)));
+        wire();
+    }} : null);
+const cardOffers = (result: Awaited<ReturnType<typeof run>>['result']) => result.hotels[0]!.offers.map(offer => [offer.productLabel, offer.rateName, offer.cash?.amount, offer.cash?.taxesIncluded]);
+test('live 2026-10-19: a re-rendered RateCardV2 card is re-acquired by room name; its flexible rates price, restricted ones are skipped', async t => {
+    const {result} = await run(t, v2Site(), cash);
+    validateHotelResult(result, cash);
+    assert.deepEqual(cardOffers(result), [['Room rate (Member Rate)', 'Flexible Rate', 695, 'unverified'], ['Room rate (Member Rate)', 'Semi-Flexible Rate', 661, 'unverified'], ['Public nightly-from cash', 'Displayed nightly-from', 401, 'unverified']]);
+    const offer = result.hotels[0]!.offers[0]!;
+    assert.deepEqual(offer.rooms, [{code: marriottRoomCode(v2Rooms[0]!.name), name: v2Rooms[0]!.name, quantity: 1}]);
+    assert.deepEqual(offer.cancellation, {});
+    assert.deepEqual(offer.providerEvidence, {kind: 'room-card-total', quote: 'rate', totalLabel: 'Total Per Room', taxes: 'taxes-unverified', feeLabel: 'Includes 30 USD Destination Fee', audienceLabel: 'Member Rate'});
+    assert.match(result.hotels[0]!.roomsCoverage!, /2 rate\(s\) with displayed stay totals.*not proven checked, so taxes and fees may be excluded.*Includes 30 USD Destination Fee.*2 other rate plan\(s\)/);
+    assert.match(renderHotels(authenticatedFixture(result), {}), /USD 695\.00/);
+});
+test('live 2026-10-19: rates that never render fall back to the card\'s own from-price stay total', async t => {
+    const {result} = await run(t, v2Site({slides: null}), cash);
+    validateHotelResult(result, cash);
+    assert.deepEqual(cardOffers(result), [['Room from-price (Total Per Room)', 'Rates from', 579, 'unverified'], ['Public nightly-from cash', 'Displayed nightly-from', 401, 'unverified']]);
+    assert.equal(result.hotels[0]!.offers[0]!.providerEvidence!.kind, 'room-card-total');
+    assert.match(result.hotels[0]!.paymentCoverage.cash.detail!, /Room from-price stay total as displayed/);
+});
+test('live 2026-10-19: a proven checked "Show with taxes and fees" control marks the card totals as including taxes and fees', async t => {
+    const {result} = await run(t, v2Site({checked: true}), cash);
+    validateHotelResult(result, cash);
+    assert.deepEqual(result.hotels[0]!.offers.slice(0, 2).map(offer => [offer.cash?.total, offer.cash?.taxesIncluded, offer.cash?.feesIncluded]), [[695, 'included', 'included'], [661, 'included', 'included']]);
 });

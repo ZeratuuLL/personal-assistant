@@ -159,6 +159,17 @@ export interface HotelOffer {
         feeStatement: 'Taxes and all fees included';
         audienceLabel: 'Member Rate' | 'Non-Member Rate';
     } | {
+    // Marriott live room cards (2026-10-19): one rate's displayed "Total Per Room" (`rate`), or the
+    // collapsed card's own from-price stay total (`from-price`, no audience). Taxes are included only
+    // when the page's "Show with taxes and fees" control was proven checked; the card's own fee label
+    // (e.g. "Includes 30 USD Destination Fee") is kept as displayed.
+        kind:'room-card-total';
+        quote: 'rate' | 'from-price';
+        totalLabel: 'Total Per Room';
+        taxes: 'shown-with-taxes-and-fees' | 'taxes-unverified';
+        feeLabel: string | null;
+        audienceLabel: 'Member Rate' | 'Non-Member Rate' | null;
+    } | {
     // Marriott room-rate list in the site's points mode only: the displayed points for the
     // stay of one room ("Points / Stay"), as one reward room; no cash part is known.
     // `roomMatch` says whether that room is the cash room offers' room or another one.
