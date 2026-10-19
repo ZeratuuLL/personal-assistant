@@ -342,8 +342,9 @@ test('URL lag that never clears within the request allowance is an honest refusa
     const op = new Chrome();
     lagged(op, 1, Number.MAX_SAFE_INTEGER, href => href + '&unregistered=1');
     const step = await withClock(async pause => failed(op, {pause}));
-    assert.match(step, /^hilton-pricing-site-changed-[a-z-]+-hotel-1-reads-\d+-at-fetch-rooms-code-document-changed-after-complete-route$/);
-    assert.equal(op.requests.length, 1, 'no fetch after the rewrite');
+    // Same-path continuity carries the reads across the query rewrite; the lag is refused at the payment fetch.
+    assert.match(step, /^hilton-pricing-site-changed-[a-z-]+-hotel-1-reads-\d+-at-fetch-payment-code-document-changed-after-complete-route$/);
+    assert.equal(op.requests.length, 2, 'the rooms read continued on the same path; no payment fetch');
     assert.equal(op.count('tab.navigate'), 1, 'an absent document grants no retry');
 });
 

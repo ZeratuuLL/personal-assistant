@@ -1,4 +1,5 @@
 import {ConnectorError} from './client.js';
+import {refusalDiagnostic} from '../../../browser-extension/src/hotel/connector/contract.js';
 import {pageStepMs} from './page-budget.js';
 
 /** Live (IHG catalog read, Marriott shell wait): the connector refused `document-changed` on a
@@ -20,3 +21,13 @@ export async function reloadResultsOnce<T>(navigate: () => Promise<unknown>, acq
 }
 /** The refusal shape this rule answers: a context change of the pinned document. */
 export const inPlaceRefusal = (error: unknown): error is ConnectorError => error instanceof ConnectorError && error.code === 'document-changed';
+/** The connector's value-free channel facts of a `document-changed` refusal, as one closed token
+ * (empty without them): origin/path sameness, route before>after, fragment presence before>after,
+ * and the added/removed query key NAMES (validated names only; `n` is the complete count). */
+export function refusalChannelText(error: unknown): string {
+    const c = error instanceof ConnectorError ? refusalDiagnostic(error.code, error.diagnostic)?.channel : undefined;
+    if (!c) return '';
+    const yn = (v: boolean) => v ? 'yes' : 'no', keys = (names: string[], n: number) => (names.length ? names.join('+') : 'none') + '-n' + n;
+    return `origin-same-${yn(c.originSame)}_path-same-${yn(c.pathSame)}_route-${c.routeBefore}>${c.routeAfter}_fragment-${yn(c.fragmentBefore)}>${yn(c.fragmentAfter)}`
+        + `_added-${keys(c.keysAdded, c.keysAddedCount)}_removed-${keys(c.keysRemoved, c.keysRemovedCount)}`;
+}

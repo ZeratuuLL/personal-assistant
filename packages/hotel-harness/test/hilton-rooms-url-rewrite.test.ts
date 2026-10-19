@@ -111,7 +111,9 @@ test('unreviewed rewrites fail closed with a value-free step and send no later p
 test('an unreviewed rewrite during a pricing fetch is refused when the capture is rebased', async () => {
     const {error, op} = await failed(undefined, (href, index) => index === 1 ? href + '&placeId=private-canary' : undefined);
     assert.equal(error.code, 'SITE_CHANGED');
-    assert.match(error.step ?? '', /-code-document-changed(-|$)/);
+    // The capture rebase keeps the same-path document (query does not matter for continuity); the
+    // next pricing fetch is refused by the pricing slot's own reviewed route equivalence.
+    assert.match(error.step ?? '', /-code-unauthorized-endpoint(-|$)/);
     assert.doesNotMatch(error.step ?? '', /canary|placeId/);
     assert.equal(op.requests.length, 1);
 });

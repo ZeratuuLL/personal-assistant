@@ -174,7 +174,8 @@ test('2.7.1: a pending read joined after a resume by a peer that did not opt in 
     release();
     const [toOpted, toOlder] = await Promise.all([first, joined]);
     assert.equal(executions, 1, 'the joined read is not executed again');
-    assert.deepEqual(toOpted.ok ? null : toOpted.error, {code: 'document-changed', diagnostic: {refusalClass: 'path', addedUnregisteredOnly: false, registeredSame: false}});
+    assert.deepEqual(toOpted.ok ? null : toOpted.error, {code: 'document-changed', diagnostic: {refusalClass: 'path', addedUnregisteredOnly: false, registeredSame: false,
+        channel: {originSame: true, pathSame: false, routeBefore: 'ihg.search', routeAfter: 'none', fragmentBefore: false, fragmentAfter: false, keysAdded: [], keysRemoved: [], keysAddedCount: 0, keysRemovedCount: 0}}});
     assert.deepEqual(toOlder.ok ? null : toOlder.error, {code: 'document-changed'});
     // The frozen pre-2.7.1 reader accepts what the non-opted-in receiver gets.
     const wire = JSON.parse(JSON.stringify(toOlder));

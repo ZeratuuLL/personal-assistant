@@ -193,8 +193,6 @@ export async function captureHotelCore(request: CaptureRequest, provider: Captur
         const d = continuity, hex = '0123456789ABCDEF', lower = '0123456789abcdef';
         const ascii = ' !"#$%&\'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~';
         const nibble = (c: string): number => { for (let i = 0; i < 16; i++) if (c === hex[i] || c === lower[i]) return i; return -1; };
-        const listed = (list: readonly string[], key: string) => { for (let i = 0; i < list.length; i++) if (list[i] === key) return true; return false; };
-        const pair = (list: readonly (readonly [string, string])[], key: string): string | undefined => { for (let i = 0; i < list.length; i++) if (list[i]![0] === key) return list[i]![1]; return undefined; };
         // One raw key or value as a canonical token string: '+' is a space, printable ASCII
         // other than '%' is itself, every other byte is '%XX' (uppercase). Equal canonical
         // strings mean equal decoded values. A malformed escape or UTF-8 sequence yields
@@ -235,13 +233,6 @@ export async function captureHotelCore(request: CaptureRequest, provider: Captur
             }
             return need > 0 ? undefined : out;
         };
-        // Conservative public text: at most 512 bytes, no control byte, none of < > @ : =, and no 'bearer'.
-        const plain = (value: string) => {
-            if (!info.plain || info.bytes > 512) return false;
-            const word = 'bearer', upper = 'BEARER';
-            for (let i = 0; i + 6 <= value.length; i++) { let hit = true; for (let j = 0; j < 6 && hit; j++) hit = value[i + j] === word[j] || value[i + j] === upper[j]; if (hit) return false; }
-            return true;
-        };
         // The query as `key\u0001value\u0002...` in order (canonical tokens never contain
         // \u0001 or \u0002), or undefined when the href is outside the route rule.
         const parse = (raw: string): string | undefined => {
@@ -252,10 +243,7 @@ export async function captureHotelCore(request: CaptureRequest, provider: Captur
             for (let i = 0; i < raw.length; i++) if (raw[i]! <= ' ' || raw[i]! > '~') return undefined;
             let end = raw.length;
             for (let i = prefix.length; i < raw.length; i++) if (raw[i] === '#') { end = i; break; }
-            if (end < raw.length) {
-                if (!d.numberedFragment || end + 3 > raw.length || raw[end + 1] !== '/' || raw[raw.length - 1] !== '/' || raw.length - end < 4) return undefined;
-                for (let i = end + 2; i < raw.length - 1; i++) if (raw[i]! < '0' || raw[i]! > '9') return undefined;
-            }
+            // Any fragment: the page may rewrite it in place (printable ASCII checked above).
             if (prefix.length < end && raw[prefix.length] !== '?') return undefined;
             let out = '', count = 0;
             if (prefix.length + 1 >= end) return out;
@@ -266,41 +254,16 @@ export async function captureHotelCore(request: CaptureRequest, provider: Captur
                 let eq = i;
                 for (let j = start; j < i; j++) if (raw[j] === '=') { eq = j; break; }
                 const key = canonical(raw, start, eq), value = eq < i ? canonical(raw, eq + 1, i) : '';
+                // Encoding only: query keys and values do not matter for continuity.
                 if (key === undefined || value === undefined) return undefined;
-                const fixed = pair(d.presentation, key);
-                if (listed(d.query, key) || fixed !== undefined) {
-                    if (eq < i && !plain(value) || fixed !== undefined && fixed !== value) return undefined;
-                } else if (d.registeredOnly) return undefined;
                 out += key + '\u0001' + value + '\u0002';
                 start = i + 1;
             }
             return out;
         };
-        // The ordered value list of one key, and how many segments carry it.
-        const values = (segments: string, key: string): {list: string; count: number} => {
-            let list = '', count = 0, i = 0;
-            while (i < segments.length) {
-                let k = ''; while (segments[i] !== '\u0001') k += segments[i++]; i++;
-                let v = ''; while (segments[i] !== '\u0002') v += segments[i++]; i++;
-                if (k === key) { list += v + '\u0002'; count++; }
-            }
-            return {list, count};
-        };
-        const keysOf = (segments: string, visit: (key: string) => boolean): boolean => {
-            let i = 0;
-            while (i < segments.length) {
-                let k = ''; while (segments[i] !== '\u0001') k += segments[i++]; i++;
-                while (segments[i] !== '\u0002') i++; i++;
-                if (!visit(k)) return false;
-            }
-            return true;
-        };
-        const a = parse(before), b = parse(after);
-        if (a === undefined || b === undefined) return false;
-        // Registered keys are singletons in each href.
-        const single = (segments: string) => keysOf(segments, key => !(listed(d.query, key) || pair(d.presentation, key) !== undefined) || values(segments, key).count === 1);
-        // Same origin and route path is enough: the page may rewrite its own query in place.
-        return single(a) && single(b);
+        // Generic bounds, same origin and the route's path only: the page may rewrite its own
+        // query and fragment in place; the harness verifies the stay.
+        return parse(before) !== undefined && parse(after) !== undefined;
     };
     const pinned = () => window === window.top && location.origin === request.origin && (location.href === request.href || equivalentRead(request.href, location.href));
     if (!pinned()) return fail('unauthorized-origin');

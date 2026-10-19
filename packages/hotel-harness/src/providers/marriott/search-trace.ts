@@ -10,9 +10,11 @@ export const marriottTraceSteps = ['stage', 'prepare', 'snapshot', 'shell-wait',
 export type MarriottTraceStep = typeof marriottTraceSteps[number];
 const tokenFields = ['name', 'outcome', 'method', 'code', 'unmet'] as const;
 const countFields = ['ms', 'page', 'cards', 'shells', 'expected', 'priced', 'polls', 'scrolls'] as const;
-export type MarriottTraceRecord = {step: MarriottTraceStep; at: number; over?: true}
+export type MarriottTraceRecord = {step: MarriottTraceStep; at: number; over?: true; channel?: string}
     & Partial<Record<typeof tokenFields[number], string>> & Partial<Record<typeof countFields[number], number>>;
 type Input = Omit<MarriottTraceRecord, 'at' | 'over'>;
+/** connector/reload.ts refusalChannelText: closed facts and validated key names only. */
+const channelText = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9_.>+-]{1,1600}$/.test(value);
 
 export const maxMarriottTraceRecords = 96;
 /** A call slower than this (but still answered) is recorded. */
@@ -32,6 +34,7 @@ export function traceMarriott(input: Input): void {
         const record: MarriottTraceRecord = {step: input.step, at: now - origin};
         for (const field of tokenFields) if (token(input[field])) record[field] = input[field];
         for (const field of countFields) if (count(input[field])) record[field] = Math.round(input[field]!);
+        if (channelText(input.channel)) record.channel = input.channel;
         if ((record.ms ?? 0) > pageStepMs) record.over = true;
         records.push(record);
         if (records.length > maxMarriottTraceRecords) records.shift();
@@ -59,6 +62,7 @@ const words = (r: MarriottTraceRecord): string => {
     if (r.polls !== undefined) parts.push('polls ' + r.polls);
     if (r.ms !== undefined) parts.push(r.ms + 'ms');
     if (r.over) parts.push('OVER-20s');
+    if (r.channel) parts.push('channel ' + r.channel);
     return `+${r.at} ${parts.join(' ')}`;
 };
 /** One stderr line when records exist (the latest 40, the rest stay in the diagnostic file). */

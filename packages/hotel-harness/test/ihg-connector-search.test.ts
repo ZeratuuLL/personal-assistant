@@ -277,7 +277,7 @@ test('failure steps carry the connector code and the method in flight, value-fre
     assert.equal(churn.error.code, 'SITE_CHANGED');
     // ihg-rewrite-1: the refusal is classified, value-free: the page itself rewrote non-equivalently, same document.
     // 2.7.1: then the worker's own class and pair facts of the rejected pair (another path).
-    assert.equal(churn.error.step, 'ihg-catalog-destination-request-code-document-changed-url-different-tab-same-class-path-added-only-no-registered-not-established');
+    assert.equal(churn.error.step, 'ihg-catalog-destination-request-code-document-changed-url-different-tab-same-class-path-added-only-no-registered-not-established-channel-origin-same-yes_path-same-no_route-ihg.search>none_fragment-no>no_added-none-n0_removed-none-n0');
     assert.equal(churn.op.log.catalogs.length, 0);
     // An in-place rewrite on the registered route (presentation key, added or changed unregistered keys, even a
     // changed stay key after the stay was verified) keeps the document: the same search completes for the requested stay.
@@ -295,7 +295,7 @@ test('failure steps carry the connector code and the method in flight, value-fre
     // compare prints the step only when it matches the closed grammar.
     const query = hotelQuery();
     const failing = (step: string) => compareHotels({targets: [{source: 'ihg', profile: query.profile}], destination: query.destination, occupancy: query.occupancy, currency: query.currency, payments: query.payments, stays: {checkIn: query.checkIn, checkOut: query.checkOut}}, {}, async () => { throw new HotelError('SITE_CHANGED', step); });
-    assert.match(renderComparison(await failing(churn.error.step!)), /Stage: catalog-destination-request\nStep: ihg-catalog-destination-request-code-document-changed-url-different-tab-same-class-path-added-only-no-registered-not-established(?:\n|$)/);
+    assert.match(renderComparison(await failing(churn.error.step!)), /Stage: catalog-destination-request\nStep: ihg-catalog-destination-request-code-document-changed-url-different-tab-same-class-path-added-only-no-registered-not-established-channel-origin-same-yes_path-same-no_route-ihg\.search>none_fragment-no>no_added-none-n0_removed-none-n0(?:\n|$)/);
     assert.match(renderComparison(await failing(slow.error.step!)), /Stage: destination-clarify\nStep: ihg-destination-clarify-at-tab-wait-code-timeout/);
     for (const step of ['ihg-catalog-destination-request-code-secret', 'ihg-catalog-destination-request-at-fetch-read', 'ihg-destination-clarify-at-tab-wait-code-timeout-Miami', 'ihg-catalog-destination-request-code-https://x'])
         assert.doesNotMatch(renderComparison(await failing(step)), /Step:/, step);
@@ -501,10 +501,11 @@ test('B4: the results page rewriting its own URL before the results request foll
         assert.deepEqual(raw.hotels, baseline.raw.hotels);
         assert.equal(op.log.catalogs.length, 1); assert.equal(op.log.offers.length, baseline.op.log.offers.length);
     }
-    // Rejected (off the registered route): a duplicate singleton and another value of the presentation key: a fixed
-    // value-free step, and the results request is never sent.
-    // 2.7.1: each refusal also names the worker's own class and pair facts of the rejected pair.
-    for (const [change, evidence] of [[(h: string) => h + '&qRms=1', 'changed-value-added-only-no-registered-not-established'], [(h: string) => h + '&setPMCookies=false', 'added-key-added-only-no-registered-not-established']] as const) {
+    // Query keys and values do not matter for continuity: a duplicated stay key or another presentation value keeps the document.
+    for (const rewrite of [atCatalog(h => h + '&qRms=1'), atCatalog(h => h + '&setPMCookies=false')]) assert.equal((await run({rewrite})).raw.status, 'complete');
+    // Rejected (another path): a fixed value-free step, and the results request is never sent.
+    // 2.7.1: the refusal also names the worker's own class and pair facts, then the channel facts.
+    for (const [change, evidence] of [[(h: string) => h.replace('/hotel-search?', '/hotel-search-other?'), 'path-added-only-no-registered-not-established-channel-origin-same-yes_path-same-no_route-ihg.search>none_fragment-no>no_added-none-n0_removed-none-n0']] as const) {
         const op = bound(new IhgFixtureOperation({rewrite: atCatalog(change)}));
         try {
             await assert.rejects(searchIhgConnector(op, hotelQuery(), {}, fast), (error: unknown) => error instanceof HotelError && error.code === 'SITE_CHANGED' && new RegExp('^ihg-results-request-code-document-changed-url-different-tab-(?:same|absent)-class-' + evidence + '$').test(error.step ?? '') && !/canary|https?:/.test(JSON.stringify({step: error.step, message: error.message})), evidence);
@@ -529,7 +530,7 @@ test('2.7.1: an offers refusal without an original class (code-only, or facts wi
     for (const [label, strip] of [['code only', () => undefined], ['facts without a class', (d: any) => ({addedUnregisteredOnly: d.addedUnregisteredOnly, registeredSame: d.registeredSame})]] as const) {
         let rewritten = false, stripped = 0;
         const op = bound(new IhgFixtureOperation({hotels: [{code: 'MIABC', km: 1}, {code: 'MIABD', km: 2}],
-            rewrite: (method, params: any, href) => { if (rewritten || method !== 'fetch.read' || params.endpoint !== 'ihg.offers') return undefined; rewritten = true; return href + '&qRms=1'; }}));
+            rewrite: (method, params: any, href) => { if (rewritten || method !== 'fetch.read' || params.endpoint !== 'ihg.offers') return undefined; rewritten = true; return href.replace('/hotel-search?', '/hotel-search-other?'); }}));
         // At the call boundary, deliver the actual refusal as an older connector (code only) or without its class.
         const call = op.call.bind(op);
         op.call = (async (method: any, params: any, options: any) => {
@@ -550,12 +551,12 @@ test('2.7.1: an offers refusal without an original class (code-only, or facts wi
 test('2.7.1: an offers read refused document-changed keeps its original class when the next continuity check ends the scan', async () => {
     let rewritten = false;
     const op = bound(new IhgFixtureOperation({hotels: [{code: 'MIABC', km: 1}, {code: 'MIABD', km: 2}],
-        rewrite: (method, params: any, href) => { if (rewritten || method !== 'fetch.read' || params.endpoint !== 'ihg.offers') return undefined; rewritten = true; return href + '&qRms=1'; }}));
+        rewrite: (method, params: any, href) => { if (rewritten || method !== 'fetch.read' || params.endpoint !== 'ihg.offers') return undefined; rewritten = true; return href.replace('/hotel-search?', '/hotel-search-other?'); }}));
     try {
         await assert.rejects(searchIhgConnector(op, hotelQuery(), {}, fast), (error: unknown) => {
             assert.ok(error instanceof HotelError);
             assert.equal(error.code, 'SITE_CHANGED');
-            assert.equal(error.step, 'ihg-offers-response-document-code-document-changed-class-changed-value-added-only-no-registered-not-established');
+            assert.equal(error.step, 'ihg-offers-response-document-code-document-changed-class-path-added-only-no-registered-not-established-channel-origin-same-yes_path-same-no_route-ihg.search>none_fragment-no>no_added-none-n0_removed-none-n0');
             assert.deepEqual(ihgErrorDisplay(error.step), ['Stage: offers-response-document', 'Step: ' + error.step]);
             assert.doesNotMatch(JSON.stringify({step: error.step, message: error.message}), /https?:|qSrt|sBR|Miami/);
             return true;

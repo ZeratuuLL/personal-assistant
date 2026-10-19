@@ -58,10 +58,14 @@ document lookup, works after navigation or tab closure, and leaves request
 records, quotas, actions and pricing slots unchanged. Observer bodies are capped and yield
 only registered finite facts; request credentials never enter observation state.
 
-A same-document URL change that stays on the binding's registered route (same origin,
-same `observedRoute`, parsed by it) rebases the binding: the page may rewrite its own
-query in place, and the harness verifies the stay from what it observes. `url.compare`
-reports such a pair `equivalent`. Another route or origin, or a replaced document, refuses.
+A same-document URL change whose path still matches the binding's registered route
+(same origin, the route's path pattern, generic bounds only: length, encoding, controls,
+query entries, no userinfo; `url-policy.ts` `onRoutePath`) rebases the binding. Query keys,
+values and fragments do not matter: the page may rewrite its own URL in place, and the
+harness verifies the stay from what it observes. The page-side continuity reads and
+`url.compare` (`equivalent`) accept the same. Another origin or path, a pending
+navigation or a replaced document refuses. Opening a new binding, navigation and
+`url.observe` still require a fully registered observed URL.
 
 N1's execution hooks register handles/capture policies and account for retained
 private payloads alongside replay/outbound buffers. Fetches reserve capacity before
@@ -73,7 +77,11 @@ of a registered continuity read (`readContinuitySources`) on an `ihg.search` bin
 carries an optional `diagnostic`. It holds the existing `urlRefusalClasses` value and
 the `url-policy.ts` `urlRefusalFacts` booleans `addedUnregisteredOnly` and
 `registeredSame` computed from that rejected pair, and never a URL, key, value or
-handle. Absent fields mean unknown. No other refusal site, method or provider attaches one.
+handle. Absent fields mean unknown. Every `rebase()` refusal (all providers, and the
+`url.navigate` source check) also carries `channel` (`urlChannelFacts`): origin-same,
+path-same, the binding's and the new path's route names, fragment presence before/after,
+and the NAMES of added/removed query keys (at most 16 each, only names matching
+`^[A-Za-z0-9_.-]{1,40}$`, with complete counts); never a URL or value.
 `contract.ts` `refusalDiagnostic` revalidates it when the error is created, when the
 session exports it and when the client receives it, and the strict reply schema
 refuses any other error field. These facts describe only the URL pair. They are

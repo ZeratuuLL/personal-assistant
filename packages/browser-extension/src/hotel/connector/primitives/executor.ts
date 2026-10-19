@@ -4,7 +4,7 @@ import {authorities, configurationContinuations, endpoints, sdkOperations, priva
 import {origins, providers, type EndpointClass, type Projection, type Provider} from '../policy-schema.js';
 import {readDocuments, readDocumentPolicies, type GraphOperation} from '../graphql-registry.js';
 import {validateReadDocument, type ReadDocument} from '../graphql-policy.js';
-import {parseObservedUrl, observedRoute, sameObservedRoute, unregisteredPath, equivalentObservedUrls, transformObservedUrl, retainedInputMatches, urlRefusalClass, urlRefusalFacts, urlRefusalFactRoutes, urlComparisonRecipes, urlNavigationRecipes, urlObserveSources, urlTransformRecipes, type ObservedUrl, type UrlStay} from '../url-policy.js';
+import {parseObservedUrl, observedRoute, onRoutePath, pathRoute, urlChannelFacts, unregisteredPath, equivalentObservedUrls, transformObservedUrl, retainedInputMatches, urlRefusalClass, urlRefusalFacts, urlRefusalFactRoutes, urlComparisonRecipes, urlNavigationRecipes, urlObserveSources, urlTransformRecipes, type ObservedUrl, type UrlStay} from '../url-policy.js';
 import type {PricingCacheRule, UrlObserveSourceRule} from '../registry/shared.js';
 import {jsonBytes} from '../schema.js';
 import {PrimitiveError, publicValue, opaqueHandle, ownerKey, atPath, bounded, checkDeadline, pause} from './common.js';
@@ -27,7 +27,10 @@ import {ConnectorError} from '../transport/wire.js';
 class EffectRefused extends PrimitiveError { constructor() { super('effect-unknown'); } }
 const primitiveMethods = ['destination.observe', 'url.observe', 'url.transform', 'url.compare', 'url.navigate', 'document.probe', 'document.extract', 'document.snapshot', 'document.wait', 'document.scroll', 'sdk.read', 'fetch.read', 'private.prove', 'private.release', 'network.observe', 'network.read', 'network.stop', 'public.click', 'public.fill'] as const;
 export const primitiveCapabilities = primitiveMethods.map(method => methods[method].capability);
-interface DocumentBinding {handle: Handle & {kind: 'document'}; owner: OperationOwner; provider: Provider; tab: Handle; tabId: number; chromeDocument: string; href: string; captures: number}
+interface DocumentBinding {handle: Handle & {kind: 'document'}; owner: OperationOwner; provider: Provider; tab: Handle; tabId: number; chromeDocument: string; href: string; captures: number;
+    /** The registered route this document was opened on. Same-document continuity keeps it while the
+     * page's path still matches it (url-policy onRoutePath); query and fragment do not matter. */
+    route: keyof typeof routeClasses}
 interface PrivateCapture {document: string; source: EndpointId | SdkOperation; raw: CapturedRead; observation: Observation; policy: CapturedObservationPolicy; graph?: ReadDocument; redirectInput?: Record<string, unknown>; configurationConsumed?:boolean; bytes: number}
 interface PrivateUrl {document: string; value: ObservedUrl; source: string; sourceHref: string; node?: Handle; stay?: UrlStay; redirectInput?: Record<string, unknown>; consumed?: boolean}
 interface PricingCacheSlot {href:string;scope:string;createdAt:number;expiresAt:number;uses:number;selection?:PricingCacheSelection;pending:boolean}
@@ -65,8 +68,8 @@ export interface AttachOptions {readiness?(document: string): boolean; timer?: A
  * differential tests only; the executor below is their sole production caller. */
 export const workerLookups = {
     /** A public-root document admits only publicRootSources and its listed navigation recipes. */
-    publicRootRefused(href: string, method: string, p: Record<string, any>): boolean {
-        return publicRoots.some(root => !!parseObservedUrl(root.route, href) && !(publicRootSources as readonly string[]).includes(p.endpoint ?? p.operation ?? p.source) && !(method === 'url.navigate' && root.navigationRecipes.includes(p.recipe)));
+    publicRootRefused(href: string, method: string, p: Record<string, any>, route?: string): boolean {
+        return publicRoots.some(root => (root.route === route || !!parseObservedUrl(root.route, href)) && !(publicRootSources as readonly string[]).includes(p.endpoint ?? p.operation ?? p.source) && !(method === 'url.navigate' && root.navigationRecipes.includes(p.recipe)));
     },
     /** Sink bindings for one captured-result private pair's matched values. */
     privatePairBindings(pair: string, sinks: readonly string[], values: readonly unknown[]): {sink: string; value: unknown}[] {
@@ -228,7 +231,10 @@ export class HotelPrimitives implements PrimitiveExecutor {
             checkDeadline(context.deadline, context.signal);
             const tabState = await bounded(this.api.tabs.get(tabId), context.deadline, context.signal);
             const href = tabState.url;
-            if (!href || tabState.pendingUrl || !observedRoute(href, context.provider)) throw new PrimitiveError('unauthorized-origin');
+            // An already bound document may have rewritten its URL in place (path still on its route);
+            // opening a new binding still requires a fully registered observed URL.
+            const openedRoute = href ? observedRoute(href, context.provider) : null;
+            if (!href || tabState.pendingUrl || !openedRoute && !pathRoute(href, context.provider)) throw new PrimitiveError('unauthorized-origin');
             checkDeadline(context.deadline, context.signal);
             const probe = await measure('identity', () => bounded(this.track(tabId, this.api.scripting.executeScript({target: {tabId, frameIds: [0]}, injectImmediately: true, world: 'ISOLATED',
                 func: this.injections.probes.pin, args: [href]}), context), context.deadline, context.signal));
@@ -242,8 +248,9 @@ export class HotelPrimitives implements PrimitiveExecutor {
                 const ready = await measure('readiness', () => this.readiness(previous, context));
                 return {document: previous.handle, ready};
             }
+            if (!openedRoute) throw new PrimitiveError('unauthorized-origin');
             const handle = opaqueHandle('document');
-            const binding: DocumentBinding = {handle, owner: {...context.owner}, provider: context.provider, tab, tabId, chromeDocument, href, captures: 0};
+            const binding: DocumentBinding = {handle, owner: {...context.owner}, provider: context.provider, tab, tabId, chromeDocument, href, captures: 0, route: openedRoute};
             const reply = await measure('initialization', () => this.page(binding, context, {operation: 'pin', params: {}}));
             if (!reply.ok) throw new PrimitiveError(reply.code);
             const ready = domReadiness((reply.result as {ready?: unknown} | undefined)?.ready);
@@ -418,18 +425,20 @@ export class HotelPrimitives implements PrimitiveExecutor {
     /** `read` names the registered read whose refresh or post-capture rebase this is. Only
      * this failed equivalence check of an actual before/after pair, for a registered
      * continuity read (readContinuitySources) on a urlRefusalFactRoutes binding, attaches the
-     * closed wire diagnostic (2.7.1); every other refusal site carries none. */
+     * closed wire class and pair facts (2.7.1). Every refusal here also carries the value-free
+     * channel facts (url-policy urlChannelFacts). */
     private async rebase(binding: DocumentBinding, href: string, context: ExecutionContext, branch: 'rebase-inequivalent' | 'capture-rebase' = 'rebase-inequivalent', read?: {method?: string; source?: string}): Promise<void> {
         if (binding.href === href) return;
-        const route = observedRoute(binding.href, binding.provider);
-        // A same-document URL change on the same registered route rebases; the harness
-        // verifies the stay from what it observes. Another route or origin still refuses.
-        if (!route || !sameObservedRoute(binding.href, href, binding.provider)) {
-            const refusalClass = route ? urlRefusalClass(binding.href, href, route) ?? undefined : undefined;
+        const route = binding.route;
+        // A same-document URL change whose path still matches the binding's registered route
+        // rebases (generic bounds only; query and fragment do not matter); the harness verifies
+        // the stay from what it observes. Another origin or path still refuses.
+        if (!onRoutePath(route, href)) {
+            const refusalClass = urlRefusalClass(binding.href, href, route) ?? undefined;
             const continuity = read?.source && Object.hasOwn(readContinuitySources, read.source) ? readContinuitySources[read.source] : undefined;
-            const exported = route && continuity && urlRefusalFactRoutes.includes(route) && continuity.method === read!.method && continuity.route === route
-                ? {...refusalClass ? {refusalClass} : {}, ...urlRefusalFacts(binding.href, href, route)} : undefined;
-            throw refuse('document-changed', {branch, refusalClass}, exported);
+            const facts = continuity && urlRefusalFactRoutes.includes(route) && continuity.method === read!.method && continuity.route === route
+                ? {...refusalClass ? {refusalClass} : {}, ...urlRefusalFacts(binding.href, href, route)} : {};
+            throw refuse('document-changed', {branch, refusalClass}, {...facts, channel: urlChannelFacts(binding.href, href, binding.provider, route)});
         }
         const reply = await this.page(binding, context, {operation: 'rebase', href, params: {previousHref: binding.href}});
         if (!reply.ok) throw new PrimitiveError(reply.code);
@@ -512,9 +521,9 @@ export class HotelPrimitives implements PrimitiveExecutor {
                         }
                     }
                     if (command.method !== 'url.compare') await this.refresh(binding, context, frame);
-                    if (workerLookups.publicRootRefused(binding.href, command.method, p)) throw refuse('unauthorized-origin', {branch: 'public-root'});
+                    if (workerLookups.publicRootRefused(binding.href, command.method, p, binding.route)) throw refuse('unauthorized-origin', {branch: 'public-root'});
                     const rule = p.authority ? authorities[p.authority as AuthorityId] : undefined;
-                    if (rule && !rule.routes.some(route => parseObservedUrl(route as keyof typeof routeClasses, binding.href))) throw refuse('unauthorized-origin', {branch: 'authority'});
+                    if (rule && !rule.routes.some(route => route === binding.route || parseObservedUrl(route as keyof typeof routeClasses, binding.href))) throw refuse('unauthorized-origin', {branch: 'authority'});
                     if (command.method.startsWith('url.')) return this.url(command, context, binding, op);
                     if (command.method === 'fetch.read' || command.method === 'sdk.read') { frame.captureIndex = ++binding.captures; return this.capture(command, context, binding, op, operationDeadline); }
                     if (command.method.startsWith('network.')) return this.network(command, context, binding, observer);
@@ -653,9 +662,9 @@ export class HotelPrimitives implements PrimitiveExecutor {
         if (command.method === 'url.compare') {
             const recipe = urlComparisonRecipes[p.recipe as keyof typeof urlComparisonRecipes];
             if (!(recipe.routes as readonly string[]).includes(entry!.value.route)) throw new PrimitiveError('unauthorized-action');
-            // Same registered route is `equivalent`: the page may rewrite its own query in place; the
-            // harness verifies the stay from its own observation.
-            return {document: binding.handle, relation: entry!.value.href === currentHref ? 'equal' : sameObservedRoute(entry!.value.href, currentHref, binding.provider) && observedRoute(entry!.value.href, binding.provider) === entry!.value.route ? 'equivalent' : 'different'};
+            // A current href whose path still matches the entry's route is `equivalent`: the page may
+            // rewrite its own query or fragment in place; the harness verifies the stay itself.
+            return {document: binding.handle, relation: entry!.value.href === currentHref ? 'equal' : onRoutePath(entry!.value.route, currentHref) ? 'equivalent' : 'different'};
         }
         if (currentHref !== binding.href) throw new PrimitiveError('document-changed');
         if (command.method === 'url.navigate') return this.navigate(command,context,binding,op,entry!);
@@ -695,8 +704,8 @@ export class HotelPrimitives implements PrimitiveExecutor {
         if (!this.tabs.navigateRegistered || p.tab.id !== binding.tab.id || entry.source !== recipe.source || entry.value.route !== recipe.route) throw new PrimitiveError('unauthorized-action');
         if (entry.consumed) throw new PrimitiveError('effect-unknown');
         if (entry.value.fragment || !parseObservedUrl(recipe.route,entry.value.href)) throw new PrimitiveError('guard-failed');
-        const sourceRoute = observedRoute(entry.sourceHref,binding.provider);
-        if (!sourceRoute || !sameObservedRoute(entry.sourceHref,binding.href,binding.provider)) throw new PrimitiveError('document-changed');
+        // The source document is still the binding's route (path only); navigation authority above is unchanged.
+        if (!onRoutePath(binding.route,entry.sourceHref) || !onRoutePath(binding.route,binding.href)) throw refuse('document-changed',{branch:'navigate-source'},{channel:urlChannelFacts(entry.sourceHref,binding.href,binding.provider,binding.route)});
         const {authority: linkAuthority} = workerLookups.navigationGuard(p.recipe, entry);
         if (op.actions.size >= bounds.handlesPerOperation) throw new PrimitiveError('buffer-exhausted');
         const bytes = 2 * jsonBytes(command.params) + 512;
@@ -765,6 +774,7 @@ export class HotelPrimitives implements PrimitiveExecutor {
                     if(pricingSlot.href!==binding.href){
                         const location=await this.inject(binding,context,'ISOLATED',this.injections.probes.href,[]);
                         const continuity=Object.hasOwn(readContinuitySources,request.source)?readContinuitySources[request.source]:undefined;
+                        // Hilton's pricing slot keeps its reviewed route equivalence (not path-only continuity).
                         const bindingRoute=observedRoute(binding.href,binding.provider);
                         let accepted=location===binding.href;
                         if(!accepted&&continuity&&bindingRoute&&typeof location==='string')accepted=continuity.method===command.method&&continuity.route===bindingRoute&&equivalentObservedUrls(binding.href,location,bindingRoute);
@@ -825,7 +835,7 @@ export class HotelPrimitives implements PrimitiveExecutor {
             if (!capture.href) throw refuse('document-changed', {branch: 'capture-rebase', reply});
             if (capture.href !== binding.href) {
                 const eligible = Object.hasOwn(readContinuitySources, request.source) ? readContinuitySources[request.source] : undefined;
-                if (!eligible || eligible.method !== command.method || observedRoute(binding.href, binding.provider) !== eligible.route) {
+                if (!eligible || eligible.method !== command.method || binding.route !== eligible.route) {
                     // Any other source keeps a moved href only when Chrome itself already reports it:
                     // one tab read inside the deadline, never retried. The rebase below still requires
                     // the reviewed equivalence and the exact page rebase on the pinned document.
