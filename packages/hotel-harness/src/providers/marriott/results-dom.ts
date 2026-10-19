@@ -28,7 +28,7 @@ export function cardMiles(text: string): number | null {
     const all = [...text.matchAll(/(?:^|[\s|])([0-9]+(?:\.[0-9]+)?)\s*mi from destination\b/g)];
     return all.length === 1 ? Number(all[0]![1]) : null;
 }
-const codeOf = (href: string): string | null => {
+export const codeOf = (href: string): string | null => {
     try {
         const u = new URL(href, 'https://www.marriott.com');
         const code = u.pathname === '/search/availabilityCalendar.mi' ? u.searchParams.getAll('propertyCode') : [];

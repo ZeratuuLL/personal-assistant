@@ -14,7 +14,7 @@ import {observedRoomRows} from './marriott-room-rows.fixture.js';
 
 const query: HotelQuery = {source: 'marriott', profile: 'personal', destination: 'Miami, FL, USA', checkIn: '2026-11-23', checkOut: '2026-11-26', occupancy: [{adults: 2, childAges: []}], currency: 'USD', payments: ['cash']};
 const jw: Hotel = {name: 'JW Marriott Miami', code: 'MIAJW', amount: 401, miles: 1.5};
-const roomsHref = 'https://www.marriott.com/reservation/rateListMenu.mi?propertyCode=MIAJW';
+const roomsHref = 'https://www.marriott.com/reservation/rateListMenu.mi?propertyCode=MIAJW&fromDate=11/23/2026&toDate=11/26/2026&roomCount=1&numAdultsPerRoom=2';
 const split = (rows: readonly string[]): RoomCard => {
     const hide = rows.indexOf('Hide Rates'), segments: string[][] = [];
     let current: string[] = [];
