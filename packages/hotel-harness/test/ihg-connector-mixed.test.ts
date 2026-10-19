@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import type {IhgProfilePriceRequest as IhgPriceRequest} from '../../browser-extension/src/hotel/providers/ihg/protocol.js';
+import type {IhgProfilePriceRequest as IhgPriceRequest} from '../src/providers/ihg/protocol.js';
 import {hotelProvider} from '../src/providers/index.js';
 import {renderComparison, type HotelComparisonResult} from '../src/comparison.js';
 import {aggregatePaymentCoverage, offerEligibility, renderOffers} from '../src/offers.js';

@@ -1,4 +1,4 @@
-import { ihgMaxDistanceKm } from '../../../../browser-extension/src/hotel/providers/ihg/protocol.js';
+import { ihgMaxDistanceKm } from './protocol.js';
 import { HotelError } from '../../errors.js';
 import { validateCriteria,validateQuery } from '../../request.js';
 import type { HotelQuery,SearchCriteria } from '../../types.js';

@@ -1,11 +1,14 @@
 import {methods, type Handle} from '../../../../browser-extension/src/hotel/connector/contract.js';
 import {ConnectorError} from '../../../../browser-extension/src/hotel/connector/transport/wire.js';
-import {type IhgCatalogCoverage, type IhgPriceQuery, type IhgPricePhase} from '../../../../browser-extension/src/hotel/providers/ihg/protocol.js';
-import type {IhgCatalogPageStatus, IhgPropertyProjection} from '../../../../browser-extension/src/hotel/providers/ihg/search-page.js';
 import {at, factOf, own, rebuildTree, rootKind, truncated, withheld, type IhgOperation, type Observation} from './connector-observation.js';
+import {ihgCatalogHotelLimit, type IhgCatalogCoverage, type IhgPriceQuery, type IhgPricePhase} from './protocol.js';
+import type {IhgCatalogPageStatus, IhgPropertyProjection} from './search-page.js';
 
 export interface IhgConfiguration {brand: string; language: string; country: string; locale: string}
 export type IhgFailure = {status: IhgCatalogPageStatus | 'destination-ambiguous'; phase: IhgPricePhase};
+/** Public catalog selection sent by the harness; the channel still validates its
+ * registered field authority and binds the opaque request configuration. */
+export const ihgCatalogQuery = 'query GetHotelDetails($detailsInput: HotelArgs) { getHotels(input: $detailsInput) { hotelInfo { hotelCode address { street1 street2 street3 city zip state { code name } country { name code } } distanceFrom { kilometers miles } brandInfo { SPBrandName brandCode brandName chainCode futureBrandInfo { rebrandingDate hotelName chainCode brandName brandCode } spTransitionalBrandIdentifier } profile { name hotelStatus preSellDate } } } }';
 const privateText = /[\x00-\x1f\x7f<>]|https?:\/\/|[\w.+-]+@[\w.-]+\.[a-z]{2,}|bearer\s|(?:api[_-]?key|access[_-]?token|refresh[_-]?token|secret|authorization|password|passcode|credential|username)\s*[:=]/i;
 export const clean = (value: unknown, max: number, empty = false): string | null => {
     if (typeof value !== 'string') return null;
@@ -193,7 +196,7 @@ export function parseIhgCatalog(observation: Observation, filters: IhgCatalogFil
     const failed = bodyFailure(observation, 'results-response-body');
     if (failed) return failed;
     const tree = rebuildTree(observation), hotelInfo = at(tree, ['data', 'getHotels', 'hotelInfo']);
-    if (rootKind(observation) !== 'object' || !Array.isArray(hotelInfo) || hotelInfo.length > 120) return {status: 'site-changed', phase: 'results-shape'};
+    if (rootKind(observation) !== 'object' || !Array.isArray(hotelInfo) || hotelInfo.length > ihgCatalogHotelLimit) return {status: 'site-changed', phase: 'results-shape'};
     const {query, resolved, name, brand, maxDistanceKm} = filters;
     const fail = (status: IhgFailure['status'] = 'site-changed'): IhgFailure => ({status, phase: 'property-projection'});
     const matching: IhgPropertyProjection[] = [], codes = new Set<string>();

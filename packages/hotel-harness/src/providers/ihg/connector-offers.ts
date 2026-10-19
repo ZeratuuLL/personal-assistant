@@ -1,5 +1,5 @@
-import type {IhgOffersPageResult, IhgOffersPageStatus, IhgPropertyProjection} from '../../../../browser-extension/src/hotel/providers/ihg/search-page.js';
-import {type ihgOffersPagePhases, type IhgPriceQuery, type IhgPricedHotel} from '../../../../browser-extension/src/hotel/providers/ihg/protocol.js';
+import type {IhgOffersPageResult, IhgOffersPageStatus, IhgPropertyProjection} from './search-page.js';
+import {type ihgOffersPagePhases, type IhgPriceQuery, type IhgPricedHotel} from './protocol.js';
 import {own} from './connector-observation.js';
 
 type IhgOffersPagePhase = typeof ihgOffersPagePhases[number];

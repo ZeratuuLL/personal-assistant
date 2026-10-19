@@ -12,7 +12,7 @@ import test from 'node:test';
 import {createHash} from 'node:crypto';
 import {bounds} from '../../browser-extension/src/hotel/connector/contract.js';
 import {ConnectorError} from '../../browser-extension/src/hotel/connector/transport/wire.js';
-import type {IhgProfilePriceRequest as IhgPriceRequest} from '../../browser-extension/src/hotel/providers/ihg/protocol.js';
+import type {IhgProfilePriceRequest as IhgPriceRequest} from '../src/providers/ihg/protocol.js';
 import {IhgAccountDriver, ihgAccountMethods} from '../src/providers/ihg/connector-account.js';
 import {ihgSearchMethods, searchIhgPrices} from '../src/providers/ihg/connector-search.js';
 import {IhgFixtureOperation, offersPayload, resolvedLabel, salt, uid, type Scenario} from './fixtures/ihg-connector.js';
