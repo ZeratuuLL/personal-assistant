@@ -5,6 +5,7 @@ import {actionId, normalizeText, type DocumentHandle, type MarriottBrowser, type
 import {errorClass, traceMarriott} from './search-trace.js';
 import {inPlaceRefusal, refusalChannelText, reloadResultsOnce} from '../../connector/reload.js';
 import {pageStepMs} from '../../connector/page-budget.js';
+import {tracePageShape} from './page-shape.js';
 
 /** Port of 0.3 `results-page.ts` collect/prepare and the tab adapter's
  * pagination over `marriott.catalog`, `marriott.query-echo` and
@@ -162,6 +163,8 @@ async function readResults(b: MarriottBrowser, tab: TabHandle, document: Documen
     b.stepEnd = pageEnd;
     // Page 1 as one page step (prepare, snapshot, any shell wait): over 20 s is marked OVER-20s.
     const first = (outcome: string) => traceMarriott({step: 'page', page: 1, outcome, ms: Date.now() - began});
+    // A page 1 that ended unverified or unpriced also leaves one value-free shape record (page-shape.ts).
+    const shape = (end: DocumentHandle) => page.status === 'query-unverified' || page.status === 'pricing-unavailable' ? tracePageShape(b, tab, end, deadline) : undefined;
     await prepare(b, document, Math.min(deadline, Date.now() + b.timing.prepareMs));
     let page: MarriottPublicPricePage = await snapshotMarriottResults(b, document, q, {...o, responseStatus: true, page: 1}), staticShell = false;
     if (shellEligible(page)) {
@@ -201,6 +204,7 @@ async function readResults(b: MarriottBrowser, tab: TabHandle, document: Documen
                 page = {...await snapshotMarriottResults(b, document, q, {...o, responseStatus: true, page: 1}), documentRead: 'replacement'};
                 if (!validMarriottPublicPricePage(page)) throw new ConnectorError('invalid-result');
                 first(page.status);
+                await shape(document);
                 return paginate(b, tab, document, page, q, o, deadline, false);
             }
             destinationHint = facts.find(f => f.id === 'marriott.destination-hint')?.value === 'true';
@@ -216,6 +220,7 @@ async function readResults(b: MarriottBrowser, tab: TabHandle, document: Documen
         staticShell = short && !restored && !hinted && shellEligible(page);
     }
     first(staticShell ? 'static-shell' : page.status);
+    await shape(document);
     return paginate(b, tab, document, page, q, o, deadline, staticShell);
 }
 /** The tab's current document when it is a different, ready results document
