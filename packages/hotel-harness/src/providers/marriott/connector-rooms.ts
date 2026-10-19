@@ -1,74 +1,96 @@
 import type {Results} from '../../../../browser-extension/src/hotel/connector/contract.js';
-import {unverifiedMarriottRates, unverifiedMarriottRoomPoints, type MarriottRatesPart, type MarriottRoomEvidence, type MarriottRoomPointsPart, type marriottRateLandingPaths} from '../../../../browser-extension/src/hotel/providers/marriott/protocol.js';
+import {unverifiedMarriottRates, type MarriottRatesPart, type MarriottRoomEvidence, type marriottRateLandingPaths} from '../../../../browser-extension/src/hotel/providers/marriott/protocol.js';
 import type {MarriottPublicQuery} from '../../../../browser-extension/src/hotel/providers/marriott/query.js';
 import {ConnectorError} from '../../connector/client.js';
 import {debugEvent} from '../../connector/debug-log.js';
-import {actionId, MarriottBudgetStop, normalizeText, type DocumentHandle, type MarriottBrowser, type NodeHandle, type TabHandle} from './connector-browser.js';
+import {randomHex} from '../../../../browser-extension/src/hotel/connector/transport/wire.js';
+import {actionId, MarriottBudgetStop, normalizeText, type DocumentHandle, type MarriottBrowser, type NodeHandle, type TabHandle, type TabState} from './connector-browser.js';
 import {boundedRoomRows} from './connector-rows.js';
 import {marriottRoomFeeStatement} from './room-offers.js';
 
-/** Room rates and room points over the generic `dom.read` / `dom.click` channel, on the property's
- * own room-rates page opened directly: /reservation/rateListMenu.mi (marriott.rooms) with the
- * property code from its verified results card and the requested stay, the dates as MM/DD/YYYY as
- * the results URL carries them. The results list is never reloaded and no card link is clicked
- * (live b48804d: re-reading the results list per property cost a whole 20 s page step before any
- * detail page was reached). The points room page is the same URL with useRewardsPoints=true.
+/** Room rates over the generic `dom.read` / `dom.click` channel, reached through the search flow:
+ * each property's detail opens its results card's own rates link (/search/availabilityCalendar.mi
+ * ?propertyCode=…&isSearch=true…, absolute on www.marriott.com) in a new tab without a route; the
+ * site carries the stay in its server-side search context (shared across tabs) and redirects to the
+ * room-rates page, observed by the tab's href and route. The room URL /reservation/rateListMenu.mi
+ * is never requested directly: live 2026-10-19 it redirected to /reservation/expiredSession.mi
+ * ("Oops, Your Session Timed Out.") and the next search's results then read "0 - 0 of 0 Results".
+ * Any landing on expiredSession.mi marks `reached.expired`; the caller then stops all detail work.
  *
  * Room side (NOT yet sampled live under the current layout; the shapes are the 0.3 observations the
  * room parsers and fixtures were built from, and every one is a checked guess that fails per hotel):
  * room cards are `[class*="room-card"]` holding one `button[data-testid="rate-button"]` (View Rates /
  * Hide Rates) and an h1–h6 room name; the stay is proven by the room page's own URL (propertyCode,
- * fromDate, toDate, numAdultsPerRoom, roomCount, useRewardsPoints); taxes and fees are proven by the
- * card text ("Taxes and all fees included"), not by a checkbox state, because `dom.read` exports
- * attributes only (a React-controlled `checked` property is not visible). */
+ * fromDate, toDate, numAdultsPerRoom, roomCount, useRewardsPoints), else, when the URL carries no
+ * dates, by the page's stay text; taxes and fees are proven by the card text ("Taxes and all fees
+ * included"), not by a checkbox state, because `dom.read` exports attributes only (a React-controlled
+ * `checked` property is not visible). Room points have no sampled room-page control yet: they stay
+ * unverified and the caller samples the reached room page (page-view.ts). */
 type Row = Results<'dom.read'>['rows'][number];
 type Landing = {tab: TabHandle; document: DocumentHandle};
 /** Cancellation and a local budget stop always unwind; other refusals become a reader reason. */
 const quiet = (error: unknown) => { if (error instanceof MarriottBudgetStop || error instanceof ConnectorError && ['cancelled'].includes(error.code)) throw error; };
 const attr = (row: Row, name: string) => row.attributes?.find(a => a.name === name)?.value;
 
-/** A landing is only read: interactive suffices on the room page; a complete document
- * elsewhere (calendar, sign-in, search, foreign) is still returned to be classified. */
-const roomsRead = {read: 'marriott.rooms', other: 'complete'} as const;
 const pathClass = (route: string | null): typeof marriottRateLandingPaths[number] => route === 'marriott.rooms' ? 'reservation' : route === 'marriott.availability-calendar' ? 'availability-calendar' : route === 'marriott.search' ? 'search-results' : route === 'marriott.login' ? 'sign-in' : 'other';
+/** Marriott's session-timeout page (live 2026-10-19), by path. */
+export const marriottExpiredSessionPath = '/reservation/expiredSession.mi';
+export const sessionExpired = (href: string | null | undefined): boolean => { try { return !!href && new URL(href).pathname === marriottExpiredSessionPath; } catch { return false; } };
 
-const displayDate = (iso: string) => `${iso.slice(5, 7)}/${iso.slice(8, 10)}/${iso.slice(0, 4)}`;
-/** The property's room-rates URL for the requested stay (registered marriott.rooms keys only). */
-export function marriottRoomsUrl(q: MarriottPublicQuery, propertyCode: string, points = false): string {
-    return `https://www.marriott.com/reservation/rateListMenu.mi?propertyCode=${encodeURIComponent(propertyCode)}&fromDate=${displayDate(q.checkIn)}&toDate=${displayDate(q.checkOut)}&roomCount=1&numAdultsPerRoom=${q.adults}${points ? '&useRewardsPoints=true' : ''}`;
+/** `link`: the results card's own rates link (absolute), null when the card carried none. */
+export interface RateProperty {name: string; propertyCode: string; amount: number; link: string | null}
+/** Where a detail got to: its tab (as soon as it exists), its last known document, the verified room
+ * page, and whether any landing was Marriott's expired-session page. */
+export interface DetailReach {tab: TabHandle | null; document: DocumentHandle | null; landing: Landing | null; expired: boolean}
+/** The tab's redirect chain from the card link, by observation: the room page (a rooms document read
+ * identically twice) or another registered end page (sign-in, results, home: complete, twice), the
+ * expired-session page (at once, even while loading), else the last state when the window ends (the
+ * availability calendar or an unregistered page, for classification and the detail-view sample). */
+async function follow(b: MarriottBrowser, tab: TabHandle, until: number, reached: DetailReach): Promise<TabState | null> {
+    let candidate: string | null = null, last: TabState | null = null;
+    try {
+        while (Date.now() < until) {
+            const state = await b.call('tab.state', {tab});
+            last = state;
+            if (state.document) reached.document = state.document as DocumentHandle;
+            if (sessionExpired(state.href)) { reached.expired = true; return state; }
+            // The room page, or a registered page that is no step of the card link's chain (sign-in, results, home).
+            const end = state.route === 'marriott.rooms' ? state.ready === 'interactive' || state.ready === 'complete' : ['marriott.login', 'marriott.search', 'marriott.home'].includes(state.route ?? '') && state.ready === 'complete';
+            const key = end && state.document ? state.document.id : null;
+            if (key !== null && key === candidate) return state;
+            candidate = key;
+            await b.pause(Math.min(b.timing.pollMs, Math.max(1, until - Date.now())));
+        }
+    } catch (error) { quiet(error); if (!(error instanceof ConnectorError) || error.code !== 'timeout') throw error; }
+    return last;
 }
-
-export interface RateProperty {name: string; propertyCode: string; amount: number}
-/** Where a detail got to: its tab (as soon as it exists), its last known document, and the verified room page. */
-export interface DetailReach {tab: TabHandle | null; document: DocumentHandle | null; landing: Landing | null}
-/** One new tab straight on the property's room page, then the room step on the room page only.
- * `owned` learns the tab before any wait, so a failed landing still leaves it to cleanup. */
+/** One new tab on the card's own rates link, its landing followed, then the room step on the room
+ * page only. `owned` learns the tab before any wait, so a failed landing still leaves it to cleanup. */
 export async function marriottRateLanding(b: MarriottBrowser, property: RateProperty, q: MarriottPublicQuery, end: number, reached: DetailReach, owned: (tab: TabHandle) => void): Promise<MarriottRatesPart> {
     try {
-        let state;
+        if (!property.link) return unverifiedMarriottRates('link-not-found');
         try {
-            const opened = await b.open('marriott.rooms', marriottRoomsUrl(q, property.propertyCode), Math.min(end, Date.now() + b.timing.settleMs), roomsRead, tab => { reached.tab = tab; owned(tab); });
-            state = opened.state;
+            const created = await b.call('tab.create', {href: property.link, intentId: randomHex()});
+            reached.tab = created.tab as TabHandle; owned(reached.tab);
         } catch (error) {
             quiet(error);
-            return unverifiedMarriottRates(reached.tab ? 'landing-unverified' : 'navigation-unverified');
+            return unverifiedMarriottRates('navigation-unverified');
         }
-        if (state.document) reached.document = state.document as DocumentHandle;
-        if (state.route === null) {
-            // Any-page channel (live 2026-10-19): the room URL redirected to an unregistered
-            // www.marriott.com path. Record where it landed; the caller's detail-view sampler reads
-            // the page through the route-null document kept in `reached`.
-            debugEvent('rates-landing', {source: 'marriott', route: null, ready: state.ready, href: state.href ?? null, document: !!state.document});
-            return unverifiedMarriottRates('landing-unverified');
-        }
+        const state = await follow(b, reached.tab, Math.min(end, Date.now() + b.timing.settleMs), reached);
+        debugEvent('rates-landing', {source: 'marriott', route: state?.route ?? null, ready: state?.ready ?? null, href: state?.href ?? null, document: !!state?.document, expired: reached.expired});
+        if (reached.expired) return unverifiedMarriottRates('foreign-landing');
+        if (!state || !state.document) return unverifiedMarriottRates('landing-unverified');
+        // An unregistered www.marriott.com page: the caller's detail-view sampler reads it (route-null document in `reached`).
+        if (state.route === null) return unverifiedMarriottRates('landing-unverified');
         const landing = {pathClass: pathClass(state.route)};
         if (state.route === 'marriott.login') return {status: 'unverified', reason: 'sign-in-landing', landing};
         if (state.route !== 'marriott.rooms') return {status: 'unverified', reason: 'reader-pending', landing};
-        const proof = await roomStay(b, state.document!, q, property.propertyCode);
+        const document = state.document as DocumentHandle;
+        const proof = await roomStay(b, document, q, property.propertyCode);
         if (!proof.stay) return {status: 'unverified', reason: 'header-mismatch', landing};
         if (proof.points) return {status: 'unverified', reason: 'points-mode-active', landing};
-        reached.landing = {tab: reached.tab!, document: state.document!};
-        const step = await marriottRoomRates(b, state.document!, property.name, end);
+        reached.landing = {tab: reached.tab, document};
+        const step = await marriottRoomRates(b, document, property.name, end);
         if (step.reason === 'context-changed') return unverifiedMarriottRates('context-changed');
         return {status: 'unverified', reason: step.reason, landing, ...(step.room ? {room: step.room} : {})} as MarriottRatesPart;
     } catch (error) {
@@ -77,15 +99,26 @@ export async function marriottRateLanding(b: MarriottBrowser, property: RateProp
     }
 }
 const isoDate = (v: string | undefined) => v && /^\d\d\/\d\d\/\d{4}$/.test(v) ? `${v.slice(6)}-${v.slice(0, 2)}-${v.slice(3, 5)}` : v;
-/** The room page's own URL (url.observe current-document): the property and the requested stay, and
- * whether it is the site's points mode. Keys absent from the URL fail the stay (live shape unsampled). */
+const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+/** "Nov 23" for 2026-11-23 (the 0.3 room header's stay dates). */
+const shortDate = (iso: string) => `${months[Number(iso.slice(5, 7)) - 1]} ${Number(iso.slice(8, 10))}`;
+/** The room page's stay: its own URL (url.observe current-document) when it carries the dates —
+ * the property and the requested stay, and whether it is the site's points mode; otherwise (a
+ * search-flow room URL without dates) the page's own stay text: one header row naming both dates
+ * and a row naming the guests, with any URL property code matching. */
 export async function roomStay(b: MarriottBrowser, document: DocumentHandle, q: MarriottPublicQuery, code: string): Promise<{stay: boolean; points: boolean}> {
     const observed = await b.call('url.observe', {document, source: 'current-document'});
     const one = (key: string) => { const values = observed.public.filter(cell => cell.key === key); return values.length === 1 ? values[0]!.value : undefined; };
-    const rooms = one('roomCount'), children = one('childrenCount');
-    const stay = observed.route === 'marriott.rooms' && one('propertyCode')?.toUpperCase() === code.toUpperCase() && isoDate(one('fromDate')) === q.checkIn && isoDate(one('toDate')) === q.checkOut
-        && one('numAdultsPerRoom') === String(q.adults) && (rooms === undefined || rooms === '1') && (children === undefined || children === '0');
-    return {stay, points: one('useRewardsPoints') === 'true'};
+    const rooms = one('roomCount'), children = one('childrenCount'), propertyCode = one('propertyCode');
+    const points = one('useRewardsPoints') === 'true';
+    if (observed.route !== 'marriott.rooms' || propertyCode !== undefined && propertyCode.toUpperCase() !== code.toUpperCase() || rooms !== undefined && rooms !== '1' || children !== undefined && children !== '0') return {stay: false, points};
+    if (one('fromDate') !== undefined || one('toDate') !== undefined)
+        return {stay: propertyCode !== undefined && isoDate(one('fromDate')) === q.checkIn && isoDate(one('toDate')) === q.checkOut && one('numAdultsPerRoom') === String(q.adults), points};
+    const read = await b.call('dom.read', {document, selector: 'header button, header span, h1, h2, h3, [class*="date" i], [class*="guest" i]', fields: ['text'], limit: 200, maxTextPerRow: 240});
+    const texts = read.rows.map(row => normalizeText(row.text ?? '')), from = normalizeText(shortDate(q.checkIn)), to = normalizeText(shortDate(q.checkOut));
+    const word = (text: string, value: string) => new RegExp(`(?:^|[^a-z0-9])${value}(?![0-9])`).test(text);
+    const dates = texts.some(text => word(text, from) && word(text, to)), guests = texts.some(text => new RegExp(`(?:^|[^0-9])${q.adults} guests?\\b`).test(text));
+    return {stay: dates && guests, points};
 }
 
 // ---- Room page reads (dom.read) ----
@@ -227,51 +260,6 @@ export async function marriottRoomRates(b: MarriottBrowser, document: DocumentHa
     } catch (error) {
         quiet(error);
         if (error instanceof ConnectorError && error.code === 'timeout') return stop(stage === 'ready' ? 'reader-pending' : stage === 'taxes' ? 'tax-toggle-unverified' : 'expand-unverified');
-        return stop('context-changed');
-    }
-}
-/** After the cash room step on the same tab: the same room URL with useRewardsPoints=true (one
- * tab.navigate), then one new room document whose own URL proves the stay in points mode, and one
- * named reward card (the cash room's, else the first named one). */
-export async function marriottRoomPoints(b: MarriottBrowser, landing: Landing, q: MarriottPublicQuery, hotel: string, code: string, cash: {name: string | null; rows: string[] | null}, end: number): Promise<MarriottRoomPointsPart> {
-    const stop = unverifiedMarriottRoomPoints;
-    let stage: 'mode' | 'read' = 'mode', document = landing.document;
-    try {
-        try { await b.call('tab.navigate', {tab: landing.tab, route: 'marriott.rooms', href: marriottRoomsUrl(q, code, true), actionId: actionId()}); }
-        catch (error) { quiet(error); if (!(error instanceof ConnectorError) || error.code !== 'effect-unknown') return stop('points-actuation-unverified'); }
-        let state;
-        try { state = await b.ready(landing.tab, Math.min(end, Date.now() + b.timing.settleMs), landing.document, roomsRead); }
-        catch (error) { quiet(error); return stop('landing-unverified'); }
-        if (state.route === null) return stop('foreign-landing');
-        if (state.route !== 'marriott.rooms') return stop('landing-unverified');
-        document = state.document!;
-        const proof = await roomStay(b, document, q, code);
-        if (!proof.stay) return stop('header-mismatch');
-        if (!proof.points) return stop('points-mode-unverified');
-        stage = 'read';
-        const cards = await stable(b, Math.min(end - 1500, Date.now() + 6000), () => readRooms(b, document, hotel), value => value.some(card => card.name !== null) ? JSON.stringify(value) : null);
-        if (!cards) return stop('room-missing');
-        const named = cards.map((card, index) => ({card, index})).filter(({card}) => card.name !== null && card.buttons === 1);
-        const preferred = cash.name === null ? undefined : named.find(({card}) => normalizeText(card.name!) === normalizeText(cash.name!));
-        const chosen = preferred ?? named[0];
-        if (!chosen) return stop('room-missing');
-        const match = preferred ? 'cash-room' as const : 'other-room' as const;
-        const open = chosen.card.label === 'Hide Rates' ? 'already-open' as const : chosen.card.label === 'View Rates' ? 'expanded' as const : null;
-        if (open === null) return stop('room-missing');
-        const cashKey = cash.rows === null || match !== 'cash-room' ? null : JSON.stringify(cash.rows), initial = JSON.stringify(chosen.card.rows);
-        const expandedRows = (rows: string[]) => { const i = rows.indexOf('Hide Rates'); return i >= 0 && rows.lastIndexOf('Hide Rates') === i && rows.at(-1) === 'Select' && rows.slice(i + 1).some(row => row !== 'Select'); };
-        const fresh = (rows: string[]) => expandedRows(rows) && JSON.stringify(rows) !== cashKey && (open === 'already-open' || JSON.stringify(rows) !== initial);
-        if (open === 'expanded') {
-            const node = await rateButtonNode(b, document, chosen.card.firstButton);
-            if (!node || await click(b, document, node) === 'replaced') return stop('room-replaced');
-        }
-        const read = await settleCard(b, document, hotel, chosen.index, chosen.card.name, end, fresh);
-        if (read === 'room-replaced') return stop('room-replaced');
-        const room = {name: chosen.card.name!, match, mode: 'points-checked' as const, open, change: read.change, rows: read.card.rows, omitted: read.card.omitted, observedAt: Date.now()};
-        return {status: 'unverified', reason: read.change === 'changed' ? 'points-unparsed' : 'expand-unverified', room};
-    } catch (error) {
-        quiet(error);
-        if (error instanceof ConnectorError && error.code === 'timeout') return stop(stage === 'read' ? 'expand-unverified' : 'timeout');
         return stop('context-changed');
     }
 }

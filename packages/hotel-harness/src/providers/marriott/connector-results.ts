@@ -21,7 +21,7 @@ const snapshotReserveMs = 2000;
  * 2026-10-19: prepare ran to 2 s before the step's end and the snapshot's url.observe timed out. */
 const prepareReserveMs = 5000;
 /** `proof`: the requested stay already verified on this document before prepare (no second url.observe). */
-export interface ResultsReadOptions {label: string; maxDistanceKm: number; name: string | null; brand: string | null; responseStatus: boolean; page: number; proof?: MarriottDestinationProof}
+export interface ResultsReadOptions {label: string; maxDistanceKm: number; name: string | null; brand: string | null; responseStatus: boolean; page: number; proof?: MarriottDestinationProof; links?: Map<string, string>}
 type Readiness = MarriottPriceReadiness;
 const readiness = (): Readiness => ({destination: 'not-evaluated', destinationHint: null, rateHint: null, wait: 'not-needed', waitMs: 0, passes: 1});
 
@@ -149,6 +149,8 @@ async function snapshot(b: MarriottBrowser, document: DocumentHandle, q: Marriot
         if (distanceKm > o.maxDistanceKm) { boundaryCrossed = true; continue; }
         if (!matches) continue;
         properties.push({name: parsed.name, amount: parsed.amount, reference: parsed.amount === null ? null : reference, propertyCode: parsed.propertyCode, distanceKm, sourcePage: pageNumber});
+        // The card's own rates link (search flow): the property detail opens it, never a direct room URL.
+        if (parsed.link) o.links?.set(parsed.propertyCode, parsed.link);
     }
     properties.sort((a, b) => a.distanceKm - b.distanceKm || a.propertyCode.localeCompare(b.propertyCode));
     why.unmet = 'page-size';
