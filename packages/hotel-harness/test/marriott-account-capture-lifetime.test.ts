@@ -66,7 +66,7 @@ test('negative, mixed and invalid member classifications are unchanged and relea
         ['session read decides', [{status: 503, body: {}}, {status: 503, body: {}}], {status: 200, body: {authenticated: false}}, 'signed-out', 3],
         ['mixed positive then other', [{status: 200, body: userDetails(member)}, failure], undefined, 'unavailable', 2],
         ['mixed other then positive', [failure, {status: 200, body: userDetails(member)}], undefined, 'unavailable', 2],
-        ['invalid member', [{status: 200, body: {status: 'SUCCESS', memberNumber: ''}}], undefined, 'unavailable', 1],
+        ['empty member (live round 4)', [{status: 200, body: {status: 'SUCCESS', memberNumber: ''}}], undefined, 'authenticated', 2],
         ['numeric member', [{status: 200, body: {status: 'SUCCESS', memberNumber: 123456789}}], undefined, 'unavailable', 1],
         ['member change (two valid positives)', [{status: 200, body: userDetails(member)}, {status: 200, body: userDetails('987654321')}], undefined, 'authenticated', 2],
     ] as const) await t.test(name, async child => {

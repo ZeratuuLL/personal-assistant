@@ -228,32 +228,43 @@ export async function searchIhgPrices(operation: IhgOperation, request: IhgPrice
         // document-changed is pending while tab.state shows no document or the pinned one. A
         // different document, a non-equivalent URL, any other refusal or the end of the allowance
         // stops. Polling never repeats a fetch, action or navigation.
+        // The value-free reason of the latest continuity refusal (live round 4: the step named only
+        // the stage). `ended-<last>` is the allowance ending on that sample; `document-changed-absent`
+        // means the tab showed no document for the pinned one, the signature of a same-document URL
+        // change the connector does not rebase.
+        let continuity = '';
         const stable = async (allowanceMs = allowance()): Promise<boolean> => {
             const end = Date.now() + Math.max(1000, allowanceMs), left = () => end - Date.now();
             const clamp = (method: Method) => ({timeoutMs: Math.max(1, Math.min(methods[method].defaultTimeoutMs, left()))});
+            let last = 'none';
+            const stop = (why: string) => { continuity = '-exit-continuity-' + why; return false; };
             for (;;) {
-                if (left() <= 0) return false;
+                if (left() <= 0) return stop('ended-' + last);
                 try {
                     const probe = await op.call('document.probe', {document: results, facts: ['document.same', 'document.ready']}, clamp('document.probe'));
                     const fact = (id: string) => probe.facts.find(f => f.id === id)?.value;
-                    if (left() <= 0) return false;
+                    if (left() <= 0) return stop('ended-' + last);
                     if (probe.complete && fact('document.same') === 'true' && ['interactive', 'complete'].includes(String(fact('document.ready')))) {
                         const {relation} = await op.call('url.compare', {document: results, url: here.url, recipe: 'ihg.search-presentation'}, clamp('url.compare'));
                         // A comparison that arrives after the allowance is refused, even an equal one.
-                        return left() > 0 && relation !== 'different';
+                        if (left() <= 0) return stop('late');
+                        return relation !== 'different' || stop('compare-different');
                     }
+                    last = 'not-ready';
                 } catch (error) {
                     const code = connectorCode(error);
                     // A probe clamped to the allowance that runs out is the allowance's end, not an operation timeout.
-                    if (code === 'timeout' && !op.signal.aborted && op.remaining() > 0) return false;
+                    if (code === 'timeout' && !op.signal.aborted && op.remaining() > 0) return stop('timeout');
                     if (code !== 'document-changed') throw error;
-                    if (left() <= 0) return false;
+                    if (left() <= 0) return stop('ended-document-changed');
                     const state = await op.call('tab.state', {tab: tab!}, clamp('tab.state'));
-                    if (left() <= 0 || state.document && state.document.id !== results.id) return false;
+                    if (state.document && state.document.id !== results.id) return stop('replaced');
+                    last = 'document-changed-' + (state.document ? 'same' : 'absent');
+                    if (left() <= 0) return stop('ended-' + last);
                 }
-                if (left() <= 0) return false;
+                if (left() <= 0) return stop('ended-' + last);
                 await pause(Math.min(250, left()));
-                if (left() <= 0) return false;
+                if (left() <= 0) return stop('ended-' + last);
             }
         };
         // A page-pin origin refusal or a read-only document-changed of a configuration poll is
@@ -271,7 +282,7 @@ export async function searchIhgPrices(operation: IhgOperation, request: IhgPrice
         const page = await readConfiguration(op, results, salt, options.configWaitMs ?? configurationWaitMs, pause, {invalid: 'catalog-config-invalid-page', timeout: 'catalog-config-timeout-page', lexical: 'catalog-config-lexical'}, sameResults);
         if ('status' in page) return fail(page), finish();
         phase = 'catalog-destination-request';
-        if (!await stable()) return fail({status: 'site-changed', phase}), finish();
+        if (!await stable()) { fail({status: 'site-changed', phase}); suffix = continuity; return finish(); }
         let again: Observation;
         try { again = await op.call('fetch.read', {document: results, endpoint: 'ihg.destinations', input: {destination: query.destination, chainCode: page.config.brand, 'ihg-language': page.config.locale}, salt, continuation: 'ihg.destinations-catalog'}); } catch (error) { return fail(readFailed(error, phase)), finish(); }
         const row = selectResultsDestination(again, resolved);
@@ -283,7 +294,7 @@ export async function searchIhgPrices(operation: IhgOperation, request: IhgPrice
         if (!coordinates && !context) return fail({status: 'site-changed', phase}), finish();
         const detailsInput = {rebrandStartDate: query.checkIn, ...coordinates ? {geoLocation: {lat: row.latitude!, lon: row.longitude!, radius}, fallbackSearch: {minHotels: 120 as const, maxRadius: radius, incrementRadiusBy: radius}} : {}, geoLocationDistance: {distanceType: 'STRAIGHT_LINE' as const, distanceUnit: 'MI' as const}, size: 120, sortBy: 'DISTANCE' as const};
         phase = 'results-request';
-        if (!await stable()) return fail({status: 'site-changed', phase}), finish();
+        if (!await stable()) { fail({status: 'site-changed', phase}); suffix = continuity; return finish(); }
         // Results destinations: released once the catalog's configuration continuation and
         // optional private search-context input have settled (sent or refused).
         const listed = await consumed(op, again.result, async (): Promise<{list: Observation} | {failure: IhgFailure}> => {
@@ -296,7 +307,11 @@ export async function searchIhgPrices(operation: IhgOperation, request: IhgPrice
             if (!await stable()) return {status: 'site-changed', phase: 'results-response-document'};
             return parseIhgCatalog(list, {query, resolved, name: request.name, brand: request.brand, maxDistanceKm: request.maxDistanceKm, extent: coordinates ? 'requested-radius' : 'provider-defined'});
         });
-        if ('status' in catalog) return fail(catalog), finish();
+        if ('status' in catalog) {
+            fail(catalog);
+            if (catalog.phase === 'results-response-document') suffix = continuity;
+            return finish();
+        }
 
         // Offers: one proven one-mnemonic request per selected hotel, in catalog order.
         const properties = catalog.properties, priced: IhgPricedHotel[] = [], ledger = new ScanLedger();

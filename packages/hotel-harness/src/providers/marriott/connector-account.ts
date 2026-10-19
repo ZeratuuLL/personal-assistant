@@ -12,7 +12,7 @@ import {MarriottBrowser, marriottTiming, type DocumentHandle, type MarriottTimin
 type Observation = Results<'fetch.read'>;
 type PrivateResult = Params<'private.release'>['result'];
 /** One userDetails read: `positive` is the established authentication predicate
- * (status success and a valid string member shape); `nonconfirming`
+ * (status success, with or without a member number); `nonconfirming`
  * is D1's 401, complete 200/JSON with status other/absent, or 5xx. */
 /** `remembered`: a complete 200 JSON userDetails with status other and a string member: the user
  * confirmed live (2026-10-16/18) this is Marriott's remembered-member, signed-out state. */
@@ -316,9 +316,10 @@ export class MarriottAccountDriver implements AccountDriver {
         const form = value('marriott.login-shape.forms') === 'one' && value('marriott.login-shape.passwords') === 'one' && value('marriott.login-shape.notice-class') === 'none';
         return form ? state.document as DocumentHandle : null;
     }
-    /** userDetails. A numeric member (any status), or a successful status with a member that
-     * is not a valid nonempty string shape, is unavailable: never coerced and never anonymous.
-     * Only the shape is read; the observation's digest is never used. */
+    /** userDetails. A numeric member (any status) is unavailable: never coerced. A complete 200 JSON
+     * status success is authenticated whether or not a member number is present (live round 4,
+     * 2026-10-18: success with an empty member on a signed-in session). The member value and the
+     * observation's digest are never used. */
     private async identity(browser: MarriottBrowser, document: DocumentHandle, salt: string): Promise<Identity> {
         const read = await this.fetch(browser, document, 'marriott.identity', salt);
         if (!('observation' in read)) return read;
@@ -330,8 +331,6 @@ export class MarriottAccountDriver implements AccountDriver {
         if (status !== 200 || fact(observation, 'response.json') !== 'true' || !observation.complete) return {kind: 'unavailable'};
         if (fact(observation, 'identity.status') === 'other' && fact(observation, 'identity.member-class') === 'string') return {kind: 'nonconfirming', status, remembered: true};
         if (fact(observation, 'identity.status') !== 'success') return {kind: 'nonconfirming', status};
-        const identity = observation.identities.find(value => value.id === 'marriott.member');
-        if (fact(observation, 'identity.member-class') !== 'string' || identity?.shape !== 'valid') return {kind: 'unavailable'};
         return {kind: 'positive', observation};
     }
     /** The session endpoint: consulted only for independent signed-out evidence when the

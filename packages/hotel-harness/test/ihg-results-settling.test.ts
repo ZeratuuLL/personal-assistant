@@ -250,6 +250,23 @@ test('a capture that rebased the binding ahead of Chrome is settled by an exact 
     assert.equal(clamped.log.offers.length, 0);
 });
 
+test('live round 4: the results page changes its own URL non-equivalently after the catalog response; the step names the continuity sample', async () => {
+    // The page adds an unregistered key and Chrome reports it: the connector does not rebase the
+    // pinned document and the tab shows no document for it until the allowance ends.
+    const op = new Chrome({hotels});
+    let page: any;
+    op.hook = (method, params, _options, chrome) => {
+        // The first continuity probe after the catalog response.
+        if (!page && method === 'document.probe' && chrome.log.catalogs.length) { page = chrome.pageOf(params.document); chrome.rewrite(page, unregistered); chrome.publish(page); }
+        return undefined;
+    };
+    const error = await failing(op, {budgetMs: 51500});
+    assert.equal(error.code, 'SITE_CHANGED');
+    assert.equal(error.step, 'ihg-results-response-document-exit-continuity-ended-document-changed-absent');
+    assert.deepEqual(ihgErrorDisplay(error.step), ['Stage: results-response-document', 'Step: ' + error.step]);
+    assert.equal(op.log.offers.length, 0);
+});
+
 test('a one-shot continuation or catalog read refused at the page pin is never retried', async () => {
     for (const [endpoint, step] of [['ihg.destinations', 'ihg-catalog-destination-request-code-unauthorized-origin'], ['ihg.catalog', 'ihg-results-request-code-unauthorized-origin']] as const) {
         const op = new Chrome({hotels});
