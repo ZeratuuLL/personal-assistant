@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type {HiltonProfilePriceRequest as HiltonPriceRequest} from '../../browser-extension/src/hotel/providers/hilton/protocol.js';
-import {searchHiltonPrices, type HiltonSearchOptions} from '../src/providers/hilton/connector-search.js';
+import {hiltonReadsInFlight, searchHiltonPrices, type HiltonSearchOptions} from '../src/providers/hilton/connector-search.js';
 import type {HotelQuery} from '../src/types.js';
 import {FixtureOperation, json, type CatalogRow, type Scenario, type SentRequest} from './fixtures/hilton-connector.js';
 import {ConnectorError} from '../../browser-extension/src/hotel/connector/transport/wire.js';
@@ -37,8 +37,9 @@ test('lanes and concurrent chains price exactly what the sequential scan prices,
     assert.deepEqual(parallel.raw.scan, sequential.raw.scan);
     assert.equal(parallel.raw.requestCount, sequential.raw.requestCount);
     assert.equal(sequential.peak, 1);
-    // The fixture keeps one read per tab at a time (the per-tab fence), so the three lanes overlap.
-    assert.equal(parallel.peak, 3, 'three lanes price at once');
+    // Three lanes with concurrent strategy chains fill the global cap of five reads in flight.
+    assert.equal(parallel.peak, hiltonReadsInFlight, 'five pricing reads in flight across three lanes');
+    assert.equal(hiltonReadsInFlight, 5);
     assert.equal(parallel.op.closed.length, 3, 'the catalog tab and two lane tabs are closed');
     // Live captures stay one per lane in flight, and every one is released by the end.
     assert.ok(parallel.op.budget.peakCaptures <= 3, 'peak live captures: ' + parallel.op.budget.peakCaptures);

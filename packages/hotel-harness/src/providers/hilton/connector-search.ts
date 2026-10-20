@@ -37,9 +37,12 @@ export interface HiltonSearchOptions {
  * is already full, so concurrent chains (live, bbb50f2) added no throughput, only longer per-hotel
  * spans past the pricing slot's lifetime and more page probes queued on busy pages. */
 export const hiltonPricingLanes = 3, hiltonConcurrentReads = false;
-/** At most this many Hilton pricing reads in flight across all lanes. The connector keeps its own
- * >=100 ms spacing between dispatches (scheduler.beforeRequest, reserved at the actual grant). */
-export const hiltonReadsInFlight = 3;
+/** At most this many Hilton pricing reads in flight across all lanes (user decision 2026-10-20: 5).
+ * Three lanes with up to `hiltonRoomReadsInFlight` room-rate reads each can fill it; each read
+ * reserves only `hiltonPricingBodyBytes` (256 KiB) plus 32 KiB, so five fit the 8 MiB operation
+ * budget. The connector keeps its own >=100 ms spacing between dispatches
+ * (scheduler.beforeRequest, reserved at the actual grant). */
+export const hiltonReadsInFlight = 5;
 /** Where booking or pricing work stood at the moment the operation's signal aborted (counts and enums only). */
 export interface HiltonStopLocation {phase: 'booking' | 'pricing'; hotel: number; retries: number; reads: number; at?: 'rooms-configuration' | 'state'}
 export interface HiltonSearchDiagnostic {step?: string; stopped?: HiltonStopLocation}
@@ -113,7 +116,7 @@ export async function searchHiltonPrices(operation: HiltonOperation, req: Hilton
     // D1 diagnostics: the failing property, the reads so far, where it failed and the tab state after.
     let reads = 0, hotelNumber = 0, retries = 0, settled = '';
     const trace: HiltonPricingTrace = {};
-    const lanes = Math.max(1, Math.min(hiltonReadsInFlight, Math.floor(options.lanes ?? hiltonPricingLanes)));
+    const lanes = Math.max(1, Math.min(hiltonPricingLanes, Math.floor(options.lanes ?? hiltonPricingLanes)));
     const concurrentReads = options.concurrentReads ?? hiltonConcurrentReads;
     // Only concurrent work needs the in-flight cap; sequential pricing has one read at a time.
     const gate = lanes > 1 || concurrentReads ? readGate(hiltonReadsInFlight) : undefined;
