@@ -1,7 +1,8 @@
+import { offerEvidenceHooks } from '../src/provider-definitions.js';
 import {validateMarriottOffer} from '../src/providers/marriott/evidence.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import type {MarriottRoomEvidence,MarriottRoomPointsEvidence} from '../../browser-extension/src/hotel/providers/marriott/protocol.js';
+import type {MarriottRoomEvidence,MarriottRoomPointsEvidence} from '../src/providers/marriott/protocol.js';
 import {parseMarriottRoomOffers,parseMarriottRoomPoints,marriottPoints,marriottCancellationText,marriottRoomCode,marriottUsdCents} from '../src/providers/marriott/room-offers.js';
 import {validateOffer as validateCommonOffer,renderOffer,offerEligibility} from '../src/offers.js';
 import {HotelError} from '../src/errors.js';
@@ -123,7 +124,7 @@ test('Marriott room offers pass only the exact Marriott room-total contract',()=
   roomOffer({cancellation:{refundable:true,description:'Free cancellation before or on Nov 24, 2026',deadline:'2026-11-24'}}),roomOffer({cancellation:{refundable:true,description:base.cancellation.description}}),
   roomOffer({rooms:[{code:'room-000000000000',name:observedRoomName,quantity:1}]}),roomOffer({rooms:[{...base.rooms[0]!,quantity:2}]}),roomOffer({productLabel:'Room rate (Non-Member Rate)'}),
   roomOffer({providerEvidence:{...roomEvidence(base),audienceLabel:'Package Rate' as never}}),roomOffer({providerEvidence:{...roomEvidence(base),feeStatement:'Taxes included' as never}}),
-  roomOffer({points:{program:'Marriott Bonvoy',amount:1}}),roomOffer({nativeTerms:{mealPlan:null,paymentDescription:null,ratePlanDescription:null} as never})])rejected(bad);
+  roomOffer({points:{program:'Marriott Bonvoy',amount:1}})])rejected(bad);
  for(const query of [{...q,source:'ihg' as const},{...q,occupancy:[{adults:4,childAges:[]}]},{...q,occupancy:[{adults:2,childAges:[5]}]},{...q,occupancy:[{adults:2,childAges:[]},{adults:2,childAges:[]}]}])rejected(roomOffer({},query),query);
 });
 test('a hotel-local cutoff passes the closed contract only when description and deadline agree, and renders as hotel local time',()=>{
@@ -137,13 +138,13 @@ test('a hotel-local cutoff passes the closed contract only when description and 
   timed({refundable:true,description:timedPolicy,deadline:'2026-11-21T17:59-05:00'}),
   timed({refundable:true,description:'Free cancellation before 05:59 PM hotel time on Tue, 24 Nov, 2026',deadline:'2026-11-24T17:59'}),
   timed({refundable:true,description:timedPolicy,deadline:'2026-11-21T17:59'},{rateName:'Prepay Non-Refundable Non-Changeable'})])rejected(bad);
- const text=renderOffer(good,'',true,'marriott');
+ const text=renderOffer(good,'',true,offerEvidenceHooks.marriott.present);
  assert.match(text,/^Guest room, 2 Double \| cash \| USD 948\.00 total with taxes\/fees \| refundable \| Stay 3 and Save \| cancel before 2026-11-21 17:59 hotel time/);
  assert.match(text,/Cancellation policy: Free cancellation before 05:59 PM hotel time on Sat, 21 Nov, 2026/);
  assert.match(text,/Cancellation cutoff is in hotel local time as displayed; the UTC offset is not stated\./);assert.doesNotMatch(text,/date only|cancel by/);
 });
 test('room offers render their provenance and use the displayed total for budgets',()=>{
- const text=renderOffer(roomOffer(),'',true,'marriott');
+ const text=renderOffer(roomOffer(),'',true,offerEvidenceHooks.marriott.present);
  assert.match(text,/^Guest room, 2 Double \| cash \| USD 948\.00 total with taxes\/fees \| refundable \| Flexible Rate \| cancel by 2026-11-21/);
  assert.match(text,/provider states "Taxes and all fees included"\. No tax or fee breakdown was shown\./);
  assert.match(text,/time of day and time zone are not stated/);assert.match(text,/Member Rate as displayed; rate audience and eligibility unverified/);
@@ -215,11 +216,11 @@ test('reward room offers pass only the exact reward contract: stay points, no ca
  for(const query of [{...pq,source:'ihg' as const},{...pq,occupancy:[{adults:4,childAges:[]}]},{...pq,occupancy:[{adults:2,childAges:[5]}]}])rejected(rewardOffer({},query),query);
 });
 test('reward room offers render stay points, unverified additional cash, the room match and the actual cancellation',()=>{
- const text=renderOffer(rewardOffer(),'',true,'marriott');
+ const text=renderOffer(rewardOffer(),'',true,offerEvidenceHooks.marriott.present);
  assert.match(text,/^Guest room, 2 Double \| points \| 151,000 Marriott Bonvoy points for the stay \(as displayed "Points \/ Stay"\); additional cash taxes\/fees unverified \| refundable \| Redemption \| cancel by 2026-11-21/);
  assert.match(text,/none are taken from the cash rates/);assert.match(text,/Same room type as the cash room rates\./);assert.match(text,/date only as displayed/);
  assert.doesNotMatch(text,/USD|0\.00|taxes and all fees included/i);
- assert.match(renderOffer(rewardOffer({providerEvidence:{...rewardEvidence(rewardOffer()),roomMatch:'other-room'}}),'',true,'marriott'),/A different room type from the cash room rates\./);
+ assert.match(renderOffer(rewardOffer({providerEvidence:{...rewardEvidence(rewardOffer()),roomMatch:'other-room'}}),'',true,offerEvidenceHooks.marriott.present),/A different room type from the cash room rates\./);
  assert.equal(offerEligibility(rewardOffer(),{budgets:{points:{program:'Marriott Bonvoy',max:150000}}}),'over-budget');
  assert.equal(offerEligibility(rewardOffer(),{budgets:{points:{program:'Marriott Bonvoy',max:160000}}}),'eligible');
 });
@@ -268,10 +269,44 @@ test('cash accepts only a title and optional badge when cancellation was not dis
 
 test('only cash room evidence permits exactly empty cancellation and renders its uncertainty',()=>{
  const cash=roomOffer({cancellation:{}});validateOffer(cash,q);
- const text=renderOffer(cash,'',true,'marriott');
+ const text=renderOffer(cash,'',true,offerEvidenceHooks.marriott.present);
  assert.match(text,/cancellation unverified/);assert.match(text,/Cancellation terms were not captured for this rate; refundability and deadline unverified/);
  assert.doesNotMatch(text,/cancel by|Cancellation policy:|date only|Cancellation cutoff/);
  for(const cancellation of [null,[],{refundable:true},{deadline:'2026-11-21'},{description:'Free cancellation before or on Nov 21, 2026'},{unknown:true},{refundable:true,deadline:'2026-11-21'}])rejected(roomOffer({cancellation:cancellation as HotelOffer['cancellation']}));
  rejected(roomOffer({cancellation:{},rateName:'Prepay Non-Refundable'}));
  rejected(rewardOffer({cancellation:{}}),pq);
+});
+
+// Live room cards: a rate's Rate Details sentence and a points-mode rate's own text.
+test('a Rate Details cancellation sentence reads as a deadline, non-refundable, or description only', async () => {
+    const {marriottPolicyCancellation} = await import('../src/providers/marriott/room-offers.js');
+    const checkIn = '2026-11-23';
+    assert.deepEqual(marriottPolicyCancellation('You may cancel your reservation for no charge until 11:59 PM hotel time on Saturday, November 21, 2026 (2 days before arrival).', checkIn),
+        {refundable: true, description: 'You may cancel your reservation for no charge until 11:59 PM hotel time on Saturday, November 21, 2026 (2 days before arrival).', deadline: '2026-11-21T23:59'});
+    assert.deepEqual(marriottPolicyCancellation('Free cancellation before or on Nov 21, 2026', checkIn), {refundable: true, description: 'Free cancellation before or on Nov 21, 2026', deadline: '2026-11-21'});
+    assert.deepEqual(marriottPolicyCancellation('Prepay in full, non-refundable if cancelled more than 1 day after booking.', checkIn), {refundable: false, description: 'Prepay in full, non-refundable if cancelled more than 1 day after booking.'});
+    // A date after check-in, or wording without a free-cancellation statement, is no deadline.
+    assert.deepEqual(marriottPolicyCancellation('You may cancel for no charge until November 30, 2026.', checkIn), {description: 'You may cancel for no charge until November 30, 2026.'});
+    assert.deepEqual(marriottPolicyCancellation('Cancellations are subject to the hotel policy.', checkIn), {description: 'Cancellations are subject to the hotel policy.'});
+});
+test('a points-mode rate prices only one explicit stay figure in points without a cash part', async () => {
+    const {marriottOfferStayPoints} = await import('../src/providers/marriott/room-offers.js');
+    assert.deepEqual(marriottOfferStayPoints('Member Rate 45,000 Points / Night 90,000 Points / Stay'), {points: 90000, label: 'Points / Stay'});
+    assert.deepEqual(marriottOfferStayPoints('Includes 30 USD Destination Fee Member Rate 90,000 Total Points'), {points: 90000, label: 'Total Points'});
+    assert.equal(marriottOfferStayPoints('Member Rate 30,000 Points + 120 USD / Night'), null);
+    assert.equal(marriottOfferStayPoints('Member Rate 45,000 Points / Night'), null);
+    assert.equal(marriottOfferStayPoints('90,000 Points / Stay 85,000 Points / Stay'), null);
+});
+test('live 2026-10-20 points slide offer: a daily destination-fee label is no cash part; points + cash still is', async () => {
+    const {marriottOfferStayPoints} = await import('../src/providers/marriott/room-offers.js');
+    assert.deepEqual(marriottOfferStayPoints('30 USD daily Destination Fee Member Rate 109,000 Points / Stay'), {points: 109000, label: 'Points / Stay'});
+    assert.deepEqual(marriottOfferStayPoints('Includes 30 USD Destination Fee Member Rate 100,000 Points / Stay'), {points: 100000, label: 'Points / Stay'});
+    assert.equal(marriottOfferStayPoints('Member Rate 30,000 Points + 120 USD / Night'), null);
+});
+test('live 2026-10-20: the room page text a dialog read once captured is never a cancellation dialog', async () => {
+    const {cardText, cancellationSentence} = await import('../src/providers/marriott/connector-room-modes.js');
+    const captured = 'Show with taxes and fees $ USD ALMOST SOLD OUT Executive King, Guest room, 1 King, Sofa bed Room Details Rates from 235USD Avg / Night 471 Total Per Room Taxes and all fees included Hide Rates Flexible Rate MOST POPULAR Free cancellation before or on Nov 02, 2026';
+    assert.equal(cardText(captured), true);
+    assert.equal(cardText('Rate Details Cancellation Policy You may cancel your reservation for no charge until 11:59 PM hotel time on Monday, November 2, 2026.'), false);
+    assert.equal(cancellationSentence('Rate Details Cancellation Policy You may cancel your reservation for no charge until 11:59 PM hotel time on Monday, November 2, 2026.'), 'Rate Details Cancellation Policy You may cancel your reservation for no charge until 11:59 PM hotel time on Monday, November 2, 2026.');
 });

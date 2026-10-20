@@ -1,20 +1,42 @@
 import { hiltonCatalogContinuityReasons,hiltonCatalogFailureReasons,hiltonCatalogLandings } from '../../browser-extension/src/hotel/providers/hilton/search-page.js';
 import { pricePhases } from '../../browser-extension/src/hotel/providers/hilton/protocol.js';
 import { HotelError } from './errors.js';
-import { budgetUnverifiedLine,renderOffers } from './offers.js';
+import { connectorStepLines,validConnectorStep,withConnectorStep } from './connector/diagnostics.js';
+import { budgetUnverifiedLine } from './offers.js';
+import { hiltonAccountErrorDisplay } from './providers/hilton/account-errors.js';
 import { ihgErrorDisplay } from './providers/ihg/errors.js';
+import { marriottErrorDisplay } from './providers/marriott/errors.js';
 import { hotelProvider } from './providers/index.js';
+import { hiltonPricingStep } from './providers/hilton/connector-search.js';
 import { comparisonTargets,expandStays,occupancyLabel,validateCriteria,validateQuery } from './request.js';
-import { hotelJSON,hotelQuoteCapture,renderScanCoverage,searchHotels } from './search.js';
+import { hotelJSON,hotelQuoteCapture,searchHotels } from './search.js';
+import {allRatesRequested,projectedHotels,renderHotelOffers} from './hotel-display.js';
 import type { HotelQuery,HotelResult,PaymentKind,SearchCriteria,StaySelection } from './types.js';
 import { distanceScanPolicies } from './sources.js';
-import { scanBudgetUnverified } from './distance-scan.js';
+import { distanceScanSummary,scanBudgetUnverified } from './distance-scan.js';
+import {InvocationAuth} from './connector/recovery.js';
+import {pageStepLines,validPageStep} from './connector/page-budget.js';
 export interface HotelComparisonRequest extends Pick<HotelQuery,'destination'|'occupancy'|'currency'|'payments'> {
  targets:Pick<HotelQuery,'source'|'profile'>[];stays:StaySelection;criteria?:SearchCriteria;
 }
-export interface ComparisonPaymentPlan {requested:PaymentKind[];attempted:PaymentKind[];unsupported:PaymentKind[]}
+/** Hilton and Marriott account steps and connector boundary steps leave the process (stderr, comparison
+ * output, diagnostic JSON) only as complete steps of their closed grammars; any other step with one of
+ * those prefixes is dropped. Other steps are unchanged. */
+export function validatedAccountStep(step:string|undefined):string|undefined{
+ if(step===undefined)return undefined;
+ if(step.startsWith('connector'))return validConnectorStep(step)?step:undefined;
+ // Contract 4b: a page timeout step leaves the process only as a complete step of its closed grammar.
+ if(step.startsWith('page-'))return validPageStep(step)?step:undefined;
+ // Any step in an account namespace, whatever follows the prefix, must be a complete grammar step.
+ if(step.startsWith('marriott-account'))return marriottErrorDisplay(step).length?step:undefined;
+ if(step.startsWith('hilton-account'))return hiltonAccountErrorDisplay(step).length?step:undefined;
+ return step;
+}
+/** The display lines of a validated account step (none for any other step). */
+export const accountStepLines=(step:string|undefined):string[]=>step?.startsWith('marriott-account')?marriottErrorDisplay(step):hiltonAccountErrorDisplay(step);
+interface ComparisonPaymentPlan {requested:PaymentKind[];attempted:PaymentKind[];unsupported:PaymentKind[]}
 type Planned={query:HotelQuery;paymentPlan?:ComparisonPaymentPlan};
-export type HotelComparisonOutcome=Planned&({status:'success';result:HotelResult}|{status:'unsupported';reason:{code:'PAYMENT_UNSUPPORTED';message:string}}|{status:'not-run';reason:{code:string;message:string};blockedBy:{checkIn:string;checkOut:string}}|{status:'error';error:{code:string;message:string;step?:string}});
+type HotelComparisonOutcome=Planned&({status:'success';result:HotelResult}|{status:'unsupported';reason:{code:'PAYMENT_UNSUPPORTED';message:string}}|{status:'not-run';reason:{code:string;message:string};blockedBy:{checkIn:string;checkOut:string}}|{status:'error';error:{code:string;message:string;step?:string}});
 export interface HotelComparisonResult {version:1;capturedAt:string;request:HotelComparisonRequest;plannedStays:{checkIn:string;checkOut:string}[];attemptedStays:{checkIn:string;checkOut:string}[];outcomes:HotelComparisonOutcome[];coverage:string}
 export function comparisonPaymentPlan(source:HotelQuery['source'],requested:PaymentKind[]):ComparisonPaymentPlan{
  const attempted=requested.filter(payment=>hotelProvider(source).capabilities.payments.includes(payment));
@@ -26,33 +48,43 @@ export async function compareHotels(request:HotelComparisonRequest,options:{head
  const plannedStays=expandStays(request.stays);
  const queries=plannedStays.flatMap(stay=>request.targets.map(target=>{const paymentPlan=comparisonPaymentPlan(target.source,request.payments);return {query:{...target,...stay,destination:request.destination,occupancy:structuredClone(request.occupancy),currency:request.currency,payments:paymentPlan.attempted.length?[...paymentPlan.attempted]:[...paymentPlan.requested]} as HotelQuery,paymentPlan};}));
  queries.forEach(entry=>validateQuery(entry.query));
- const outcomes:HotelComparisonOutcome[]=[];
- const stopped=new Map<string,{code:string;message:string;checkIn:string;checkOut:string}>();
- const attempted=new Map<string,{checkIn:string;checkOut:string}>();
+ const slots=new Array<HotelComparisonOutcome|undefined>(queries.length);
+ const ran=new Set<number>();
  // Only dated parsing/network errors may leave a later independent date useful.
  // Access, account, setup, cancellation and unsupported capabilities are terminal
  // for this provider in this comparison: never repeat password/mode recovery.
  const mayContinue=new Set(['NETWORK_ERROR','SITE_CHANGED']);
- // Sequential operations preserve the selected profile's lock/session lifecycle.
- for(const entry of queries){
-  const {query,paymentPlan}=entry;
-  if(!paymentPlan.attempted.length){outcomes.push({query,status:'unsupported',paymentPlan,reason:{code:'PAYMENT_UNSUPPORTED',message:new HotelError('PAYMENT_UNSUPPORTED').message}});continue;}
-  const key=query.source+'/'+query.profile,blocked=stopped.get(key);
-  if(blocked){outcomes.push({query,status:'not-run',paymentPlan,reason:{code:blocked.code,message:blocked.message},blockedBy:{checkIn:blocked.checkIn,checkOut:blocked.checkOut}});continue;}
-  attempted.set(query.checkIn+'/'+query.checkOut,{checkIn:query.checkIn,checkOut:query.checkOut});
-  // Each provider validates its own native distance evidence independently.
-  const criteria=request.criteria;
-  try{outcomes.push({query,status:'success',paymentPlan,result:await search(query,{...criteria,...options})});}
-  catch(error){const safe=error instanceof HotelError?error:new HotelError('BROWSER_ERROR');outcomes.push({query,status:'error',paymentPlan,error:{code:safe.code,message:safe.message,step:safe.step}});if(query.source==='hilton'||!mayContinue.has(safe.code))stopped.set(key,{code:safe.code,message:safe.message,checkIn:query.checkIn,checkOut:query.checkOut});}
- }
+ // One queue per source/profile, in original stay-major order. Distinct sources run concurrently;
+ // stays within a source stay sequential to preserve that profile's lock/session lifecycle.
+ const queues=new Map<string,number[]>();
+ queries.forEach((entry,index)=>{const key=entry.query.source+'/'+entry.query.profile;const queue=queues.get(key);if(queue)queue.push(index);else queues.set(key,[index]);});
+ const runQueue=async(indices:number[])=>{
+  let blocked:{code:string;message:string;checkIn:string;checkOut:string}|undefined;
+  const invocation=new InvocationAuth();
+  for(const index of indices){
+   const {query,paymentPlan}=queries[index]!;
+   if(!paymentPlan.attempted.length){slots[index]={query,status:'unsupported',paymentPlan,reason:{code:'PAYMENT_UNSUPPORTED',message:new HotelError('PAYMENT_UNSUPPORTED').message}};continue;}
+   if(blocked){slots[index]={query,status:'not-run',paymentPlan,reason:{code:blocked.code,message:blocked.message},blockedBy:{checkIn:blocked.checkIn,checkOut:blocked.checkOut}};continue;}
+   ran.add(index);
+   // Each provider validates its own native distance evidence independently.
+   const criteria=request.criteria;
+   try{slots[index]={query,status:'success',paymentPlan,result:await search(query,{...criteria,...options,invocation})};}
+   catch(error){const safe=withConnectorStep(error instanceof HotelError?error:new HotelError('BROWSER_ERROR'));slots[index]={query,status:'error',paymentPlan,error:{code:safe.code,message:safe.message,step:validatedAccountStep(safe.step)}};if(query.source==='hilton'||!mayContinue.has(safe.code))blocked={code:safe.code,message:safe.message,checkIn:query.checkIn,checkOut:query.checkOut};}
+  }
+ };
+ await Promise.all([...queues.values()].map(runQueue));
+ const outcomes=slots as HotelComparisonOutcome[];
+ const attempted=new Map<string,{checkIn:string;checkOut:string}>();
+ queries.forEach((entry,index)=>{if(ran.has(index))attempted.set(entry.query.checkIn+'/'+entry.query.checkOut,{checkIn:entry.query.checkIn,checkOut:entry.query.checkOut});});
  const paymentSummary=request.targets.map(target=>{const plan=comparisonPaymentPlan(target.source,request.payments);return `${target.source} attempted ${plan.attempted.join(', ')||'none'}${plan.unsupported.length?`; unsupported ${plan.unsupported.join(', ')}`:''}`;}).join('; ');
  const distanceProviders=request.targets.map(target=>target.source);
  const defaults=[...new Set(request.targets.map(target=>distanceScanPolicies[target.source].defaultMaxDistanceKm))];
  const distanceScope=request.criteria?.maxDistanceKm!==undefined?` Distance boundary: ${request.criteria.maxDistanceKm} km applies independently to ${distanceProviders.join(', ')} provider-reported straight-line distance from each resolved destination.`:defaults.length===1?` ${distanceProviders.join(', ')} use a default ${defaults[0]} km (30 mi) boundary against each provider's own reported straight-line distance.`:` Default distance boundaries apply independently: ${request.targets.map(target=>`${target.source} ${distanceScanPolicies[target.source].defaultMaxDistanceKm} km`).join(', ')}.`;
  return {version:1,capturedAt:new Date().toISOString(),request,plannedStays,attemptedStays:[...attempted.values()],outcomes,coverage:`Planned ${plannedStays.length} exact stay(s) across ${request.targets.length} provider(s); attempted ${outcomes.filter(outcome=>outcome.status==='success'||outcome.status==='error').length} provider/stay operations. ${outcomes.filter(outcome=>outcome.status==='not-run').length} operations were not run after a terminal provider failure; no dates were sampled. Payment coverage: ${paymentSummary}. Prices cover only each provider's priced set; errors do not establish no availability. Points remain in their own loyalty program units.${distanceScope}`};
 }
-export function comparisonJSON(result:HotelComparisonResult){return {...result,outcomes:result.outcomes.map(outcome=>outcome.status==='success'?{...outcome,result:hotelJSON(outcome.result,result.request.criteria)}:outcome)};}
-export function renderComparison(result:HotelComparisonResult):string {
+export function comparisonJSON(result:HotelComparisonResult,display:{allRates?:boolean}={}){return {...result,outcomes:result.outcomes.map(outcome=>outcome.status==='success'?{...outcome,result:hotelJSON(outcome.result,{...result.request.criteria,allRates:display.allRates})}:outcome)};}
+/** `display.allRates` (`--all-rates`) lists room type → rates for every source; the default is the cheapest per payment. */
+export function renderComparison(result:HotelComparisonResult,display:{allRates?:boolean}={}):string {
  const lines=[`${result.request.destination} | ${occupancyLabel(result.request.occupancy)} | ${result.request.currency}`,result.coverage];
  for(const outcome of result.outcomes){
   lines.push(`\n${outcome.query.source}/${outcome.query.profile} | ${outcome.query.checkIn} → ${outcome.query.checkOut}`);
@@ -64,10 +96,14 @@ export function renderComparison(result:HotelComparisonResult):string {
    lines.push(`${outcome.error.code}: ${outcome.error.message}`);
    const step=outcome.error.step;
    if(outcome.query.source==='ihg')lines.push(...ihgErrorDisplay(step));
+   if(outcome.query.source==='hilton'||outcome.query.source==='marriott')lines.push(...accountStepLines(step));
+   lines.push(...connectorStepLines(step));
+   lines.push(...pageStepLines(step));
    if(outcome.query.source==='hilton'&&step){
     const phase=pricePhases.find(candidate=>step===`hilton-${candidate}`||step.startsWith(`hilton-${candidate}-`));
     if(phase){
      lines.push(`Stage: ${phase}`);
+     if(hiltonPricingStep.test(step))lines.push(`Step: ${step}`);
      if(phase==='catalog'){
       // An optional trailing landing class follows a failure reason.
       const landing=hiltonCatalogLandings.find(value=>step.endsWith(`-landing-${value}`)),core=landing?step.slice(0,-`-landing-${landing}`.length):step;
@@ -80,18 +116,20 @@ export function renderComparison(result:HotelComparisonResult):string {
    continue;
   }
   const found=outcome.result,scan=found.scan;
-  lines.push(`${found.cached?'Cached':'Live'} listing ${found.capturedAt} | ${renderScanCoverage(scan,found.query.source)}`);
+  lines.push(`${found.cached?'Cached':'Live'} listing ${found.capturedAt} | ${distanceScanSummary(scan,found.query.source)}`);
   lines.push(...found.notes.map(note=>`${note.code}: ${note.detail}`));
   if(found.resolvedDestination)lines.push(`Matched location: ${found.resolvedDestination}`);
   lines.push(Object.entries(found.paymentCoverage).map(([kind,coverage])=>`${kind}: ${coverage.status}${coverage.detail?' ('+coverage.detail+')':''}`).join('; '));
-  const projected=hotelJSON(found,result.request.criteria);
-  for(const hotel of projected.hotels){
+  const projected=projectedHotels(found,{...result.request.criteria,allRates:display.allRates});
+  for(const hotel of projected){
    lines.push(`  ${hotel.brand} ${hotel.name} | ${hotelQuoteCapture(hotel,found.cached)}`);
-   lines.push(...renderOffers(hotel.offers,'    ',found.query.source));
-   if(['marriott'].includes(found.query.source)&&hotel.roomsCoverage)lines.push('    '+hotel.roomsCoverage);
+   lines.push(...renderHotelOffers(hotel,found.query.source,'    ',allRatesRequested({...result.request.criteria,allRates:display.allRates})));
+   const own=Object.entries(hotel.paymentCoverage).filter(([,coverage])=>coverage.status!=='not-requested'&&(coverage.status!=='available'||coverage.detail));
+   if(own.length)lines.push('    Payments for this hotel: '+own.map(([kind,coverage])=>`${kind} ${coverage.status}${coverage.detail?' ('+coverage.detail+')':''}`).join('; '));
+   if(hotel.roomsCoverage)lines.push('    '+hotel.roomsCoverage);
    if(hotel.roomLink)lines.push('    '+(['marriott'].includes(found.query.source)?'Reference: ':'')+hotel.roomLink);
   }
-  if(!projected.hotels.length)lines.push('No verified offers meet the criteria within the priced set.');
+  if(!projected.length)lines.push('No verified offers meet the criteria within the priced set.');
   const budgetUnverified=scanBudgetUnverified(scan,found.hotels,found.criteria);if(budgetUnverified)lines.push(budgetUnverifiedLine(budgetUnverified));
   for(const hotel of found.hotels.filter(hotel=>hotel.roomsError))lines.push(`Partial failure: ${hotel.name}: ${hotel.roomsError}`);
  }

@@ -1,43 +1,193 @@
 # Personal Assistant Keychain Accessor
 
+Audience: developers maintaining the native credential accessor, its worker,
+client and the device-local state it reads. Task agents follow the relevant
+skill; hotel developers start from the [hotel component guide](../hotel-harness/README.md).
+
 `PersonalAssistantKeychainAccessor.app` is the single signed macOS application
-that owns Personal Assistant credential access. It supports every declared
-provider. Credentials remain separate generic-password records in the login
-Keychain:
+that owns Personal Assistant credential access. Credentials remain separate
+generic-password records in the login Keychain:
 
 ```text
 service: personal-assistant.credential
 account: SOURCE/PROFILE
 ```
 
-For example, Hilton profile `travel` uses account
-`hilton/travel`, while Alaska uses `alaska/travel`. One accessor app can
-therefore read both records without combining their secrets or letting one
-provider implicitly use another provider's credential.
+For example, Hilton profile `travel` uses account `hilton/travel`, while Alaska
+uses `alaska/travel`. One accessor can therefore read both records without
+combining their secrets or letting one provider implicitly use another
+provider's credential.
 
 The checkout stores no password. The accessor passes one validated credential
 over a private pipe to the separately signed `PersonalAssistantWorker.app` only
-during an authorized recovery attempt. There is no command that prints a
-password.
+during a recovery attempt. There is no command that prints a password.
 
-## Commands
+The macOS Keychain grants each record to the accessor build that created or was
+last authorized for it. Rebuilding or re-signing the accessor can therefore
+require the user to authorize it again. The accessor is kept stable for that
+reason: sign-in design lives in the replaceable worker, harness, connector and
+state codecs. No further native upgrade is planned for supported Hilton, IHG or
+Marriott sign-in-policy changes that preserve the contract below. Future native
+security, OS, signing or contract changes remain separately reviewed exceptions,
+and macOS may still request authorization again for reasons outside this
+repository.
+
+## Stable contract
+
+This section is the authoritative contract of the frozen protocol-3 accessor.
+Here `A` is `packages/credential-accessor`.
+
+### Boundary
+
+The accessor keeps, natively:
+
+- Keychain read, enrollment, migration and status for
+  `personal-assistant.credential` / `SOURCE/PROFILE`, with OS access control and
+  one record per source/profile;
+- legacy migration and fresh-process verification ([below](#migration));
+- noninteractive ordinary `status`, `recover` and verification reads
+  (`SecKeychainSetUserInteractionAllowed(false)`); only `enroll` shows its
+  credential form and only `migrate` may permit one macOS prompt;
+- before credential delivery: validation of its own signature and identifier,
+  then of the fixed sibling worker's signature, identifier, matching leaf
+  certificate, sealed resources, owned non-symlink executable paths, declared
+  sources and protocol range (`A/Sources/Core/BundleCheck.swift:118–126,200–227`;
+  `A/Sources/Core/Operations.swift:85–92`);
+- canonical paths from the passwd home, name and profile validation, payload
+  bounds, private-stdin-only delivery, a sanitized worker environment,
+  allowlisted value-free output, progress/status/exit semantics, cancellation
+  and deadlines;
+- the target profile lock for the worker's whole lifetime and, for IHG and
+  Marriott, target-then-transport locking, a route re-read under both locks and
+  private route/connection validation before the Keychain read, including
+  IHG's connection digest (`A/Sources/Core/Operations.swift:190–227`).
+
+The signature checks cover the accessor itself and the credential recipient.
+The invoking CLI is not identity-checked and never receives a secret. Do not add
+parent-process authentication, and do not move the recipient checks solely into
+the recipient.
+
+Profile, installation, document and ticket identity are distinct from
+member-account identity. For Hilton, IHG and Marriott the native path holds no
+member-account binding, identity matching, attempt budget, cooldown or
+layer-selection policy. Their remaining route/transport validation is a
+credential-delivery safeguard: the credential stays target-owned and is
+delivered only through the explicitly configured, idle Hilton transport.
+
+Session classification, account selection, invocation budgets, layer choice and
+human fallback belong to the hotel harness, connector and worker. That includes
+one saved attempt and one human fallback per provider/profile/top-level
+invocation, the durable exact-ticket reservation in `.hotel-auth-attempt.json`,
+the worker's exact-ticket gate
+(`packages/credential-worker/src/hotel-credential-channel/native-recovery.ts:25–26`),
+sealed delivery, one submission and receipt/fresh-proof semantics. The accessor
+never reads `.hotel-auth-attempt.json`.
+
+The accessor is not provider-policy-free. These retained surfaces are unchanged
+and are not used by the three supported hotel paths:
+
+- Hyatt: `.hyatt-public-route.json`, bound recovery requiring
+  `.hyatt-account-binding.json`, explicit `--hyatt-account bootstrap` requiring
+  the binding path to be absent, the worker's `hotelHyattRecovery` capability
+  `ordinary-extension-v3`, `PAHyattBootstrapRecoveryVersion` 1, and the
+  `lastName` credential field and enrollment field
+  (`A/Sources/Core/HyattTransport.swift`; `BundleCheck.swift:177–190`;
+  `Operations.swift:199–210`). Hyatt is absent from the worker's declared
+  sources (`packages/credential-worker/build.mjs:17`), so its recovery is
+  `unsupported` with the current worker.
+- Delta and United: the `--browser chrome|firefox --human-policy
+  allow|after-password` route pair, Firefox only for Delta
+  (`A/Sources/Core/RecoveryRoute.swift`).
+
+### Commands
 
 ```text
 PersonalAssistantKeychainAccessor enroll SOURCE PROFILE
 PersonalAssistantKeychainAccessor status SOURCE PROFILE [--verify-access]
 PersonalAssistantKeychainAccessor migrate SOURCE PROFILE
 PersonalAssistantKeychainAccessor recover SOURCE PROFILE
+PersonalAssistantKeychainAccessor recover delta|united PROFILE --browser BROWSER --human-policy POLICY
+PersonalAssistantKeychainAccessor recover hyatt PROFILE [--hyatt-account bootstrap]
 ```
 
-The native credential schema retains compatibility with existing saved records.
-Supported hotel execution is limited to IHG, Hilton and Marriott; see the
-[hotel component guide](../hotel-harness/README.md). A retained credential record
-does not enable an unsupported provider.
+The parser is shape-only (`A/Sources/Core/CommandParser.swift`). Any other
+argument shape is `invalid-input` with usage on stderr. The route flags are
+accepted only as one complete pair set, in either order.
 
-Each command prints one allowlisted final status. `recover` may first print the
-constant progress token `verification-ready`. Exit code 0 is reserved for
-`enrolled` and `authenticated`. These are native accessor exit codes; callers
-such as the hotel CLI translate statuses into their own command results.
+- `status` without `--verify-access` reads Keychain attributes only. It takes no
+  lock and performs no bundle check. It reports `enrolled`, `not-enrolled`,
+  `migration-required`, `migration-incomplete` or a Keychain failure status.
+- `status --verify-access` takes the profile lock, reads and validates the
+  credential, then zeroes it. It performs no bundle check, so it also shows
+  whether a differently signed copy is denied. An access denial is reported as
+  `authorization-incomplete`.
+- `recover` validates names, the accessor and the worker, takes its locks,
+  validates routes, reads the credential and runs the worker.
+- `enroll` and `migrate` validate the accessor and worker first, so a record is
+  never created for an identity that would later prompt.
+
+### Source and profile selection
+
+Sources and profiles are 1–32 bytes of `a-z`, `0-9`, `_` or `-`
+(`A/Sources/Core/Naming.swift:7–13`). A malformed name is `invalid-input`. A
+well-formed source that the sibling worker's `PAWorkerSources` does not declare
+is `unsupported`. The early decision uses the unvalidated declaration, and
+recovery uses the validated manifest, so adding a source never requires a native
+rebuild.
+
+The profile directory is
+`~/Library/Application Support/Personal Assistant/browser-profiles/SOURCE/PROFILE`,
+derived from the passwd home, never from `HOME`. The browser-profiles root, the
+source directory and the profile directory must be real directories owned by the
+user. `.harness-profile.json` must be a regular, user-owned, non-symlink file of
+at most 4096 bytes whose JSON has `version` 1 and matching `source` and `profile`.
+Other keys are tolerated, and permission bits are not checked
+(`A/Sources/Core/Naming.swift:129–141`).
+
+### Credentials
+
+A stored record and the worker's stdin line are compact JSON with sorted keys
+and unescaped slashes (`A/Sources/Core/Credential.swift`):
+
+| Source | Exact keys | Limits (UTF-16 units) |
+| --- | --- | --- |
+| Hyatt | `lastName`, `password`, `username` | username and lastName 1–1024, password 1–4096 |
+| Every other source | `password`, `username` | username 1–1024, password 1–4096 |
+
+The encoded payload is at most 32768 bytes. Delivery appends one `\n` and writes
+it only to the worker's private stdin pipe. The worker reads at most 32768
+bytes (`packages/credential-worker/src/entry.ts:41–46`). No credential value
+appears in arguments, environment, stdout, stderr or files.
+
+### Worker launch
+
+The accessor runs `Contents/MacOS/node` from the sibling
+`PersonalAssistantWorker.app` with `Contents/Resources/worker/entry.js`, then
+`SOURCE PROFILE`, then the Delta/United route pair or the Hyatt bootstrap pair
+when given. The working directory is the worker directory, and the worker's
+stderr is discarded (`A/Sources/Core/Worker.swift:256–267`;
+`Operations.swift:244–250`).
+
+The environment is exactly `PATH=/usr/bin:/bin:/usr/sbin:/sbin`, the
+canonical `HOME`, `LANG` (`en_US.UTF-8`, or the caller's value when it is at
+most 64 safe characters) and `TMPDIR` (the user's Darwin temporary directory).
+No `DEBUG`, `NODE_OPTIONS`, `DYLD_*` or tracing variable reaches the worker
+(`A/Sources/Core/Worker.swift:195–217`).
+
+The worker writes optional `verification-ready` and then exactly one final line,
+which must be `authenticated`, `verification-required`, `credential-rejected`,
+`unknown-page`, `network-error` or `failed`. Output is at most 512 bytes of
+printable ASCII lines. A repeated, late or unknown line, oversized output, or
+`authenticated` with a nonzero exit becomes `failed`
+(`A/Sources/Core/Worker.swift:55–133`; `Status.swift:58–61`).
+
+### Progress, status and exit codes
+
+Each command prints one allowlisted final status on stdout. `recover` may first
+print the constant progress token `verification-ready`. Short value-free notes
+go to stderr. Exit code 0 is reserved for `enrolled` and `authenticated`. These
+are native accessor exit codes; callers such as the hotel CLI translate them
+into their own results.
 
 | Status | Exit code |
 | --- | --- |
@@ -64,15 +214,165 @@ such as the hotel CLI translate statuses into their own command results.
 | `accessor-update-required` | 20 |
 | `authorization-incomplete` | 21 |
 
-Plain `status` reads attributes only. `status --verify-access` reads and validates
-the credential, then discards it without returning its contents.
+| Status | Meaning |
+| --- | --- |
+| `migration-required` | Only the legacy record exists |
+| `migration-incomplete` | Both legacy and shared records exist |
+| `interaction-required` | The explicit migration could not read the item |
+| `conflict` | Legacy and shared payloads differ; both remain |
+| `cleanup-pending` | Shared record verified but legacy deletion did not complete |
+| `invalid-payload` | A stored record is not a valid bounded credential payload |
+| `authorization-incomplete` | This accessor build cannot read the record without a prompt |
 
-Ordinary `status`, `recover`, and verification reads disable Keychain UI. They
-never create an unexpected macOS prompt. `enroll` is the explicit credential
-entry flow. `migrate` is the only command that may permit one macOS Keychain
-prompt while reading an existing legacy record.
+### Timeout and cancellation
 
-## Legacy migration
+Recovery waits up to 100 s for the worker's progress token or exit, then
+indefinitely after `verification-ready`. On a deadline, malformed output,
+`SIGINT` or `SIGTERM` the accessor sends the worker `SIGTERM`, waits 5 s, then
+sends `SIGKILL`. It keeps the profile locks until the worker has exited. A
+signal reports `cancelled`, and a deadline reports `failed`. Without a running
+worker, for example in the enrollment form, a signal exits promptly with
+`cancelled` (`A/Sources/Core/Worker.swift:240–379`; `A/Sources/App/main.swift:29–41`;
+`Operations.swift:29–35`). The hotel worker caps its own run at 88 s
+(`packages/credential-worker/src/entry.ts:38`).
+
+### Locks
+
+Every lock is `browser-profiles/.locks/SOURCE/PROFILE.lock`. The accessor
+creates `.locks` and `.locks/SOURCE` with mode 0700. It opens the stable lock
+file with `O_NOFOLLOW`, requires a regular user-owned file, sets mode 0600 and
+takes `flock(LOCK_EX | LOCK_NB)`. A held lock is `profile-busy`. The file is never
+unlinked. While it holds the lock, the accessor writes
+`{"version":1,"ownerPid":PID}`. That record is diagnostic metadata in the same
+format as `packages/flight-harness/scripts/profile_lock.py:14–29`, not the lock
+authority, and the accessor never parses it (`A/Sources/Core/Lock.swift`).
+
+- `status --verify-access` holds the target lock around its read.
+- `recover` takes the target lock after bundle validation, then for IHG,
+  Marriott and Hyatt the selected Hilton transport lock, re-reads the route
+  under both locks and fails closed if it changed. It holds both locks until the
+  worker exits.
+- `enroll` and `migrate` hold the target lock. They release it only while a
+  fresh accessor process verifies the record, then reacquire it and revalidate
+  the profile.
+
+### Native-consumed device state
+
+The frozen accessor reads these device-local formats. Their TypeScript writers
+must keep them compatible. All JSON files are parsed by the accessor itself;
+"private" means a regular user-owned non-symlink file with no group or other
+permission bits.
+
+| File | Accessor reader and checks | Writer |
+| --- | --- | --- |
+| target and transport `.harness-profile.json` v1 | owned regular file, at most 4096 bytes, `version` 1, matching `source` and `profile`, other keys tolerated (`Naming.swift:129–141`) | `packages/hotel-harness/src/session.ts:29–36`; `packages/flight-harness/src/profile.ts:50–51` |
+| IHG target `.ihg-ordinary-route.json` v1 | private, at most 4096 bytes, exact keys `version/source/profile/transport/connectionDigest`, `version` 1, `source` `ihg`, matching `profile`, `connectionDigest` 64 lowercase hex, `transport` exact keys `source/profile` with `source` `hilton` and a valid profile (`IhgTransport.swift:13–29`) | `packages/hotel-state/src/ihg.ts:114` via `packages/hotel-harness/src/providers/ihg/account.ts:24` |
+| Marriott target `.marriott-public-route.json` v1 | private, at most 4096 bytes, exact keys `version/source/profile/transport`, `version` 1, `source` `marriott`, matching `profile`, `transport` as for IHG (`MarriottTransport.swift:10–26`) | `packages/hotel-state/src/marriott.ts:222` via `packages/hotel-harness/src/providers/marriott/state.ts:21` |
+| transport `.hotel-browser-bridge/connection.json` v2 | owned bridge directory; private file, at most 32768 bytes, exact keys `version/token/port/publicKey/extensionId/extensionDirectory`, `version` 2, `extensionId` `^[a-p]{32}$`. IHG also requires `token` `^[a-f0-9]{64}$`, an integer non-boolean `port` in 1024–65535, and `sha256(JSON.stringify([extensionId, port, token]))` equal to the route's `connectionDigest` (`IhgTransport.swift:39–64`). Marriott checks no token, port or digest (`MarriottTransport.swift:35–55`). | `packages/browser-extension/src/install.ts:430–437` (`Connection`, line 14) |
+| Marriott transport `.hotel-browser-bridge/hotel.json` v2 | private, at most 4096 bytes, exact keys `version/source/profile`, `version` 2, `source` `hilton`, the transport `profile` (`MarriottTransport.swift:42–47`). IHG does not read it. | `packages/hotel-state/src/hilton.ts:198–200` via `packages/hotel-harness/src/browser-connection.ts:72` |
+| `browser-profiles/.locks/SOURCE/PROFILE.lock` | see [Locks](#locks); written, never parsed | `packages/flight-harness/scripts/profile_lock.py` |
+
+The IHG digest is the lowercase hex SHA-256 of the UTF-8 string
+`["EXTENSION_ID",PORT,"TOKEN"]`, matching `fingerprint` in
+`packages/hotel-state/src/ihg.ts:45`. The validated character sets need no JSON
+escaping. Each route's `transport` currently selects a Hilton profile.
+
+Routine valid value updates of these files and compatible codec changes require
+no accessor reinstall. Changing a consumed path, version, exact key set, digest
+encoding or the lock contract incompatibly makes recovery fail before the
+Keychain read and requires a separately reviewed native upgrade. Preserve these
+interfaces when changing sign-in policy. `.hotel-auth-attempt.json`, the
+dispatch, ticket and receipt files are worker state, not native inputs.
+
+### Signed bundles and protocol negotiation
+
+Both bundles are signed by the same device-local certificate created by
+`A/create-identity.mjs` and imported by `A/ImportSigningIdentity.swift`.
+
+- Accessor: identifier `com.personal-assistant.keychain-accessor`, static
+  `Contents/Info.plist` copied from `A/Info.plist.template` with
+  `PAAccessorProtocolVersion` 3. It contains no worker files, so worker updates
+  never change its code directory hash.
+- Worker: identifier `com.personal-assistant.credential-worker`,
+  `CFBundleExecutable` `node`, `PAWorkerSources` (1–32 valid names), and
+  `PAWorkerAccessorProtocolMinimum`/`Maximum`, which must contain 3. The
+  installer writes these from the worker's `manifest.json`
+  (`A/scripts/build-install.sh:132–150,200–227`).
+- `AccessorProtocol.version` 3 (`A/Sources/Core/BundleCheck.swift:5–7`),
+  `ACCESSOR_PROTOCOL=3` (`A/scripts/build-install.sh:50`) and the client's
+  plist check (`packages/credential-client/src/client.ts:62–65`) agree. The
+  client refuses an accessor plist without protocol 3 as
+  `KEYCHAIN_ACCESSOR_UPDATE_REQUIRED` before running it.
+
+### Versioning and changes
+
+Runtime protocol 3 is the only runtime compatibility number. An incompatible
+change to a native command, credential, state-file or delivery contract updates
+`AccessorProtocol.version`, `PAAccessorProtocolVersion`, the installer's
+expectation, the client pin and the worker range together, and ships through a
+deliberate `--upgrade-accessor`.
+
+The source-freeze manifest below records which reviewed source revision the
+protected native, plist, signing and installer files match. It is independent of
+the runtime protocol. Any protected change needs a separately agreed plan
+amendment recording its justification, compatibility and re-authorization
+impact, the new source revision, inventory and digests, and the runtime-version
+decision. Refreshing a revision or checksum alone does not authorize a native
+change. Edits to this README and tests, and compatible worker changes, need
+neither a protocol change nor an accessor reinstall.
+
+`packages/credential-worker/test/accessor-contract.test.ts` runs in the root
+test suite on every platform, without Swift, Keychain or installed state. It
+fails when a protected file is added, removed, renamed or changed without a
+matching manifest, or when one of the four protocol declarations differs from
+the manifest. Whether a manifest change carries a new reviewed revision and
+justification is checked by independent review, not by the test.
+
+Protected files are `A/Sources/**/*.swift`, both plist templates,
+`A/scripts/build-install.sh`, and the signing identity tools
+`A/create-identity.mjs` and `A/ImportSigningIdentity.swift`. A regenerated
+signing identity changes the designated requirement, so it re-triggers
+authorization without touching `A/Sources`. `scripts/setup.mjs` is not frozen.
+It only calls these tools and the routine `--install`, and the test checks
+that it never passes `--upgrade-accessor`. Tests, acceptance and native-test
+scripts, and the worker are outside the freeze.
+
+<!-- accessor-source-freeze:begin -->
+```json
+{
+  "sourceRevision": "ee435f5ac68170761abea171731876a53229ba02",
+  "protocol": 3,
+  "justification": "Hotels 1.0 item 3.7 freezes the protocol-3 accessor installed after AUTH-S. ee435f5 is the last commit touching packages/credential-accessor; its accessor tree equals the trees at ba570ce and 3d0b7ab. No native change is approved.",
+  "compatibility": "Protocol 3 unchanged; worker range 3..3; no reinstall or Keychain re-authorization required.",
+  "files": [
+    {"path": "ImportSigningIdentity.swift", "sha256": "f763b6a612b449460ab32bc360d2a3a4a295500c77bcb02c51504d77849fcd91"},
+    {"path": "Info.plist.template", "sha256": "6f296c8db86aeeb2b3ffe89dc966b380d444b58d8b85e31b5c0730ea8374d4f1"},
+    {"path": "Sources/App/EnrollUI.swift", "sha256": "c3ce3e17772bbb64ae763dc68ad285387d93319e0f4b14237b340e91af6e8feb"},
+    {"path": "Sources/App/main.swift", "sha256": "6494a182f557d57bf7aa9b8d04f70799e351942a4a0acb77d319001edb2255c7"},
+    {"path": "Sources/Core/BundleCheck.swift", "sha256": "dbada19eacb6d52b6408aa70444f44647613bb8128598b94f304291507ffbec9"},
+    {"path": "Sources/Core/CommandParser.swift", "sha256": "abbf8dec3b9064c4aab6e6f141e9ffc60a08fc4d311a54f74fadc642cedb0372"},
+    {"path": "Sources/Core/Credential.swift", "sha256": "e6f97ed76a7f6b727cb4715d6a4415d7bdf54a0d3e6dda061b0ae376db4f4436"},
+    {"path": "Sources/Core/CredentialNamespace.swift", "sha256": "ce981a77a447da549dfd73a36b1cdb65fa593812cd16346decdb6a384db9fd5c"},
+    {"path": "Sources/Core/HyattTransport.swift", "sha256": "01f7829c9ab953528232c1053d704580b4bdb9385e4dfed1ef87b86a06cd383e"},
+    {"path": "Sources/Core/IhgTransport.swift", "sha256": "bc2249bf343862560a6b39c77c3a6503dfdfbb3ea1963905829460e401dbbbfe"},
+    {"path": "Sources/Core/Keychain.swift", "sha256": "ca104c4ec4b6e58e883dc3c364cb44b674427a08405db54b4e2d17e0615ee92b"},
+    {"path": "Sources/Core/Lock.swift", "sha256": "a1c5deb5ad4ba1454f34c6d1c3e44d826423af43d895de440797fbbb2fa949e7"},
+    {"path": "Sources/Core/MarriottTransport.swift", "sha256": "06a12710bd3e322a64e4a835e759e732248fc5cbd98ad05573da1ef679b76ec4"},
+    {"path": "Sources/Core/Migration.swift", "sha256": "3b08aba44e72e890a27cc150a8fda82dad62ed266a7a7a2d73d08d1ee5e73d14"},
+    {"path": "Sources/Core/Naming.swift", "sha256": "7a54aee29bea221b0de0699cf4db84abf043b5abe6466d7af45b5bb210025631"},
+    {"path": "Sources/Core/Operations.swift", "sha256": "26acf05f7ebd1e3e4050da7f69ae1563f10c0aa5febc7cdb83bba2d3c923efb1"},
+    {"path": "Sources/Core/RecoveryRoute.swift", "sha256": "5b75e428d8f9619320450dd07efd456544904bb9cac48c0ef443e174fab0709d"},
+    {"path": "Sources/Core/Status.swift", "sha256": "62c813f45d3a65cd760029641391afbad9924638d6f589ec9aa2f4e0cd0633ca"},
+    {"path": "Sources/Core/Worker.swift", "sha256": "035a3815c05900d4dc75284fd03bb0e2381888bdc22b82801344a923f8930e43"},
+    {"path": "Worker-Info.plist.template", "sha256": "906e659d55b10c6f79e705fac3b672be50ae2586e2ffc02c3c96e7b921b8c977"},
+    {"path": "create-identity.mjs", "sha256": "00737c7beb55d7c40f3ad96f5851258f02bc6f40e4575c8aad6dfc976dac302a"},
+    {"path": "scripts/build-install.sh", "sha256": "2a70f2994da8d9a3ce9407265c80ab3c60c1ad8818bd9d34bb0efde9c9474f39"}
+  ]
+}
+```
+<!-- accessor-source-freeze:end -->
+
+## Migration
 
 Older releases stored records as service `personal-assistant.flight.SOURCE`,
 account `PROFILE`. `status` detects those records using attributes only and
@@ -80,10 +380,11 @@ returns `migration-required`; it never reads their secret data.
 
 `migrate SOURCE PROFILE`:
 
-1. when only the shared-service record exists after a deliberate native
-   accessor upgrade, permits one interactive read to authorize the replacement
-   accessor, then requires a fresh prompt-free accessor process to verify it;
-   the record is never rewritten;
+1. when only the shared-service record exists, for example after a deliberate
+   native accessor upgrade, reads it noninteractively and, only if that is
+   denied, permits one interactive read to authorize the replacement accessor.
+   A fresh prompt-free accessor process then verifies it. The record is never
+   rewritten.
 2. otherwise, for a legacy record, performs the transaction below.
 
 Legacy migration:
@@ -100,25 +401,7 @@ Conflicting records are preserved as `conflict`. Failed deletion is
 `cleanup-pending`. Failed fresh-process access is `authorization-incomplete`.
 The operation is safe to retry.
 
-## Statuses added for migration
-
-| Status | Meaning |
-| --- | --- |
-| `migration-required` | Only the legacy record exists |
-| `migration-incomplete` | Both legacy and shared records exist |
-| `interaction-required` | The explicit migration could not read the legacy item |
-| `conflict` | Legacy and shared payloads differ; both remain |
-| `cleanup-pending` | Shared record verified but legacy deletion did not complete |
-| `invalid-payload` | A stored record is not a valid bounded credential payload |
-| `authorization-incomplete` | A fresh accessor process could not read the new record |
-
-## Packaging
-
-The native accessor remains unchanged during routine worker updates so its
-Keychain identity stays stable. Both bundles use the same device-local signing
-certificate. The accessor validates its own signature and the sibling worker's
-signature, identifier, signer, protocol range, declared sources, owned paths,
-and sealed resources before any credential recovery.
+## Packaging and installation
 
 ```text
 ~/Library/Application Support/Personal Assistant/
@@ -128,11 +411,21 @@ and sealed resources before any credential recovery.
   PersonalAssistantWorker.app
 ```
 
-Run `npm run setup:credentials` for device setup. It builds the worker, runs the
-real dummy-item Keychain acceptance test, and initially installs both signed
-bundles. Routine installation updates only the worker, preserving the existing
-native accessor bytes and Keychain identity.
-Account enrollment and provider login remain separate explicit operations.
+Run `npm run setup:credentials` for device setup. It configures the signing
+identity, builds the worker, runs the real dummy-item Keychain acceptance test,
+and then runs the routine or initial `--install`. Account enrollment and
+provider login remain separate explicit operations.
+
+`A/scripts/build-install.sh --install` without `--upgrade-accessor` performs
+the initial install of both bundles only when no accessor is installed
+(`build-install.sh:153–161`). Otherwise it runs routine mode. Routine mode
+inspects the installed accessor's certificate signature, leaf and declared
+protocol without rebuilding or touching its bytes (`:171–182`). It builds and
+signs only the worker (`:229–233`), requires the worker signer to match the
+installed accessor's leaf (`:235–241`), and replaces only the worker bundle
+(`:271–274`). The installer resolves the device root from the passwd home
+(`:127–130`), so routine installation has no scratch-root mode. Tests lay out
+bundles themselves and do not run it.
 
 Lower-level development commands:
 
@@ -146,12 +439,46 @@ packages/credential-accessor/scripts/build-install.sh \
 packages/credential-accessor/scripts/run-native-tests.sh
 ```
 
-A deliberate native upgrade adds `--upgrade-accessor` to the signed `--install`
-command above. It replaces the accessor and may require fresh macOS authorization;
-use it only when a native update is required, not for routine worker changes.
+### Deliberate native upgrade
 
-The acceptance script uses a unique `personal-assistant.acceptance.TOKEN` item
-plus unique disposable records shaped like the legacy and shared namespaces. It
-removes those exact records with their creator builds. It never reads or changes
-configured provider credentials. Ordinary repository tests do not access the
-real Keychain.
+A deliberate native upgrade adds `--upgrade-accessor` to the signed `--install`
+command. It replaces the accessor and may require fresh macOS authorization.
+Use it only for a separately approved native change, never for routine worker
+changes.
+
+After any accessor upgrade:
+
+1. run `migrate SOURCE PROFILE` for every enrolled source/profile and choose
+   **Always Allow** in the macOS prompt;
+2. then run `status SOURCE PROFILE --verify-access` for every enrolled
+   source/profile. Only `enrolled` confirms that the new accessor can read the
+   record without a prompt. For `authorization-incomplete`, repeat `migrate` for
+   that profile and choose **Always Allow**.
+
+Plain `status` is attribute-only and still reports `enrolled` when the new
+accessor cannot read the record. Recovery stays noninteractive, so an
+unauthorized record makes recovery return `authorization-incomplete` before
+any worker starts.
+
+## Verification
+
+- `A/scripts/run-native-tests.sh` compiles the unchanged sources into scratch
+  binaries and runs the pure and ad-hoc-signed bundle tests. It does not access
+  the Keychain, show UI or open browsers.
+- `packages/credential-worker/test/hotel-native-abi.test.ts` runs on macOS
+  only. It compiles a test driver against the unchanged Core sources and passes
+  a synthetic credential to the real packaged hotel worker. It checks one
+  sealed submission and receipt per reserved ticket. It then replaces the worker
+  with a compatibly re-sealed copy, runs it through the same unchanged
+  test-accessor bytes, and checks that an unsealed edit is refused. Its ad-hoc
+  signing does not establish certificate-backed signer continuity. The
+  serialized root gate excludes it.
+- `A/scripts/keychain-acceptance.sh`, run by `npm run setup:credentials`, is the
+  real-Keychain acceptance check. A packaged acceptance helper and disposable
+  `personal-assistant.acceptance.TOKEN` records show that the same native
+  binary, with an unchanged cdhash, still reads after independently signed
+  worker updates. Unsealed, ad-hoc and wrong-identifier workers and an
+  incompatible protocol are refused, and a changed native build is denied
+  without a prompt. It removes its records with their creator build, never
+  touches configured provider credentials, and does not exercise the routine
+  installer. Ordinary repository tests do not access the real Keychain.

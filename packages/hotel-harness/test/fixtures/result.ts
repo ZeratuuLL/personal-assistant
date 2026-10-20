@@ -3,13 +3,13 @@ import type { HotelOption,HotelPriceEvidence,HotelQuery,HotelResult,PaymentCover
 import { distanceScanProjection } from '../../src/distance-scan.js';
 
 export function coverageFixture():PaymentCoverage {return {cash:{status:'unverified'},points:{status:'unverified'},cash_points:{status:'unverified'}};}
-// Synthetic completed account evidence for rendering/comparison tests. Production
-// constructors remain in account operations; this helper performs no authentication.
+// Synthetic completed session evidence for rendering/comparison tests. Production
+// constructors remain in session operations; this helper performs no authentication.
 export function authenticatedFixture(evidence:HotelPriceEvidence):HotelResult {
  const {source,profile}=evidence.query;
- const accountProvenance=source==='marriott'?{method:'same-source-identity-proof' as const,source,profile,transport:{source:'hilton' as const,profile:'transport'},bindingEstablishedAt:1,provedBefore:evidence.capturedAt,provedAfter:evidence.capturedAt}:
-  {method:evidence.cached?'account-bound-historical-capture' as const:'in-operation-identity-proof' as const,source,profile,capturedAt:evidence.capturedAt};
- return {...evidence,version:8,accountContext:'identity-verified',accountProvenance};
+ const accountProvenance=source==='marriott'?{method:'same-source-session-proof' as const,source,profile,transport:{source:'hilton' as const,profile:'transport'},provedBefore:evidence.capturedAt,provedAfter:evidence.capturedAt}:
+  {method:evidence.cached?'profile-historical-capture' as const:'in-operation-session-proof' as const,source,profile,capturedAt:evidence.capturedAt};
+ return {...evidence,version:9,accountContext:'session-verified',accountProvenance};
 }
 export function resultFixture(query:HotelQuery,hotels:HotelOption[]=[],capturedAt='2026-10-02T00:00:00.000Z'):HotelResult {
  hotels=hotels.map((hotel,index)=>({...hotel,...(hotel.distanceKm===undefined?{distanceKm:index+1}:{}),...(hotel.offers.length>0&&hotel.roomsCapturedAt===undefined?{roomsCapturedAt:capturedAt}:{})}));

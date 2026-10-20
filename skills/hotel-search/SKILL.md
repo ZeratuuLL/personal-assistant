@@ -39,6 +39,9 @@ npm run hotel -- compare --source ihg --source hilton --source marriott \
   --check-in 2026-11-23 --check-out 2026-11-26 --adults 2 --payments cash,points
 ```
 
+`compare` searches distinct providers concurrently and each provider's stays one at a
+time; do not start parallel searches or recovery loops yourself.
+
 - Use the full public destination, for example `Miami, FL, USA`. Ambiguous places
   return suggestions; do not guess between them.
 - Flexible dates: `--arrival-from 2026-11-23 --arrival-through 2026-11-25 --nights 2`
@@ -50,13 +53,16 @@ npm run hotel -- compare --source ihg --source hilton --source marriott \
   example `'IHG One Rewards'`; program points are not money and not interchangeable.
 - `--name` and `--brand` filter candidates before pricing. IHG, Hilton and Marriott
   attempt every provider-observed matching hotel within their distance boundary;
-  none has a property-count selection limit. `--scan-limit` is rejected for all
-  providers and comparisons. `--limit` bounds hotels shown (default 3, maximum 10) and
-  `--room-limit` bounds room types shown (default 3, maximum 10).
+  none has a property-count selection limit. `--limit` bounds hotels shown (default 3, maximum 10) and
+  default text shows the cheapest rate per payment per hotel. `--all-rates`
+  lists every room type and its rates for each shown hotel (every source);
+  `--room-limit N` (maximum 10) does the same, capped at the N cheapest room types.
 - `--max-distance NUMBER --distance-unit mi|km` sets each provider's
   provider-reported straight-line boundary from the resolved destination. Both
   flags are required together. Each provider defaults to exactly 30 provider miles
-  (48.28032 km). In a comparison the boundary applies independently to every target.
+  (48.28032 km). IHG and Hilton allow at most 100 mi (160.9344 km); Marriott
+  allows at most 50 mi (80.4672 km). In a comparison the boundary applies
+  independently to every target.
 - IHG, Hilton and Marriott reserve the end of their bounded live operation for the mandatory final
   account proof and owned-tab cleanup. If that reserve is reached, remaining
   distance-selected hotels are reported as unattempted, the closed scan-stop
@@ -93,8 +99,11 @@ npm run hotel -- compare --source ihg --source hilton --source marriott \
   that cap is not a tool selection limit. It also states whether the provider
   catalog request used the requested radius or an opaque provider-defined extent;
   the latter is postfiltered by distance but may omit other in-boundary properties.
-  Hilton may reuse matching account-bound quotes for 15 minutes; IHG and
-  Marriott read live. Report the returned freshness and cache status.
+  Hilton may reuse matching profile-bound quotes for 15 minutes; IHG and
+  Marriott read live. Switching Hilton accounts in the same Chrome profile
+  during that window can reuse the previous account's quotes; use `--refresh`
+  after an account switch when a live account-specific quote is required. Report
+  the returned freshness and cache status.
 
 ## Providers
 
@@ -112,10 +121,17 @@ arithmetic validates; additional cash fees on reward stays remain unverified.
 Points & Cash purchases have their own refund terms. Missing or invalid reward
 data is reported as unverified or an error with its reason, never as unavailable.
 
-**Hilton.** Each hotel returns at most one refundable cash, one non-refundable cash
-and one points quote, plus native Points & Money when returned. For one room the
-tool tries up to three suitable room types in provider order. Read each hotel's "Payments for this hotel" line: a
-missing strategy is bounded absence. Refundability comes from the provider's final
+**Hilton.** Every suitable room type's rates are read and every rate plan is
+listed (cash, points; retail, member, special and package rates labelled; rates
+not bookable by the user are left out). Only the cheapest refundable cash,
+non-refundable cash, points and Points & Money rate per hotel has a verified
+total; every other rate is "as listed" (Hilton's room-list amount, per night
+before taxes when the verified rate showed that unit; taxes, fees and the
+cancellation deadline are not listed). The default output shows the cheapest rate
+per payment per hotel; `--all-rates` lists every room type and its rates. A room
+type not read within the page's pricing window is reported as not read, never as
+unavailable. Read each hotel's "Payments for this hotel" line: a
+missing strategy is bounded absence. Refundability of verified rates comes from the provider's final
 payment terms. Rate names are as returned; do not infer a standard flexible rate
 from a promotional name. Fee completeness may remain unverified. A stay total
 appears only when the native response confirms the selected room and stay.
@@ -143,71 +159,80 @@ supported. One room, 1–3 adults, no children, USD.
 ## Setup and account commands
 
 All providers use the Hotels extension in the user's everyday Chrome profile.
-Account aliases, connections and caches are device-local state outside Git;
-passwords stay behind the native macOS Keychain Accessor. See the
+Provider logic runs locally in the CLI; the extension is a pass-through.
+Profiles, connections, sign-in attempt records and caches are device-local state
+outside Git; passwords stay behind the native macOS Keychain Accessor. A profile
+selects saved credentials and a Chrome state, not a provider account: any session
+signed in to that Chrome profile is used. See the
 [saved-state contract](../../docs/device-local-state.md#hotel-state-contract) for
-installation routes and recovery suppression. Never ask for passwords
+installation routes and the sign-in attempt record. Never ask for passwords
 in chat or pass them as shell arguments.
 
-- `HOTEL_BROWSER_SETUP_REQUIRED`: run
-  `npm run hotel -- browser setup --source hilton --profile NAME`. It returns an
-  extension folder; the user enables Developer mode in Chrome Extensions, chooses
-  Load unpacked, selects that folder and grants site access. First installation
-  needs that one-time Chrome action. For later code updates, setup prints the exact
-  extension-owned update page and the agent runs
-  `npm run hotel -- browser activate --source hilton --profile NAME`; the command
-  accepts no caller-supplied URL and exposes only the public extension ID/version.
+- `HOTEL_BROWSER_SETUP_REQUIRED`, `HOTEL_BROWSER_UPDATE_REQUIRED` or a missing
+  connector: the user deliberately runs
+  `npm run hotel-connector -- install|upgrade --root ROOT --profile NAME --build SHA256 --worker <PersonalAssistantWorker.app> --worker-sha256 <sha256 of its Contents/Resources/worker/entry.js>`
+  (the signed credential worker). On macOS it opens its reload and installation
+  pages in Chrome when possible, and prints or prompts for the manual Chrome step
+  when opening fails or the first unpacked load is required. There is one
+  installation per device; install a dev version with `upgrade`.
+  `restore-backup --from DIR` reinstalls a saved extension backup; restoring a 1.0
+  backup opens its reload page when possible, falls back to asking for a manual
+  reload, and checks the connection before reporting success. A 0.3 backup only
+  prints the Reload instructions.
+  `npm run hotel -- browser setup --source hilton --profile NAME` is a read-only
+  installation diagnostic that also records the Hilton settings; it installs and
+  updates nothing, and tool runs never pair.
 - `IHG_ORDINARY_ROUTE_REQUIRED` or `MARRIOTT_PUBLIC_ROUTE_REQUIRED`: select the
   existing installation once with
   `npm run hotel -- browser setup --source SOURCE --profile NAME --transport-source hilton --transport-profile INSTALLED_PROFILE`.
   This records a route to the Chrome installation, not the Hilton account. It
-  neither updates the extension nor verifies the selected provider account.
+  neither updates the extension nor checks the provider session.
 - `HOTEL_BROWSER_CONNECTION_REQUIRED`: open the selected Chrome profile and enable
-  the extension. For an enabled installation, run Hilton `browser activate` first;
-  use Chrome Extensions Retry only for a load error. `HOTEL_BROWSER_UPDATE_REQUIRED`:
-  run Hilton `browser setup` for the installed transport profile to update its
-  files, then run Hilton `browser activate` with the same profile. The fixed page
-  reloads only when its disk version matches, including when updated code keeps the
-  same semantic version, and Chrome tears down only its own tab. Use Chrome
-  Extensions Reload only if that page cannot activate the update. Keep its
-  installation identity; do not Remove it.
+  the extension. Use Chrome Extensions Retry only for a load error.
+  When nothing connects, the CLI opens the extension's wake page once and retries;
+  `HOTEL_EXTENSION_NOT_STARTED` means Chrome still did not start it: click Reload on
+  Personal Assistant — Hotels in chrome://extensions (no upgrade or re-pair).
+  `HOTEL_BROWSER_ADMISSION_TIMEOUT`: connected but not admitted; let other hotel
+  commands finish, then repeat.
   `HOTEL_BROWSER_PERMISSION_REQUIRED` (or a provider-specific permission error):
   allow that site in the extension's site access. Keep Chrome running.
 - `CREDENTIAL_WORKER_UPDATE_REQUIRED` or missing shared Keychain support: run
   `npm run setup:credentials`. Routine setup updates the worker and preserves an
-  existing native accessor. It does not reload Chrome, attach an account or enroll
+  existing native accessor. It does not reload Chrome, sign in or enroll
   new credentials. `KEYCHAIN_ACCESSOR_UPDATE_REQUIRED` requires deliberate native
-  upgrade maintenance; see [accessor packaging](../../packages/credential-accessor/README.md#packaging).
+  upgrade maintenance; see [accessor packaging](../../packages/credential-accessor/README.md#packaging-and-installation).
 - `auth status` reports credential enrollment; `auth enroll` changes it only when
   the user asks; `auth migrate` moves legacy records into the shared credential
   service.
-- `auth setup` attaches a first-time account or checks an existing binding, and is
-  the account-checking command that may enroll missing credentials; ordinary
-  search and check never enroll them. `auth check` verifies a
-  bound account. `auth attach` establishes or verifies the account connection.
-- Explicit `auth login --source SOURCE --profile NAME` differs by provider:
-  IHG and Hilton wait for completion in an owned login tab; keep the command
-  running. Marriott opens the sign-in page and returns immediately; after signing in,
-  run `npm run hotel -- auth attach --source marriott --profile NAME` once.
-  Then repeat the original request. Ordinary search owns recovery itself.
-- `HOTEL_SESSION_UNAVAILABLE` means the session could not be reused; it does not
-  mean the saved password was rejected.
+- `auth check` verifies that the profile's Chrome session is signed in. There is no
+  account registration, confirmation page or credential enrollment.
+- Every live hotel call, including search, compare, account checks and cached Hilton
+  searches, uses the same order: current saved session, at most one Keychain password
+  attempt on fresh positive signed-out evidence, then one bounded owned-tab human
+  fallback when needed. Keep the command running during the human wait. Only a fresh
+  proof after either recovery layer permits work.
+- `auth login --source SOURCE --profile NAME` uses that same policy; it has no extra
+  allowance. A later independently requested command starts fresh, but the tool and
+  agent never reissue a command or password attempt automatically.
+- `LOGIN_UNCONFIRMED` means the saved sign-in did not produce a verified session.
+  `VERIFICATION_REQUIRED` means the site asks for verification. Neither means the
+  password was wrong.
 
-When search or setup reaches the human fallback, the same command keeps running,
-waits for the owned tab to complete, verifies the account and continues once with
-the original request. A login on its own is not a price result.
+A login on its own is not a price result.
 
 ## Failure handling
 
 - An access, account or setup failure stops later stays for that source and
-  profile in the same request. Read the actionable error, complete the step it
-  names, then repeat the original request once.
+  profile in the same request. Read the actionable error and complete any setup
+  step it names. Repeating the request afterwards is the user's own choice; never
+  reissue it automatically to obtain another sign-in attempt.
 - `PRICING_UNAVAILABLE` means no verified prices were parsed; it is not proof of
   no availability. `ACCESS_DENIED` is a real provider refusal. `SITE_CHANGED` and
   `SESSION_UNKNOWN` mean an unexpected page or response. None of these justifies
   another login, a password attempt or a mode switch.
-- Never repeat a password submission whose effect is unknown. The tool suppresses
-  it until verified resolution or explicit `auth reauthorize`.
+- Never repeat a password submission within an invocation. The tool records every
+  saved attempt before it is sent; only a later independently requested command may
+  start a fresh sequence.
 - Do not switch browser modes after a refusal, launch a managed browser, copy
   cookies or browser profiles, change fingerprints or attempt verification
   bypasses.

@@ -1,7 +1,7 @@
 // Non-secret routing contract shared by the CLI and signed worker. Credentials
 // still travel exclusively through the helper's private stdin pipe.
-export type RecoveryBrowser = 'chrome' | 'firefox';
-export type HumanPolicy = 'allow' | 'after-password';
+type RecoveryBrowser = 'chrome' | 'firefox';
+type HumanPolicy = 'allow' | 'after-password';
 export interface RecoveryRoute {browser: RecoveryBrowser; humanPolicy: HumanPolicy}
 export type PasswordSubmission = false | true | 'unknown';
 
@@ -30,11 +30,6 @@ export function parseRecoveryRoute(source: string, args: readonly string[]): Rec
   return route;
 }
 
-export function parseWorkerArguments(source:string,args:readonly string[]):{route?:RecoveryRoute}{
- if(source==='hyatt')throw new Error('unsupported-source');
- const route=parseRecoveryRoute(source,args);return route?{route}:{};
-}
-
 export function recoveryRouteArguments(source: string, route?: RecoveryRoute): string[] {
   if (route === undefined) return [];
   if (!validRecoveryRoute(source, route)) throw new Error('invalid-recovery-route');
@@ -44,7 +39,3 @@ export function recoveryRouteArguments(source: string, route?: RecoveryRoute): s
 export function validPasswordSubmission(value: unknown): value is PasswordSubmission {
   return value === false || value === true || value === 'unknown';
 }
-
-// Retained for credential-client compatibility; parseWorkerArguments rejects Hyatt.
-export type HyattAccountMode='bootstrap';
-export const hyattBootstrapArguments=['--hyatt-account','bootstrap'] as const;

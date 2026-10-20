@@ -1,16 +1,15 @@
 import { hotelAccountStages, type HotelAccountStage } from '../../protocol.js';
 import { exactKeys } from '../../../protocol.js';
-import { validProof, type AccountProof } from '../../../account-protocol.js';
 import { hiltonCatalogFailureReasons, hiltonCatalogContinuityReasons, hiltonCatalogLandings, type HiltonCatalogLanding, type HiltonCatalogFailureReason, type HiltonCatalogHotel, type HiltonCatalogProgress } from './search-page.js';
 import { distanceScanPolicies, validDistanceScanFacts, type DistanceScanFacts } from '../../distance-scan.js';
 export type HiltonPriceQuery = Omit<HiltonNativePriceInput, 'ctyhocn' | 'timeoutMs'> & {
     destination: string;
 };
-export interface HiltonPriceRequest {
+/** The current harness's profile-based request: no account expectation. */
+export interface HiltonProfilePriceRequest {
     source: 'hilton';
     profile: string;
     action: 'search-prices-v2';
-    expected: AccountProof;
     query: HiltonPriceQuery;
     maxDistanceKm: number;
     name: string | null;
@@ -25,11 +24,11 @@ export interface HiltonResultBudgetFailure {
 }
 export const pricePhases = ['initialization', 'initial-account', 'catalog', 'booking', 'pricing', 'final-account', 'completed', 'cleanup'] as const;
 export const priceStatuses = ['complete', 'partial', 'signed-out', 'identity-mismatch', 'access-denied', 'rate-limited', 'challenge', 'site-changed', 'browser-required', 'permission-required', 'cancelled', 'timeout', 'network-error', 'cleanup-failed', 'destination-unverified'] as const;
-export interface HiltonPriceResult {
+/** The current harness's profile-based result: no account proof. */
+export interface HiltonProfilePriceResult {
     kind: 'hotel-prices-v2';
     status: typeof priceStatuses[number];
     phase: typeof pricePhases[number];
-    proof: AccountProof;
     query: HiltonPriceQuery;
     observedAt: number;
     resolvedDestination: string | null;
@@ -49,15 +48,19 @@ export interface HiltonPriceResult {
     catalogLanding?: HiltonCatalogLanding | null;
 }
 export const priceResponseLimit = 256 * 1024;
-export const hiltonMaxDistanceKm = distanceScanPolicies.hilton.maxDistanceKm;
+const hiltonMaxDistanceKm = distanceScanPolicies.hilton.maxDistanceKm;
 export const defaultHiltonMaxDistanceKm = distanceScanPolicies.hilton.defaultMaxDistanceKm;
+// Property code grammar at the catalog, result and native price boundaries: letters
+// and digits with interior hyphens (for example LION-HF, observed live 2026-10-11).
+export const hiltonPropertyCodePattern = /^[A-Z0-9][A-Z0-9-]{3,6}[A-Z0-9]$/;
+const hiltonNativeCodePattern = /^[A-Z0-9][A-Z0-9-]{3,10}[A-Z0-9]$/;
 const priceText = (v: unknown, n: number): v is string => typeof v === 'string' && v.trim().length > 0 && v.length <= n && !/[\x00-\x1f\x7f]/.test(v);
 // One-room strategies may read up to two further fit room types after an empty one,
 // and each one-room cash strategy may make two further payment-total reads after a
 // final guarantee rejects a candidate of unknown refundability.
 export function nativeRequestBound(q: HiltonPriceQuery): number { const one = q.occupancy.length === 1, cash = q.payments.includes('cash') ? 2 : 0, strategies = cash + (q.payments.some(p => p === 'points' || p === 'cash_points') ? 1 : 0); return strategies * (2 * q.occupancy.length + 1 + (one ? 2 : 0)) + (one ? cash * 2 : 0) + (q.payments.includes('cash_points') ? 1 : 0) + (q.payments.includes('points') ? 1 : 0); }
-export function validHiltonPriceRequest(v: unknown): v is HiltonPriceRequest {
-    if (!exactKeys(v, ['source', 'profile', 'action', 'expected', 'query', 'maxDistanceKm', 'name', 'brand']) || v.source !== 'hilton' || v.action !== 'search-prices-v2' || typeof v.profile !== 'string' || !/^[a-z0-9_-]{1,32}$/.test(v.profile) || !validProof(v.expected) || typeof v.maxDistanceKm !== 'number' || !Number.isFinite(v.maxDistanceKm) || v.maxDistanceKm <= 0 || v.maxDistanceKm > hiltonMaxDistanceKm || v.name !== null && !priceText(v.name, 128) || v.brand !== null && !priceText(v.brand, 128))
+export function validHiltonProfilePriceRequest(v: unknown): v is HiltonProfilePriceRequest {
+    if (!exactKeys(v, ['source', 'profile', 'action', 'query', 'maxDistanceKm', 'name', 'brand']) || v.source !== 'hilton' || v.action !== 'search-prices-v2' || typeof v.profile !== 'string' || !/^[a-z0-9_-]{1,32}$/.test(v.profile) || typeof v.maxDistanceKm !== 'number' || !Number.isFinite(v.maxDistanceKm) || v.maxDistanceKm <= 0 || v.maxDistanceKm > hiltonMaxDistanceKm || v.name !== null && !priceText(v.name, 128) || v.brand !== null && !priceText(v.brand, 128))
         return false;
     const q = v.query;
     if (!exactKeys(q, ['destination', 'checkIn', 'checkOut', 'occupancy', 'currency', 'payments']) || !priceText(q.destination, 75))
@@ -65,12 +68,17 @@ export function validHiltonPriceRequest(v: unknown): v is HiltonPriceRequest {
     const { destination, ...native } = q;
     return validHiltonNativePriceInput({ ...native, ctyhocn: 'MIABVHX' }) && nativeRequestBound(q as HiltonPriceQuery) <= 60;
 }
-export function priceResultMatchesRequest(v: unknown, req: HiltonPriceRequest): v is HiltonPriceResult {
-    const base = ['kind', 'status', 'phase', 'proof', 'query', 'observedAt', 'resolvedDestination', 'hotels', 'scan', 'requestCount', 'bounded', 'nativeFailure', 'accountStage'];
+/** An empty current-envelope result for a profile request (no account proof). */
+export function emptyProfilePriceResult(req: HiltonProfilePriceRequest, status: HiltonProfilePriceResult['status'], phase: HiltonProfilePriceResult['phase'] = 'initialization'): HiltonProfilePriceResult {
+    return { kind: 'hotel-prices-v2', status, phase, query: req.query, observedAt: Date.now(), resolvedDestination: null, hotels: [], scan: { catalog: { hotels: 0, matching: 0, withinDistance: 0, distanceUnknown: 0, extent: 'provider-defined', stopReason: 'completed' }, attempts: { attempted: 0, noVerifiedPrice: 0, failed: 0, stopReason: 'completed' }, maxDistanceKm: req.maxDistanceKm }, requestCount: 0, bounded: true, nativeFailure: null, accountStage: null, catalogProgress: null, catalogFailure: null };
+}
+/** Result validation for the profile envelope: query, coverage, price and capture-count checks. */
+export function profilePriceResultMatchesRequest(v: unknown, req: HiltonProfilePriceRequest): v is HiltonProfilePriceResult {
+    const base = ['kind', 'status', 'phase', 'query', 'observedAt', 'resolvedDestination', 'hotels', 'scan', 'requestCount', 'bounded', 'nativeFailure', 'accountStage'];
     const budgetFailures = v && typeof v === 'object' && 'resultBudgetFailures' in v ? v.resultBudgetFailures : [];
     const scan = v && typeof v === 'object' && 'scan' in v ? v.scan : null;
     const facts = scan as unknown as DistanceScanFacts;
-    if (!validHiltonPriceRequest(req) || !exactKeys(v, [...base, ...v && typeof v === 'object' && 'resultBudgetFailures' in v ? ['resultBudgetFailures'] : [], ...v && typeof v === 'object' && 'catalogProgress' in v ? ['catalogProgress'] : [], ...v && typeof v === 'object' && 'catalogFailure' in v ? ['catalogFailure'] : [], ...v && typeof v === 'object' && 'catalogLanding' in v ? ['catalogLanding'] : []]) || v.kind !== 'hotel-prices-v2' || !priceStatuses.includes(v.status as any) || !pricePhases.includes(v.phase as any) || JSON.stringify(v.proof) !== JSON.stringify(req.expected) || JSON.stringify(v.query) !== JSON.stringify(req.query) || !Number.isSafeInteger(v.observedAt) || Number(v.observedAt) <= 0 || v.bounded !== true || v.resolvedDestination !== null && !priceText(v.resolvedDestination, 256) || !Array.isArray(v.hotels) || v.hotels.length > distanceScanPolicies.hilton.catalogCap || !Array.isArray(budgetFailures) || budgetFailures.length > distanceScanPolicies.hilton.catalogCap || !scan || typeof scan !== 'object' || !exactKeys(scan, ['catalog', 'attempts', 'maxDistanceKm']) || !scan.catalog || typeof scan.catalog !== 'object' || !exactKeys(scan.catalog, ['hotels', 'matching', 'withinDistance', 'distanceUnknown', 'extent', 'stopReason']) || !scan.attempts || typeof scan.attempts !== 'object' || !exactKeys(scan.attempts, ['attempted', 'noVerifiedPrice', 'failed', 'stopReason']) || !validDistanceScanFacts(facts, distanceScanPolicies.hilton) || facts.catalog.extent !== 'provider-defined' || facts.maxDistanceKm !== req.maxDistanceKm || v.hotels.length + budgetFailures.length !== facts.attempts.attempted || budgetFailures.length > 0 && !['result-budget', 'completed'].includes(facts.attempts.stopReason) || !Number.isSafeInteger(v.requestCount) || Number(v.requestCount) < 0 || v.catalogProgress !== undefined && v.catalogProgress !== null && (!['fetch-sent', 'response-received'].includes(String(v.catalogProgress)) || v.phase !== 'catalog' || ['complete', 'partial'].includes(String(v.status))) || v.catalogFailure !== undefined && v.catalogFailure !== null && (!hiltonCatalogFailureReasons.includes(v.catalogFailure as any) || v.phase !== 'catalog' || ['complete', 'partial'].includes(String(v.status))))
+    if (!validHiltonProfilePriceRequest(req) || !exactKeys(v, [...base, ...v && typeof v === 'object' && 'resultBudgetFailures' in v ? ['resultBudgetFailures'] : [], ...v && typeof v === 'object' && 'catalogProgress' in v ? ['catalogProgress'] : [], ...v && typeof v === 'object' && 'catalogFailure' in v ? ['catalogFailure'] : [], ...v && typeof v === 'object' && 'catalogLanding' in v ? ['catalogLanding'] : []]) || v.kind !== 'hotel-prices-v2' || !priceStatuses.includes(v.status as any) || !pricePhases.includes(v.phase as any) || JSON.stringify(v.query) !== JSON.stringify(req.query) || !Number.isSafeInteger(v.observedAt) || Number(v.observedAt) <= 0 || v.bounded !== true || v.resolvedDestination !== null && !priceText(v.resolvedDestination, 256) || !Array.isArray(v.hotels) || v.hotels.length > distanceScanPolicies.hilton.catalogCap || !Array.isArray(budgetFailures) || budgetFailures.length > distanceScanPolicies.hilton.catalogCap || !scan || typeof scan !== 'object' || !exactKeys(scan, ['catalog', 'attempts', 'maxDistanceKm']) || !scan.catalog || typeof scan.catalog !== 'object' || !exactKeys(scan.catalog, ['hotels', 'matching', 'withinDistance', 'distanceUnknown', 'extent', 'stopReason']) || !scan.attempts || typeof scan.attempts !== 'object' || !exactKeys(scan.attempts, ['attempted', 'noVerifiedPrice', 'failed', 'stopReason']) || !validDistanceScanFacts(facts, distanceScanPolicies.hilton) || facts.catalog.extent !== 'provider-defined' || facts.maxDistanceKm !== req.maxDistanceKm || v.hotels.length + budgetFailures.length !== facts.attempts.attempted || budgetFailures.length > 0 && !['result-budget', 'completed'].includes(facts.attempts.stopReason) || !Number.isSafeInteger(v.requestCount) || Number(v.requestCount) < 0 || v.catalogProgress !== undefined && v.catalogProgress !== null && (!['fetch-sent', 'response-received'].includes(String(v.catalogProgress)) || v.phase !== 'catalog' || ['complete', 'partial'].includes(String(v.status))) || v.catalogFailure !== undefined && v.catalogFailure !== null && (!hiltonCatalogFailureReasons.includes(v.catalogFailure as any) || v.phase !== 'catalog' || ['complete', 'partial'].includes(String(v.status))))
         return false;
     if (v.accountStage !== null && (!hotelAccountStages.includes(v.accountStage as any) || !['initial-account', 'final-account'].includes(String(v.phase)) || ['complete', 'partial'].includes(String(v.status))))
         return false;
@@ -88,7 +96,7 @@ export function priceResultMatchesRequest(v: unknown, req: HiltonPriceRequest): 
     let total = 0, noVerifiedPrice = 0, failed = budgetFailures.length;
     const seen = new Set<string>();
     for (const h of v.hotels) {
-        if (!exactKeys(h, ['code', 'name', 'brand', 'address', 'open', 'reservationEnabled', 'distanceKm', 'prices']) || typeof h.code !== 'string' || !/^[A-Z0-9]{5,8}$/.test(h.code) || seen.has(h.code) || !priceText(h.name, 256) || !priceText(h.brand, 128) || typeof h.address !== 'string' || h.address.length > 1024 || h.open !== null && typeof h.open !== 'boolean' || h.reservationEnabled !== null && typeof h.reservationEnabled !== 'boolean' || typeof h.distanceKm !== 'number' || !Number.isFinite(h.distanceKm) || h.distanceKm < 0 || h.distanceKm > req.maxDistanceKm || !validHiltonNativePriceResult(h.prices, { ctyhocn: h.code, checkIn: req.query.checkIn, checkOut: req.query.checkOut, occupancy: req.query.occupancy, currency: req.query.currency, payments: req.query.payments }))
+        if (!exactKeys(h, ['code', 'name', 'brand', 'address', 'open', 'reservationEnabled', 'distanceKm', 'prices']) || typeof h.code !== 'string' || !hiltonPropertyCodePattern.test(h.code) || seen.has(h.code) || !priceText(h.name, 256) || !priceText(h.brand, 128) || typeof h.address !== 'string' || h.address.length > 1024 || h.open !== null && typeof h.open !== 'boolean' || h.reservationEnabled !== null && typeof h.reservationEnabled !== 'boolean' || typeof h.distanceKm !== 'number' || !Number.isFinite(h.distanceKm) || h.distanceKm < 0 || h.distanceKm > req.maxDistanceKm || !validHiltonNativePriceResult(h.prices, { ctyhocn: h.code, checkIn: req.query.checkIn, checkOut: req.query.checkOut, occupancy: req.query.occupancy, currency: req.query.currency, payments: req.query.payments }))
             return false;
         seen.add(h.code);
         total += h.prices.requestCount;
@@ -101,7 +109,7 @@ export function priceResultMatchesRequest(v: unknown, req: HiltonPriceRequest): 
                 return false;
     }
     for (const failure of budgetFailures) {
-        if (!exactKeys(failure, ['code', 'requestCount']) || typeof failure.code !== 'string' || !/^[A-Z0-9]{5,8}$/.test(failure.code) || seen.has(failure.code) || !Number.isSafeInteger(failure.requestCount) || Number(failure.requestCount) < 0 || Number(failure.requestCount) > 60)
+        if (!exactKeys(failure, ['code', 'requestCount']) || typeof failure.code !== 'string' || !hiltonPropertyCodePattern.test(failure.code) || seen.has(failure.code) || !Number.isSafeInteger(failure.requestCount) || Number(failure.requestCount) < 0 || Number(failure.requestCount) > 60)
             return false;
         seen.add(failure.code);
         total += Number(failure.requestCount);
@@ -257,7 +265,7 @@ function validValidationEvidence(e: unknown, reason: unknown, strategy: string, 
 export function validHiltonNativePriceInput(value: unknown): value is HiltonNativePriceInput {
     if (!object(value) || !exact(value, ['ctyhocn', 'checkIn', 'checkOut', 'occupancy', 'currency', 'payments'], ['timeoutMs']))
         return false;
-    return typeof value.ctyhocn === 'string' && /^[A-Z0-9]{5,12}$/.test(value.ctyhocn) && date(value.checkIn) && date(value.checkOut) && value.checkOut > value.checkIn && occupancy(value.occupancy) && typeof value.currency === 'string' && /^[A-Z]{3}$/.test(value.currency) && Array.isArray(value.payments) && value.payments.length >= 1 && value.payments.length <= 3 && new Set(value.payments).size === value.payments.length && value.payments.every(p => typeof p === 'string' && payments.includes(p)) && (!Object.hasOwn(value, 'timeoutMs') || integer(value.timeoutMs, 1, 240000));
+    return typeof value.ctyhocn === 'string' && hiltonNativeCodePattern.test(value.ctyhocn) && date(value.checkIn) && date(value.checkOut) && value.checkOut > value.checkIn && occupancy(value.occupancy) && typeof value.currency === 'string' && /^[A-Z]{3}$/.test(value.currency) && Array.isArray(value.payments) && value.payments.length >= 1 && value.payments.length <= 3 && new Set(value.payments).size === value.payments.length && value.payments.every(p => typeof p === 'string' && payments.includes(p)) && (!Object.hasOwn(value, 'timeoutMs') || integer(value.timeoutMs, 1, 240000));
 }
 /** Validates the untrusted MAIN-world boundary, including complete-room scope. */
 export function validHiltonNativePriceResult(value: unknown, expected?: HiltonNativePriceInput): value is HiltonNativePriceResult {
@@ -307,7 +315,7 @@ export function validHiltonNativePriceResult(value: unknown, expected?: HiltonNa
     }
     const quoteStrategies = new Set<string>();
     for (const q of value.quotes) {
-        if (!object(q) || !exact(q, ['payment', 'strategy', 'ctyhocn', 'checkIn', 'checkOut', 'occupancy', 'scope', 'rooms', 'cash', 'points', 'cancellation'], ['mixed']) || !payments.includes(String(q.payment)) || !strategies.includes(String(q.strategy)) || typeof q.strategy !== 'string' || quoteStrategies.has(q.strategy) || q.scope !== 'all_rooms_stay' || !occupancy(q.occupancy) || !date(q.checkIn) || !date(q.checkOut) || q.checkOut <= q.checkIn || typeof q.ctyhocn !== 'string' || !/^[A-Z0-9]{5,12}$/.test(q.ctyhocn))
+        if (!object(q) || !exact(q, ['payment', 'strategy', 'ctyhocn', 'checkIn', 'checkOut', 'occupancy', 'scope', 'rooms', 'cash', 'points', 'cancellation'], ['mixed']) || !payments.includes(String(q.payment)) || !strategies.includes(String(q.strategy)) || typeof q.strategy !== 'string' || quoteStrategies.has(q.strategy) || q.scope !== 'all_rooms_stay' || !occupancy(q.occupancy) || !date(q.checkIn) || !date(q.checkOut) || q.checkOut <= q.checkIn || typeof q.ctyhocn !== 'string' || !hiltonNativeCodePattern.test(q.ctyhocn))
             return false;
         quoteStrategies.add(q.strategy);
         if (q.payment !== (q.strategy.startsWith('cash-') ? 'cash' : q.strategy))

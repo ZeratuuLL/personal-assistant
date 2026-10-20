@@ -1,8 +1,3 @@
-import type { HotelAccountFailure, HotelAccountStage } from './protocol.js';
-import type { MarriottDestinationDiagnostic } from './providers/marriott/protocol.js';
-import type { MarriottPriceUrlChange } from './providers/marriott/query.js';
-import type { MarriottInjectionObservation } from './providers/marriott/protocol.js';
-export type MarriottDestinationDocumentObservation = 'pending-navigation' | 'document-loading' | 'awaiting-stability' | 'tab-unavailable';
 export interface HotelTab {
     active?: boolean;
     id?: number;
@@ -111,43 +106,6 @@ export interface HotelBrowserApi {
             removeListener(callback: HotelMessageListener): void;
         };
     };
-}
-export interface HotelActivationPin {
-    documentId: string;
-    href: string;
-}
-// Bounded execution and cancellation are shared by the provider adapters.
-export class HotelFlowError extends Error {
-    constructor(readonly reason: HotelAccountFailure, readonly stage?: HotelAccountStage) { super(reason); }
-}
-export class MarriottDestinationFlowError extends HotelFlowError {
-    constructor(readonly diagnostic: MarriottDestinationDiagnostic, readonly urlChange: MarriottPriceUrlChange | null = null) { super('site-changed'); }
-}
-export class MarriottPriceInjectionFlowError extends HotelFlowError {
-    constructor(readonly observation: MarriottInjectionObservation, readonly replacementPin?: HotelActivationPin) { super('site-changed'); }
-}
-export function hotelPause(ms: number, signal: AbortSignal): Promise<void> {
-    return hotelBounded(new Promise(resolve => setTimeout(resolve, ms)), ms + 1000, signal);
-}
-export async function hotelBounded<T>(operation: Promise<T>, ms: number, signal?: AbortSignal): Promise<T> {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let abort = () => { };
-    try {
-        return await Promise.race([
-            operation,
-            new Promise<never>((_, reject) => {
-                abort = () => reject(new HotelFlowError('cancelled'));
-                timer = setTimeout(() => reject(new HotelFlowError('timeout')), Math.max(1, ms));
-                signal?.addEventListener('abort', abort, { once: true });
-                if (signal?.aborted)
-                    abort();
-            }),
-        ]);
-    }
-    finally {
-        clearTimeout(timer);
-        signal?.removeEventListener('abort', abort);
-    }
 }
 export type HotelScript<T> = {
     target: {

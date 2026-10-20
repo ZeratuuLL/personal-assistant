@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { hotelBrowserError } from '../src/browser-connection.js';
 import { HotelError } from '../src/errors.js';
-import { connectHotelBrowser } from '../src/providers/hilton/account.js';
+import { hiltonAccount } from '../src/providers/hilton/account.js';
 import { Sessions } from '../src/session.js';
 
 for(const code of ['EPERM','EACCES'])test(`local ${code} stops before a browser connection with actionable guidance`,async()=>{
@@ -10,7 +10,7 @@ for(const code of ['EPERM','EACCES'])test(`local ${code} stops before a browser 
   override ensure():string {throw Object.assign(new Error('private path must not escape'),{code});}
  }
  let opened=false;
- await assert.rejects(connectHotelBrowser('hilton','example','check',{sessions:new DeniedSessions('/unused'),hostFactory:async()=>{opened=true;throw Error('must not open');}}),error=>{
+ await assert.rejects(hiltonAccount.connect('example','check',{sessions:new DeniedSessions('/unused'),connector:{assertWorker:()=>undefined,connect:async()=>{opened=true;throw Error('must not open');}}}),error=>{
   assert.ok(error instanceof HotelError);assert.equal(error.code,'HOTEL_LOCAL_ACCESS_DENIED');
   assert.match(error.message,/local permission/);assert.doesNotMatch(error.message,/private path|Chrome is installed/);return true;
  });

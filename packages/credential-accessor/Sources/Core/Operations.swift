@@ -215,7 +215,7 @@ public enum Operations {
                 guard try IhgTransportRoute.read(target: target.layout) == route else {
                     throw AccessorFailure(.invalidInput)
                 }
-                try route.validateAccountBinding(target: target.layout, transport: transport)
+                try route.validateTransport(transport: transport)
             } else if target.layout.source == "marriott" {
                 let route = try MarriottTransportRoute.read(target: target.layout)
                 let transport = try route.layout(deviceRoot: target.layout.deviceRoot)

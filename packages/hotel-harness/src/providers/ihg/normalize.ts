@@ -1,10 +1,10 @@
 import { loyaltyPrograms } from '../../sources.js';
-import type { IhgPriceCashQuote, IhgPriceResult, IhgPriceRule, IhgRewardOffer } from '../../../../browser-extension/src/hotel/providers/ihg/protocol.js';
+import type { IhgPriceCashQuote, IhgProfilePriceResult as IhgPriceResult, IhgPriceRule, IhgRewardOffer } from './protocol.js';
 import { HotelError } from '../../errors.js';
 import { aggregatePaymentCoverage, validateOffer } from '../../offers.js';
-import type { FeeInformation, HotelOffer, HotelOption, HotelPriceEvidence, HotelQuery, PaymentCoverage, SearchCriteria } from '../../types.js';
+import type { FeeInformation, HotelOffer, HotelOption, HotelPriceEvidence, HotelQuery, HotelResult, PaymentCoverage, SearchCriteria } from '../../types.js';
 import { retainedCriteria } from '../../request.js';
-import { validateMixedOption, validateRewardPoints } from './quotes.js';
+import { mixedTerms, validateMixedOption, validateRewardPoints } from './quotes.js';
 import { distanceScanProjection, scanUnattempted } from '../../distance-scan.js';
 
 // Only selection state lives between native evidence and canonical offers. There
@@ -12,10 +12,9 @@ import { distanceScanProjection, scanUnattempted } from '../../distance-scan.js'
 interface RoomSelection {
     code: string;
     name: string;
-    refundable?: HotelOffer;
-    nonrefundable?: HotelOffer;
-    points?: HotelOffer;
-    mixed: HotelOffer[];
+    mixedFailures: number;
+    mixedAvailable: boolean;
+    mixedUncertain: boolean;
     mixedCoverage?: { status: 'available' | 'unverified' | 'error'; detail?: string };
 }
 function ruleInformation(rule: IhgPriceRule, reward = false): FeeInformation {
@@ -35,37 +34,28 @@ function cashComponent(quote: IhgPriceCashQuote, nights: number, fullStay: boole
         taxesIncluded: 'included', feesIncluded: proven ? 'included' : 'unverified', mandatoryCharges: proven && fullStay ? 'verified' : 'unverified',
         charges, feeInformation: charges.flatMap(charge => charge.rules) };
 }
-function preferCash(candidate: HotelOffer, current?: HotelOffer): boolean {
-    if (!current) return true;
-    const known = (offer: HotelOffer) => !!offer.cancellation.description?.trim();
-    return known(candidate) !== known(current) ? known(candidate) : candidate.cash!.amount! < current.cash!.amount!;
-}
-function preferPoints(candidate: HotelOffer, current?: HotelOffer): boolean {
-    if (!current) return true;
-    return (candidate.cancellation.refundable === true) !== (current.cancellation.refundable === true)
-        ? candidate.cancellation.refundable === true : candidate.points!.amount < current.points!.amount;
-}
 function mixedError(room: RoomSelection, step: string): void {
-    room.mixed = [];
-    room.mixedCoverage = { status: 'error', detail: `IHG Points & Cash could not be verified (${step}). Use independently returned cash or pure-points rates; refresh if the provider updates its offers.` };
+    room.mixedFailures++;
+    room.mixedCoverage = { status: room.mixedAvailable ? 'available' : 'error', detail: `IHG Points & Cash could not be verified (${step}). Valid independently returned splits remain usable; refresh if the provider updates its offers.` };
 }
-export function normalizeIhgHotel(query: HotelQuery, result: IhgPriceResult, criteria: SearchCriteria = {}, hotelIndex = 0): HotelOption {
+export function normalizeIhgHotel(query: HotelQuery, result: IhgPriceResult, hotelIndex = 0): HotelOption {
     if (!result.hotels.length || !result.resolvedDestination || !result.hotels[hotelIndex]) throw new HotelError('SITE_CHANGED', 'ihg-price-empty');
     const native = result.hotels[hotelIndex]!, capturedAt = new Date(result.observedAt).toISOString();
     const nights = (Date.parse(query.checkOut) - Date.parse(query.checkIn)) / 86400000;
     const fullStay = query.source === 'ihg' && query.occupancy.length === 1 && query.occupancy[0]!.childAges.length === 0;
-    const grouped = new Map<string, RoomSelection>();
-    const roomFor = (code: string, name: string): RoomSelection => grouped.get(code) ?? { code, name, mixed: [] };
+    const grouped = new Map<string, RoomSelection>(), offers: HotelOffer[] = [];
+    const roomFor = (code: string, name: string): RoomSelection => grouped.get(code) ?? { code, name, mixedFailures: 0, mixedAvailable: false, mixedUncertain: false };
     const common = (room: RoomSelection, rate: IhgPriceCashQuote | IhgRewardOffer) => ({
-        rooms: [{ code: room.code, name: room.name, quantity: 1 }], rateCode: rate.rateCode, rateName: rate.rateName,
+        rooms: [{ code: room.code, name: room.name, quantity: 1 }], rateCode: rate.rateCode,
+        rateName: rate.rateName === rate.rateType ? rate.rateName : `${rate.rateName} [${rate.rateType}]`,
         sourceLink: native.roomLink, capturedAt,
         scope: { unit: fullStay ? 'all_rooms_stay' as const : 'unverified' as const, occupancy: structuredClone(query.occupancy), checkIn: query.checkIn, checkOut: query.checkOut },
-        cancellation: { refundable: rate.refundable ?? undefined, description: rate.cancellation ?? undefined, deadline: rate.cancellationDeadline ?? undefined },
+        cancellation: { refundable: rate.refundable ?? undefined, description: rate.cancellation ?? undefined, deadline: rate.refundable === false ? undefined : rate.cancellationDeadline ?? undefined },
     });
     for (const quote of native.quotes) {
-        const room = roomFor(quote.roomCode, quote.roomName), key = quote.refundable ? 'refundable' : 'nonrefundable';
-        const offer: HotelOffer = { ...common(room, quote), id: `${native.code}:${room.code}:cash:${quote.rateCode}`, payment: 'cash', productLabel: quote.rateName, cash: cashComponent(quote, nights, fullStay) };
-        if (preferCash(offer, room[key])) room[key] = offer;
+        const room = roomFor(quote.roomCode, quote.roomName);
+        const offer: HotelOffer = { ...common(room, quote), id: JSON.stringify([native.code, 'cash', quote.sourceOfferIndex]), payment: 'cash', productLabel: quote.rateType, cash: cashComponent(quote, nights, fullStay) };
+        offers.push(offer);
         grouped.set(room.code, room);
     }
     const feeInformation = native.rewards.fees.map(rule => ruleInformation(rule, true));
@@ -82,39 +72,44 @@ export function normalizeIhgHotel(query: HotelQuery, result: IhgPriceResult, cri
                 if (mixedRequested) { mixedError(room, 'pure-points-prerequisite'); grouped.set(room.code, room); }
                 continue;
             }
-            const offer: HotelOffer = { ...common(room, reward), id: `${native.code}:${room.code}:points:${reward.rateCode}`, payment: 'points', productLabel: reward.rateName,
+            const offer: HotelOffer = { ...common(room, reward), id: JSON.stringify([native.code, 'points', reward.sourceOfferIndex]), payment: 'points', productLabel: reward.rateType,
                 points: { program: loyaltyPrograms.ihg, amount: points.totalPoints }, cash: rewardCash() };
-            if (preferPoints(offer, room.points)) room.points = offer;
+            if (query.payments.includes('points')) offers.push(offer);
         }
         if (!points && !mixedRequested) continue;
         grouped.set(room.code, room);
-        if (!mixedRequested || room.mixedCoverage?.status === 'error') continue;
+        if (!mixedRequested) continue;
         const block = reward.pointsCash;
-        if (!block || !block.invalid && Array.isArray(block.options) && block.options.length === 0) {
-            room.mixedCoverage = { status: room.mixed.length ? 'available' : 'unverified', detail: 'Mixed-payment availability is unverified for at least one returned reward rate; pure-points availability does not establish Points & Cash availability.' };
+        if (!block || !block.invalid && Array.isArray(block.options) && block.options.length === 0 && block.invalidOptions === 0) {
+            room.mixedUncertain = true;
+            room.mixedCoverage = { status: room.mixedAvailable ? 'available' : 'unverified', detail: 'Mixed-payment availability is unverified for at least one returned reward rate; pure-points availability does not establish Points & Cash availability.' };
             continue;
         }
-        try {
-            if (block.invalid || !Array.isArray(block.options) || block.options.length > 20) throw new HotelError('SITE_CHANGED', 'mixed-options');
-            const incoming = block.options.map(option => {
+        if (block.invalid || !Array.isArray(block.options)) {
+            mixedError(room, 'mixed-options');
+            continue;
+        }
+        if (!mixedTerms(block.nonRefundable) || !mixedTerms(reward.cancellation)) {
+            mixedError(room, 'mixed-terms');
+            continue;
+        }
+        for (let index = 0; index < block.invalidOptions; index++) mixedError(room, 'mixed-option');
+        for (const option of block.options) {
+            try {
                 validateMixedOption(option, reward, query, feeInformation);
-                const offer: HotelOffer = { ...common(room, reward), id: JSON.stringify([native.code, room.code, 'cash_points', reward.rateCode, option.depositId]), payment: 'cash_points', productLabel: 'Points + Cash',
-                    cancellation: { description: reward.cancellation!, deadline: reward.cancellationDeadline ?? undefined },
+                const offer: HotelOffer = { ...common(room, reward), id: JSON.stringify([native.code, 'cash_points', reward.sourceOfferIndex, option.sourceOptionIndex, option.depositId]), payment: 'cash_points', productLabel: `${reward.rateType} Points + Cash`,
+                    cancellation: { description: reward.cancellation!, deadline: reward.refundable === false ? undefined : reward.cancellationDeadline ?? undefined },
                     points: { program: loyaltyPrograms.ihg, amount: option.totalPoints }, cash: { ...rewardCash(), amount: option.totalCash },
                     mixed: { mechanism: 'Purchase IHG One Rewards points for a Reward Night', cashRefundRules: block.nonRefundable!, pointsRefundRules: reward.cancellation!, splitCoverage: 'one-of-multiple',
                         depositId: option.depositId, purchaseConsent: option.consent, pointsPurchased: option.totalPointsPurchased, pointsRedeemed: option.totalPointsRedeemed,
                         reservationRefundable: reward.refundable ?? undefined, cashPurchaseRefundable: false } };
-                return offer;
-            });
-            const combined = [...room.mixed, ...incoming];
-            if (combined.length > 100) throw new HotelError('SITE_CHANGED', 'mixed-room-limit');
-            if (new Set(combined.map(offer => offer.id)).size !== combined.length) throw new HotelError('SITE_CHANGED', 'mixed-identity');
-            room.mixed = combined;
-            room.mixedCoverage = { status: 'available', detail: room.mixedCoverage?.detail };
-        } catch (error) { mixedError(room, error instanceof HotelError ? error.step ?? 'mixed-data' : 'mixed-data'); }
+                offers.push(offer);
+                room.mixedAvailable = true;
+                room.mixedCoverage = { status: 'available', detail: room.mixedCoverage?.detail };
+            } catch (error) { mixedError(room, error instanceof HotelError ? error.step ?? 'mixed-data' : 'mixed-data'); }
+        }
     }
-    const rooms = [...grouped.values()], offers = rooms.flatMap(room => [room.refundable, room.nonrefundable, room.points, ...room.mixed])
-        .filter((offer): offer is HotelOffer => !!offer && query.payments.includes(offer.payment));
+    const rooms = [...grouped.values()];
     for (const offer of offers) {
         if (offer.payment === 'cash_points' && !fullStay) throw new HotelError('SITE_CHANGED', 'mixed-scope');
         validateOffer(offer, query);
@@ -127,10 +122,10 @@ export function normalizeIhgHotel(query: HotelQuery, result: IhgPriceResult, cri
         const available = offers.some(offer => offer.payment === payment);
         if (!query.payments.includes(payment)) coverage[payment] = { status: 'not-requested' };
         else if (payment === 'cash_points') {
-            const failed = rooms.filter(room => room.mixedCoverage?.status === 'error');
-            const uncertain = rooms.some(room => !room.mixedCoverage || room.mixedCoverage.status === 'unverified' || room.mixedCoverage.status === 'available' && room.mixedCoverage.detail);
-            coverage[payment] = { status: available ? 'available' : failed.length ? 'error' : 'unverified', failureCount: failed.length || undefined,
-                detail: failed.length ? `${failed.length} room mixed capture(s) failed. ${failed[0]!.name}: ${failed[0]!.mixedCoverage!.detail}` : !available || uncertain ? 'Some mixed-payment availability remains unverified; pure-points availability does not establish mixed availability.' : undefined };
+            const failed = rooms.filter(room => room.mixedFailures > 0), failureCount = failed.reduce((sum, room) => sum + room.mixedFailures, 0);
+            const uncertain = rooms.some(room => room.mixedUncertain || !room.mixedCoverage || room.mixedCoverage.status === 'unverified' || room.mixedCoverage.status === 'available' && room.mixedCoverage.detail);
+            coverage[payment] = { status: available ? 'available' : failureCount ? 'error' : 'unverified', failureCount: failureCount || undefined,
+                detail: failureCount ? `${failureCount} mixed option capture(s) failed. ${failed[0]!.name}: ${failed[0]!.mixedCoverage!.detail}` : !available || uncertain ? 'Some mixed-payment availability remains unverified; pure-points availability does not establish mixed availability.' : undefined };
         } else coverage[payment] = available ? { status: 'available' } : payment === 'points' && pointsError ? { status: 'error', detail: pointsError }
             : { status: 'unverified', detail: 'No verified eligible quote returned; omitted cancellation or rate data is not proof of no availability.' };
         if (payment !== 'cash' && missing && coverage[payment].status === 'unverified') coverage[payment] = { ...coverage[payment], detail: missing };
@@ -144,7 +139,7 @@ export function projectIhgPriceResult(query: HotelQuery, result: IhgPriceResult,
     if (!result.scanCoverage) throw new HotelError('SITE_CHANGED', 'ihg-scan-coverage');
     const normalizationFailures: string[] = [], normalized: HotelOption[] = [];
     for (let index = 0; index < result.hotels.length; index++) {
-        try { normalized.push(normalizeIhgHotel(query, result, criteria, index)); }
+        try { normalized.push(normalizeIhgHotel(query, result, index)); }
         catch (error) {
             if (!(error instanceof HotelError)) throw error;
             normalizationFailures.push(error.step ?? 'normalized-hotel');
@@ -172,7 +167,17 @@ export function projectIhgPriceResult(query: HotelQuery, result: IhgPriceResult,
         scan,
     };
 }
-export function validateIhgEvidence(evidence: HotelPriceEvidence, query: HotelQuery): void {
+/** Live (2026-10-20): the initial proof was authenticated, the scan priced hotels, and the final
+ * proof found the profile signed out. Every offers response of the returned scan came back inside
+ * that authenticated session (a refused read ends the scan instead), so cash, points and Points &
+ * Cash prices are kept as retrieved; eligibility at booking is unverified. Never cached. */
+export function ihgSessionEndedResult(result: HotelResult): HotelResult | undefined {
+    if (!result.hotels.length) return undefined;
+    const detail = `The IHG session was signed in when the search began and was found signed out at the final check, after retrieval. The ${result.hotels.length} hotel${result.hotels.length === 1 ? '' : 's'} priced during the signed-in session are kept: cash prices as retrieved; points and member-only rates came from offers responses returned while signed in, but member and points eligibility at booking is unverified. No sign-in was retried; sign in again and repeat the search as a new request to confirm.`;
+    return { ...result, cached: false, notes: [...result.notes, { code: 'ihg-session-ended', detail }],
+        accountProvenance: { method: 'session-proof-before-loss', source: 'ihg', profile: result.query.profile, capturedAt: result.capturedAt } };
+}
+export function validateIhgEvidence(evidence: HotelPriceEvidence): void {
     if (evidence.cached || 'captures' in evidence.scan && evidence.scan.captures !== undefined)
         throw new HotelError('SITE_CHANGED', 'hotel-capture-counts');
     for (const hotel of evidence.hotels)

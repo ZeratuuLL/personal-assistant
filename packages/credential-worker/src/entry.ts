@@ -1,7 +1,5 @@
-import {recoverHiltonExtensionAccount} from './hilton-extension-recovery.js';
-import {recoverIhgExtensionAccount} from './ihg-extension-recovery.js';
-
-import {recoverMarriottExtensionAccount} from './marriott-extension-recovery.js';
+import {recoverSealedHotel} from './hotel-credential-channel/native-recovery.js';
+import {runHotelPairingMode} from './hotel-credential-channel/pairing-mode.js';
 import {recoverExtensionAccount} from './extension-recovery.js';
 import {recoverRoutedExtensionAccount} from './routed-extension-recovery.js';
 import {recoverManagedAccount} from './account-recovery.js';
@@ -12,7 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {recoverySources, validCredential, type Credential} from './recovery.js';
 import {writeRecoveryOutcome, type RecoveryEvent, type RecoveryResult,type RoutedRecoveryEvidence} from './outcome.js';
-import {parseWorkerArguments,type RecoveryRoute} from './recovery-route.js';
+import {parseRecoveryRoute,type RecoveryRoute} from './recovery-route.js';
 
 // Credentials arrive only from the installed native helper's private pipe.
 // stdout contains exactly one allowlisted result; exceptions never leave here.
@@ -20,7 +18,7 @@ async function run(): Promise<RecoveryResult> {
   const [source, profile, ...extra] = process.argv.slice(2);
   if ((source!=='alaska' && source!=='delta' && source!=='united' && source!=='ihg' && source!=='hilton' && source!=='marriott') || !profile || !/^[a-z0-9_-]{1,32}$/.test(profile)) return 'failed';
   let route:RecoveryRoute|undefined;
-  try{({route}=parseWorkerArguments(source,extra));}catch{return 'failed';}
+  try{route=parseRecoveryRoute(source,extra);}catch{return 'failed';}
   const config=recoverySources.alaska;
   const directory=path.join(os.homedir(),'Library','Application Support','Personal Assistant','browser-profiles',source,profile);
   const startedAt=Date.now();
@@ -45,7 +43,7 @@ async function run(): Promise<RecoveryResult> {
       if(bytes.length>32_768)return result;
     }
     const input:unknown=JSON.parse(bytes.toString('utf8'));bytes.fill(0);
-    if(!validCredential(input,source))return result;
+    if(!validCredential(input))return result;
     credential=input;
     const stat=fs.lstatSync(directory);
     if(!stat.isDirectory() || stat.isSymbolicLink() || stat.uid!==process.getuid?.())return result;
@@ -58,15 +56,8 @@ async function run(): Promise<RecoveryResult> {
       ignoreDefaultArgs:['--password-store=basic','--use-mock-keychain','about:blank'],
       args:['--restore-last-session'],viewport:{width:1440,height:1000},
     });
-    if(source==='hilton'){
-      result=await recoverHiltonExtensionAccount(directory,profile,credential,{signal:controller.signal,startedAt,onEvent:emit,onVerificationReady:()=>{clearTimeout(hiltonDeadline);process.stdout.write('verification-ready\n');}});
-
-    } else if(source==='ihg') {
-      result=await recoverIhgExtensionAccount(directory,profile,credential,{signal:controller.signal,startedAt,onEvent:emit,onVerificationReady:()=>{clearTimeout(hiltonDeadline);process.stdout.write('verification-ready\n');}});
-
-    } else if(source==='marriott') {
-      result=await recoverMarriottExtensionAccount(directory,profile,credential,{signal:controller.signal,startedAt,onEvent:emit,onVerificationReady:()=>{clearTimeout(hiltonDeadline);process.stdout.write('verification-ready\n');}});
-
+    if(source==='hilton'||source==='ihg'||source==='marriott'){
+      result=await recoverSealedHotel(directory,source,profile,credential,controller.signal,step=>emit(`hotel-sealed-${step}`));
     } else if(source==='alaska') {
       result=await recoverManagedAccount(directory,source,profile,credential,{launch,onVerificationReady:()=>process.stdout.write('verification-ready\n'),inspectIdentity:readAlaskaIdentity,config,cancelled:()=>cancelled,onContext:value=>{context=value;},onEvent:emit});
     } else {
@@ -81,7 +72,7 @@ async function run(): Promise<RecoveryResult> {
   } catch {result='failed';}
   finally {
     bytes.fill(0);
-    if(credential){credential.username='';credential.password='';if('lastName' in credential)credential.lastName='';}
+    if(credential){credential.username='';credential.password='';}
     try {await context?.close();} catch {result='failed';}
     if(cancelled){result='failed';if(routedEvidence)routedEvidence={...routedEvidence,disposition:'cancelled'};}
     if(bound)writeRecoveryOutcome(directory,routedEvidence?{version:2,helperPid:process.ppid,startedAt,result,events,...routedEvidence}:{version:1,helperPid:process.ppid,startedAt,result,events});
@@ -90,6 +81,10 @@ async function run(): Promise<RecoveryResult> {
   }
   return result;
 }
-const result=await run();
-process.stdout.write(result+'\n');
-process.exitCode=result==='authenticated'?0:1;
+if (process.argv.length === 3 && process.argv[2] === '--hotel-pairing') {
+  await runHotelPairingMode();
+} else {
+  const result=await run();
+  process.stdout.write(result+'\n');
+  process.exitCode=result==='authenticated'?0:1;
+}

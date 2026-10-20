@@ -1,15 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { createHash, randomBytes } from 'node:crypto';
 import { privateRead, readDeviceConnection, type Connection } from '../../browser-extension/src/install.js';
 import { exactKeys } from '../../browser-extension/src/protocol.js';
-import { validProof, type AccountProof } from '../../browser-extension/src/account-protocol.js';
 import { writePrivate, stateError, type StateErrorFactory } from './private-file.js';
 // Device-only state readers are shared with the installed credential worker.
 // Keep this module independent of Sessions and repository/configuration discovery.
-export const hotelSettingsName = 'hotel.json', hotelBindingName = 'account.json';
-const hiltonSuppressionName = 'recovery-suppression.json';
-export type HotelBrowserSettings = {
+const hotelSettingsName = 'hotel.json';
+type HotelBrowserSettings = {
     version: 2;
     source: 'hilton';
     profile: string;
@@ -18,33 +15,6 @@ export type HotelBrowserSettings = {
     source: 'hilton';
     profile: string;
     browserSubdir: string;
-};
-export interface HotelBrowserBinding extends AccountProof {
-    version: 1;
-    source: 'hilton';
-    profile: string;
-    extensionId: string;
-    establishedAt: number;
-}
-// v1 markers (no attempt identifier) remain readable and keep suppressing; only
-// a v2 marker carries the random attemptId that lets its own attempt remove it.
-export type HiltonRecoverySuppression = {
-    version: 1;
-    source: 'hilton';
-    profile: string;
-    extensionId: string;
-    bindingFingerprint: string;
-    reason: 'password-effect-unknown';
-    createdAt: number;
-} | {
-    version: 2;
-    source: 'hilton';
-    profile: string;
-    extensionId: string;
-    bindingFingerprint: string;
-    reason: 'password-effect-unknown';
-    createdAt: number;
-    attemptId: string;
 };
 // Configure error translation once at the caller boundary; codecs hold no state,
 // acquire no locks, and perform no browser or recovery work.
@@ -96,105 +66,15 @@ export function createHiltonState(error: StateErrorFactory = stateError) {
             invalidHotelBrowserState();
         return value;
     }
-    function readHotelBrowserBinding(directory: string, source: string, profile: string, connection: Connection): HotelBrowserBinding | undefined {
-        assertHotelBrowserSource(source);
-        const root = hotelConnectionRoot(directory);
-        privateDirectory(root);
-        const file = path.join(root, hotelBindingName);
-        if (!fs.lstatSync(file, { throwIfNoEntry: false }))
-            return;
-        let value: unknown;
-        try {
-            value = JSON.parse(privateRead(file, 4096));
-        }
-        catch {
-            invalidHotelBrowserState();
-        }
-        if (!exactKeys(value, ['version', 'source', 'profile', 'extensionId', 'establishedAt', 'salt', 'identityDigest']) || value.version !== 1 || value.source !== source || value.profile !== profile || value.extensionId !== connection.extensionId || !Number.isSafeInteger(value.establishedAt) || Number(value.establishedAt) <= 0 || !validProof({ salt: value.salt, identityDigest: value.identityDigest }))
-            invalidHotelBrowserState();
-        return value as unknown as HotelBrowserBinding;
-    }
-    // The caller holds the normal profile lock (including the native accessor's lock).
-    // These reads never prepare a profile or establish/replace an account binding.
-    function readBoundHotelConnection(directory: string, source: string, profile: string) {
-        readHotelBrowserSettings(directory, source, profile);
-        const connection = readDeviceConnection(hotelConnectionRoot(directory));
-        const binding = readHotelBrowserBinding(directory, source, profile, connection);
-        if (!binding)
-            throw error('HOTEL_ACCOUNT_CONNECT_REQUIRED');
-        return { connection, binding };
-    }
-    function suppressionFingerprint(binding: HotelBrowserBinding): string {
-        return createHash('sha256').update(binding.salt + '\0' + binding.identityDigest).digest('hex');
-    }
-    function suppressionFile(directory: string): string { return path.join(hotelConnectionRoot(directory), hiltonSuppressionName); }
-    function hasHiltonRecoverySuppression(directory: string): boolean { return !!fs.lstatSync(suppressionFile(directory), { throwIfNoEntry: false }); }
-    function validSuppression(value: unknown, binding: HotelBrowserBinding): value is HiltonRecoverySuppression {
-        const v2 = !!value && typeof value === 'object' && (value as {
-            version?: unknown;
-        }).version === 2;
-        if (!exactKeys(value, ['version', 'source', 'profile', 'extensionId', 'bindingFingerprint', 'reason', 'createdAt', ...(v2 ? ['attemptId'] : [])]))
-            return false;
-        return (value.version === 1 || v2 && typeof value.attemptId === 'string' && /^[a-f0-9]{32}$/.test(value.attemptId)) && value.source === 'hilton' && value.profile === binding.profile && value.extensionId === binding.extensionId &&
-            value.bindingFingerprint === suppressionFingerprint(binding) && value.reason === 'password-effect-unknown' &&
-            Number.isSafeInteger(value.createdAt) && Number(value.createdAt) > 0;
-    }
-    function readSuppression(file: string, binding: HotelBrowserBinding): HiltonRecoverySuppression {
-        let value: unknown;
-        try {
-            value = JSON.parse(privateRead(file, 4096));
-        }
-        catch {
-            invalidHotelBrowserState();
-        }
-        if (!validSuppression(value, binding))
-            invalidHotelBrowserState();
-        return value;
-    }
-    function hiltonRecoverySuppressed(directory: string, binding: HotelBrowserBinding): boolean {
-        const file = suppressionFile(directory), entry = fs.lstatSync(file, { throwIfNoEntry: false });
-        if (!entry)
-            return false;
-        readSuppression(file, binding);
-        return true;
-    }
-    // Writes a v2 marker with a fresh random attemptId and returns exactly what was
-    // written, so the arming attempt can later remove only its own marker.
-    function suppressHiltonRecovery(directory: string, binding: HotelBrowserBinding): HiltonRecoverySuppression {
-        const root = hotelConnectionRoot(directory);
-        privateDirectory(root);
-        const value: HiltonRecoverySuppression = { version: 2, source: 'hilton', profile: binding.profile, extensionId: binding.extensionId, bindingFingerprint: suppressionFingerprint(binding), reason: 'password-effect-unknown', createdAt: Date.now(), attemptId: randomBytes(16).toString('hex') };
-        writePrivate(suppressionFile(directory), value, invalidHotelBrowserState, false, invalidHotelBrowserState);
-        return { ...value };
-    }
-    // Without `expected`, any valid marker for this binding is removed (existing
-    // explicit callers). With `expected`, the file is removed only if every field,
-    // including createdAt and attemptId, equals that exact marker; a replaced or
-    // legacy marker is left in place and reported as not cleared.
-    function clearHiltonRecoverySuppression(directory: string, binding: HotelBrowserBinding, expected?: HiltonRecoverySuppression): boolean {
-        const file = suppressionFile(directory), entry = fs.lstatSync(file, { throwIfNoEntry: false });
-        if (!entry)
-            return false;
-        const current = readSuppression(file, binding);
-        if (expected) {
-            const keys = Object.keys(expected).sort();
-            if (Object.keys(current).sort().join() !== keys.join() || keys.some(key => (current as unknown as Record<string, unknown>)[key] !== (expected as unknown as Record<string, unknown>)[key]))
-                return false;
-        }
-        try {
-            fs.unlinkSync(file);
-            return true;
-        }
-        catch {
-            invalidHotelBrowserState();
-        }
+    // Profile/transport-only read for the profile-session policy: settings and the
+    // device connection, never an account binding. The caller holds the profile lock.
+    function readHotelProfileConnection(directory: string, profile: string): { connection: Connection } {
+        readHotelBrowserSettings(directory, 'hilton', profile);
+        return { connection: readDeviceConnection(hotelConnectionRoot(directory)) };
     }
     function writeHotelBrowserSettings(directory: string, settings: HotelBrowserSettings): void {
         writePrivate(path.join(hotelConnectionRoot(directory), hotelSettingsName), settings, invalidHotelBrowserState, false, invalidHotelBrowserState);
     }
-    function establishHotelBrowserBinding(directory: string, binding: HotelBrowserBinding): void {
-        writePrivate(path.join(hotelConnectionRoot(directory), hotelBindingName), binding, invalidHotelBrowserState, true, invalidHotelBrowserState);
-    }
-    return { readHotelTransportConnection, writeHotelBrowserSettings, establishHotelBrowserBinding, hotelConnectionRoot, invalidHotelBrowserState, assertHotelBrowserSource, readHotelBrowserSettings, readHotelBrowserBinding, readBoundHotelConnection, hasHiltonRecoverySuppression, hiltonRecoverySuppressed, suppressHiltonRecovery, clearHiltonRecoverySuppression };
+    return { readHotelTransportConnection, writeHotelBrowserSettings, hotelConnectionRoot, readHotelBrowserSettings, readHotelProfileConnection };
 }
 export const hiltonState = createHiltonState();

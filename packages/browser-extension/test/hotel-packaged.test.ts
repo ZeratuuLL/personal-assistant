@@ -1,140 +1,112 @@
+import {isolatedHome} from './fixtures/legacy-install/isolated-home.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {createHash,generateKeyPairSync,randomBytes} from 'node:crypto';
-import {WebSocketServer,type WebSocket} from 'ws';
-import {chromium,type BrowserContext,type Page} from 'playwright-core';
-import {extensionId} from '../src/install.js';
-import {hotelCapabilities,hotelProtocolVersion,type HotelAccountRequest,type HotelAccountResult} from '../src/hotel/protocol.js';
+import {execFileSync} from 'node:child_process';
+import {chromium,type BrowserContext,type Worker} from 'playwright-core';
+import {connectorRelease} from '../src/hotel/connector/runtime/hello.js';
+import {transportConfigurationFile} from '../src/hotel/connector/runtime/configuration.js';
+import {installationStorageKey} from '../src/hotel/installation.js';
+import {randomHex} from '../src/hotel/connector/transport/wire.js';
+import {HotelConnectorClient} from '../../hotel-harness/src/connector/client.js';
+import {allCapabilitiesHello,connectionRoot} from './fixtures/hotel-connector-runtime.js';
 const sleep=(ms:number)=>new Promise(resolve=>setTimeout(resolve,ms));
-const member='123456789',salt='a'.repeat(64);
-const expected={salt,identityDigest:createHash('sha256').update(salt+'\0'+member).digest('hex')};
-const attach=():HotelAccountRequest=>({source:'hilton',profile:'synthetic',action:'attach',salt,nonce:randomBytes(32).toString('hex')});
-const check:HotelAccountRequest={source:'hilton',profile:'synthetic',action:'check',expected};
-const manual:HotelAccountRequest={...check,action:'manual'};
-type Result={type:'hotel-result';id:string;source:string;profile:string;result:HotelAccountResult;cleanupComplete:boolean};
-type Progress={type:'hotel-progress';id:string;event:string};
+const packageDirectory=path.resolve(import.meta.dirname,'..');
+const loginHref='https://www.hilton.com/en/hilton-honors/login/';
+const loginPage='<!doctype html><title>Hilton fixture</title><main><h1>Hilton Honors</h1><form><label>Username<input autocomplete="username"></label></form></main>';
 
-test('Hotels package inventories the bounded self-reload page',()=>{
+test('Hotels package ships the 1.0 build-keyed self-reload page, not the 0.3 one',()=>{
  const inventory=JSON.parse(fs.readFileSync(new URL('../hotel-bundle.json',import.meta.url),'utf8'));
- assert.equal(inventory.assets['reload.html'],'assets/reload.html');
- assert.equal(inventory.assets['reload.js'],'assets/reload.js');
+ assert.equal(inventory.assets['reload.html'],'assets/hotel/reload.html');
+ assert.equal(inventory.assets['reload.js'],'assets/hotel/reload.js');
  const manifest=JSON.parse(fs.readFileSync(new URL('../manifest.hotel.json',import.meta.url),'utf8'));
  assert.equal(manifest.name,'Personal Assistant — Hotels');
- assert.equal(manifest.version,'0.3.16');
- const script=fs.readFileSync(new URL('../assets/reload.js',import.meta.url),'utf8');
- assert.match(script,/chrome\.runtime\.reload\(\)/);
- assert.match(script,/JSON\.parse\(text\)\.version !== target/);
- assert.doesNotMatch(script,/getManifest\(\)\.version === target/);
- assert.doesNotMatch(script,/chrome\.tabs\.remove/);
- assert.doesNotMatch(script,/token|config\.js/);
+ assert.equal(manifest.version,connectorRelease);
 });
 
-test('packaged hotel extension binds with explicit consent, detects human completion, and acknowledges owned-tab cleanup',
- {skip:process.env.FLIGHT_BROWSER_TEST!=='1',timeout:180000},async()=>{
- const root=fs.mkdtempSync(path.join(os.tmpdir(),'hotel-extension-fixture-'));
- const extension=path.join(root,'extension');fs.mkdirSync(extension);
- const key=generateKeyPairSync('rsa',{modulusLength:2048}).publicKey.export({type:'spki',format:'der'}).toString('base64');
- const id=extensionId(key),token=randomBytes(32).toString('hex');
- const server=new WebSocketServer({host:'127.0.0.1',port:0,path:'/browser'});
- await new Promise<void>(resolve=>server.once('listening',resolve));
- const address=server.address();assert.ok(address&&typeof address==='object');
- let socket:WebSocket|undefined,hello=false;
- const messages:unknown[]=[],progress:Progress[]=[],results=new Map<string,Result>();
- server.on('connection',(peer,request)=>{
-  assert.equal(request.headers.origin,'chrome-extension://'+id);socket=peer;
-  peer.on('message',data=>{const message=JSON.parse(data.toString());messages.push(message);
-   if(message.type==='hello'){assert.deepEqual(message,{type:'hello',token,version:hotelProtocolVersion,capabilities:[...hotelCapabilities]});hello=true;peer.send(JSON.stringify({type:'ready'}));}
-   else if(message.type==='ping')peer.send(JSON.stringify({type:'pong'}));
-   else if(message.type==='hotel-progress')progress.push(message);
-   else if(message.type==='hotel-result')results.set(message.id,message);
-  });
- });
- const bundle=new URL('../../../dist/hotel-browser-extension/',import.meta.url);
- const inventory=JSON.parse(fs.readFileSync(new URL('../hotel-bundle.json',import.meta.url),'utf8'));
- const files=[...Object.keys(inventory.scripts),...Object.keys(inventory.assets)];
- assert.deepEqual(files.sort(),['worker.js','bridge-wakeup.js','bridge-wakeup-worker.js','manifest.json','connect.html','connect.js','sites.html','sites.js','bridge-wakeup.html','reload.html','reload.js'].sort());
- for(const file of files)if(file!=='manifest.json')fs.copyFileSync(new URL(file,bundle),path.join(extension,file));
- fs.writeFileSync(path.join(extension,'manifest.json'),JSON.stringify({...JSON.parse(fs.readFileSync(new URL('manifest.json',bundle),'utf8')),key}));
- fs.writeFileSync(path.join(extension,'config.js'),'const BRIDGE = '+JSON.stringify({url:'ws://127.0.0.1:'+address.port+'/browser',token})+';');
- let context:BrowserContext|undefined;
- const wait=async(predicate:()=>unknown,message:string,timeout=15000)=>{const deadline=Date.now()+timeout;while(Date.now()<deadline){if(predicate())return;await sleep(30);}assert.fail(message+' '+JSON.stringify({results:[...results.values()],pages:context?.pages().map(page=>page.url())}));};
- let signedIn:string|null=member,guestReads=0,passwordRequests=0,applicationLoads=0,marketingLoads=0;const unexpected:string[]=[];
+// N9b-min. Rule 11 exception: Playwright's bundled Chromium only, headless, a fresh temp profile under the
+// isolated HOME, Playwright's default mock keychain and basic password store (never ignored), and every
+// network request routed to a fixture or aborted. No Google Chrome, no real profile, no Keychain.
+test('packaged 1.0 hotel extension: worker starts inert, receives configuration, connects, runs a primitive round trip and survives a deliberate reload',
+ {skip:process.env.FLIGHT_BROWSER_TEST!=='1',timeout:240000},async()=>{
+ assert.ok(isolatedHome&&os.homedir()===isolatedHome);
+ const temp=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'hotel-packaged-')));
+ // 1. Build the release and install it as the installer leaves it: 0500 directory, 0400 files.
+ const release=path.join(temp,'release'),extension=path.join(temp,'extension');
+ const output=execFileSync(process.execPath,[path.join(packageDirectory,'build-hotel.mjs'),'--out',release],{encoding:'utf8'});
+ const build=/\(build ([0-9a-f]{64})\)/.exec(output)?.[1];assert.ok(build,output);
+ const root=await connectionRoot(build);
+ fs.mkdirSync(extension);
+ for(const name of fs.readdirSync(release))fs.copyFileSync(path.join(release,name),path.join(extension,name));
+ fs.writeFileSync(path.join(extension,'manifest.json'),JSON.stringify({...JSON.parse(fs.readFileSync(path.join(release,'manifest.json'),'utf8')),key:root.connection.publicKey}));
+ const protect=(directory:string,files:boolean)=>{for(const name of fs.readdirSync(directory))fs.chmodSync(path.join(directory,name),files?0o400:0o600);fs.chmodSync(directory,files?0o500:0o700);};
+ protect(extension,true);
+ const modeOf=(file:string)=>fs.statSync(file).mode&0o777;
+ let context:BrowserContext|undefined;const clients:HotelConnectorClient[]=[],unexpected:string[]=[];let loginLoads=0;
  try{
-  context=await chromium.launchPersistentContext(path.join(root,'chrome'),{executablePath:process.env.FLIGHT_TEST_CHROME??chromium.executablePath(),headless:true,ignoreDefaultArgs:['--disable-extensions'],args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
-  await context.route('**/*',async route=>{
+  // 2. Launch: bundled Chromium, headless, temporary profile; Playwright's default --use-mock-keychain and --password-store=basic stay.
+  // HOME is isolated, so point Playwright at the read-only browser download cache of the account (binaries only).
+  const executablePath=execFileSync(process.execPath,['-e','console.log(require("playwright-core").chromium.executablePath())'],{encoding:'utf8',cwd:packageDirectory,env:{...process.env,HOME:os.userInfo().homedir}}).trim();
+  const launch=async()=>{
+  context=await chromium.launchPersistentContext(path.join(temp,'profile'),{executablePath,headless:true,ignoreDefaultArgs:['--disable-extensions'],args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
+  await context.route(/^https?:/,async route=>{
    const url=new URL(route.request().url());
-   if(url.protocol==='chrome-extension:'){await route.continue();return;}
-   if(url.origin==='https://unrelated.example'){await route.fulfill({contentType:'text/html',body:'<title>Unrelated</title><p>Keep this page</p>'});return;}
-   if(url.origin!=='https://www.hilton.com'){unexpected.push(url.origin);await route.abort();return;}
-   if(url.pathname==='/fixture/guest-read'){guestReads++;await route.fulfill({body:'{}'});return;}
-   if(route.request().method()!=='GET'){passwordRequests++;await route.abort();return;}
-   if(url.pathname==='/fixture/popup'){await route.fulfill({contentType:'text/html',body:'<title>Owned popup</title>'});return;}
-   if(url.pathname==='/en/hilton-honors/'){
-    marketingLoads++;await route.fulfill({contentType:'text/html',body:'<title>Hilton Honors</title><h1>Honors benefits</h1>'});return;
-   }
-   if(!['/en/hilton-honors/login/','/en/hilton-honors/guest/my-account/'].includes(url.pathname)){unexpected.push(url.pathname);await route.abort();return;}
-   applicationLoads++;
-   const body=`<!doctype html><title>Hilton synthetic account</title><p hidden>PRIVATE_DOCUMENT_CONTENT</p><form onsubmit="event.preventDefault()"><label>Username<input autocomplete="username"></label><label>Password<input type="password" autocomplete="current-password"></label><button>Sign in</button></form><script>
-    let loggedIn=${JSON.stringify(signedIn!==null)};
-    let guest={guest:{hhonors:{hhonorsNumber:${JSON.stringify(signedIn??member)}}}};
-    window.authClient={guestInfoPromise:loggedIn?Promise.resolve(guest):null,getIsLoggedIn:()=>loggedIn,getGuestInfo:()=>{fetch('/fixture/guest-read');throw Error('must read cached promise');},fetchGuestInfo:()=>{fetch('/fixture/guest-read');throw Error('forbidden');},refreshGuestInfo:()=>{fetch('/fixture/guest-read');throw Error('forbidden');}};
-    const replace=(identity)=>{guest={guest:{hhonors:{hhonorsNumber:identity}}};window.authClient.guestInfoPromise=Promise.resolve(guest);};
-    window.fixture={complete:(identity)=>{replace(identity);loggedIn=true;document.querySelector('form').hidden=true;}};
-    if(loggedIn)document.querySelector('form').hidden=true;
-   </script>`;
-   await route.fulfill({contentType:'text/html',body});
+   if(url.origin==='https://www.hilton.com'&&url.pathname==='/en/hilton-honors/login/'){loginLoads++;await route.fulfill({contentType:'text/html',body:loginPage});return;}
+   unexpected.push(url.origin+url.pathname);await route.abort();
   });
-  const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
-  await wait(()=>hello,'hotel handshake');
-  const unrelated=await context.newPage();await unrelated.goto('https://unrelated.example/');
-  const baseline=context.pages();
-  const activeTabs=()=>worker.evaluate(async()=>{const tabs=await (globalThis as any).chrome.tabs.query({active:true});return tabs.map((tab:any)=>tab.id);});
-  const originalActive=await activeTabs();
-  const start=(request:HotelAccountRequest)=>{const operation=randomBytes(16).toString('hex');socket!.send(JSON.stringify({type:'hotel-command',id:operation,request}));return operation;};
-  const finished=async(operation:string,status:string,timeout=15000)=>{await wait(()=>results.has(operation),'hotel operation result',timeout);const result=results.get(operation)!;assert.equal(result.result.status,status,JSON.stringify(result));assert.equal(result.cleanupComplete,true);assert.equal(result.source,'hilton');assert.equal(result.profile,'synthetic');assert.deepEqual(context!.pages(),baseline);return result;};
-  const progressed=async(operation:string,event:string)=>wait(()=>progress.some(item=>item.id===operation&&item.event===event),'hotel progress '+event);
-  const confirmation=async(operation:string)=>{await progressed(operation,'account-confirmation');let page:Page|undefined;await wait(()=>{page=context!.pages().find(page=>page.url().startsWith('chrome-extension://'+id+'/connect.html'));return page;},'confirmation navigation');assert.ok(page);await page.locator('#connect:enabled').waitFor({timeout:5000});return page;};
-  const human=async(operation:string)=>{await progressed(operation,'login-required');let page:Page|undefined;await wait(()=>{page=context!.pages().find(page=>page.url().startsWith('https://www.hilton.com/'));return page;},'login navigation');assert.ok(page);if(signedIn===null)await page.waitForURL('**/hilton-honors/login/',{waitUntil:'domcontentloaded'});return page;};
-  const complete=async(page:Page,identity=member)=>page.evaluate(identity=>(window as any).fixture.complete(identity),identity);
-
-  const firstRequest=attach(),first=start(firstRequest),consent=await confirmation(first);
-  assert.equal(guestReads,0);assert.equal(passwordRequests,0);assert.equal(await consent.locator('#profile').textContent(),'synthetic');assert.equal(await consent.locator('#member').textContent(),'•••• 6789');
-  // Same extension but wrong tab, and right tab but wrong nonce, cannot consent.
-  const other=await context.newPage();await other.goto(consent.url());
-  assert.equal(await other.locator('#connect').isDisabled(),true);
-  await other.evaluate(async nonce=>{try{await (globalThis as any).chrome.runtime.sendMessage({type:'hotel-confirmation-choice',nonce,choice:'connect'});}catch{}},'nonce' in firstRequest?firstRequest.nonce:'');
-  await consent.evaluate(async()=>{try{await (globalThis as any).chrome.runtime.sendMessage({type:'hotel-confirmation-choice',nonce:'b'.repeat(64),choice:'connect'});}catch{}});
-  await sleep(150);assert.equal(results.has(first),false);await other.close();
-  await consent.locator('#connect').click();const bound=await finished(first,'authenticated');
-  assert.deepEqual(bound.result,{status:'authenticated',proof:expected,confirmation:'nonce' in firstRequest?firstRequest.nonce:null});assert.equal(guestReads,0);
-  const beforeCheck=await activeTabs(),checked=start(check);await finished(checked,'authenticated');assert.deepEqual(await activeTabs(),beforeCheck);assert.equal(progress.some(item=>item.id===checked),false);assert.equal(guestReads,0);
-  assert.deepEqual(originalActive,beforeCheck);
-  signedIn=null;const readsBefore=guestReads,loadsBefore=applicationLoads,spa=start(manual),login=await human(spa);
-  assert.equal(login.url(),'https://www.hilton.com/en/hilton-honors/login/');
-  assert.equal(applicationLoads,loadsBefore+2,'check the account page before opening the login form');
-  await login.locator('input[type="password"]').fill('SYNTHETIC_TYPING_ONLY');await sleep(900);
-  assert.equal(applicationLoads,loadsBefore+2,'keep the loaded login form while the human types');
-  assert.equal(guestReads,readsBefore);assert.equal(passwordRequests,0);
-  await complete(login);await finished(spa,'authenticated');assert.equal(guestReads,readsBefore);
-  signedIn=null;const cancelled=start(manual),cancelPage=await human(cancelled);
-  const popupPromise=context.waitForEvent('page');await cancelPage.evaluate(()=>window.open('/fixture/popup'));const popup=await popupPromise;await popup.waitForLoadState('domcontentloaded');
-  const grandchildPromise=context.waitForEvent('page');await popup.evaluate(()=>window.open('/fixture/popup'));await grandchildPromise;
-  socket!.send(JSON.stringify({type:'hotel-cancel',id:'f'.repeat(32)}));await sleep(150);assert.equal(results.has(cancelled),false);
-  socket!.send(JSON.stringify({type:'hotel-cancel',id:cancelled}));await finished(cancelled,'cancelled');
-
-  const expired=start(manual);await human(expired);
-  await worker.evaluate(()=>{const original=Date.now;(globalThis as any).restoreClock=()=>{Date.now=original;};Date.now=()=>original()+16*60*1000;});
-  await finished(expired,'timeout');await worker.evaluate(()=>(globalThis as any).restoreClock());
-
-  const offsite=start(manual),offsitePage=await human(offsite);await offsitePage.goto('https://unrelated.example/');await finished(offsite,'site-changed');
-  signedIn=member;const refused=start(attach()),refusedConsent=await confirmation(refused);await refusedConsent.locator('#cancel').click();await finished(refused,'cancelled');
-  const closedConfirmation=start(attach()),closedConsent=await confirmation(closedConfirmation);await closedConsent.close();await finished(closedConfirmation,'cancelled');
-  assert.equal(passwordRequests,0);assert.equal(guestReads,0);assert.equal(marketingLoads,0,'account operations must enter the observed application');assert.deepEqual(unexpected,[]);
-  assert.equal(JSON.stringify(messages).includes(member),false,'raw member identity must stay in browser');
-  assert.equal(JSON.stringify(messages).includes('PRIVATE_DOCUMENT_CONTENT'),false);
-  assert.equal(JSON.stringify(messages).includes('SYNTHETIC_TYPING_ONLY'),false);
- }finally{await context?.close();for(const peer of server.clients)peer.terminate();await new Promise<void>(resolve=>server.close(()=>resolve()));fs.rmSync(root,{recursive:true,force:true});}
+  };
+  await launch();
+  // 3. The worker starts and importScripts('hotel-injections.js') succeeded under the extension CSP: the worker
+  // reached connector initialization, so its alarm listener and wake alarm exist.
+  const worker:Worker=context!.serviceWorkers()[0]??await context!.waitForEvent('serviceworker');
+  assert.equal(new URL(worker.url()).host,root.connection.extensionId);
+  await sleep(500);
+  assert.ok(await worker.evaluate(async()=>Boolean(await (globalThis as any).chrome.alarms.get('hotels-connector-wake'))),'worker reached connector startup');
+  assert.ok(await worker.evaluate(()=>Object.keys(globalThis).length>0));
+  // Stored installation ID, but no delivered configuration yet: the runtime stays inert and opens no socket.
+  await worker.evaluate(([key,id])=>(globalThis as any).chrome.storage.local.set({[key!]:id}),[installationStorageKey,root.installationId]);
+  const wake=()=>worker.evaluate(()=>(globalThis as any).chrome.alarms.create('hotels-connector-wake',{when:Date.now()+100,periodInMinutes:0.5}));
+  await wake();
+  await assert.rejects(HotelConnectorClient.connect({enabled:true,root:root.root,hello:allCapabilitiesHello(),admissionMs:2500}),{code:'admission-timeout'});
+  // 4. The deliberate installer delivers connector-transport.json (as an upgrade rewrite of the protected directory).
+  fs.chmodSync(extension,0o700);
+  fs.writeFileSync(path.join(extension,transportConfigurationFile),root.configuration,{mode:0o400});
+  protect(extension,true);
+  assert.equal(modeOf(extension),0o500);for(const name of fs.readdirSync(extension))assert.equal(modeOf(path.join(extension,name)),0o400,name);
+  // 5. The composed transport connects and negotiates every capability.
+  const connecting=HotelConnectorClient.connect({enabled:true,root:root.root,hello:allCapabilitiesHello(),admissionMs:30000});
+  await wake();
+  const client=await connecting;clients.push(client);
+  const first=await client.host.ready(Date.now()+10000);
+  // 6. One real primitive round trip in a routed fixture page.
+  const reference=await client.open({provider:'hilton',purpose:'authentication',admissionMs:10000});
+  const created=await client.call(reference,'tab.create',{route:'hilton.login',href:loginHref,intentId:randomHex()});
+  assert.equal(created.owned,true);
+  const waited=await client.call(reference,'tab.wait',{tab:created.tab,ready:'complete'});
+  assert.equal(waited.route,'hilton.login');assert.equal(waited.ready,'complete');assert.ok(waited.document);
+  const probe=await client.call(reference,'document.probe',{document:waited.document!,facts:['document.ready','login.shape']});
+  assert.equal(probe.document.id,waited.document!.id);
+  assert.deepEqual(probe.facts.find(fact=>fact.id==='document.ready'),{id:'document.ready',value:'complete'},JSON.stringify(probe));
+  assert.ok(probe.visitedNodes>0,'the injected probe walked the page');
+  assert.ok(loginLoads>=1);
+  assert.deepEqual(await client.call(reference,'tab.close',{tab:created.tab}),{confirmed:true});
+  assert.deepEqual(await client.finish(reference),{closed:true,cleanup:'complete'});
+  // 7. Deliberate reload, as a browser relaunch on the same temp profile with the same unpacked extension (onStartup, persisted storage):
+  // the worker restarts, reconnects to the same listener under a new epoch, and a second negotiate succeeds.
+  await context!.close();await launch();
+  let second=first;for(const end=Date.now()+30000;second.epoch===first.epoch&&Date.now()<end;){await sleep(250);second=await client.host.ready(Date.now()+30000);}
+  assert.notEqual(second.epoch,first.epoch,'a restarted worker starts a new session epoch');
+  await client.close();clients.length=0;
+  const again=await HotelConnectorClient.connect({enabled:true,root:root.root,hello:allCapabilitiesHello(),admissionMs:30000});clients.push(again);
+  const confirm=await again.open({provider:'hilton',purpose:'authentication',admissionMs:10000});
+  assert.deepEqual(await again.finish(confirm),{closed:true,cleanup:'complete'});
+  assert.deepEqual(unexpected,[]);
+ }finally{
+  for(const client of clients)await client.close().catch(()=>undefined);
+  await context?.close();
+  fs.chmodSync(extension,0o700);for(const name of fs.readdirSync(extension))fs.chmodSync(path.join(extension,name),0o600);
+  root.cleanup();fs.rmSync(temp,{recursive:true,force:true});
+ }
 });

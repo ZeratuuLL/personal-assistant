@@ -4,7 +4,7 @@ import {inspectSession} from '../../flight-harness/src/providers/alaska-session.
 import {airlineSessionState} from '../../flight-harness/src/providers/session-evidence.js';
 import type {RecoveryEvent, RecoveryResult} from './outcome.js';
 export type {RecoveryResult} from './outcome.js';
-export type Credential={username:string;password:string}|{username:string;lastName:string;password:string};
+export type Credential={username:string;password:string};
 export interface RecoverySource {
   loginUrl:string; origins:ReadonlySet<string>;
   username:string; password:string; combinedForm?:boolean;
@@ -25,14 +25,11 @@ export const recoverySources:Record<'alaska'|'delta',RecoverySource> = {
     inspect:page=>airlineSessionState(page,{origin:'https://www.delta.com'}),
   },
 };
-export const loginUrl = recoverySources.alaska.loginUrl;
-export function validCredential(value: unknown,source:string): value is Credential {
+export function validCredential(value: unknown): value is Credential {
   if (!value || typeof value !== 'object') return false;
   const v = value as Record<string, unknown>;
-  const keys=Object.keys(v).sort(),expected=(source==='hyatt'?['lastName','password','username']:['password','username']);
-  return keys.length===expected.length&&keys.every((key,index)=>key===expected[index])&&typeof v.username==='string'&&typeof v.password==='string'&&
-    v.username.length>0&&v.username.length<=1024&&v.password.length>0&&v.password.length<=4096&&
-    (source==='hyatt'?typeof v.lastName==='string'&&v.lastName.length>0&&v.lastName.length<=1024:!Object.hasOwn(v,'lastName'));
+  return Object.keys(v).sort().join(',')==='password,username'&&typeof v.username==='string'&&typeof v.password==='string'&&
+    v.username.length>0&&v.username.length<=1024&&v.password.length>0&&v.password.length<=4096;
 }
 const pinned = (page: Page, source:RecoverySource) => {try {return source.origins.has(new URL(page.url()).origin);} catch {return false;}};
 const visible = (l: Locator) => l.filter({visible:true});
@@ -72,7 +69,7 @@ async function loginForm(page: Page, source:RecoverySource): Promise<{form:Locat
   }
   return candidates.length === 1 ? candidates[0] : undefined;
 }
-export interface RecoveryOptions { source?:RecoverySource; onEvent?:(event:RecoveryEvent)=>void; waitForVerification?:boolean; onVerificationReady?:()=>void }
+interface RecoveryOptions { source?:RecoverySource; onEvent?:(event:RecoveryEvent)=>void; waitForVerification?:boolean; onVerificationReady?:()=>void }
 export async function recoverOnPage(page: Page, credential: Credential, timeoutMs = 45_000, options:RecoveryOptions = {}): Promise<RecoveryResult> {
   const source=options.source??recoverySources.alaska;
   const emit=options.onEvent??(()=>{});

@@ -23,7 +23,7 @@ test('private profile persists, detects wrong identity, and serializes access', 
     await assert.rejects(store.locked('ihg', 'personal', async () => {throw Error('work failed');}));
     await store.locked('ihg', 'personal', async () => {});
     fs.writeFileSync(path.join(directory, '.harness-profile.json'), JSON.stringify({version:1,source:'ihg',profile:'different'}));
-    assert.throws(() => store.ensure('ihg', 'personal'), /binding/);
+    assert.throws(() => store.ensure('ihg', 'personal'), /does not match the requested source/);
   } finally {fs.rmSync(root, {recursive:true, force:true});}
 });
 test('symlink profiles cannot redirect browser state', () => {
@@ -31,6 +31,6 @@ test('symlink profiles cannot redirect browser state', () => {
   try {
     fs.mkdirSync(path.join(root, 'ihg'));
     fs.symlinkSync(os.tmpdir(), path.join(root, 'ihg', 'personal'));
-    assert.throws(() => new Sessions(root).ensure('ihg', 'personal'), /binding/);
+    assert.throws(() => new Sessions(root).ensure('ihg', 'personal'), /does not match the requested source/);
   } finally {fs.rmSync(root, {recursive:true, force:true});}
 });

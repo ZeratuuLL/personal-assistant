@@ -1,30 +1,22 @@
-import { hotelDisplayOrder, hotelName, projectedHotels } from './hotel-display.js';
+import { completeProjectedHotels, hotelName, hotelProjectionDisclosure, projectedHotels, renderHotelOffers, allRatesRequested } from './hotel-display.js';
 import { HotelError } from './errors.js';
-import { refuseManagedHotelBrowser } from './ordinary-only.js';
 import { hotelProvider } from './providers/index.js';
-import { validateCommonResult } from './result.js';
-import { budgetUnverifiedLine, renderOffers } from './offers.js';
+import { validatePriceEvidence } from './result.js';
+import { budgetUnverifiedLine } from './offers.js';
+import { offerEvidenceHooks } from './provider-definitions.js';
 import { occupancyLabel, validateCriteria, validateQuery } from './request.js';
-import type { HotelOption, HotelQuery, HotelResult, ScanCoverage, SearchCriteria } from './types.js';
+import type { HotelOption, HotelQuery, HotelResult, SearchCriteria } from './types.js';
 import { distanceScanSummary,scanBudgetUnverified } from './distance-scan.js';
+import type {InvocationAuth} from './connector/recovery.js';
 export { validateQuery } from './request.js';
 export type { HotelOption, HotelQuery, HotelResult } from './types.js';
 export function validateHotelResult(value: unknown, query: HotelQuery): asserts value is HotelResult {
-    validateCommonResult(value, query);
+    validatePriceEvidence(value, query);
+    for (const hotel of value.hotels) for (const offer of hotel.offers) if (!offerEvidenceHooks[query.source].valid(offer)) throw new HotelError('SITE_CHANGED', 'normalized-offer');
     hotelProvider(query.source).validateEvidence(value, query);
 }
 export function hotelQuoteCapture(hotel:HotelOption,cached:boolean):string {
     return hotel.offers.length?`${cached?'Cached':'Live'} quotes ${hotel.roomsCapturedAt}`:'No verified offers captured; availability remains unverified';
-}
-export function filterHotels(result: HotelResult, filters: {
-    name?: string;
-    brand?: string;
-    limit?: number;
-}): HotelOption[] {
-    return hotelDisplayOrder(result, filters);
-}
-export function renderScanCoverage(scan:ScanCoverage,source:HotelQuery['source']):string {
-    return distanceScanSummary(scan,source);
 }
 // Apply display limits without mutating the complete result or its cache.
 export function hotelJSON(result: HotelResult, filters: {
@@ -32,15 +24,18 @@ export function hotelJSON(result: HotelResult, filters: {
     brand?: string;
     limit?: number;
     roomLimit?: number;
+    allRates?: boolean;
 } = {}) {
-    const hotels = projectedHotels(result, filters);
-    return { ...result, totalHotelsReturned: result.hotels.length, hotels, partialFailures: result.hotels.filter(hotel => hotel.roomsError).map(hotel => ({ code: hotel.code, name: hotel.name, error: hotel.roomsError, paymentCoverage: hotel.paymentCoverage })) };
+    const ihg=result.query.source === 'ihg',hotels = ihg ? completeProjectedHotels(result, filters) : projectedHotels(result, filters);
+    return { ...result, totalHotelsReturned: result.hotels.length, ...(ihg?{hotelProjection:hotelProjectionDisclosure(result, filters, hotels.length)}:{}), hotels, partialFailures: result.hotels.filter(hotel => hotel.roomsError).map(hotel => ({ code: hotel.code, name: hotel.name, error: hotel.roomsError, paymentCoverage: hotel.paymentCoverage })) };
 }
 export function renderHotels(result: HotelResult, filters: {
     name?: string;
     brand?: string;
     limit?: number;
     roomLimit?: number;
+    /** List every eligible rate, grouped by room type, instead of the default summary. */
+    allRates?: boolean;
 }): string {
     const rows = projectedHotels(result, filters);
     const lines = [
@@ -49,11 +44,11 @@ export function renderHotels(result: HotelResult, filters: {
     ];
     lines.push('Scan: '+distanceScanSummary(result.scan,result.query.source));
     lines.push(...result.notes.map(note=>`${note.code}: ${note.detail}`));
-    lines.push(`Account: ${result.accountProvenance.profile}; ${result.cached ? 'previous capture verified for this account; no fresh identity check' : result.accountProvenance.method === 'same-source-identity-proof' ? 'identity verified before and after retrieval' : 'identity verified during retrieval'}; member-rate eligibility unverified.`);
+    lines.push(`Profile ${result.accountProvenance.profile}; ${result.cached ? 'current session verified; historical profile capture' : result.accountProvenance.method === 'same-source-session-proof' ? 'session verified before and after retrieval' : result.accountProvenance.method === 'session-proof-before-loss' ? 'session verified before retrieval; signed out at the final check' : 'session verified during retrieval'}; member-rate eligibility unverified.`);
     lines.push('Payments: ' + Object.entries(result.paymentCoverage).map(([kind, coverage]) => `${kind} ${coverage.status}${coverage.detail ? ' (' + coverage.detail + ')' : ''}`).join('; '));
     for (const hotel of rows) {
         lines.push(`\n${hotelName(hotel)} (${hotel.code}) | ${hotelQuoteCapture(hotel,result.cached)}`);
-        lines.push(...renderOffers(hotel.offers, '  ',result.query.source));
+        lines.push(...renderHotelOffers(hotel, result.query.source, '  ', allRatesRequested(filters)));
         // Per-hotel coverage, including strategy gaps behind an overall available payment.
         const own = Object.entries(hotel.paymentCoverage).filter(([, coverage]) => coverage.status !== 'not-requested' && (coverage.status !== 'available' || coverage.detail));
         if (own.length)
@@ -73,19 +68,16 @@ export function renderHotels(result: HotelResult, filters: {
     return lines.join('\n');
 }
 export async function searchHotels(query: HotelQuery, options: SearchCriteria & {
-    headed?: boolean;
-    background?: boolean;
     refresh?: boolean;
     signal?: AbortSignal;
+    invocation?: InvocationAuth;
 } = {}): Promise<HotelResult> {
-    if (options.headed !== undefined || options.background !== undefined)
-        refuseManagedHotelBrowser('hotel-search');
     validateQuery(query);
     validateCriteria(options);
     const provider = hotelProvider(query.source);
     provider.assertQuerySupported(query);
-    const { signal, headed, background, refresh, ...criteria } = options;
-    const result = await provider.search(query, criteria, { signal, refresh });
+    const { signal, refresh, invocation, ...criteria } = options;
+    const result = await provider.search(query, criteria, { signal, refresh, invocation });
     validateHotelResult(result, query);
     return result;
 }

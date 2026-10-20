@@ -5,8 +5,11 @@
   "type": "module",
   "scripts": {
     "build": "tsc -p tsconfig.json && node -e \"require('node:fs').copyFileSync('packages/browser-extension/src/hotel/compatibility.mjs','dist/packages/browser-extension/src/hotel/compatibility.mjs')\"",
+    "prebuild": "node packages/browser-extension/generate-hotel-primitives.mjs --dist",
+    "precheck": "node packages/browser-extension/generate-hotel-primitives.mjs",
     "check": "tsc -p tsconfig.json --noEmit",
     "flight": "tsx packages/flight-harness/src/cli.ts",
+    "pretest": "node packages/browser-extension/generate-hotel-primitives.mjs",
     "test": "node --import tsx --test packages/flight-harness/test/*.test.ts packages/browser-extension/test/*.test.ts packages/credential-worker/test/*.test.ts packages/hotel-harness/test/*.test.ts",
     "build:credential-worker": "node packages/credential-worker/build.mjs",
     "setup": "node scripts/setup.mjs",
@@ -18,6 +21,7 @@
     "test:delta-search": "npm run build:browser-extension && FLIGHT_BROWSER_TEST=1 node --import tsx --test packages/browser-extension/test/delta-dom-search-browser.test.ts",
     "test:google": "uv run --frozen python -m unittest discover -s packages/google_workspace -p \"test_*.py\"",
     "hotel": "tsx packages/hotel-harness/src/cli.ts",
+    "hotel-connector": "tsx packages/hotel-harness/src/connector-install.ts",
     "test:notion": "uv run --frozen python -m unittest discover -s packages/notion -p \"test_*.py\""
   },
   "dependencies": {

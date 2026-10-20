@@ -49,6 +49,54 @@ export function validMarriottFormShape(value:unknown):value is MarriottFormShape
   [value.usernameDisabled,value.passwordDisabled,value.submitDisabled,value.actionSameOrigin,value.targetOwn].every(flag=>typeof flag==='boolean');
 }
 
+// N1a Marriott sign-in page facts: closed classes only, never a value, label,
+// notice text, event payload or URL. N1d registers the IDs. Form facts are
+// `marriott.login-shape.<field>` and recorder facts `marriott.login-event.<field>`,
+// both read by document.probe on the owned sign-in document (ISOLATED world).
+// `none` means the control or single password form was not resolved.
+export const marriottNoticeClasses=['none','credential-rejected','cannot-sign-in','challenge','access-denied','locked','rate-limited','validation','other-alert'] as const;
+export const marriottLoginFormFacts={
+ 'notice-class':marriottNoticeClasses,
+ 'submit-label-source':['none','value','inner-text','aria-label','text-content','many'],
+ 'form-method':['none','get','post','dialog'],
+ 'effective-action':['none','same-origin','foreign'],
+ 'effective-target':['none','own','other'],
+ 'username-state':['none','editable','readonly','disabled'],
+ 'username-prefill':['none','empty','prefilled'],
+ 'hidden-identifier':['absent','empty','present','unknown'],
+ 'password-role':['none','current-password','new-password','unspecified'],
+ 'password-fill':['none','empty','filled'],
+ 'username-validity':['none','valid','invalid'],
+ 'password-validity':['none','valid','invalid'],
+ 'submit-enabled':['none','enabled','disabled'],
+} as const;
+// The recorder is armed by the first read of any of these facts in a document
+// (`recorder: armed`) and reports what it has seen since (`recording`). Events
+// count only when their target is inside a form holding a password input.
+export const marriottLoginEventNames=['focus','beforeinput','input','change','blur','click','submit','invalid'] as const;
+const eventSeen=['not-seen','trusted','synthetic','both'] as const;
+export const marriottLoginEventFacts={
+ recorder:['armed','recording'],
+ focus:eventSeen,beforeinput:eventSeen,input:eventSeen,change:eventSeen,blur:eventSeen,click:eventSeen,submit:eventSeen,invalid:eventSeen,
+ 'submit-default':['not-seen','cancelled','not-cancelled','both'],
+ 'page-error':['not-seen','seen'],
+ 'control-continuity':['none','same','replaced'],
+ 'notice-change':['unchanged','changed'],
+} as const satisfies Record<'recorder'|typeof marriottLoginEventNames[number]|'submit-default'|'page-error'|'control-continuity'|'notice-change',readonly string[]>;
+// MAIN-world control facts (account-page.ts `marriottLoginControlsPage`): the
+// site's recognized React props on the resolved username/password. `unknown`
+// means no recognized internals; it never claims hydration or authentication.
+// `different` means the rendered controlled value differs from the DOM value.
+export const marriottHandlerClasses=['present','absent','unknown'] as const;
+export const marriottControlledValueClasses=['equal','different','uncontrolled','unknown'] as const;
+export interface MarriottLoginControls {
+ usernameHandler:typeof marriottHandlerClasses[number];usernameValue:typeof marriottControlledValueClasses[number];
+ passwordHandler:typeof marriottHandlerClasses[number];passwordValue:typeof marriottControlledValueClasses[number];
+}
+export function validMarriottLoginControls(value:unknown):value is MarriottLoginControls {
+ return exactKeys(value,['usernameHandler','usernameValue','passwordHandler','passwordValue'])&&[value.usernameHandler,value.passwordHandler].every(v=>(marriottHandlerClasses as readonly unknown[]).includes(v))&&[value.usernameValue,value.passwordValue].every(v=>(marriottControlledValueClasses as readonly unknown[]).includes(v));
+}
+
 // Per-operation Hilton recovery negotiation (credential-free probe). v12 adds
 // readiness, a scoped native-submit guard and handler-error evidence.
 // v13: the post-guest login-state read is pending (not signed out) for a missing

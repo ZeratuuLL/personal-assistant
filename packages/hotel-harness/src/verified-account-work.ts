@@ -1,5 +1,3 @@
-import type {HotelAccountProvenance} from './types.js';
-export interface VerifiedAccountValue<T>{value:T;provenance:HotelAccountProvenance}
 // Work receives a copy: it cannot mutate the snapshots used for continuity.
 export function immutableAccountSnapshot<T>(value:T):T{
  const copy=structuredClone(value);

@@ -108,15 +108,14 @@ retry. The local host permits 75 seconds after connection for this operation.
 After updating the repository, rebuild and repeat device setup. Its folder,
 connection token, port and extension ID remain stable. Setup
 reports whether extension code changed. Ordinary repeated commands need no Reload.
-The Flights and Hotels packages each include their own update page:
+The Flights package includes its own update page:
 `chrome-extension://EXTENSION_ID/reload.html?version=TARGET_VERSION`, using that
 installation's public extension ID and the version in its updated disk manifest.
 The page reloads only when the requested disk version matches and Chrome tears down
 only its own tab. Each explicit activation restarts the worker because setup can
 replace code without changing the semantic version.
-Hotel setup prints the exact page and `hotel browser activate` opens it without
-accepting a caller-supplied URL. If the page cannot activate the update, reload the
-matching extension in `chrome://extensions`. The next connection verifies its
+Hotel installation and updates use `npm run hotel-connector -- install|upgrade`; if
+Chrome did not load the update, reload the matching extension in `chrome://extensions`. The next connection verifies its
 capability handshake. Do not delete connection state to repair an error or create
 a different profile silently.
 
@@ -291,3 +290,65 @@ consumer acceptance passed; live bound-account acceptance is still pending.
 The separately named Hotels extension serves authenticated IHG, Hilton and Marriott
 searches in ordinary Chrome. See the [hotel component guide](../hotel-harness/README.md)
 for supported requests, setup, account recovery and maintenance boundaries.
+
+### Hotels 1.0 tab lifecycle (connector integration)
+
+`src/hotel/tab-lifecycle.ts` and `src/hotel/owned-tab-ledger.ts` implement
+the N0 tab ownership contracts. The transport constructs one lifecycle per worker,
+passes its persistent installation ID, awaits `ledger.ready`, and registers each
+admitted owner using `ledger.epoch`. Bind `runtime.onStartup` to `ledger.startup()`;
+`onInstalled` never establishes continuity. End logical operations through `end`,
+after their leases end, rather than on socket disconnect. The admission layer must
+reject reuse of ended operation IDs: fully settled ledger records are compacted.
+N3 resolves opaque tab handles through this lifecycle and owns document/node
+identity, navigation actions and permitted reacquisition. N5 uses the persisted
+end returned by `presentSignIn` for the entire human wait. These modules are the
+1.0 integration surface; the existing 0.3 worker is not rewired here.
+
+Each creation persists its intent before opening an inactive extension staging
+page, then records its handle and numeric ID before provider navigation. No page
+marker is required. Only a matching `storage.session` epoch proves continuity
+across worker suspension. Missing session evidence quarantines old records without
+probing or deleting their tabs, regardless of startup-event timing. Recovery of an
+unfinished operation preserves read/cleanup authority but stops further creation:
+a worker may have died before an admitted close could be checkpointed. Quarantine
+reclamation and migration of old ownership records require separate designs.
+
+Cleanup passes one absolute deadline through queues, storage, tab reads/removals,
+popup settlement and polling. A failed close stops further operation creation,
+including subsequent Marriott property enrichment. Chrome calls already dispatched
+cannot be cancelled; a late mutation cannot trigger additional calls, and an
+uncertain storage write disables that worker's lifecycle. IHG has one retained
+anchor slot per installation. Within a proven epoch, adoption requires a fully
+ended prior lease and issues a new operation-owned handle; unresolved, quarantined
+or legacy anchors in the current epoch prohibit a replacement.
+
+Across a ledger epoch change (every extension self-reload or upgrade, and a browser
+restart) the IHG anchor follows one agreed rule. At retention the lifecycle records
+the owned tab's top-level document ID with the packaged ISOLATED pin probe (Ruling 7:
+the same frozen injections object the executor uses, frame 0, pinned to the validated
+URL), between two ownership/URL reads that see the same URL. The epoch invalidation marks
+the anchor recoverable only if it was cleanly retained (lease and operation ended,
+root open, every other intent closed). The next adoption of that reference then
+runs the same pin probe at only that exact document (`documentIds`, never the tab ID
+alone, args `['']`); Chrome runs it nowhere else, so the proof is exactly one result
+from the recorded document. On proof and live-tab validation the root moves to the current
+operation with a fresh handle and the same resource, and the expired owner is
+retired (its old handles and other intents are never revived). Otherwise the next
+IHG `tab.create` durably retires every expired IHG operation, intent and the anchor,
+without reading, injecting, navigating or closing the old tab, and creates one fresh
+anchor. Three outcomes stay distinct: provenance recovery reuses the tab; abandonment
+only forgets metadata (an unproven old tab may remain beside the new anchor, and
+nothing cleans it up); confirmed closure is the only path that marks a tab closed.
+Records without document evidence, including those stranded by the earlier rule,
+are abandoned, never recovered. Price pages cannot be presented through
+the sign-in path; its persisted 15-minute maximum is never renewed by reconnect.
+
+Run these synthetic lifecycle and property-cleanup tests from the root:
+
+```bash
+node --import tsx --test packages/browser-extension/test/hotel-connector-tab-lifecycle.test.ts packages/browser-extension/test/hotel-owned-tabs.test.ts packages/browser-extension/test/marriott-property-tab-close.test.ts
+```
+
+Packaged MV3 and
+live upgrade validation belong to the integrated connector acceptance gates.

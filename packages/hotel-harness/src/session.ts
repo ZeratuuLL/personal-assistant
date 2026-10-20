@@ -21,7 +21,7 @@ export class Sessions {
       if (current === this.root) break;
     }
   }
-  ensure(source: string, profile: string, importing=false): string {
+  ensure(source: string, profile: string): string {
     const directory = this.directory(source, profile);
     this.safe(directory);
     fs.mkdirSync(directory, {recursive: true, mode: 0o700});

@@ -1,21 +1,16 @@
 {
-  "ratePlanCode": "IVANI",
   "rewardNights": {
     "pointsOnly": {
       "totalPoints": 41000,
       "averageDailyPoints": 20500,
-      "originalAverageDailyPoints": 20500,
-      "originalTotalPoints": 41000,
       "daily": [
         {
           "stayDate": "2026-11-23",
-          "points": 21000,
-          "originalPoints": 21000
+          "points": 21000
         },
         {
           "stayDate": "2026-11-24",
-          "points": 20000,
-          "originalPoints": 20000
+          "points": 20000
         }
       ]
     },
@@ -28,7 +23,6 @@
           "depositId": "PCVR02",
           "averageDailyPoints": 18500,
           "averageDailyCash": 19,
-          "originalAverageDailyCash": 19,
           "daily": [
             {
               "stayDate": "2026-11-23",
@@ -39,9 +33,6 @@
               "points": 18500
             }
           ],
-          "originalTotalCash": 38,
-          "originalTotalPoints": 37000,
-          "originalAverageDailyPoints": 18500,
           "totalPointsRedeemed": 41000,
           "totalPointsPurchased": 4000,
           "consent": "I authorize a total fee in the amount of USD $38.00 to be charged to my specified payment method for the immediate purchase of 4,000 total IHG\u00ae One Rewards points to be applied toward this Reward Night booking."
@@ -53,7 +44,6 @@
           "depositId": "PCVR04",
           "averageDailyPoints": 16500,
           "averageDailyCash": 33,
-          "originalAverageDailyCash": 33,
           "daily": [
             {
               "stayDate": "2026-11-23",
@@ -64,9 +54,6 @@
               "points": 16500
             }
           ],
-          "originalTotalCash": 66,
-          "originalTotalPoints": 33000,
-          "originalAverageDailyPoints": 16500,
           "totalPointsRedeemed": 41000,
           "totalPointsPurchased": 8000,
           "consent": "I authorize a total fee in the amount of USD $66.00 to be charged to my specified payment method for the immediate purchase of 8,000 total IHG\u00ae One Rewards points to be applied toward this Reward Night booking."
@@ -78,7 +65,6 @@
           "depositId": "PCVR06",
           "averageDailyPoints": 14500,
           "averageDailyCash": 45,
-          "originalAverageDailyCash": 45,
           "daily": [
             {
               "stayDate": "2026-11-23",
@@ -89,9 +75,6 @@
               "points": 14500
             }
           ],
-          "originalTotalCash": 90,
-          "originalTotalPoints": 29000,
-          "originalAverageDailyPoints": 14500,
           "totalPointsRedeemed": 41000,
           "totalPointsPurchased": 12000,
           "consent": "I authorize a total fee in the amount of USD $90.00 to be charged to my specified payment method for the immediate purchase of 12,000 total IHG\u00ae One Rewards points to be applied toward this Reward Night booking."
@@ -103,7 +86,6 @@
           "depositId": "PCVR08",
           "averageDailyPoints": 12500,
           "averageDailyCash": 55,
-          "originalAverageDailyCash": 55,
           "daily": [
             {
               "stayDate": "2026-11-23",
@@ -114,9 +96,6 @@
               "points": 12500
             }
           ],
-          "originalTotalCash": 110,
-          "originalTotalPoints": 25000,
-          "originalAverageDailyPoints": 12500,
           "totalPointsRedeemed": 41000,
           "totalPointsPurchased": 16000,
           "consent": "I authorize a total fee in the amount of USD $110.00 to be charged to my specified payment method for the immediate purchase of 16,000 total IHG\u00ae One Rewards points to be applied toward this Reward Night booking."
@@ -128,7 +107,6 @@
           "depositId": "PCVR10",
           "averageDailyPoints": 10500,
           "averageDailyCash": 65,
-          "originalAverageDailyCash": 65,
           "daily": [
             {
               "stayDate": "2026-11-23",
@@ -139,9 +117,6 @@
               "points": 10500
             }
           ],
-          "originalTotalCash": 130,
-          "originalTotalPoints": 21000,
-          "originalAverageDailyPoints": 10500,
           "totalPointsRedeemed": 41000,
           "totalPointsPurchased": 20000,
           "consent": "I authorize a total fee in the amount of USD $130.00 to be charged to my specified payment method for the immediate purchase of 20,000 total IHG\u00ae One Rewards points to be applied toward this Reward Night booking."
@@ -153,7 +128,6 @@
           "depositId": "PCVR15",
           "averageDailyPoints": 5500,
           "averageDailyCash": 88,
-          "originalAverageDailyCash": 88,
           "daily": [
             {
               "stayDate": "2026-11-23",
@@ -164,9 +138,6 @@
               "points": 5500
             }
           ],
-          "originalTotalCash": 176,
-          "originalTotalPoints": 11000,
-          "originalAverageDailyPoints": 5500,
           "totalPointsRedeemed": 41000,
           "totalPointsPurchased": 30000,
           "consent": "I authorize a total fee in the amount of USD $176.00 to be charged to my specified payment method for the immediate purchase of 30,000 total IHG\u00ae One Rewards points to be applied toward this Reward Night booking."
@@ -176,15 +147,10 @@
     }
   },
   "cancellation": {
-    "amountCurrency": "USD",
-    "feeType": "FIRST_NIGHT",
     "description": "Canceling your reservation before 6:00 PM (local hotel time) on Sunday, 22 November, 2026 will result in no charge. Canceling your reservation after 6:00 PM (local hotel time) on 22 November, 2026, or failing to show, will result in a charge equal to the first night's stay per room to your credit card or other guaranteed payment method. Taxes may apply. Failing to call or show before check-out time after the first night of a reservation will result in cancellation of the remainder of your reservation.\r\n Points + Cash bookings are charged immediately in USD, and cancellations are refunded in points only.",
     "deadline": {
-      "deadlineValue": 1,
-      "dateTime": "2026-11-22T18:00:00",
-      "deadlineType": "NUMBER_OF_DAYS_BEFORE_CHECKIN"
-    },
-    "isGracePeriod": true
+      "dateTime": "2026-11-22T18:00:00"
+    }
   },
   "isRefundable": true
 }
