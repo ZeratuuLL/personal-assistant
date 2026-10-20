@@ -1,5 +1,6 @@
 import { offerEligibility,projectRankedOffers, rankEligibleOffers, rankHotels } from './offers.js';
 import type { HotelOption,HotelPriceEvidence,HotelQuery } from './types.js';
+import { offerEvidenceHooks,type OfferEvidenceHook } from './provider-definitions.js';
 
 export interface HotelDisplayFilters {name?:string;brand?:string;limit?:number}
 export function hotelName(hotel:HotelOption):string {
@@ -15,14 +16,17 @@ export function hotelDisplayOrder(result:HotelPriceEvidence,filters:HotelDisplay
  return rankHotels(matching.filter(hotel=>hotel.offers.some(offer=>offerEligibility(offer,result.criteria)==='eligible')),result.query,result.criteria).slice(0,filters.limit??10);
 }
 
-function projectHotel(hotel: HotelOption, query: HotelQuery, criteria:HotelPriceEvidence['criteria'],roomLimit: number): HotelOption & {
+/** `allRates`: every eligible offer of every room type, in the result's own order (room type, then rate). */
+function projectHotel(hotel: HotelOption, query: HotelQuery, criteria:HotelPriceEvidence['criteria'],roomLimit: number,allRates=false): HotelOption & {
     totalRoomTypesReturned: number;
     totalOffersReturned: number;
     offers: NonNullable<HotelOption['offers']>;
 } {
     const eligible = rankEligibleOffers(hotel.offers, query,criteria);
-    return { ...hotel, totalRoomTypesReturned: new Set(hotel.offers.flatMap(offer => offer.rooms.map(room => room.code))).size, totalOffersReturned: eligible.length, offers: projectRankedOffers(eligible, roomLimit) };
+    const summary = (offerEvidenceHooks[query.source] as OfferEvidenceHook).summary;
+    const offers = allRates ? hotel.offers.filter(offer => eligible.includes(offer)) : summary ? summary(eligible) : projectRankedOffers(eligible, roomLimit);
+    return { ...hotel, totalRoomTypesReturned: new Set(hotel.offers.flatMap(offer => offer.rooms.map(room => room.code))).size, totalOffersReturned: eligible.length, offers };
 }
-export function projectedHotels(result:HotelPriceEvidence,filters:HotelDisplayFilters & {roomLimit?:number}={}):ReturnType<typeof projectHotel>[] {
- return hotelDisplayOrder(result,{...filters,limit:filters.limit??3}).map(hotel=>projectHotel(hotel,result.query,result.criteria,filters.roomLimit??3));
+export function projectedHotels(result:HotelPriceEvidence,filters:HotelDisplayFilters & {roomLimit?:number;allRates?:boolean}={}):ReturnType<typeof projectHotel>[] {
+ return hotelDisplayOrder(result,{...filters,limit:filters.limit??3}).map(hotel=>projectHotel(hotel,result.query,result.criteria,filters.roomLimit??3,filters.allRates));
 }

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { defaultHiltonMaxDistanceKm,type HiltonProfilePriceRequest,type HiltonProfilePriceResult } from '../../../../browser-extension/src/hotel/providers/hilton/protocol.js';
+import { defaultHiltonMaxDistanceKm,type HiltonProfilePriceRequest } from '../../../../browser-extension/src/hotel/providers/hilton/protocol.js';
 import { HotelError } from '../../errors.js';
 import { validateCriteria,validateQuery } from '../../request.js';
 import { distanceScanPolicies } from '../../sources.js';
@@ -41,9 +41,9 @@ export async function searchHilton(query:HotelQuery,criteria:SearchCriteria&{ref
   const result=await runWork<HotelResult>({source:'hilton',profile:query.profile,action:'search',methods:hiltonMethods,driver:()=>driver=new HiltonAccountDriver(),signal,onHumanLogin,seams:connector,invocation},
    async (operation,parts)=>{
     const request=priceRequest(query,search),key=hiltonCacheKey(operation.snapshot.connection.extensionId,request);
-    if(!refresh){const cached:HiltonProfilePriceResult|undefined=readHiltonCache(parts.directory,key,request);if(cached)return authenticatedHiltonResult(query,cached,search,true);}
+    if(!refresh){const cached=readHiltonCache(parts.directory,key,request);if(cached)return authenticatedHiltonResult(query,cached.raw,search,true,cached.listings);}
     const value=await searchHiltonConnector(operation,query,search,{cacheDirectory:staging,refresh:true,diagnostic:work={}});
-    published=()=>{const raw=readHiltonCache(staging,key,request);if(raw)writeHiltonCache(parts.directory,key,raw);};
+    published=()=>{const entry=readHiltonCache(staging,key,request);if(entry)writeHiltonCache(parts.directory,key,entry);};
     return value;
    },value=>value.scan.attempts.stopReason==='session-lost');
   published?.();

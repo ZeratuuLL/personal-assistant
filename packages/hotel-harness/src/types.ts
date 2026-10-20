@@ -132,6 +132,13 @@ export interface OfferScope {
     checkIn: string;
     checkOut: string;
 }
+/** Hilton (Hotels 1.0 all-rates listing): the rate plan's type and whether its amount is a
+ * payment-verified total (`verified`) or the room list's amount as listed (`as-listed`). */
+export interface HiltonRateEvidence {
+    kind:'hilton-rate';
+    totals:'verified'|'as-listed';
+    rateType:'retail'|'member'|'special'|'package';
+}
 export interface HotelOffer {
     id: string;
     payment: PaymentKind;
@@ -184,6 +191,8 @@ export interface HotelOffer {
         totalLabel: string;
         roomMatch: 'cash-room' | 'other-room';
     };
+    // Hilton only (Hotels 1.0 all-rates listing).
+    rateEvidence?: HiltonRateEvidence;
     cash?: {
         currency: string;
         amount?: number;

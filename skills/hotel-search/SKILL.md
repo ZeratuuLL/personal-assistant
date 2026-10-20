@@ -54,7 +54,8 @@ time; do not start parallel searches or recovery loops yourself.
 - `--name` and `--brand` filter candidates before pricing. IHG, Hilton and Marriott
   attempt every provider-observed matching hotel within their distance boundary;
   none has a property-count selection limit. `--limit` bounds hotels shown (default 3, maximum 10) and
-  `--room-limit` bounds room types shown (default 3, maximum 10).
+  `--room-limit` bounds room types shown (default 3, maximum 10). `--all-rates`
+  lists every room type and rate for each shown hotel.
 - `--max-distance NUMBER --distance-unit mi|km` sets each provider's
   provider-reported straight-line boundary from the resolved destination. Both
   flags are required together. Each provider defaults to exactly 30 provider miles
@@ -114,10 +115,17 @@ arithmetic validates; additional cash fees on reward stays remain unverified.
 Points & Cash purchases have their own refund terms. Missing or invalid reward
 data is reported as unverified or an error with its reason, never as unavailable.
 
-**Hilton.** Each hotel returns at most one refundable cash, one non-refundable cash
-and one points quote, plus native Points & Money when returned. For one room the
-tool tries up to three suitable room types in provider order. Read each hotel's "Payments for this hotel" line: a
-missing strategy is bounded absence. Refundability comes from the provider's final
+**Hilton.** Every suitable room type's rates are read and every rate plan is
+listed (cash, points; retail, member, special and package rates labelled; rates
+not bookable by the user are left out). Only the cheapest refundable cash,
+non-refundable cash, points and Points & Money rate per hotel has a verified
+total; every other rate is "as listed" (Hilton's room-list amount, per night
+before taxes when the verified rate showed that unit; taxes, fees and the
+cancellation deadline are not listed). The default output shows the cheapest rate
+per payment per hotel; `--all-rates` lists every room type and its rates. A room
+type not read within the page's pricing window is reported as not read, never as
+unavailable. Read each hotel's "Payments for this hotel" line: a
+missing strategy is bounded absence. Refundability of verified rates comes from the provider's final
 payment terms. Rate names are as returned; do not infer a standard flexible rate
 from a promotional name. Fee completeness may remain unverified. A stay total
 appears only when the native response confirms the selected room and stay.
