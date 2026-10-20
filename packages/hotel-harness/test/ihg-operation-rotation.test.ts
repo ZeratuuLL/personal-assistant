@@ -71,11 +71,12 @@ async function rotating(t: TestContext, scenario: Scenario, hooks: Parameters<ty
 const offersReads = (calls: Call[]) => calls.filter(c => c.method === 'fetch.read' && c.params.endpoint === 'ihg.offers');
 const providerRequests = (pages: IhgFixtureOperation) => [pages.log.destinations.length, pages.log.redirects.length, pages.log.catalogs.length, pages.log.offers.length];
 
-test('offers fetches use 2 MiB while the accepted projection contract stays 4 MiB; a planned rotation never splits the catalog', () => {
+test('offers fetches use the 4 MiB projection limit; one sequential reservation fits the operation budget', () => {
     const reservation = ihgFetchBodyBytes.offers + 32 * 1024;
-    assert.equal(ihgFetchBodyBytes.offers, 2 * 1024 * 1024);
+    assert.equal(ihgFetchBodyBytes.offers, ihgOffersBodyLimit);
     assert.equal(ihgOffersBodyLimit, 4 * 1024 * 1024);
-    assert.ok(3 * reservation < bounds.operationBufferedBytes);
+    assert.ok(reservation < bounds.operationBufferedBytes);
+    assert.ok(2 * reservation > bounds.operationBufferedBytes, 'offers reads must remain sequential');
     assert.equal(ihgOffersPerOperation, 120);
 });
 
