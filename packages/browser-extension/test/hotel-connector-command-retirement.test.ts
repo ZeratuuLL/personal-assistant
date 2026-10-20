@@ -673,33 +673,6 @@ test('5a (r3-1) an effect waiting for pacing is refused at its dispatch once a y
     await inertAfterClose(f, reference.owner.operationId);
 });
 
-test('5a (r3-2) a polling command\'s record keeps settlement tokens only: completed raw replies are never retained outside the byte budget', async t => {
-    const f = await fixture(t);
-    const {reference, a} = await f.twoTabs();
-    let polls = 0;
-    f.hold(script => script.func === bundledPrimitiveInjections.document.marriott && operation(script) === 'document.wait' && ++polls === 6);
-    const op = await f.sessionOperation(reference.owner.operationId);
-    // Never satisfied (the button stays present), so every poll is a fresh raw injection until the sixth is held.
-    const waited = f.client.call(reference, 'document.wait', {document: a.document, authority: 'marriott.find-hotels', selectors: ['button'], state: 'absent', pollMs: 100}, {timeoutMs: 1500}).then(() => 'answered', (error: {code?: string}) => error.code);
-    while (!f.held.length) await settle(5);
-    assert.equal(polls, 6);
-    const record = [...op.commands].find((command: {method: string}) => command.method === 'document.wait');
-    assert.ok(record, 'the command is recorded until its raw work settles');
-    assert.equal(record.pending.size, 1, 'five completed replies left nothing behind; only the held injection is tracked');
-    assert.ok(['answered', 'timeout'].includes((await waited)!), 'the wait ends at its own deadline');
-    await settle(50);
-    assert.equal(record.done, true); assert.equal(await record.task, undefined, 'the task token carries no result');
-    assert.equal(record.pending.size, 1, 'the held reply stays tracked until Chrome settles it');
-    const [token] = [...record.pending];
-    f.gate.deliver();
-    assert.equal(await token, undefined, 'a settled token carries no reply');
-    await settle(50);
-    assert.equal(op.commands.has(record), false, 'the record is dropped on real settlement');
-    assert.deepEqual(await f.client.call(reference, 'operation.close', {}, {timeoutMs: 3000}), {closed: true, cleanup: 'complete'});
-    assert.deepEqual(f.unhandled, []);
-});
-
-
 // Re-review finding (command-retirement-r verdict-4): uncertainty is revalidated at the real effect, after asynchronous preflight.
 
 /** B's button node is taken first. Then a retired held read on A; a click on A with a fixed end that yields while

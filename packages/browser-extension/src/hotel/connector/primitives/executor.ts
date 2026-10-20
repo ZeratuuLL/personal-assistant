@@ -25,7 +25,7 @@ import {ConnectorError} from '../transport/wire.js';
  * its asynchronous preflight, because the operation became uncertain meanwhile. Nothing reached
  * Chrome: the caller returns the action identity and nothing new is uncertain. */
 class EffectRefused extends PrimitiveError { constructor() { super('effect-unknown'); } }
-const primitiveMethods = ['dom.read', 'dom.scroll', 'dom.click', 'destination.observe', 'url.observe', 'url.transform', 'url.compare', 'url.navigate', 'document.probe', 'document.extract', 'document.snapshot', 'document.wait', 'document.scroll', 'sdk.read', 'fetch.read', 'private.prove', 'private.release', 'network.observe', 'network.read', 'network.stop', 'public.click', 'public.fill'] as const;
+const primitiveMethods = ['dom.read', 'dom.scroll', 'dom.click', 'destination.observe', 'url.observe', 'url.transform', 'url.compare', 'url.navigate', 'document.probe', 'document.extract', 'document.snapshot', 'document.scroll', 'sdk.read', 'fetch.read', 'private.prove', 'private.release', 'network.observe', 'network.read', 'network.stop', 'public.click', 'public.fill'] as const;
 /** Read-only document commands that share their tab's execution fence (contract 5a, `serial`). */
 const sharedReads: readonly string[] = ['fetch.read', 'sdk.read', 'document.probe'];
 export const primitiveCapabilities = primitiveMethods.map(method => methods[method].capability);
@@ -614,18 +614,6 @@ export class HotelPrimitives implements PrimitiveExecutor {
                         for (const node of reply.handles) this.bind(context, node, binding.tab, binding.handle.id);
                         return reply.result;
                     };
-                    if (command.method === 'document.wait') {
-                        let signature: string | undefined;
-                        try {
-                            while (true) {
-                                const value = await read();
-                                if (!value.complete) return {matched: false, complete: false, limit: value.limit};
-                                if (value.matched && signature === value.signature) return {matched: true, complete: true, limit: null};
-                                signature = value.matched ? value.signature : undefined;
-                                await pause(limits.pollMs, context.deadline, context.signal);
-                            }
-                        } catch (error) { if (error instanceof PrimitiveError && error.code === 'timeout') return {matched: false, complete: false, limit: 'time'}; throw error; }
-                    }
                     if (!effect) return read();
                     const fingerprint = JSON.stringify([command.method, command.params]);
                     const prior = op.actions.get(p.actionId);

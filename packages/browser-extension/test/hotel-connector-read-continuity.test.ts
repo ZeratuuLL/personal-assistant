@@ -63,14 +63,14 @@ test('B3-U descriptors: each page copy names exactly its registered route, prese
     const doc = (fn: typeof hiltonDocument, request: Record<string, unknown>) => fn({request: {params: {}, href: '', origin: '', ...request}, fail: () => ({ok: false})} as any).readContinuity?.();
     for (const fn of [hiltonDocument, ihgDocument]) {
         for (const facts of [[], ['document.ready', 'page.password-visible'], ['login.shape'], ['ihg.header']]) assert.equal(doc(fn, {operation: 'document.probe', params: {facts}}), undefined, JSON.stringify(facts));
-        for (const operation of ['document.wait', 'document.snapshot', 'document.extract', 'url.link', 'destination.observe', 'public.click', 'pin', 'rebase', 'release']) assert.equal(doc(fn, {operation, params: {facts: ['document.ready']}}), undefined, operation);
+        for (const operation of ['document.snapshot', 'document.extract', 'url.link', 'destination.observe', 'public.click', 'pin', 'rebase', 'release']) assert.equal(doc(fn, {operation, params: {facts: ['document.ready']}}), undefined, operation);
     }
     assert.equal(doc(marriottDocument, {operation: 'document.probe', params: {facts: ['marriott.destination-hint', 'page.password-visible']}}), undefined, 'mixed facts');
     assert.equal(doc(marriottDocument, {operation: 'document.probe', params: {facts: ['document.ready']}}), undefined, 'shared facts only');
     assert.equal(doc(marriottDocument, {operation: 'document.probe', params: {facts: []}}), undefined, 'empty facts');
     for (const authority of ['marriott.catalog', 'marriott.query-echo', 'marriott.pagination']) assert.ok(doc(marriottDocument, {operation: 'document.extract', authority}), authority);
     for (const authority of ['marriott.destination', 'marriott.suggestions', 'marriott.find-hotels', undefined]) assert.equal(doc(marriottDocument, {operation: 'document.extract', authority}), undefined, String(authority));
-    for (const operation of ['document.wait', 'document.snapshot', 'public.click', 'document.scroll', 'url.link', 'url.navigate']) assert.equal(doc(marriottDocument, {operation, authority: 'marriott.catalog', params: {facts: ['marriott.results-state']}}), undefined, operation);
+    for (const operation of ['document.snapshot', 'public.click', 'document.scroll', 'url.link', 'url.navigate']) assert.equal(doc(marriottDocument, {operation, authority: 'marriott.catalog', params: {facts: ['marriott.results-state']}}), undefined, operation);
 });
 
 // ---- Comparison table: page ⊆ worker, both accept the reviewed positives --------------------
@@ -269,7 +269,7 @@ test('B3-U lag: when Chrome never publishes, reads keep continuing on the same C
     assert.equal(f.captures.size, 1);
 });
 
-test('B3-U Marriott: probes, extracts, waits and snapshots continue on the same Chrome document; effects stay exact', async t => {
+test('B3-U Marriott: probes, extracts and snapshots continue on the same Chrome document; effects stay exact', async t => {
     const f = lagFixture({provider: 'marriott', href: search, html: catalogHTML}); t.after(f.close);
     const scrolls: unknown[] = []; f.win.scrollBy = ((v: unknown) => { scrolls.push(v); }) as any;
     const document = await f.pin();
@@ -279,7 +279,7 @@ test('B3-U Marriott: probes, extracts, waits and snapshots continue on the same 
     assert.equal(rows.rows.length, 1);
     for (const [method, params] of [
         ['document.probe', {facts: ['marriott.destination-hint', 'page.password-visible']}], ['document.probe', {facts: ['document.ready']}],
-        ['document.wait', {authority: 'marriott.catalog', selectors: ['.property-card'], state: 'present'}], ['document.snapshot', {authority: 'marriott.catalog', selectors: ['.property-card']}],
+        ['document.snapshot', {authority: 'marriott.catalog', selectors: ['.property-card']}],
         ['document.extract', {authority: 'marriott.destination', selectors: ['input'], fields: ['node']}],
     ] as const) assert.equal(await code(f.execute(method as any, {document, ...params} as any)), 'ok', method + ' ' + JSON.stringify(params));
     // Live regression: the shell rewrites in place with an unregistered fragment and a changed

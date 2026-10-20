@@ -3,7 +3,7 @@ import type {AuthorityId} from '../security-registry.js';
 import type {ErrorCode, Handle, PageCheck, Results} from '../contract.js';
 
 export interface DocumentRequest {
-    operation: 'pin' | 'rebase' | 'release' | 'url.link' | 'url.navigate' | 'destination.observe' | 'dom.read' | 'dom.scroll' | 'dom.click' | 'document.probe' | 'document.extract' | 'document.snapshot' | 'document.wait' | 'public.click' | 'public.fill' | 'document.scroll';
+    operation: 'pin' | 'rebase' | 'release' | 'url.link' | 'url.navigate' | 'destination.observe' | 'dom.read' | 'dom.scroll' | 'dom.click' | 'document.probe' | 'document.extract' | 'document.snapshot' | 'public.click' | 'public.fill' | 'document.scroll';
     owner: string; document: Handle & {kind: 'document'}; href: string; origin: string; deadline: number;
     authority?: AuthorityId; rule?: AuthorityClass; observeRule?: AuthorityClass; allowRoomReacquisition?: boolean;
     params: Record<string, any>;
@@ -122,7 +122,7 @@ export function hotelDocumentCore(request: DocumentRequest, afterFocus: boolean,
     // (executeScript documentIds, result documentId checked), so a read, a rebase or a release never
     // refuses a same-origin URL on the binding's own path: the page may rewrite its query or
     // fragment in place (history.replaceState) and Chrome's tab URL may lag or lead it.
-    const channelOperation = ['pin', 'rebase', 'release', 'dom.read', 'dom.scroll', 'dom.click', 'document.probe', 'document.extract', 'document.snapshot', 'document.wait'].includes(request.operation);
+    const channelOperation = ['pin', 'rebase', 'release', 'dom.read', 'dom.scroll', 'dom.click', 'document.probe', 'document.extract', 'document.snapshot'].includes(request.operation);
     const channelContinuity = (() => { try { return channelOperation ? {origin: request.origin, path: new URL(request.href).pathname} : undefined; } catch { return undefined; } })();
     const continuity = providerContinuity ?? channelContinuity;
     const equivalentRead = (before: string, after: string): boolean => {
@@ -545,10 +545,6 @@ export function hotelDocumentCore(request: DocumentRequest, afterFocus: boolean,
                 state.actions.set(p.actionId, {fingerprint, result: {actionId: p.actionId, effect: 'performed', document: request.document}}); return {ok: true, result, handles};
             } catch { return fail('effect-unknown'); }
         }
-        if (request.operation === 'document.wait') {
-            const matched = p.state === 'absent' ? selected.length === 0 : p.state === 'enabled' ? selected.some(enabled) : selected.length > 0;
-            return {ok: true, result: {matched, complete: true, limit: null, signature: JSON.stringify(selected.map(n => [handleFor(n).id, rule.reads.includes('text') ? text(n) : null, enabled(n)]))}, handles};
-        }
         const result: {-readonly [K in keyof Results<'document.extract'>]: Results<'document.extract'>[K]} = {document: request.document, rows: [], visitedNodes: visited, complete: true, limit: null};
         for (const el of selected) {
             if (result.rows.length >= request.maxRows) { limit = 'rows'; break; }
@@ -583,9 +579,9 @@ export function hotelDocumentCore(request: DocumentRequest, afterFocus: boolean,
         return {ok: true, result, handles};
     } catch (error) {
         if (error === 'incomplete' && request.operation === 'dom.read') return {ok: true, handles: [], result: {document: request.document, rows: [], total: 0, visitedNodes: visited, complete: false, limit: limit ?? 'nodes'}};
-        if (error === 'incomplete' && ['document.probe', 'document.extract', 'document.snapshot', 'document.wait'].includes(request.operation)) {
+        if (error === 'incomplete' && ['document.probe', 'document.extract', 'document.snapshot'].includes(request.operation)) {
             const evidence = {complete: false, limit: limit ?? 'nodes'};
-            return {ok: true, handles: [], result: request.operation === 'document.wait' ? {matched: false, ...evidence, signature: ''} : request.operation === 'document.probe' ? {document: request.document, facts: [], visitedNodes: visited, ...evidence} : {document: request.document, rows: [], visitedNodes: visited, ...evidence}};
+            return {ok: true, handles: [], result: request.operation === 'document.probe' ? {document: request.document, facts: [], visitedNodes: visited, ...evidence} : {document: request.document, rows: [], visitedNodes: visited, ...evidence}};
         }
         return fail(typeof error === 'string' && ['timeout', 'unauthorized-origin', 'document-changed', 'stale-handle', 'node-replaced', 'guard-failed', 'unauthorized-action', 'buffer-exhausted', 'invalid-input', 'incomplete'].includes(error) ? error as ErrorCode : 'internal-error');
     }

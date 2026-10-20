@@ -158,7 +158,6 @@ test('deadlines never renew on nested cleanup or human progress; defaults remain
     assert.equal(c.resolveDeadline('public.click',100,10000,20000,0),null);
     assert.equal(c.resolveLimits(command('document.extract')).maxNodes,12000);
     assert.equal(c.resolveLimits(command('document.extract')).maxDomBytes,512*1024);
-    assert.equal(c.resolveLimits(command('document.wait')).pollMs,250);
     assert.equal(c.validateCommand(command('human.wait',{tab:handle('tab'),purpose:'price-rendering'}),context('human.wait')).ok,false);
     for (const durationMs of [899999,900000,900001]) assert.equal(c.validateCommand(command('human.wait',{tab:handle('tab'),purpose:'sign-in',durationMs}),context('human.wait')).ok,durationMs<=900000);
     assert.equal(c.bounds.ordinarySlots,8);assert.equal(c.bounds.reservedCredentialSlots,1);
