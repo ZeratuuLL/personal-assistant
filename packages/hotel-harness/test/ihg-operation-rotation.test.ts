@@ -64,13 +64,17 @@ async function rotating(t: TestContext, scenario: Scenario, hooks: Parameters<ty
 const offersReads = (calls: Call[]) => calls.filter(c => c.method === 'fetch.read' && c.params.endpoint === 'ihg.offers');
 const providerRequests = (pages: IhgFixtureOperation) => [pages.log.destinations.length, pages.log.redirects.length, pages.log.catalogs.length, pages.log.offers.length];
 
-test('without rotation the modeled budget reaches the live ceiling: 27 offers reads, then buffer-exhausted', async () => {
+// The live ceiling (27 reads) was observed with a 2 MiB offers allowance; all-rates keeps the contract's
+// 4 MiB allowance, so the same retained footprint exhausts one operation after 17 reads. Rotation every
+// 12 reads stays below that ceiling.
+test('without rotation the modeled budget exhausts: 17 offers reads at the 4 MiB allowance (live 27 at 2 MiB), then buffer-exhausted', async () => {
     const pages = new IhgFixtureOperation(large(31));
     try {
         const raw = await searchIhgPrices(pages, {source: 'ihg', profile: 'synthetic', action: 'search-prices-v2', query: {destination: 'Miami', checkIn: '2026-11-23', checkOut: '2026-11-25', adults: 2, currency: 'USD', payments: ['cash']}, maxDistanceKm: 48.28032, name: null, brand: null}, {pause: async () => {}, configWaitMs: 50, budgetMs: 500000});
-        assert.equal(raw.hotels.length, 27);
-        assert.deepEqual(raw.scanCoverage!.attempts, {attempted: 31, noVerifiedPrice: 0, failed: 4, stopReason: 'completed'});
-        assert.equal(pages.log.offers.length, 27, 'the four exhausted reads never reached the provider');
+        assert.equal(raw.hotels.length, 17);
+        assert.deepEqual(raw.scanCoverage!.attempts, {attempted: 31, noVerifiedPrice: 0, failed: 14, stopReason: 'completed'});
+        assert.equal(pages.log.offers.length, 17, 'the exhausted reads never reached the provider');
+        assert.ok(ihgOffersPerOperation < 17);
     } finally { pages.close(); }
 });
 
@@ -107,7 +111,7 @@ test('31 hotels with 1.5 MiB offers bodies are all priced across three operation
     assert.equal(stats.calls.at(-1)!.method, 'tab.retain');
     assert.equal(tabOf(stats.calls.at(-1)!), tabOf(home));
     assert.equal(ihgOffersPerOperation, 12);
-    assert.equal(ihgFetchBodyBytes.offers, 2 * 1024 * 1024);
+    assert.equal(ihgFetchBodyBytes.offers, 4 * 1024 * 1024);
 });
 
 const exhausting = (code: string, times: number) => {

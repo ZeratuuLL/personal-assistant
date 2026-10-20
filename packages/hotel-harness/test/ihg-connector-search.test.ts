@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {bounds, methods} from '../../browser-extension/src/hotel/connector/contract.js';
 import test from 'node:test';
-import {ihgProfilePriceResultMatchesRequest as ihgPriceResultMatchesRequest, type IhgProfilePriceRequest as IhgPriceRequest} from '../src/providers/ihg/protocol.js';
+import {ihgDefinitionListLimit, ihgProfilePriceResultMatchesRequest as ihgPriceResultMatchesRequest, type IhgProfilePriceRequest as IhgPriceRequest} from '../src/providers/ihg/protocol.js';
 import {HotelError} from '../src/errors.js';
 import {ConnectorError} from '../../browser-extension/src/hotel/connector/transport/wire.js';
 import {ihgErrorDisplay} from '../src/providers/ihg/errors.js';
@@ -306,6 +306,20 @@ test('a hotel whose currency is not USD is only that hotel failing, never a pric
     assert.equal(raw.hotels.length, 0);
     assert.deepEqual(raw.scanCoverage!.attempts, {attempted: 1, noVerifiedPrice: 0, failed: 1, stopReason: 'completed'});
 });
+test('malformed or over-limit fee definitions stop with their explicit value-free projection phase',async()=>{
+ const cases:[string,(hotel:any)=>void][]=[
+  ['offers-projection-fee-definitions-type',hotel=>{hotel.rateDetails.feeTaxDefinitions={};}],
+  ['offers-projection-fee-definitions-limit',hotel=>{hotel.rateDetails.feeTaxDefinitions=Array.from({length:ihgDefinitionListLimit+1},(_,id)=>({id}));}],
+ ];
+ for(const [phase,edit] of cases){
+  const payload=offersPayload({stay,code:'MIABC'});edit(payload.hotels[0]);
+  const {raw}=await run({offers:()=>payload});
+  assert.equal(raw.status,'site-changed',phase);assert.equal(raw.phase,phase);assert.equal(raw.hotels.length,0);
+  assert.deepEqual(ihgErrorDisplay('ihg-'+phase),['Stage: '+phase]);
+  const op=bound(new IhgFixtureOperation({offers:()=>payload}));
+  try{await assert.rejects(searchIhgConnector(op,hotelQuery(),{},fast),(error:unknown)=>error instanceof HotelError&&error.code==='SITE_CHANGED'&&error.step==='ihg-'+phase,phase);}finally{op.close();}
+ }
+});
 test('searchIhgConnector renders a HotelResult and maps failures to the 0.3 errors and steps', async () => {
     const ok = bound(new IhgFixtureOperation({}));
     try {
@@ -460,13 +474,13 @@ test('cash fee inclusion is downgraded when base plus not-included charges does 
     assert.equal(cash.feesIncluded, 'unverified');
     assert.equal(cash.charges[0]?.includedInStayTotal, 'unverified');
 });
-test('refundable cash with observed cancellation terms beats a cheaper refundable quote without terms', async () => {
+test('refundable cash rows with and without observed cancellation terms both survive', async () => {
     const payload = offersPayload({stay, code: 'MIABC'}), bare = structuredClone(payload.hotels[0].rateDetails.offers[0]);
     bare.ratePlanCode = 'BARE'; delete bare.policies.cancellationNoShow; bare.totalRate.amountAfterTax = '160'; bare.totalRate.average = {baseAmount: '70', basePlusExcludedFeesAmount: '80', amountAfterTax: '80'}; bare.totalRate.feeTaxSubTotals = [{otaCodeType: 'TAX', isIncludedInRate: true, amount: '10', feeTaxGroups: []}];
     payload.hotels[0].ratePlanDefinitions.push({code: 'BARE', name: 'Bare', isLoyaltyIdRequired: false}); payload.hotels[0].rateDetails.offers.unshift(bare);
-    assert.equal((await one(payload)).hotel.offers.find(o => o.payment === 'cash' && o.cancellation.refundable)?.rateCode, 'FLEX');
+    assert.deepEqual((await one(payload)).hotel.offers.filter(o => o.payment === 'cash' && o.cancellation.refundable).map(o=>o.rateCode), ['BARE','FLEX']);
 });
-test('pure points prefer a valid refundable reward rate, and an invalid refundable rate never masks a valid non-refundable one', async () => {
+test('all valid pure-points reward rows survive while an invalid row never masks a valid one', async () => {
     const build = (order: string[], invalidRefundable = false) => {
         const payload = offersPayload({stay, code: 'MIABC', rewards: true}), hotel = payload.hotels[0], base = hotel.rateDetails.offers[1];
         delete base.rewardNights.pointsCash;
@@ -477,15 +491,14 @@ test('pure points prefer a valid refundable reward rate, and an invalid refundab
         return payload;
     };
     for (const order of [['NRWD', 'IVANI'], ['IVANI', 'NRWD']]) {
-        const points = (await one(build(order), withRewards)).hotel.offers.find(o => o.payment === 'points');
-        assert.equal(points?.rateCode, 'IVANI');
-        assert.equal(points?.cancellation.refundable, true);
-        assert.equal(points?.points?.amount, 41000);
+        const points = (await one(build(order), withRewards)).hotel.offers.filter(o => o.payment === 'points');
+        assert.deepEqual(points.map(offer=>offer.rateCode),order);
+        assert.deepEqual(new Set(points.map(offer=>offer.points?.amount)),new Set([40000,41000]));
     }
-    const points = (await one(build(['IVANI', 'NRWD'], true), withRewards)).hotel.offers.find(o => o.payment === 'points');
-    assert.equal(points?.rateCode, 'NRWD');
-    assert.equal(points?.cancellation.refundable, false);
-    assert.equal(points?.points?.amount, 40000);
+    const points = (await one(build(['IVANI', 'NRWD'], true), withRewards)).hotel.offers.filter(o => o.payment === 'points');
+    assert.deepEqual(points.map(offer=>offer.rateCode),['NRWD']);
+    assert.equal(points[0]?.cancellation.refundable,false);
+    assert.equal(points[0]?.points?.amount,40000);
 });
 test('multi-property projection normalizes and ranks every returned hotel and aggregates partial failures', async () => {
     const hotels = Array.from({length: 27}, (_, i) => ({code: 'H' + String(i).padStart(4, '0'), km: 27 - i, name: 'Holiday Inn Synthetic ' + i}));

@@ -42,10 +42,11 @@ atomic writes shared with the credential worker; IHG/Marriott `state.ts` adapter
 and `browser-connection.ts` supply paths and harness errors. See [saved state](../../docs/device-local-state.md#hotel-state-contract).
 
 Normalizers return `HotelPriceEvidence`: required offers, per-hotel and aggregate
-payment coverage, and scan coverage. IHG projects every successfully priced native
-hotel directly into canonical offers; one room-selection accumulator per hotel
-preserves rate preferences and mixed-payment failures, while native reward
-arithmetic is checked before publication. Its coverage keeps catalog, name/brand
+payment coverage, and scan coverage. IHG projects every usable non-confidential
+room/rate row directly into a distinct canonical offer, including packages and
+ancillary product uses; it never combines room and plan lists into invented rates.
+Plan fields supply the public/member and flexible/advance/package rate type, while
+native reward arithmetic is checked before publication. Its coverage keeps catalog, name/brand
 matching, within-boundary, distance-unknown, selected, attempted, priced,
 no-verified-price, failed and unattempted counts. A provider response with no
 verified price is not described as an execution failure. Unknown-distance hotels
@@ -72,6 +73,11 @@ operation runs the same checks locally before publishing an authenticated result
 rules belong to `providers/marriott/evidence.ts`; provider normalizers retain their
 native arithmetic and scope checks. Shared filtering and rendering consume offers
 only and preserve unknown fees, cancellation evidence and bounded coverage.
+Default text shows the cheapest eligible quote per requested payment for each
+displayed hotel. JSON retains every eligible IHG quote in each displayed hotel and
+reports how many matching hotels were omitted by its hotel projection; its
+`roomRateGroups` map each room to the retained native rate identities. Supplying
+`--room-limit` requests detailed text, grouped as room then returned rates.
 
 ## Marriott boundary
 

@@ -75,12 +75,13 @@ test('display limits keep the cheapest eligible cash room visible after points-b
  const competing=hotel();competing.code='OTHER';competing.distanceKm=1;
  const result=resultWithOffers(query,[competing,property]),before=structuredClone(result);
  for(const roomLimit of [1,3]){
-  const projected=hotelJSON(result,{limit:1,roomLimit});
+ const projected=hotelJSON(result,{limit:1,roomLimit});
   assert.equal(projected.hotels[0]?.code,property.code);
   const offers=projected.hotels[0]!.offers!;
   assert.ok(offers.every(offer=>property.offers!.includes(offer)),'projection returns original quoted alternatives without synthesizing a combination');
   assert.equal(offers[0]?.cash?.total,200);assert.equal(offers[0]?.rooms[0]?.code,'CHEAP');
   assert.deepEqual(offers.filter(offer=>offer.rooms[0]?.code==='CHEAP').map(offer=>offer.cancellation.refundable),[false,true]);
+  assert.equal(offers.length,property.offers.length,'IHG JSON retains every eligible quote for the displayed hotel');
   assert.match(renderHotels(result,{limit:1,roomLimit}),/Cash winner \| cash \| USD 200.00 total/);
   assert.match(renderComparison(comparisonWithResult(result,{limit:1,roomLimit})),/Cash winner \| cash \| USD 200.00 total/);
  }
@@ -92,7 +93,7 @@ test('points-only room display selects the lowest eligible native-program award 
  const criteria:SearchCriteria={roomLimit:1,budgets:{points:{program:'IHG One Rewards',max:50000}}};
  const result=resultWithOffers(q,[property],criteria),before=structuredClone(result);
  const projected=hotelJSON(result,criteria),offers=projected.hotels[0]!.offers!;
- assert.equal(offers.length,1);assert.equal(offers[0]?.rooms[0]?.code,'POINTS2');assert.equal(offers[0]?.points?.amount,10000);
+ assert.equal(offers.length,2);assert.equal(offers[0]?.rooms[0]?.code,'POINTS2');assert.equal(offers[0]?.points?.amount,10000);assert.equal(offers[1]?.points?.amount,40000);
  assert.match(renderHotels(result,criteria),/Award 2 \| points \| 10,000 IHG One Rewards points/);
  assert.doesNotMatch(renderHotels(result,criteria),/Award 0|Award 1|cash \|/);
  assert.match(renderComparison(comparisonWithResult(result,criteria)),/Award 2 \| points \| 10,000 IHG One Rewards points/);
@@ -103,7 +104,7 @@ test('budget-excluded rates cannot choose a room or leak back through its refund
  property.offers=[...roomOffers('UNDER','Below budget',60,50),...roomOffers('WIN','Eligible advance',250,150),...roomOffers('OTHER','Other eligible',200,190)];
  const criteria:SearchCriteria={roomLimit:1,budgets:{cash:{min:100,max:200}}},result=resultWithOffers(q,[property],criteria),before=structuredClone(result);
  const offers=hotelJSON(result,criteria).hotels[0]!.offers!;
- assert.equal(offers.length,1);assert.equal(offers[0]?.rooms[0]?.code,'WIN');assert.equal(offers[0]?.cash?.total,150);assert.equal(offers[0]?.cancellation.refundable,false);
+ assert.equal(offers.length,3);assert.equal(offers[0]?.rooms[0]?.code,'WIN');assert.equal(offers[0]?.cash?.total,150);assert.equal(offers[0]?.cancellation.refundable,false);
  for(const text of [renderHotels(result,criteria),renderComparison(comparisonWithResult(result,criteria))]){
   assert.match(text,/Eligible advance \| cash \| USD 150.00/);assert.doesNotMatch(text,/Below budget|Other eligible|USD 250.00|\| cash_points \|/);
  }
@@ -195,4 +196,15 @@ test('display projection preserves brand-name presort when price, distance and r
   assert.ok(text.indexOf('Alpha Example hotel')<text.indexOf('Zulu Example hotel'));
  }
  assert.deepEqual(result,before);
+});
+
+test('non-IHG room counts include returned rooms excluded by budget eligibility',()=>{
+ for(const source of ['hilton','marriott'] as const){
+  const q:HotelQuery={...query,source,payments:['cash']},property=hotel();
+  property.offers=[...roomOffers('ELIGIBLE','Eligible room',180,150).filter(offer=>offer.payment==='cash'),...roomOffers('OVER','Over-budget room',600,550).filter(offer=>offer.payment==='cash')];
+  const criteria:SearchCriteria={roomLimit:1,budgets:{cash:{max:200}}},result=resultWithOffers(q,[property],criteria);
+  const projected=hotelJSON(result,criteria).hotels[0]!;
+  assert.equal(projected.totalRoomTypesReturned,2,source);
+  assert.ok(projected.offers.every(offer=>offer.rooms[0]?.code==='ELIGIBLE'),source);
+ }
 });

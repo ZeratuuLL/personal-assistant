@@ -87,13 +87,13 @@ test('the default summary shows the cheapest rate per payment; --all-rates lists
     assert.deepEqual(summary.offers.map(o => [o.payment, o.rooms[0]!.code, o.rateCode]), [['cash', 'Q2', 'ADV'], ['points', 'K1', 'AWARD'], ['cash_points', 'K1', 'AWARD']]);
     assert.equal(summary.totalOffersReturned, 10);
     const text = renderHotels(result, {});
-    assert.match(text, /7 more rate\(s\) across 2 room type\(s\); --all-rates lists every room type and rate\./);
+    assert.match(text, /Showing the cheapest eligible quote per requested payment \(3 of 10 eligible quotes across 2 room type\(s\)\); --all-rates lists every room type and rate\./);
     assert.match(text, /Rate type: retail\. Stay amount verified with Hilton's payment-totals read/);
     const all = renderHotels(result, {allRates: true});
     assert.equal(hotelJSON(result, {allRates: true}).hotels[0]!.offers.length, 10);
-    assert.match(all, /\n {2}One King Bed: 5 rate\(s\)\n {4}One King Bed \| cash \| USD 660\.00/);
-    assert.match(all, /\n {2}Two Queen Beds: 5 rate\(s\)\n/);
-    assert.match(all, /Two Queen Beds \| cash \| USD 170\.00 per room\/night, from; final stay total unverified \| refundable \| AAA rate\n {6}Rate type: special\. Amount as listed in Hilton's room list \(per room per night, before taxes, as the verified rate's pre-tax stay amount showed\); taxes and fees per listed fields: none listed; total not verified\. Cancellation deadline not listed\./);
+    assert.match(all, /\n {2}Room: One King Bed\n {4}Rates:\n {6}One King Bed \| cash \| USD 660\.00/);
+    assert.match(all, /\n {2}Room: Two Queen Beds\n {4}Rates:\n/);
+    assert.match(all, /Two Queen Beds \| cash \| USD 170\.00 per room\/night, from; final stay total unverified \| refundable \| AAA rate\n {8}Rate type: special\. Amount as listed in Hilton's room list \(per room per night, before taxes, as the verified rate's pre-tax stay amount showed\); taxes and fees per listed fields: none listed; total not verified\. Cancellation deadline not listed\./);
     assert.match(all, /Two Queen Beds \| points \| 35,000 Hilton Honors points/);
     assert.doesNotMatch(all, /Corporate rate/);
 });

@@ -2,7 +2,7 @@ import { hiltonCatalogContinuityReasons,hiltonCatalogFailureReasons,hiltonCatalo
 import { pricePhases } from '../../browser-extension/src/hotel/providers/hilton/protocol.js';
 import { HotelError } from './errors.js';
 import { connectorStepLines,validConnectorStep,withConnectorStep } from './connector/diagnostics.js';
-import { budgetUnverifiedLine,renderOffers } from './offers.js';
+import { budgetUnverifiedLine } from './offers.js';
 import { hiltonAccountErrorDisplay } from './providers/hilton/account-errors.js';
 import { ihgErrorDisplay } from './providers/ihg/errors.js';
 import { marriottErrorDisplay } from './providers/marriott/errors.js';
@@ -10,6 +10,7 @@ import { hotelProvider } from './providers/index.js';
 import { hiltonPricingStep } from './providers/hilton/connector-search.js';
 import { comparisonTargets,expandStays,occupancyLabel,validateCriteria,validateQuery } from './request.js';
 import { hotelJSON,hotelQuoteCapture,renderScanCoverage,searchHotels } from './search.js';
+import {projectedHotels,renderHotelOffers} from './hotel-display.js';
 import type { HotelQuery,HotelResult,PaymentKind,SearchCriteria,StaySelection } from './types.js';
 import { offerEvidenceHooks } from './provider-definitions.js';
 import { distanceScanPolicies } from './sources.js';
@@ -82,8 +83,9 @@ export async function compareHotels(request:HotelComparisonRequest,options:{head
  const distanceScope=request.criteria?.maxDistanceKm!==undefined?` Distance boundary: ${request.criteria.maxDistanceKm} km applies independently to ${distanceProviders.join(', ')} provider-reported straight-line distance from each resolved destination.`:defaults.length===1?` ${distanceProviders.join(', ')} use a default ${defaults[0]} km (30 mi) boundary against each provider's own reported straight-line distance.`:` Default distance boundaries apply independently: ${request.targets.map(target=>`${target.source} ${distanceScanPolicies[target.source].defaultMaxDistanceKm} km`).join(', ')}.`;
  return {version:1,capturedAt:new Date().toISOString(),request,plannedStays,attemptedStays:[...attempted.values()],outcomes,coverage:`Planned ${plannedStays.length} exact stay(s) across ${request.targets.length} provider(s); attempted ${outcomes.filter(outcome=>outcome.status==='success'||outcome.status==='error').length} provider/stay operations. ${outcomes.filter(outcome=>outcome.status==='not-run').length} operations were not run after a terminal provider failure; no dates were sampled. Payment coverage: ${paymentSummary}. Prices cover only each provider's priced set; errors do not establish no availability. Points remain in their own loyalty program units.${distanceScope}`};
 }
-export function comparisonJSON(result:HotelComparisonResult){return {...result,outcomes:result.outcomes.map(outcome=>outcome.status==='success'?{...outcome,result:hotelJSON(outcome.result,result.request.criteria)}:outcome)};}
-export function renderComparison(result:HotelComparisonResult):string {
+export function comparisonJSON(result:HotelComparisonResult,display:{allRates?:boolean}={}){return {...result,outcomes:result.outcomes.map(outcome=>outcome.status==='success'?{...outcome,result:hotelJSON(outcome.result,{...result.request.criteria,allRates:display.allRates})}:outcome)};}
+/** `display.allRates` (`--all-rates`) lists room type → rates for every source; the default is the cheapest per payment. */
+export function renderComparison(result:HotelComparisonResult,display:{allRates?:boolean}={}):string {
  const lines=[`${result.request.destination} | ${occupancyLabel(result.request.occupancy)} | ${result.request.currency}`,result.coverage];
  for(const outcome of result.outcomes){
   lines.push(`\n${outcome.query.source}/${outcome.query.profile} | ${outcome.query.checkIn} → ${outcome.query.checkOut}`);
@@ -119,14 +121,14 @@ export function renderComparison(result:HotelComparisonResult):string {
   lines.push(...found.notes.map(note=>`${note.code}: ${note.detail}`));
   if(found.resolvedDestination)lines.push(`Matched location: ${found.resolvedDestination}`);
   lines.push(Object.entries(found.paymentCoverage).map(([kind,coverage])=>`${kind}: ${coverage.status}${coverage.detail?' ('+coverage.detail+')':''}`).join('; '));
-  const projected=hotelJSON(found,result.request.criteria);
-  for(const hotel of projected.hotels){
+  const projected=projectedHotels(found,{...result.request.criteria,allRates:display.allRates});
+  for(const hotel of projected){
    lines.push(`  ${hotel.brand} ${hotel.name} | ${hotelQuoteCapture(hotel,found.cached)}`);
-   lines.push(...renderOffers(hotel.offers,'    ',offerEvidenceHooks[found.query.source].present));
+   lines.push(...renderHotelOffers(hotel,found.query.source,'    ',display.allRates));
    if(['marriott'].includes(found.query.source)&&hotel.roomsCoverage)lines.push('    '+hotel.roomsCoverage);
    if(hotel.roomLink)lines.push('    '+(['marriott'].includes(found.query.source)?'Reference: ':'')+hotel.roomLink);
   }
-  if(!projected.hotels.length)lines.push('No verified offers meet the criteria within the priced set.');
+  if(!projected.length)lines.push('No verified offers meet the criteria within the priced set.');
   const budgetUnverified=scanBudgetUnverified(scan,found.hotels,found.criteria);if(budgetUnverified)lines.push(budgetUnverifiedLine(budgetUnverified));
   for(const hotel of found.hotels.filter(hotel=>hotel.roomsError))lines.push(`Partial failure: ${hotel.name}: ${hotel.roomsError}`);
  }

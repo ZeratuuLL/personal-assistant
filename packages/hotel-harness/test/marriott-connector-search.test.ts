@@ -234,7 +234,7 @@ test('live 2026-10-19: a re-rendered RateCardV2 card is re-acquired by room name
     assert.deepEqual(offer.cancellation, {});
     assert.deepEqual(offer.providerEvidence, {kind: 'room-card-total', quote: 'rate', totalLabel: 'Total Per Room', taxes: 'taxes-unverified', feeLabel: 'Includes 30 USD Destination Fee', audienceLabel: 'Member Rate'});
     assert.match(result.hotels[0]!.roomsCoverage!, /2 rate\(s\) with displayed stay totals.*not proven checked, so taxes and fees may be excluded.*Includes 30 USD Destination Fee.*2 other rate plan\(s\)/);
-    assert.match(renderHotels(authenticatedFixture(result), {}), /USD 695\.00/);
+    assert.match(renderHotels(authenticatedFixture(result), {allRates: true}), /USD 695\.00/);
 });
 test('live 2026-10-19: rates that never render fall back to the card\'s own from-price stay total', async t => {
     const {result} = await run(t, v2Site({slides: null}), cash);
@@ -332,7 +332,7 @@ test('live room page: each normalized rate\'s Rate Details dialog gives its canc
     assert.deepEqual(flexible!.cancellation, flexibleCancellation);
     assert.deepEqual(semi!.cancellation, {refundable: true, description: 'Cancel for no charge before 20 November, 2026.', deadline: '2026-11-20'});
     assert.match(result.hotels[0]!.roomsCoverage!, /2 with a displayed free-cancellation deadline/);
-    assert.match(renderHotels(authenticatedFixture(result), {}), /USD 799\.00 total with taxes\/fees \| refundable \| Flexible Rate \| cancel before 2026-11-21 23:59 hotel time/);
+    assert.match(renderHotels(authenticatedFixture(result), {allRates: true}), /USD 799\.00 total with taxes\/fees \| refundable \| Flexible Rate \| cancel before 2026-11-21 23:59 hotel time/);
 });
 test('live room page: points come from the site\'s own Use Points/Awards switch (Edit, checkbox, Update) after the cash rates', async t => {
     const {router, state} = modeSite({taxes: 'react'});

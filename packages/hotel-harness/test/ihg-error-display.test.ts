@@ -15,8 +15,8 @@ test('IHG finite error display accepts protocol combinations without guessing pr
  }
 });
 test('IHG display names each separated offers projection gate without response values',()=>{
- const gates=['currency-absent','currency-unsupported',...['products','rate-plans','offers'].flatMap(list=>['absent','type','limit'].map(kind=>list+'-'+kind))].map(gate=>'offers-projection-'+gate);
- assert.equal(gates.length,11);
+ const gates=['currency-absent','currency-unsupported','fee-definitions-type','fee-definitions-limit',...['products','rate-plans','offers'].flatMap(list=>['absent','type','limit'].map(kind=>list+'-'+kind)),'result-limit'].map(gate=>'offers-projection-'+gate);
+ assert.equal(gates.length,14);
  for(const phase of gates){
   assert.ok((ihgPricePhases as readonly string[]).includes(phase),phase);
   assert.deepEqual(ihgErrorDisplay('ihg-'+phase),['Stage: '+phase]);
