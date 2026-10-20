@@ -5,7 +5,7 @@ import { ihgAccount,ihgCapabilities,ihgMethods } from './account.js';
 import { IhgAccountDriver } from './connector-account.js';
 import { IhgAnchorStore } from './connector-anchor.js';
 import { searchIhgConnector } from './connector-search.js';
-import { validateIhgEvidence } from './normalize.js';
+import { ihgSessionEndedResult,validateIhgEvidence } from './normalize.js';
 
 import { assertIhgQuerySupported,validateIhgOrdinarySearch } from './search.js';
 
@@ -17,7 +17,9 @@ export async function searchIhg(query:HotelQuery,criteria:SearchCriteria&{signal
  try{
   return await runWork<HotelResult>({source:'ihg',profile:query.profile,action:'search',methods:ihgMethods,capabilities:ihgCapabilities,driver:directory=>new IhgAccountDriver({anchors:new IhgAnchorStore(directory)}),signal,onHumanLogin,seams:connector,invocation},
    // Rotation: the proved account tab carries the search across operations (connector-search.ts).
-   (operation,parts)=>searchIhgConnector(operation,query,search,parts.reopen?{rotation:{driver:parts.driver as IhgAccountDriver,reopen:parts.reopen}}:{}));
+   (operation,parts)=>searchIhgConnector(operation,query,search,parts.reopen?{rotation:{driver:parts.driver as IhgAccountDriver,reopen:parts.reopen}}:{}),
+   // A signed-out final proof after an authenticated scan keeps the hotels priced in that session.
+   ihgSessionEndedResult);
  }finally{dispose();}
 }
 

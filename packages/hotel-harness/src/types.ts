@@ -73,9 +73,10 @@ export interface HotelPriceEvidence {
     paymentCoverage: PaymentCoverage;
 }
 export type AccountProvenance = HotelAccountProvenance | {
-    /** A fresh in-operation session proof, or a historical capture of this profile (Hilton
-     * cache) that is not session evidence. */
-    method: 'in-operation-session-proof' | 'profile-historical-capture';
+    /** A fresh in-operation session proof, a session proved before retrieval whose final proof
+     * found it signed out (IHG partial), or a historical capture of this profile (Hilton cache)
+     * that is not session evidence. */
+    method: 'in-operation-session-proof' | 'session-proof-before-loss' | 'profile-historical-capture';
     source: 'ihg' | 'hilton';
     profile: string;
     capturedAt: string;

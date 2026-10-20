@@ -117,6 +117,8 @@ export class IhgFixtureOperation implements IhgAccountOperation {
     humanShown = 0;
     /** The user finishes signing in (the next account read sees the session). */
     signInNow() { this.signedIn = true; }
+    /** The site ends the session (the next account read sees it signed out). */
+    signOutNow() { this.signedIn = false; }
     private readonly tabs = new Map<string, TabEntry>();
     private readonly byDocument = new Map<string, Fixture>();
     private readonly all: Fixture[] = [];

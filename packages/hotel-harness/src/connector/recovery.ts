@@ -280,10 +280,10 @@ export class HotelRecoveryPolicy {
         if (proof.status === 'authenticated') return proof;
         return this.human(salt, proof.status === 'human-required' && proof.code === 'VERIFICATION_REQUIRED' ? 'VERIFICATION_REQUIRED' : 'LOGIN_UNCONFIRMED');
     }
-    /** `sessionLost` marks a work value that already reports its session ending mid-work (kept
-     * partial results, nothing claimed after the loss): a signed-out final proof then confirms
-     * that outcome instead of discarding it. */
-    async run<T>(work: (operation: LocalHotelOperation) => Promise<T>, sessionLost?: (value: T) => boolean): Promise<T> {
+    /** `sessionLost` decides a signed-out final proof after authenticated work: it returns the value
+     * to publish (a partial result that reports the session ending, nothing claimed after the
+     * loss) or undefined to discard the work. No sign-in is retried inside the same work. */
+    async run<T>(work: (operation: LocalHotelOperation) => Promise<T>, sessionLost?: (value: T) => T | undefined): Promise<T> {
         if (this.used) throw new ConnectorError('effect-unknown');
         this.used = true;
         this.invocation.assertOpen();
@@ -310,12 +310,13 @@ export class HotelRecoveryPolicy {
         const value = await this.operation.outsideLocks(() => work(this.operation));
         // The final session may belong to another member than the first: only a signed-in
         // session is required before publishing.
-        await latched(async () => {
+        return latched(async () => {
             const proof = await this.prove(salt, 'final-proof');
-            if (proof.status === 'signed-out' && sessionLost?.(value)) return;
+            const kept = proof.status === 'signed-out' ? sessionLost?.(value) : undefined;
+            if (kept !== undefined) return kept;
             this.authenticated(proof);
             await this.operation.outsideLocks(() => this.driver.settle(this.operation));
+            return value;
         });
-        return value;
     }
 }

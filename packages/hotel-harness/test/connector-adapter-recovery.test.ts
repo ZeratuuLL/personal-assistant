@@ -11,6 +11,7 @@ import type {CredentialRecovery} from '../src/connector/recovery.js';
 import {HotelError} from '../src/errors.js';
 import {searchHilton} from '../src/providers/hilton/adapter.js';
 import {searchIhg} from '../src/providers/ihg/adapter.js';
+import {renderHotels} from '../src/search.js';
 import {searchMarriott} from '../src/providers/marriott/search.js';
 import {searchMarriottThroughConnector} from '../src/providers/marriott/connector-search.js';
 import {runWork, type ConnectorSeams} from '../src/providers/connector-run.js';
@@ -135,6 +136,24 @@ test('IHG: unavailable saved credentials enter the human fallback', async t => {
     h.pages.onHuman = async () => h.pages.signInNow();
     await searchIhg(ihgQuery, {connector: {assertWorker: noGate, sessions: h.f.sessions, connect: h.client.connect, credentials: unavailable()}});
     assert.equal(h.pages.humanShown, 1); assert.equal(h.client.stats.admissions, 2);
+});
+
+test('IHG: a session found signed out at the final proof keeps the hotels priced while signed in, with no sign-in retry', async t => {
+    // Live (2026-10-20): initial proof authenticated, a 128 s scan priced hotels, final proof signed-out (saved-eligible).
+    const f = await localFixture(t, 'ihg');
+    const pages = new IhgFixtureOperation({account: 'signed-in', offers: () => { pages.signOutNow(); return undefined; }});
+    t.after(() => pages.close());
+    const client = ownedConnect((method, params, options) => pages.call(method, params, options), () => pages.beginOperation());
+    const result = await searchIhg(ihgQuery, {onHumanLogin: () => assert.fail('no human sign-in inside the same search'), connector: {assertWorker: noGate, sessions: f.sessions, connect: client.connect, credentials: async () => assert.fail('no sign-in inside the same search')}});
+    assert.equal(client.stats.admissions, 1, 'no second execution');
+    assert.ok(pages.log.offers.length >= 1 && result.hotels.length >= 1, 'priced hotels are kept');
+    assert.ok(result.hotels.every(hotel => hotel.offers.some(offer => offer.payment === 'cash' && offer.cash?.amount !== undefined)));
+    assert.equal(result.cached, false);
+    assert.equal(result.accountContext, 'session-verified');
+    assert.equal(result.accountProvenance.method, 'session-proof-before-loss');
+    const note = result.notes.find(row => row.code === 'ihg-session-ended');
+    assert.ok(note && /after retrieval/.test(note.detail) && /eligibility at booking is unverified/.test(note.detail));
+    assert.match(renderHotels(result, {}), /session verified before retrieval; signed out at the final check/);
 });
 
 // ---- Marriott -------------------------------------------------------------------------------------

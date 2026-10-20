@@ -45,7 +45,7 @@ export async function searchHilton(query:HotelQuery,criteria:SearchCriteria&{ref
     const value=await searchHiltonConnector(operation,query,search,{cacheDirectory:staging,refresh:true,diagnostic:work={}});
     published=()=>{const entry=readHiltonCache(staging,key,request);if(entry)writeHiltonCache(parts.directory,key,entry);};
     return value;
-   },value=>value.scan.attempts.stopReason==='session-lost');
+   },value=>value.scan.attempts.stopReason==='session-lost'?value:undefined);
   published?.();
   return result;
  }catch(error){throw labelHiltonAccountError(labelHiltonStop(error,work?.stopped),driver?.trace);}
