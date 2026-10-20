@@ -4,7 +4,7 @@ import { HotelError } from '../../errors.js';
 import { aggregatePaymentCoverage, validateOffer } from '../../offers.js';
 import type { FeeInformation, HotelOffer, HotelOption, HotelPriceEvidence, HotelQuery, PaymentCoverage, SearchCriteria } from '../../types.js';
 import { retainedCriteria } from '../../request.js';
-import { validateMixedOption, validateRewardPoints } from './quotes.js';
+import { mixedTerms, validateMixedOption, validateRewardPoints } from './quotes.js';
 import { distanceScanProjection, scanUnattempted } from '../../distance-scan.js';
 
 // Only selection state lives between native evidence and canonical offers. There
@@ -82,7 +82,7 @@ export function normalizeIhgHotel(query: HotelQuery, result: IhgPriceResult, cri
         grouped.set(room.code, room);
         if (!mixedRequested) continue;
         const block = reward.pointsCash;
-        if (!block || !block.invalid && Array.isArray(block.options) && block.options.length === 0) {
+        if (!block || !block.invalid && Array.isArray(block.options) && block.options.length === 0 && block.invalidOptions === 0) {
             room.mixedUncertain = true;
             room.mixedCoverage = { status: room.mixedAvailable ? 'available' : 'unverified', detail: 'Mixed-payment availability is unverified for at least one returned reward rate; pure-points availability does not establish Points & Cash availability.' };
             continue;
@@ -91,10 +91,15 @@ export function normalizeIhgHotel(query: HotelQuery, result: IhgPriceResult, cri
             mixedError(room, 'mixed-options');
             continue;
         }
-        for (const [optionIndex, option] of block.options.entries()) {
+        if (!mixedTerms(block.nonRefundable) || !mixedTerms(reward.cancellation)) {
+            mixedError(room, 'mixed-terms');
+            continue;
+        }
+        for (let index = 0; index < block.invalidOptions; index++) mixedError(room, 'mixed-option');
+        for (const option of block.options) {
             try {
                 validateMixedOption(option, reward, query, feeInformation);
-                const offer: HotelOffer = { ...common(room, reward), id: JSON.stringify([native.code, 'cash_points', reward.sourceOfferIndex, optionIndex, option.depositId]), payment: 'cash_points', productLabel: `${reward.rateType} Points + Cash`,
+                const offer: HotelOffer = { ...common(room, reward), id: JSON.stringify([native.code, 'cash_points', reward.sourceOfferIndex, option.sourceOptionIndex, option.depositId]), payment: 'cash_points', productLabel: `${reward.rateType} Points + Cash`,
                     cancellation: { description: reward.cancellation!, deadline: reward.cancellationDeadline ?? undefined },
                     points: { program: loyaltyPrograms.ihg, amount: option.totalPoints }, cash: { ...rewardCash(), amount: option.totalCash },
                     mixed: { mechanism: 'Purchase IHG One Rewards points for a Reward Night', cashRefundRules: block.nonRefundable!, pointsRefundRules: reward.cancellation!, splitCoverage: 'one-of-multiple',

@@ -71,22 +71,22 @@ test('missing or empty mixed blocks stay unverified even when pure points were c
 test('malformed mixed options discard only invalid splits when the remaining native splits are usable', async () => {
     const options = (payload: any) => reward(payload).rewardNights.pointsCash.options;
     const edits: {edit:(payload:any)=>void;mixed:number;failures?:number}[] = [
-        {edit:p => { options(p)[0].daily[0].stayDate = '2026-11-24'; },mixed:0,failures:1},
+        {edit:p => { options(p)[0].daily[0].stayDate = '2026-11-24'; },mixed:5,failures:1},
         {edit:p => { options(p)[0].daily[0].points++; },mixed:5,failures:1},
-        {edit:p => { options(p)[0].daily[0].points = -1; },mixed:0,failures:1},
+        {edit:p => { options(p)[0].daily[0].points = -1; },mixed:5,failures:1},
         {edit:p => { options(p)[0].averageDailyPoints = 1; },mixed:5,failures:1},
-        {edit:p => { options(p)[0].totalPoints = 37000.5; },mixed:0,failures:1},
-        {edit:p => { options(p)[0].currency = 'EUR'; },mixed:0,failures:1},
-        {edit:p => { options(p)[0].totalCash = -1; },mixed:0,failures:1},
+        {edit:p => { options(p)[0].totalPoints = 37000.5; },mixed:5,failures:1},
+        {edit:p => { options(p)[0].currency = 'EUR'; },mixed:5,failures:1},
+        {edit:p => { options(p)[0].totalCash = -1; },mixed:5,failures:1},
         {edit:p => { options(p)[0].averageDailyCash = 20; },mixed:5,failures:1},
         {edit:p => { options(p)[0].totalPointsPurchased = 1; },mixed:5,failures:1},
         {edit:p => { options(p)[0].totalPointsRedeemed = 41001; },mixed:5,failures:1},
-        {edit:p => { options(p)[0].consent = ''; },mixed:0,failures:1},
-        {edit:p => { options(p)[0].consent = 'I authorize a charge. '.repeat(400); },mixed:0,failures:1},
-        {edit:p => { delete reward(p).rewardNights.pointsCash.nonRefundable; },mixed:0,failures:6},
-        {edit:p => { reward(p).policies.cancellationNoShow.description = ''; },mixed:0,failures:6},
-        {edit:p => { options(p)[0].depositId = 'x'.repeat(129); },mixed:0,failures:1},
-        {edit:p => { delete options(p)[0].depositId; },mixed:0,failures:1},
+        {edit:p => { options(p)[0].consent = ''; },mixed:5,failures:1},
+        {edit:p => { options(p)[0].consent = 'I authorize a charge. '.repeat(400); },mixed:5,failures:1},
+        {edit:p => { delete reward(p).rewardNights.pointsCash.nonRefundable; },mixed:0,failures:1},
+        {edit:p => { reward(p).policies.cancellationNoShow.description = ''; },mixed:0,failures:1},
+        {edit:p => { options(p)[0].depositId = 'x'.repeat(129); },mixed:5,failures:1},
+        {edit:p => { delete options(p)[0].depositId; },mixed:5,failures:1},
         {edit:p => { options(p)[1].depositId = options(p)[0].depositId; },mixed:6},
         {edit:p => { reward(p).rewardNights.pointsCash.options = 'not-an-array'; },mixed:0,failures:1},
     ];
@@ -98,6 +98,7 @@ test('malformed mixed options discard only invalid splits when the remaining nat
         assert.equal(hotel.paymentCoverage.cash_points.failureCount, expectation.failures, 'edit ' + index);
         assert.equal(hotel.offers.find(o => o.payment === 'cash')?.cash?.total, 240, 'edit ' + index);
         assert.equal(hotel.offers.find(o => o.payment === 'points')?.points?.amount, 41000, 'edit ' + index);
+        if (expectation.mixed === 5) assert.deepEqual(hotel.offers.filter(o=>o.payment==='cash_points').map(o=>JSON.parse(o.id)[3]),[1,2,3,4,5],'source option identities survive edit '+index);
         if (expectation.failures) assert.match(hotel.paymentCoverage.cash_points.detail ?? '', /could not be verified/);
     }
 });

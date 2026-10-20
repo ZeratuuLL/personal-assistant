@@ -74,7 +74,13 @@ export function projectIhgOffers(tree: unknown, query: IhgPriceQuery, property: 
                 return value;
             return null;
         };
-        const rateDetails = data(hotel, 'rateDetails'), definitions = list(data(rateDetails, 'feeTaxDefinitions'), ihgDefinitionListLimit) ?? [];
+        const rateDetails = data(hotel, 'rateDetails'), rawDefinitions = data(rateDetails, 'feeTaxDefinitions');
+        let definitions: unknown[] = [];
+        if (rawDefinitions !== undefined) {
+            if (!Array.isArray(rawDefinitions)) { progress = 'offers-projection-fee-definitions-type'; return fail('site-changed'); }
+            if (rawDefinitions.length > ihgDefinitionListLimit) { progress = 'offers-projection-fee-definitions-limit'; return fail('site-changed'); }
+            definitions = rawDefinitions;
+        }
         const products = gate(data(hotel, 'productDefinitions'), ihgDefinitionListLimit, 'offers-projection-products-absent', 'offers-projection-products-type', 'offers-projection-products-limit');
         if (!products)
             return fail('site-changed');
@@ -266,7 +272,7 @@ export function projectIhgOffers(tree: unknown, query: IhgPriceQuery, property: 
             const mixed = (block: unknown): Mixed | null => {
                 if (block === undefined || block === null)
                     return null;
-                const invalid = (reason: string): Mixed => { reasons.add(reason); return { nonRefundable: null, options: [], invalid: true }; };
+                const invalid = (reason: string): Mixed => { reasons.add(reason); return { nonRefundable: null, options: [], invalid: true, invalidOptions: 0 }; };
                 if (typeof block !== 'object' || Array.isArray(block))
                     return invalid('shape');
                 const refundRaw = data(block, 'nonRefundable'), nonRefundable = refundRaw === undefined ? null : clean(refundRaw, 8192);
@@ -274,28 +280,31 @@ export function projectIhgOffers(tree: unknown, query: IhgPriceQuery, property: 
                     return invalid('text');
                 const raw = data(block, 'options');
                 if (raw === undefined)
-                    return { nonRefundable, options: [], invalid: false };
+                    return { nonRefundable, options: [], invalid: false, invalidOptions: 0 };
                 if (!Array.isArray(raw))
                     return invalid('shape');
                 if (raw.length > ihgMixedOptionLimit)
                     return invalid('limit');
+                if (raw.length && nonRefundable === null)
+                    return invalid(refundRaw === undefined ? 'shape' : 'text');
                 const options: Mixed['options'] = [];
-                for (const option of raw) {
+                let invalidOptions = 0;
+                for (const [sourceOptionIndex, option] of raw.entries()) {
                     const depositId = data(option, 'depositId'), consent = clean(data(option, 'consent'), 8192), totalCash = amount(data(option, 'totalCash')), averageDailyCash = amount(data(option, 'averageDailyCash')), purchased = integer(data(option, 'totalPointsPurchased')), redeemed = integer(data(option, 'totalPointsRedeemed'));
-                    if (typeof depositId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(depositId) || data(option, 'currency') !== 'USD' || totalCash === null || averageDailyCash === null || purchased === null || redeemed === null)
-                        return invalid('shape');
-                    if (consent === null)
-                        return invalid('text');
+                    if (typeof depositId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(depositId) || data(option, 'currency') !== 'USD' || totalCash === null || averageDailyCash === null || purchased === null || redeemed === null) {
+                        reasons.add('shape'); invalidOptions++; continue;
+                    }
+                    if (consent === null) { reasons.add('text'); invalidOptions++; continue; }
                     let split: RewardPoints;
                     try {
                         split = points(option);
                     }
                     catch (reason) {
-                        return invalid(reason === 'period' ? 'period' : 'shape');
+                        reasons.add(reason === 'period' ? 'period' : 'shape'); invalidOptions++; continue;
                     }
-                    options.push({ depositId, currency: 'USD', ...split, totalCash, averageDailyCash, totalPointsPurchased: purchased, totalPointsRedeemed: redeemed, consent });
+                    options.push({ sourceOptionIndex, depositId, currency: 'USD', ...split, totalCash, averageDailyCash, totalPointsPurchased: purchased, totalPointsRedeemed: redeemed, consent });
                 }
-                return { nonRefundable, options, invalid: false };
+                return { nonRefundable, options, invalid: false, invalidOptions };
             };
             for (const plan of plans)
                 if (data(plan, 'isRewardNight') === true)
@@ -368,15 +377,15 @@ export function projectIhgOffers(tree: unknown, query: IhgPriceQuery, property: 
                     }
                 }
                 const pointsCash = wantsMixed ? mixed(data(block, 'pointsCash')) : null;
-                if (!pointsOnly && (!pointsCash || !pointsCash.invalid && pointsCash.options.length === 0)) {
+                if (!pointsOnly && (!pointsCash || !pointsCash.invalid && pointsCash.options.length === 0 && pointsCash.invalidOptions === 0)) {
                     reasons.add('shape');
                     continue;
                 }
                 if (pointsOnly)
                     tally.pointsOnly++;
-                if (pointsCash && !pointsCash.invalid && pointsCash.options.length) {
+                if (pointsCash && !pointsCash.invalid && pointsCash.options.length + pointsCash.invalidOptions) {
                     tally.pointsCash++;
-                    tally.options += pointsCash.options.length;
+                    tally.options += pointsCash.options.length + pointsCash.invalidOptions;
                 }
                 captured.push({ sourceOfferIndex, roomCode, roomName, description, rateCode, rateName, rateType, refundable: typeof refundable === 'boolean' ? refundable : null, cancellation, cancellationDeadline, pointsOnly, pointsCash });
             }

@@ -29,7 +29,7 @@ function projectHotel(hotel: HotelOption, query: HotelQuery, criteria:HotelPrice
     const offers = roomLimit === undefined ? eligible : projectRankedOffers(eligible, roomLimit);
     const groups=new Map<string,{roomCode:string;roomName:string;rateIds:string[]}>();
     for(const offer of offers)for(const room of offer.rooms){const group=groups.get(room.code)??{roomCode:room.code,roomName:room.name,rateIds:[]};group.rateIds.push(offer.id);groups.set(room.code,group);}
-    return { ...hotel, totalRoomTypesReturned: new Set(eligible.flatMap(offer => offer.rooms.map(room => room.code))).size, totalOffersReturned: eligible.length, totalOffersShown: offers.length, ...(includeGroups?{roomRateGroups:[...groups.values()]}:{}), offers };
+    return { ...hotel, totalRoomTypesReturned: new Set(hotel.offers.flatMap(offer => offer.rooms.map(room => room.code))).size, totalOffersReturned: eligible.length, totalOffersShown: offers.length, ...(includeGroups?{roomRateGroups:[...groups.values()]}:{}), offers };
 }
 export function projectedHotels(result:HotelPriceEvidence,filters:HotelDisplayFilters & {roomLimit?:number}={}):ReturnType<typeof projectHotel>[] {
  return hotelDisplayOrder(result,{...filters,limit:filters.limit??3}).map(hotel=>projectHotel(hotel,result.query,result.criteria,filters.roomLimit??3));
@@ -48,7 +48,7 @@ export function summaryHotels(result:HotelPriceEvidence,filters:HotelDisplayFilt
    const rows=eligible.filter(offer=>offer.payment===payment).sort((a,b)=>{const av=paymentValue(a),bv=paymentValue(b);return av[0]-bv[0]||av[1]-bv[1]||a.id.localeCompare(b.id);});
    return rows.slice(0,1);
   });
-  return {...hotel,totalRoomTypesReturned:new Set(eligible.flatMap(offer=>offer.rooms.map(room=>room.code))).size,totalOffersReturned:eligible.length,totalOffersShown:offers.length,offers};
+  return {...hotel,totalRoomTypesReturned:new Set(hotel.offers.flatMap(offer=>offer.rooms.map(room=>room.code))).size,totalOffersReturned:eligible.length,totalOffersShown:offers.length,offers};
  });
 }
 export function hotelProjectionDisclosure(result:HotelPriceEvidence,filters:HotelDisplayFilters,shown:number){

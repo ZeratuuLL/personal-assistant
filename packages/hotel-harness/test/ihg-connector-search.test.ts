@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {bounds, methods} from '../../browser-extension/src/hotel/connector/contract.js';
 import test from 'node:test';
-import {ihgProfilePriceResultMatchesRequest as ihgPriceResultMatchesRequest, type IhgProfilePriceRequest as IhgPriceRequest} from '../src/providers/ihg/protocol.js';
+import {ihgDefinitionListLimit, ihgProfilePriceResultMatchesRequest as ihgPriceResultMatchesRequest, type IhgProfilePriceRequest as IhgPriceRequest} from '../src/providers/ihg/protocol.js';
 import {HotelError} from '../src/errors.js';
 import {ConnectorError} from '../../browser-extension/src/hotel/connector/transport/wire.js';
 import {ihgErrorDisplay} from '../src/providers/ihg/errors.js';
@@ -305,6 +305,20 @@ test('a hotel whose currency is not USD is only that hotel failing, never a pric
     assert.equal(raw.status, 'partial');
     assert.equal(raw.hotels.length, 0);
     assert.deepEqual(raw.scanCoverage!.attempts, {attempted: 1, noVerifiedPrice: 0, failed: 1, stopReason: 'completed'});
+});
+test('malformed or over-limit fee definitions stop with their explicit value-free projection phase',async()=>{
+ const cases:[string,(hotel:any)=>void][]=[
+  ['offers-projection-fee-definitions-type',hotel=>{hotel.rateDetails.feeTaxDefinitions={};}],
+  ['offers-projection-fee-definitions-limit',hotel=>{hotel.rateDetails.feeTaxDefinitions=Array.from({length:ihgDefinitionListLimit+1},(_,id)=>({id}));}],
+ ];
+ for(const [phase,edit] of cases){
+  const payload=offersPayload({stay,code:'MIABC'});edit(payload.hotels[0]);
+  const {raw}=await run({offers:()=>payload});
+  assert.equal(raw.status,'site-changed',phase);assert.equal(raw.phase,phase);assert.equal(raw.hotels.length,0);
+  assert.deepEqual(ihgErrorDisplay('ihg-'+phase),['Stage: '+phase]);
+  const op=bound(new IhgFixtureOperation({offers:()=>payload}));
+  try{await assert.rejects(searchIhgConnector(op,hotelQuery(),{},fast),(error:unknown)=>error instanceof HotelError&&error.code==='SITE_CHANGED'&&error.step==='ihg-'+phase,phase);}finally{op.close();}
+ }
 });
 test('searchIhgConnector renders a HotelResult and maps failures to the 0.3 errors and steps', async () => {
     const ok = bound(new IhgFixtureOperation({}));

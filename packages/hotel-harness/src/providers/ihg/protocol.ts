@@ -20,7 +20,7 @@ export const ihgCatalogExtents = distanceScanPolicies.ihg.extents;
 export type IhgCatalogExtent = typeof ihgCatalogExtents[number];
 // The offers page reports one of these value-free phases. The `offers-projection-*` entries name the
 // first structural gate that rejected the selected hotel's response, never any response value.
-export const ihgOffersPagePhases = ['offers-input-query', 'offers-input-document', 'offers-input-property', 'offers-correlation', 'offers-config', 'offers-fetch', 'offers-response-document', 'offers-response-href', 'offers-response-4xx', 'offers-response-5xx', 'offers-response-status', 'offers-response-length', 'offers-response-body', 'offers-response-size-lt4m', 'offers-response-size-ge4m', 'offers-response-html', 'offers-response-json', 'offers-shape', 'offers-projection', 'offers-projection-currency-absent', 'offers-projection-currency-unsupported', 'offers-projection-products-absent', 'offers-projection-products-type', 'offers-projection-products-limit', 'offers-projection-rate-plans-absent', 'offers-projection-rate-plans-type', 'offers-projection-rate-plans-limit', 'offers-projection-offers-absent', 'offers-projection-offers-type', 'offers-projection-offers-limit', 'offers-projection-result-limit', 'offers-definitions', 'offers-room', 'offers-occupancy', 'offers-policy', 'offers-money', 'offers-charges'] as const;
+export const ihgOffersPagePhases = ['offers-input-query', 'offers-input-document', 'offers-input-property', 'offers-correlation', 'offers-config', 'offers-fetch', 'offers-response-document', 'offers-response-href', 'offers-response-4xx', 'offers-response-5xx', 'offers-response-status', 'offers-response-length', 'offers-response-body', 'offers-response-size-lt4m', 'offers-response-size-ge4m', 'offers-response-html', 'offers-response-json', 'offers-shape', 'offers-projection', 'offers-projection-currency-absent', 'offers-projection-currency-unsupported', 'offers-projection-fee-definitions-type', 'offers-projection-fee-definitions-limit', 'offers-projection-products-absent', 'offers-projection-products-type', 'offers-projection-products-limit', 'offers-projection-rate-plans-absent', 'offers-projection-rate-plans-type', 'offers-projection-rate-plans-limit', 'offers-projection-offers-absent', 'offers-projection-offers-type', 'offers-projection-offers-limit', 'offers-projection-result-limit', 'offers-definitions', 'offers-room', 'offers-occupancy', 'offers-policy', 'offers-money', 'offers-charges'] as const;
 export const ihgPricePhases = ['initialization', 'initial-account', 'destination-clarify', 'destination-injection', 'destination-injection-repin', 'destination-injection-repin-origin', 'destination-injection-repin-document', 'destination-injection-retry', 'destination-injection-rejected', 'destination-injection-replaced', 'destination-injection-moved', 'catalog-input-query', 'catalog-input-document', 'catalog-input-config', 'catalog-config-timeout-absent', 'catalog-config-timeout-page', 'catalog-config-timeout-endpoint', 'catalog-config-timeout-key', 'catalog-config-lexical', 'catalog-config-invalid-page', 'catalog-config-invalid-endpoint', 'catalog-config-invalid-key', 'catalog-config-threw', 'catalog-config-accessor', 'catalog-config-document', 'catalog-destination-request', 'catalog-destination-response-document', 'catalog-destination-response-4xx', 'catalog-destination-response-5xx', 'catalog-destination-response-status', 'catalog-destination-response-body', 'catalog-destination-shape', 'catalog-destination-match', 'input-query', 'input-document', 'input-config', 'destination-request', 'destination-response-document', 'destination-response-4xx', 'destination-response-5xx', 'destination-response-status', 'destination-response-length', 'destination-response-body', 'destination-response-json', 'destination-shape', 'destination-selection', 'redirect-config', 'redirect-request', 'redirect-response-document', 'redirect-response-4xx', 'redirect-response-5xx', 'redirect-response-status', 'redirect-response-length', 'redirect-response-body', 'redirect-response-json', 'redirect-shape', 'redirect-proof', 'redirect', 'results-navigation', 'property-projection', 'property-projection-input-contract', 'property-projection-input-document', 'property-projection-input-query', 'property-projection-dom-limit', 'property-projection-anchor-limit', 'property-projection-card-limit', 'property-projection-property-conflict', 'property-projection-document-changed', 'property-projection-exception', 'property-projection-no-correlated-anchor', 'property-projection-no-projectable-property', 'property-projection-filter-miss', 'offers', 'offers-execution', 'offers-validation', 'offers-validation-hotel', 'offers-validation-envelope', 'offers-validation-property', 'offers-validation-property-shape', 'offers-validation-property-code', 'offers-validation-property-name', 'offers-validation-property-address', 'offers-validation-property-brand', 'offers-validation-property-availability', 'offers-validation-property-distance', 'offers-validation-property-rating', 'offers-validation-property-link', 'offers-validation-room-link', 'offers-validation-quotes', 'offers-validation-rewards', 'offers-validation-quote', 'offers-validation-identity', ...ihgOffersPagePhases, 'final-account', 'completed', 'cleanup', 'entry', 'form', 'destination-proof', 'results', 'results-config', 'results-request', 'results-response', 'results-response-document', 'results-response-href', 'results-response-4xx', 'results-response-5xx', 'results-response-status', 'results-response-body', 'results-shape', 'property'] as const;
 export const ihgPriceStatuses = ['complete', 'partial', 'signed-out', 'identity-mismatch', 'access-denied', 'rate-limited', 'challenge', 'site-changed', 'browser-required', 'permission-required', 'cancelled', 'timeout', 'network-error', 'cleanup-failed', 'query-unverified', 'pricing-unavailable', 'migration-pending'] as const;
 export type IhgPricePhase = typeof ihgPricePhases[number];
@@ -113,6 +113,7 @@ export interface IhgRewardPoints {
     }[];
 }
 export interface IhgRewardMixedOption extends IhgRewardPoints {
+    sourceOptionIndex: number;
     depositId: string;
     currency: 'USD';
     totalCash: number;
@@ -121,11 +122,14 @@ export interface IhgRewardMixedOption extends IhgRewardPoints {
     totalPointsRedeemed: number;
     consent: string;
 }
-// `invalid` marks a present but malformed mixed block: its pure points survive.
+// `invalid` marks a malformed whole mixed block. `invalidOptions` counts
+// independently malformed source options that were omitted while valid siblings
+// survived; pure-points evidence is independent of both.
 export interface IhgRewardMixed {
     nonRefundable: string | null;
     options: IhgRewardMixedOption[];
     invalid: boolean;
+    invalidOptions: number;
 }
 export interface IhgRewardOffer {
     sourceOfferIndex: number;
@@ -239,8 +243,8 @@ function validRewardPoints(value: unknown, query: IhgPriceQuery): value is IhgRe
 function validRewardOption(value: unknown, query: IhgPriceQuery): value is IhgRewardMixedOption {
     if (!object(value))
         return false;
-    const { depositId, currency, totalCash, averageDailyCash, totalPointsPurchased, totalPointsRedeemed, consent, ...points } = value;
-    return exact(value, ['depositId', 'currency', 'totalPoints', 'averageDailyPoints', 'daily', 'totalCash', 'averageDailyCash', 'totalPointsPurchased', 'totalPointsRedeemed', 'consent']) && typeof depositId === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(depositId) && currency === 'USD' &&
+    const { sourceOptionIndex, depositId, currency, totalCash, averageDailyCash, totalPointsPurchased, totalPointsRedeemed, consent, ...points } = value;
+    return exact(value, ['sourceOptionIndex', 'depositId', 'currency', 'totalPoints', 'averageDailyPoints', 'daily', 'totalCash', 'averageDailyCash', 'totalPointsPurchased', 'totalPointsRedeemed', 'consent']) && Number.isSafeInteger(sourceOptionIndex) && sourceOptionIndex >= 0 && sourceOptionIndex < ihgMixedOptionLimit && typeof depositId === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(depositId) && currency === 'USD' &&
         finite(totalCash, 1e9) && finite(averageDailyCash, 1e9) && count(totalPointsPurchased) && count(totalPointsRedeemed) && closedText(consent, 8192) && validRewardPoints(points, query);
 }
 function validRewardOffer(value: unknown, query: IhgPriceQuery, mixed: boolean): value is IhgRewardOffer {
@@ -250,9 +254,10 @@ function validRewardOffer(value: unknown, query: IhgPriceQuery, mixed: boolean):
     const block = value.pointsCash;
     if (block === null)
         return true;
-    if (!mixed || !object(block) || !exact(block, ['nonRefundable', 'options', 'invalid']) || typeof block.invalid !== 'boolean' || !(block.nonRefundable === null || closedText(block.nonRefundable, 8192)) || !Array.isArray(block.options) || block.options.length > ihgMixedOptionLimit)
+    if (!mixed || !object(block) || !exact(block, ['nonRefundable', 'options', 'invalid', 'invalidOptions']) || typeof block.invalid !== 'boolean' || !count(block.invalidOptions) || !(block.nonRefundable === null || closedText(block.nonRefundable, 8192)) || !Array.isArray(block.options) || block.options.length + block.invalidOptions > ihgMixedOptionLimit)
         return false;
-    return block.invalid ? block.nonRefundable === null && block.options.length === 0 : block.options.every((option: unknown) => validRewardOption(option, query));
+    return block.invalid ? block.nonRefundable === null && block.options.length === 0 && block.invalidOptions === 0
+        : block.options.every((option: unknown) => validRewardOption(option, query)) && new Set(block.options.map((option:IhgRewardMixedOption)=>option.sourceOptionIndex)).size === block.options.length;
 }
 // Shape, bounds and request consistency of the reward part. The byte bound is
 // large enough to preserve every reward row from one accepted 4 MiB response.

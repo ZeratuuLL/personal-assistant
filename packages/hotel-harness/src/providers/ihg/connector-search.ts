@@ -395,11 +395,10 @@ export async function searchIhgPrices(operation: IhgOperation, request: IhgPrice
                     if (priced.length === 0) { terminalStatus = page.status; terminalPhase = page.phase; } else stoppedAfterVerifiedPrefix = true;
                     break;
                 }
-                // A complete native projection that cannot cross the bounded
-                // page-result envelope is terminal and retains its value-free
-                // phase in the user-visible diagnostic instead of becoming an
-                // anonymous per-hotel failure in an otherwise partial scan.
-                if (page.status === 'site-changed' && page.phase === 'offers-projection-result-limit') {
+                // Projection-envelope and fee-definition gates are terminal and
+                // retain their value-free phase in the user-visible diagnostic
+                // instead of becoming anonymous per-hotel failures.
+                if (page.status === 'site-changed' && ['offers-projection-result-limit','offers-projection-fee-definitions-type','offers-projection-fee-definitions-limit'].includes(page.phase)) {
                     terminalStatus = 'site-changed'; terminalPhase = page.phase; stopReason = 'site-changed'; break;
                 }
                 if (page.status === 'site-changed' && page.phase === 'offers-response-4xx' && priced.length === 0) { terminalStatus = 'site-changed'; terminalPhase = page.phase; stopReason = 'site-changed'; break; }

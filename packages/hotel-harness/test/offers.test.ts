@@ -197,3 +197,14 @@ test('display projection preserves brand-name presort when price, distance and r
  }
  assert.deepEqual(result,before);
 });
+
+test('non-IHG room counts include returned rooms excluded by budget eligibility',()=>{
+ for(const source of ['hilton','marriott'] as const){
+  const q:HotelQuery={...query,source,payments:['cash']},property=hotel();
+  property.offers=[...roomOffers('ELIGIBLE','Eligible room',180,150).filter(offer=>offer.payment==='cash'),...roomOffers('OVER','Over-budget room',600,550).filter(offer=>offer.payment==='cash')];
+  const criteria:SearchCriteria={roomLimit:1,budgets:{cash:{max:200}}},result=resultWithOffers(q,[property],criteria);
+  const projected=hotelJSON(result,criteria).hotels[0]!;
+  assert.equal(projected.totalRoomTypesReturned,2,source);
+  assert.ok(projected.offers.every(offer=>offer.rooms[0]?.code==='ELIGIBLE'),source);
+ }
+});
