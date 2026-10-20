@@ -9,12 +9,12 @@ import { HotelError } from './errors.js';
 import {createHiltonState} from '../../hotel-state/src/hilton.js';
 import { Sessions,validate } from './session.js';
 import type { HotelSource } from './sources.js';
-export {hotelSettingsName,type HotelBrowserSettings} from '../../hotel-state/src/hilton.js';
 // Profile settings and the device connection only: account bindings and legacy markers are not live state.
-export const {writeHotelBrowserSettings,hotelConnectionRoot,invalidHotelBrowserState,readHotelBrowserSettings}=createHiltonState(code=>new HotelError(code));
+const browserState=createHiltonState(code=>new HotelError(code));
+export const {writeHotelBrowserSettings,hotelConnectionRoot}=browserState;
 export function assertHotelBrowserSource(source:string):asserts source is 'hilton' {if(source!=='hilton')throw new HotelError('HOTEL_BROWSER_UNSUPPORTED');}
 const assertSource:typeof assertHotelBrowserSource=assertHotelBrowserSource;
-const readSettings=readHotelBrowserSettings;
+const readSettings=browserState.readHotelBrowserSettings;
 export { mapError as hotelBrowserError };
 const connectorCodes:Record<string,HotelError['code']>={'update-required':'HOTEL_BROWSER_UPDATE_REQUIRED','pairing-required':'HOTEL_BROWSER_UPDATE_REQUIRED','pin-mismatch':'HOTEL_BROWSER_UPDATE_REQUIRED','admission-timeout':'HOTEL_BROWSER_CONNECTION_REQUIRED','permission-required':'HOTEL_BROWSER_PERMISSION_REQUIRED','cancelled':'LOGIN_CANCELLED','network-error':'NETWORK_ERROR','rate-limited':'ACCESS_DENIED','access-denied':'ACCESS_DENIED','cleanup-unconfirmed':'HOTEL_CLEANUP_FAILED','retained-resource-unresolved':'HOTEL_CLEANUP_FAILED'};
 /** Connector failures keep their fixed codes; everything else maps as before. A failure that crossed a
