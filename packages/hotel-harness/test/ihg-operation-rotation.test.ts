@@ -31,14 +31,16 @@ type Call = {operation: number; method: string; params: any};
 /** A connect seam over the fixture pages: every admission is a new operation (fresh retained
  * budget), tab handles belong to the operation that created or adopted them. */
 function connector(pages: IhgFixtureOperation, hooks: {intercept?: (method: string, params: any) => void; finish?: (operation: number) => 'complete' | 'unconfirmed'} = {}) {
-    const stats = {admissions: 0, ends: [] as number[], refusals: [] as string[], calls: [] as Call[]};
+    const stats = {admissions: 0, ends: [] as number[], refusals: [] as string[], calls: [] as Call[], events: [] as string[], cancels: [] as number[]};
     const connect = async (options: {hello: {clientId: string}}) => {
         const reference = {owner: {clientId: options.hello.clientId, operationId: randomHex(), epoch: randomHex()}, resumeProof: 'f'.repeat(64), deadline: 0};
         const mine = new Set<string>();
+        let operation = 0;
         return {
-            async open(params: {durationMs: number}) { stats.admissions++; pages.beginOperation(); reference.deadline = Date.now() + params.durationMs; stats.ends.push(reference.deadline); return reference; },
+            async open(params: {durationMs: number}) { operation = ++stats.admissions; pages.beginOperation(); reference.deadline = Date.now() + params.durationMs; stats.ends.push(reference.deadline); return reference; },
             async call(_reference: unknown, method: string, params: any, callOptions: any) {
-                stats.calls.push({operation: pages.operations, method, params});
+                stats.calls.push({operation, method, params});
+                if (method === 'tab.retain' || method === 'tab.adopt') stats.events.push(`${method}:${operation}`);
                 if (params?.tab && !mine.has(params.tab.id)) throw new ConnectorError('ownership-mismatch');
                 let result: any;
                 try { hooks.intercept?.(method, params); result = await pages.call(method as never, params as never, callOptions); }
@@ -46,8 +48,8 @@ function connector(pages: IhgFixtureOperation, hooks: {intercept?: (method: stri
                 if ((method === 'tab.create' || method === 'tab.adopt') && result?.tab?.id) mine.add(result.tab.id);
                 return result;
             },
-            async cancel() { return {cancelled: true, effects: 'none', cleanup: 'complete'}; },
-            async finish() { return {closed: true, cleanup: hooks.finish?.(stats.admissions) ?? 'complete'}; },
+            async cancel() { stats.cancels.push(operation); return {cancelled: true, effects: 'none', cleanup: 'complete'}; },
+            async finish() { stats.events.push(`operation.close:${operation}`); return {closed: true, cleanup: hooks.finish?.(operation) ?? 'complete'}; },
             async close() {},
         } as any;
     };
@@ -163,9 +165,28 @@ test('when the ledger also refuses creation the search fails closed after the re
     assert.deepEqual(providerRequests(pages), [2, 1, 1, 12]);
     assert.equal(stats.calls.filter(c => c.operation === 2 && c.method === 'tab.navigate').length, 0, 'no final proof');
 });
-test('an unconfirmed operation close is terminal: the next operation never opens', async t => {
+test('a retained tab confirms an initially unconfirmed rotation close when the next operation adopts it', async t => {
     const {pages, stats, search} = await rotating(t, {hotels: hotels(13)}, {finish: operation => operation === 1 ? 'unconfirmed' : 'complete'});
+    const result = await search();
+    assert.equal(result.hotels.length, 13);
+    assert.equal(stats.admissions, 2);
+    const closed = stats.events.indexOf('operation.close:1');
+    assert.deepEqual(stats.events.slice(closed - 1, closed + 2), ['tab.retain:1', 'operation.close:1', 'tab.adopt:2']);
+    assert.equal(stats.cancels.length, 0);
+    assert.equal(pages.log.offers.length, 13);
+});
+test('an unconfirmed rotation close whose retained tab is not adopted cancels the receiver and reports cleanup failure', async t => {
+    const {pages, stats, search} = await rotating(t, {hotels: hotels(13), adoption: () => 'restart'}, {finish: operation => operation === 1 ? 'unconfirmed' : 'complete'});
+    await assert.rejects(search(), (error: unknown) => error instanceof HotelError && error.code === 'HOTEL_CLEANUP_FAILED');
+    assert.equal(stats.admissions, 2);
+    assert.deepEqual(stats.cancels, [2]);
+    assert.equal(stats.calls.some(call => call.operation === 2 && call.method === 'tab.create'), false, 'an unconfirmed handoff never falls back to a different tab');
+    assert.equal(pages.log.offers.length, 12);
+});
+test('an unconfirmed close outside a confirmed rotation handoff remains a cleanup failure', async t => {
+    const {pages, stats, search} = await rotating(t, {hotels: hotels(12)}, {finish: () => 'unconfirmed'});
     await assert.rejects(search(), (error: unknown) => error instanceof HotelError && error.code === 'HOTEL_CLEANUP_FAILED');
     assert.equal(stats.admissions, 1);
+    assert.equal(stats.events.includes('tab.adopt:2'), false);
     assert.equal(pages.log.offers.length, 12);
 });

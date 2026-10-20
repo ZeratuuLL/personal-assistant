@@ -35,9 +35,9 @@ export interface IhgSearchOptions {
 }
 export interface IhgRotation {
     driver: Pick<IhgAccountDriver, 'lend' | 'retainLent' | 'adoptLent' | 'replaceLent'>;
-    /** Finishes the current operation with confirmed cleanup, then opens the next one under the
-     * command's original absolute deadline (connector-run.ts). */
-    reopen(): Promise<IhgAccountOperation>;
+    /** Ends the current operation, opens the next one under the command's original absolute
+     * deadline, and accepts an unconfirmed close only when this retained tab is adopted. */
+    reopen(adopt: (operation: IhgAccountOperation) => Promise<Results<'tab.adopt'> | undefined>): Promise<{operation: IhgAccountOperation; adopted: Results<'tab.adopt'> | undefined}>;
 }
 /** The connector keeps every command record of an operation until it ends (8 MiB, nothing
  * refunded): live (2026-10-20), 31 offers responses below the 2 MiB bound exhausted it after 27
@@ -386,7 +386,8 @@ export async function searchIhgPrices(operation: IhgOperation, request: IhgPrice
         const queue = [...properties], retried = new Set<string>();
         let fetched = 0, exhausted = false;
         /** One operation boundary: the lent tab is retained again on the results document, the
-         * operation finishes with confirmed cleanup, and the next one adopts the retained tab. Fresh
+         * operation ends, and the next one adopts the retained tab. A provisionally unconfirmed
+         * close is confirmed only by that adoption. Fresh
          * tab, document and URL handles are then re-established read-only by the same acquisition as
          * after the redirect, without a navigation. Only a definitively refused adoption permits one
          * direct acquisition at the registered results URL (the ledger decides whether it may create);
@@ -395,8 +396,9 @@ export async function searchIhgPrices(operation: IhgOperation, request: IhgPrice
             phase = 'offers-rotation';
             const reference = await rotation!.driver.retainLent(current as IhgAccountOperation, tab!);
             pinned = undefined;
-            current = await rotation!.reopen();
-            const adopted = await rotation!.driver.adoptLent(current as IhgAccountOperation, reference);
+            const handoff = await rotation!.reopen(next => rotation!.driver.adoptLent(next, reference));
+            current = handoff.operation;
+            const adopted = handoff.adopted;
             if (adopted) tab = adopted.tab;
             else {
                 tab = (await tabCreate(op, 'ihg.search', registeredResultsHref(resolved, query))).tab;

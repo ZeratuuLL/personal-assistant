@@ -110,8 +110,8 @@ const challenged = (error: unknown) => error instanceof HotelError && error.code
 export class HotelRecoveryPolicy {
     private used = false;
     constructor(private operation: LocalHotelOperation, private readonly driver: AccountDriver, private readonly credentials: CredentialRecovery | undefined = undefined, private readonly invocation = new InvocationAuth()) {}
-    /** The original work replaced the operation (IHG rotation, after confirmed cleanup of the
-     * previous one): the final proof and settlement run in the replacement. */
+    /** The original work replaced the operation (IHG rotation, after the retained handoff
+     * confirmed the previous cleanup): the final proof and settlement run in the replacement. */
     follow(operation: LocalHotelOperation): void { this.operation = operation; }
     private guard(kind: PageKind): PageGuard {
         return new PageGuard({kind, provider: this.operation.snapshot.source, operationEnd: this.operation.deadline, onRestrict: cause => this.veto(cause, kind)});
