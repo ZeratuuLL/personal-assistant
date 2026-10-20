@@ -272,10 +272,11 @@ export class PageGuard {
      * again, and a late result is rejected (a delivered private capture gets its release attempt).
      * Rejections of evidence reads set the saved veto before any caller can catch them. Cleanup
      * methods keep their own bounds. */
-    async call<M extends Method>(op: PageCallTarget, method: M, params: Params<M>, options: {timeoutMs?: number} = {}): Promise<Results<M>> {
+    async call<M extends Method>(op: PageCallTarget, method: M, params: Params<M>, options: {timeoutMs?: number; navigationProbe?: boolean} = {}): Promise<Results<M>> {
+        const {navigationProbe = false, ...callOptions} = options;
         if (pageCleanupMethods.includes(method)) {
             // Mandatory cleanup: its own bound, its failure recorded here, and the step awaits it.
-            const attempt = op.call(method, params, options).catch((error: unknown) => { this.cleanupFailed(error); throw error; });
+            const attempt = op.call(method, params, callOptions).catch((error: unknown) => { this.cleanupFailed(error); throw error; });
             this.track(attempt);
             return attempt;
         }
@@ -285,7 +286,7 @@ export class PageGuard {
         if (left < 1) throw this.expire();
         // The page's 20 s budget is the only real limit: a call without its own timeout gets the time
         // left in this step, capped only by the contract's per-method maximum (extension-side ceiling).
-        const timeoutMs = Math.floor(Math.min(options.timeoutMs ?? methods[method].maxTimeoutMs, left));
+        const timeoutMs = Math.floor(Math.min(callOptions.timeoutMs ?? methods[method].maxTimeoutMs, left));
         if (timeoutMs < 1) throw this.expire();
         this.unresolved++;
         // A delivered capture that arrives late (or after a stop) still gets its release attempt; a
@@ -317,7 +318,12 @@ export class PageGuard {
             if (code !== undefined && readMethods.includes(method) && (terminalCodes.includes(code) || code === 'timeout' && dead)) this.terminalRead ??= error;
             if ((code === 'cancelled' || code === 'timeout') && dead) throw error;
             if (this.state === 'open' && this.expired()) throw this.expire();
-            const context = code !== undefined && contextCodes.includes(code);
+            // A post-submit probe explicitly identified by its provider as a navigation observation
+            // can race the commit after tab.state: the old document then refuses as unauthorized-origin.
+            // That one refusal is changed context, not an authority result. Every unmarked origin
+            // refusal, and every method outside this exact post-submit probe, remains restrictive.
+            const navigation = navigationProbe && this.kind === 'post-submit' && method === 'document.probe' && code === 'unauthorized-origin';
+            const context = code !== undefined && (contextCodes.includes(code) || navigation);
             if (evidenceMethods.includes(method) && !context) this.restrict('evidence-read-refused');
             // A counted candidate whose read is refused for a changed context lost its continuity.
             if (context && this.candidates.length) this.restrict('candidate-read-context-changed');
