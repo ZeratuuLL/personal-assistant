@@ -87,6 +87,9 @@ interface CommandState {
 }
 /** The value-free settlement of `work`: resolves once it settles, with neither its value nor its reason. */
 const settlementOf = (work: Promise<unknown>): Promise<void> => Promise.resolve(work).then(() => {}, () => {});
+/** Page-kernel refusals returned before its action ID is claimed. The injection was dispatched,
+ * but these codes prove that the requested page effect did not run. */
+const definiteEffectRefusals: ReadonlySet<ErrorCode> = new Set(['stale-handle', 'node-replaced', 'unauthorized-action', 'guard-failed']);
 interface Operation {
     owner: OperationOwner; provider: Site; purpose: Purpose; deadline: number; proof: string; peers: Map<Lane, string>;
     state: 'queued' | 'active' | 'cancelling' | 'settling' | 'closed'; controller: AbortController;
@@ -510,6 +513,13 @@ export class ConnectorSessions {
                     if (action && op.actions.get(actionId!) === action) op.actions.delete(actionId!);
                     if (record.refused) throw new ConnectorError('effect-unknown');
                     if (retired) throw new ConnectorError(op.controller.signal.aborted || op.state !== 'active' ? 'cancelled' : 'timeout');
+                    throw error;
+                }
+                // The page injection crossed the transport dispatch boundary, but these kernel
+                // refusals are returned before the page action is claimed. Cache the definite
+                // result for this action ID and leave the operation usable for later effects.
+                if (error instanceof ConnectorError && definiteEffectRefusals.has(error.code)) {
+                    if (action) action.reply = errorReply(c, error.code);
                     throw error;
                 }
                 poison(); if (action) action.reply = errorReply(c, 'effect-unknown'); throw new ConnectorError('effect-unknown');

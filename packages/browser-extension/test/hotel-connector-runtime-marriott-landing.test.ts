@@ -51,7 +51,7 @@ test('the Marriott account landing grants no navigation or document authority, y
     const landed = await client.call(reference, 'tab.wait', {tab: created.tab, ready: 'complete'});
     assert.equal(landed.route, null); assert.equal(landed.href, landing); assert.equal(landed.document?.kind, 'document');
     await assert.rejects(client.call(reference, 'fetch.read', {document: landed.document!, endpoint: 'marriott.identity', input: {}, salt: 'b'.repeat(64)}));
-    await assert.rejects(client.call(reference, 'url.navigate', {document: landed.document!, url: {kind: 'private-url', id: 'a'.repeat(32)}, tab: created.tab, recipe: 'marriott.selected-rate', actionId: randomHex()}));
+    await assert.rejects(client.call(reference, 'url.navigate', {document: landed.document!, url: {kind: 'private-url', id: 'a'.repeat(32)}, tab: created.tab, recipe: 'marriott.requested-results', actionId: randomHex()}));
     // The old sign-in document is gone: nothing can be probed or fetched on the landing through it.
     await assert.rejects(client.call(reference, 'document.probe', {document: signIn.document!, facts: ['document.ready']}));
     await assert.rejects(client.call(reference, 'fetch.read', {document: signIn.document!, endpoint: 'marriott.identity', input: {}, salt: 'b'.repeat(64)}));

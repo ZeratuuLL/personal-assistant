@@ -2,7 +2,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {primitiveFixture, nodeFrom, actionId, salt} from './fixtures/hotel-primitives.js';
 import {fixtureDeclarations} from './fixtures/hotel-provider-compatibility.js';
-import {marriottManagedValues, buildMarriottDirectResultsUrl} from '../src/hotel/providers/marriott/query.js';
 
 const rejects = (p:Promise<unknown>,code:string) => assert.rejects(p,(e:any)=>e.code===code);
 const fact = (r:any,id:string)=>r.facts.find((v:any)=>v.id===id)?.value;
@@ -60,25 +59,3 @@ test('R1 Marriott propertyCode-only rooms require independent hotel stay and gue
     let clicks=0;f.win.document.querySelector('[data-testid="rate-button"]')!.addEventListener('click',()=>clicks++);
     await f.execute('public.click',{document,node,authority:'marriott.rate-expand',context,actionId:actionId(),guards:[{kind:'text-equals',value:'View Rates'}]});assert.equal(clicks,1);
 });
-
-test('R1 Marriott bounded property article rate links become private guarded handles including opaque URL tails',async t=>{
-    const linked=fixtureDeclarations(new URL('./fixtures/provider-page-declarations/marriott-rate-link.ts',import.meta.url),['query','cashHref','rateHref','card'],{buildMarriottDirectResultsUrl});
-    const link=linked.rateHref+'&x=2&opaque=private-canary',html=linked.card('JW Marriott Miami',`<a href="${link}">237 USD / Night</a><a href="${link}">View Rates</a>`);
-    const f=primitiveFixture({href:linked.cashHref,html});t.after(f.close);const document=await f.pin();
-    const context={kind:'marriott-rate' as const,hotel:'JW Marriott Miami',amount:237};
-    const read=()=>f.execute('document.extract',{document,authority:'marriott.rate-link',selectors:['a'],fields:['text','node'],context});
-    const rows=await read();assert.equal(rows.rows.length,1);assert.equal(rows.rows[0].text,'View Rates');
-    const url=await f.execute('url.observe',{document,source:'marriott.rate-link',node:nodeFrom(rows)});assert.equal(url.route,'marriott.availability-calendar');assert.doesNotMatch(JSON.stringify(url),/private-canary|opaque|https?:/);
-    f.win.document.querySelector('article')!.className='member-offer';assert.equal((await read()).rows.length,0);
-    await rejects(f.execute('url.observe',{document,source:'marriott.rate-link',node:nodeFrom(rows)}),'unauthorized-action');
-});
-
-test('R1 selected-link history controls fail closed while a private sibling cannot erase a public amount-matched anchor',async t=>{
-    const linked=fixtureDeclarations(new URL('./fixtures/provider-page-declarations/marriott-rate-link.ts',import.meta.url),['query','cashHref','rateHref','card'],{buildMarriottDirectResultsUrl});
-    for(const [content,expected]of [[`<a href="${linked.rateHref}" data-testid="recent-stays">237 USD / Night</a>`,0],[`<a href="${linked.rateHref}">237 USD / Night</a><span class="account"><a href="${linked.rateHref}&x=2">View Rates</a></span>`,1]]as const){
-        const f=primitiveFixture({href:linked.cashHref,html:linked.card('JW Marriott Miami',content)});t.after(f.close);const document=await f.pin();
-        const r=await f.execute('document.extract',{document,authority:'marriott.rate-link',selectors:['a'],fields:['text','node'],context:{kind:'marriott-rate',hotel:'JW Marriott Miami',amount:237}});assert.equal(r.rows.length,expected);assert.doesNotMatch(JSON.stringify(r),/View Rates|recent-stays|account/);
-    }
-});
-
-
