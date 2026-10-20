@@ -145,6 +145,10 @@ followed by one ordinary `browser setup --profile <profile>`, which rewrites the
 moved `hotel.json` and creates the neutral profile marker. The connection and its
 installation identity are unchanged. Until that setup, the moved metadata is
 refused; run it before any connector upgrade, which also validates `hotel.json`.
+Chrome records the absolute folder of an unpacked extension, so after the move
+remove "Personal Assistant — Hotels" in chrome://extensions and use "Load unpacked"
+on the moved `.hotel-browser-bridge/extension` folder. The manifest's fixed key keeps
+the extension ID. A fresh connector install at the new location works too.
 
 Each provider profile directory holds at most one `.hotel-auth-attempt.json`
 (`{version: 1, source, profile, attemptId, attemptedAt}`): the time of the last
