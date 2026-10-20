@@ -211,17 +211,28 @@ function sameFile(file: string, contents: string): boolean {
     return readExtensionFile(file).equals(Buffer.from(contents));
 }
 /** Every installed byte equals the persisted inventories; configuration entries may be
- * absent only when `partialConfiguration` (before or during their first delivery). */
-function verifyInstalled(extension: string, release: Inventory, configuration: Inventory | null, partialConfiguration: boolean): void {
+ * absent only when `partialConfiguration` (before or during their first delivery).
+ * `retained` (the previous transaction's configuration, until this one publishes its own)
+ * entries are optional and, when present, must carry exactly their recorded bytes or,
+ * during publication, this transaction's configuration bytes. */
+function verifyInstalled(extension: string, release: Inventory, configuration: Inventory | null, partialConfiguration: boolean, retained: Inventory = []): void {
     const entries = [...release, ...(configuration ?? [])];
-    const expected = new Map(entries.map(entry => [nameKey(entry.name), entry]));
+    const expected = new Map(entries.map(entry => [nameKey(entry.name), {name: entry.name, digests: new Set([entry.sha256])}]));
     if (expected.size !== entries.length) throw new ReleaseError('verification-failed');
     const optional = new Set(partialConfiguration ? (configuration ?? []).map(entry => nameKey(entry.name)) : []);
+    const releaseKeys = new Set(release.map(entry => nameKey(entry.name)));
+    for (const entry of retained) {
+        const key = nameKey(entry.name);
+        if (releaseKeys.has(key)) continue; // the new release owns that name
+        const known = expected.get(key);
+        if (known && known.name !== entry.name) throw new ReleaseError('verification-failed');
+        if (known) known.digests.add(entry.sha256); else { expected.set(key, {name: entry.name, digests: new Set([entry.sha256])}); optional.add(key); }
+    }
     const present = new Set<string>();
     for (const name of fs.readdirSync(extension)) {
         if (!fileName.test(name)) throw new ReleaseError('verification-failed');
         const key = nameKey(name), entry = expected.get(key);
-        if (!entry || entry.name !== name || present.has(key) || sha256(readExtensionFile(path.join(extension, name))) !== entry.sha256) throw new ReleaseError('verification-failed');
+        if (!entry || entry.name !== name || present.has(key) || !entry.digests.has(sha256(readExtensionFile(path.join(extension, name))))) throw new ReleaseError('verification-failed');
         present.add(key);
     }
     for (const key of expected.keys()) if (!present.has(key) && !optional.has(key)) throw new ReleaseError('verification-failed');
@@ -308,9 +319,11 @@ export class ConnectorInstaller {
                         throw new ReleaseError('installation-present');
                     }
                     const connection = ConnectorInstaller.upgradeSource(root);
+                    // The completed transaction's configuration stays installed until this one publishes its own.
+                    const retained = existing?.phase === 'complete' && existing.configurationInventory?.length ? {retainedConfiguration: structuredClone(existing.configurationInventory)} : {};
                     const marker: InstallTransition = {version: 1, kind: 'install', mode: 'upgrade', transaction: newTransaction(), sequence: 1,
                         phase: 'prepared', target: {release: target.release, build: target.build}, extensionId: connection.extensionId,
-                        connectionDigest: fileDigest(path.join(root, 'connection.json')), releaseInventory: null, configurationInventory: null, publication: null};
+                        connectionDigest: fileDigest(path.join(root, 'connection.json')), releaseInventory: null, configurationInventory: null, publication: null, ...retained};
                     writeTransition(root, marker); boundary('marker:prepared');
                     return new ConnectorInstaller(options, marker);
                 }, () => preflightExtensionNames(root));
@@ -417,6 +430,10 @@ export class ConnectorInstaller {
         this.marker = next;
         this.boundary('marker:' + phase);
     }
+    /** The previous configuration, still accepted until this transaction has published its own. */
+    private get retained(): Inventory {
+        return this.marker.retainedConfiguration && ['prepared', 'release-writing', 'release-written', 'discovery-publishing'].includes(this.marker.phase) ? this.marker.retainedConfiguration : [];
+    }
     private require(...phases: InstallPhase[]): void { if (!phases.includes(this.marker.phase)) throw new ReleaseError('transition-phase'); }
     private async locked<T>(work: (connection: Connection, boundary: Boundary) => T): Promise<T> {
         try {
@@ -431,32 +448,38 @@ export class ConnectorInstaller {
     }
 
     /** Make the extension writable and write the release in place: changed files first,
-     * manifest.json last, then remove unexpected entries. Never removes the directory. */
-    async writeRelease(artifact: ReleaseArtifact): Promise<void> {
+     * manifest.json last, then remove unexpected entries. Never removes the directory, and
+     * never removes the previous transaction's configuration files (they stay until this
+     * transaction publishes its own). Returns false when the installed release bytes
+     * already equal the requested release (same build): nothing was written or removed. */
+    async writeRelease(artifact: ReleaseArtifact): Promise<boolean> {
         this.require('prepared', 'release-writing', 'release-written');
         if (this.marker.pairingInventory) throw new ReleaseError('transition-active');
         if (artifact?.release !== this.marker.target.release || artifact.build !== this.marker.target.build) throw new ReleaseError('invalid-input');
         validArtifact(artifact);
-        await this.locked((connection, boundary) => {
+        return this.locked((connection, boundary) => {
             const expected = releaseContents(artifact, connection), inventory = inventoryOf(expected), extension = path.join(this.options.root, extensionName);
             if (this.marker.releaseInventory !== null && !sameJSON(this.marker.releaseInventory, inventory)) throw new ReleaseError('invalid-input');
             refuseAliases(extension, expected.keys());
+            const kept = new Set(this.retained.map(entry => entry.name));
+            let changed = false;
             if (this.marker.phase === 'prepared') this.advance('release-writing', {releaseInventory: inventory});
             unprotectExtension(extension, boundary);
             for (const [name, contents] of expected) {
                 const file = path.join(extension, name);
                 if (name === 'manifest.json' || sameFile(file, contents)) continue;
-                atomicExtensionWrite(file, contents); boundary('write:' + name);
+                atomicExtensionWrite(file, contents); boundary('write:' + name); changed = true;
             }
             const manifest = path.join(extension, 'manifest.json');
-            if (!sameFile(manifest, expected.get('manifest.json')!)) { atomicExtensionWrite(manifest, expected.get('manifest.json')!); boundary('write:manifest.json'); }
+            if (!sameFile(manifest, expected.get('manifest.json')!)) { atomicExtensionWrite(manifest, expected.get('manifest.json')!); boundary('write:manifest.json'); changed = true; }
             for (const name of fs.readdirSync(extension).sort()) {
-                if (expected.has(name)) continue;
-                fs.unlinkSync(path.join(extension, name)); boundary('delete:' + name);
+                if (expected.has(name) || kept.has(name)) continue;
+                fs.unlinkSync(path.join(extension, name)); boundary('delete:' + name); changed = true;
             }
             if (inspectExtension(extension).state !== 'writable') throw new ReleaseError('verification-failed');
-            verifyInstalled(extension, inventory, null, false);
+            verifyInstalled(extension, inventory, null, false, this.retained);
             if (this.marker.phase === 'release-writing') this.advance('release-written');
+            return changed;
         });
     }
 
@@ -483,11 +506,11 @@ export class ConnectorInstaller {
             if (this.marker.releaseInventory!.some(entry => names.includes(entry.name))) throw new ReleaseError('invalid-input');
             const extension = path.join(this.options.root, extensionName);
             if (inspectExtension(extension).state !== 'writable') throw new ReleaseError('state-invalid');
-            verifyInstalled(extension, this.marker.releaseInventory!, null, false);
+            verifyInstalled(extension, this.marker.releaseInventory!, null, false, this.retained);
             if (!validCapabilityConfig(configuration) || configuration.expiresAt <= Date.now()) throw new ReleaseError('invalid-input');
             this.advance('release-written', {pairingInventory: inventory});
             for (const [name, value] of contents) { atomicExtensionWrite(path.join(extension, name), value); boundary('pairing:' + name); }
-            verifyInstalled(extension, this.marker.releaseInventory!, inventory, false);
+            verifyInstalled(extension, this.marker.releaseInventory!, inventory, false, this.retained);
         });
     }
 
@@ -499,7 +522,7 @@ export class ConnectorInstaller {
         this.require('release-written');
         const extension = path.join(this.options.root, extensionName);
         if (inspectExtension(extension).state !== 'writable') throw new ReleaseError('state-invalid');
-        verifyInstalled(extension, this.marker.releaseInventory!, inventory, true);
+        verifyInstalled(extension, this.marker.releaseInventory!, inventory, true, this.retained);
         for (const {name} of inventory) {
             const file = path.join(extension, name);
             if (fs.lstatSync(file, {throwIfNoEntry: false})) { fs.unlinkSync(file); boundary('pairing-remove:' + name); }
@@ -551,13 +574,19 @@ export class ConnectorInstaller {
             const extension = path.join(this.options.root, extensionName);
             if (inspectExtension(extension).state !== 'writable') throw new ReleaseError('state-invalid');
             refuseAliases(extension, [...this.marker.releaseInventory!, ...configurationInventory].map(entry => entry.name));
-            verifyInstalled(extension, this.marker.releaseInventory!, this.marker.configurationInventory, true);
+            verifyInstalled(extension, this.marker.releaseInventory!, this.marker.configurationInventory, true, this.retained);
             if (this.marker.phase === 'release-written') this.advance('discovery-publishing', {publication, configurationInventory});
             writeSidecar(this.options.root, signed); boundary('sidecar:written');
             for (const [name, contents] of files) {
                 const file = path.join(extension, name);
                 if (sameFile(file, contents)) continue;
                 atomicExtensionWrite(file, contents); boundary('configuration:' + name);
+            }
+            // The previous configuration is superseded only now that this one is delivered.
+            const owned = new Set([...this.marker.releaseInventory!, ...configurationInventory].map(entry => entry.name));
+            for (const {name} of this.retained) {
+                const file = path.join(extension, name);
+                if (!owned.has(name) && fs.lstatSync(file, {throwIfNoEntry: false})) { fs.unlinkSync(file); boundary('retained-remove:' + name); }
             }
             verifyInstalled(extension, this.marker.releaseInventory!, this.marker.configurationInventory, false);
         });

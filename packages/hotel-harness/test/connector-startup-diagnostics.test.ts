@@ -10,6 +10,7 @@ import {HotelError} from '../src/errors.js';
 import {localFixture} from './fixtures/connector-operation.js';
 import {runWork} from '../src/providers/connector-run.js';
 import {sharedLock} from '../src/connector/credential-lane.js';
+import {configureExtensionWake, defaultExtensionWake, wakeNote} from '../src/connector/wake.js';
 
 /** What leaves the process for a local failure: mapped, then the output projection. */
 const surfaced = (error: unknown, kind: 'search' | 'account' = 'search') => withConnectorStep(mapConnectorError(error, kind));
@@ -61,7 +62,46 @@ test('B5-2 a queued same-site admission that expires gives the admission step', 
     // The connector answers a queued open (the site lease stays busy) with admission-timeout.
     f.hooks.event = async event => { if (event === 'admission') throw new ConnectorError('admission-timeout'); };
     const error = surfaced(await failure(f.open()));
-    assert.deepEqual([error.code, error.step], ['HOTEL_BROWSER_CONNECTION_REQUIRED', 'connector-admission-admission-timeout']);
+    assert.deepEqual([error.code, error.step], ['HOTEL_BROWSER_ADMISSION_TIMEOUT', 'connector-admission-admission-timeout']);
+});
+
+test('wake: a connect timeout with no dial opens the wake page exactly once and retries connect once', async t => {
+    const f = await localFixture(t, 'hilton');
+    const wakes: string[] = [], windows: number[] = [];
+    let dials = 0;
+    const op = await f.open({
+        wake: async extensionId => { wakes.push(extensionId); return true; },
+        connect: async options => { windows.push(options.admissionMs!); if (dials++ === 0) throw new ConnectorError('admission-timeout'); return f.connect(options); },
+    });
+    try {
+        assert.deepEqual(wakes, [f.discovery.extensionId]);
+        assert.equal(windows.length, 2);
+        assert.ok(windows[1]! <= 20000, 'the retry is bounded to the wake window');
+    } finally { await op.close(true); }
+});
+
+test('wake: still no dial after the one wake and retry says Chrome has not started the extension', async t => {
+    const f = await localFixture(t, 'hilton');
+    let wakes = 0, dials = 0;
+    const error = surfaced(await failure(f.open({
+        wake: async () => { wakes++; return true; },
+        connect: async () => { dials++; throw new ConnectorError('admission-timeout'); },
+    })));
+    assert.deepEqual([wakes, dials], [1, 2]);
+    assert.deepEqual([error.code, error.step], ['HOTEL_EXTENSION_NOT_STARTED', 'connector-connect-admission-timeout']);
+    assert.match(error.message, /^Chrome hasn't started the Hotels extension; open chrome:\/\/extensions and click Reload on Personal Assistant — Hotels/);
+    assert.doesNotMatch(error.message, /upgrade/);
+});
+
+test('wake: other connect failures, and admission timeouts, never wake', async t => {
+    const f = await localFixture(t, 'hilton');
+    let wakes = 0;
+    const wake = async () => { wakes++; return true; };
+    const refused = surfaced(await failure(f.open({wake, connect: async () => { throw new ConnectorError('access-denied'); }})));
+    assert.equal(refused.code, 'ACCESS_DENIED');
+    f.hooks.event = async event => { if (event === 'admission') throw new ConnectorError('admission-timeout'); };
+    assert.equal(surfaced(await failure(f.open({wake}))).code, 'HOTEL_BROWSER_ADMISSION_TIMEOUT');
+    assert.equal(wakes, 0);
 });
 
 test('B5-2 an account-phase remote timeout keeps HOTEL_SEARCH_TIMEOUT / LOGIN_TIMEOUT and names the method', async t => {
@@ -90,4 +130,18 @@ test('B5-2 close unconfirmed gives HOTEL_CLEANUP_FAILED at cleanup', async t => 
     const op = await f.open({connect: async options => ({...await f.connect(options), finish: async () => ({closed: true, cleanup: 'unconfirmed'}) as const})});
     const error = surfaced(await failure(op.close()));
     assert.deepEqual([error.code, error.step], ['HOTEL_CLEANUP_FAILED', 'connector-cleanup-cleanup-unconfirmed']);
+});
+
+test('wake: the CLI-configured wake opens the extension wake page once per process, with one note', async t => {
+    assert.equal(defaultExtensionWake(), undefined, 'no opener unless the CLI entry configures one');
+    const opened: string[] = [], notes: string[] = [];
+    configureExtensionWake({open: async url => { opened.push(url); }, note: line => notes.push(line)});
+    t.after(() => configureExtensionWake({open: undefined, note: undefined}));
+    const f = await localFixture(t, 'hilton');
+    const fail = async () => { throw new ConnectorError('admission-timeout'); };
+    // Two operations whose connect timed out (for example two sources of one compare) share the one wake.
+    const errors = await Promise.all([failure(f.open({connect: fail})), failure(f.open({connect: fail}))]);
+    for (const error of errors) assert.equal(surfaced(error).code, 'HOTEL_EXTENSION_NOT_STARTED');
+    assert.deepEqual(opened, [`chrome-extension://${f.discovery.extensionId}/bridge-wakeup.html`]);
+    assert.deepEqual(notes, [wakeNote]);
 });

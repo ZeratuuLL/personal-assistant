@@ -57,7 +57,12 @@ const common = {version: s.literal(1), transaction: s.id, sequence: s.integer(1,
     releaseInventory: s.nullable(inventory), configurationInventory: s.nullable(inventory), publication: s.nullable(publication)};
 // Optional for existing markers. Present only while the two installation-only
 // pairing files are planned, being written, live, or being removed. No secrets.
-const installSchema = s.object({...common, kind: s.literal('install'), mode: s.enumeration(['upgrade', 'first-install']), phase: s.enumeration([...installPhases]), pairingInventory: s.optional(inventory)});
+// Optional: on an upgrade, the previous completed transaction's configuration inventory
+// (connector-transport.json etc.). Those files stay in place until this transaction
+// publishes its own configuration, so a same-build or failed upgrade never strands the
+// installed worker without its transport configuration. No secrets (names and digests).
+const installSchema = s.object({...common, kind: s.literal('install'), mode: s.enumeration(['upgrade', 'first-install']), phase: s.enumeration([...installPhases]), pairingInventory: s.optional(inventory),
+    retainedConfiguration: s.optional(inventory)});
 const rollbackSchema = s.object({...common, kind: s.literal('rollback'), mode: s.literal('rollback'), phase: s.enumeration([...rollbackPhases])});
 export type InstallTransition = s.Infer<typeof installSchema>;
 export type RollbackTransition = s.Infer<typeof rollbackSchema>;
@@ -81,7 +86,8 @@ export function validTransition(value: unknown): value is Transition {
         const transient = pairing === undefined || (value.phase === 'release-written' && pairing.length === 2 && sortedUnique(pairing) &&
             pairing[0]!.name === installationCapabilityFile && pairing[1]!.name === installationListenerFile &&
             pairing.every(entry => !(value.releaseInventory ?? []).some(other => other.name === entry.name)));
-        return identity && released && published && transient && sortedUnique(value.releaseInventory) && sortedUnique(value.configurationInventory) &&
+        const retained = value.retainedConfiguration === undefined || (value.mode === 'upgrade' && sortedUnique(value.retainedConfiguration));
+        return identity && released && published && transient && retained && sortedUnique(value.releaseInventory) && sortedUnique(value.configurationInventory) &&
             (value.releaseInventory ?? []).every(entry => !(value.configurationInventory ?? []).some(other => other.name === entry.name));
     }
     return rollbackSchema.check(value) && value.extensionId !== null && value.connectionDigest !== null &&

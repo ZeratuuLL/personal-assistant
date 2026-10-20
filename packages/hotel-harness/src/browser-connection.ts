@@ -23,6 +23,8 @@ export function mapConnectorError(error:unknown,kind:'search'|'account'):HotelEr
  if(error instanceof ConnectorError){
   const step=boundaryStep(error,error.code);
   if(error.code==='timeout')return attachConnectorStep(new HotelError(kind==='search'?'HOTEL_SEARCH_TIMEOUT':'LOGIN_TIMEOUT'),step);
+  // Connected but not admitted is not a connection problem (diagnostics.ts phase labels).
+  if(error.code==='admission-timeout'&&step==='connector-admission-admission-timeout')return attachConnectorStep(new HotelError('HOTEL_BROWSER_ADMISSION_TIMEOUT',error.code),step);
   const code=connectorCodes[error.code];
   return attachConnectorStep(code?new HotelError(code,error.code):new HotelError('UNEXPECTED_RESPONSE',error.code),step);
  }
