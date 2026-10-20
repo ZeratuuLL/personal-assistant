@@ -297,3 +297,16 @@ test('a points-mode rate prices only one explicit stay figure in points without 
     assert.equal(marriottOfferStayPoints('Member Rate 45,000 Points / Night'), null);
     assert.equal(marriottOfferStayPoints('90,000 Points / Stay 85,000 Points / Stay'), null);
 });
+test('live 2026-10-20 points slide offer: a daily destination-fee label is no cash part; points + cash still is', async () => {
+    const {marriottOfferStayPoints} = await import('../src/providers/marriott/room-offers.js');
+    assert.deepEqual(marriottOfferStayPoints('30 USD daily Destination Fee Member Rate 109,000 Points / Stay'), {points: 109000, label: 'Points / Stay'});
+    assert.deepEqual(marriottOfferStayPoints('Includes 30 USD Destination Fee Member Rate 100,000 Points / Stay'), {points: 100000, label: 'Points / Stay'});
+    assert.equal(marriottOfferStayPoints('Member Rate 30,000 Points + 120 USD / Night'), null);
+});
+test('live 2026-10-20: the room page text a dialog read once captured is never a cancellation dialog', async () => {
+    const {cardText, cancellationSentence} = await import('../src/providers/marriott/connector-room-modes.js');
+    const captured = 'Show with taxes and fees $ USD ALMOST SOLD OUT Executive King, Guest room, 1 King, Sofa bed Room Details Rates from 235USD Avg / Night 471 Total Per Room Taxes and all fees included Hide Rates Flexible Rate MOST POPULAR Free cancellation before or on Nov 02, 2026';
+    assert.equal(cardText(captured), true);
+    assert.equal(cardText('Rate Details Cancellation Policy You may cancel your reservation for no charge until 11:59 PM hotel time on Monday, November 2, 2026.'), false);
+    assert.equal(cancellationSentence('Rate Details Cancellation Policy You may cancel your reservation for no charge until 11:59 PM hotel time on Monday, November 2, 2026.'), 'Rate Details Cancellation Policy You may cancel your reservation for no charge until 11:59 PM hotel time on Monday, November 2, 2026.');
+});

@@ -202,7 +202,7 @@ test('live 2026-10-19: a room list rendered seconds after the header is waited f
 });
 // Live 2026-10-19 room cards (room-view samples, Le Méridien Tampa; amounts scaled to this 3-night stay): RateCardV2 with h3.room-name,
 // a collapsed from-price summary and View Rates; the click re-renders the card with li.rate__slide rates.
-interface Slide {title: string; popular?: boolean; description?: string; nightly: number; total: number}
+interface Slide {title: string; popular?: boolean; description?: string; policy?: string; nightly: number; total: number}
 const observedSlides: Slide[] = [
     {title: 'Flexible Rate', popular: true, nightly: 232, total: 695},
     {title: 'Prepay Non-refundable', description: 'Changes up to 7 days prior to stay, prepay in full, non-refundable if cancelled more than 1 day after booking', nightly: 193, total: 579},
@@ -210,7 +210,7 @@ const observedSlides: Slide[] = [
     {title: 'Semi-Flexible Rate', nightly: 220, total: 661},
 ];
 const fee = '<div class="taxes-label mb-1">Includes 30 USD Destination Fee</div>';
-const slideHtml = (slide: Slide, clone = false) => `<li class="rate__slide${clone ? ' glide__slide--clone' : ''}"><div class="rate-card-content card-container"><div class="pt-3 px-3"><h4 class="rate-title">${slide.title}</h4> ${slide.popular ? '<span>MOST POPULAR</span> ' : ''}${slide.description ? `<p class="rate-description shorten-description">${slide.description}</p> ` : ''}${fee} </div><div class="p-3 rate-details dark-bg"><div data-testid="ratedetails" class="sc-bf960ec3-0"><div class="rate-details-wrapper"><div class="rate-name-wrapper"><span class="rate-name">Member Rate</span></div> <div class="price">${slide.nightly}USD Avg / Night</div> <div>${slide.total} Total Per Room</div></div></div> <button type="button">Select</button></div></div></li>`;
+const slideHtml = (slide: Slide, clone = false) => `<li class="rate__slide${clone ? ' glide__slide--clone' : ''}"><div class="rate-card-content card-container"><div class="pt-3 px-3"><h4 class="rate-title">${slide.title}</h4> ${slide.popular ? '<span>MOST POPULAR</span> ' : ''}${slide.description ? `<p class="rate-description shorten-description">${slide.description}</p> ` : ''}${slide.policy ? `<div class="taxes-fees-label mb-1">${slide.policy}</div> ` : ''}${fee} <div class="taxes-fees-label mb-3 d-none" hidden>Taxes and all fees included</div></div><div class="p-3 rate-details dark-bg"><div data-testid="ratedetails" class="sc-bf960ec3-0"><div class="rate-details-wrapper"><div class="rate-name-wrapper"><span class="rate-name">Member Rate</span></div> <div class="price">${slide.nightly}USD Avg / Night</div> <div>${slide.total} Total Per Room</div></div></div> <button type="button">Select</button></div></div></li>`;
 const v2Card = (name: string, nightly: number, total: number, slides: Slide[] | null) => `<div class="sc-8ed08ba5-1 knfsLD mb-4 drop-shadow false" data-testid="RateCardV2"><div class="d-flex flex-column flex-md-row"><div data-testid="RoomImageCarousel"></div><div class="room-desc"><div class="room-inline-name-link"><h3 class="standard room-name">${name}</h3> <a class="room-detail-link">Room Details</a></div> <div data-testid="ratedetails"><div class="rate-details-wrapper"><div class="d-flex rate-card"><div class="rate-details"><span class="rate-from">Rates from</span> <div class="price">${nightly}USD Avg / Night</div> ${fee} <div>${total} Total Per Room</div></div> <button type="button" class="ml-2 p-3 btn-container" data-testid="rate-button">${slides ? 'Hide Rates' : 'View Rates'}</button></div></div></div></div></div><div class="rate-card collapsed">${slides ? `<ul>${slides.map(slide => slideHtml(slide)).join('')}${slides[0] ? slideHtml(slides[0], true) : ''}</ul>` : ''}</div></div>`;
 const v2Rooms = [{name: 'Deluxe Guest room, 2 Queen, Corner room', nightly: 193, total: 579}, {name: 'Guest room, 1 King', nightly: 193, total: 579}];
 const v2Page = (o: {checked?: boolean} = {}) => liveRoomsPage([], {extra: `<h3 class="hotel-name mb-3">${jw.name}</h3>`}).replace(/<input type="checkbox" id="Showwithtaxesandfees"[^>]*><label[^>]*>Show with taxes and fees<\/label>/, `<fieldset class="full-price-input" data-testid="book-Checkbox"><input type="checkbox" class="custom_click_track" data-testid="showFullPrice"${o.checked ? ' checked' : ''}><label>Show with taxes and fees</label></fieldset>`).replace('<div data-testid="roomdetails"></div>', `<div data-testid="roomdetails"><section data-testid="ratelist">${v2Rooms.map(room => v2Card(room.name, room.nightly, room.total, null)).join('')}</section></div>`);
@@ -268,15 +268,23 @@ const modeCard = (name: string, total: number, slides: Slide[] | null, taxes: bo
 };
 interface PointsSlide {title: string; offer: string}
 const pointsSlides: PointsSlide[] = [{title: 'Flexible Rate', offer: '<span class="rate-name">Member Rate</span> <div class="price">45,000 Points / Night</div> <div>90,000 Points / Stay</div>'}, {title: 'Points + Cash', offer: '<span class="rate-name">Member Rate</span> <div class="price">30,000 Points + 120 USD / Night</div>'}];
-const pointsCard = (name: string, open: boolean) => `<div class="mb-4" data-testid="RateCardV2"><div class="room-desc"><h3 class="standard room-name">${name}</h3> <div data-testid="ratedetails"><span class="rate-from">Rates from</span> <div class="price">45,000 Points / Night</div> <button type="button" data-testid="rate-button">${open ? 'Hide Rates' : 'View Rates'}</button></div></div><div class="rate-card collapsed">${open ? `<ul>${pointsSlides.map(slide => `<li class="rate__slide"><div class="rate-card-content"><h4 class="title-name">${slide.title}</h4> <div class="rate-details">${slide.offer} ${modalLink}</div> <button type="button">Select</button></div></li>`).join('')}</ul>` : ''}</div></div>`;
+/** Live 2026-10-20 points-mode slides (Le Méridien Tampa): the reward's own cancellation line and a daily destination-fee label. */
+const observedPointsSlides = [
+    '<li class="rate__slide glide__slide--active"><div class="rate-card-content card-container rate-card-border"><div class="pt-3 px-3"><div class="d-flex align-items-center mb-2"><h4 class="title-name mb-0">Redemption</h4></div><p class="rate-description"></p><div class="taxes-fees-label mb-1"><span class="icon-check mr-1"></span>Free cancellation before or on Nov 20, 2026</div><div class="taxes-label mb-1 mb-3">30 USD daily Destination Fee</div></div><div class="d-flex flex-column-reverse"><div class="p-3 rate-details dark-bg"><div class="rate-details-wrapper"><div class="rate-name-wrapper"><span class="rate-name">Member Rate</span>' + modalLink + '</div> <span class="d-flex flex-wrap"><span class="points d-flex align-items-baseline"><span>109,000</span> <div class="avg-per-night pl-1"><span class="t-capitalize">Points / Stay</span></div></span></span></div></div> <div class="d-flex"><button type="button">Select</button></div></div></div></li>',
+    '<li class="rate__slide"><div class="rate-card-content"><div class="pt-3 px-3"><h4 class="title-name mb-0">Flexible Rate</h4> <p class="rate-description shorten-description"></p><div class="taxes-label mb-1 mb-3">Includes 30 USD Destination Fee</div></div><div class="p-3 rate-details dark-bg"><div class="rate-details-wrapper"><span class="rate-name">Member Rate</span>' + modalLink + ' <div class="price">318USD Avg / Night</div> <div class="avg-per-night">636 Total Per Room</div></div> <button type="button">Select</button></div></div></li>',
+];
+const pointsCard = (name: string, open: boolean, observed = false) => `<div class="mb-4" data-testid="RateCardV2"><div class="room-desc"><h3 class="standard room-name">${name}</h3> <div data-testid="ratedetails"><span class="rate-from">Rates from</span> <div class="price">45,000 Points / Night</div> <button type="button" data-testid="rate-button">${open ? 'Hide Rates' : 'View Rates'}</button></div></div><div class="rate-card collapsed">${open ? `<ul>${observed ? observedPointsSlides.join('') : pointsSlides.map(slide => `<li class="rate__slide"><div class="rate-card-content"><h4 class="title-name">${slide.title}</h4> <div class="rate-details">${slide.offer} ${modalLink}</div> <button type="button">Select</button></div></li>`).join('')}</ul>` : ''}</div></div>`;
 interface ModeSite {points: boolean; taxClicks: number; dialogs: number; updates: number}
-const modeSite = (o: {taxes?: 'react' | 'inert'; points?: boolean} = {}) => {
+/** `slides`: the cash card's rates; `observedPoints`: the live points slides; `wrap`: live page chrome — a page-wide
+ * wrapper whose class contains "modal" and the "Room selected!" flyout (role=dialog), both open all the time. */
+const modeSite = (o: {taxes?: 'react' | 'inert'; points?: boolean; slides?: Slide[]; observedPoints?: boolean; wrap?: boolean} = {}) => {
     const state: ModeSite = {points: o.points ?? false, taxClicks: 0, dialogs: 0, updates: 0};
     const router = site([jw], href => href.includes('/search/availabilityCalendar.mi') ? {redirect: bareRooms}
         : href === bareRooms ? {html: state.points ? v2Page().replace('role="checkbox">', 'role="checkbox" checked>').replace(/<section data-testid="ratelist">.*<\/section>/, `<section data-testid="ratelist">${v2Rooms.map(room => pointsCard(room.name, false)).join('')}</section>`) : v2Page(), setup: (page: Page, s) => {
             const doc = page.win.document, points = state.points;
             let taxes = false;
-            const render = (card: Element, index: number, open: boolean) => { card.outerHTML = points ? pointsCard(v2Rooms[index]!.name, open) : modeCard(v2Rooms[index]!.name, v2Rooms[index]!.total, open ? observedSlides : null, taxes); };
+            if (o.wrap) doc.body.innerHTML = `<div class="brand-css aem-modal-root">${doc.body.innerHTML}<div role="dialog" aria-label="showNRPRlmFlyoutModal" class="flyout-scroll-showNRPRlmFlyoutModal">Room selected! Your Room Image Coming Soon</div></div>`;
+            const render = (card: Element, index: number, open: boolean) => { card.outerHTML = points ? pointsCard(v2Rooms[index]!.name, open, o.observedPoints) : modeCard(v2Rooms[index]!.name, v2Rooms[index]!.total, open ? o.slides ?? observedSlides : null, taxes); };
             doc.addEventListener('click', event => {
                 const target = event.target as HTMLElement, cards = [...doc.querySelectorAll('[data-testid="RateCardV2"]')];
                 const rateButton = target.closest('[data-testid="rate-button"]'), modal = target.closest('[data-testid="rate-modal"]');
@@ -285,7 +293,7 @@ const modeSite = (o: {taxes?: 'react' | 'inert'; points?: boolean} = {}) => {
                     const title = modal.closest('li')!.querySelector('h4')!.textContent!;
                     state.dialogs++;
                     setTimeout(() => doc.body.insertAdjacentHTML('beforeend', `<div role="dialog" aria-modal="true" class="rate-modal-dialog"><h2>Rate Details</h2><h3>Cancellation Policy</h3><p>${policies[title] ?? 'Please contact the hotel for cancellation details.'}</p><button type="button" aria-label="Close">x</button></div>`), 20);
-                } else if (target.closest('[role="dialog"] button')) setTimeout(() => doc.querySelector('[role="dialog"]')?.remove(), 20);
+                } else if (target.closest('.rate-modal-dialog button')) setTimeout(() => doc.querySelector('.rate-modal-dialog')?.remove(), 20);
                 else if (target.matches('[data-testid="showFullPrice"]')) {
                     state.taxClicks++;
                     // React keeps `checked` as a property: the attribute never appears.
@@ -319,7 +327,7 @@ test('live room page: each normalized rate\'s Rate Details dialog gives its canc
     validateHotelResult(result, cash);
     // Only the two normalized (flexible) rates' dialogs were opened; none is left open.
     assert.equal(state.dialogs, 2);
-    assert.ok(f.site.open().every(page => !page.win.document.querySelector('[role="dialog"]')));
+    assert.ok(f.site.open().every(page => !page.win.document.querySelector('.rate-modal-dialog')));
     const [flexible, semi] = result.hotels[0]!.offers;
     assert.deepEqual(flexible!.cancellation, flexibleCancellation);
     assert.deepEqual(semi!.cancellation, {refundable: true, description: 'Cancel for no charge before 20 November, 2026.', deadline: '2026-11-20'});
@@ -348,4 +356,44 @@ test('live room page: a session left in points mode is switched back to cash bef
     validateHotelResult(result, cash);
     assert.equal(state.updates, 1); assert.equal(state.points, false);
     assert.deepEqual(result.hotels[0]!.offers.map(offer => offer.cash?.total), [taxed(695), taxed(661), undefined]);
+});
+
+// Live 2026-10-20 (Tampa): the dialog read took a page wrapper (class containing "modal", the whole room page as text)
+// as the "Cancellation policy"; most rates show their cancellation line in the slide itself (div.taxes-fees-label).
+test('live 2026-10-20: a rate\'s own cancellation line is its policy; its Rate Details dialog is not opened', async t => {
+    const slides: Slide[] = [{...observedSlides[0]!, policy: 'Free cancellation before or on Nov 20, 2026'}, ...observedSlides.slice(1)];
+    const {router, state} = modeSite({taxes: 'react', slides, wrap: true});
+    const {result} = await run(t, router, cash);
+    validateHotelResult(result, cash);
+    // Only the semi-flexible rate (no line of its own) opened its dialog.
+    assert.equal(state.dialogs, 1);
+    const [flexible, semi] = result.hotels[0]!.offers;
+    assert.deepEqual(flexible!.cancellation, {refundable: true, description: 'Free cancellation before or on Nov 20, 2026', deadline: '2026-11-20'});
+    assert.deepEqual(semi!.cancellation, {refundable: true, description: 'Cancel for no charge before 20 November, 2026.', deadline: '2026-11-20'});
+    assert.doesNotMatch(renderHotels(authenticatedFixture(result), {}), /Cancellation policy:[^\n]*(?:Total Per Room|Show with taxes)/);
+});
+test('live 2026-10-20: page wrappers and the open "Room selected!" flyout are never read as a rate\'s dialog', async t => {
+    const {router, state} = modeSite({taxes: 'react', wrap: true});
+    const {f, result} = await run(t, router, cash);
+    validateHotelResult(result, cash);
+    assert.equal(state.dialogs, 2);
+    assert.ok(f.site.open().every(page => !page.win.document.querySelector('.rate-modal-dialog')));
+    assert.deepEqual(result.hotels[0]!.offers[0]!.cancellation, flexibleCancellation);
+    for (const offer of result.hotels[0]!.offers) assert.doesNotMatch(offer.cancellation.description ?? '', /Total Per Room|Room selected|Show with taxes/);
+});
+test('live 2026-10-20: a room page landing in points mode is switched back to cash in its own page step; the live points slide prices', async t => {
+    const {router, state} = modeSite({taxes: 'react', points: true, observedPoints: true, wrap: true});
+    const {result} = await run(t, router, both);
+    validateHotelResult(result, both);
+    // Back to cash (Update), the cash read, then the points switch (Update).
+    assert.equal(state.updates, 2); assert.equal(state.points, true);
+    const offers = result.hotels[0]!.offers;
+    assert.deepEqual(offers.filter(offer => offer.payment === 'cash').map(offer => offer.cash?.total), [taxed(695), taxed(661), undefined]);
+    const reward = offers.filter(offer => offer.payment === 'points');
+    // The live points slide: its daily destination fee is no cash part; its own line is the cancellation (no dialog for it).
+    assert.deepEqual(reward.map(offer => [offer.rateName, offer.points?.amount, offer.rooms[0]!.name]), [['Redemption', 109000, v2Rooms[0]!.name]]);
+    assert.deepEqual(reward[0]!.cancellation, {refundable: true, description: 'Free cancellation before or on Nov 20, 2026', deadline: '2026-11-20'});
+    assert.deepEqual(reward[0]!.providerEvidence, {kind: 'reward-card-points', totalLabel: 'Points / Stay', roomMatch: 'cash-room'});
+    // Only the two cash flexible rates opened a dialog.
+    assert.equal(state.dialogs, 2);
 });
