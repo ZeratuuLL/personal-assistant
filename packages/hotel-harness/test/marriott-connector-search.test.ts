@@ -248,3 +248,104 @@ test('live 2026-10-19: a proven checked "Show with taxes and fees" control marks
     validateHotelResult(result, cash);
     assert.deepEqual(result.hotels[0]!.offers.slice(0, 2).map(offer => [offer.cash?.total, offer.cash?.taxesIncluded, offer.cash?.feesIncluded]), [[695, 'included', 'included'], [661, 'included', 'included']]);
 });
+
+// The room page's own controls (live 2026-10-19 samples; reactions not sampled yet, so the site behaves as React does):
+// "Show with taxes and fees" re-renders the cards with taxed totals but never sets the input's `checked` attribute;
+// each rate's "Rate Details" link (a[data-testid="rate-modal"]) opens a dialog with its cancellation sentence and a Close
+// button; the header's Edit opens the search form (an Update button), the "Use Points/Awards" checkbox toggles, and Update
+// reloads the same bare room URL in the site's (session-wide) points mode, its checkbox then rendered checked.
+const taxed = (total: number) => Math.round(total * 1.15), nightlyOf = (total: number) => Math.floor(total / 3);
+const policies: Record<string, string> = {
+    'Flexible Rate': 'You may cancel your reservation for no charge until 11:59 PM hotel time on Saturday, November 21, 2026 (2 days before arrival).',
+    'Semi-Flexible Rate': 'Cancel for no charge before 20 November, 2026. A fee of one night applies after that date.',
+};
+const modalLink = '<a class="ml-1 rate-detail-icon" data-testid="rate-modal" aria-label="Rate Details" role="button"></a>';
+const modeSlide = (slide: Slide, taxes: boolean) => slideHtml(taxes ? {...slide, total: taxed(slide.total), nightly: nightlyOf(taxed(slide.total))} : slide).replace('<span class="rate-name">Member Rate</span>', `<span class="rate-name">Member Rate</span>${modalLink}`);
+const modeCard = (name: string, total: number, slides: Slide[] | null, taxes: boolean) => {
+    const shown = taxes ? taxed(total) : total;
+    const html = v2Card(name, nightlyOf(shown), shown, null);
+    return slides ? html.replace('>View Rates<', '>Hide Rates<').replace('<div class="rate-card collapsed"></div>', `<div class="rate-card collapsed"><ul>${slides.map(slide => modeSlide(slide, taxes)).join('')}</ul></div>`) : html;
+};
+interface PointsSlide {title: string; offer: string}
+const pointsSlides: PointsSlide[] = [{title: 'Flexible Rate', offer: '<span class="rate-name">Member Rate</span> <div class="price">45,000 Points / Night</div> <div>90,000 Points / Stay</div>'}, {title: 'Points + Cash', offer: '<span class="rate-name">Member Rate</span> <div class="price">30,000 Points + 120 USD / Night</div>'}];
+const pointsCard = (name: string, open: boolean) => `<div class="mb-4" data-testid="RateCardV2"><div class="room-desc"><h3 class="standard room-name">${name}</h3> <div data-testid="ratedetails"><span class="rate-from">Rates from</span> <div class="price">45,000 Points / Night</div> <button type="button" data-testid="rate-button">${open ? 'Hide Rates' : 'View Rates'}</button></div></div><div class="rate-card collapsed">${open ? `<ul>${pointsSlides.map(slide => `<li class="rate__slide"><div class="rate-card-content"><h4 class="title-name">${slide.title}</h4> <div class="rate-details">${slide.offer} ${modalLink}</div> <button type="button">Select</button></div></li>`).join('')}</ul>` : ''}</div></div>`;
+interface ModeSite {points: boolean; taxClicks: number; dialogs: number; updates: number}
+const modeSite = (o: {taxes?: 'react' | 'inert'; points?: boolean} = {}) => {
+    const state: ModeSite = {points: o.points ?? false, taxClicks: 0, dialogs: 0, updates: 0};
+    const router = site([jw], href => href.includes('/search/availabilityCalendar.mi') ? {redirect: bareRooms}
+        : href === bareRooms ? {html: state.points ? v2Page().replace('role="checkbox">', 'role="checkbox" checked>').replace(/<section data-testid="ratelist">.*<\/section>/, `<section data-testid="ratelist">${v2Rooms.map(room => pointsCard(room.name, false)).join('')}</section>`) : v2Page(), setup: (page: Page, s) => {
+            const doc = page.win.document, points = state.points;
+            let taxes = false;
+            const render = (card: Element, index: number, open: boolean) => { card.outerHTML = points ? pointsCard(v2Rooms[index]!.name, open) : modeCard(v2Rooms[index]!.name, v2Rooms[index]!.total, open ? observedSlides : null, taxes); };
+            doc.addEventListener('click', event => {
+                const target = event.target as HTMLElement, cards = [...doc.querySelectorAll('[data-testid="RateCardV2"]')];
+                const rateButton = target.closest('[data-testid="rate-button"]'), modal = target.closest('[data-testid="rate-modal"]');
+                if (rateButton) { const card = rateButton.closest('[data-testid="RateCardV2"]')!; setTimeout(() => render(card, cards.indexOf(card), true), 30); }
+                else if (modal) {
+                    const title = modal.closest('li')!.querySelector('h4')!.textContent!;
+                    state.dialogs++;
+                    setTimeout(() => doc.body.insertAdjacentHTML('beforeend', `<div role="dialog" aria-modal="true" class="rate-modal-dialog"><h2>Rate Details</h2><h3>Cancellation Policy</h3><p>${policies[title] ?? 'Please contact the hotel for cancellation details.'}</p><button type="button" aria-label="Close">x</button></div>`), 20);
+                } else if (target.closest('[role="dialog"] button')) setTimeout(() => doc.querySelector('[role="dialog"]')?.remove(), 20);
+                else if (target.matches('[data-testid="showFullPrice"]')) {
+                    state.taxClicks++;
+                    // React keeps `checked` as a property: the attribute never appears.
+                    if (o.taxes !== 'inert') setTimeout(() => { taxes = true; [...doc.querySelectorAll('[data-testid="RateCardV2"]')].forEach((card, i) => render(card, i, card.querySelector('[data-testid="rate-button"]')!.textContent === 'Hide Rates')); }, 40);
+                } else if (target.matches('button.new-edit-button')) setTimeout(() => doc.querySelector('.search-header')!.insertAdjacentHTML('beforeend', '<button type="button" class="m-button-primary update-search">Update</button>'), 20);
+                else if (target.matches('button.update-search')) { state.updates++; state.points = (doc.querySelector('input[name="useRewardsPoints"]') as HTMLInputElement).checked; s.navigate(page.tab, bareRooms, 30); }
+            });
+        }} : null);
+    return {router, state};
+};
+const flexibleCancellation = {refundable: true, description: policies['Flexible Rate'], deadline: '2026-11-21T23:59'};
+test('live room page: "Show with taxes and fees" is clicked once and proven by the re-rendered totals; totals then include taxes and fees', async t => {
+    const {router, state} = modeSite({taxes: 'react'});
+    const {result} = await run(t, router, cash);
+    validateHotelResult(result, cash);
+    assert.equal(state.taxClicks, 1);
+    assert.deepEqual(result.hotels[0]!.offers.map(offer => [offer.rateName, offer.cash?.total, offer.cash?.taxesIncluded, offer.cash?.feesIncluded, offer.cash?.mandatoryCharges]),
+        [['Flexible Rate', taxed(695), 'included', 'included', 'verified'], ['Semi-Flexible Rate', taxed(661), 'included', 'included', 'verified'], ['Displayed nightly-from', undefined, 'unverified', 'unverified', 'unverified']]);
+    assert.match(result.hotels[0]!.roomsCoverage!, /shown with the page's "Show with taxes and fees" control checked/);
+});
+test('live room page: a taxes click the page never reacts to leaves the totals not proven to include taxes', async t => {
+    const {router, state} = modeSite({taxes: 'inert'});
+    const {result} = await run(t, router, cash);
+    validateHotelResult(result, cash);
+    assert.equal(state.taxClicks, 1);
+    assert.deepEqual(result.hotels[0]!.offers.slice(0, 2).map(offer => [offer.cash?.amount, offer.cash?.total, offer.cash?.taxesIncluded]), [[695, undefined, 'unverified'], [661, undefined, 'unverified']]);
+});
+test('live room page: each normalized rate\'s Rate Details dialog gives its cancellation terms; the dialog is closed again', async t => {
+    const {router, state} = modeSite({taxes: 'react'});
+    const {f, result} = await run(t, router, cash);
+    validateHotelResult(result, cash);
+    // Only the two normalized (flexible) rates' dialogs were opened; none is left open.
+    assert.equal(state.dialogs, 2);
+    assert.ok(f.site.open().every(page => !page.win.document.querySelector('[role="dialog"]')));
+    const [flexible, semi] = result.hotels[0]!.offers;
+    assert.deepEqual(flexible!.cancellation, flexibleCancellation);
+    assert.deepEqual(semi!.cancellation, {refundable: true, description: 'Cancel for no charge before 20 November, 2026.', deadline: '2026-11-20'});
+    assert.match(result.hotels[0]!.roomsCoverage!, /2 with a displayed free-cancellation deadline/);
+    assert.match(renderHotels(authenticatedFixture(result), {}), /USD 799\.00 total with taxes\/fees \| refundable \| Flexible Rate \| cancel before 2026-11-21 23:59 hotel time/);
+});
+test('live room page: points come from the site\'s own Use Points/Awards switch (Edit, checkbox, Update) after the cash rates', async t => {
+    const {router, state} = modeSite({taxes: 'react'});
+    const {f, result} = await run(t, router, both);
+    validateHotelResult(result, both);
+    assert.equal(state.updates, 1); assert.equal(state.points, true);
+    const offers = result.hotels[0]!.offers;
+    assert.deepEqual(offers.filter(offer => offer.payment === 'cash').map(offer => offer.cash?.total), [taxed(695), taxed(661), undefined]);
+    const reward = offers.filter(offer => offer.payment === 'points');
+    assert.deepEqual(reward.map(offer => [offer.rateName, offer.points?.amount, offer.rooms[0]!.name]), [['Flexible Rate', 90000, v2Rooms[0]!.name]]);
+    assert.deepEqual(reward[0]!.cancellation, flexibleCancellation);
+    assert.deepEqual(reward[0]!.providerEvidence, {kind: 'reward-card-points', totalLabel: 'Points / Stay', roomMatch: 'cash-room'});
+    assert.equal(result.hotels[0]!.paymentCoverage.points.status, 'available');
+    assert.match(result.hotels[0]!.roomsCoverage!, /1 flexible reward rate\(s\) with displayed points.*1 other rate\(s\) on the reward card/);
+    // No direct room or points URL: only the card's own rates link opened a tab.
+    assert.ok(!f.site.calls.some(call => call.method === 'tab.navigate' || (call.method === 'tab.create' && (call.params as {href: string}).href.includes('/reservation/'))));
+});
+test('live room page: a session left in points mode is switched back to cash before the cash rates are read', async t => {
+    const {router, state} = modeSite({taxes: 'react', points: true});
+    const {result} = await run(t, router, cash);
+    validateHotelResult(result, cash);
+    assert.equal(state.updates, 1); assert.equal(state.points, false);
+    assert.deepEqual(result.hotels[0]!.offers.map(offer => offer.cash?.total), [taxed(695), taxed(661), undefined]);
+});
