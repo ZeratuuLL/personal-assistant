@@ -71,7 +71,7 @@ class MarriottSearchRun {
         this.tabs.delete(tab);
         if (!await this.b.close(tab)) this.leaked = true;
     }
-    private diagnostic(): MarriottPublicPriceDiagnostic { return {stage: this.stage, directSettling: this.stage === 'direct-settle' ? {lastState: null} : null, priceRead: null, selection: null}; }
+    private diagnostic(): MarriottPublicPriceDiagnostic { return {stage: this.stage}; }
     async run(): Promise<Attempt> {
         const started = Date.now(), t = this.b.timing, deadline = started + t.cashBudgetMs;
         let result = emptyMarriottPublicPrices(this.request, 'site-changed'), staticShell = false, budget: MarriottBudgetStop | undefined;
@@ -406,7 +406,7 @@ export async function readMarriottConnectorPrices(op: LocalHotelOperation, query
         const reported = retainDirectShell ? directShell! : attempt, fallback = directShell ? response : undefined, staticShell = reported.staticShell;
         const code = staticShell ? 'SITE_CHANGED' : codes[reported.result.status as keyof typeof codes];
         const d = reported.result.diagnostic, fd = fallback?.diagnostic;
-        const fallbackStep = retainDirectShell && fallback ? '|fallback:' + (fd?.stage ?? fallback.status) + (fd?.selection ? `:${fd.selection.stage}:${fd.selection.reason}` : '') : '';
+        const fallbackStep = retainDirectShell && fallback ? '|fallback:' + (fd?.stage ?? fallback.status) : '';
         const directStep = directShell && !retainDirectShell ? '|direct:static-shell' : '', retryStep = directRetry === undefined ? '' : `|direct-retry:${directRetry}`;
         const step = staticShell ? 'marriott-public-static-shell' + retryStep + fallbackStep : 'marriott-public-' + reported.result.status + (d ? `:stage=${d.stage}` : '') + retryStep + directStep;
         const error = new HotelError(code, step), page = reported.result.page;
