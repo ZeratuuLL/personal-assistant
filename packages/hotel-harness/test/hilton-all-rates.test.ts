@@ -145,3 +145,11 @@ test('rate types come from the rate plan fields', () => {
     assert.equal(hiltonRateType({ratePlanName: 'Honors Discount'}, {honorsChild: true}), 'member');
     assert.equal(hiltonRateType({ratePlanName: 'Standard Room Reward'}, {redemption: true}), 'member');
 });
+
+test('live (e364763): reads that start together on one document share one pinned-document probe', async () => {
+    const {result, op} = await price(['K1', 'Q2', 'R3'], {});
+    assert.equal(result.status, 'complete');
+    const fetches = op.calls.filter(c => c.method === 'fetch.read').length, probes = op.calls.filter(c => c.method === 'document.probe').length;
+    assert.equal(fetches, 6, 'availability, three room types, two payments');
+    assert.equal(probes, fetches - 2, 'the three room reads dispatched together probed the page once');
+});

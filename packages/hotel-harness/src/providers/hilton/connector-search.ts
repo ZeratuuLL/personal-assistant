@@ -2,7 +2,7 @@ import {randomBytes} from 'node:crypto';
 import {errorCodes, type Method} from '../../../../browser-extension/src/hotel/connector/contract.js';
 import {ConnectorError, randomHex} from '../../../../browser-extension/src/hotel/connector/transport/wire.js';
 import {ScanLedger} from '../../../../browser-extension/src/hotel/distance-scan.js';
-import {defaultHiltonMaxDistanceKm, emptyProfilePriceResult as emptyPriceResult, hiltonNativePriceReasons, hiltonNativeRoomReasons, hiltonNativeShopReasons, priceResponseLimit, profilePriceResultMatchesRequest as priceResultMatchesRequest, validHiltonNativePriceResult, validHiltonProfilePriceRequest as validHiltonPriceRequest, type HiltonProfilePriceRequest as HiltonPriceRequest, type HiltonProfilePriceResult as HiltonPriceResult} from '../../../../browser-extension/src/hotel/providers/hilton/protocol.js';
+import {defaultHiltonMaxDistanceKm, emptyProfilePriceResult as emptyPriceResult, hiltonNativePriceReasons, hiltonNativeRoomReasons, hiltonNativeShopReasons, priceResponseLimit, profilePriceResultMatchesRequest as priceResultMatchesRequest, validHiltonNativePriceResult, validHiltonProfilePriceRequest as validHiltonPriceRequest, type HiltonProfilePriceRequest as HiltonPriceRequest, type HiltonProfilePriceResult as HiltonPriceResult, type HiltonNativePriceResult, type HiltonNativePriceStrategy} from '../../../../browser-extension/src/hotel/providers/hilton/protocol.js';
 import type {HiltonCatalog, HiltonCatalogFailureReason} from '../../../../browser-extension/src/hotel/providers/hilton/search-page.js';
 import {HotelError} from '../../errors.js';
 import {validatePriceEvidence} from '../../result.js';
@@ -207,6 +207,9 @@ export async function searchHiltonPrices(operation: HiltonOperation, req: Hilton
             // B3-H: valid prices are kept on exact-document evidence (a bounded ready/same probe of the
             // priced document), whatever Chrome reports about loading. A replaced document gets the one
             // existing fresh-document retry, which discards that attempt's prices.
+            // A hotel whose rooms page never published its pricing configuration: no pricing call was made.
+            const requested: HiltonNativePriceStrategy[] = [...req.query.payments.includes('cash') ? ['cash-refundable', 'cash-nonrefundable'] as const : [], ...req.query.payments.includes('points') ? ['points'] as const : [], ...req.query.payments.includes('cash_points') ? ['cash_points'] as const : []];
+            const unconfiguredPrices = (): HiltonNativePriceResult => ({status: 'network-error', phase: 'configuration', requestCount: 0, cacheOrigin: null, quotes: [], coverage: requested.map(strategy => ({strategy, status: 'unverified' as const}))});
             const priceOnce = async (hop: HiltonOperation, work: HotelWork, lane: {tab?: Tab}, hotel: typeof selected[number], previous?: Attempt): Promise<Attempt> => {
                 work.phase = 'booking';
                 const href = hiltonBookingURL(hotel.code, req.query);
@@ -222,20 +225,37 @@ export async function searchHiltonPrices(operation: HiltonOperation, req: Hilton
                 // Hilton initializes __ENV after the document is ready: this document's pricing profile must be
                 // published before its first pricing fetch. Read-only, capped, inside the search deadline.
                 work.at = 'rooms-configuration';
+                // Live (e364763, hotel 21 of 43): one busy rooms page let a configuration read miss its 2.5 s
+                // reply bound, which ended the whole search. A read that timed out is no evidence and polling
+                // goes on inside the window; a page whose configuration never appears within its full window
+                // leaves only this hotel unverified. A window the search deadline cut short still ends the search.
+                const configurationMs = options.roomsConfigurationMs ?? 15000;
+                let configured = false, ownWindow = false;
                 try {
-                    const end = Date.now() + left(options.roomsConfigurationMs ?? 15000);
+                    const windowMs = left(configurationMs), end = Date.now() + windowMs;
+                    ownWindow = windowMs === configurationMs;
                     for (;;) {
                         if (Date.now() >= end) throw new ConnectorError('timeout');
-                        const config = await hop.call('sdk.read', {document: page.document, operation: 'hilton.configuration', salt}, {timeoutMs: Math.max(1, Math.min(2500, end - Date.now()))});
+                        let config: Awaited<ReturnType<typeof hop.call<'sdk.read'>>>;
+                        try { config = await hop.call('sdk.read', {document: page.document, operation: 'hilton.configuration', salt}, {timeoutMs: Math.max(1, Math.min(2500, end - Date.now()))}); }
+                        catch (error) {
+                            if (!(error instanceof ConnectorError && error.code === 'timeout') || hop.signal.aborted) throw error;
+                            continue;
+                        }
                         const pricing = config.facts.find(f => f.id === 'config.profile-pricing')?.value === 'true';
                         await releaseResult(hop, config.result);
                         if (Date.now() > end) throw new ConnectorError('timeout');
-                        if (pricing) break;
+                        if (pricing) { configured = true; break; }
                         await pause(Math.min(roomsConfigurationPollMs, end - Date.now()), hop.signal);
                     }
                     left(1);
-                } catch (error) { work.trace.at = 'rooms-configuration'; work.trace.code = error instanceof ConnectorError ? error.code : 'internal-error'; throw error; }
+                } catch (error) {
+                    work.trace.at = 'rooms-configuration'; work.trace.code = error instanceof ConnectorError ? error.code : 'internal-error';
+                    const local = ownWindow && !configured && error instanceof ConnectorError && error.code === 'timeout' && !hop.signal.aborted && Date.now() < deadline;
+                    if (!local) throw error;
+                }
                 work.at = undefined;
+                if (!configured) return {page: page as Attempt['page'], prices: unconfiguredPrices(), check: {ok: true}};
                 const {destination: _destination, ...query} = req.query;
                 const listing: {value?: HiltonHotelListing} = {};
                 // One hotel's pricing never outlives its document's pricing slot; its own bound stays the native default.

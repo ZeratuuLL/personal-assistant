@@ -187,6 +187,8 @@ export async function hiltonConnectorPrices(op: HiltonOperation, document: Handl
         let returned = 0;
         // When this document's first pricing fetch (the one that opens its pricing slot) was sent.
         let firstSentAt: number | undefined;
+        // The pinned-document probe in flight, shared by reads that start meanwhile.
+        let probing: Promise<PinnedDocumentCheck> | undefined;
         const request = async (b: Branch, kind: 'availability' | 'rooms' | 'payment', variables: Record<string, unknown>): Promise<Record<string, any>> => {
             if (b.index > haltAt) throw halted;
             let opener: (() => void) | undefined;
@@ -205,7 +207,10 @@ export async function hiltonConnectorPrices(op: HiltonOperation, document: Handl
             const end = Date.now() + Math.min(15000, Math.max(1, deadline - Date.now()));
             let observation: Observation, sent = false;
             try {
-                if (context && !(await probePinnedDocument(op, context.tab, document, end, context.pause)).ok) throw new ConnectorError('document-changed');
+                // Live (e364763, 3 lanes x 3 room reads): concurrent reads of one document each probed it,
+                // three probes at once on an already busy page, and those probes missed their 2.5 s reply
+                // bound. Reads that start while a probe of this document is in flight share its outcome.
+                if (context && !(await (probing ??= probePinnedDocument(op, context.tab, document, end, context.pause).finally(() => { probing = undefined; }))).ok) throw new ConnectorError('document-changed');
                 // An allowance the settle used up is never turned into a new one: no fetch is sent.
                 const remaining = end - Date.now();
                 if (remaining <= 0) throw new ConnectorError('timeout');

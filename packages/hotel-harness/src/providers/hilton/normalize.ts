@@ -135,7 +135,7 @@ export function hiltonResult(query: HotelQuery, raw: HiltonPriceResult, criteria
             roomsCoverage: `Every rate of every read fit room type, as listed in Hilton's room list; the cheapest rate per strategy (refundable cash, non-refundable cash, points, Points & Money) has a payment-verified total. ${listingCoverage(listings[h.code])} Points & Money appears only as verified (its amounts exist only in payment reads); other mixed-payment allocations and splits were not checked.` };
         hotel.offers = normalizeHiltonNativeOffers(query, hotel, h.prices, criteria, listings[h.code]);
         if (!h.prices.quotes.length && !['complete', 'unavailable'].includes(h.prices.status))
-            hotel.roomsError = h.prices.status + ' at ' + h.prices.phase;
+            hotel.roomsError = h.prices.status === 'network-error' && h.prices.phase === 'configuration' && h.prices.requestCount === 0 ? 'rooms page not ready (its pricing configuration did not appear in time); hotel unverified' : h.prices.status + ' at ' + h.prices.phase;
         return hotel;
     });
     const resultBudgetFailures = raw.resultBudgetFailures?.length ?? 0;
