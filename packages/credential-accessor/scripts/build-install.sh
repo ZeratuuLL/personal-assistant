@@ -246,7 +246,6 @@ install_bundle() {  # install_bundle <staged> <target> ; sets LAST_BACKUP
     not_symlink "$target"
     backup="$target.backup-$(date +%Y%m%d%H%M%S)-$$"
     mv "$target" "$backup"
-    say "previous bundle preserved at $backup"
   fi
   if ! mv "$staged" "$target"; then
     if [ -n "$backup" ] && [ -e "$backup" ] && [ ! -e "$target" ]; then
@@ -255,6 +254,12 @@ install_bundle() {  # install_bundle <staged> <target> ; sets LAST_BACKUP
     return 1
   fi
   LAST_BACKUP="$backup"
+  return 0
+}
+
+# The previous bundle is kept only while an install can still fail and restore it.
+remove_backup() {  # remove_backup <backup or empty>
+  [ -n "$1" ] && [ -e "$1" ] && rm -rf "$1"
   return 0
 }
 
@@ -270,6 +275,7 @@ case "$MODE" in
     ;;
   routine)
     install_bundle "$STAGE/$WORKER_APP" "$DEVICE_ROOT/$WORKER_APP" || fail "could not install the worker bundle"
+    remove_backup "$LAST_BACKUP"
     say "installed $DEVICE_ROOT/$WORKER_APP; accessor untouched"
     ;;
   initial|upgrade)
@@ -285,6 +291,8 @@ case "$MODE" in
       fi
       fail "could not install the worker bundle"
     fi
+    remove_backup "$ACCESSOR_BACKUP"
+    remove_backup "$LAST_BACKUP"
     say "installed $DEVICE_ROOT/$ACCESSOR_APP and $DEVICE_ROOT/$WORKER_APP"
     if [ "$MODE" = "upgrade" ]; then
       say "native accessor replaced: macOS will require migration; run 'migrate SOURCE PROFILE' for each enrolled profile"
