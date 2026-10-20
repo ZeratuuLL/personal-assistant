@@ -145,6 +145,41 @@ test('live 3: a document change after the submit is a departure; the fresh proof
     assert.equal(r.driver.submission!.proof, 'authenticated');
 });
 
+// Live 2026-10-20 14:07 UTC: repeated login-route/notice samples were followed by a navigation
+// between tab.state and the old document's notice probe. The connector reported unauthorized-origin;
+// the next tab.state could observe the signed-in landing. This is navigation only in this bounded
+// post-submit observation, never permission to replay the credential or accept the refusal as proof.
+test('live 2026-10-20: an unauthorized-origin notice probe after navigation is followed to a signed-in home', async t => {
+    const f = await marriottEngineFixture(t, pages);
+    let submitted: Page | undefined, loginProbes = 0, refused = false, stateAfterRefusal = false, signedInRead = false;
+    const r = await run(f, page => { submitted = page; });
+    const dispatch = f.site.dispatch.bind(f.site);
+    f.site.dispatch = async (method, params) => {
+        const facts = method === 'document.probe' ? (params as {facts?: string[]}).facts : undefined;
+        const noticeProbe = submitted && facts?.length === 1 && facts[0] === 'marriott.login-shape.notice-class';
+        if (noticeProbe && ++loginProbes === 3) {
+            signedIn(f);
+            await f.site.load(submitted!.tab, accountLanding);
+            refused = true;
+            f.site.calls.push({method, params: structuredClone(params)});
+            throw Object.assign(new Error('navigation committed'), {code: 'unauthorized-origin'});
+        }
+        if (refused && method === 'tab.state' && (params as {tab?: {id?: string}}).tab?.id === submitted?.tab.handle.id) stateAfterRefusal = true;
+        if (stateAfterRefusal && method === 'fetch.read') signedInRead = true;
+        return dispatch(method, params);
+    };
+    await r.result;
+    assert.equal(loginProbes, 3, 'login-route probes precede the navigation refusal');
+    assert.equal(stateAfterRefusal, true, 'the refusal is followed by a fresh tab.state observation');
+    assert.equal(signedInRead, true, 'the fresh account proof reads the signed-in home');
+    assert.equal(r.seen.invokes, 1, 'the saved password is never submitted again');
+    const methods = after(f, r.seen.clickedAt);
+    assert.equal(methods.includes('network.stop'), false, 'no stop is sent to the departed document');
+    assert.equal(methods.filter(method => method === 'credentials.submit').length, 0, 'the credential is not replayed');
+    assert.equal(r.driver.submission!.settlement!.outcome, 'departed');
+    assert.equal(r.driver.submission!.proof, 'authenticated');
+});
+
 test('N4 review: a preparation answer followed by a pending login keeps the settlement open until the login answers', async t => {
     const prepare = '/mi/phoenix-account-auth/v1/key', timeline = {loginAnswered: 0, firstProof: 0};
     let release: () => void = () => undefined;

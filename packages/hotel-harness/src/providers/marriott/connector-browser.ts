@@ -129,13 +129,13 @@ export class MarriottBrowser {
     stamp(): void { this.pacer?.stamp(); }
     /** The observer only labels: it can neither suppress nor replace the call, its result or its error.
      * Inside a page step (contract 4b) every call passes that step's shared guard. */
-    call<M extends Method>(method: M, params: Params<M>): Promise<Results<M>> {
+    call<M extends Method>(method: M, params: Params<M>, pageOptions: {navigationProbe?: boolean} = {}): Promise<Results<M>> {
         if (this.ceiling !== undefined && method !== 'tab.close' && (this.op.commands ?? 0) >= this.ceiling) return Promise.reject(new MarriottBudgetStop());
         try { this.observer?.call?.(method); } catch { /* observation never interferes */ }
         const page = currentPage();
         const left = !page && this.stepEnd !== undefined && method !== 'tab.close' ? this.stepEnd - Date.now() : undefined;
         if (left !== undefined && left < 1) return Promise.reject(new ConnectorError('timeout'));
-        const result = page ? page.call(this.op, method, params) : left !== undefined ? this.op.call(method, params, {timeoutMs: Math.floor(Math.min(left, methods[method].maxTimeoutMs))}) : this.op.call(method, params);
+        const result = page ? page.call(this.op, method, params, pageOptions) : left !== undefined ? this.op.call(method, params, {timeoutMs: Math.floor(Math.min(left, methods[method].maxTimeoutMs))}) : this.op.call(method, params);
         const fail = this.observer?.fail;
         if (fail) result.then(undefined, error => { try { fail(error); } catch { /* observation never interferes */ } });
         if (this.traced) {

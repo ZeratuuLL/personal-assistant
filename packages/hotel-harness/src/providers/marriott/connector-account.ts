@@ -374,7 +374,10 @@ export class MarriottAccountDriver implements AccountDriver {
      * site navigates). That is a departure, never an error: the tab showing another document, or a
      * read of the old document or its observer refused as `document-changed`/`stale-handle`, ends the
      * settlement as departed, and the observer, gone with its document, is dropped without a stop
-     * call on that document (its tab is closed in `settle`). Only the fresh proof decides. */
+     * call on that document (its tab is closed in `settle`). Live 2026-10-20: the old document's
+     * notice probe may instead refuse `unauthorized-origin` after the navigation commits between
+     * `tab.state` and the probe. That is a navigation sample only here: re-read `tab.state` until it
+     * positively shows the landing, then let the fresh proof decide. */
     private async settleSubmission(op: LocalHotelOperation, page: PageGuard): Promise<void> {
         const credential = this.credential, trace = this.submission ??= {receipt: 'missing'};
         const browser = new MarriottBrowser(op, this.timing), started = Date.now();
@@ -400,8 +403,12 @@ export class MarriottAccountDriver implements AccountDriver {
                 }
                 if (state.route !== null && state.route !== 'marriott.login' && state.document) { outcome = 'departed'; route = state.route; break; }
                 const current = state.route === 'marriott.login' && state.document?.id === credential.document.id;
-                const notice = current ? await this.probe(browser, credential.document, ['marriott.login-shape.notice-class']) : null;
+                const notice = current ? await this.probe(browser, credential.document, ['marriott.login-shape.notice-class'], true) : null;
                 if (notice && notice['notice-class'] !== 'none') { outcome = 'notice'; break; }
+                // The probe raced a navigation. Its old-document observer is gone too, but the
+                // refusal is not itself a landing fact: poll tab.state again for positive departure.
+                if (current && !notice) { gone = true; delete credential.observer; await browser.pause(this.timing.pollMs); continue; }
+                if (gone) { await browser.pause(this.timing.pollMs); continue; }
                 observer = await read() ?? observer;
                 if (gone) { outcome = 'departed'; route = 'changed'; break; }
                 // An answer settles only after the full quiet grace with nothing outstanding: the
@@ -427,11 +434,14 @@ export class MarriottAccountDriver implements AccountDriver {
         catch (error) { if (error instanceof ConnectorError && contextCodes.includes(error.code)) return null; throw error; }
     }
     /** Closed login-shape/login-event facts by field name; null once the document is gone. */
-    private async probe(browser: MarriottBrowser, document: DocumentHandle, ids: readonly ProbeFact[]): Promise<Record<string, string> | null> {
+    private async probe(browser: MarriottBrowser, document: DocumentHandle, ids: readonly ProbeFact[], navigationProbe = false): Promise<Record<string, string> | null> {
         try {
-            const result = await browser.call('document.probe', {document, facts: [...ids]});
+            const result = await browser.call('document.probe', {document, facts: [...ids]}, {navigationProbe});
             return Object.fromEntries(result.facts.map(item => [item.id.replace(/^marriott\.login-(?:shape|event)\./, ''), String(item.value)]));
-        } catch (error) { if (error instanceof ConnectorError && contextCodes.includes(error.code)) return null; throw error; }
+        } catch (error) {
+            if (error instanceof ConnectorError && (contextCodes.includes(error.code) || navigationProbe && error.code === 'unauthorized-origin')) return null;
+            throw error;
+        }
     }
     /** The observer's closed facts. A read failure is visible (it ends the step), never a quiet branch;
      * only its document being gone (`gone`) is the observed departure. */
