@@ -240,25 +240,17 @@ if [ "$INSTALL" = 1 ]; then
     || fail "worker signer ($worker_leaf) differs from accessor signer ($accessor_leaf)"
 fi
 
-install_bundle() {  # install_bundle <staged> <target> ; sets LAST_BACKUP
-  local staged="$1" target="$2" backup=""
+# No backup is kept: a bad bundle is replaced by installing again from a fixed checkout.
+install_bundle() {  # install_bundle <staged> <target>
+  local staged="$1" target="$2"
   if [ -e "$target" ]; then
     not_symlink "$target"
-    backup="$target.backup-$(date +%Y%m%d%H%M%S)-$$"
-    mv "$target" "$backup"
-    say "previous bundle preserved at $backup"
+    rm -rf "$target" || return 1
+    [ ! -e "$target" ] || return 1
   fi
-  if ! mv "$staged" "$target"; then
-    if [ -n "$backup" ] && [ -e "$backup" ] && [ ! -e "$target" ]; then
-      mv "$backup" "$target" && say "install failed; previous bundle restored"
-    fi
-    return 1
-  fi
-  LAST_BACKUP="$backup"
-  return 0
+  mv "$staged" "$target"
 }
 
-LAST_BACKUP=""
 case "$MODE" in
   build)
     [ -n "$OUTPUT_DIR" ] || OUTPUT_DIR="$PACKAGE_DIR/.build"
@@ -274,17 +266,7 @@ case "$MODE" in
     ;;
   initial|upgrade)
     install_bundle "$STAGE/$ACCESSOR_APP" "$DEVICE_ROOT/$ACCESSOR_APP" || fail "could not install the accessor bundle"
-    ACCESSOR_BACKUP="$LAST_BACKUP"
-    if ! install_bundle "$STAGE/$WORKER_APP" "$DEVICE_ROOT/$WORKER_APP"; then
-      # Roll the accessor back too so the installed pair stays consistent.
-      if [ -n "$ACCESSOR_BACKUP" ] && [ -e "$ACCESSOR_BACKUP" ]; then
-        rm -rf "$DEVICE_ROOT/$ACCESSOR_APP"
-        mv "$ACCESSOR_BACKUP" "$DEVICE_ROOT/$ACCESSOR_APP" && say "accessor restored after worker install failure"
-      else
-        rm -rf "$DEVICE_ROOT/$ACCESSOR_APP"
-      fi
-      fail "could not install the worker bundle"
-    fi
+    install_bundle "$STAGE/$WORKER_APP" "$DEVICE_ROOT/$WORKER_APP" || fail "could not install the worker bundle"
     say "installed $DEVICE_ROOT/$ACCESSOR_APP and $DEVICE_ROOT/$WORKER_APP"
     if [ "$MODE" = "upgrade" ]; then
       say "native accessor replaced: macOS will require migration; run 'migrate SOURCE PROFILE' for each enrolled profile"

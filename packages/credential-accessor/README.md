@@ -340,9 +340,9 @@ scripts, and the worker are outside the freeze.
 <!-- accessor-source-freeze:begin -->
 ```json
 {
-  "sourceRevision": "ee435f5ac68170761abea171731876a53229ba02",
+  "sourceRevision": "da0e27249f30f09f55e637698669a252edad862c",
   "protocol": 3,
-  "justification": "Hotels 1.0 item 3.7 freezes the protocol-3 accessor installed after AUTH-S. ee435f5 is the last commit touching packages/credential-accessor; its accessor tree equals the trees at ba570ce and 3d0b7ab. No native change is approved.",
+  "justification": "Hotels 1.0 item 3.7 froze the protocol-3 accessor installed after AUTH-S (ee435f5). da0e272 changes only scripts/build-install.sh: the installer no longer keeps <app>.backup-* copies or rolls the accessor back from one, and fails when the old bundle cannot be fully removed. The native sources, plists and signing tools are unchanged. Approved by the user on 2026-10-20 (PR #33).",
   "compatibility": "Protocol 3 unchanged; worker range 3..3; no reinstall or Keychain re-authorization required.",
   "files": [
     {"path": "ImportSigningIdentity.swift", "sha256": "f763b6a612b449460ab32bc360d2a3a4a295500c77bcb02c51504d77849fcd91"},
@@ -366,7 +366,7 @@ scripts, and the worker are outside the freeze.
     {"path": "Sources/Core/Worker.swift", "sha256": "035a3815c05900d4dc75284fd03bb0e2381888bdc22b82801344a923f8930e43"},
     {"path": "Worker-Info.plist.template", "sha256": "906e659d55b10c6f79e705fac3b672be50ae2586e2ffc02c3c96e7b921b8c977"},
     {"path": "create-identity.mjs", "sha256": "00737c7beb55d7c40f3ad96f5851258f02bc6f40e4575c8aad6dfc976dac302a"},
-    {"path": "scripts/build-install.sh", "sha256": "2a70f2994da8d9a3ce9407265c80ab3c60c1ad8818bd9d34bb0efde9c9474f39"}
+    {"path": "scripts/build-install.sh", "sha256": "47daf656f6f9f68cf9a62f8b7cb8915e13a38bd8f0965c25d551e8dba454f4fe"}
   ]
 }
 ```
@@ -423,7 +423,7 @@ inspects the installed accessor's certificate signature, leaf and declared
 protocol without rebuilding or touching its bytes (`:171–182`). It builds and
 signs only the worker (`:229–233`), requires the worker signer to match the
 installed accessor's leaf (`:235–241`), and replaces only the worker bundle
-(`:271–274`). The installer resolves the device root from the passwd home
+(`:263–266`). The installer resolves the device root from the passwd home
 (`:127–130`), so routine installation has no scratch-root mode. Tests lay out
 bundles themselves and do not run it.
 
