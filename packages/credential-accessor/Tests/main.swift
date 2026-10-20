@@ -1084,6 +1084,30 @@ func testFileAbsence() {
     chmod(closed, 0o700)
 }
 
+func testTransportRecoveryLocks(source: String, pairName: String, target: ProfileLayout, transport: ProfileLayout) {
+    let label = source.uppercased()
+    let marker = target.deviceRoot + "/\(source)-worker-started"
+    let entry = "touch \"" + marker + "\"; read -r line; sleep 1; echo authenticated\n"
+    guard let pair = syntheticPair(name: pairName, entry: entry) else { TestRun.check(false, "synthetic \(label) transport pair"); return }
+    pair.writeWorkerPlist(workerPlist(sources: [source]))
+    guard pair.signBoth() else { TestRun.skip("codesign unavailable; \(label) transport recovery not run"); return }
+    var context = pair.context(deviceRoot: target.deviceRoot)
+    context.testCredentialOverride = fixtureCredential
+    guard let held = try? ProfileLock.acquire(transport) else { TestRun.check(false, "hold \(label) transport lock"); return }
+    TestRun.check(Operations.recover(source: source, profile: "personal", context: context) == .profileBusy,
+                  "busy \(label) transport is refused before credential recovery")
+    held.release()
+    var result: AccessorStatus?; let finished = DispatchSemaphore(value: 0)
+    Thread { result = Operations.recover(source: source, profile: "personal", context: context); finished.signal() }.start()
+    let deadline = Date().addingTimeInterval(5)
+    while !FileManager.default.fileExists(atPath: marker), Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
+    TestRun.check(FileManager.default.fileExists(atPath: marker), "\(label) worker starts under both locks")
+    TestRun.expectFailure(.profileBusy, "\(label) target lock held while worker runs") { _ = try ProfileLock.acquire(target) }
+    TestRun.expectFailure(.profileBusy, "\(label) transport lock held while worker runs") { _ = try ProfileLock.acquire(transport) }
+    TestRun.check(finished.wait(timeout: .now() + 5) == .success, "\(label) recovery finishes")
+    TestRun.check(result == .authenticated, "\(label) recovery holds target and configured transport locks")
+}
+
 func testIhgTransportRouteAndLock() {
     let target = Scratch.profileLayout(source: "ihg", profile: "personal")
     let transport = ProfileLayout(deviceRoot: target.deviceRoot, source: "hilton", profile: "chrome")
@@ -1141,26 +1165,7 @@ func testIhgTransportRouteAndLock() {
     }
     Scratch.write(bridge + "/connection.json", connection)
 
-    let marker = target.deviceRoot + "/ihg-worker-started"
-    let entry = "touch \"" + marker + "\"; read -r line; sleep 1; echo authenticated\n"
-    guard let pair = syntheticPair(name: "IhgTransport", entry: entry) else { TestRun.check(false, "synthetic IHG transport pair"); return }
-    pair.writeWorkerPlist(workerPlist(sources: ["ihg"]))
-    guard pair.signBoth() else { TestRun.skip("codesign unavailable; IHG transport recovery not run"); return }
-    var context = pair.context(deviceRoot: target.deviceRoot)
-    context.testCredentialOverride = Credential(username: "fixture-user", password: "fixture-pass")
-    guard let held = try? ProfileLock.acquire(transport) else { TestRun.check(false, "hold IHG transport lock"); return }
-    TestRun.check(Operations.recover(source: "ihg", profile: "personal", context: context) == .profileBusy,
-                  "busy IHG transport is refused before credential recovery")
-    held.release()
-    var result: AccessorStatus?; let finished = DispatchSemaphore(value: 0)
-    Thread { result = Operations.recover(source: "ihg", profile: "personal", context: context); finished.signal() }.start()
-    let deadline = Date().addingTimeInterval(5)
-    while !FileManager.default.fileExists(atPath: marker), Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
-    TestRun.check(FileManager.default.fileExists(atPath: marker), "IHG worker starts under both locks")
-    TestRun.expectFailure(.profileBusy, "IHG target lock held while worker runs") { _ = try ProfileLock.acquire(target) }
-    TestRun.expectFailure(.profileBusy, "IHG transport lock held while worker runs") { _ = try ProfileLock.acquire(transport) }
-    TestRun.check(finished.wait(timeout: .now() + 5) == .success, "IHG recovery finishes")
-    TestRun.check(result == .authenticated, "IHG recovery holds target and configured transport locks")
+    testTransportRecoveryLocks(source: "ihg", pairName: "IhgTransport", target: target, transport: transport)
 }
 
 func testMarriottTransportRouteAndLock() {
@@ -1209,26 +1214,7 @@ func testMarriottTransportRouteAndLock() {
     }
     Scratch.write(bridge + "/hotel.json", "{\"version\":2,\"source\":\"hilton\",\"profile\":\"chrome\"}")
 
-    let marker = target.deviceRoot + "/marriott-worker-started"
-    let entry = "touch \"" + marker + "\"; read -r line; sleep 1; echo authenticated\n"
-    guard let pair = syntheticPair(name: "MarriottTransport", entry: entry) else { TestRun.check(false, "synthetic Marriott transport pair"); return }
-    pair.writeWorkerPlist(workerPlist(sources: ["marriott"]))
-    guard pair.signBoth() else { TestRun.skip("codesign unavailable; Marriott transport recovery not run"); return }
-    var context = pair.context(deviceRoot: target.deviceRoot)
-    context.testCredentialOverride = Credential(username: "fixture-user", password: "fixture-pass")
-    guard let held = try? ProfileLock.acquire(transport) else { TestRun.check(false, "hold Marriott transport lock"); return }
-    TestRun.check(Operations.recover(source: "marriott", profile: "personal", context: context) == .profileBusy,
-                  "busy Marriott transport is refused before credential recovery")
-    held.release()
-    var result: AccessorStatus?; let finished = DispatchSemaphore(value: 0)
-    Thread { result = Operations.recover(source: "marriott", profile: "personal", context: context); finished.signal() }.start()
-    let deadline = Date().addingTimeInterval(5)
-    while !FileManager.default.fileExists(atPath: marker), Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
-    TestRun.check(FileManager.default.fileExists(atPath: marker), "Marriott worker starts under both locks")
-    TestRun.expectFailure(.profileBusy, "Marriott target lock held while worker runs") { _ = try ProfileLock.acquire(target) }
-    TestRun.expectFailure(.profileBusy, "Marriott transport lock held while worker runs") { _ = try ProfileLock.acquire(transport) }
-    TestRun.check(finished.wait(timeout: .now() + 5) == .success, "Marriott recovery finishes")
-    TestRun.check(result == .authenticated, "Marriott recovery holds target and configured transport locks")
+    testTransportRecoveryLocks(source: "marriott", pairName: "MarriottTransport", target: target, transport: transport)
 }
 
 testNaming()
