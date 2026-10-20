@@ -50,7 +50,7 @@ export function normalizeIhgHotel(query: HotelQuery, result: IhgPriceResult, cri
         rateName: rate.rateName === rate.rateType ? rate.rateName : `${rate.rateName} [${rate.rateType}]`,
         sourceLink: native.roomLink, capturedAt,
         scope: { unit: fullStay ? 'all_rooms_stay' as const : 'unverified' as const, occupancy: structuredClone(query.occupancy), checkIn: query.checkIn, checkOut: query.checkOut },
-        cancellation: { refundable: rate.refundable ?? undefined, description: rate.cancellation ?? undefined, deadline: rate.cancellationDeadline ?? undefined },
+        cancellation: { refundable: rate.refundable ?? undefined, description: rate.cancellation ?? undefined, deadline: rate.refundable === false ? undefined : rate.cancellationDeadline ?? undefined },
     });
     for (const quote of native.quotes) {
         const room = roomFor(quote.roomCode, quote.roomName);
@@ -100,7 +100,7 @@ export function normalizeIhgHotel(query: HotelQuery, result: IhgPriceResult, cri
             try {
                 validateMixedOption(option, reward, query, feeInformation);
                 const offer: HotelOffer = { ...common(room, reward), id: JSON.stringify([native.code, 'cash_points', reward.sourceOfferIndex, option.sourceOptionIndex, option.depositId]), payment: 'cash_points', productLabel: `${reward.rateType} Points + Cash`,
-                    cancellation: { description: reward.cancellation!, deadline: reward.cancellationDeadline ?? undefined },
+                    cancellation: { description: reward.cancellation!, deadline: reward.refundable === false ? undefined : reward.cancellationDeadline ?? undefined },
                     points: { program: loyaltyPrograms.ihg, amount: option.totalPoints }, cash: { ...rewardCash(), amount: option.totalCash },
                     mixed: { mechanism: 'Purchase IHG One Rewards points for a Reward Night', cashRefundRules: block.nonRefundable!, pointsRefundRules: reward.cancellation!, splitCoverage: 'one-of-multiple',
                         depositId: option.depositId, purchaseConsent: option.consent, pointsPurchased: option.totalPointsPurchased, pointsRedeemed: option.totalPointsRedeemed,

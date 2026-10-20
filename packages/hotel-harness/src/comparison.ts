@@ -125,7 +125,9 @@ export function renderComparison(result:HotelComparisonResult,display:{allRates?
   for(const hotel of projected){
    lines.push(`  ${hotel.brand} ${hotel.name} | ${hotelQuoteCapture(hotel,found.cached)}`);
    lines.push(...renderHotelOffers(hotel,found.query.source,'    ',allRatesRequested({...result.request.criteria,allRates:display.allRates})));
-   if(['marriott'].includes(found.query.source)&&hotel.roomsCoverage)lines.push('    '+hotel.roomsCoverage);
+   const own=Object.entries(hotel.paymentCoverage).filter(([,coverage])=>coverage.status!=='not-requested'&&(coverage.status!=='available'||coverage.detail));
+   if(own.length)lines.push('    Payments for this hotel: '+own.map(([kind,coverage])=>`${kind} ${coverage.status}${coverage.detail?' ('+coverage.detail+')':''}`).join('; '));
+   if(hotel.roomsCoverage)lines.push('    '+hotel.roomsCoverage);
    if(hotel.roomLink)lines.push('    '+(['marriott'].includes(found.query.source)?'Reference: ':'')+hotel.roomLink);
   }
   if(!projected.length)lines.push('No verified offers meet the criteria within the priced set.');

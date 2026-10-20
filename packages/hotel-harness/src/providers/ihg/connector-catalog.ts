@@ -5,7 +5,7 @@ import {ihgCatalogHotelLimit, type IhgCatalogCoverage, type IhgPriceQuery, type 
 import type {IhgCatalogPageStatus, IhgPropertyProjection} from './search-page.js';
 
 export interface IhgConfiguration {brand: string; language: string; country: string; locale: string}
-export type IhgFailure = {status: IhgCatalogPageStatus | 'destination-ambiguous'; phase: IhgPricePhase};
+export type IhgFailure = {status: IhgCatalogPageStatus | 'destination-ambiguous'; phase: IhgPricePhase; suggestions?: string[]};
 /** Public catalog selection sent by the harness; the channel still validates its
  * registered field authority and binds the opaque request configuration. */
 export const ihgCatalogQuery = 'query GetHotelDetails($detailsInput: HotelArgs) { getHotels(input: $detailsInput) { hotelInfo { hotelCode address { street1 street2 street3 city zip state { code name } country { name code } } distanceFrom { kilometers miles } brandInfo { SPBrandName brandCode brandName chainCode futureBrandInfo { rebrandingDate hotelName chainCode brandName brandCode } spTransitionalBrandIdentifier } profile { name hotelStatus preSellDate } } } }';
@@ -149,10 +149,10 @@ export function selectRootDestination(observation: Observation, destination: str
         labels.push(item.label);
     }
     const normalized = normalizedDestination(destination), normalizedLabels = labels.map(label => normalizedDestination(label));
-    if (normalized === null || normalizedLabels.some(label => label === null) || new Set(normalizedLabels).size !== normalizedLabels.length) return {status: 'destination-ambiguous', phase: 'destination-selection'};
+    if (normalized === null || normalizedLabels.some(label => label === null) || new Set(normalizedLabels).size !== normalizedLabels.length) return {status: 'destination-ambiguous', phase: 'destination-selection', suggestions: labels};
     const exact = labels.filter((_, index) => normalizedLabels[index] === normalized), cities = labels.filter((label, index) => normalizedLabels[index]!.startsWith(normalized + ',') && !/airport/i.test(label));
     const matches = exact.length === 1 ? exact : cities;
-    return matches.length === 1 ? {label: matches[0]!} : {status: 'destination-ambiguous', phase: 'destination-selection'};
+    return matches.length === 1 ? {label: matches[0]!} : {status: 'destination-ambiguous', phase: 'destination-selection', suggestions: labels};
 }
 /** The results-page lookup (ihgCatalogPage): one row whose label equals the resolved destination. */
 export function selectResultsDestination(observation: Observation, resolved: string): IhgFailure | IhgDestinationRow {
@@ -165,7 +165,7 @@ export function selectResultsDestination(observation: Observation, resolved: str
         candidates.push(item);
     }
     const matches = candidates.filter(item => item.label.toLowerCase() === resolved.toLowerCase());
-    if (matches.length !== 1 || new Set(candidates.map(item => item.label)).size !== candidates.length) return {status: 'destination-ambiguous', phase: 'catalog-destination-match'};
+    if (matches.length !== 1 || new Set(candidates.map(item => item.label)).size !== candidates.length) return {status: 'destination-ambiguous', phase: 'catalog-destination-match', suggestions: candidates.map(item => item.label)};
     return matches[0]!;
 }
 

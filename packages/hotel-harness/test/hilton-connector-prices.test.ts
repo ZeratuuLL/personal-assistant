@@ -4,7 +4,7 @@ import {validHiltonNativePriceInput, validHiltonNativePriceResult, type HiltonNa
 import {hilton} from '../../browser-extension/src/hotel/connector/registry/hilton.js';
 import {hiltonConnectorPrices} from '../src/providers/hilton/connector-pricing.js';
 import {hiltonReadDocuments} from '../src/providers/hilton/requests.js';
-import {FixtureOperation, guest, json, member, privateValue, salt, type Scenario, type SentRequest} from './fixtures/hilton-connector.js';
+import {FixtureOperation, guest, json, member, plan, policy, privateValue, salt, type Scenario, type SentRequest} from './fixtures/hilton-connector.js';
 
 // Ports of E/test/hotel-native-prices.test.ts onto the engine: the same source-shaped
 // responses, now served to the registered fetch.read primitives.
@@ -113,6 +113,20 @@ test('Honors child cannot inherit the parent refundable classification', async (
     assert.equal(result.quotes.length, 1);
     assert.equal(result.quotes[0]!.strategy, 'cash-refundable');
     assert.equal(result.coverage[1]!.status, 'unverified');
+});
+test('a cheaper Honors child with unknown listing terms gets payment verification before a dearer known-refundable parent', async () => {
+    const {result,requests}=await invoke({input:{...input,payments:['cash']},mutate(body,r){
+        if(original(r)==='getRoomRates')body.data.hotel.shopAvail.roomTypes[0].roomOnlyRates=[{roomTypeCode:'K1',ratePlanCode:'FLEX',rateAmount:200,guarantee:policy(false),ratePlan:{...plan('FLEX'),serviceChargePeriods:[]},hhonorsDiscountRate:{roomTypeCode:'K1',ratePlanCode:'HONORS',rateAmount:180,guarantee:{cxlPolicyCode:'SYNTHETIC'},ratePlan:{...plan('HONORS'),serviceChargePeriods:[]}}}];
+        if(original(r)==='getShopPaymentOptions'&&r.variables.selectedRoomRateCodes[0].ratePlanCode==='HONORS'){
+            const payment=body.data.hotel.shopPaymentOptions,totals=payment.totals,row=totals.roomRates[0];
+            row.amountBeforeTax=540;totals.totalAmountAfterTax=594;totals.totalAmountAfterTaxInMinorUnits=59400;totals.totalTaxes=54;
+        }
+    }});
+    assert.equal(requests.find(r=>original(r)==='getShopPaymentOptions')!.variables.selectedRoomRateCodes[0].ratePlanCode,'HONORS');
+    assert.deepEqual(result.quotes.map(q=>[q.strategy,q.rooms[0]!.ratePlanCode,q.cash.totalMinor]),[['cash-refundable','HONORS',59400]]);
+});
+test('the Honors child guarantee request includes the same policy and refundability fields as its parent',()=>{
+    assert.match(hiltonReadDocuments['hilton.rooms'],/hhonorsDiscountRate \{[^}]*guarantee \{ guarPolicyCode cxlPolicyCode nonRefundable isAfterCxlDeadline \}/);
 });
 test('unknown final cancellation remains unverified coverage, not unavailable inventory', async () => {
     const {result} = await invoke({input: {...input, payments: ['cash']}, mutate: payment(p => { p.bookGuarantee = {cxlPolicyDesc: 'The rate has a cancellation policy.'}; })});

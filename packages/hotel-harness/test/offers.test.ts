@@ -87,6 +87,30 @@ test('display limits keep the cheapest eligible cash room visible after points-b
  }
  assert.deepEqual(result,before,'ranking and projection leave the complete native capture unchanged');
 });
+test('room limits rank room types within requested payment kinds instead of comparing cash with points or mixed cash',()=>{
+ const q={...query,payments:['cash','cash_points'] as HotelQuery['payments']},property=hotel();
+ const award=roomOffers('SUITE','Points suite',400,350,90000)[2]!;
+ const mixed:HotelOffer={...award,id:'SUITE:mixed',payment:'cash_points',rateCode:'MIXED',rateName:'Points and cash suite',productLabel:'Points and cash suite',points:{program:'IHG One Rewards',amount:90000},cash:{...cash,amount:50,total:50},mixed:{mechanism:'Native mixed rate',cashRefundRules:'Cash terms',pointsRefundRules:'Points terms',splitCoverage:'complete'}};
+ property.offers=[...roomOffers('STANDARD','Cash standard',120,100).filter(offer=>offer.payment==='cash'),mixed];
+ const result=resultWithOffers(q,[property]),text=renderHotels(result,{roomLimit:1});
+ assert.match(text,/Room type: Cash standard/);
+ assert.doesNotMatch(text,/Points suite|90,000|USD 50\.00/);
+});
+test('comparison prints provider-reported room and per-hotel payment coverage for every provider',()=>{
+ const outcomes=(['ihg','hilton','marriott'] as const).map(source=>{
+  const q={...query,source,payments:['cash'] as HotelQuery['payments']},property=hotel();
+  property.code=source.toUpperCase();property.roomsCoverage=`${source} room coverage retained.`;
+  property.offers=property.offers.filter(offer=>offer.payment==='cash');
+  property.paymentCoverage={cash:{status:'available',detail:`${source} refundable strategy only`},points:{status:'not-requested'},cash_points:{status:'not-requested'}};
+  return {query:q,status:'success' as const,result:resultFixture(q,[property])};
+ });
+ const result:HotelComparisonResult={version:1,capturedAt:'2099-10-01T00:00:00Z',request:{targets:outcomes.map(({query:q})=>({source:q.source,profile:q.profile})),destination:query.destination,occupancy:query.occupancy,currency:query.currency,payments:['cash'],stays:{checkIn:query.checkIn,checkOut:query.checkOut}},plannedStays:[{checkIn:query.checkIn,checkOut:query.checkOut}],attemptedStays:[{checkIn:query.checkIn,checkOut:query.checkOut}],outcomes,coverage:'Synthetic provider coverage regression.'};
+ const text=renderComparison(result);
+ for(const source of ['ihg','hilton','marriott']){
+  assert.match(text,new RegExp(`${source} room coverage retained\\.`));
+  assert.match(text,new RegExp(`Payments for this hotel: cash available \\(${source} refundable strategy only\\)`));
+ }
+});
 test('points-only room display selects the lowest eligible native-program award before its room limit',()=>{
  const q={...query,payments:['points'] as HotelQuery['payments']},property=hotel();
  property.offers=[90000,40000,10000].flatMap((amount,index)=>roomOffers('POINTS'+index,'Award '+index,400,350,amount));

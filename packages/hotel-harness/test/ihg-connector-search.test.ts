@@ -338,7 +338,7 @@ test('searchIhgConnector renders a HotelResult and maps failures to the 0.3 erro
     ];
     for (const [scenario, code, step] of expectations) {
         const op = bound(new IhgFixtureOperation(scenario));
-        try { await assert.rejects(searchIhgConnector(op, hotelQuery(), {}, fast), (error: unknown) => error instanceof HotelError && error.code === code && error.step === step, step); } finally { op.close(); }
+        try { await assert.rejects(searchIhgConnector(op, hotelQuery(), {}, fast), (error: unknown) => error instanceof HotelError && error.code === code && error.step === step && (code!=='DESTINATION_AMBIGUOUS'||/Offered choices: Miami, Florida, United States \| Miami, Ohio, United States\./.test(error.message)), step); } finally { op.close(); }
     }
 });
 test('failure steps carry the connector code and the method in flight, value-free (real-Chrome shapes)', async () => {

@@ -681,7 +681,8 @@ export async function hiltonConnectorPrices(op: HiltonOperation, document: Handl
                 ranked = [...candidates].sort((a, b) => a.rate.totalCostPoints - b.rate.totalCostPoints || a.order - b.order);
             else {
                 const desired = strategy === 'cash-refundable';
-                ranked = candidates.filter(c => refundable(c.rate.guarantee) === desired || refundable(c.rate.guarantee) === null).sort((a, b) => Number(refundable(a.rate.guarantee) === null) - Number(refundable(b.rate.guarantee) === null) || (num(a.rate.rateAmount) && num(b.rate.rateAmount) ? a.rate.rateAmount - b.rate.rateAmount : 0) || a.order - b.order);
+                const amount = (candidate: typeof candidates[number]) => num(candidate.rate.rateAmount) ? candidate.rate.rateAmount : Infinity;
+                ranked = candidates.filter(c => refundable(c.rate.guarantee) === desired || refundable(c.rate.guarantee) === null).sort((a, b) => amount(a) - amount(b) || Number(refundable(a.rate.guarantee) === null) - Number(refundable(b.rate.guarantee) === null) || a.order - b.order);
             }
             const best = ranked[0];
             if (!best)
