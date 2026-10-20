@@ -102,21 +102,8 @@ test('G8 row and UTF-8 export bounds include evidence and never silently truncat
     await rejectsCode(f.execute('document.extract', extract(document, {maxBytes: bounds.domExportBytes + 1})), 'invalid-input');
 });
 
-test('G8 stable waits require consecutive observations and bounded scrolling uses one viewport', async t => {
-    // Logical clock: Date (executor and page realms) and setTimeout are mocked, and time advances only when the executor schedules a pollMs pause,
-    // by exactly that pause. The 200ms deadline still decides the result, so poll counts never depend on machine load.
-    t.mock.timers.enable({apis: ['Date', 'setTimeout'], now: Date.now()});
-    const schedule = setTimeout;
-    t.mock.method(globalThis, 'setTimeout', (callback: (...args: any[]) => void, ms?: number, ...args: any[]) => {
-        const timer = schedule(callback, ms, ...args);
-        if (ms === 100) queueMicrotask(() => t.mock.timers.tick(100));
-        return timer;
-    });
-    const f = primitiveFixture(); t.after(f.close); t.mock.method(f.win.Date, 'now', () => Date.now()); const document = await f.pin(); const start = Date.now();
-    const wait = await f.execute('document.wait', {document, authority: 'marriott.catalog', selectors: ['.property-card'], state: 'visible', pollMs: 100}, 1500);
-    assert.equal(wait.matched, true); assert.ok(Date.now() - start >= 90);
-    const absent = await f.execute('document.wait', {document, authority: 'marriott.catalog', selectors: ['.missing'], state: 'present', pollMs: 100}, 200);
-    assert.deepEqual(absent, {matched: false, complete: false, limit: 'time'});
+test('G8 bounded scrolling uses one viewport', async t => {
+    const f = primitiveFixture(); t.after(f.close); const document = await f.pin();
     const node = nodeFrom(await f.execute('document.extract', extract(document)));
     await f.execute('document.scroll', {document, node, authority: 'marriott.catalog', actionId: actionId(), guards: [], block: 'end'});
     assert.equal(f.scrolls.length, 1); assert.ok(Math.abs((f.scrolls[0] as any).top) <= f.win.innerHeight);

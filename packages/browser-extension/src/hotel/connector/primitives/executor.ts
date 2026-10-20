@@ -1,6 +1,6 @@
 import {bounds, methods, pageChecks, type PageCheck, validateCommand, resolveLimits, replyMatchesCommand, extendedCapabilities, type CapturedObservationPolicy,
-    type Command, type ErrorCode, type Handle, type OperationOwner, type Results, type Method, type Params} from '../contract.js';
-import {authorities, configurationContinuations, endpoints, sdkOperations, privatePairs, privatePairValues, readContinuitySources, routeAllowed, routeClasses, publicRootSources, publicRoots, originalOperationNames, pricingCaches, type AuthorityId, type EndpointId, type SdkOperation} from '../security-registry.js';
+    type Command, type ErrorCode, type Handle, type OperationOwner, type Results, type Params} from '../contract.js';
+import {authorities, configurationContinuations, endpoints, sdkOperations, privatePairs, privatePairValues, readContinuitySources, routeClasses, publicRootSources, publicRoots, originalOperationNames, pricingCaches, type AuthorityId, type EndpointId, type SdkOperation} from '../security-registry.js';
 import {origins, providers, publicEvidenceValue, type EndpointClass, type Projection, type Provider} from '../policy-schema.js';
 import {readDocuments, readDocumentPolicies, type GraphOperation} from '../graphql-registry.js';
 import {validateReadDocument, type ReadDocument} from '../graphql-policy.js';
@@ -9,9 +9,9 @@ import type {PricingCacheRule, UrlObserveSourceRule} from '../registry/shared.js
 import {jsonBytes, publicText} from '../schema.js';
 import {PrimitiveError, publicValue, opaqueHandle, ownerKey, atPath, bounded, checkDeadline, pause} from './common.js';
 import {projectCapture, type CapturedRead, type Observation, type ProjectionPolicy} from './projection.js';
-import type {hotelDocumentPrimitive, DocumentRequest} from './document-page.js';
-import type {captureHotelRead, CaptureRequest, PricingCacheSelection} from './capture-page.js';
-import type {NetworkRequest} from './network-page.js';
+import type {hotelDocumentEntry, DocumentRequest} from './document-core.js';
+import type {captureHotelEntry, CaptureRequest, PricingCacheSelection} from './capture-core.js';
+import type {NetworkRequest} from './capture/hilton.js';
 import type {documentPinProbe, currentHrefProbe, sameDocumentProbe, documentReadyProbe} from './probe-page.js';
 import {packagedInjections} from './packaged-injections.js';
 import {RefusalRecorder, refuse, tagged, type AttachmentTimer, type RefusalFrame} from './refusal-diagnostics.js';
@@ -25,7 +25,7 @@ import {ConnectorError} from '../transport/wire.js';
  * its asynchronous preflight, because the operation became uncertain meanwhile. Nothing reached
  * Chrome: the caller returns the action identity and nothing new is uncertain. */
 class EffectRefused extends PrimitiveError { constructor() { super('effect-unknown'); } }
-const primitiveMethods = ['dom.read', 'dom.scroll', 'dom.click', 'destination.observe', 'url.observe', 'url.transform', 'url.compare', 'url.navigate', 'document.probe', 'document.extract', 'document.snapshot', 'document.wait', 'document.scroll', 'sdk.read', 'fetch.read', 'private.prove', 'private.release', 'network.observe', 'network.read', 'network.stop', 'public.click', 'public.fill'] as const;
+const primitiveMethods = ['dom.read', 'dom.scroll', 'dom.click', 'destination.observe', 'url.observe', 'url.transform', 'url.compare', 'url.navigate', 'document.probe', 'document.extract', 'document.snapshot', 'document.scroll', 'sdk.read', 'fetch.read', 'private.prove', 'private.release', 'network.observe', 'network.read', 'network.stop', 'public.click', 'public.fill'] as const;
 /** Read-only document commands that share their tab's execution fence (contract 5a, `serial`). */
 const sharedReads: readonly string[] = ['fetch.read', 'sdk.read', 'document.probe'];
 export const primitiveCapabilities = primitiveMethods.map(method => methods[method].capability);
@@ -66,8 +66,8 @@ interface Observer {owner: OperationOwner; document: DocumentBinding; expiresAt:
  * loaded by importScripts) defines in the worker realm; each is passed to
  * executeScript as-is, so it must be self-contained text. */
 export interface PrimitiveInjections {
-    readonly document: Readonly<Record<Provider, typeof hotelDocumentPrimitive>>;
-    readonly capture: Readonly<Record<Provider, typeof captureHotelRead>>;
+    readonly document: Readonly<Record<Provider, typeof hotelDocumentEntry>>;
+    readonly capture: Readonly<Record<Provider, typeof captureHotelEntry>>;
     readonly network: Readonly<Record<Provider, (request: NetworkRequest) => NetworkObserverReply>>;
     readonly probes: {readonly pin: typeof documentPinProbe; readonly href: typeof currentHrefProbe; readonly same: typeof sameDocumentProbe; readonly ready: typeof documentReadyProbe};
 }
@@ -614,18 +614,6 @@ export class HotelPrimitives implements PrimitiveExecutor {
                         for (const node of reply.handles) this.bind(context, node, binding.tab, binding.handle.id);
                         return reply.result;
                     };
-                    if (command.method === 'document.wait') {
-                        let signature: string | undefined;
-                        try {
-                            while (true) {
-                                const value = await read();
-                                if (!value.complete) return {matched: false, complete: false, limit: value.limit};
-                                if (value.matched && signature === value.signature) return {matched: true, complete: true, limit: null};
-                                signature = value.matched ? value.signature : undefined;
-                                await pause(limits.pollMs, context.deadline, context.signal);
-                            }
-                        } catch (error) { if (error instanceof PrimitiveError && error.code === 'timeout') return {matched: false, complete: false, limit: 'time'}; throw error; }
-                    }
                     if (!effect) return read();
                     const fingerprint = JSON.stringify([command.method, command.params]);
                     const prior = op.actions.get(p.actionId);
@@ -918,7 +906,7 @@ export class HotelPrimitives implements PrimitiveExecutor {
         // capture is published or disposed (contract 5a), not merely until its logical deadline.
         const buffer = this.reserve(op, context, (request.fetch?.maxBytes ?? 65536) + 32768);
         try {
-            let response: Awaited<ReturnType<typeof captureHotelRead>>;
+            let response: Awaited<ReturnType<typeof captureHotelEntry>>;
             try { response = await this.inject(binding, context, 'MAIN', this.injections.capture[binding.provider], [request], true); }
             catch (error) { throw tagged(error, {branch: 'capture-reply', reply: 'absent'}); }
             const reply = response.ok ? 'ok' : response.code;

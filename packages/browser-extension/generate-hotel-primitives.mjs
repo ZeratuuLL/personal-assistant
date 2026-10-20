@@ -89,9 +89,9 @@ export const manifest = Object.freeze({
                 marriott: {origin: 'https://www.marriott.com', part: {source: 'src/hotel/connector/primitives/capture/marriott.ts', export: 'marriottCapture'}}}},
             params: 'request', args: 'request'}},
         providers: {hilton: 'captureHotelRead', ihg: 'captureHotelRead', marriott: 'captureHotelRead'}},
-    network: {legacyName: 'hotelNetworkObservation', world: 'MAIN', type: {module: '../network-page.js', export: 'hotelNetworkObservation'},
+    network: {legacyName: 'hotelNetworkObservation', world: 'MAIN', type: {module: '../capture/hilton.js', export: 'hotelNetworkObservation'},
         freeAllowlist: [], globals: networkGlobals,
-        // C1b-4 (map 3.4): the Hilton login observer, moved verbatim into its lane file; network-page.ts is its facade.
+        // The Hilton login observer lives in its provider capture lane.
         // Marriott N1d: its own account-auth observer (capture/marriott-login.ts, plan N1b/D3).
         entries: {hotelNetworkObservation: {source: 'src/hotel/connector/primitives/capture/hilton.ts', export: 'hotelNetworkObservation'},
             marriottLoginObservation: {source: 'src/hotel/connector/primitives/capture/marriott-login.ts', export: 'marriottLoginObservation'}},

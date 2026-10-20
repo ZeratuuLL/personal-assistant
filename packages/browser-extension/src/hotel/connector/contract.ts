@@ -180,7 +180,6 @@ export const inputSchemas = {
     // A snapshot is a sanitized tree of the same public rows, never HTML, script, screenshot or a body dump.
     'document.snapshot': s.object(scopedRead),
     'document.scroll': s.object({document, context: publicContext, node, authority, actionId: s.id, block: s.enumeration(['start', 'center', 'end']), guards}),
-    'document.wait': s.object({...scopedRead, state: s.enumeration(['present', 'absent', 'visible', 'enabled']), pollMs: s.optional(s.integer(bounds.pollMinMs, 1000))}),
     'sdk.read': s.object({...observationRequest, operation: sdk}),
     'fetch.read': s.object({...observationRequest, endpoint, input: s.schema<unknown>(() => true), query: s.optional(s.text(49152, 1)), privateInputs: s.optional(s.array(privateInput, 8)), continuation: s.optional(s.literal('ihg.destinations-catalog')), configurationSource: s.optional(privateResult), maxBodyBytes: s.optional(s.integer(1, bounds.ihgOffersMaxBytes)), publicPaths: s.optional(s.array(pathSchema, 256))}),
     'network.observe': s.object({document, endpoint: s.enumeration(['hilton.login-observer', 'marriott.login-observer']), durationMs: s.optional(s.integer(1, 30000))}),
@@ -209,7 +208,6 @@ export const outputSchemas = {
     'url.navigate': actionResult,
     'document.probe': s.object({document, facts: s.array(fact, 16), visitedNodes: s.integer(0, bounds.domMaxNodes), ...evidence}),
     'dom.read': domReadResult, 'dom.scroll': domEffectResult, 'dom.click': domClickResult, 'document.extract': domResult, 'document.snapshot': domResult, 'document.scroll': actionResult,
-    'document.wait': s.object({matched: s.boolean, ...evidence}),
     'sdk.read': observation, 'fetch.read': observation, 'private.prove': observation, 'private.release': ack,
     'network.observe': s.object({observer: handle('observer'), expiresAt: s.timestamp}),
     'network.read': s.object({facts: s.array(fact, 32), result: s.nullable(privateResult), ...evidence}), 'network.stop': ack,
@@ -225,7 +223,7 @@ const resourceMethods: readonly Method[] = ['operation.open', 'operation.cancel'
 const timeouts: Partial<Record<Method, [number, number]>> = {
     'operation.open': [45000, 120000], 'operation.close': [10000, 30000], 'operation.cancel': [10000, 30000],
     'tab.create': [15000, 30000], 'tab.navigate': [15000, 30000], 'tab.wait': [30000, 60000], 'tab.close': [10000, 30000],
-    'document.wait': [10000, 30000], 'sdk.read': [11500, 15000], 'fetch.read': [20000, 70000],
+    'sdk.read': [11500, 15000], 'fetch.read': [20000, 70000],
     'network.observe': [2500, 5000], 'human.wait': [900000, 900000],
     'credentials.submit': [15000, 30000], 'public.fill': [5000, 10000], 'public.click': [10000, 15000],
 };

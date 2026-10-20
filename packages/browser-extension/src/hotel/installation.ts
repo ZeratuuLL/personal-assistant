@@ -1,6 +1,5 @@
-import {validInstallationId} from './installation-protocol.js';
-
 export const installationStorageKey='hotelInstallationIdV1';
+const validInstallationId=(value:unknown):value is string=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);
 export interface InstallationStorage {
  get(key:string):Promise<Record<string,unknown>>;
  set(items:Record<string,unknown>):Promise<void>;

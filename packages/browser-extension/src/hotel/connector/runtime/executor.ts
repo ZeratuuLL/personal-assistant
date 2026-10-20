@@ -60,7 +60,7 @@ export class ComposedExecutor implements PrimitiveExecutor {
     /** The command behind each lifecycle deadline this executor hands to N2, so a probe N2
      * injects under it is admitted, tracked and settled as that command's work (contract 5a). */
     private readonly commands = new WeakMap<LifecycleDeadline, ExecutionContext>();
-    constructor(private readonly api: RuntimeApi, readonly lifecycle: HotelTabLifecycle, injections?: PrimitiveInjections) {
+    constructor(api: RuntimeApi, readonly lifecycle: HotelTabLifecycle, injections?: PrimitiveInjections) {
         const browser = api as unknown as HotelBrowserApi;
         this.primitives = new HotelPrimitives(browser, {
             resolve: (owner, handle, deadline) => lifecycle.resolve(this.ledgerOwner(owner), handle, deadline),

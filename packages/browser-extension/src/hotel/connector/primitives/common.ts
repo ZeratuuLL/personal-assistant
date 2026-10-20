@@ -1,4 +1,4 @@
-import {bounds, type ErrorCode, type Handle, type OperationOwner} from '../contract.js';
+import {bounds, type Handle, type OperationOwner} from '../contract.js';
 import {publicEvidenceValue} from '../policy-schema.js';
 import {ConnectorError} from '../transport/wire.js';
 

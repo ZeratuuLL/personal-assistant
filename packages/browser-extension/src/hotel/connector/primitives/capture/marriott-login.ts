@@ -1,5 +1,5 @@
 import type {ErrorCode} from '../../contract.js';
-import type {NetworkRequest} from '../network-page.js';
+import type {NetworkRequest} from './hilton.js';
 
 /** Marriott N1b fact vocabulary, handed to N1d for registration. The observer
  * below hardcodes the same strings, because it is serialized alone; the
