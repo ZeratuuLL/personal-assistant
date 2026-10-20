@@ -99,8 +99,8 @@ function listedOffer(query: HotelQuery, hotel: HotelOption, rate: HiltonListedRa
 /** Room types read, per payment kind, as one coverage sentence. */
 function listingCoverage(listing: HiltonHotelListing | undefined): string {
     if (!listing) return 'No listed rates were kept for this hotel.';
-    const kinds = (['cash', 'points'] as const).flatMap(kind => listing.roomTypes[kind] ? [`${kind}: ${listing.roomTypes[kind]!.read} of ${listing.roomTypes[kind]!.fit} fit room type(s) read`] : []);
-    const unread = (['cash', 'points'] as const).some(kind => listing.roomTypes[kind] && listing.roomTypes[kind]!.read < listing.roomTypes[kind]!.fit);
+    const kinds = (['cash', 'points'] as const).flatMap(kind => listing.roomTypes[kind] ? [`${kind}: ${listing.roomTypes[kind]!.read} of ${listing.roomTypes[kind]!.fit} fit room type(s) read${listing.roomTypes[kind]!.unusable ? ` (${listing.roomTypes[kind]!.unusable} returned an unusable response; unverified)` : ''}`] : []);
+    const unread = (['cash', 'points'] as const).some(kind => listing.roomTypes[kind] && listing.roomTypes[kind]!.read + (listing.roomTypes[kind]!.unusable ?? 0) < listing.roomTypes[kind]!.fit);
     return `${listing.rates.length} listed rate(s); ${kinds.join('; ') || 'no room types read'}.${unread ? ' Room types not read within the page\'s pricing window are unverified, not unavailable.' : ''}`;
 }
 export function hiltonNativePaymentCoverage(query: HotelQuery, result: HiltonNativePriceResult): PaymentCoverage {
