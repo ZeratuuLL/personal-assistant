@@ -1,25 +1,22 @@
 import { completeProjectedHotels, hotelName, hotelProjectionDisclosure, projectedHotels, renderHotelOffers, allRatesRequested } from './hotel-display.js';
 import { HotelError } from './errors.js';
 import { hotelProvider } from './providers/index.js';
-import { validateCommonResult } from './result.js';
+import { validatePriceEvidence } from './result.js';
 import { budgetUnverifiedLine } from './offers.js';
 import { offerEvidenceHooks } from './provider-definitions.js';
 import { occupancyLabel, validateCriteria, validateQuery } from './request.js';
-import type { HotelOption, HotelQuery, HotelResult, ScanCoverage, SearchCriteria } from './types.js';
+import type { HotelOption, HotelQuery, HotelResult, SearchCriteria } from './types.js';
 import { distanceScanSummary,scanBudgetUnverified } from './distance-scan.js';
 import type {InvocationAuth} from './connector/recovery.js';
 export { validateQuery } from './request.js';
 export type { HotelOption, HotelQuery, HotelResult } from './types.js';
 export function validateHotelResult(value: unknown, query: HotelQuery): asserts value is HotelResult {
-    validateCommonResult(value, query);
+    validatePriceEvidence(value, query);
     for (const hotel of value.hotels) for (const offer of hotel.offers) if (!offerEvidenceHooks[query.source].valid(offer)) throw new HotelError('SITE_CHANGED', 'normalized-offer');
     hotelProvider(query.source).validateEvidence(value, query);
 }
 export function hotelQuoteCapture(hotel:HotelOption,cached:boolean):string {
     return hotel.offers.length?`${cached?'Cached':'Live'} quotes ${hotel.roomsCapturedAt}`:'No verified offers captured; availability remains unverified';
-}
-export function renderScanCoverage(scan:ScanCoverage,source:HotelQuery['source']):string {
-    return distanceScanSummary(scan,source);
 }
 // Apply display limits without mutating the complete result or its cache.
 export function hotelJSON(result: HotelResult, filters: {

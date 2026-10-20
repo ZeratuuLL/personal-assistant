@@ -1,4 +1,4 @@
-import { offerEligibility,projectRankedOffers, rankEligibleOffers, rankHotels, renderOffers } from './offers.js';
+import { offerEligibility, rankEligibleOffers, rankHotels, renderOffers } from './offers.js';
 import type { HotelOption,HotelPriceEvidence,HotelQuery } from './types.js';
 import { offerEvidenceHooks,type OfferEvidenceHook } from './provider-definitions.js';
 
@@ -6,7 +6,7 @@ export interface HotelDisplayFilters {name?:string;brand?:string;limit?:number}
 export function hotelName(hotel:HotelOption):string {
  return hotel.name.toLowerCase().startsWith(hotel.brand.toLowerCase())?hotel.name:`${hotel.brand} ${hotel.name}`;
 }
-export function matchesHotelDisplay(hotel:HotelOption,filters:HotelDisplayFilters):boolean {
+function matchesHotelDisplay(hotel:HotelOption,filters:HotelDisplayFilters):boolean {
  return (!filters.name||hotelName(hotel).toLowerCase().includes(filters.name.toLowerCase()))&&(!filters.brand||hotel.brand.toLowerCase().includes(filters.brand.toLowerCase()));
 }
 function eligibleDisplayOrder(result:HotelPriceEvidence,filters:HotelDisplayFilters):HotelOption[] {
@@ -19,7 +19,7 @@ export function hotelDisplayOrder(result:HotelPriceEvidence,filters:HotelDisplay
  return eligibleDisplayOrder(result,filters).slice(0,filters.limit??10);
 }
 
-export interface HotelProjectionOptions {roomLimit?:number;allRates?:boolean}
+interface HotelProjectionOptions {roomLimit?:number;allRates?:boolean}
 type HotelOffers=NonNullable<HotelOption['offers']>;
 // Cash: a stay total, then a stay amount, before any per-night (e.g. nightly-from) figure.
 const paymentValue=(offer:HotelOffers[number]):[number,number]=>offer.payment==='cash'?[offer.cash?.total!==undefined?0:offer.scope.unit==='all_rooms_stay'?1:2,offer.cash?.total??offer.cash?.amount??Infinity]:offer.payment==='points'?[offer.points?.amount??Infinity,0]:[offer.cash?.amount??Infinity,offer.points?.amount??Infinity];
@@ -30,7 +30,7 @@ function cheapestPerPayment(eligible:HotelOffers,query:HotelQuery):HotelOffers {
 }
 /** A provider-quoted room selection as displayed ("2 × King + Queen"); empty for a
  * roomless headline such as a nightly-from figure. */
-export function roomSelectionLabel(offer:HotelOffers[number]):string {
+function roomSelectionLabel(offer:HotelOffers[number]):string {
  return offer.rooms.map(room=>room.quantity>1?`${room.quantity} × ${room.name}`:room.name).join(' + ');
 }
 // The displayed stay amount in its own payment; per-night or unverified units sort last.
@@ -43,8 +43,7 @@ function allRateOffers(eligible:HotelOffers,query:HotelQuery,roomLimit?:number):
  // Payment kinds have different units. Follow the requested payment order, then
  // compare room amounts only within that kind; cash, points and mixed cash parts
  // are never one shared scalar objective.
- const cheapestFirst=[...eligible].sort((a,b)=>query.payments.indexOf(a.payment)-query.payments.indexOf(b.payment)||stayAmount(a)-stayAmount(b));
- const types=[...new Set(cheapestFirst.filter(offer=>offer.rooms.length).map(roomSelectionLabel))].slice(0,roomLimit);
+ const types=[...new Set(sorted.filter(offer=>offer.rooms.length).map(roomSelectionLabel))].slice(0,roomLimit);
  return [...types.flatMap(type=>sorted.filter(offer=>offer.rooms.length&&roomSelectionLabel(offer)===type)),...sorted.filter(offer=>!offer.rooms.length)];
 }
 /** One projection for every source. Default: the cheapest eligible offer per requested payment

@@ -10,12 +10,12 @@ import type {CredentialTicket, EndpointPin, SubmissionReceipt} from '../../../br
 import type {ReceiptAccess} from '../../../hotel-harness/src/connector/receipts.js';
 
 export const workerIdentityDirectory = () => path.join(os.homedir(), 'Library', 'Application Support', 'Personal Assistant', 'hotel-credential-worker');
-export const dispatchSchema = s.object({version: s.literal(1), ticket: ticketSchema, document: documentSchema});
+const dispatchSchema = s.object({version: s.literal(1), ticket: ticketSchema, document: documentSchema});
 export type CredentialDispatch = s.Infer<typeof dispatchSchema>;
 const dispatchName = '.hotel-credential-dispatch.json';
 /** The parent is pre-existing device-private state, never created by recovery.
  * Fixtures use private OS temp directories. Ancestors must not be symlinks. */
-export function privateDirectory(directory: string): void {
+function privateDirectory(directory: string): void {
     if (!path.isAbsolute(directory) || path.resolve(directory) !== directory) throw new ConnectorError('access-denied');
     const real = fs.realpathSync(directory);
     if (real !== directory && !(directory.startsWith('/var/') && real === '/private' + directory) && !(directory.startsWith('/tmp/') && real === '/private' + directory)) throw new ConnectorError('access-denied');
@@ -25,12 +25,12 @@ export function privateDirectory(directory: string): void {
     for (let p = directory; p !== path.dirname(p); p = path.dirname(p)) if (fs.existsSync(path.join(p, '.git'))) throw new ConnectorError('access-denied');
 }
 function syncDirectory(directory: string): void { const fd = fs.openSync(directory, 'r'); try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); } }
-export function readJson(directory: string, name: string): unknown {
+function readJson(directory: string, name: string): unknown {
     privateDirectory(directory);
     try { return JSON.parse(privateRead(path.join(directory, name), 65536)); }
     catch (error) { if (!fs.existsSync(path.join(directory, name)) && !fs.lstatSync(path.join(directory, name), {throwIfNoEntry: false})) return undefined; throw new ConnectorError('access-denied'); }
 }
-export function atomicJson(directory: string, name: string, value: unknown, once = false): void {
+function atomicJson(directory: string, name: string, value: unknown, once = false): void {
     privateDirectory(directory);
     const destination = path.join(directory, name), temporary = destination + '.' + randomBytes(16).toString('hex');
     if (fs.lstatSync(destination, {throwIfNoEntry: false})?.isSymbolicLink()) throw new ConnectorError('access-denied');
@@ -45,7 +45,7 @@ export function fileIdentityStore(directory: string): IdentityStore {
     return {readIdentity: async () => readJson(directory, 'identity.json'), readPin: async () => readJson(directory, 'pin.json'),
         writeIdentity: async value => atomicJson(directory, 'identity.json', value, true), writePin: async value => atomicJson(directory, 'pin.json', value)};
 }
-export async function readWorkerPin(directory: string): Promise<EndpointPin> {
+async function readWorkerPin(directory: string): Promise<EndpointPin> {
     const pin = readJson(directory, 'pin.json');
     if (pin === undefined) throw new ConnectorError('pairing-required');
     if (!pinSchema.check(pin) || pin.local.role !== 'signed-worker' || pin.peer.role !== 'connector' || pin.local.installationId !== pin.peer.installationId || !await validIdentity(pin.local) || !await validIdentity(pin.peer)) throw new ConnectorError('pin-mismatch');

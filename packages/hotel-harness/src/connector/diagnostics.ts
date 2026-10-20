@@ -6,9 +6,9 @@ import {HotelError} from '../errors.js';
 //   connector-lock-snapshot                           the opening state transaction (PROFILE_BUSY, drift)
 //   connector-<connect|admission|cleanup>-<code>      discovery/connect, operation admission, close
 //   connector-call-<method>-<code>                    one connector call
-export const connectorLockPhases = ['snapshot'] as const;
-export type ConnectorLockPhase = typeof connectorLockPhases[number];
-export type ConnectorBoundary = {at: 'lock'; phase: ConnectorLockPhase; method?: Method} | {at: 'connect' | 'admission' | 'cleanup'} | {at: 'call'; method: Method};
+const connectorLockPhases = ['snapshot'] as const;
+type ConnectorLockPhase = typeof connectorLockPhases[number];
+type ConnectorBoundary = {at: 'lock'; phase: ConnectorLockPhase; method?: Method} | {at: 'connect' | 'admission' | 'cleanup'} | {at: 'call'; method: Method};
 
 const boundaries = new WeakMap<object, ConnectorBoundary>();
 const attached = new WeakMap<HotelError, string>();

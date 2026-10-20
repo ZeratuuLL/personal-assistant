@@ -5,8 +5,8 @@ import { exactKeys } from '../../browser-extension/src/protocol.js';
 import { writePrivate, stateError, type StateErrorFactory } from './private-file.js';
 // Device-only state readers are shared with the installed credential worker.
 // Keep this module independent of Sessions and repository/configuration discovery.
-export const hotelSettingsName = 'hotel.json';
-export type HotelBrowserSettings = {
+const hotelSettingsName = 'hotel.json';
+type HotelBrowserSettings = {
     version: 2;
     source: 'hilton';
     profile: string;
@@ -75,6 +75,6 @@ export function createHiltonState(error: StateErrorFactory = stateError) {
     function writeHotelBrowserSettings(directory: string, settings: HotelBrowserSettings): void {
         writePrivate(path.join(hotelConnectionRoot(directory), hotelSettingsName), settings, invalidHotelBrowserState, false, invalidHotelBrowserState);
     }
-    return { readHotelTransportConnection, writeHotelBrowserSettings, hotelConnectionRoot, invalidHotelBrowserState, assertHotelBrowserSource, readHotelBrowserSettings, readHotelProfileConnection };
+    return { readHotelTransportConnection, writeHotelBrowserSettings, hotelConnectionRoot, readHotelBrowserSettings, readHotelProfileConnection };
 }
 export const hiltonState = createHiltonState();

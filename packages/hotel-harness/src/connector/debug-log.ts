@@ -63,7 +63,7 @@ type Shape = Record<string, unknown>;
 const isHandle = (value: unknown): value is {kind: string; id: unknown} => !!value && typeof value === 'object' && (handleKinds as readonly string[]).includes((value as {kind?: unknown}).kind as string) && typeof (value as {id?: unknown}).id === 'string';
 const sortedNames = (list: Iterable<string>): string[] => [...new Set([...list].filter(name => keyName.test(name)))].sort().slice(0, maxKeys);
 
-interface Run {start: number; file: string; sources: string[]; stderr: boolean; handles: Map<string, number>; privateHandles: Set<string>; paymentHandles: Set<string>; calls: number}
+interface Run {start: number; file: string; stderr: boolean; handles: Map<string, number>; privateHandles: Set<string>; paymentHandles: Set<string>; calls: number}
 let run: Run | undefined;
 
 const handleLabel = (value: {kind: string; id: unknown}): string => {
@@ -93,7 +93,7 @@ function hrefShape(href: unknown): Shape {
         return {hrefKeys: sortedNames(keys), hrefKeyCount: keys.length, hrefFragment: url.hash.length > 1};
     } catch { return {hrefParsed: false}; }
 }
-function arrayShape(key: string, list: unknown[], depth: number): unknown {
+function arrayShape(key: string, list: unknown[]): unknown {
     if (key === 'facts' && list.some(item => item && typeof item === 'object')) return list.map(factLabel).filter(Boolean).slice(0, 64);
     if (listEnums[key]) return key.startsWith('keys') ? sortedNames(list.filter((v): v is string => typeof v === 'string')) : list.filter((v): v is string => typeof v === 'string' && listEnums[key]!.has(v));
     if (key === 'rows') {
@@ -117,7 +117,7 @@ function arrayShape(key: string, list: unknown[], depth: number): unknown {
     return list.length;
 }
 /** The value-free shape of a params or result object. Allowlist only: see the tables above. */
-export function valueFreeShape(value: unknown, depth = 0): Shape | undefined {
+function valueFreeShape(value: unknown, depth = 0): Shape | undefined {
     if (!value || typeof value !== 'object' || Array.isArray(value) || depth > 3) return undefined;
     const out: Shape = {}, present: string[] = [];
     for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
@@ -128,7 +128,7 @@ export function valueFreeShape(value: unknown, depth = 0): Shape | undefined {
         else if (typeof item === 'string') { if (enums[key]?.has(item)) out[key] = item; }
         else if (typeof item === 'number') { if (counts.has(key) && Number.isSafeInteger(item)) out[key] = item; }
         else if (isHandle(item)) out[key] = handleLabel(item);
-        else if (Array.isArray(item)) out[key] = arrayShape(key, item, depth);
+        else if (Array.isArray(item)) out[key] = arrayShape(key, item);
         else if (item && typeof item === 'object' && nested.has(key)) out[key] = valueFreeShape(item, depth + 1);
     }
     if (depth === 0) out.fields = sortedNames(present);
@@ -407,7 +407,7 @@ const flat = (value: unknown, prefix = ''): string[] => {
     return [`${prefix}=${String(value)}`];
 };
 /** The compact human view of the same redacted, capped record (stderr). */
-export function humanLine(record: Shape): string {
+function humanLine(record: Shape): string {
     const {t, kind, source, page, method, outcome, code, ms, timeoutMs, params, result, refusal, ...rest} = record;
     const head = `[debug +${t}ms]${source ? ' ' + source : ''}${page ? ' [' + page + ']' : ''} ${kind === 'call' ? method : kind}`;
     if (kind !== 'call' || rest.truncated) return `${head} ${flat(rest).join(' ')}`;
@@ -485,7 +485,7 @@ export function startDebug(options: {dir: string; sources: string[]; command: st
     const sources = options.sources.filter(source => enums.provider!.has(source));
     const file = path.join(ensureDebugDir(options.dir), `${sources.length ? sources.join('+') : 'hotel'}-${runStamp()}.jsonl`);
     fs.writeFileSync(file, '', {mode: 0o600, flag: 'wx'});
-    run = {start: performance.now(), file, sources, stderr: options.stderr ?? true, handles: new Map(), privateHandles: new Set(), paymentHandles: new Set(), calls: 0};
+    run = {start: performance.now(), file, stderr: options.stderr ?? true, handles: new Map(), privateHandles: new Set(), paymentHandles: new Set(), calls: 0};
     write({kind: 'run', event: 'start', command: /^[a-z ]{1,20}$/.test(options.command) ? options.command : 'other', sources});
     return file;
 }

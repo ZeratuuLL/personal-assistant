@@ -47,7 +47,7 @@ export const hotelProviderDefinitions = {
     }),
 } as const;
 
-export type HotelProviderDefinition = (typeof hotelProviderDefinitions)[HotelSource];
+type HotelProviderDefinition = (typeof hotelProviderDefinitions)[HotelSource];
 
 export function mapHotelProviderDefinitions<Value>(
     map: (definition: HotelProviderDefinition, source: HotelSource) => Value,

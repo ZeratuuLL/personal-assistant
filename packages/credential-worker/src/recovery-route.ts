@@ -1,7 +1,7 @@
 // Non-secret routing contract shared by the CLI and signed worker. Credentials
 // still travel exclusively through the helper's private stdin pipe.
-export type RecoveryBrowser = 'chrome' | 'firefox';
-export type HumanPolicy = 'allow' | 'after-password';
+type RecoveryBrowser = 'chrome' | 'firefox';
+type HumanPolicy = 'allow' | 'after-password';
 export interface RecoveryRoute {browser: RecoveryBrowser; humanPolicy: HumanPolicy}
 export type PasswordSubmission = false | true | 'unknown';
 

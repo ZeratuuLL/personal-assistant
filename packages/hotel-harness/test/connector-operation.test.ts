@@ -5,7 +5,6 @@ import path from 'node:path';
 import {LocalHotelOperation} from '../src/connector/operation.js';
 import {LocalHotelState} from '../src/connector/state.js';
 import {sharedLock} from '../src/connector/credential-lane.js';
-import {ConnectorError} from '../src/connector/client.js';
 import {connectorSidecarName} from '../src/connector/client-discovery.js';
 import {localFixture, TrackedSessions} from './fixtures/connector-operation.js';
 import {fixture as transportFixture} from '../../browser-extension/test/fixtures/hotel-connector-transport.js';

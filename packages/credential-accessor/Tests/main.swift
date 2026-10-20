@@ -627,29 +627,17 @@ func testMigrationTransaction() {
         TestRun.check(migrate(current: current, legacy: legacy) == .enrolled, "current item retries once with explicit interaction after accessor replacement")
         TestRun.check(current.reads == 2 && current.adds == 0 && legacy.deletes == 0, "current-item reauthorization preserves the record")
     }
-    do {
+    let currentReadFailures: [(label: String, outcomes: [KeychainOutcome], expected: AccessorStatus, reads: Int)] = [
+        ("refused interactive authorization", [.denied, .denied], .interactionRequired, 2),
+        ("invalid payload", [.success(Data("not-json".utf8))], .invalidPayload, 1),
+        ("locked item", [.locked], .vaultLocked, 1),
+        ("read failure", [.failure], .failed, 1),
+    ]
+    for failure in currentReadFailures {
         let current = FakeCredentialStore(oldCredential), legacy = FakeCredentialStore()
-        current.readOutcomes = [.denied, .denied]
-        TestRun.check(migrate(current: current, legacy: legacy) == .interactionRequired, "current item reports a refused interactive authorization")
-        TestRun.check(current.reads == 2 && current.adds == 0 && legacy.deletes == 0, "refused current-item authorization does not mutate")
-    }
-    do {
-        let current = FakeCredentialStore(oldCredential), legacy = FakeCredentialStore()
-        current.readOutcomes = [.success(Data("not-json".utf8))]
-        TestRun.check(migrate(current: current, legacy: legacy) == .invalidPayload, "invalid current-only payload is rejected")
-        TestRun.check(current.reads == 1 && current.adds == 0 && legacy.deletes == 0, "invalid current-only payload is preserved")
-    }
-    do {
-        let current = FakeCredentialStore(oldCredential), legacy = FakeCredentialStore()
-        current.readOutcomes = [.locked]
-        TestRun.check(migrate(current: current, legacy: legacy) == .vaultLocked, "locked current-only item does not request interaction")
-        TestRun.check(current.reads == 1 && current.adds == 0 && legacy.deletes == 0, "locked current-only item is preserved without retry")
-    }
-    do {
-        let current = FakeCredentialStore(oldCredential), legacy = FakeCredentialStore()
-        current.readOutcomes = [.failure]
-        TestRun.check(migrate(current: current, legacy: legacy) == .failed, "current-only read failure is preserved")
-        TestRun.check(current.reads == 1 && current.adds == 0 && legacy.deletes == 0, "current-only read failure does not retry or mutate")
+        current.readOutcomes = failure.outcomes
+        TestRun.check(migrate(current: current, legacy: legacy) == failure.expected, "current-only \(failure.label) is classified")
+        TestRun.check(current.reads == failure.reads && current.adds == 0 && legacy.deletes == 0, "current-only \(failure.label) does not mutate")
     }
     do {
         let current = FakeCredentialStore(oldCredential), legacy = FakeCredentialStore()
@@ -683,23 +671,16 @@ func testMigrationTransaction() {
         TestRun.check(migrate(current: current, legacy: legacy) == .cleanupPending, "delete failure reports cleanup pending")
         TestRun.check(current.payload != nil && legacy.payload != nil, "cleanup failure preserves both records")
     }
-    do {
+    let legacyReadFailures: [(label: String, outcomes: [KeychainOutcome], expected: AccessorStatus, reads: Int)] = [
+        ("refused interactive authorization", [.denied, .denied], .interactionRequired, 2),
+        ("locked item", [.locked], .vaultLocked, 1),
+        ("invalid payload", [.success(Data("not-json".utf8))], .invalidPayload, 1),
+    ]
+    for failure in legacyReadFailures {
         let current = FakeCredentialStore(), legacy = FakeCredentialStore(oldCredential)
-        legacy.readOutcomes = [.denied, .denied]
-        TestRun.check(migrate(current: current, legacy: legacy) == .interactionRequired, "one denied interactive retry stops")
-        TestRun.check(legacy.reads == 2 && current.adds == 0 && legacy.deletes == 0, "denial performs one retry without mutation")
-    }
-    do {
-        let current = FakeCredentialStore(), legacy = FakeCredentialStore(oldCredential)
-        legacy.readOutcomes = [.locked]
-        TestRun.check(migrate(current: current, legacy: legacy) == .vaultLocked, "locked legacy item remains locked")
-        TestRun.check(legacy.reads == 1 && current.adds == 0, "locked item is not retried or copied")
-    }
-    do {
-        let current = FakeCredentialStore(), legacy = FakeCredentialStore(oldCredential)
-        legacy.readOutcomes = [.success(Data("not-json".utf8))]
-        TestRun.check(migrate(current: current, legacy: legacy) == .invalidPayload, "invalid legacy payload is rejected")
-        TestRun.check(current.adds == 0 && legacy.deletes == 0, "invalid payload is preserved")
+        legacy.readOutcomes = failure.outcomes
+        TestRun.check(migrate(current: current, legacy: legacy) == failure.expected, "legacy \(failure.label) is classified")
+        TestRun.check(legacy.reads == failure.reads && current.adds == 0 && legacy.deletes == 0, "legacy \(failure.label) does not mutate")
     }
 }
 
@@ -1084,6 +1065,30 @@ func testFileAbsence() {
     chmod(closed, 0o700)
 }
 
+func testTransportRecoveryLocks(source: String, pairName: String, target: ProfileLayout, transport: ProfileLayout) {
+    let label = source.uppercased()
+    let marker = target.deviceRoot + "/\(source)-worker-started"
+    let entry = "touch \"" + marker + "\"; read -r line; sleep 1; echo authenticated\n"
+    guard let pair = syntheticPair(name: pairName, entry: entry) else { TestRun.check(false, "synthetic \(label) transport pair"); return }
+    pair.writeWorkerPlist(workerPlist(sources: [source]))
+    guard pair.signBoth() else { TestRun.skip("codesign unavailable; \(label) transport recovery not run"); return }
+    var context = pair.context(deviceRoot: target.deviceRoot)
+    context.testCredentialOverride = fixtureCredential
+    guard let held = try? ProfileLock.acquire(transport) else { TestRun.check(false, "hold \(label) transport lock"); return }
+    TestRun.check(Operations.recover(source: source, profile: "personal", context: context) == .profileBusy,
+                  "busy \(label) transport is refused before credential recovery")
+    held.release()
+    var result: AccessorStatus?; let finished = DispatchSemaphore(value: 0)
+    Thread { result = Operations.recover(source: source, profile: "personal", context: context); finished.signal() }.start()
+    let deadline = Date().addingTimeInterval(5)
+    while !FileManager.default.fileExists(atPath: marker), Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
+    TestRun.check(FileManager.default.fileExists(atPath: marker), "\(label) worker starts under both locks")
+    TestRun.expectFailure(.profileBusy, "\(label) target lock held while worker runs") { _ = try ProfileLock.acquire(target) }
+    TestRun.expectFailure(.profileBusy, "\(label) transport lock held while worker runs") { _ = try ProfileLock.acquire(transport) }
+    TestRun.check(finished.wait(timeout: .now() + 5) == .success, "\(label) recovery finishes")
+    TestRun.check(result == .authenticated, "\(label) recovery holds target and configured transport locks")
+}
+
 func testIhgTransportRouteAndLock() {
     let target = Scratch.profileLayout(source: "ihg", profile: "personal")
     let transport = ProfileLayout(deviceRoot: target.deviceRoot, source: "hilton", profile: "chrome")
@@ -1141,26 +1146,7 @@ func testIhgTransportRouteAndLock() {
     }
     Scratch.write(bridge + "/connection.json", connection)
 
-    let marker = target.deviceRoot + "/ihg-worker-started"
-    let entry = "touch \"" + marker + "\"; read -r line; sleep 1; echo authenticated\n"
-    guard let pair = syntheticPair(name: "IhgTransport", entry: entry) else { TestRun.check(false, "synthetic IHG transport pair"); return }
-    pair.writeWorkerPlist(workerPlist(sources: ["ihg"]))
-    guard pair.signBoth() else { TestRun.skip("codesign unavailable; IHG transport recovery not run"); return }
-    var context = pair.context(deviceRoot: target.deviceRoot)
-    context.testCredentialOverride = Credential(username: "fixture-user", password: "fixture-pass")
-    guard let held = try? ProfileLock.acquire(transport) else { TestRun.check(false, "hold IHG transport lock"); return }
-    TestRun.check(Operations.recover(source: "ihg", profile: "personal", context: context) == .profileBusy,
-                  "busy IHG transport is refused before credential recovery")
-    held.release()
-    var result: AccessorStatus?; let finished = DispatchSemaphore(value: 0)
-    Thread { result = Operations.recover(source: "ihg", profile: "personal", context: context); finished.signal() }.start()
-    let deadline = Date().addingTimeInterval(5)
-    while !FileManager.default.fileExists(atPath: marker), Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
-    TestRun.check(FileManager.default.fileExists(atPath: marker), "IHG worker starts under both locks")
-    TestRun.expectFailure(.profileBusy, "IHG target lock held while worker runs") { _ = try ProfileLock.acquire(target) }
-    TestRun.expectFailure(.profileBusy, "IHG transport lock held while worker runs") { _ = try ProfileLock.acquire(transport) }
-    TestRun.check(finished.wait(timeout: .now() + 5) == .success, "IHG recovery finishes")
-    TestRun.check(result == .authenticated, "IHG recovery holds target and configured transport locks")
+    testTransportRecoveryLocks(source: "ihg", pairName: "IhgTransport", target: target, transport: transport)
 }
 
 func testMarriottTransportRouteAndLock() {
@@ -1209,26 +1195,7 @@ func testMarriottTransportRouteAndLock() {
     }
     Scratch.write(bridge + "/hotel.json", "{\"version\":2,\"source\":\"hilton\",\"profile\":\"chrome\"}")
 
-    let marker = target.deviceRoot + "/marriott-worker-started"
-    let entry = "touch \"" + marker + "\"; read -r line; sleep 1; echo authenticated\n"
-    guard let pair = syntheticPair(name: "MarriottTransport", entry: entry) else { TestRun.check(false, "synthetic Marriott transport pair"); return }
-    pair.writeWorkerPlist(workerPlist(sources: ["marriott"]))
-    guard pair.signBoth() else { TestRun.skip("codesign unavailable; Marriott transport recovery not run"); return }
-    var context = pair.context(deviceRoot: target.deviceRoot)
-    context.testCredentialOverride = Credential(username: "fixture-user", password: "fixture-pass")
-    guard let held = try? ProfileLock.acquire(transport) else { TestRun.check(false, "hold Marriott transport lock"); return }
-    TestRun.check(Operations.recover(source: "marriott", profile: "personal", context: context) == .profileBusy,
-                  "busy Marriott transport is refused before credential recovery")
-    held.release()
-    var result: AccessorStatus?; let finished = DispatchSemaphore(value: 0)
-    Thread { result = Operations.recover(source: "marriott", profile: "personal", context: context); finished.signal() }.start()
-    let deadline = Date().addingTimeInterval(5)
-    while !FileManager.default.fileExists(atPath: marker), Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
-    TestRun.check(FileManager.default.fileExists(atPath: marker), "Marriott worker starts under both locks")
-    TestRun.expectFailure(.profileBusy, "Marriott target lock held while worker runs") { _ = try ProfileLock.acquire(target) }
-    TestRun.expectFailure(.profileBusy, "Marriott transport lock held while worker runs") { _ = try ProfileLock.acquire(transport) }
-    TestRun.check(finished.wait(timeout: .now() + 5) == .success, "Marriott recovery finishes")
-    TestRun.check(result == .authenticated, "Marriott recovery holds target and configured transport locks")
+    testTransportRecoveryLocks(source: "marriott", pairName: "MarriottTransport", target: target, transport: transport)
 }
 
 testNaming()

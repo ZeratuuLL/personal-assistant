@@ -1,5 +1,3 @@
-export const distanceBasis = 'provider-straight-line-from-resolved-destination' as const;
-
 export type DistanceCatalogExtent = 'requested-radius' | 'provider-defined' | 'provider-pagination';
 /** Why a scan stopped. `result-budget` is a result-collection resource bound (result bytes, or a
  * provider's local command budget), never time, a site change or a provider refusal. */
@@ -29,8 +27,7 @@ export type DistanceScanSource = keyof typeof distanceScanPolicies;
 
 export interface CatalogCoverage { hotels:number; matching:number; withinDistance:number; distanceUnknown:number; extent:DistanceCatalogExtent; stopReason:DistanceStopReason }
 export interface AttemptCoverage { attempted:number; noVerifiedPrice:number; failed:number; stopReason:DistanceStopReason }
-export interface CatalogPriceCoverage { priced:number }
-export interface DistanceScanFacts { catalog:CatalogCoverage; attempts:AttemptCoverage; maxDistanceKm:number; catalogPrices?:CatalogPriceCoverage }
+export interface DistanceScanFacts { catalog:CatalogCoverage; attempts:AttemptCoverage; maxDistanceKm:number; catalogPrices?:{priced:number} }
 
 const count = (value: unknown): value is number => Number.isSafeInteger(value) && Number(value) >= 0;
 const exactKeys=(value:object,keys:string[])=>Object.keys(value).sort().join(',')===[...keys].sort().join(',');
@@ -64,7 +61,6 @@ export function validDistanceScanFacts(facts: DistanceScanFacts, policy: Distanc
     return true;
 }
 
-export const selectedHotels=(facts:DistanceScanFacts)=>facts.catalog.withinDistance;
 export const unattemptedHotels=(facts:DistanceScanFacts)=>facts.catalog.withinDistance-facts.attempts.attempted;
 export const detailedPricedHotels=(facts:DistanceScanFacts)=>facts.attempts.attempted-facts.attempts.noVerifiedPrice-facts.attempts.failed;
 export function distanceScanIsTruncated(facts: DistanceScanFacts, policy: DistanceScanPolicy): boolean {

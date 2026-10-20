@@ -42,7 +42,7 @@ export class AccessorOutput {
   }
 }
 export interface AccessorInvocationOptions {verifyAccess?:boolean}
-export function accessorArguments(operation:AccessorOperation,source:string,profile:string,options:AccessorInvocationOptions={}):string[]{
+function accessorArguments(operation:AccessorOperation,source:string,profile:string,options:AccessorInvocationOptions={}):string[]{
   if(options.verifyAccess!==undefined&&(operation!=='status'||typeof options.verifyAccess!=='boolean'))throw new CredentialClientError('INVALID_INPUT');
   return [operation,source,profile,...(options.verifyAccess?['--verify-access']:[])];
 }

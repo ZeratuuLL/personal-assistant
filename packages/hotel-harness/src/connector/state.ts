@@ -29,7 +29,7 @@ export interface LocalStateSnapshot {
 
 /** How a transaction meets the credential lane: the caller's absolute deadline and signal bound a
  * Hilton wait for it; `laneHeld` says the calling operation already holds the lane. */
-export interface StateAdmission {
+interface StateAdmission {
     deadline?: number;
     signal?: AbortSignal;
     laneHeld?: boolean;

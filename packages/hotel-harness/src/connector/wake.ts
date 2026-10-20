@@ -13,11 +13,11 @@
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 
-export const wakePagePath = 'bridge-wakeup.html';
+const wakePagePath = 'bridge-wakeup.html';
 /** The bounded extra connect window after the wake page was opened. */
 export const wakeRetryMs = 20000;
 export const wakeNote = 'The Hotels extension did not connect; opened its wake page in Chrome and retrying once.';
-export const wakePageUrl = (extensionId: string) => `chrome-extension://${extensionId}/${wakePagePath}`;
+const wakePageUrl = (extensionId: string) => `chrome-extension://${extensionId}/${wakePagePath}`;
 
 /** Opens the wake page of this extension; resolves true when it was opened. */
 export type ExtensionWake = (extensionId: string) => Promise<boolean>;

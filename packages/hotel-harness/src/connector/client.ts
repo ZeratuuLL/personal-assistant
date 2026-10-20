@@ -6,7 +6,7 @@ import {readConnectorDiscovery} from './client-discovery.js';
 export {ConnectorError};
 export type {Method, OperationOwner, Params, Reply, Results};
 export interface OperationReference {owner: OperationOwner; resumeProof: string; deadline: number}
-export interface ClientOptions {enabled: true; root: string; hello: ClientHello; admissionMs?: number; signal?: AbortSignal; lane?: Lane}
+interface ClientOptions {enabled: true; root: string; hello: ClientHello; admissionMs?: number; signal?: AbortSignal; lane?: Lane}
 
 /** Low-level, typed opt-in client for N4. No state locks, credentials, installs,
  * provider selection, recovery or automatic replay. */
