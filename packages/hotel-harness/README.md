@@ -35,11 +35,13 @@ identifiers or page captures in ordinary results.
 `src/providers/provider.ts` defines the small provider contract; `providers/index.ts`
 resolves IHG, Hilton and Marriott. CLI account dispatch, query support, searches,
 comparison payment planning and scan limits use that contract. Each provider owns
-its session proof, retrieval and normalization. Global connection installation
-and explicit browser opening live in `browser-connection.ts`; they do not prove a
-session. `packages/hotel-state/src/` owns persisted provider codecs and
-atomic writes shared with the credential worker; IHG/Marriott `state.ts` adapters
-and `browser-connection.ts` supply paths and harness errors. See [saved state](../../docs/device-local-state.md#hotel-state-contract).
+its session proof, retrieval and normalization. Connection installation lives in
+`connector-install.ts` and explicit browser opening in `connector/wake.ts`; they
+do not prove a session. `packages/hotel-state/src/` owns the codecs and atomic writes shared with
+the credential worker: `bridge.ts` for the provider-neutral connection and
+`auth-attempt.ts` for the common sign-in attempt record. `session.ts` supplies
+provider and shared `hotels` profile paths and locks; `browser-connection.ts`
+supplies `browser setup`, the unlocked connection read and harness error mapping. See [saved state](../../docs/device-local-state.md#hotel-state-contract).
 
 Normalizers return `HotelPriceEvidence`: required offers, per-hotel and aggregate
 payment coverage, and scan coverage. IHG projects every usable non-confidential

@@ -27,7 +27,7 @@ export const exitCodes = {
 } as const;
 export type ErrorCode = keyof typeof exitCodes;
 const messages: Record<ErrorCode, string> = {
-  KEYCHAIN_ACCESSOR_UPDATE_REQUIRED:"The Personal Assistant Keychain Accessor needs an update. Run npm run setup:credentials.",
+  KEYCHAIN_ACCESSOR_UPDATE_REQUIRED:"The Personal Assistant Keychain Accessor needs a deliberate --upgrade-accessor installation; routine npm run setup:credentials does not replace it. Follow packages/credential-accessor/README.md. macOS may then ask once per saved account to allow Keychain access.",
   KEYCHAIN_AUTHORIZATION_INCOMPLETE:"The credential was preserved, but a fresh accessor process could not read it. Run auth migrate again after unlocking Keychain.",
   KEYCHAIN_INVALID_PAYLOAD:"The saved Keychain record is not a valid Personal Assistant credential. Replace it through native enrollment.",
   KEYCHAIN_MIGRATION_CLEANUP_PENDING:"The shared credential was verified, but the previous Keychain record could not be removed. Run auth migrate again.",
