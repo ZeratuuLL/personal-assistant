@@ -183,7 +183,7 @@ export function verifyAccount(run: ConnectorRun): Promise<void> {
 }
 
 /** A search: original work runs once inside the policy, after the session check and any sign-in. */
-export function runWork<T>(run: ConnectorRun, work: (operation: LocalHotelOperation, parts: RunParts) => Promise<T>, sessionLost?: (value: T) => boolean): Promise<T> {
+export function runWork<T>(run: ConnectorRun, work: (operation: LocalHotelOperation, parts: RunParts) => Promise<T>, sessionLost?: (value: T) => T | undefined): Promise<T> {
  return runConnector(run, (operation, parts) => {
   const policy = new HotelRecoveryPolicy(operation, parts.driver, parts.credentials, parts.invocation);
   // A rotated work's final proof runs in the operation that replaced the original.

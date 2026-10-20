@@ -2,7 +2,7 @@ import { loyaltyPrograms } from '../../sources.js';
 import type { IhgPriceCashQuote, IhgProfilePriceResult as IhgPriceResult, IhgPriceRule, IhgRewardOffer } from './protocol.js';
 import { HotelError } from '../../errors.js';
 import { aggregatePaymentCoverage, validateOffer } from '../../offers.js';
-import type { FeeInformation, HotelOffer, HotelOption, HotelPriceEvidence, HotelQuery, PaymentCoverage, SearchCriteria } from '../../types.js';
+import type { FeeInformation, HotelOffer, HotelOption, HotelPriceEvidence, HotelQuery, HotelResult, PaymentCoverage, SearchCriteria } from '../../types.js';
 import { retainedCriteria } from '../../request.js';
 import { mixedTerms, validateMixedOption, validateRewardPoints } from './quotes.js';
 import { distanceScanProjection, scanUnattempted } from '../../distance-scan.js';
@@ -168,6 +168,16 @@ export function projectIhgPriceResult(query: HotelQuery, result: IhgPriceResult,
         paymentCoverage,
         scan,
     };
+}
+/** Live (2026-10-20): the initial proof was authenticated, the scan priced hotels, and the final
+ * proof found the profile signed out. Every offers response of the returned scan came back inside
+ * that authenticated session (a refused read ends the scan instead), so cash, points and Points &
+ * Cash prices are kept as retrieved; eligibility at booking is unverified. Never cached. */
+export function ihgSessionEndedResult(result: HotelResult): HotelResult | undefined {
+    if (!result.hotels.length) return undefined;
+    const detail = `The IHG session was signed in when the search began and was found signed out at the final check, after retrieval. The ${result.hotels.length} hotel${result.hotels.length === 1 ? '' : 's'} priced during the signed-in session are kept: cash prices as retrieved; points and member-only rates came from offers responses returned while signed in, but member and points eligibility at booking is unverified. No sign-in was retried; sign in again and repeat the search as a new request to confirm.`;
+    return { ...result, cached: false, notes: [...result.notes, { code: 'ihg-session-ended', detail }],
+        accountProvenance: { method: 'session-proof-before-loss', source: 'ihg', profile: result.query.profile, capturedAt: result.capturedAt } };
 }
 export function validateIhgEvidence(evidence: HotelPriceEvidence, query: HotelQuery): void {
     if (evidence.cached || 'captures' in evidence.scan && evidence.scan.captures !== undefined)
