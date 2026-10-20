@@ -53,7 +53,6 @@ class Chrome extends FixtureOperation {
     count(method: string, filter: (params: any) => boolean = () => true) { return this.calls.filter(c => c.method === method && filter(c.params)).length; }
     win(documentId: string) { return (this as any).byDocument.get(documentId).win; }
 }
-const postCheck = (op: Chrome) => op.calls.filter(c => c.method === 'document.probe').length;
 /** The search status, and the one hotel's status and quote count. */
 const unverified = (raw: Awaited<ReturnType<typeof searchHiltonPrices>>) => [raw.status, raw.hotels[0]?.prices.status, raw.hotels[0]?.prices.quotes.length];
 async function run(op: Chrome, req = request(), options: Record<string, unknown> = {}) {

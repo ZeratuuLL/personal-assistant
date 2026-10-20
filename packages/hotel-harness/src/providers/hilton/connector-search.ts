@@ -130,7 +130,7 @@ export async function searchHiltonPrices(operation: HiltonOperation, req: Hilton
     const pause = options.pause ?? delay;
     // A fresh observation salt for this search's reads, never from disk; digests are unused.
     const salt = randomBytes(32).toString('hex');
-    let progress: HiltonPriceResult['catalogProgress'] = null, failure: HiltonCatalogFailureReason | null = null;
+    let progress: HiltonPriceResult['catalogProgress'] = null;
     // B2-C: rooms work records where it stands; a stop freezes that location before any refusal can replace it.
     // With lanes, the earliest running hotel is the one a stop reports (else the latest started).
     let at: HiltonStopLocation['at'];
@@ -180,7 +180,7 @@ export async function searchHiltonPrices(operation: HiltonOperation, req: Hilton
         if (catalog.status !== 'ok') {
             result = emptyPriceResult(req, catalog.status as HiltonPriceResult['status'], phase);
             result.catalogProgress = progress;
-            result.catalogFailure = catalog.failure ?? failure;
+            result.catalogFailure = catalog.failure ?? null;
             if (catalog.status === 'destination-unverified') result.resolvedDestination = catalog.resolvedDestination;
         } else {
             result = {...emptyPriceResult(req, 'complete', 'completed'), resolvedDestination: catalog.resolvedDestination};
@@ -385,7 +385,7 @@ export async function searchHiltonPrices(operation: HiltonOperation, req: Hilton
         if (error instanceof HiltonReleaseFailure) { delete trace.at; delete trace.code; delete trace.seen; settled = ''; }
         const code = error instanceof ConnectorError ? error.code : 'internal-error';
         result = emptyPriceResult(req, code === 'cancelled' ? 'cancelled' : code === 'timeout' || Date.now() >= deadline ? 'timeout' : op.signal.aborted ? 'cancelled' : 'site-changed', phase);
-        if (phase === 'catalog') { result.catalogProgress = progress; result.catalogFailure = failure ?? 'driver-contract'; }
+        if (phase === 'catalog') { result.catalogProgress = progress; result.catalogFailure = 'driver-contract'; }
     }
     if (options.diagnostic && ['booking', 'pricing'].includes(result.phase) && !['complete', 'partial'].includes(result.status))
         options.diagnostic.step = (hotelNumber ? `-hotel-${hotelNumber}` : '') + (retries ? `-retry-${retries}` : '') + `-reads-${reads}` + (trace.at ? `-at-${trace.at}` + (trace.code ? `-code-${trace.code}` + (trace.seen && trace.at.startsWith('fetch-') && trace.code === 'unauthorized-endpoint' ? `-${trace.seen.fetch}` + (trace.seen.metadata ? `-${trace.seen.metadata}` : '') : '') : '') : '') + settled;

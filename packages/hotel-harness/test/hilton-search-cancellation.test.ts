@@ -21,7 +21,7 @@ import {searchHilton} from '../src/providers/hilton/adapter.js';
 import {hiltonAccountErrorDisplay} from '../src/providers/hilton/account-errors.js';
 import {hiltonPricingStep, hiltonStopStep, labelHiltonStop, searchHiltonPrices, type HiltonSearchDiagnostic, type HiltonStopLocation} from '../src/providers/hilton/connector-search.js';
 import {clock, hiltonEntry, hiltonQuery, noGate} from './fixtures/account-diagnostics.js';
-import {configure as configureHilton, FixtureOperation, salt, type Scenario, type SentRequest} from './fixtures/hilton-connector.js';
+import {configure as configureHilton, FixtureOperation, type Scenario, type SentRequest} from './fixtures/hilton-connector.js';
 
 const roomsCall = (h: {pages: {calls: {method: string; params: any}[]}}) => h.pages.calls.some(call => call.method === 'tab.navigate' && call.params.route === 'hilton.rooms');
 const isRoomsConfiguration = (h: Parameters<typeof roomsCall>[0], method: string, params: any) => method === 'sdk.read' && params.operation === 'hilton.configuration' && roomsCall(h);

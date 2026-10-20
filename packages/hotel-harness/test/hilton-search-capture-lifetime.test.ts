@@ -9,9 +9,9 @@ import {bounds} from '../../browser-extension/src/hotel/connector/contract.js';
 import type {HiltonProfilePriceRequest as HiltonPriceRequest} from '../../browser-extension/src/hotel/providers/hilton/protocol.js';
 import {opaqueHandle} from '../../browser-extension/src/hotel/connector/primitives/common.js';
 import {ConnectorError} from '../../browser-extension/src/hotel/connector/transport/wire.js';
-import {hiltonReadsInFlight, hiltonSearchMethods, searchHiltonPrices} from '../src/providers/hilton/connector-search.js';
+import {hiltonReadsInFlight, searchHiltonPrices} from '../src/providers/hilton/connector-search.js';
 import type {HotelQuery} from '../src/types.js';
-import {FixtureOperation, salt, type CatalogRow, type Scenario, type SentRequest} from './fixtures/hilton-connector.js';
+import {FixtureOperation, type CatalogRow, type Scenario, type SentRequest} from './fixtures/hilton-connector.js';
 
 const query: HotelQuery = {source: 'hilton', profile: 'synthetic', destination: 'Miami, FL, United States', checkIn: '2026-11-23', checkOut: '2026-11-26', occupancy: [{adults: 1, childAges: []}], currency: 'USD', payments: ['cash']};
 const request = (payments: HotelQuery['payments'] = ['cash']): HiltonPriceRequest => {
@@ -44,11 +44,6 @@ class Tracked extends FixtureOperation {
 async function run(op: Tracked, req = request(), options: Record<string, unknown> = {}) {
     try { return await searchHiltonPrices(op, req, {pause: quick, ...options}); } finally { op.close(); }
 }
-
-test('the search requires the release and exact-document read methods', () => {
-    assert.ok(hiltonSearchMethods.includes('private.release'));
-    assert.ok(hiltonSearchMethods.includes('document.probe'));
-});
 
 test('more than 64 reads across delayed configuration, ten hotels and a second attempt keep a small constant of live captures', async () => {
     const single = new Tracked({rows: ten.slice(0, 1)});

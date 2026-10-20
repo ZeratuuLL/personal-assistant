@@ -17,10 +17,6 @@ import {pageStepLines} from '../src/connector/page-budget.js';
 import type {Scenario} from './fixtures/hilton-connector.js';
 
 const prefix = 'hilton-account-';
-const steps = {
-    reproof: /^hilton-account-reproof-expired-stage-sdk-missing(?:-app-shell)?-document-complete-polls-\d+$/,
-};
-
 test('the display accepts every phase and every closed suffix and nothing else', () => {
     for (const phase of hiltonAccountPhases) {
         assert.deepEqual(hiltonAccountErrorDisplay(prefix + phase), ['Stage: ' + phase]);
