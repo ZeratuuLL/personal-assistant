@@ -98,7 +98,7 @@ function lag(when: (method: string, params: any, op: Chrome) => any, change: (hr
     return hook;
 }
 
-test('the first interactive results sample is not a settled URL: a rewrite Chrome publishes late is pending, then two equal samples', async () => {
+test('a same-path rewrite Chrome publishes late is not refused: url.observe follows the page href and the results settle without a repeated fetch', async () => {
     for (const change of [symmetric, directional]) {
         const op = new Chrome({hotels});
         const hook = lag((method, params, chrome) => method === 'url.observe' && params.source === 'current-document' && chrome.resultsPage(params), change, 6);
@@ -106,8 +106,8 @@ test('the first interactive results sample is not a settled URL: a rewrite Chrom
         const raw = await run(op);
         assert.equal(raw.status, 'complete', raw.phase);
         assert.equal(raw.hotels.length, 3);
-        const refusals = op.refused.filter(r => r.method === 'url.observe').map(r => r.code);
-        assert.ok(refusals.length >= 2 && refusals.every(code => code === 'document-changed'), 'several lagged observations: ' + refusals);
+        assert.ok(hook.calls > 0, 'Chrome reported the earlier URL while the page had moved on');
+        assert.deepEqual(op.refused, [], "Chrome's lagging URL refuses no observation or read");
         assert.ok(op.calls.filter(c => c.method === 'url.compare').length >= 1);
         assert.equal(op.log.catalogs.length, 1);
         assert.equal(op.log.offers.length, 3, 'no fetch is repeated');
@@ -176,9 +176,11 @@ test('a late interactive commit and an ongoing subframe load still acquire and r
     assert.equal(subframe.count('tab.wait', subframe.calls.findIndex(c => c.method === 'url.navigate')), 1, 'Chrome complete is never awaited');
 });
 
-test('a lag that never clears ends the acquisition window with every call clamped to it', async () => {
+test('a drift off the route that never clears ends the acquisition window with every call clamped to it', async () => {
+    // A same-path rewrite Chrome never reports is not pending at all (url.observe follows the page's
+    // own href); a drift to another path is refused on every sample until the window ends.
     const op = new Chrome({hotels});
-    op.hook = lag((method, params, chrome) => method === 'url.observe' && params.source === 'current-document' && chrome.resultsPage(params), symmetric);
+    op.hook = lag((method, params, chrome) => method === 'url.observe' && params.source === 'current-document' && chrome.resultsPage(params), offRoute);
     const asked: number[] = [], hook = op.hook;
     op.hook = (method, params, options, chrome) => { if (chrome.navigated && ['url.observe', 'url.compare', 'tab.wait', 'tab.state'].includes(method)) asked.push(options?.timeoutMs); return hook(method, params, options, chrome); };
     const started = Date.now();
@@ -222,7 +224,7 @@ test('results configuration polling treats a page-pin origin refusal as pending 
     assert.equal(other.calls.filter(c => c.method === 'sdk.read' && c.params.document.id !== other.root).length, 1, 'no further poll');
 });
 
-test('a capture that rebased the binding ahead of Chrome is settled by an exact read before the next fetch, never by a replay', async () => {
+test('a capture that rebased the binding ahead of Chrome is read across on Chrome document identity before the next fetch, never by a replay', async () => {
     for (const change of [symmetric, directional]) {
         let op!: Chrome, page: any;
         op = new Chrome({hotels, catalog: () => { op.freeze(page); op.rewrite(page, change); return undefined; }});
@@ -235,19 +237,20 @@ test('a capture that rebased the binding ahead of Chrome is settled by an exact 
         const raw = await run(op);
         assert.equal(raw.status, 'complete', raw.phase);
         assert.equal(raw.hotels.length, 3);
-        assert.ok(op.refused.filter(r => r.method === 'document.probe' && r.code === 'document-changed').length >= 2, 'the backward rebase was refused before any fetch');
+        assert.ok(probes >= 1, 'the continuity probe read the rebased document');
+        assert.deepEqual(op.refused, [], 'the same-path href Chrome has not caught up with is the same document: nothing is refused');
         assert.equal(op.log.catalogs.length, 1, 'no catalog replay');
         assert.equal(op.log.offers.length, 3, 'one offers request per hotel');
-        assert.equal(op.refused.filter(r => r.method.startsWith('fetch.read')).length, 0, 'no fetch was refused');
     }
-    // Chrome never catches up: an honest refusal inside the allowance, and no offers request.
+    // Chrome never catches up: Chrome's URL is not the continuity proof, so the search still completes.
     let op!: Chrome, page: any;
     op = new Chrome({hotels, catalog: () => { op.freeze(page); op.rewrite(page, symmetric); return undefined; }});
     op.hook = (method, params, _options, chrome) => { if (method === 'fetch.read' && params.endpoint === 'ihg.catalog') page = chrome.pageOf(params.document); return undefined; };
     const raw = await run(op, {budgetMs: 51500});
-    assert.equal(raw.status, 'site-changed');
-    assert.equal(raw.phase, 'results-response-document');
-    assert.equal(op.log.offers.length, 0);
+    assert.equal(raw.status, 'complete', raw.phase);
+    assert.deepEqual(op.refused, []);
+    assert.equal(op.log.catalogs.length, 1, 'no catalog replay');
+    assert.equal(op.log.offers.length, 3);
     // A probe clamped to the end of the allowance that times out is that allowance ending (an
     // honest refusal), not an operation timeout.
     const clamped = new Chrome({hotels});
@@ -285,7 +288,8 @@ test('live round 4: the results page changes its own URL non-equivalently after 
     };
     const error = await failing(op, {budgetMs: 51500});
     assert.equal(error.code, 'SITE_CHANGED');
-    assert.equal(error.step, 'ihg-results-response-document-exit-continuity-ended-document-changed-absent');
+    // The allowance ends on that sample, or on a refusal that returns after it, before tab.state is read.
+    assert.match(error.step!, /^ihg-results-response-document-exit-continuity-ended-document-changed(-absent)?$/);
     assert.deepEqual(ihgErrorDisplay(error.step), ['Stage: results-response-document', 'Step: ' + error.step]);
     assert.equal(op.log.offers.length, 0);
 });

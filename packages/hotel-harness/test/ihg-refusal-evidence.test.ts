@@ -153,9 +153,10 @@ test('2.7.1 composed post-capture path (capture-rebase): the rejected pair is th
 });
 
 test('2.7.1 composed: refusals that are not the failed comparison of an actual pair manufacture no class or fact', async t => {
-    const none = (error: ConnectorError, step: string, site: string, branch: string) => {
+    // A page-side refusal (branch page-reply) carries only the closed name of the page check that fired.
+    const none = (error: ConnectorError, step: string, site: string, branch: string, diagnostic?: object) => {
         assert.equal(site, branch, 'the intended refusal site');
-        assert.equal(error.diagnostic, undefined);
+        assert.deepEqual(error.diagnostic, diagnostic);
         assert.equal(displayed(error, step), step, 'the existing step stays unchanged');
     };
     await t.test('missing capture href (capture-rebase, no comparison)', async t => {
@@ -182,7 +183,7 @@ test('2.7.1 composed: refusals that are not the failed comparison of an actual p
         page.f.api.scripting.executeScript = (async (script: any) => script.args?.[0]?.operation === 'rebase' ? [{documentId: 'chrome-document-one', result: {ok: false, code: 'document-changed'}}] : original(script)) as never;
         const error = await page.configuration();
         assert.equal(error.code, 'document-changed');
-        none(error, 'ihg-property-projection-at-sdk-read-code-document-changed', page.branch(), 'untagged');
+        none(error, 'ihg-property-projection-at-sdk-read-code-document-changed', page.branch(), 'page-reply', {pageCheck: 'href-guard'});
     });
     await t.test('the same rejected pair on a method that is not a registered results read', async t => {
         const page = await composed(t, results);

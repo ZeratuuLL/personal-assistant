@@ -337,36 +337,29 @@ test('URL lag: availability → rooms → payment settle on the pinned document 
         assert.deepEqual(raw.hotels.map(h => h.prices.quotes), expected.hotels.map(h => h.prices.quotes));
         assert.equal(cacheIds(op.requests).length, 1, 'one pricing cache selection for the document');
         assert.equal(op.count('tab.navigate'), 1);
-        assert.ok(op.count('tab.state') > 0, 'the refused reads were classified through tab.state');
+        assert.equal(op.count('tab.state'), 0, 'the pinned document answered every read; Chrome\'s lagging view is never consulted');
     }
 });
 
-test('URL lag that never clears within the request allowance is an honest refusal, not a fetch', async () => {
-    // A rewrite that is not equivalent under the registered rooms rule (an unregistered key), so
-    // no read continues across it; Chrome never reports the new URL.
-    const op = new Chrome();
-    lagged(op, 1, Number.MAX_SAFE_INTEGER, href => href + '&unregistered=1');
-    const step = await withClock(async pause => failed(op, {pause}));
-    // Same-path continuity carries the reads across the query rewrite; the lag is refused at the payment fetch.
-    assert.match(step, /^hilton-pricing-site-changed-[a-z-]+-hotel-1-reads-\d+-at-fetch-payment-code-document-changed-after-complete-route$/);
-    assert.equal(op.requests.length, 2, 'the rooms read continued on the same path; no payment fetch');
-    assert.equal(op.count('tab.navigate'), 1, 'an absent document grants no retry');
-});
-
-test('B3-U: an equivalent rewrite is read across once; the rebased binding then waits for Chrome and refuses honestly', async () => {
-    // The page reorders its registered keys after the availability capture and Chrome never catches
-    // up. The rooms probe and fetch continue across the equivalent rewrite (B3-U), which rebases the
-    // binding; the payment probe then never sees Chrome agree and refuses within its allowance.
-    const op = new Chrome();
-    lagged(op, 1, Number.MAX_SAFE_INTEGER);
-    const step = await withClock(async pause => failed(op, {pause}));
-    assert.match(step, /^hilton-pricing-site-changed-[a-z-]+-hotel-1-reads-\d+-at-fetch-payment-code-document-changed-after-complete-route$/);
+test('a same-path rewrite Chrome never reports is read across on Chrome document identity: pricing completes with no replay', async () => {
+    // The page rewrites its URL in place after the availability capture (reordering its registered
+    // keys, or adding an unregistered one) and Chrome never reports the new URL. Every page-side
+    // read targets the binding's exact Chrome document, so the same-origin same-path href is the
+    // same document: the rooms and payment reads continue, no fetch is replayed and nothing refuses.
     const baseline = new Chrome();
-    await run(baseline, request(['cash']));
-    assert.equal(op.requests.length, 2, 'the rooms fetch is the only one after the rewrite');
-    assert.deepEqual(op.requests.map(original), baseline.requests.slice(0, 2).map(original), 'availability then rooms, none replayed');
-    assert.equal(cacheIds(op.requests).length, 1, 'exactly one pricing cache selection');
-    assert.equal(op.count('tab.navigate'), 1, 'an absent document grants no retry');
+    const expected = await run(baseline, request(['cash']));
+    assert.equal(expected.status, 'complete');
+    for (const rewrite of [reordered, (href: string) => href + '&unregistered=1']) {
+        const op = new Chrome(), gets = lagged(op, 1, Number.MAX_SAFE_INTEGER, rewrite);
+        const raw = await withClock(async pause => run(op, request(['cash']), {pause}));
+        assert.equal(raw.status, 'complete');
+        assert.ok(gets.stale > 0, 'Chrome reported the earlier URL');
+        assert.deepEqual(raw.hotels.map(h => h.prices.quotes), expected.hotels.map(h => h.prices.quotes));
+        assert.deepEqual(op.requests.map(original), baseline.requests.map(original), 'the same fetches, none replayed');
+        assert.equal(cacheIds(op.requests).length, 1, 'exactly one pricing cache selection');
+        assert.equal(op.count('tab.navigate'), 1, 'no retry');
+        assert.equal(op.count('tab.state'), 0, "Chrome's lagging view is never consulted");
+    }
 });
 
 test('a lost or invalid cache selection stays latched: no second selection and no retry on that document', async () => {
