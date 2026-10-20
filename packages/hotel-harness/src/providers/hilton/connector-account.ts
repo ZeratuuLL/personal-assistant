@@ -5,15 +5,28 @@ import {HotelError} from '../../errors.js';
 import type {AccountDriver, AccountObservation} from '../../connector/recovery.js';
 import {inPage, isPageTimeout, operationLive, type PageGuard, type PageKind} from '../../connector/page-budget.js';
 import {HiltonAccountTrace} from './account-errors.js';
+import {debugEnabled, debugEvent} from '../../connector/debug-log.js';
 import {factOf, identityOf, truncated, type ConnectorOperation as HiltonOperation, type Observation} from '../connector-observation.js';
 import {delay, tabCreate, tabNavigate, tabReady} from '../connector-tab.js';
 
 export {delay} from '../connector-tab.js';
 
+/** Debug-log-only: the visible headings and alerts of a page refused as "Access Denied", so a live
+ * `--debug` run shows what the refusal check matched. Public page text; never throws or changes an outcome. */
+async function refusalView(op: HiltonOperation, tab: Handle & {kind: 'tab'} | undefined): Promise<void> {
+    if (!debugEnabled() || !tab) return;
+    try {
+        const {document} = await op.call('tab.state', {tab});
+        if (!document) return;
+        const read = await op.call('dom.read', {document, selector: 'title, h1, h2, [role="alert"]', fields: ['text', 'tag'], limit: 20, maxTextPerRow: 300});
+        debugEvent('refusal-view', {source: 'hilton', total: read.total, rows: read.rows} as never);
+    } catch { /* diagnostics only */ }
+}
+
 export const hiltonHomeURL = 'https://www.hilton.com/en/hilton-honors/guest/my-account/';
 export const hiltonLoginURL = 'https://www.hilton.com/en/hilton-honors/login/';
 /** Methods the account driver needs beyond the HotelRecoveryPolicy ones. */
-export const hiltonAccountMethods = ['tab.create', 'tab.navigate', 'tab.state', 'tab.wait', 'tab.close', 'sdk.read', 'fetch.read', 'document.probe', 'private.release'] as const satisfies readonly Method[];
+export const hiltonAccountMethods = ['tab.create', 'tab.navigate', 'tab.state', 'tab.wait', 'tab.close', 'sdk.read', 'fetch.read', 'document.probe', 'dom.read', 'private.release'] as const satisfies readonly Method[];
 
 type Pending = {state: 'pending'; stage: HotelAccountStage};
 type Terminal = {state: 'signed-out' | 'access-denied' | 'challenge' | 'site-changed' | 'network-error'; stage?: HotelAccountStage};
@@ -353,6 +366,7 @@ export class HiltonAccountDriver implements AccountDriver {
                         return {status: 'signed-out'};
                     }
                     if (state.state !== 'pending') {
+                        if (state.state === 'access-denied') await refusalView(op, this.tab);
                         const step = 'hilton-account' + (state.stage ? '-' + state.stage : '');
                         throw new HotelError(state.state === 'access-denied' ? 'ACCESS_DENIED' : state.state === 'challenge' ? 'VERIFICATION_REQUIRED' : state.state === 'network-error' ? 'NETWORK_ERROR' : 'SITE_CHANGED', step);
                     }
