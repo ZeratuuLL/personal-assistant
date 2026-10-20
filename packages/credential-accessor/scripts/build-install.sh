@@ -245,7 +245,8 @@ install_bundle() {  # install_bundle <staged> <target>
   local staged="$1" target="$2"
   if [ -e "$target" ]; then
     not_symlink "$target"
-    rm -rf "$target"
+    rm -rf "$target" || return 1
+    [ ! -e "$target" ] || return 1
   fi
   mv "$staged" "$target"
 }
