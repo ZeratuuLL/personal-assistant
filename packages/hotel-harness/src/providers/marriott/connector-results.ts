@@ -1,4 +1,4 @@
-import {safeMarriottPropertyName, safeMarriottText, validMarriottPublicPricePage, type MarriottDestinationProof, type MarriottPriceReadiness, type MarriottPublicPricePage, type MarriottPublicProperty} from '../../../../browser-extension/src/hotel/providers/marriott/protocol.js';
+import {safeMarriottPropertyName, safeMarriottText, validMarriottPublicPricePage, type MarriottDestinationProof, type MarriottPriceReadiness, type MarriottPublicPricePage, type MarriottPublicProperty} from './protocol.js';
 import {marriottManagedValues, normalizeMarriottPlace, type MarriottPublicQuery} from '../../../../browser-extension/src/hotel/providers/marriott/query.js';
 import {ConnectorError} from '../../connector/client.js';
 import {actionId, normalizeText, type DocumentHandle, type MarriottBrowser, type NodeHandle, type TabHandle} from './connector-browser.js';

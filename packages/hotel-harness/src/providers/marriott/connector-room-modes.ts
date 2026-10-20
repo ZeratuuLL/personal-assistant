@@ -96,7 +96,9 @@ export async function showTaxes(b: MarriottBrowser, tab: TabHandle, start: Docum
     const first = await boxChecked(b, document);
     if (first.rows.length !== 1) return done('box-missing');
     const id = attr(first.rows[0]!, 'id');
-    const labels = await b.call('dom.read', {document, selector: id ? `label[for="${id.replace(/["\\]/g, '')}"], [data-testid="book-Checkbox"]` : '[data-testid="book-Checkbox"]', fields: ['text'], limit: 4, maxTextPerRow: 80});
+    // Live 2026-10-20: the room filters' bed-type checkboxes are book-Checkbox elements before the tax
+    // control's own (4 rows read only those: "box-missing" on 4 of 8 hotels), so all of them are read.
+    const labels = await b.call('dom.read', {document, selector: id ? `label[for="${id.replace(/["\\]/g, '')}"], [data-testid="book-Checkbox"]` : '[data-testid="book-Checkbox"]', fields: ['text'], limit: 60, maxTextPerRow: 80});
     if (!labels.rows.some(row => clean(row.text) === 'Show with taxes and fees')) return done('box-missing');
     if (first.checked) return done('checked', 'attribute');
     const before = await snapshot(b, document);

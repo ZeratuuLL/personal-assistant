@@ -76,8 +76,9 @@ only and preserve unknown fees, cancellation evidence and bounded coverage.
 Default text shows the cheapest eligible quote per requested payment for each
 displayed hotel. JSON retains every eligible IHG quote in each displayed hotel and
 reports how many matching hotels were omitted by its hotel projection; its
-`roomRateGroups` map each room to the retained native rate identities. Supplying
-`--room-limit` requests detailed text, grouped as room then returned rates.
+`roomRateGroups` map each room to the retained native rate identities. `--all-rates`
+(or `--room-limit N`, capped at N room types) requests detailed text for every
+source, grouped as room type then its rates.
 
 ## Marriott boundary
 

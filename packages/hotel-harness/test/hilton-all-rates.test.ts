@@ -91,9 +91,9 @@ test('the default summary shows the cheapest rate per payment; --all-rates lists
     assert.match(text, /Rate type: retail\. Stay amount verified with Hilton's payment-totals read/);
     const all = renderHotels(result, {allRates: true});
     assert.equal(hotelJSON(result, {allRates: true}).hotels[0]!.offers.length, 10);
-    assert.match(all, /\n {2}Room: One King Bed\n {4}Rates:\n {6}One King Bed \| cash \| USD 660\.00/);
-    assert.match(all, /\n {2}Room: Two Queen Beds\n {4}Rates:\n/);
-    assert.match(all, /Two Queen Beds \| cash \| USD 170\.00 per room\/night, from; final stay total unverified \| refundable \| AAA rate\n {8}Rate type: special\. Amount as listed in Hilton's room list \(per room per night, before taxes, as the verified rate's pre-tax stay amount showed\); taxes and fees per listed fields: none listed; total not verified\. Cancellation deadline not listed\./);
+    assert.match(all, /\n {2}Room type: One King Bed \(5 rates\)\n {4}One King Bed \| cash \| USD 660\.00/);
+    assert.match(all, /\n {2}Room type: Two Queen Beds \(5 rates\)\n/);
+    assert.match(all, /Two Queen Beds \| cash \| USD 170\.00 per room\/night, from; final stay total unverified \| refundable \| AAA rate\n {6}Rate type: special\. Amount as listed in Hilton's room list \(per room per night, before taxes, as the verified rate's pre-tax stay amount showed\); taxes and fees per listed fields: none listed; total not verified\. Cancellation deadline not listed\./);
     assert.match(all, /Two Queen Beds \| points \| 35,000 Hilton Honors points/);
     assert.doesNotMatch(all, /Corporate rate/);
 });

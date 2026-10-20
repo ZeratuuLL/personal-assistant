@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {safeMarriottPropertyName, safeMarriottText} from '../../browser-extension/src/hotel/providers/marriott/protocol.js';
+import {safeMarriottPropertyName, safeMarriottText} from '../src/providers/marriott/protocol.js';
 
 // In-flight e50a232 name rule: the public Design Hotels brand suffix is a
 // property name, not account membership text. Nothing else is relaxed.

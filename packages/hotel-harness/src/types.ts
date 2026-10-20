@@ -175,7 +175,13 @@ export interface HotelOffer {
         totalLabel: 'Total Per Room';
         taxes: 'shown-with-taxes-and-fees' | 'taxes-unverified';
         feeLabel: string | null;
-        audienceLabel: 'Member Rate' | 'Non-Member Rate' | null;
+        // The rate's audience label as displayed (its rate type: "Member Rate", "Non-Member Rate",
+        // "Package Rate", …); null for a from-price. Every rate a card lists is an offer (2026-10-20).
+        audienceLabel: string | null;
+        // The rate's own description as displayed, and what its title or description states it
+        // includes (e.g. breakfast, parking), when stated.
+        rateDescription?: string | null;
+        inclusions?: string[];
     } | {
     // Marriott room-rate list in the site's points mode only: the displayed points for the
     // stay of one room ("Points / Stay"), as one reward room; no cash part is known.
@@ -190,6 +196,8 @@ export interface HotelOffer {
         kind:'reward-card-points';
         totalLabel: string;
         roomMatch: 'cash-room' | 'other-room';
+        rateDescription?: string | null;
+        inclusions?: string[];
     };
     // Hilton only (Hotels 1.0 all-rates listing).
     rateEvidence?: HiltonRateEvidence;

@@ -54,8 +54,9 @@ time; do not start parallel searches or recovery loops yourself.
 - `--name` and `--brand` filter candidates before pricing. IHG, Hilton and Marriott
   attempt every provider-observed matching hotel within their distance boundary;
   none has a property-count selection limit. `--limit` bounds hotels shown (default 3, maximum 10) and
-  `--room-limit` bounds room types shown (default 3, maximum 10). `--all-rates`
-  lists every room type and rate for each shown hotel.
+  default text shows the cheapest rate per payment per hotel. `--all-rates`
+  lists every room type and its rates for each shown hotel (every source);
+  `--room-limit N` (maximum 10) does the same, capped at the N cheapest room types.
 - `--max-distance NUMBER --distance-unit mi|km` sets each provider's
   provider-reported straight-line boundary from the resolved destination. Both
   flags are required together. Each provider defaults to exactly 30 provider miles

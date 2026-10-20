@@ -1,5 +1,5 @@
 import type {Results} from '../../../../browser-extension/src/hotel/connector/contract.js';
-import {safeMarriottPropertyName} from '../../../../browser-extension/src/hotel/providers/marriott/protocol.js';
+import {safeMarriottPropertyName} from './protocol.js';
 import type {DocumentHandle, MarriottBrowser} from './connector-browser.js';
 
 /** The live Marriott results layout (2026-10-19, Tampa page-view samples), read through the generic

@@ -96,13 +96,12 @@ test('all source-shaped room/rate rows survive without package rejection or iden
  assert.equal((text.match(/ \| cash_points \|/g)??[]).length,1);
  assert.match(text,/Best Flexible \[Public best flexible\]/);
  const detailed=renderHotels(result,{allRates:true,roomLimit:2});
- assert.equal((detailed.match(/^  Room: /gm)??[]).length,2);
- assert.equal((detailed.match(/^    Rates:$/gm)??[]).length,2);
+ assert.equal((detailed.match(/^  Room type: .* \(\d+ rates?\)$/gm)??[]).length,2);
  assert.match(detailed,/Non-Refundable \[Public non-refundable\]/);
  const comparison=(criteria?:{roomLimit:number}):HotelComparisonResult=>({version:1,capturedAt:result.capturedAt,request:{targets:[{source:'ihg',profile:'synthetic'}],destination:query.destination,occupancy:query.occupancy,currency:'USD',payments:query.payments,stays:{checkIn:query.checkIn,checkOut:query.checkOut},...(criteria?{criteria}:{})},plannedStays:[{checkIn:query.checkIn,checkOut:query.checkOut}],attemptedStays:[{checkIn:query.checkIn,checkOut:query.checkOut}],outcomes:[{query,status:'success',result}],coverage:'Synthetic comparison.'});
  assert.match(renderComparison(comparison()),/Showing the cheapest eligible quote per requested payment \(3 of 437 eligible quotes/);
- assert.equal((renderComparison(comparison({roomLimit:2}),{allRates:true}).match(/^    Room: /gm)??[]).length,2);
- assert.match(renderComparison(comparison({roomLimit:2})),/Showing the cheapest eligible quote per requested payment \(3 of 437 eligible quotes/,'room limit alone keeps the default summary');
+ assert.equal((renderComparison(comparison({roomLimit:2}),{allRates:true}).match(/^    Room type: /gm)??[]).length,2);
+ assert.equal((renderComparison(comparison({roomLimit:2})).match(/^    Room type: /gm)??[]).length,2,'--room-limit alone lists that many room types');
 });
 
 test('wire bounds accept a complete 120-hotel result under the 4 MiB per-offers-body contract',()=>{

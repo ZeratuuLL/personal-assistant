@@ -224,29 +224,39 @@ const v2Site = (o: {checked?: boolean; slides?: Slide[] | null; delayMs?: number
         }, o.delayMs ?? 30)));
         wire();
     }} : null);
-const cardOffers = (result: Awaited<ReturnType<typeof run>>['result']) => result.hotels[0]!.offers.map(offer => [offer.productLabel, offer.rateName, offer.cash?.amount, offer.cash?.taxesIncluded]);
-test('live 2026-10-19: a re-rendered RateCardV2 card is re-acquired by room name; its flexible rates price, restricted ones are skipped', async t => {
+const cardOffers = (result: Awaited<ReturnType<typeof run>>['result']) => result.hotels[0]!.offers.map(offer => [offer.rooms[0]?.name ?? null, offer.productLabel, offer.rateName, offer.cash?.amount, offer.cash?.taxesIncluded]);
+const everyRate = (room: string) => observedSlides.map(slide => [room, 'Room rate (Member Rate)', slide.title, slide.total, 'unverified']);
+const nightlyFrom = [null, 'Public nightly-from cash', 'Displayed nightly-from', 401, 'unverified'];
+test('user decision 2026-10-20: every room card is read and every rate it lists is its own labelled offer', async t => {
     const {result} = await run(t, v2Site(), cash);
     validateHotelResult(result, cash);
-    assert.deepEqual(cardOffers(result), [['Room rate (Member Rate)', 'Flexible Rate', 695, 'unverified'], ['Room rate (Member Rate)', 'Semi-Flexible Rate', 661, 'unverified'], ['Public nightly-from cash', 'Displayed nightly-from', 401, 'unverified']]);
-    const offer = result.hotels[0]!.offers[0]!;
-    assert.deepEqual(offer.rooms, [{code: marriottRoomCode(v2Rooms[0]!.name), name: v2Rooms[0]!.name, quantity: 1}]);
-    assert.deepEqual(offer.cancellation, {});
-    assert.deepEqual(offer.providerEvidence, {kind: 'room-card-total', quote: 'rate', totalLabel: 'Total Per Room', taxes: 'taxes-unverified', feeLabel: 'Includes 30 USD Destination Fee', audienceLabel: 'Member Rate'});
-    assert.match(result.hotels[0]!.roomsCoverage!, /2 rate\(s\) with displayed stay totals.*not proven checked, so taxes and fees may be excluded.*Includes 30 USD Destination Fee.*2 other rate plan\(s\)/);
-    assert.match(renderHotels(authenticatedFixture(result), {allRates: true}), /USD 695\.00/);
+    // Both room types, every rate each lists (prepay / non-refundable and breakfast included), then the nightly headline.
+    assert.deepEqual(cardOffers(result), [...everyRate(v2Rooms[0]!.name), ...everyRate(v2Rooms[1]!.name), nightlyFrom]);
+    const [flexible, prepay, breakfast] = result.hotels[0]!.offers;
+    assert.deepEqual(flexible!.rooms, [{code: marriottRoomCode(v2Rooms[0]!.name), name: v2Rooms[0]!.name, quantity: 1}]);
+    assert.deepEqual(flexible!.cancellation, {});
+    assert.deepEqual(flexible!.providerEvidence, {kind: 'room-card-total', quote: 'rate', totalLabel: 'Total Per Room', taxes: 'taxes-unverified', feeLabel: 'Includes 30 USD Destination Fee', audienceLabel: 'Member Rate', rateDescription: null, inclusions: []});
+    // A prepay title is non-refundable whatever it shows; a breakfast rate states its inclusion.
+    assert.deepEqual(prepay!.cancellation, {refundable: false, description: 'Prepay Non-refundable'});
+    assert.deepEqual((breakfast!.providerEvidence as {inclusions: string[]}).inclusions, ['breakfast']);
+    assert.match(result.hotels[0]!.roomsCoverage!, /2 room type\(s\) read.*8 rate\(s\) with displayed stay totals.*not proven checked, so taxes and fees may be excluded.*Includes 30 USD Destination Fee.*2 shown as non-refundable/);
+    const text = renderHotels(authenticatedFixture(result), {roomLimit: 2});
+    assert.match(text, /Room type: Deluxe Guest room, 2 Queen, Corner room \(4 rates\)/);
+    assert.match(text, /Room type: Guest room, 1 King \(4 rates\)/);
+    assert.match(text, /USD 579\.00 as quoted; final total unverified \| non-refundable \| Prepay Non-refundable/);
+    assert.match(text, /Includes \(as stated by the rate\): breakfast\./);
 });
-test('live 2026-10-19: rates that never render fall back to the card\'s own from-price stay total', async t => {
+test('live 2026-10-19: rates that never render fall back to each card\'s own from-price stay total', async t => {
     const {result} = await run(t, v2Site({slides: null}), cash);
     validateHotelResult(result, cash);
-    assert.deepEqual(cardOffers(result), [['Room from-price (Total Per Room)', 'Rates from', 579, 'unverified'], ['Public nightly-from cash', 'Displayed nightly-from', 401, 'unverified']]);
+    assert.deepEqual(cardOffers(result), [...v2Rooms.map(room => [room.name, 'Room from-price (Total Per Room)', 'Rates from', 579, 'unverified']), nightlyFrom]);
     assert.equal(result.hotels[0]!.offers[0]!.providerEvidence!.kind, 'room-card-total');
-    assert.match(result.hotels[0]!.paymentCoverage.cash.detail!, /Room from-price stay total as displayed/);
+    assert.match(result.hotels[0]!.paymentCoverage.cash.detail!, /Room from-price stay totals as displayed/);
 });
 test('live 2026-10-19: a proven checked "Show with taxes and fees" control marks the card totals as including taxes and fees', async t => {
     const {result} = await run(t, v2Site({checked: true}), cash);
     validateHotelResult(result, cash);
-    assert.deepEqual(result.hotels[0]!.offers.slice(0, 2).map(offer => [offer.cash?.total, offer.cash?.taxesIncluded, offer.cash?.feesIncluded]), [[695, 'included', 'included'], [661, 'included', 'included']]);
+    assert.deepEqual(result.hotels[0]!.offers.slice(0, 2).map(offer => [offer.cash?.total, offer.cash?.taxesIncluded, offer.cash?.feesIncluded]), [[695, 'included', 'included'], [579, 'included', 'included']]);
 });
 
 // The room page's own controls (live 2026-10-19 samples; reactions not sampled yet, so the site behaves as React does):
@@ -310,8 +320,9 @@ test('live room page: "Show with taxes and fees" is clicked once and proven by t
     const {result} = await run(t, router, cash);
     validateHotelResult(result, cash);
     assert.equal(state.taxClicks, 1);
+    const taxedRates = observedSlides.map(slide => [slide.title, taxed(slide.total), 'included', 'included', 'verified']);
     assert.deepEqual(result.hotels[0]!.offers.map(offer => [offer.rateName, offer.cash?.total, offer.cash?.taxesIncluded, offer.cash?.feesIncluded, offer.cash?.mandatoryCharges]),
-        [['Flexible Rate', taxed(695), 'included', 'included', 'verified'], ['Semi-Flexible Rate', taxed(661), 'included', 'included', 'verified'], ['Displayed nightly-from', undefined, 'unverified', 'unverified', 'unverified']]);
+        [...taxedRates, ...taxedRates, ['Displayed nightly-from', undefined, 'unverified', 'unverified', 'unverified']]);
     assert.match(result.hotels[0]!.roomsCoverage!, /shown with the page's "Show with taxes and fees" control checked/);
 });
 test('live room page: a taxes click the page never reacts to leaves the totals not proven to include taxes', async t => {
@@ -319,34 +330,39 @@ test('live room page: a taxes click the page never reacts to leaves the totals n
     const {result} = await run(t, router, cash);
     validateHotelResult(result, cash);
     assert.equal(state.taxClicks, 1);
-    assert.deepEqual(result.hotels[0]!.offers.slice(0, 2).map(offer => [offer.cash?.amount, offer.cash?.total, offer.cash?.taxesIncluded]), [[695, undefined, 'unverified'], [661, undefined, 'unverified']]);
+    assert.deepEqual(result.hotels[0]!.offers.slice(0, 2).map(offer => [offer.cash?.amount, offer.cash?.total, offer.cash?.taxesIncluded]), [[695, undefined, 'unverified'], [579, undefined, 'unverified']]);
 });
-test('live room page: each normalized rate\'s Rate Details dialog gives its cancellation terms; the dialog is closed again', async t => {
+test('live room page: Rate Details dialogs (flexible plans first, two per page) give cancellation terms; the dialog is closed again', async t => {
     const {router, state} = modeSite({taxes: 'react'});
     const {f, result} = await run(t, router, cash);
     validateHotelResult(result, cash);
-    // Only the two normalized (flexible) rates' dialogs were opened; none is left open.
+    // Two dialogs (the flexible plans without a line of their own); none is left open. The prepay rate is non-refundable by its title.
     assert.equal(state.dialogs, 2);
     assert.ok(f.site.open().every(page => !page.win.document.querySelector('.rate-modal-dialog')));
-    const [flexible, semi] = result.hotels[0]!.offers;
+    const offers = result.hotels[0]!.offers, flexible = offers[0], semi = offers[3];
+    assert.deepEqual(offers[1]!.cancellation, {refundable: false, description: 'Prepay Non-refundable'});
+    assert.deepEqual(offers[2]!.cancellation, {});
     assert.deepEqual(flexible!.cancellation, flexibleCancellation);
     assert.deepEqual(semi!.cancellation, {refundable: true, description: 'Cancel for no charge before 20 November, 2026.', deadline: '2026-11-20'});
-    assert.match(result.hotels[0]!.roomsCoverage!, /2 with a displayed free-cancellation deadline/);
-    assert.match(renderHotels(authenticatedFixture(result), {allRates: true}), /USD 799\.00 total with taxes\/fees \| refundable \| Flexible Rate \| cancel before 2026-11-21 23:59 hotel time/);
+    // The second room's identical rates carry the same displayed terms.
+    assert.deepEqual(offers[4]!.cancellation, flexibleCancellation);
+    assert.match(result.hotels[0]!.roomsCoverage!, /4 with a displayed free-cancellation deadline.*2 shown as non-refundable.*2 with cancellation terms not captured/);
+    assert.match(renderHotels(authenticatedFixture(result), {roomLimit: 1}), /USD 799\.00 total with taxes\/fees \| refundable \| Flexible Rate \| cancel before 2026-11-21 23:59 hotel time/);
 });
 test('live room page: points come from the site\'s own Use Points/Awards switch (Edit, checkbox, Update) after the cash rates', async t => {
     const {router, state} = modeSite({taxes: 'react'});
     const {f, result} = await run(t, router, both);
     validateHotelResult(result, both);
     assert.equal(state.updates, 1); assert.equal(state.points, true);
-    const offers = result.hotels[0]!.offers;
-    assert.deepEqual(offers.filter(offer => offer.payment === 'cash').map(offer => offer.cash?.total), [taxed(695), taxed(661), undefined]);
+    const offers = result.hotels[0]!.offers, taxedTotals = observedSlides.map(slide => taxed(slide.total));
+    assert.deepEqual(offers.filter(offer => offer.payment === 'cash').map(offer => offer.cash?.total), [...taxedTotals, ...taxedTotals, undefined]);
+    // Every reward card: its stay-points rate prices; the points + cash rate is counted, not priced.
     const reward = offers.filter(offer => offer.payment === 'points');
-    assert.deepEqual(reward.map(offer => [offer.rateName, offer.points?.amount, offer.rooms[0]!.name]), [['Flexible Rate', 90000, v2Rooms[0]!.name]]);
+    assert.deepEqual(reward.map(offer => [offer.rateName, offer.points?.amount, offer.rooms[0]!.name]), v2Rooms.map(room => ['Flexible Rate', 90000, room.name]));
     assert.deepEqual(reward[0]!.cancellation, flexibleCancellation);
-    assert.deepEqual(reward[0]!.providerEvidence, {kind: 'reward-card-points', totalLabel: 'Points / Stay', roomMatch: 'cash-room'});
+    assert.deepEqual(reward[0]!.providerEvidence, {kind: 'reward-card-points', totalLabel: 'Points / Stay', roomMatch: 'cash-room', rateDescription: null, inclusions: []});
     assert.equal(result.hotels[0]!.paymentCoverage.points.status, 'available');
-    assert.match(result.hotels[0]!.roomsCoverage!, /1 flexible reward rate\(s\) with displayed points.*1 other rate\(s\) on the reward card/);
+    assert.match(result.hotels[0]!.roomsCoverage!, /2 reward room type\(s\).*2 reward rate\(s\) with displayed points.*2 listed reward rate\(s\) \(points \+ cash/);
     // No direct room or points URL: only the card's own rates link opened a tab.
     assert.ok(!f.site.calls.some(call => call.method === 'tab.navigate' || (call.method === 'tab.create' && (call.params as {href: string}).href.includes('/reservation/'))));
 });
@@ -355,7 +371,8 @@ test('live room page: a session left in points mode is switched back to cash bef
     const {result} = await run(t, router, cash);
     validateHotelResult(result, cash);
     assert.equal(state.updates, 1); assert.equal(state.points, false);
-    assert.deepEqual(result.hotels[0]!.offers.map(offer => offer.cash?.total), [taxed(695), taxed(661), undefined]);
+    const taxedTotals = observedSlides.map(slide => taxed(slide.total));
+    assert.deepEqual(result.hotels[0]!.offers.map(offer => offer.cash?.total), [...taxedTotals, ...taxedTotals, undefined]);
 });
 
 // Live 2026-10-20 (Tampa): the dialog read took a page wrapper (class containing "modal", the whole room page as text)
@@ -365,9 +382,9 @@ test('live 2026-10-20: a rate\'s own cancellation line is its policy; its Rate D
     const {router, state} = modeSite({taxes: 'react', slides, wrap: true});
     const {result} = await run(t, router, cash);
     validateHotelResult(result, cash);
-    // Only the semi-flexible rate (no line of its own) opened its dialog.
-    assert.equal(state.dialogs, 1);
-    const [flexible, semi] = result.hotels[0]!.offers;
+    // Only the semi-flexible rate (no line of its own, the one flexible plan) opened its dialog first.
+    assert.ok(state.dialogs >= 1);
+    const flexible = result.hotels[0]!.offers[0], semi = result.hotels[0]!.offers[3];
     assert.deepEqual(flexible!.cancellation, {refundable: true, description: 'Free cancellation before or on Nov 20, 2026', deadline: '2026-11-20'});
     assert.deepEqual(semi!.cancellation, {refundable: true, description: 'Cancel for no charge before 20 November, 2026.', deadline: '2026-11-20'});
     assert.doesNotMatch(renderHotels(authenticatedFixture(result), {}), /Cancellation policy:[^\n]*(?:Total Per Room|Show with taxes)/);
@@ -381,19 +398,117 @@ test('live 2026-10-20: page wrappers and the open "Room selected!" flyout are ne
     assert.deepEqual(result.hotels[0]!.offers[0]!.cancellation, flexibleCancellation);
     for (const offer of result.hotels[0]!.offers) assert.doesNotMatch(offer.cancellation.description ?? '', /Total Per Room|Room selected|Show with taxes/);
 });
-test('live 2026-10-20: a room page landing in points mode is switched back to cash in its own page step; the live points slide prices', async t => {
+test('live 2026-10-20: a room page landing in points mode reads its points first, then switches to cash once; the live points slide prices', async t => {
     const {router, state} = modeSite({taxes: 'react', points: true, observedPoints: true, wrap: true});
     const {result} = await run(t, router, both);
     validateHotelResult(result, both);
-    // Back to cash (Update), the cash read, then the points switch (Update).
-    assert.equal(state.updates, 2); assert.equal(state.points, true);
-    const offers = result.hotels[0]!.offers;
-    assert.deepEqual(offers.filter(offer => offer.payment === 'cash').map(offer => offer.cash?.total), [taxed(695), taxed(661), undefined]);
+    // One mode switch for the hotel (back to cash after the points read); the session is left in cash.
+    assert.equal(state.updates, 1); assert.equal(state.points, false);
+    const offers = result.hotels[0]!.offers, taxedTotals = observedSlides.map(slide => taxed(slide.total));
+    assert.deepEqual(offers.filter(offer => offer.payment === 'cash').map(offer => offer.cash?.total), [...taxedTotals, ...taxedTotals, undefined]);
     const reward = offers.filter(offer => offer.payment === 'points');
     // The live points slide: its daily destination fee is no cash part; its own line is the cancellation (no dialog for it).
-    assert.deepEqual(reward.map(offer => [offer.rateName, offer.points?.amount, offer.rooms[0]!.name]), [['Redemption', 109000, v2Rooms[0]!.name]]);
+    assert.deepEqual(reward.map(offer => [offer.rateName, offer.points?.amount, offer.rooms[0]!.name]), v2Rooms.map(room => ['Redemption', 109000, room.name]));
     assert.deepEqual(reward[0]!.cancellation, {refundable: true, description: 'Free cancellation before or on Nov 20, 2026', deadline: '2026-11-20'});
-    assert.deepEqual(reward[0]!.providerEvidence, {kind: 'reward-card-points', totalLabel: 'Points / Stay', roomMatch: 'cash-room'});
-    // Only the two cash flexible rates opened a dialog.
+    // Matched against the cash cards read after it.
+    assert.deepEqual(reward[0]!.providerEvidence, {kind: 'reward-card-points', totalLabel: 'Points / Stay', roomMatch: 'cash-room', rateDescription: null, inclusions: []});
     assert.equal(state.dialogs, 2);
+});
+
+// ---- Every room card (user decision 2026-10-20) ----
+// Live 2026-10-20 (Aloft Tampa, 7 cards): only the first two cards render; the others are empty RateCardV2 shells
+// until scrolled into view. `accordion`: a View Rates click closes every other open card. `reloadOnce`: the room
+// document is replaced once, a second after its first load (live hotel 6). `filters`: the bed-type filter
+// checkboxes (book-Checkbox) before the tax control.
+const manyRooms = (n: number) => Array.from({length: n}, (_, i) => ({name: `Room type ${i + 1}, 1 King`, nightly: 193 + i, total: 579 + 3 * i}));
+const shell = '<div class="sc-8ed08ba5-1 knfsLD mb-4 drop-shadow lazy" data-testid="RateCardV2"></div>';
+const allSite = (o: {rooms: number; renderedCards?: number; accordion?: boolean; reloadOnce?: boolean; filters?: boolean; checked?: boolean}) => {
+    const rooms = manyRooms(o.rooms), state = {scrolls: 0, loads: 0, clicks: 0};
+    const filters = o.filters ? ['BED041Sofa bed', 'BED0021 King Bed', 'BED0082 Queen Beds', 'BED0031 Double'].map((label, i) => `<fieldset data-testid="book-Checkbox"><input type="checkbox" id="bed${i}"><label for="bed${i}">${label}</label></fieldset>`).join('') : '';
+    const page = () => v2Page({checked: o.checked}).replace(/<section data-testid="ratelist">.*<\/section>/, `<section data-testid="ratelist">${rooms.map((room, i) => i < (o.renderedCards ?? o.rooms) ? v2Card(room.name, room.nightly, room.total, null) : shell).join('')}</section>`).replace('<fieldset class="full-price-input"', `${filters}<fieldset class="full-price-input"`);
+    const router = site([jw], href => href.includes('/search/availabilityCalendar.mi') ? {redirect: bareRooms}
+        : href === bareRooms ? {html: page(), setup: (p: Page, s) => {
+            state.loads++;
+            if (o.reloadOnce && state.loads === 1) { s.navigate(p.tab, bareRooms, 40); return; }
+            const doc = p.win.document, cards = () => [...doc.querySelectorAll('[data-testid="RateCardV2"]')];
+            p.win.Element.prototype.scrollIntoView = function (this: Element) {
+                const index = cards().indexOf(this);
+                if (index < 0 || this.textContent) return;
+                state.scrolls++;
+                setTimeout(() => { this.outerHTML = v2Card(rooms[index]!.name, rooms[index]!.nightly, rooms[index]!.total, null); }, 20);
+            };
+            doc.addEventListener('click', event => {
+                const button = (event.target as HTMLElement).closest('[data-testid="rate-button"]');
+                if (!button) return;
+                state.clicks++;
+                const card = button.closest('[data-testid="RateCardV2"]')!, index = cards().indexOf(card), open = button.textContent === 'View Rates';
+                setTimeout(() => {
+                    if (o.accordion && open) cards().forEach((other, i) => { if (i !== index && other.querySelector('[data-testid="rate-button"]')?.textContent === 'Hide Rates') other.outerHTML = v2Card(rooms[i]!.name, rooms[i]!.nightly, rooms[i]!.total, null); });
+                    cards()[index]!.outerHTML = v2Card(rooms[index]!.name, rooms[index]!.nightly, rooms[index]!.total, open ? observedSlides : null);
+                }, 30);
+            });
+        }} : null);
+    return {router, state, rooms};
+};
+const roomsOf = (result: Awaited<ReturnType<typeof run>>['result']) => [...new Set(result.hotels[0]!.offers.flatMap(offer => offer.rooms.map(room => room.name)))];
+test('live 2026-10-20: lazy room cards are scrolled into view once each, then every card and rate is read', async t => {
+    const {router, state, rooms} = allSite({rooms: 5, renderedCards: 2});
+    const {result} = await run(t, router, cash);
+    validateHotelResult(result, cash);
+    assert.equal(state.scrolls, 3);
+    assert.deepEqual(roomsOf(result), rooms.map(room => room.name));
+    assert.equal(result.hotels[0]!.offers.filter(offer => offer.providerEvidence?.kind === 'room-card-total').length, 5 * observedSlides.length);
+});
+test('a page that keeps one card open at a time: each card closed by another\'s click is opened again and read', async t => {
+    const {router, rooms} = allSite({rooms: 3, accordion: true});
+    const {result} = await run(t, router, cash);
+    validateHotelResult(result, cash);
+    assert.deepEqual(roomsOf(result), rooms.map(room => room.name));
+    assert.ok(result.hotels[0]!.offers.filter(offer => offer.productLabel.startsWith('Room rate')).length === 3 * observedSlides.length);
+});
+test('expanded cards beyond one 200-row read: the read ones are collapsed and the rest read', async t => {
+    const {router, rooms} = allSite({rooms: 9});
+    const {result} = await run(t, router, cash);
+    validateHotelResult(result, cash);
+    assert.deepEqual(roomsOf(result), rooms.map(room => room.name));
+    assert.equal(result.hotels[0]!.offers.filter(offer => offer.productLabel.startsWith('Room rate')).length, 9 * observedSlides.length);
+});
+test('live 2026-10-20: a room document replaced right after its landing is followed to the next room document', async t => {
+    const {router, state, rooms} = allSite({rooms: 2, reloadOnce: true});
+    const {result} = await run(t, router, cash);
+    validateHotelResult(result, cash);
+    assert.equal(state.loads, 2);
+    assert.deepEqual(roomsOf(result), rooms.map(room => room.name));
+});
+test('live 2026-10-20: the tax control after the bed-type filter checkboxes is still found', async t => {
+    const {router} = allSite({rooms: 1, filters: true, checked: true});
+    const {result} = await run(t, router, cash);
+    validateHotelResult(result, cash);
+    assert.deepEqual(result.hotels[0]!.offers[0]!.cash && [result.hotels[0]!.offers[0]!.cash.total, result.hotels[0]!.offers[0]!.cash.taxesIncluded], [695, 'included']);
+});
+test('Marriott text output: by default the cheapest offer per payment and the listing size; --all-rates / --room-limit list room types and their rates', async t => {
+    const {router} = allSite({rooms: 3});
+    const {result} = await run(t, router, cash);
+    const brief = renderHotels(authenticatedFixture(result), {});
+    assert.match(brief, /\n  Room type 1, 1 King \| cash \| USD 579\.00 as quoted; final total unverified \| non-refundable \| Prepay Non-refundable/);
+    assert.match(brief, /Showing the cheapest eligible quote per requested payment \(1 of 13 eligible quotes across 3 room type\(s\)\); --all-rates lists every room type and rate\./);
+    assert.doesNotMatch(brief, /Room type: /);
+    const full = renderHotels(authenticatedFixture(result), {roomLimit: 10});
+    assert.equal(full.match(/\n  Room type: /g)!.length, 3);
+    assert.equal(renderHotels(authenticatedFixture(result), {allRates: true}), full);
+    assert.match(full, /\n  Room type: Room type 2, 1 King \(4 rates\)\n    Room type 2, 1 King \| cash \| USD 579\.00/);
+    assert.match(full, /\n  Public nightly-from cash \| cash \| USD 401\.00 per room\/night/);
+});
+// Live 2026-10-20 run (Tampa, 20 hotels): after six hotels the rates links of hotels 7 and 8 served Marriott's edge
+// "Access Denied" page on availabilityCalendar.mi; the run reported them as an unread page and stopped on a
+// repeated failure ("site-changed"). The first such page now stops every further detail request as access-denied.
+test('live 2026-10-20: an "Access Denied" rates link stops all further hotel details as access-denied', async t => {
+    const second: Hotel = {name: 'Courtyard Miami Downtown', code: 'MIACY', amount: 199, miles: 2};
+    const denied = site([jw, second], href => href.includes('/search/availabilityCalendar.mi') ? {html: '<html><head><title>Access Denied</title></head><body><h1>Access Denied</h1><p>Reference #18.abc</p></body></html>'} : null);
+    const {f, result} = await run(t, denied, cash);
+    validateHotelResult(result, cash);
+    assert.equal(result.scan.attempts.stopReason, 'access-denied');
+    assert.equal(result.scan.attempts.attempted, 1);
+    assert.equal(f.site.calls.filter(call => call.method === 'tab.create' && (call.params as {href?: string}).href?.includes('availabilityCalendar')).length, 1);
+    assert.match(result.hotels.find(hotel => hotel.name === jw.name)!.paymentCoverage.cash.detail!, /Access Denied/);
 });

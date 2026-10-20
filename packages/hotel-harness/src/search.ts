@@ -1,4 +1,4 @@
-import { completeProjectedHotels, hotelName, hotelProjectionDisclosure, projectedHotels, renderHotelOffers } from './hotel-display.js';
+import { completeProjectedHotels, hotelName, hotelProjectionDisclosure, projectedHotels, renderHotelOffers, allRatesRequested } from './hotel-display.js';
 import { HotelError } from './errors.js';
 import { hotelProvider } from './providers/index.js';
 import { validateCommonResult } from './result.js';
@@ -51,7 +51,7 @@ export function renderHotels(result: HotelResult, filters: {
     lines.push('Payments: ' + Object.entries(result.paymentCoverage).map(([kind, coverage]) => `${kind} ${coverage.status}${coverage.detail ? ' (' + coverage.detail + ')' : ''}`).join('; '));
     for (const hotel of rows) {
         lines.push(`\n${hotelName(hotel)} (${hotel.code}) | ${hotelQuoteCapture(hotel,result.cached)}`);
-        lines.push(...renderHotelOffers(hotel, result.query.source, '  ', filters.allRates));
+        lines.push(...renderHotelOffers(hotel, result.query.source, '  ', allRatesRequested(filters)));
         // Per-hotel coverage, including strategy gaps behind an overall available payment.
         const own = Object.entries(hotel.paymentCoverage).filter(([, coverage]) => coverage.status !== 'not-requested' && (coverage.status !== 'available' || coverage.detail));
         if (own.length)

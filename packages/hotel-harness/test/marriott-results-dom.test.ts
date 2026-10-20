@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {validMarriottPublicPricePage} from '../../browser-extension/src/hotel/providers/marriott/protocol.js';
+import {validMarriottPublicPricePage} from '../src/providers/marriott/protocol.js';
 import type {MarriottPublicQuery} from '../../browser-extension/src/hotel/providers/marriott/query.js';
 import {MarriottBrowser, type DocumentHandle} from '../src/providers/marriott/connector-browser.js';
 import {snapshotMarriottResults} from '../src/providers/marriott/connector-results.js';

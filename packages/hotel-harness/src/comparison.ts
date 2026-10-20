@@ -10,7 +10,7 @@ import { hotelProvider } from './providers/index.js';
 import { hiltonPricingStep } from './providers/hilton/connector-search.js';
 import { comparisonTargets,expandStays,occupancyLabel,validateCriteria,validateQuery } from './request.js';
 import { hotelJSON,hotelQuoteCapture,renderScanCoverage,searchHotels } from './search.js';
-import {projectedHotels,renderHotelOffers} from './hotel-display.js';
+import {allRatesRequested,projectedHotels,renderHotelOffers} from './hotel-display.js';
 import type { HotelQuery,HotelResult,PaymentKind,SearchCriteria,StaySelection } from './types.js';
 import { offerEvidenceHooks } from './provider-definitions.js';
 import { distanceScanPolicies } from './sources.js';
@@ -124,7 +124,7 @@ export function renderComparison(result:HotelComparisonResult,display:{allRates?
   const projected=projectedHotels(found,{...result.request.criteria,allRates:display.allRates});
   for(const hotel of projected){
    lines.push(`  ${hotel.brand} ${hotel.name} | ${hotelQuoteCapture(hotel,found.cached)}`);
-   lines.push(...renderHotelOffers(hotel,found.query.source,'    ',display.allRates));
+   lines.push(...renderHotelOffers(hotel,found.query.source,'    ',allRatesRequested({...result.request.criteria,allRates:display.allRates})));
    if(['marriott'].includes(found.query.source)&&hotel.roomsCoverage)lines.push('    '+hotel.roomsCoverage);
    if(hotel.roomLink)lines.push('    '+(['marriott'].includes(found.query.source)?'Reference: ':'')+hotel.roomLink);
   }
