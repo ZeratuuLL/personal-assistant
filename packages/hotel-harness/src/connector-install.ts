@@ -45,6 +45,8 @@ import {parseTransportConfiguration, transportConfigurationFile} from '../../bro
 import {hiltonState} from '../../hotel-state/src/hilton.js';
 import {readConnectorDiscovery} from './connector/client-discovery.js';
 import {HotelConnectorClient} from './connector/client.js';
+// The CLI entry's real opener: the user's Chrome on macOS. Anything else rejects, which selects the manual fallback.
+import {openInChrome} from './connector/wake.js';
 import {Sessions} from './session.js';
 
 export const usage = `Usage: npm run hotel-connector -- <mode> --root <profiles-root> --profile <name> [options]
@@ -358,11 +360,15 @@ async function installOrUpgrade(args: Arguments, deps: CommandDependencies, sign
     // The one composed capability list (runtime/hello.ts), exactly what the worker advertises.
     const hello: ConnectorHello = connectorHello(artifact.build, artifact.release);
     const verifyHandshake = (discovery: Discovery, handshakeSignal: AbortSignal) => composition.verifyHandshake(discovery, handshakeSignal, root);
-    let expectedInstallationId: string | undefined;
+    let expectedInstallationId: string | undefined, publishedBuild: string | undefined;
     if (args.mode === 'upgrade') {
         expectedInstallationId = args.installationId;
-        if (expectedInstallationId === undefined && fs.lstatSync(root, {throwIfNoEntry: false})) {
-            try { expectedInstallationId = (await readConnectorDiscovery(root)).discovery.installationId; } catch { /* resolved below */ }
+        if (fs.lstatSync(root, {throwIfNoEntry: false})) {
+            try {
+                const {discovery} = await readConnectorDiscovery(root);
+                expectedInstallationId ??= discovery.installationId;
+                publishedBuild = discovery.connector.build;
+            } catch { /* resolved below */ }
         }
         if (expectedInstallationId === undefined) {
             // A resumed transaction may already carry its publication identity; otherwise refuse before any write.
@@ -386,11 +392,17 @@ async function installOrUpgrade(args: Arguments, deps: CommandDependencies, sign
     const extensionId = installer.transition.extensionId!;
     const extension = path.join(root, 'extension');
     if (['prepared', 'release-writing', 'release-written'].includes(installer.phase)) {
-        await installer.writeRelease(artifact);
-        io.out(`Wrote release ${artifact.release} (build ${artifact.build}).`);
-        // First installation must be loaded by hand once; an upgrade reloads itself through the new build's reload page.
-        if (args.mode === 'install' || !await reloadThroughBrowser(extensionId, artifact.build, deps, signal)) {
-            await deps.io.confirm((args.mode === 'install' ? loadInstruction(extension) : reloadInstruction(extensionId)) + ', then press Enter.', signal);
+        const changed = await installer.writeRelease(artifact);
+        if (!changed && args.mode === 'upgrade' && publishedBuild === artifact.build) {
+            // Same build already installed and published: nothing was written or removed (its transport
+            // configuration stays in place), so Chrome needs no reload. Only re-pair and republish follow.
+            io.out(`Release ${artifact.release} (build ${artifact.build}) is already installed; no files changed.`);
+        } else {
+            io.out(`Wrote release ${artifact.release} (build ${artifact.build}).`);
+            // First installation must be loaded by hand once; an upgrade reloads itself through the new build's reload page.
+            if (args.mode === 'install' || !await reloadThroughBrowser(extensionId, artifact.build, deps, signal)) {
+                await deps.io.confirm((args.mode === 'install' ? loadInstruction(extension) : reloadInstruction(extensionId)) + ', then press Enter.', signal);
+            }
         }
     }
     const openInstallationPage = deps.openInstallationPage ?? (async (url: string, pageSignal: AbortSignal) => {
@@ -506,11 +518,6 @@ export async function runConnectorCommand(argv: readonly string[], deps: Command
     } finally { deps.signal?.removeEventListener('abort', abort); }
 }
 
-/** The CLI entry's real opener: the user's Chrome on macOS. Anything else rejects, which selects the manual fallback. */
-async function openInChrome(url: string): Promise<void> {
-    if (process.platform !== 'darwin') throw new Error('unsupported');
-    await execFileAsync('open', ['-a', 'Google Chrome', url], {timeout: 15000});
-}
 const realDelay = (ms: number, signal: AbortSignal) => new Promise<void>(resolve => {
     const timer = setTimeout(resolve, ms);
     signal.addEventListener('abort', () => { clearTimeout(timer); resolve(); }, {once: true});

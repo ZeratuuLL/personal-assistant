@@ -5,6 +5,7 @@ import { marriottPublicPriceStages } from '../../browser-extension/src/hotel/pro
 import { accountStepLines,compareHotels,comparisonJSON,renderComparison,validatedAccountStep } from './comparison.js';
 import { debugEnabled,defaultDebugDir,ensureDebugDir,finishDebug,runStamp,startDebug } from './connector/debug-log.js';
 import { connectorStepLines,withConnectorStep } from './connector/diagnostics.js';
+import { configureExtensionWake,openInChrome } from './connector/wake.js';
 import { pageRecords,pageStepLines } from './connector/page-budget.js';
 import { pathLines,pathRecords } from './connector/path-records.js';
 import { hotelCredentials } from './credentials.js';
@@ -102,6 +103,8 @@ async function main(): Promise<void> {
   }
   throw new HotelError('INVALID_INPUT');
 }
+// Wake on connect failure (connector/wake.ts): only this entry opens Chrome, and never under the test runner.
+if(!process.env.NODE_TEST_CONTEXT)configureExtensionWake({open:openInChrome,note:line=>console.error(line)});
 main().catch(error => {
   const safe = withConnectorStep(error instanceof HotelError ? error : new HotelError(typeof error?.code==='string'&&error.code.startsWith('ERR_PARSE_ARGS')?'INVALID_INPUT':'BROWSER_ERROR'));
   let log = '';

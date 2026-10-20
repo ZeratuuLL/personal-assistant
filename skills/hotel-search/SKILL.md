@@ -172,6 +172,11 @@ in chat or pass them as shell arguments.
   neither updates the extension nor checks the provider session.
 - `HOTEL_BROWSER_CONNECTION_REQUIRED`: open the selected Chrome profile and enable
   the extension. Use Chrome Extensions Retry only for a load error.
+  When nothing connects, the CLI opens the extension's wake page once and retries;
+  `HOTEL_EXTENSION_NOT_STARTED` means Chrome still did not start it: click Reload on
+  Personal Assistant — Hotels in chrome://extensions (no upgrade or re-pair).
+  `HOTEL_BROWSER_ADMISSION_TIMEOUT`: connected but not admitted; let other hotel
+  commands finish, then repeat.
   `HOTEL_BROWSER_PERMISSION_REQUIRED` (or a provider-specific permission error):
   allow that site in the extension's site access. Keep Chrome running.
 - `CREDENTIAL_WORKER_UPDATE_REQUIRED` or missing shared Keychain support: run

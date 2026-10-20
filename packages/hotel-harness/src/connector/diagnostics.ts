@@ -48,6 +48,10 @@ for (const method of Object.keys(methods) as Method[]) {
 }
 for (const phase of connectorLockPhases) lines.set(`connector-lock-${phase}`, ['Connector boundary: lock ' + phase]);
 for (const at of ['connect', 'admission', 'cleanup'] as const) for (const code of errorCodes) lines.set(`connector-${at}-${code}`, ['Connector boundary: ' + at, 'Error: ' + (code as ErrorCode)]);
+// The same connector code means different things per phase: at connect nothing reached this
+// command's listener; at admission the extension was connected but did not admit the operation.
+lines.set('connector-connect-admission-timeout', ['Connector boundary: connect', 'Error: the extension never connected to this command']);
+lines.set('connector-admission-admission-timeout', ['Connector boundary: admission', 'Error: connected, but the extension did not admit the operation in time']);
 /** Only a complete step of the closed grammar is valid. */
 export const validConnectorStep = (step: string | undefined): boolean => step !== undefined && lines.has(step);
 /** The display lines of a valid connector step (none for anything else). */

@@ -356,7 +356,8 @@ test('recovery at every interruption boundary: re-upgrade of a protected 1.0 tre
     }, second);
     const unprotects = names.filter(name => name.startsWith('unprotect:'));
     assert.equal(unprotects[0], 'unprotect:directory'); assert.ok(unprotects.length > 1);
-    assert.ok(names.includes('delete:bridge-wakeup.html') && names.includes('delete:' + configName));
+    // The completed transaction's configuration is never removed by writeRelease; publication replaces it.
+    assert.ok(names.includes('delete:bridge-wakeup.html') && !names.includes('delete:' + configName));
     assert.ok(names.indexOf('delete:bridge-wakeup.html') > names.indexOf('write:manifest.json'));
 });
 

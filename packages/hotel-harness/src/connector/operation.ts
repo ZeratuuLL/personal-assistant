@@ -6,7 +6,8 @@ import {immutableAccountSnapshot} from '../verified-account-work.js';
 import {HotelError} from '../errors.js';
 import {HotelConnectorClient, ConnectorError, type OperationReference} from './client.js';
 import {readConnectorDiscovery} from './client-discovery.js';
-import {markBoundary, marked} from './diagnostics.js';
+import {attachConnectorStep, markBoundary, marked} from './diagnostics.js';
+import {defaultExtensionWake, wakeRetryMs, type ExtensionWake} from './wake.js';
 import {debugClient} from './debug-log.js';
 import {LocalHotelState, type LocalStateSnapshot} from './state.js';
 import {acquireCredentialLane} from './credential-lane.js';
@@ -24,6 +25,9 @@ export interface LocalOperationOptions {
     signal?: AbortSignal;
     /** Fixture/integration seam, with the exact N1 client interface. */
     connect?: (options: Parameters<typeof HotelConnectorClient.connect>[0]) => Promise<OperationClient>;
+    /** Wake on connect failure (wake.ts). Defaults to the process-wide wake the CLI configures;
+     * absent there (library, tests), a connect timeout fails as before. */
+    wake?: ExtensionWake;
 }
 /** The IHG anchor reference. The connector ledger alone decides adoption and creation. */
 export interface RetainedReference {
@@ -85,7 +89,19 @@ export class LocalHotelOperation {
             op.issued = 1; // `operation.open` takes the operation's first record.
             // No file lock survives snapshot(), including while all slots/site
             // leases are occupied or while Chrome is absent.
-            op.client = await marked((options.connect ?? HotelConnectorClient.connect)({enabled: true, root: op.current.connectionRoot, hello: op.hello, admissionMs, signal: op.signal}), {at: 'connect'});
+            const connect = (ms: number) => marked((options.connect ?? HotelConnectorClient.connect)({enabled: true, root: op.current.connectionRoot, hello: op.hello, admissionMs: ms, signal: op.signal}), {at: 'connect'});
+            try { op.client = await connect(admissionMs); }
+            catch (error) {
+                // Nothing dialled this command's listener: Chrome may not have started the extension's
+                // worker. Open its wake page once, then retry connect once within a bounded window.
+                const wake = options.wake ?? defaultExtensionWake();
+                if (!(error instanceof ConnectorError && error.code === 'admission-timeout') || !wake || op.signal.aborted || op.deadline - Date.now() <= 0) throw error;
+                const notStarted = () => attachConnectorStep(new HotelError('HOTEL_EXTENSION_NOT_STARTED'), 'connector-connect-admission-timeout');
+                if (!await wake(op.discovery.extensionId)) throw notStarted();
+                op.check();
+                try { op.client = await connect(Math.max(1, Math.min(wakeRetryMs, op.remaining()))); }
+                catch (retry) { throw retry instanceof ConnectorError && retry.code === 'admission-timeout' ? notStarted() : retry; }
+            }
             // `--debug` only: public payloads are redacted; sensitive calls stay value-free (debug-log.ts).
             op.client = debugClient(op.client, options.state.source);
             const opening = op.opening = op.client.open({provider: options.state.source, purpose: options.purpose, durationMs: op.remaining(), admissionMs: Math.min(admissionMs, op.remaining())});

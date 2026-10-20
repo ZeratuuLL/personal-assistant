@@ -487,3 +487,50 @@ test('when the opener fails, the printed manual instructions are the fallback', 
     assert.match(f.confirmations.at(-1)!, /^In chrome:\/\/extensions, click Reload on Personal Assistant — Hotels \([a-p]{32}\), then press Enter\.$/);
     await Promise.all(f.pageRuns);
 });
+
+const extensionFiles = (extension: string) => Object.fromEntries(fs.readdirSync(extension).sort().map(name => [name, sha256(fs.readFileSync(path.join(extension, name)))]));
+
+test('same-build upgrade writes and removes nothing, needs no reload and keeps connector-transport.json throughout', testOptions, async t => {
+    const f = await commandFixture(t);
+    f.useBrowserOpener();
+    assert.equal(await f.run(['install', ...f.base('1.0.0')], '1.0.0'), 0, f.err.join('\n'));
+    const id = readDeviceConnection(f.root).extensionId, transport = path.join(f.extension, transportConfigurationFile);
+    assert.ok(fs.existsSync(transport));
+    // The opener sees the extension's files at the moment the installation page opens.
+    const opener = f.deps.openBrowserUrl!, presentAtPage: boolean[] = [];
+    f.deps.openBrowserUrl = async url => { if (url.endsWith('/install.html')) presentAtPage.push(fs.existsSync(transport)); return opener(url); };
+    assert.equal(await f.run(['upgrade', ...f.base('1.0.0')], '1.0.0'), 0, f.err.join('\n'));
+    assert.ok(f.out.includes(`Release 1.0.0 (build ${f.releases['1.0.0'].build}) is already installed; no files changed.`));
+    assert.deepEqual(f.opened.slice(1), [`chrome-extension://${id}/install.html`], 'no reload page for the same build');
+    assert.deepEqual(presentAtPage, [true]);
+    assert.ok(fs.existsSync(transport));
+    assert.equal(readTransition(f.root)?.phase, 'complete');
+    assertProtected(f.extension);
+    await Promise.all(f.pageRuns);
+});
+
+test('a failed upgrade leaves the installed files, transport configuration included, as they were', testOptions, async t => {
+    const f = await commandFixture(t);
+    assert.equal(await f.run(['install', ...f.base('1.0.0')], '1.0.0'), 0, f.err.join('\n'));
+    const transport = path.join(f.extension, transportConfigurationFile), installed = extensionFiles(f.extension);
+    const page = f.deps.openInstallationPage!;
+    f.deps.openInstallationPage = async () => { throw new Error('page did not load'); };
+    // Same build: every file, byte for byte.
+    assert.equal(await f.run(['upgrade', ...f.base('1.0.0')], '1.0.0'), 1);
+    assert.match(f.err[0]!, /^hotel-connector: page-failed: /);
+    assert.deepEqual(extensionFiles(f.extension), installed);
+    // Another build: its release is written, but the previous transport configuration stays in place.
+    f.deps.openInstallationPage = page;
+    assert.equal(await f.run(['upgrade', ...f.base('1.0.0')], '1.0.0'), 0, f.err.join('\n'));
+    const configured = fs.readFileSync(transport);
+    f.deps.openInstallationPage = async () => { throw new Error('page did not load'); };
+    assert.equal(await f.run(['upgrade', ...f.base('1.0.1')], '1.0.1'), 1);
+    assert.deepEqual(fs.readFileSync(transport), configured);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(f.extension, 'manifest.json'), 'utf8')).version, '1.0.1');
+    // The rerun completes and republishes the new configuration.
+    f.deps.openInstallationPage = page;
+    assert.equal(await f.run(['upgrade', ...f.base('1.0.1')], '1.0.1'), 0, f.err.join('\n'));
+    assert.ok(fs.existsSync(transport));
+    assert.deepEqual(Object.keys(extensionFiles(f.extension)).sort(), Object.keys(installed).sort());
+    assertProtected(f.extension);
+});
