@@ -13,8 +13,6 @@ import type { HotelSource } from './sources.js';
 const browserState=createHiltonState(code=>new HotelError(code));
 export const {writeHotelBrowserSettings,hotelConnectionRoot}=browserState;
 export function assertHotelBrowserSource(source:string):asserts source is 'hilton' {if(source!=='hilton')throw new HotelError('HOTEL_BROWSER_UNSUPPORTED');}
-const assertSource:typeof assertHotelBrowserSource=assertHotelBrowserSource;
-const readSettings=browserState.readHotelBrowserSettings;
 export { mapError as hotelBrowserError };
 const connectorCodes:Record<string,HotelError['code']>={'update-required':'HOTEL_BROWSER_UPDATE_REQUIRED','pairing-required':'HOTEL_BROWSER_UPDATE_REQUIRED','pin-mismatch':'HOTEL_BROWSER_UPDATE_REQUIRED','admission-timeout':'HOTEL_BROWSER_CONNECTION_REQUIRED','permission-required':'HOTEL_BROWSER_PERMISSION_REQUIRED','cancelled':'LOGIN_CANCELLED','network-error':'NETWORK_ERROR','rate-limited':'ACCESS_DENIED','access-denied':'ACCESS_DENIED','cleanup-unconfirmed':'HOTEL_CLEANUP_FAILED','retained-resource-unresolved':'HOTEL_CLEANUP_FAILED'};
 /** Connector failures keep their fixed codes; everything else maps as before. A failure that crossed a
@@ -49,7 +47,7 @@ const installerHelp='See npm run hotel-connector -- --help for the build, worker
  * discovery; when present it records the Hilton settings file the other readers need. It never
  * installs, pairs, builds or reloads anything: that is the deliberate installer's job. */
 export async function hotelConnectorSetup(source:HotelSource,profile:string,options:{sessions?:Sessions}={}):Promise<{installed:boolean;release?:string;text:string}> {
- validate(source,profile);assertSource(source);
+ validate(source,profile);assertHotelBrowserSource(source);
  const sessions=options.sessions??new Sessions();
  try{return await sessions.locked(source,profile,async directory=>{
   const root=hotelConnectionRoot(directory);
@@ -65,5 +63,5 @@ export async function hotelConnectorSetup(source:HotelSource,profile:string,opti
 
 // Developer discovery selects an existing installation; it says nothing about a signed-in session.
 export function readHotelConnection(directory:string,source:HotelSource,profile:string){
- readSettings(directory,source,profile);return readDeviceConnection(hotelConnectionRoot(directory));
+ browserState.readHotelBrowserSettings(directory,source,profile);return readDeviceConnection(hotelConnectionRoot(directory));
 }
