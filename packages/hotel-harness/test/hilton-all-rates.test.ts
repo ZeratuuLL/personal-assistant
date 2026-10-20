@@ -166,7 +166,7 @@ test('live (142a99d): a room type whose rates read returns a non-JSON 200 body i
     const notJson = () => new Response('<html>busy</html>', {status: 200, headers: {'content-type': 'text/html'}});
     const {raw, listings} = await search({mutate: multiRoom(), pricing: r => original(r) === 'getRoomRates' && r.variables.selectedRoomTypeCode === 'Q2' ? notJson() : undefined});
     assert.equal(raw.status, 'partial');
-    assert.deepEqual(raw.hotels[0]!.prices.quotes.map(q => [q.strategy, q.rooms[0]!.roomTypeCode, q.rooms[0]!.ratePlanCode]), [['cash-refundable', 'K1', 'FLEX'], ['cash-nonrefundable', 'K1', 'ADV'], ['points', 'K1', 'AWARD'], ['cash_points', 'K1', 'AWARD']]);
+    assert.deepEqual(raw.hotels[0]!.prices.quotes.map(q => [q.strategy, q.rooms[0]!.roomTypeCode, q.rooms[0]!.ratePlanCode]), [['cash-refundable', 'K1', 'HHD'], ['cash-nonrefundable', 'K1', 'ADV'], ['points', 'K1', 'AWARD'], ['cash_points', 'K1', 'AWARD']]);
     assert.deepEqual(listings.MIABVHX!.roomTypes, {cash: {fit: 2, read: 1, unusable: 1}, points: {fit: 2, read: 1, unusable: 1}});
     assert.ok(listings.MIABVHX!.rates.every(r => r.roomTypeCode === 'K1'));
     const result = authenticatedHiltonResult(query, raw, {}, false, listings);

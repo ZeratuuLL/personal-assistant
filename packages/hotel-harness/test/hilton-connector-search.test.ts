@@ -69,7 +69,7 @@ test('catalog statuses map as the page code did and never price', async () => {
     assert.equal(mismatch.raw.resolvedDestination, 'Miami, Australia');
     const ambiguous=new FixtureOperation({catalog: () => json({data: {geocode: {match: {name: 'Miami, Australia', type: 'locality', address: {city: 'Miami', country: 'AU', state: 'QLD'}}, hotelSummaryOptions: {brands: [], hotels: []}, kmList: {hotelList: []}}}})});
     (ambiguous as any).snapshot={connection:{extensionId:'x'.repeat(32)}};
-    try{await assert.rejects(searchHiltonConnector(ambiguous as any,query,{}),(error:unknown)=>error instanceof HotelError&&error.code==='DESTINATION_AMBIGUOUS'&&error.step==='hilton-catalog'&&/Matched location: Miami, Australia\./.test(error.message));}finally{ambiguous.close();}
+    try{await assert.rejects(searchHiltonConnector(ambiguous as any,query,{}),(error:unknown)=>error instanceof HotelError&&error.code==='DESTINATION_AMBIGUOUS'&&error.step==='hilton-catalog-response-received-destination-mismatch'&&!error.step.includes('Miami')&&/Matched location: Miami, Australia\./.test(error.message));}finally{ambiguous.close();}
     const errors = await run({catalog: () => json({errors: [{message: 'x'}], data: null})});
     assert.equal(errors.raw.status, 'site-changed');
     assert.equal(errors.raw.catalogFailure, 'response-contract');
