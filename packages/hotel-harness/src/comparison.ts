@@ -9,11 +9,11 @@ import { marriottErrorDisplay } from './providers/marriott/errors.js';
 import { hotelProvider } from './providers/index.js';
 import { hiltonPricingStep } from './providers/hilton/connector-search.js';
 import { comparisonTargets,expandStays,occupancyLabel,validateCriteria,validateQuery } from './request.js';
-import { hotelJSON,hotelQuoteCapture,renderScanCoverage,searchHotels } from './search.js';
+import { hotelJSON,hotelQuoteCapture,searchHotels } from './search.js';
 import {allRatesRequested,projectedHotels,renderHotelOffers} from './hotel-display.js';
 import type { HotelQuery,HotelResult,PaymentKind,SearchCriteria,StaySelection } from './types.js';
 import { distanceScanPolicies } from './sources.js';
-import { scanBudgetUnverified } from './distance-scan.js';
+import { distanceScanSummary,scanBudgetUnverified } from './distance-scan.js';
 import {InvocationAuth} from './connector/recovery.js';
 import {pageStepLines,validPageStep} from './connector/page-budget.js';
 export interface HotelComparisonRequest extends Pick<HotelQuery,'destination'|'occupancy'|'currency'|'payments'> {
@@ -116,7 +116,7 @@ export function renderComparison(result:HotelComparisonResult,display:{allRates?
    continue;
   }
   const found=outcome.result,scan=found.scan;
-  lines.push(`${found.cached?'Cached':'Live'} listing ${found.capturedAt} | ${renderScanCoverage(scan,found.query.source)}`);
+  lines.push(`${found.cached?'Cached':'Live'} listing ${found.capturedAt} | ${distanceScanSummary(scan,found.query.source)}`);
   lines.push(...found.notes.map(note=>`${note.code}: ${note.detail}`));
   if(found.resolvedDestination)lines.push(`Matched location: ${found.resolvedDestination}`);
   lines.push(Object.entries(found.paymentCoverage).map(([kind,coverage])=>`${kind}: ${coverage.status}${coverage.detail?' ('+coverage.detail+')':''}`).join('; '));

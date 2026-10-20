@@ -5,7 +5,7 @@ import { validateCommonResult } from './result.js';
 import { budgetUnverifiedLine } from './offers.js';
 import { offerEvidenceHooks } from './provider-definitions.js';
 import { occupancyLabel, validateCriteria, validateQuery } from './request.js';
-import type { HotelOption, HotelQuery, HotelResult, ScanCoverage, SearchCriteria } from './types.js';
+import type { HotelOption, HotelQuery, HotelResult, SearchCriteria } from './types.js';
 import { distanceScanSummary,scanBudgetUnverified } from './distance-scan.js';
 import type {InvocationAuth} from './connector/recovery.js';
 export { validateQuery } from './request.js';
@@ -17,9 +17,6 @@ export function validateHotelResult(value: unknown, query: HotelQuery): asserts 
 }
 export function hotelQuoteCapture(hotel:HotelOption,cached:boolean):string {
     return hotel.offers.length?`${cached?'Cached':'Live'} quotes ${hotel.roomsCapturedAt}`:'No verified offers captured; availability remains unverified';
-}
-export function renderScanCoverage(scan:ScanCoverage,source:HotelQuery['source']):string {
-    return distanceScanSummary(scan,source);
 }
 // Apply display limits without mutating the complete result or its cache.
 export function hotelJSON(result: HotelResult, filters: {

@@ -25,7 +25,6 @@ export const recoverySources:Record<'alaska'|'delta',RecoverySource> = {
     inspect:page=>airlineSessionState(page,{origin:'https://www.delta.com'}),
   },
 };
-export const loginUrl = recoverySources.alaska.loginUrl;
 export function validCredential(value: unknown): value is Credential {
   if (!value || typeof value !== 'object') return false;
   const v = value as Record<string, unknown>;
