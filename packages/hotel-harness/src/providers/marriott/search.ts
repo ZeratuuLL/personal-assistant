@@ -2,6 +2,7 @@ import { HotelError } from '../../errors.js';
 import { validateCriteria } from '../../request.js';
 import { defaultMarriottMaxDistanceKm,marriottMaxDistanceKm } from '../../request.js';
 import type { HotelQuery,HotelResult,SearchCriteria } from '../../types.js';
+import type { LocalHotelOperation } from '../../connector/operation.js';
 import { commandSignal,runConnector,type ConnectorSeams } from '../connector-run.js';
 import type { HotelProviderAdapter } from '../provider.js';
 import { marriottAccount,marriottMethods } from './account.js';
@@ -26,7 +27,8 @@ export async function searchMarriott(query: HotelQuery, criteria: SearchCriteria
     let driver: MarriottAccountDriver | undefined;
     try {
         return await runConnector<HotelResult>({ source: 'marriott', profile: query.profile, action: 'search', methods: marriottMethods, driver: () => driver = new MarriottAccountDriver(connector?.marriottTiming), signal, onHumanLogin, seams: connector, invocation },
-            (operation, parts) => searchMarriottThroughConnector(operation, query, search, { driver: parts.driver as MarriottAccountDriver, credentials: parts.credentials, invocation: parts.invocation, timing: connector?.marriottTiming }), 'search');
+            // Operation rotation when the command offers it (connector-run.ts `reopen`).
+            (operation, parts) => searchMarriottThroughConnector(operation, query, search, { driver: parts.driver as MarriottAccountDriver, credentials: parts.credentials, invocation: parts.invocation, timing: connector?.marriottTiming, reopen: (parts as { reopen?: () => Promise<LocalHotelOperation> }).reopen }), 'search');
     } catch (error) { throw driver ? labelMarriottAccountError(error, driver.trace) : error; }
     finally { dispose(); }
 }

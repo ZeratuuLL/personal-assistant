@@ -511,3 +511,22 @@ test('live 2026-10-20: an "Access Denied" rates link stops all further hotel det
     assert.equal(f.site.calls.filter(call => call.method === 'tab.create' && (call.params as {href?: string}).href?.includes('availabilityCalendar')).length, 1);
     assert.match(result.hotels.find(hotel => hotel.name === jw.name)!.paymentCoverage.cash.detail!, /Access Denied/);
 });
+test('Access Denied is reported clearly: the hotel it hit, that Marriott blocked further pages, try again later; nothing is retried', async t => {
+    const second: Hotel = {name: 'Courtyard Miami Downtown', code: 'MIACY', amount: 199, miles: 2};
+    const page = '<html><head><title>Access Denied</title></head><body><h1>Access Denied</h1><p>Reference #18.abc</p></body></html>';
+    const denied = site([jw, second], href => href.includes('/search/availabilityCalendar.mi') ? {html: page} : null);
+    const f = await marriottEngineFixture(t, denied), op = await f.open(), lines: string[] = [];
+    let result;
+    try { result = await searchMarriottThroughConnector(op, cash, {}, {timing: fastTiming, notice: line => lines.push(line)}); }
+    finally { await op.close(); }
+    const note = result.notes.find(value => value.code === 'marriott-access-denied');
+    assert.match(note!.detail, /^Marriott blocked further pages \("Access Denied"\) at hotel 1 of 2 \(JW Marriott Miami\); the remaining 1 hotel\(s\) were not opened .*nothing was retried\. Try again later\.$/);
+    assert.deepEqual(lines, ['Marriott blocked further pages ("Access Denied") at hotel 1 of 2 (JW Marriott Miami); the remaining hotels were not opened. Try again later.']);
+    assert.equal(f.site.calls.filter(call => call.method === 'tab.create' && (call.params as {href?: string}).href?.includes('availabilityCalendar')).length, 1);
+    // An Access Denied results page is the search's error, once, with the same advice.
+    let direct = 0;
+    const blocked = await marriottEngineFixture(t, href => href.startsWith(directHref) ? (direct++, {html: page}) : {html: '<main></main>'}), blockedOp = await blocked.open();
+    try { await assert.rejects(searchMarriottThroughConnector(blockedOp, cash, {}, timing), (error: unknown) => error instanceof HotelError && error.code === 'ACCESS_DENIED' && /blocks further pages for a while; no page was retried\. Try again later\./.test(error.message)); }
+    finally { await blockedOp.close(); }
+    assert.equal(direct, 1);
+});

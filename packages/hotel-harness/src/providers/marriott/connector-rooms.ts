@@ -90,6 +90,8 @@ export async function marriottRateLanding(b: MarriottBrowser, property: RateProp
     try {
         if (!property.link) return unverifiedMarriottRates('link-not-found');
         try {
+            // The card link's page load is paced (connector-browser.ts MarriottPacer).
+            await b.load();
             const created = await b.call('tab.create', {href: property.link, intentId: randomHex()});
             reached.tab = created.tab as TabHandle; owned(reached.tab);
         } catch (error) {
@@ -139,6 +141,8 @@ export async function marriottRateLanding(b: MarriottBrowser, property: RateProp
             }
             // Back to cash in its own page step (a fresh page load): live 2026-10-20 the switch inside the
             // landing's page step ran out of time on 4 of 11 hotels (the reloaded list not yet rendered).
+            // The step starts once the paced switch may load.
+            await b.paceReady();
             const stepEnd = Math.min(options.deadline ?? end, Date.now() + pageStepMs);
             b.stepEnd = stepEnd;
             return await marriottCashAfterPoints(b, {tab: reached.tab, document}, q, property, stepEnd, reached, seen, options.deadline);
@@ -172,7 +176,7 @@ async function cashRoomStep(b: MarriottBrowser, at: Landing, end: number, reache
         let taxes = false;
         if (v2) {
             // "Show with taxes and fees" once per room page, proven by the page, before any rate is read.
-            const shown = await showTaxes(b, at.tab, document, Math.min(end - roomReadReserveMs, Date.now() + 5000));
+            const shown = await showTaxes(b, at.tab, document, Math.min(end - roomReadReserveMs, Date.now() + 5000 + b.paceLeft()));
             if (shown.stage === 'expired') { reached.expired = true; return unverifiedMarriottRates('foreign-landing'); }
             document = shown.document; taxes = shown.checked;
             if (!taxes) await roomStepSample(b, document, 'taxes-' + shown.stage, seen);
@@ -330,7 +334,9 @@ async function stable<T>(b: MarriottBrowser, until: number, read: () => Promise<
     }
     return null;
 }
-const click = async (b: MarriottBrowser, document: DocumentHandle, node: NodeHandle) => {
+/** `paced`: the click requests a page load from the server (View Rates, the taxes toggle): it waits out the page gap first. */
+const click = async (b: MarriottBrowser, document: DocumentHandle, node: NodeHandle, paced = false) => {
+    if (paced) await b.load();
     try { await b.call('dom.click', {document, node, actionId: actionId()}); return 'clicked' as const; }
     catch (error) { quiet(error); if (error instanceof ConnectorError && ['node-replaced', 'stale-handle'].includes(error.code)) return 'replaced' as const; if (error instanceof ConnectorError && error.code === 'effect-unknown') return 'clicked' as const; throw error; }
 };
@@ -368,7 +374,7 @@ export async function marriottRoomRates(b: MarriottBrowser, document: DocumentHa
         const {index, card} = chosen, initial = JSON.stringify(card.rows);
         stage = 'expand';
         const node = await rateButtonNode(b, document, card.firstButton);
-        if (!node || await click(b, document, node) === 'replaced') return stop(node ? 'room-replaced' : 'room-missing');
+        if (!node || await click(b, document, node, true) === 'replaced') return stop(node ? 'room-replaced' : 'room-missing');
         let expanded = await settleCard(b, document, hotel, index, card.name, end, rows => JSON.stringify(rows) !== initial && rows.includes('Hide Rates'));
         if (expanded === 'room-replaced') return stop('room-replaced');
         if (expanded.change === 'changed' && !fees(expanded.card.rows)) {
@@ -376,13 +382,13 @@ export async function marriottRoomRates(b: MarriottBrowser, document: DocumentHa
             const taxes = (await roomControls(b, document)).taxes;
             const taxesNode = taxes === null || taxes === 'ambiguous' ? null : await boxNode(b, document, taxes);
             if (!taxesNode) return stop('controls-unverified');
-            if (await click(b, document, taxesNode) === 'replaced') return stop('tax-toggle-unverified');
+            if (await click(b, document, taxesNode, true) === 'replaced') return stop('tax-toggle-unverified');
             const before = JSON.stringify(expanded.card.rows);
             let shown = await settleCard(b, document, hotel, index, card.name, end, rows => JSON.stringify(rows) !== before && (fees(rows) || rows.includes('View Rates')));
             if (shown !== 'room-replaced' && shown.change === 'changed' && !fees(shown.card.rows)) {
                 // The toggle collapsed the card: reopen it once.
                 const again = await rateButtonNode(b, document, card.firstButton);
-                if (!again || await click(b, document, again) === 'replaced') return stop('room-replaced');
+                if (!again || await click(b, document, again, true) === 'replaced') return stop('room-replaced');
                 shown = await settleCard(b, document, hotel, index, card.name, end, rows => fees(rows) && rows.includes('Hide Rates'));
             }
             if (shown === 'room-replaced') return stop('room-replaced');
@@ -614,16 +620,16 @@ async function readEveryCard(b: MarriottBrowser, document: DocumentHandle, end: 
         const limit = Math.max(...closed.map(card => card.firstButton)) + 1;
         let nodes = (await b.call('dom.read', {document, selector: cardButtons, fields: ['text', 'node'], limit, maxTextPerRow: 40})).rows;
         for (const card of closed) {
-            if (Date.now() + 4000 > end) break;
+            if (Date.now() + 4000 + b.paceLeft() > end) break;
             progress.tried.add(card.name!);
             let row = nodes[card.firstButton];
             if (!row?.node || clean(row.text) !== 'View Rates') continue;
-            let outcome = await click(b, document, row.node as NodeHandle);
+            let outcome = await click(b, document, row.node as NodeHandle, true);
             if (outcome === 'replaced') {
                 // The previous click re-rendered the list: its handles once more, then this card's button.
                 nodes = (await b.call('dom.read', {document, selector: cardButtons, fields: ['text', 'node'], limit, maxTextPerRow: 40})).rows;
                 row = nodes[card.firstButton];
-                outcome = row?.node && clean(row.text) === 'View Rates' ? await click(b, document, row.node as NodeHandle) : 'replaced';
+                outcome = row?.node && clean(row.text) === 'View Rates' ? await click(b, document, row.node as NodeHandle, true) : 'replaced';
             }
             if (outcome === 'clicked') clicked.add(card.name!);
             await b.pause(Math.min(300, Math.max(1, end - Date.now())));
@@ -640,11 +646,11 @@ async function readEveryCard(b: MarriottBrowser, document: DocumentHandle, end: 
     }
     // One card open at a time: each collapsed card opened again on its own and read.
     for (const name of settledRead.collapsed) {
-        if (Date.now() + 4000 > end || progress.reads.get(name)?.change === 'changed') continue;
+        if (Date.now() + 4000 + b.paceLeft() > end || progress.reads.get(name)?.change === 'changed') continue;
         const card = (await readCardsV2(b, document)).cards.find(value => value.name === name);
         if (!card || card.button !== 'View Rates') continue;
         const node = await nodeAt(b, document, cardButtons, card.firstButton, row => clean(row.text) === 'View Rates');
-        if (!node || await click(b, document, node) === 'replaced') continue;
+        if (!node || await click(b, document, node, true) === 'replaced') continue;
         await settleOpened(b, document, new Set([name]), new Set([name]), progress, Math.min(end - 1000, Date.now() + 5000));
     }
     return done();

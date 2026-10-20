@@ -103,6 +103,8 @@ export async function showTaxes(b: MarriottBrowser, tab: TabHandle, start: Docum
     if (first.checked) return done('checked', 'attribute');
     const before = await snapshot(b, document);
     const node = await nodeOf(b, document, taxBox, 0, () => true, ['data-testid']);
+    // The toggle reloads the prices: a paced page load.
+    await b.load();
     if (!node || !await press(b, document, node)) return done('click-unverified');
     const end = Math.min(until, Date.now() + 5000);
     let previous: string | null = null;
@@ -220,6 +222,9 @@ export async function switchRoomMode(b: MarriottBrowser, tab: TabHandle, start: 
     // Edit opens the header form (or it is already the form's own button).
     const before = await visibleButtons();
     const edit = before.findIndex(row => row.visible !== false && row.tag === 'button' && clean(row.text) === 'Edit');
+    // The switch (Edit, the checkbox, Update) is one paced page load: the gap is waited out before its
+    // first action and counted again from its submit.
+    await b.load();
     if (edit >= 0) {
         const node = await nodeOf(b, document, 'button, [role="button"], [role="link"], input[type="submit"]', edit, row => clean(row.text) === 'Edit', ['class']);
         if (!node || !await press(b, document, node)) return fail('points-actuation-unverified', 'edit-click');
@@ -255,6 +260,7 @@ export async function switchRoomMode(b: MarriottBrowser, tab: TabHandle, start: 
             const label = clean(rows[index]!.text) || attr(rows[index]!, 'value') || '';
             const node = await nodeOf(b, document, 'button, [role="button"], [role="link"], input[type="submit"]', index, row => (clean(row.text) || attr(row, 'value') || '') === label, ['value']);
             if (!node || !await press(b, document, node)) return fail('points-actuation-unverified', 'submit-click');
+            b.stamp();
             submitted = true;
         }
     } catch (error) { if (unwinds(error) || !replaced(error)) throw error; submitted = true; }

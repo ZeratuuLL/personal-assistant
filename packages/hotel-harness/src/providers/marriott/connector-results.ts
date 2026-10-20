@@ -230,7 +230,7 @@ async function readPageOne(b: MarriottBrowser, tab: TabHandle, document: Documen
                 // the requested stay; the new document's own URL must verify the stay, then page 1
                 // is read from the start without a further reload.
                 const href = o.reload, old = document;
-                const reloaded = href && inPlaceRefusal(error) ? await reloadResultsOnce(() => b.call('tab.navigate', {tab, route: 'marriott.search', href, actionId: actionId()}),
+                const reloaded = href && inPlaceRefusal(error) ? await reloadResultsOnce(async () => { await b.load(); return b.call('tab.navigate', {tab, route: 'marriott.search', href, actionId: actionId()}); },
                     windowMs => adoptReplacement(b, tab, old, q, o.label, Math.min(deadline, Date.now() + windowMs)), deadline - Date.now()) : null;
                 if (href) traceMarriott({step: 'shell-wait', outcome: reloaded ? 'reload' : 'reload-refused', ms: Date.now() - began});
                 if (!reloaded) throw error;
@@ -310,6 +310,8 @@ async function paginate(b: MarriottBrowser, tab: TabHandle, document: DocumentHa
     const pages = [page];
     let current = document, stop: 'time-budget' | 'site-changed' = 'time-budget';
     while (pages.at(-1)!.coverage.catalog.stopReason !== 'completed' && (o.stopAtPage === undefined || pages.at(-1)!.pagination.page < o.stopAtPage)) {
+        // Next loads a page (paced): the step starts once it may.
+        await b.paceReady();
         const previous = pages.at(-1)!, number = previous.pagination.page + 1, began = Date.now();
         b.stepEnd = Math.min(deadline, began + pageStepMs);
         let polls = 0, unmet = 'none';
@@ -323,6 +325,7 @@ async function paginate(b: MarriottBrowser, tab: TabHandle, document: DocumentHa
         try { next = await nextControl(b, current); }
         catch (error) { if (!(error instanceof ConnectorError) || !['document-changed', 'stale-handle', 'unauthorized-origin'].includes(error.code)) throw error; next = null; }
         if (!next) { stop = 'site-changed'; unmet = 'next-control'; step('no-next'); break; }
+        await b.load();
         try { await b.call('dom.click', {document: current, node: next, actionId: actionId()}); }
         catch (error) { if (!(error instanceof ConnectorError) || !scrollRefusals.includes(error.code)) throw error; stop = 'site-changed'; unmet = 'next-click-refused'; step('no-next'); break; }
         const until = Math.min(deadline - 8500, Date.now() + b.timing.navigationMs);
