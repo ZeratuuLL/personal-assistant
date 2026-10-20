@@ -5,8 +5,9 @@ import {ConnectorError as WireError} from '../../browser-extension/src/hotel/con
 import {observedRoute} from '../../browser-extension/src/hotel/connector/url-policy.js';
 import type {HotelQuery, HotelResult} from '../src/types.js';
 import {validateHotelResult} from '../src/search.js';
-import {searchMarriottThroughConnector} from '../src/providers/marriott/connector-search.js';
-import {MarriottBrowser, MarriottBudgetStop, marriottCommandBudget, marriottCompletionRecords, marriottDetailTabs, marriottTiming, type DocumentHandle, type TabHandle} from '../src/providers/marriott/connector-browser.js';
+import {marriottHotelCommandReserve, readMarriottConnectorPrices, searchMarriottThroughConnector} from '../src/providers/marriott/connector-search.js';
+import {MarriottBrowser, MarriottBudgetStop, marriottCommandBudget, marriottCompletionRecords, marriottDetailEstimateMs, marriottDetailTabs, marriottHotelGapMs, marriottPageGapMs, marriottTiming, type DocumentHandle, type TabHandle} from '../src/providers/marriott/connector-browser.js';
+import {bounds as contractBounds} from '../../browser-extension/src/hotel/connector/contract.js';
 import {LocalHotelOperation} from '../src/connector/operation.js';
 import {HotelError} from '../src/errors.js';
 import {marriottRoomRates} from '../src/providers/marriott/connector-rooms.js';
@@ -430,4 +431,73 @@ test('a ceiling reached before verified cash with an unconfirmed close reports c
         };
     }}), (error: unknown) => error instanceof HotelError && error.code === 'HOTEL_CLEANUP_FAILED');
     assert.ok(failed);
+});
+
+// Pacing and operation rotation (live 2026-10-20: Marriott's edge "Access Denied" after about 24 page loads).
+const cashOnly: HotelQuery = {...q, payments: ['cash']};
+/** Dispatch times of the given methods (the fake browser's own clock). */
+function stamps(site: FakeMarriottSite) {
+    const at: {method: Method; route?: string; time: number}[] = [];
+    const dispatch = site.dispatch.bind(site);
+    site.dispatch = async (method: Method, params: any) => { at.push({method, route: params?.route, time: Date.now()}); return dispatch(method, params); };
+    return at;
+}
+test('production pacing fits all 20 in-range hotels in the detail budgets and the 30 min command', () => {
+    assert.deepEqual([marriottPageGapMs, marriottHotelGapMs, marriottTiming.pageGapMs, marriottTiming.hotelGapMs], [4000, 8000, 4000, 8000]);
+    const twenty = marriottDetailEstimateMs(20, true);
+    assert.ok(twenty < marriottTiming.ratesBudgetMs && marriottTiming.ratesBudgetMs < marriottTiming.rewardBudgetMs, String(twenty));
+    assert.ok(marriottTiming.rewardBudgetMs + marriottTiming.cashBudgetMs <= contractBounds.operationDefaultMs, 'detail, results and proofs within the command deadline');
+    assert.equal(marriottDetailEstimateMs(20, true, fastTiming), 0, 'unpaced timings estimate nothing');
+});
+test('paced search: every page load keeps the page gap, hotels the hotel gap, reads are not paced, and the duration is announced', async t => {
+    const paced = {...roomyTiming, pageGapMs: 150, hotelGapMs: 400};
+    const loads: number[] = [], load = MarriottBrowser.prototype.load;
+    MarriottBrowser.prototype.load = async function (this: MarriottBrowser) { await load.call(this); loads.push(Date.now()); };
+    t.after(() => { MarriottBrowser.prototype.load = load; });
+    const f = await marriottEngineFixture(t, testPages(smallSite())), at = stamps(f.site), op = await f.open(), lines: string[] = [];
+    let evidence;
+    try { evidence = await readMarriottConnectorPrices(op, cashOnly, {brand: 'Courtyard'}, {timing: paced, notice: line => lines.push(line)}); }
+    finally { await op.close(); }
+    assert.equal(evidence.hotels.length, 3);
+    for (const hotel of evidence.hotels) assert.ok(hotel.offers.some(offer => offer.cash?.total !== undefined), hotel.name);
+    // Every navigation and server-requesting click (tab.create, results Next, View Rates, taxes) is one paced load.
+    const effects = at.filter(call => call.method === 'tab.create' || call.method === 'dom.click' || call.method === 'tab.navigate' || call.method === 'url.navigate');
+    assert.equal(effects.length, loads.length);
+    for (let i = 1; i < loads.length; i++) assert.ok(loads[i]! - loads[i - 1]! >= 148, `load ${i}: ${loads[i]! - loads[i - 1]!} ms`);
+    // One detail tab at a time, each hotel after the hotel gap.
+    const details = at.filter(call => call.method === 'tab.create' && call.route === undefined).map(call => call.time);
+    assert.equal(details.length, 3);
+    for (let i = 1; i < details.length; i++) assert.ok(details[i]! - details[i - 1]! >= 400, `hotel ${i}: ${details[i]! - details[i - 1]!} ms`);
+    // Reads run at their own polling pace, well inside one page gap.
+    const reads = at.filter(call => call.method === 'dom.read').map(call => call.time);
+    assert.ok(reads.some((time, i) => i > 0 && time - reads[i - 1]! < 100));
+    assert.deepEqual(lines, ["Marriott detail is paced to avoid Marriott's bot block; about 1 min for 3 hotel(s)."]);
+});
+test('near the command ceiling the remaining hotels continue in a new connector operation', async t => {
+    const f = await marriottEngineFixture(t, testPages(smallSite())), at = stamps(f.site);
+    const first = await f.open(), ops = [first];
+    let near = false;
+    // After the first hotel's detail the first operation's count stands just inside the hotel reserve.
+    Object.defineProperty(first, 'commands', {configurable: true, get: () => counted.call(first) + (near ? marriottCommandBudget.ceiling - marriottHotelCommandReserve - counted.call(first) : 0)});
+    const dispatch = f.site.dispatch.bind(f.site);
+    f.site.dispatch = async (method: Method, params: any) => {
+        const value = await dispatch(method, params);
+        if (method === 'tab.close' && [...f.site.tabs.values()].find(tab => tab.handle.id === params.tab.id)?.history.some(href => href.includes('/reservation/rateListMenu.mi'))) near = true;
+        return value;
+    };
+    let closedBeforeOpen = false;
+    const reopen = async () => { const previous = ops.at(-1)!; await previous.close(); closedBeforeOpen = [...f.site.tabs.values()].every(tab => tab.closed); const next = await f.open(); ops.push(next); return next; };
+    let evidence;
+    try { evidence = await readMarriottConnectorPrices(first, cashOnly, {brand: 'Courtyard'}, {timing: roomyTiming, rotation: {reopen}}); }
+    finally { await ops.at(-1)!.close(); }
+    // One rotation: hotel 1 in the first operation, hotels 2 and 3 in the second, all with room totals.
+    assert.equal(ops.length, 2);
+    assert.ok(closedBeforeOpen, 'the results tab was closed before the operation ended');
+    assert.equal(evidence.scan!.attempts.attempted, 3);
+    assert.equal(evidence.scan!.attempts.stopReason, 'completed');
+    for (const hotel of evidence.hotels) assert.ok(hotel.offers.some(offer => offer.cash?.total !== undefined), hotel.name);
+    // The remaining card links open in new tabs; the results list is not reloaded.
+    assert.equal(at.filter(call => call.method === 'tab.create' && call.route === 'marriott.search').length, 1);
+    assert.equal(at.filter(call => call.method === 'tab.create' && call.route === undefined).length, 3);
+    assert.ok([...f.site.tabs.values()].every(tab => tab.closed));
 });

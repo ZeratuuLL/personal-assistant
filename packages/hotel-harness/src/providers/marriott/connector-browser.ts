@@ -20,13 +20,44 @@ export interface MarriottTiming {
     hintPollMs: number; shortShellMs: number; ordinaryShellMs: number;
     expandMs: number; suggestionMs: number; navigationMs: number;
     cashBudgetMs: number; ratesBudgetMs: number; rewardBudgetMs: number;
+    /** Search pacing (`MarriottPacer`); absent is unpaced (test timings). */
+    pageGapMs?: number; hotelGapMs?: number;
 }
+/** Live 2026-10-20 Marriott's edge answered "Access Denied" (title/h1, "Reference #…") on hotel 7–8,
+ * after about 24 page loads in one run plus several runs before it. Search page loads are therefore
+ * paced: at least `marriottPageGapMs` between the starts of two of them (a tab create or navigation,
+ * Find Hotels, results Next, and the room page's View Rates, taxes toggle and points Edit/Update), and
+ * `marriottHotelGapMs` between two hotels' details. Reads (dom.read, tab.state) are not paced. */
+export const marriottPageGapMs = 4000;
+export const marriottHotelGapMs = 8000;
+/** The detail phase's absolute ends from the search start: all 20 in-range hotels at the paced rate
+ * (`marriottDetailEstimateMs`), inside the command's 30 min deadline (bounds.operationDefaultMs) with
+ * the results read before and the final account proof after. */
+export const marriottRatesBudgetMs = 25.5 * 60000;
+export const marriottRewardBudgetMs = 26.5 * 60000;
 export const marriottTiming: MarriottTiming = {
     pollMs: 250, settleMs: 12000, accountGapMs: 3000, prepareMs: 12000,
     hintPollMs: 1000, shortShellMs: pageStepMs, ordinaryShellMs: 30000,
     expandMs: 8000, suggestionMs: 10000, navigationMs: 8000,
-    cashBudgetMs: 180000, ratesBudgetMs: 240000, rewardBudgetMs: 300000,
+    cashBudgetMs: 180000, ratesBudgetMs: marriottRatesBudgetMs, rewardBudgetMs: marriottRewardBudgetMs,
+    pageGapMs: marriottPageGapMs, hotelGapMs: marriottHotelGapMs,
 };
+/** Paced page loads per hotel, for the duration estimate only: the card link, taxes, one mode switch
+ * and about five View Rates clicks per mode. */
+const loadsPerHotel = {cash: 7, points: 14} as const;
+/** The expected detail time of `hotels` hotels at `timing`'s pace (0 when unpaced). */
+export function marriottDetailEstimateMs(hotels: number, points: boolean, timing: MarriottTiming = marriottTiming): number {
+    const gap = timing.pageGapMs ?? 0;
+    return gap ? hotels * ((timing.hotelGapMs ?? 0) + loadsPerHotel[points ? 'points' : 'cash'] * gap) : 0;
+}
+/** One search's page-load clock, shared by its browser and every detail fork. */
+export class MarriottPacer {
+    private last = -Infinity;
+    constructor(readonly gapMs: number) {}
+    /** Time until the next page load may start. */
+    left(): number { return Math.max(0, this.last + this.gapMs - Date.now()); }
+    stamp(): void { this.last = Date.now(); }
+}
 
 /** The connector methods a Marriott engine run needs; callers pass these as
  * `requiredMethods` when they open the operation. */
@@ -79,9 +110,23 @@ export class MarriottBrowser {
     /** The end of the current results page step (connector-results.ts), which is not a PageGuard step:
      * each call then gets the time left in it, capped only by the contract's per-method maximum. */
     stepEnd: number | undefined;
-    constructor(readonly op: Operation, readonly timing: MarriottTiming = marriottTiming, private readonly observer?: CallObserver, private readonly ceiling?: number) {}
+    /** The search's page-load pacing (`load`); none for account proofs. */
+    pacer: MarriottPacer | undefined;
+    /** `op` is replaced only by a search's operation rotation (connector-search.ts), between hotels. */
+    constructor(public op: Operation, readonly timing: MarriottTiming = marriottTiming, private readonly observer?: CallObserver, private readonly ceiling?: number) {}
     /** The same operation, budget and tracing with its own `stepEnd`: one per concurrent property detail. */
-    fork(): MarriottBrowser { const fork = new MarriottBrowser(this.op, this.timing, this.observer, this.ceiling); fork.traced = this.traced; return fork; }
+    fork(): MarriottBrowser { const fork = new MarriottBrowser(this.op, this.timing, this.observer, this.ceiling); fork.traced = this.traced; fork.pacer = this.pacer; return fork; }
+    /** Time until the next paced page load may start (0 unpaced). */
+    paceLeft(): number { return this.pacer?.left() ?? 0; }
+    /** Waits until a page load may start, without claiming it: a step's window then starts after the wait. */
+    async paceReady(): Promise<void> {
+        const left = this.paceLeft();
+        if (left > 0) { this.op.check(); await sleep(left); this.op.check(); }
+    }
+    /** Before a page load (navigation or a server-requesting click): waits out the gap, then claims it. */
+    async load(): Promise<void> { await this.paceReady(); this.pacer?.stamp(); }
+    /** Marks a page load already started (a later action of the same paced step). */
+    stamp(): void { this.pacer?.stamp(); }
     /** The observer only labels: it can neither suppress nor replace the call, its result or its error.
      * Inside a page step (contract 4b) every call passes that step's shared guard. */
     call<M extends Method>(method: M, params: Params<M>): Promise<Results<M>> {
@@ -120,6 +165,7 @@ export class MarriottBrowser {
     /** `owned` learns the new tab before any wait, so a failed wait still leaves it to cleanup. A
      * read requirement on the created route may continue the document the creation confirmed. */
     async open(route: Params<'tab.create'>['route'], href: string, until: number, requirement: ReadyRequirement = 'complete', owned?: (tab: TabHandle) => void): Promise<{tab: TabHandle; document: DocumentHandle; state: TabState}> {
+        await this.load();
         const created = await this.call('tab.create', {route, href, intentId: randomHex()}), tab = created.tab as TabHandle;
         owned?.(tab);
         const confirmed = requirement !== 'complete' && created.document && created.route === requirement.read && (created.ready === 'interactive' || created.ready === 'complete') ? created.document as DocumentHandle : undefined;
