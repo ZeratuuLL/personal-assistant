@@ -5,6 +5,7 @@ import {HotelError} from '../../errors.js';
 import {randomBytes} from 'node:crypto';
 import {PreparedOutcome, type AccountDriver, type AccountObservation} from '../../connector/recovery.js';
 import {inPage, type PageGuard, type PageKind} from '../../connector/page-budget.js';
+import {markBoundary} from '../../connector/diagnostics.js';
 import type {RetainedReference} from '../../connector/operation.js';
 import {IhgAnchorStore} from './connector-anchor.js';
 import {factOf, identityOf, truncated, type IhgOperation, type Observation} from './connector-observation.js';
@@ -85,9 +86,9 @@ const stopError = (state: IhgInspection): HotelError => {
     return new HotelError(state.state === 'access-denied' ? (stage === 'ihg-human-verification' ? 'VERIFICATION_REQUIRED' : 'ACCESS_DENIED') : state.state === 'network-error' ? 'NETWORK_ERROR' : 'SITE_CHANGED', step);
 };
 
-/** AccountDriver over the registered IHG reads. It keeps one owned account tab. After
- * an authenticated proof `settle` retains that tab as the session anchor (the next
- * operation adopts it). After an extension reload or browser restart the ledger recovers
+/** AccountDriver over the registered IHG reads. It keeps one owned account tab. An account-only
+ * authenticated `settle` retains that tab as the session anchor (the next operation adopts it);
+ * after a search lends the tab, final settlement closes it instead. After an extension reload or browser restart the ledger recovers
  * that anchor only by exact-document proof; otherwise it abandons it and this command
  * creates one fresh tab. A current-epoch anchor the ledger cannot resolve is terminal. A human sign-in is presented on the home route (the human clicks Sign In) and
  * the following proof reads the page again. Every entry point runs inside the caller's page step
@@ -95,6 +96,9 @@ const stopError = (state: IhgInspection): HotelError => {
 export class IhgAccountDriver implements AccountDriver {
     private tab: TabHandle | undefined;
     private authenticated = false;
+    /** A search borrowed this driver's tab. Its final settlement releases the tab instead of
+     * retaining another cross-command anchor; account-only flows never set this flag. */
+    private lent = false;
     private proofs = 0;
     /** A saved credential was just submitted in this tab (observed live: navigating home right
      * away interrupts IHG's sign-in, which then reads signed out). */
@@ -120,35 +124,28 @@ export class IhgAccountDriver implements AccountDriver {
     async settle(op: IhgAccountOperation): Promise<void> {
         const tab = this.tab;
         if (!tab || !this.authenticated) return;
+        if (this.lent) { await this.releaseLent(op, tab); return; }
         this.anchors.write(await op.retain(tab));
     }
-    /** Operation rotation (connector-search.ts). The ledger keeps one IHG anchor and transfers
-     * it only when it is the ended operation's last open tab, so the proved tab is lent to the
-     * search: retained again on the results document at each boundary, adopted by the next
-     * operation, and that operation's handle is the one the final proof uses. */
-    lend(): TabHandle | undefined { return this.authenticated ? this.tab : undefined; }
-    async retainLent(op: IhgAccountOperation, tab: TabHandle): Promise<RetainedReference> {
-        const reference = await op.retain(tab);
-        this.anchors.write(reference);
-        return reference;
+    /** The proved account tab is lent to a search. Once lent, both operation rotation and the
+     * final successful settlement release it with a confirmed tab.close. */
+    lend(): TabHandle | undefined {
+        if (!this.authenticated || !this.tab) return undefined;
+        this.lent = true;
+        return this.tab;
     }
-    /** The next operation's adoption; undefined when the ledger definitively refused it (the
-     * same answers as `acquire`). Uncertain failures throw. */
-    async adoptLent(op: IhgAccountOperation, reference: RetainedReference): Promise<Results<'tab.adopt'> | undefined> {
-        this.tab = undefined;
-        let adopted: Results<'tab.adopt'>;
-        try { adopted = await op.adopt(reference); }
-        catch (error) {
-            if (!(error instanceof ConnectorError) || error.code !== 'retained-resource-unresolved' && error.code !== 'ownership-mismatch') throw error;
-            if (error.code === 'ownership-mismatch') this.anchors.clear();
-            return undefined;
-        }
+    /** Release the presently lent owned tab. The saved anchor remains until tab.close confirms;
+     * a failed close never pretends that either the tab or anchor was released. */
+    async releaseLent(op: IhgAccountOperation, tab: TabHandle): Promise<void> {
+        const cleanupFailure = () => { const error = new ConnectorError('cleanup-unconfirmed'); markBoundary(error, {at: 'cleanup'}); return error; };
+        if (this.tab?.id !== tab.id) throw cleanupFailure();
+        try { await op.call('tab.close', {tab}); }
+        catch { throw cleanupFailure(); }
         this.anchors.clear();
-        this.tab = adopted.tab;
-        return adopted;
+        this.tab = undefined;
     }
-    /** The one tab created after a refused adoption replaces the lent one. */
-    replaceLent(tab: TabHandle): void { this.anchors.clear(); this.tab = tab; }
+    /** A fresh results tab created in the replacement operation becomes the lent proof tab. */
+    replaceLent(tab: TabHandle): void { this.tab = tab; }
     /** Credential preparation (contract 4b): one complete same-branch, same-document paired negative
      * inspection with the full 1,500 ms gap on the home tab, returning the document it proved. Gigya's
      * no-visible-form path needs no visible form. An authenticated inspection is a full fresh proof
