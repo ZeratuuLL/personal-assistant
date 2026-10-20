@@ -261,16 +261,41 @@ test('a second hotel waits on its own document', async () => {
     for (const r of two.op.requests) assert.ok(r.at! >= Math.min(...two.op.log.published!));
     // B3-H: the retry document's own wait is covered by hilton-search-document-lifetime.test.ts.
 });
-test('an absent or invalid rooms configuration fails with a bounded labelled step and no pricing fetch', async () => {
+/** The hotel whose rooms page never published its configuration: unverified, no pricing call. */
+const assertUnconfigured = (prices: {status: string; phase: string; requestCount: number; quotes: unknown[]}) => assert.deepEqual([prices.status, prices.phase, prices.requestCount, prices.quotes.length], ['network-error', 'configuration', 0, 0]);
+test('an absent or invalid rooms configuration leaves only that hotel unverified, bounded and with no pricing fetch', async () => {
     for (const scenario of [{roomsEnvDelayMs: Infinity}, {roomsEnv: "window.__ENV={DX_GRAPHQL_CLIENT_URI:'/graphql/customer',APP_VER:'not a version!'}"}, {roomsEnv: "window.__ENV={DX_GRAPHQL_CLIENT_URI:'https://evil.example/graphql'}"}]) {
-        const op = new FixtureOperation({rows: [{ctyhocn: 'MIABVHX', miles: 2.5}], ...scenario});
         const started = Date.now();
-        const step = await failedStep(op, {pause: (ms: number) => new Promise<void>(r => setTimeout(r, ms)), roomsConfigurationMs: 150});
-        assert.match(step, /^hilton-pricing-hotel-1-reads-\d+-at-rooms-configuration-code-timeout$/);
-        assert.equal(hiltonPricingStep.test(step), true);
+        const {raw, op} = await run({rows: [{ctyhocn: 'MIABVHX', miles: 2.5}], ...scenario}, request(), {pause: (ms: number) => new Promise<void>(r => setTimeout(r, ms)), roomsConfigurationMs: 150});
+        assert.equal(raw.status, 'partial');
+        assertUnconfigured(raw.hotels[0]!.prices);
+        assert.deepEqual(raw.scan.attempts, {attempted: 1, noVerifiedPrice: 0, failed: 1, stopReason: 'completed'});
+        assert.equal(priceResultMatchesRequest(raw, request()), true);
+        assert.match(hiltonResult(query, raw, {}).hotels[0]!.roomsError!, /rooms page not ready/);
         assert.ok(Date.now() - started < 5000, 'bounded');
         assert.equal(op.requests.length, 0, 'no pricing fetch');
     }
+});
+test('live (e364763): a rooms page that never configures fails only its hotel; the scan prices the others', async () => {
+    const {raw, op} = await run({rows: [{ctyhocn: 'MIABVHX', miles: 2.5}, {ctyhocn: 'MIAUNKX', miles: 3}, {ctyhocn: 'LION-HF', miles: 6}], roomsEnvDelayMs: (i: number) => i === 2 ? Infinity : 0}, request(), {pause: quick, roomsConfigurationMs: 150});
+    assert.equal(raw.status, 'partial');
+    assert.deepEqual(raw.hotels.map(h => [h.code, h.prices.status]), [['MIABVHX', 'complete'], ['MIAUNKX', 'network-error'], ['LION-HF', 'complete']]);
+    assert.deepEqual(raw.scan.attempts, {attempted: 3, noVerifiedPrice: 0, failed: 1, stopReason: 'completed'});
+    assert.equal(op.requests.filter(r => codeOf(r.url) === 'MIAUNKX').length, 0);
+});
+test('live (e364763): a configuration read that misses its reply bound is retried inside the window', async () => {
+    const op = new FixtureOperation({rows: [{ctyhocn: 'MIABVHX', miles: 2.5}]}), real = op.call.bind(op);
+    let missed = 0;
+    (op as any).call = async (method: string, params: any, options: any) => {
+        if (method === 'sdk.read' && params.operation === 'hilton.configuration' && op.calls.some(c => c.method === 'tab.navigate' || c.method === 'tab.create' && c.params.route === 'hilton.rooms') && missed++ === 0) throw new ConnectorError('timeout');
+        return real(method as any, params, options);
+    };
+    try {
+        const raw = await searchHiltonPrices(op, request(), {pause: quick});
+        assert.equal(missed > 1, true);
+        assert.equal(raw.status, 'complete');
+        assert.equal(raw.hotels[0]!.prices.quotes.length, 2);
+    } finally { op.close(); }
 });
 test('cancellation, replacement and a late reply during the rooms configuration wait fail without a pricing fetch', async () => {
     // cancellation
@@ -300,8 +325,8 @@ test('cancellation, replacement and a late reply during the rooms configuration 
         if (method === 'sdk.read' && params.operation === 'hilton.configuration' && late.calls.some(c => c.method === 'tab.navigate')) spend(16000);
         return value;
     };
-    const lateStep = await withClock(async pause => { spend = ms => { pause(ms); }; return failedStep(late, {pause}); });
-    assert.match(lateStep, /^hilton-pricing-hotel-1-reads-\d+-at-rooms-configuration-code-timeout$/);
+    const lateRaw = await withClock(async pause => { spend = ms => { pause(ms); }; try { return await searchHiltonPrices(late, request(), {pause}); } finally { late.close(); } });
+    assertUnconfigured(lateRaw.hotels[0]!.prices);
     assert.equal(late.requests.length, 0);
 });
 test('every configuration read and pause is clamped to the window and the search deadline', async () => {
@@ -311,8 +336,8 @@ test('every configuration read and pause is clamped to the window and the search
         if (method === 'sdk.read' && params.operation === 'hilton.configuration' && op.calls.some(c => c.method === 'tab.navigate')) { timeouts.push(options?.timeoutMs); spend(2000); }
         return real(method as any, params, options);
     };
-    const step = await withClock(async pause => { spend = ms => { pause(ms); }; return failedStep(op, {pause: async (ms: number) => { pauses.push(ms); await pause(ms); }}); });
-    assert.match(step, /at-rooms-configuration-code-timeout$/);
+    const raw = await withClock(async pause => { spend = ms => { pause(ms); }; try { return await searchHiltonPrices(op, request(), {pause: async (ms: number) => { pauses.push(ms); await pause(ms); }}); } finally { op.close(); } });
+    assertUnconfigured(raw.hotels[0]!.prices);
     assert.ok(timeouts.every(t => Number.isInteger(t) && t >= 1 && t <= 2500), 'clamped SDK calls: ' + timeouts);
     assert.ok(pauses.every(p => p >= 1 && p <= 750));
     assert.ok(timeouts.length <= 8, 'polling stops at the 15 s window: ' + timeouts.length);
