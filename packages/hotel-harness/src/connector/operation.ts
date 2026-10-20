@@ -239,22 +239,15 @@ export class LocalHotelOperation {
         this.issued++; // the one `credentials.submit` the reserved lane sends for this ticket
         this.check();
     }
-    /** End an operation after intentionally retaining its IHG anchor. An unconfirmed reply is
-     * provisional only for the rotation coordinator: the next same-site admission retries the
-     * extension cleanup, and only adoption of this retained resource confirms the handoff. */
-    closeForRetainedHandoff(): Promise<'complete' | 'unconfirmed'> {
-        return this.end(false, true);
-    }
     async close(cancel = false): Promise<void> {
-        await this.end(cancel, false);
+        await this.end(cancel);
     }
-    private async end(cancel: boolean, allowUnconfirmed: boolean): Promise<'complete' | 'unconfirmed'> {
+    private async end(cancel: boolean): Promise<void> {
         // Cleanup uses N1's fixed original reference; never renew the deadline.
         // Cancellation remains possible even when local state has drifted.
         try {
             const result = cancel || this.signal.aborted || this.terminal ? await this.client.cancel(this.referenceValue) : await this.client.finish(this.referenceValue);
-            if (result.cleanup === 'pending' || result.cleanup === 'unconfirmed' && !allowUnconfirmed) throw new ConnectorError('cleanup-unconfirmed');
-            return result.cleanup;
+            if (result.cleanup === 'pending' || result.cleanup === 'unconfirmed') throw new ConnectorError('cleanup-unconfirmed');
         } catch (error) {
             markBoundary(error, {at: 'cleanup'});
             throw error;

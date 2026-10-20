@@ -171,17 +171,18 @@ across process restarts.
 An operation's command records are never refunded before it ends, so an IHG search rotates
 its operation after every 12 offers reads (`providers/ihg/connector-search.ts`), and once
 early for a hotel whose own offers read reported `buffer-exhausted` (retried once there).
-The search uses the proved account tab, because the ledger transfers the one anchor only as
-the ended operation's last open tab. At each boundary the driver retains that tab on the
-results document, `connector-run.ts` ends the operation and opens the next one under the
-original deadline, and the next operation adopts it and re-acquires its results document
-read-only. An initially unconfirmed close remains provisional: same-site admission retries
-the extension's settlement, and only successful adoption of that retained resource confirms
-the handoff. If admission or adoption fails, the receiving operation is closed and cleanup is
-reported as failed; ordinary and non-retained cleanup failures remain terminal. After an already
-confirmed close, only a definitive adoption refusal permits one `tab.create` at the registered
-results URL, under the rule above.
-`HotelRecoveryPolicy.follow` makes the final proof run in the last operation, on its tab.
+Offers reads are sequential, each received capture is released before the next, and the harness
+requests at most 3 MiB for an offers body while the protocol still accepts a 4 MiB projected body.
+At each operation boundary the driver explicitly closes the lent owned results tab, clears its
+saved anchor only after that close confirms, and `connector-run.ts` requires ordinary confirmed
+operation cleanup before opening the next operation. The replacement creates one fresh tab
+directly at the registered results URL and re-acquires its document read-only; destination,
+redirect and catalog requests do not repeat. A second `buffer-exhausted` records only that hotel
+failed and rotates the possibly poisoned operation before a later hotel. A release or operation
+cleanup failure opens no receiver and remains a cleanup failure.
+`HotelRecoveryPolicy.follow` makes the final proof run in the last operation, on its tab. After a
+search has lent the tab, successful final settlement closes it instead of retaining it again;
+account-only flows retain their anchor as before.
 
 Integration points:
 
