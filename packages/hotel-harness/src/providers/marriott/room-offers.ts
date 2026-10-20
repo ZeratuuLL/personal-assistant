@@ -314,8 +314,9 @@ const pointsFigure = '((?:[1-9]\\d{0,2}(?:,\\d{3})+)|(?:[1-9]\\d*))';
 const stayPoints = [new RegExp(`${pointsFigure}\\s?(Points\\s?/\\s?Stay)`, 'i'), new RegExp(`${pointsFigure}\\s?(Total Points)`, 'i'), new RegExp(`${pointsFigure}\\s?(Points Total)`, 'i'), new RegExp(`${pointsFigure}\\s?(Total Per Room)`, 'i')];
 /** One explicit stay figure in points of a rate's offer text, or null (cash part, per-night only, ambiguous). */
 export function marriottOfferStayPoints(text: string): {points: number; label: string} | null {
-    // The card's own destination-fee label is no cash part of the reward rate.
-    const offer = text.replace(/Includes [\d,]+(?:\.\d{2})? USD [A-Za-z ]{1,40} Fee/g, ' ');
+    // The card's own destination-fee label ("Includes 30 USD Destination Fee", live 2026-10-20 points
+    // slides "30 USD daily Destination Fee") is no cash part of the reward rate.
+    const offer = text.replace(/(?:Includes )?[\d,]+(?:\.\d{2})? USD [A-Za-z ]{1,40} Fee\b/g, ' ');
     if (!/points/i.test(offer) || /USD|\$|\bcash\b/i.test(offer)) return null;
     for (const pattern of stayPoints) {
         const all = [...offer.matchAll(new RegExp(pattern.source, 'gi'))];

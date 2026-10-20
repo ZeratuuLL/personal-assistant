@@ -8,7 +8,7 @@ import {randomHex} from '../../../../browser-extension/src/hotel/connector/trans
 import {actionId, MarriottBudgetStop, normalizeText, type DocumentHandle, type MarriottBrowser, type NodeHandle, type TabHandle, type TabState} from './connector-browser.js';
 import {boundedRoomRows} from './connector-rows.js';
 import {marriottCardCancellationPrefix, marriottCardDescriptionPrefix, marriottCardFlexible, marriottCardOfferPrefix, marriottCardRatePrefix, marriottCardSummaryPrefix, marriottCardTaxesChecked, marriottCardTaxesUnverified, marriottOfferStayPoints, marriottPointsCardMode, marriottRoomFeeStatement, marriottRestrictedRateTitle} from './room-offers.js';
-import {rateCancellation, roomMode, roomStepSample, showTaxes, switchRoomMode} from './connector-room-modes.js';
+import {cardText, rateCancellation, roomMode, roomStepSample, showTaxes, switchRoomMode} from './connector-room-modes.js';
 
 /** Room rates over the generic `dom.read` / `dom.click` channel, reached through the search flow:
  * each property's detail opens its results card's own rates link (/search/availabilityCalendar.mi
@@ -46,6 +46,9 @@ export interface RateProperty {name: string; propertyCode: string; amount: numbe
 /** Where a detail got to: its tab (as soon as it exists), its last known document, the verified room
  * page, and whether any landing was Marriott's expired-session page. */
 export interface DetailReach {tab: TabHandle | null; document: DocumentHandle | null; landing: Landing | null; expired: boolean}
+/** `deadline`: the detail's absolute end; a needed switch back to cash gets its own page step within it.
+ * (Points cannot be read first on such a page: the protocol orders the points read after the cash read.) */
+export interface LandingOptions {deadline?: number}
 /** The tab's redirect chain from the card link, by observation: the room page (a rooms document read
  * identically twice) or another registered end page (sign-in, results, home: complete, twice), the
  * expired-session page (at once, even while loading), else the last state when the window ends (the
@@ -70,7 +73,7 @@ async function follow(b: MarriottBrowser, tab: TabHandle, until: number, reached
 }
 /** One new tab on the card's own rates link, its landing followed, then the room step on the room
  * page only. `owned` learns the tab before any wait, so a failed landing still leaves it to cleanup. */
-export async function marriottRateLanding(b: MarriottBrowser, property: RateProperty, q: MarriottPublicQuery, end: number, reached: DetailReach, owned: (tab: TabHandle) => void, seen: Set<string> = new Set()): Promise<MarriottRatesPart> {
+export async function marriottRateLanding(b: MarriottBrowser, property: RateProperty, q: MarriottPublicQuery, end: number, reached: DetailReach, owned: (tab: TabHandle) => void, seen: Set<string> = new Set(), options: LandingOptions = {}): Promise<MarriottRatesPart> {
     try {
         if (!property.link) return unverifiedMarriottRates('link-not-found');
         try {
@@ -89,32 +92,57 @@ export async function marriottRateLanding(b: MarriottBrowser, property: RateProp
         const landing = {pathClass: pathClass(state.route)};
         if (state.route === 'marriott.login') return {status: 'unverified', reason: 'sign-in-landing', landing};
         if (state.route !== 'marriott.rooms') return {status: 'unverified', reason: 'reader-pending', landing};
-        let document = state.document as DocumentHandle;
+        const document = state.document as DocumentHandle;
         // The room list renders seconds after the header (live 2026-10-19): wait for it before any proof or read.
         await roomsRendered(b, document, Math.min(end - roomReadReserveMs, Date.now() + pageStepMs));
-        let proof = await roomStay(b, document, q, property.propertyCode, property.name);
+        const proof = await roomStay(b, document, q, property.propertyCode, property.name);
         if (!proof.stay) return {status: 'unverified', reason: 'header-mismatch', landing};
         const v2 = (await b.call('dom.read', {document, selector: cardV2, fields: ['count']})).total > 0;
         if (proof.points || v2 && await roomMode(b, document) === 'points') {
-            // The site's search context is in points mode (an earlier hotel's points step): back to cash first.
-            const back = v2 ? await switchRoomMode(b, reached.tab, document, 'cash', end - roomReadReserveMs, seen) : null;
-            if (back && 'reason' in back && back.expired) { reached.expired = true; return unverifiedMarriottRates('foreign-landing'); }
-            if (!back || 'reason' in back) return {status: 'unverified', reason: 'points-mode-active', landing};
-            document = back.document;
-            proof = await roomStay(b, document, q, property.propertyCode, property.name);
-            if (!proof.stay) return {status: 'unverified', reason: 'header-mismatch', landing};
+            // The site's search context is in points mode (session-side, an earlier hotel's points step).
+            if (!v2) return {status: 'unverified', reason: 'points-mode-active', landing};
+            // Back to cash in its own page step (a fresh page load): live 2026-10-20 the switch inside the
+            // landing's page step ran out of time on 4 of 11 hotels (the reloaded list not yet rendered).
+            const stepEnd = Math.min(options.deadline ?? end, Date.now() + pageStepMs);
+            b.stepEnd = stepEnd;
+            return await marriottCashAfterPoints(b, {tab: reached.tab, document}, q, property, stepEnd, reached, seen);
         }
+        return await cashRoomStep(b, {tab: reached.tab, document}, end, reached, seen, landing, v2, property.name);
+    } catch (error) {
+        quiet(error);
+        return unverifiedMarriottRates('context-changed');
+    }
+}
+/** The room page in points mode back to the site's cash mode (its own page step `end`), the stay proven
+ * again, then the cash room step. */
+async function marriottCashAfterPoints(b: MarriottBrowser, at: Landing, q: MarriottPublicQuery, property: Pick<RateProperty, 'name' | 'propertyCode'>, end: number, reached: DetailReach, seen: Set<string>): Promise<MarriottRatesPart> {
+    const landing = {pathClass: 'reservation' as const};
+    try {
+        const back = await switchRoomMode(b, at.tab, at.document, 'cash', end - roomReadReserveMs, seen);
+        if ('reason' in back && back.expired) { reached.expired = true; return unverifiedMarriottRates('foreign-landing'); }
+        if ('reason' in back) return {status: 'unverified', reason: 'points-mode-active', landing};
+        if (!(await roomStay(b, back.document, q, property.propertyCode, property.name)).stay) return {status: 'unverified', reason: 'header-mismatch', landing};
+        return await cashRoomStep(b, {tab: at.tab, document: back.document}, end, reached, seen, landing, true, property.name);
+    } catch (error) {
+        quiet(error);
+        return unverifiedMarriottRates('context-changed');
+    }
+}
+/** The cash room step on a proven cash room page: taxes shown (RateCardV2), then the room card read. */
+async function cashRoomStep(b: MarriottBrowser, at: Landing, end: number, reached: DetailReach, seen: Set<string>, landing: {pathClass: typeof marriottRateLandingPaths[number]}, v2: boolean, hotel: string): Promise<MarriottRatesPart> {
+    let document = at.document;
+    try {
         let taxes = false;
         if (v2) {
             // "Show with taxes and fees" once per room page, proven by the page, before any rate is read.
-            const shown = await showTaxes(b, reached.tab, document, Math.min(end - roomReadReserveMs, Date.now() + 5000));
+            const shown = await showTaxes(b, at.tab, document, Math.min(end - roomReadReserveMs, Date.now() + 5000));
             if (shown.stage === 'expired') { reached.expired = true; return unverifiedMarriottRates('foreign-landing'); }
             document = shown.document; taxes = shown.checked;
             if (!taxes) await roomStepSample(b, document, 'taxes-' + shown.stage, seen);
         }
-        reached.landing = {tab: reached.tab, document};
+        reached.landing = {tab: at.tab, document};
         // Live 2026-10-19 layout (RateCardV2 cards), else the 0.3 room cards.
-        const step = v2 ? await marriottRoomCards(b, document, end, taxes, seen) : await marriottRoomRates(b, document, property.name, end);
+        const step = v2 ? await marriottRoomCards(b, document, end, taxes, seen) : await marriottRoomRates(b, document, hotel, end);
         if (step.reason === 'context-changed') return unverifiedMarriottRates('context-changed');
         return {status: 'unverified', reason: step.reason, landing, ...(step.room ? {room: step.room} : {})} as MarriottRatesPart;
     } catch (error) {
@@ -342,10 +370,13 @@ export async function marriottRoomRates(b: MarriottBrowser, document: DocumentHa
  * "N Total Per Room" (in the slide's own text), "Select". Rate titles are headings, so the card is
  * re-acquired by its h3.room-name only. */
 const cardV2 = '[data-testid="RateCardV2"]';
-/** Under the 512-character dom.read selector bound (rate titles: live h4.title-name). */
-const cardParts = [cardV2, `${cardV2} h3.room-name`, `${cardV2} button[data-testid="rate-button"]`, `${cardV2} .price`, `${cardV2} .taxes-label`, `${cardV2} li.rate__slide`, `${cardV2} li h3`, `${cardV2} li h4`, `${cardV2} li .rate-name`, `${cardV2} li .rate-description`, `${cardV2} li a[data-testid="rate-modal"]`].join(', ');
-/** `modal`: the slide's Rate Details link, by its position among all of them (connector-room-modes.ts `rateModalLinks`). */
-interface V2Slide {clone: boolean; text: string; title: string | null; popular: boolean; description: string | null; fee: string | null; audience: string | null; price: string | null; modal: number | null}
+/** Under the 512-character dom.read selector bound (rate titles: live h4.title-name; a rate's own
+ * cancellation line: live 2026-10-20 div.taxes-fees-label "Free cancellation before or on Nov 02, 2026",
+ * the same element class as the d-none "Taxes and all fees included" statement). */
+const cardParts = [cardV2, `${cardV2} h3.room-name`, `${cardV2} button[data-testid="rate-button"]`, `${cardV2} .price`, `${cardV2} .taxes-label`, `${cardV2} li.rate__slide`, `${cardV2} li :is(h3,h4)`, `${cardV2} li .rate-name`, `${cardV2} li .rate-description`, `${cardV2} li .taxes-fees-label`, `${cardV2} li a[data-testid="rate-modal"]`].join(', ');
+/** `modal`: the slide's Rate Details link, by its position among all of them (connector-room-modes.ts `rateModalLinks`).
+ * `policy`: the slide's own visible cancellation line, when it shows one. */
+interface V2Slide {clone: boolean; text: string; title: string | null; popular: boolean; description: string | null; fee: string | null; audience: string | null; price: string | null; modal: number | null; policy: string | null}
 interface V2Card {text: string; name: string | null; names: number; button: string | null; buttons: number; firstButton: number; price: string | null; fee: string | null; slides: V2Slide[]}
 const clean = (text: string | undefined) => (text ?? '').replace(/‌/g, '').replace(/\s+/g, ' ').trim();
 async function readCardsV2(b: MarriottBrowser, document: DocumentHandle): Promise<{cards: V2Card[]; complete: boolean}> {
@@ -357,13 +388,14 @@ async function readCardsV2(b: MarriottBrowser, document: DocumentHandle): Promis
         if (row.tag === 'a' && attr(row, 'data-testid') === 'rate-modal') { if (slide) slide.modal ??= modals; modals++; continue; }
         if (attr(row, 'data-testid') === 'RateCardV2') { cards.push({text, name: null, names: 0, button: null, buttons: 0, firstButton: buttons, price: null, fee: null, slides: []}); continue; }
         if (!card) continue;
-        if (row.tag === 'li') { card.slides.push({clone: /clone/.test(cls), text, title: null, popular: /MOST POPULAR/.test(text), description: null, fee: null, audience: null, price: null, modal: null}); continue; }
+        if (row.tag === 'li') { card.slides.push({clone: /clone/.test(cls), text, title: null, popular: /MOST POPULAR/.test(text), description: null, fee: null, audience: null, price: null, modal: null, policy: null}); continue; }
         if (row.tag === 'h3' && /(?:^|\s)room-name(?:\s|$)/.test(cls)) { card.name ??= text; card.names++; continue; }
         if (row.tag === 'button' && attr(row, 'data-testid') === 'rate-button') { card.button ??= text; card.buttons++; buttons++; continue; }
         const own = slide && slide.text.includes(text) ? slide : null;
         if (/^h[2-5]$/.test(row.tag ?? '') && own) own.title ??= text;
         else if (/(?:^|\s)rate-name(?:\s|$)/.test(cls) && own) own.audience ??= text;
         else if (/(?:^|\s)rate-description(?:\s|$)/.test(cls) && own) own.description ??= text;
+        else if (/(?:^|\s)taxes-fees-label(?:\s|$)/.test(cls)) { if (own && row.visible !== false && /cancel|refund/i.test(text) && !cardText(text)) own.policy ??= text; }
         else if (/(?:^|\s)price(?:\s|$)/.test(cls)) { if (own) own.price ??= text; else card.price ??= text; }
         else if (/taxes-label/.test(cls)) { if (own) own.fee ??= text; else card.fee ??= text; }
     }
@@ -385,19 +417,20 @@ function cardV2Rows(card: V2Card, taxes: string, expanded: boolean, policies: Re
         seen.add(slide.text);
         const slideTotal = totalOf(slide.text);
         if (!slide.title || !slide.audience || !slide.price || !slideTotal || !/Select$/.test(slide.text)) return null;
-        const policy = policies.get(slide.text);
+        const policy = slide.policy ?? policies.get(slide.text);
         const segment = [marriottCardRatePrefix + slide.title, ...slide.popular ? ['Most Popular'] : [], ...slide.description ? [marriottCardDescriptionPrefix + slide.description.slice(0, 220)] : [], ...slide.fee ? [slide.fee] : [], slide.audience, slide.price, slideTotal, ...policy ? [marriottCardCancellationPrefix + policy] : [], 'Select'];
         if (!fits([...rows, ...segment])) break;
         rows.push(...segment);
     }
     return rows.length > head.length ? {rows, omitted: 0} : null;
 }
-/** Each normalized rate's cancellation sentence from its own Rate Details dialog (slide text → sentence),
- * while the step leaves time; a dialog that does not open or close ends the reads (sampled). */
+/** The cancellation sentence (slide text → sentence) of each normalized rate that shows no cancellation
+ * line of its own, from its own Rate Details dialog, while the step leaves time; a dialog that does not
+ * open or close ends the reads (sampled). */
 async function slidePolicies(b: MarriottBrowser, document: DocumentHandle, slides: V2Slide[], end: number, seen: Set<string>, wanted: (slide: V2Slide) => boolean): Promise<Map<string, string>> {
     const policies = new Map<string, string>(), done = new Set<string>();
     for (const slide of slides) {
-        if (slide.clone || done.has(slide.text) || slide.modal === null || !slide.title || !wanted(slide)) continue;
+        if (slide.clone || slide.policy || done.has(slide.text) || slide.modal === null || !slide.title || !wanted(slide)) continue;
         done.add(slide.text);
         if (Date.now() + 3000 > end - 1000) { debugEvent('rates-cancellation', {source: 'marriott', stage: 'no-time'}); break; }
         let read: Awaited<ReturnType<typeof rateCancellation>>;
@@ -468,17 +501,19 @@ function pointsRows(card: V2Card, policies: ReadonlyMap<string, string>): string
         seen.add(slide.text);
         const offer = pointsOffer(slide);
         if (!offer) continue;
-        const policy = policies.get(slide.text);
+        const policy = slide.policy ?? policies.get(slide.text);
         const segment = [marriottCardRatePrefix + slide.title.slice(0, 200), ...slide.popular ? ['Most Popular'] : [], ...slide.description ? [marriottCardDescriptionPrefix + slide.description.slice(0, 220)] : [], marriottCardOfferPrefix + offer, ...policy ? [marriottCardCancellationPrefix + policy] : [], 'Select'];
         if (!fits([...rows, ...segment])) break;
         rows.push(...segment);
     }
     return rows.at(-1) === 'Select' ? rows : null;
 }
-/** A rate's own text after its title, badge and description, without the trailing "Select". */
+/** A rate's own text after its title, badge, description, cancellation line and fee label (live
+ * 2026-10-20 points slides: "30 USD daily Destination Fee", a hotel fee, not a cash part of the reward),
+ * without the trailing "Select". */
 const pointsOffer = (slide: V2Slide) => {
     let text = slide.text.replace(/Select$/, '');
-    for (const part of [slide.title, slide.popular ? 'MOST POPULAR' : null, slide.description]) if (part) text = text.replace(part, ' ');
+    for (const part of [slide.title, slide.popular ? 'MOST POPULAR' : null, slide.description, slide.policy, slide.fee]) if (part) text = text.replace(part, ' ');
     return clean(text).slice(0, 220) || null;
 };
 const pointsWanted = (slide: V2Slide) => marriottCardFlexible(slide.title ?? '', slide.description ?? '') && !marriottRestrictedRateTitle(slide.text) && marriottOfferStayPoints(pointsOffer(slide) ?? '') !== null;

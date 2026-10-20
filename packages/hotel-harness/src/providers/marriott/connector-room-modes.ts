@@ -11,9 +11,11 @@ import {errorClass} from './search-trace.js';
  *    property, so after the click the state is proven by the page itself: the input's own attributes
  *    when the re-render (or a reload) reflects them, else an all-fees statement appearing in the rate
  *    list, else every changed card total rising (taxes and fees added). The proof used is traced.
- *  - each rate's "Rate Details": a[data-testid="rate-modal"] (aria-label "Rate Details", role button)
- *    inside its li.rate__slide; its dialog (not sampled yet) is read for the cancellation sentence and
- *    closed again.
+ *  - each rate's cancellation line: live 2026-10-20 most rates show it in the slide itself
+ *    (div.taxes-fees-label "Free cancellation before or on Nov 02, 2026", read by connector-rooms.ts);
+ *    only a rate without one opens its "Rate Details" (a[data-testid="rate-modal"] inside its
+ *    li.rate__slide), whose own dialog (not sampled yet; candidates are book-CustomModal / role=dialog)
+ *    is read for the cancellation sentence and closed again.
  *  - the header's "Use Points/Awards": input[name="useRewardsPoints"] (label[for]) beside an "Edit"
  *    button (button.new-edit-button, role=link). The points flow is not sampled yet: Edit, the
  *    checkbox, then the opened form's Update/Search button; every stage leaves a value-free sample of
@@ -53,14 +55,19 @@ export async function roomStepSample(b: MarriottBrowser, document: DocumentHandl
     seen.add(label);
     const sample: Record<string, unknown> = {label};
     const compact = (rows: Row[]) => rows.filter(row => row.visible !== false).map(row => ({...row.tag ? {tag: row.tag} : {}, ...row.text ? {text: row.text} : {}, ...row.attributes?.length ? {attributes: Object.fromEntries(row.attributes.map(a => [a.name, a.value]))} : {}}));
-    const read = async (key: string, selector: string, attributeNames: string[], maxTextPerRow: number, limit: number) => {
-        try { const r = await b.call('dom.read', {document, selector, fields: ['text', 'tag', 'attributes'], attributeNames, limit, maxTextPerRow}); sample[key] = {total: r.total, rows: compact(r.rows).slice(0, 80)}; }
+    const read = async (key: string, selector: string, attributeNames: string[], maxTextPerRow: number, limit: number, pageText = false) => {
+        try {
+            const r = await b.call('dom.read', {document, selector, fields: ['text', 'tag', 'attributes'], attributeNames, limit, maxTextPerRow});
+            // Dialog candidates: page wrappers' and cards' text is replaced by a marker (the dialog's own text stays).
+            const rows = pageText ? r.rows : r.rows.map(row => row.text && cardText(clean(row.text)) ? {...row, text: '[card or page text]'} : row);
+            sample[key] = {total: r.total, rows: compact(rows).slice(0, 120)};
+        }
         catch (error) { if (unwinds(error)) throw error; sample[key] = 'error-' + errorClass(error); }
     };
     try {
-        await read('controls', 'button, a[role="button"], a[role="link"], [role="button"], input, select, label', ['id', 'name', 'type', 'class', 'data-testid', 'aria-label', 'role', 'checked', 'aria-checked', 'for', 'disabled', 'value'], 100, 200);
-        await read('dialogs', '[role="dialog"], [aria-modal="true"], [class*="modal" i]', ['class', 'role', 'aria-modal', 'data-testid', 'aria-label'], 1500, 20);
-        await read('prices', `${cardV2} .price, ${cardV2} .taxes-label, ${cardV2} li.rate__slide, [class*="point" i]`, ['class', 'data-testid'], 300, 40);
+        await read('controls', 'button, a[role="button"], a[role="link"], [role="button"], input, select, label', ['id', 'name', 'type', 'class', 'data-testid', 'aria-label', 'role', 'checked', 'aria-checked', 'for', 'disabled', 'value'], 100, 200, true);
+        await read('dialogs', '[role="dialog"], [aria-modal="true"], [data-testid="book-CustomModal"], [data-testid="book-CustomModal"] *, [class*="modal" i]', ['class', 'role', 'aria-modal', 'data-testid', 'aria-label'], 1500, 120, false);
+        await read('prices', `${cardV2} .price, ${cardV2} .taxes-label, ${cardV2} li.rate__slide, [class*="point" i]`, ['class', 'data-testid'], 300, 40, true);
     } catch (error) { if (unwinds(error)) throw error; }
     debugEvent('room-step', {source: 'marriott', sample} as never);
 }
@@ -123,38 +130,49 @@ export async function showTaxes(b: MarriottBrowser, tab: TabHandle, start: Docum
 
 // ---- Rate Details (cancellation) ----
 export const rateModalLinks = `${cardV2} li a[data-testid="rate-modal"]`;
-const dialogs = '[role="dialog"], [aria-modal="true"], [class*="modal" i]';
+/** Dialog candidates. Live 2026-10-20 the `[class*="modal"]` match also hits page wrappers (their text is
+ * the whole room page, cards included) and the page keeps a "Room selected!" flyout (role=dialog) open,
+ * so a rate's dialog is only a visible candidate that appeared after the click and holds no room-card
+ * text (`cardText`). Card or page text is never a policy. */
+const dialogs = '[role="dialog"], [aria-modal="true"], [data-testid="book-CustomModal"], [class*="modal" i]';
 const dialogCloses = '[role="dialog"] button, [role="dialog"] [role="button"], [aria-modal="true"] button, [aria-modal="true"] [role="button"], [class*="modal" i] button, [class*="modal" i] [role="button"]';
 const terms = /no charge|free of charge|free cancellation|without (?:a |any )?(?:charge|penalty|fee)|non-?refundable|no refund/i;
+/** Room-card or page text: never a rate's own dialog. */
+export const cardText = (text: string) => /Total Per Room|Avg \/ Night|Points \/ Stay|Hide Rates|View Rates|Select a Room and Rate|Show with taxes and fees/i.test(text);
 /** The sentence of a dialog text that states the cancellation terms (≤ 226 characters), or null. */
 export function cancellationSentence(text: string): string | null {
     const sentences = clean(text).split(/(?<=[.!?])\s+/).filter(s => /cancel|refund/i.test(s));
     const best = sentences.find(s => terms.test(s)) ?? sentences[0];
     return best ? best.slice(0, 226).trim() : null;
 }
-const dialogParts = '[role="dialog"] *, [aria-modal="true"] *, [class*="modal" i] *';
-/** The open dialog's cancellation text: its shortest visible element stating the terms (so headings
- * such as "Cancellation Policy" stay out), else the whole visible dialog text; null when none is open. */
-async function openDialog(b: MarriottBrowser, document: DocumentHandle): Promise<string | null> {
-    const read = await b.call('dom.read', {document, selector: dialogs, fields: ['text', 'tag'], limit: 20, maxTextPerRow: 2000});
-    const whole = read.rows.find(row => row.visible !== false && /cancel|refund/i.test(row.text ?? ''))?.text;
-    if (!whole) return null;
-    const parts = (await b.call('dom.read', {document, selector: dialogParts, fields: ['text', 'tag'], limit: 200, maxTextPerRow: 600})).rows
-        .filter(row => row.visible !== false && !['script', 'style'].includes(row.tag ?? '')).map(row => clean(row.text)).filter(text => text.length >= 20 && cancellationSentence(text) !== null && terms.test(text));
-    return parts.sort((a, b2) => a.length - b2.length)[0] ?? whole;
+/** The visible dialog-candidate texts that could be a rate's own dialog (no card or page text). */
+async function dialogTexts(b: MarriottBrowser, document: DocumentHandle): Promise<string[]> {
+    const read = await b.call('dom.read', {document, selector: dialogs, fields: ['text', 'tag'], limit: 80, maxTextPerRow: 2000});
+    return read.rows.filter(row => row.visible !== false).map(row => clean(row.text)).filter(text => text.length > 0 && text.length < 2000 && !cardText(text));
+}
+/** The rate's dialog opened since `before`: its own cancellation text (the shortest of its visible
+ * elements stating the terms, so headings stay out, else the dialog text), or null when none is open. */
+async function openDialog(b: MarriottBrowser, document: DocumentHandle, before: ReadonlySet<string>): Promise<{dialog: string; text: string} | null> {
+    const dialog = (await dialogTexts(b, document)).filter(text => !before.has(text) && /cancel|refund/i.test(text)).sort((a, b2) => b2.length - a.length)[0];
+    if (!dialog) return null;
+    const parts = (await b.call('dom.read', {document, selector: dialogs.split(', ').map(d => d + ' *').join(', '), fields: ['text', 'tag'], limit: 200, maxTextPerRow: 600})).rows
+        .filter(row => row.visible !== false && !['script', 'style'].includes(row.tag ?? '')).map(row => clean(row.text))
+        .filter(text => text.length >= 12 && dialog.includes(text) && !cardText(text) && cancellationSentence(text) !== null && terms.test(text));
+    return {dialog, text: parts.sort((a, b2) => a.length - b2.length)[0] ?? dialog};
 }
 export type CancellationRead = {policy: string; stage: 'read'; closed: boolean} | {policy: null; stage: 'link-missing' | 'dialog-missing' | 'policy-missing'; closed: boolean};
-/** Opens the `index`-th Rate Details link, reads its dialog's cancellation sentence and closes it. */
+/** Opens the `index`-th Rate Details link, reads its own dialog's cancellation sentence and closes it. */
 export async function rateCancellation(b: MarriottBrowser, document: DocumentHandle, index: number, until: number): Promise<CancellationRead> {
+    const before = new Set(await dialogTexts(b, document));
     const node = await nodeOf(b, document, rateModalLinks, index, row => attr(row, 'data-testid') === 'rate-modal', ['data-testid']);
     if (!node || !await press(b, document, node)) return {policy: null, stage: 'link-missing', closed: true};
-    let text: string | null = null;
-    while (Date.now() < until && text === null) {
+    let opened: {dialog: string; text: string} | null = null;
+    while (Date.now() < until && opened === null) {
         await b.pause(Math.min(pollOf(b) / 2, Math.max(1, until - Date.now())));
-        text = await openDialog(b, document);
+        opened = await openDialog(b, document, before);
     }
-    if (text === null) return {policy: null, stage: 'dialog-missing', closed: true};
-    const policy = cancellationSentence(text);
+    if (opened === null) return {policy: null, stage: 'dialog-missing', closed: true};
+    const policy = cancellationSentence(opened.text);
     // Close the dialog: its own visible close control (text or label "Close"), then wait until it is gone.
     const closes = await b.call('dom.read', {document, selector: dialogCloses, fields: ['text', 'tag', 'attributes'], attributeNames: ['aria-label', 'class', 'data-testid'], limit: 60, maxTextPerRow: 40});
     const at = closes.rows.findIndex(row => row.visible !== false && (/^close/i.test(clean(row.text)) || /close/i.test(attr(row, 'aria-label') ?? '') || /close/i.test(attr(row, 'class') ?? '') || /close/i.test(attr(row, 'data-testid') ?? '')));
@@ -164,7 +182,7 @@ export async function rateCancellation(b: MarriottBrowser, document: DocumentHan
         const end = Math.min(until, Date.now() + 2000);
         while (Date.now() < end && !closed) {
             await b.pause(Math.min(pollOf(b) / 2, Math.max(1, end - Date.now())));
-            closed = await openDialog(b, document) === null;
+            closed = !(await dialogTexts(b, document)).includes(opened.dialog);
         }
     }
     return policy ? {policy, stage: 'read', closed} : {policy: null, stage: 'policy-missing', closed};
