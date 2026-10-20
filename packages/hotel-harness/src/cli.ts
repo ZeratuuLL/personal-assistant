@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
-import { marriottPublicPriceStages } from '../../browser-extension/src/hotel/providers/marriott/protocol.js';
+import { marriottPublicPriceStages } from './providers/marriott/protocol.js';
 import { accountStepLines,compareHotels,comparisonJSON,renderComparison,validatedAccountStep } from './comparison.js';
 import { debugEnabled,defaultDebugDir,ensureDebugDir,finishDebug,runStamp,startDebug } from './connector/debug-log.js';
 import { connectorStepLines,withConnectorStep } from './connector/diagnostics.js';
@@ -55,7 +55,7 @@ async function main(): Promise<void> {
     const payments=parsePayments(values.payments),currency=values.currency??'USD';
     const amount=(value:string|undefined):number|undefined=>{if(value===undefined)return;if(!/^\d+(?:\.\d+)?$/.test(value))throw new HotelError('INVALID_BUDGET');return Number(value);};
     const cashMin=amount(values['cash-min']),cashMax=amount(values['cash-max']),pointsMin=amount(values['points-min']),pointsMax=amount(values['points-max']);
-    const criteria:SearchCriteria={name:values.name,brand:values.brand,maxDistanceKm,limit:boundedInteger(values.limit??'3',1,10),roomLimit:boundedInteger(values['room-limit']??'3',1,10),budgets:{
+    const criteria:SearchCriteria={name:values.name,brand:values.brand,maxDistanceKm,limit:boundedInteger(values.limit??'3',1,10),...values['room-limit']!==undefined?{roomLimit:boundedInteger(values['room-limit'],1,10)}:{},budgets:{
       cash:cashMin!==undefined||cashMax!==undefined?{min:cashMin,max:cashMax}:undefined,
       points:pointsMin!==undefined||pointsMax!==undefined?{program:values['points-program']??'',min:pointsMin,max:pointsMax}:undefined,
     }};

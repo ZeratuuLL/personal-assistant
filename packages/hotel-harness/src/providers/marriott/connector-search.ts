@@ -1,4 +1,4 @@
-import {emptyMarriottPublicPrices, marriottPublicPricesMatch, safeMarriottText, marriottRoomPageReasons, unverifiedMarriottRates, unverifiedMarriottRoomPoints, type MarriottRoomPointsPart, type MarriottPublicPriceDiagnostic, type MarriottPublicPricePage, type MarriottPublicPriceRequest, type MarriottPublicPriceResult} from '../../../../browser-extension/src/hotel/providers/marriott/protocol.js';
+import {emptyMarriottPublicPrices, marriottPublicPriceLimit, marriottPublicPricesMatch, safeMarriottText, marriottRoomPageReasons, unverifiedMarriottRates, unverifiedMarriottRoomPoints, type MarriottRoomPointsPart, type MarriottPublicPriceDiagnostic, type MarriottPublicPricePage, type MarriottPublicPriceRequest, type MarriottPublicPriceResult} from './protocol.js';
 import {buildMarriottDirectResultsUrl, normalizeMarriottPlace, type MarriottPublicQuery} from '../../../../browser-extension/src/hotel/providers/marriott/query.js';
 import type {MarriottPublicRoute} from '../../../../hotel-state/src/marriott.js';
 import {ConnectorError} from '../../connector/client.js';
@@ -10,7 +10,7 @@ import type {HotelPriceEvidence, HotelQuery, HotelResult, SearchCriteria} from '
 import {actionId, MarriottBrowser, MarriottBudgetStop, marriottCommandBudget, marriottDetailTabs, marriottTiming, type DocumentHandle, type MarriottTiming, type TabHandle} from './connector-browser.js';
 import {MarriottAccountDriver} from './connector-account.js';
 import {readMarriottResults, requestedStay, resultsRead, settledRequestedStay} from './connector-results.js';
-import {marriottRateLanding, marriottRoomPointsStep, type DetailReach} from './connector-rooms.js';
+import {marriottRateLanding, marriottRoomPointsStep, matchPointsRooms, type DetailReach} from './connector-rooms.js';
 import {pageStepMs} from '../../connector/page-budget.js';
 import {traceDetailView} from './page-view.js';
 import {isMarriottCardRows, isMarriottPointsCardRows, parseMarriottPointsCards, parseMarriottRoomCards, parseMarriottRoomOffers} from './room-offers.js';
@@ -39,6 +39,9 @@ class MarriottSearchRun {
     private readonly links = new Map<string, string>();
     /** A detail landed on Marriott's expired-session page: no further detail page is opened. */
     private expired = false;
+    /** A rates link served Marriott's edge "Access Denied" page (live 2026-10-20, after 6 hotels): no
+     * further detail page is opened (`access-denied`); every further request would be refused alike. */
+    private denied = false;
     /** Two consecutive properties whose points step failed the same way: no further points step (its reason is kept for the rest). */
     private pointsStop: MarriottRoomPointsPart['reason'] | null = null;
     private lastPointsFailure: string | null = null;
@@ -188,8 +191,8 @@ class MarriottSearchRun {
         traceMarriott({step: 'stage', name: 'enrich', cards: page.properties.length});
         const sampled = new Set<string>();
         let lastFailure: string | null = null, repeated = false, stopped = false, index = 0;
-        while (index < page.properties.length && Date.now() + 15000 < ratesDeadline && !stopped && !this.expired && !this.leaked) {
-            if (this.bytes(result) > 104 * 1024) { result.attempts.stopReason = 'result-budget'; break; }
+        while (index < page.properties.length && Date.now() + 15000 < ratesDeadline && !stopped && !this.expired && !this.denied && !this.leaked) {
+            if (this.bytes(result) > marriottPublicPriceLimit - 1024 * 1024) { result.attempts.stopReason = 'result-budget'; break; }
             const wave: number[] = [];
             while (wave.length < this.detailTabs && index < page.properties.length) {
                 const property = page.properties[index]!, detail = result.details[index]!;
@@ -206,6 +209,7 @@ class MarriottSearchRun {
             const thrown = settled.find(value => value.status === 'rejected');
             if (thrown) throw (thrown as PromiseRejectedResult).reason;
             if (this.expired) { traceMarriott({step: 'enrich', outcome: 'session-expired'}); break; }
+            if (this.denied) { traceMarriott({step: 'enrich', outcome: 'access-denied'}); break; }
             for (const value of settled as PromiseFulfilledResult<{failure: string | null; stop: boolean}>[]) {
                 if (value.value.stop) { stopped = true; break; }
                 // Two consecutive properties with the same failure: stop, the remaining ones would fail alike.
@@ -213,17 +217,19 @@ class MarriottSearchRun {
                 lastFailure = value.value.failure;
             }
         }
-        if (result.attempts.attempted < selected && result.attempts.stopReason !== 'result-budget') result.attempts.stopReason = repeated || this.expired ? 'site-changed' : 'time-budget';
+        if (result.attempts.attempted < selected && result.attempts.stopReason !== 'result-budget') result.attempts.stopReason = this.denied ? 'access-denied' : repeated || this.expired ? 'site-changed' : 'time-budget';
         else if (result.attempts.attempted === selected) result.attempts.stopReason = 'completed';
     }
     /** The points step: its own page step on the reached room page, through the site's own "Use
      * Points/Awards" switch. */
-    private async points(b: MarriottBrowser, detail: MarriottPublicPriceResult['details'][number], property: {name: string; propertyCode: string}, index: number, reached: DetailReach, cashName: string | null, pointsDeadline: number, sample: (tab: TabHandle | null, document: DocumentHandle | null, label: string, deadline: number) => Promise<void>): Promise<void> {
+    private async points(b: MarriottBrowser, detail: MarriottPublicPriceResult['details'][number], property: {name: string; propertyCode: string}, index: number, reached: DetailReach, pointsDeadline: number, sample: (tab: TabHandle | null, document: DocumentHandle | null, label: string, deadline: number) => Promise<void>): Promise<void> {
         b.stepEnd = Math.min(pointsDeadline, Date.now() + pageStepMs);
-        detail.roomPoints = await marriottRoomPointsStep(b, reached.landing!, this.q, property, cashName, b.stepEnd, reached, this.steps);
+        detail.roomPoints = await marriottRoomPointsStep(b, reached.landing!, this.q, property, b.stepEnd, reached, this.steps, pointsDeadline);
         b.stepEnd = undefined;
         if (reached.expired) this.expired = true;
-        const points = detail.roomPoints, read = points.room && isMarriottPointsCardRows(points.room.rows) ? parseMarriottPointsCards(points.room, this.q) : null;
+        // A hotel prices in points when any of its reward cards parses.
+        const points = detail.roomPoints, reads = [points.room, ...points.rooms ?? []].flatMap(room => room && isMarriottPointsCardRows(room.rows) ? [parseMarriottPointsCards(room, this.q)] : []);
+        const read = reads.find(value => value.status === 'parsed') ?? reads[0] ?? null;
         const pointsFailure = read?.status === 'parsed' ? null : 'points-' + (read ? read.reason : points.reason);
         traceMarriott({step: 'enrich', name: 'points', page: index + 1, outcome: pointsFailure ?? 'points'});
         if (pointsFailure) await sample(reached.tab, reached.landing?.document ?? reached.document, pointsFailure, pointsDeadline);
@@ -250,17 +256,24 @@ class MarriottSearchRun {
         const began = Date.now();
         try {
             const before = {...detail};
-            // The room page: one page step from the new tab to its read room card.
+            // The room page: one page step from the new tab to its read room cards (more steps while cards remain).
             b.stepEnd = Math.min(ratesDeadline, Date.now() + pageStepMs);
-            // A page landing in the site's (session-side) points mode is switched back to cash in its own page step.
-            detail.rates = await marriottRateLanding(b, {name: property.name, propertyCode: property.propertyCode, amount: property.amount!, link: this.links.get(property.propertyCode) ?? null}, this.q, b.stepEnd, reached, tab => this.tabs.add(tab), this.steps, {deadline: ratesDeadline});
+            // A page landing in the site's (session-side) points mode reads its points first, then switches
+            // to cash in its own page step: one mode switch (one page load) per hotel.
+            let pointsDone = false;
+            const pointsFirst = request.roomPoints && !this.pointsStop && Date.now() + 10000 < pointsDeadline ? async (at: {tab: TabHandle; document: DocumentHandle}) => {
+                pointsDone = true; reached.landing = at;
+                await this.points(b, detail, property, index, reached, pointsDeadline, sample);
+            } : undefined;
+            detail.rates = await marriottRateLanding(b, {name: property.name, propertyCode: property.propertyCode, amount: property.amount!, link: this.links.get(property.propertyCode) ?? null}, this.q, b.stepEnd, reached, tab => this.tabs.add(tab), this.steps, {deadline: ratesDeadline, ...pointsFirst ? {points: pointsFirst} : {}});
             b.stepEnd = undefined;
             if (reached.expired) this.expired = true;
+            if (reached.denied) this.denied = true;
             outcome = detail.rates.reason ?? 'rates';
             result.attempts.attempted++; result.attempts.noVerifiedPrice++; counted = true;
             const rates = detail.rates, cashRoom = rates.room;
             // Live room cards (canonical card rows): expanded rates, else the card's from-price (a partial read, sampled).
-            const cards = cashRoom && isMarriottCardRows(cashRoom.rows) ? parseMarriottRoomCards(cashRoom, this.q) : null;
+            const cards = cashRoom && isMarriottCardRows(cashRoom.rows) ? [cashRoom, ...rates.rooms ?? []].map(room => parseMarriottRoomCards(room, this.q)).reduce((best, value) => best.status === 'parsed' && best.quote === 'rates' ? best : value) : null;
             const cashParsed = cards ? (cards.status === 'parsed' && cards.quote === 'rates' ? cards : {status: 'unparsed' as const, reason: cards.status === 'parsed' ? 'from-price' : cards.reason})
                 : rates.reason === 'rates-unparsed' && cashRoom ? parseMarriottRoomOffers(cashRoom, this.q) : null;
             if (cashParsed?.status !== 'parsed') {
@@ -271,12 +284,15 @@ class MarriottSearchRun {
             }
             if (request.roomPoints) {
                 const roomPage = !!reached.landing && marriottRoomPageReasons.includes(rates.reason as never);
-                if (!roomPage) detail.roomPoints = unverifiedMarriottRoomPoints('rates-not-reached');
+                // Points read first stand on their own; without reward cards they follow the cash step's reach.
+                if (pointsDone) { if (!roomPage && !detail.roomPoints?.room) detail.roomPoints = unverifiedMarriottRoomPoints('rates-not-reached'); }
+                else if (!roomPage) detail.roomPoints = unverifiedMarriottRoomPoints('rates-not-reached');
                 else if (this.pointsStop) detail.roomPoints = unverifiedMarriottRoomPoints(this.pointsStop);
                 else if (Date.now() + 10000 >= pointsDeadline) detail.roomPoints = unverifiedMarriottRoomPoints('timeout');
-                else await this.points(b, detail, property, index, reached, cashRoom?.name ?? null, pointsDeadline, sample);
+                else await this.points(b, detail, property, index, reached, pointsDeadline, sample);
+                matchPointsRooms(detail.rates, detail.roomPoints);
             }
-            if (this.bytes(result) > 120 * 1024) {
+            if (this.bytes(result) > marriottPublicPriceLimit - 512 * 1024) {
                 Object.assign(detail, before, {rates: unverifiedMarriottRates('result-budget'), ...(request.roomPoints ? {roomPoints: unverifiedMarriottRoomPoints('result-budget')} : {})});
                 result.attempts.noVerifiedPrice--; result.attempts.failed++;
                 result.attempts.stopReason = result.attempts.attempted < selected ? 'result-budget' : 'completed';

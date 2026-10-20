@@ -2,7 +2,7 @@ import { offerEvidenceHooks } from '../src/provider-definitions.js';
 import {validateMarriottOffer} from '../src/providers/marriott/evidence.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import type {MarriottRoomEvidence,MarriottRoomPointsEvidence} from '../../browser-extension/src/hotel/providers/marriott/protocol.js';
+import type {MarriottRoomEvidence,MarriottRoomPointsEvidence} from '../src/providers/marriott/protocol.js';
 import {parseMarriottRoomOffers,parseMarriottRoomPoints,marriottPoints,marriottCancellationText,marriottRoomCode,marriottUsdCents} from '../src/providers/marriott/room-offers.js';
 import {validateOffer as validateCommonOffer,renderOffer,offerEligibility} from '../src/offers.js';
 import {HotelError} from '../src/errors.js';

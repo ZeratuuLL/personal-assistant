@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { MarriottRoomEvidence,MarriottRoomPointsEvidence } from '../../../../browser-extension/src/hotel/providers/marriott/protocol.js';
+import type { MarriottRoomEvidence,MarriottRoomPointsEvidence } from './protocol.js';
 import { hotelLocalDeadlineParts } from '../../offers.js';
 import type { HotelQuery } from '../../types.js';
 // Strict reader of one selected Marriott room card's public rows (observed live on
@@ -210,14 +210,29 @@ export function parseMarriottRoomPoints(room: MarriottRoomPointsEvidence, query:
 // fees" control, whose state is recorded only when the checkbox is proven checked.
 export const marriottCardTaxesChecked = 'Show with taxes and fees: checked', marriottCardTaxesUnverified = 'Show with taxes and fees: not proven checked';
 export const marriottCardRatePrefix = 'Rate: ', marriottCardDescriptionPrefix = 'Description: ';
-/** The rate plans the card readers normalize: not prepaid/non-refundable and no package-like extras. */
+/** A flexible plan: not prepaid/non-refundable and no package-like extras (used only to pick the Rate
+ * Details dialogs worth opening first; every plan is listed). */
 export const marriottCardFlexible = (title: string, description: string) => !marriottRestrictedRateTitle(title) && !marriottRestrictedRateTitle(description) && !/package|breakfast|resort credit|parking/i.test(title + ' ' + description);
+/** What a rate states it includes (its title or description, as displayed), from a fixed vocabulary. */
+const inclusionTerms: [string, RegExp][] = [['breakfast', /breakfast/i], ['parking', /parking/i], ['resort credit', /resort credit/i], ['dining credit', /dining credit|food (?:and|&) beverage credit|f&b credit/i], ['property credit', /property credit|hotel credit/i], ['bonus points', /bonus points|extra points/i], ['package', /package/i]];
+export const marriottRateInclusions = (title: string, description: string | null): string[] => inclusionTerms.filter(([, pattern]) => pattern.test(title + ' ' + (description ?? ''))).map(([term]) => term);
+/** A listed rate's cancellation: a prepay / non-refundable title or description is non-refundable
+ * whatever line it carries (observed "Prepay Non-Refundable Non-Changeable" beside a "Free
+ * cancellation before …" line); otherwise its own line or Rate Details sentence, else not captured. */
+export function marriottRateCancellation(title: string, description: string | null, policy: string | null, checkIn: string): MarriottCardCancellation {
+    if (marriottRestrictedRateTitle(title) || marriottRestrictedRateTitle(description ?? '')) return {refundable: false, description: policy && /non-?refundable|no refund/i.test(policy) ? policy : title};
+    return policy === null ? {} : marriottPolicyCancellation(policy, checkIn);
+}
+/** Rates listed per room card (bounded by the card's canonical rows). */
+export const marriottCardRateLimit = 40;
 export const isMarriottCardRows = (rows: readonly string[]) => rows[1] === marriottCardTaxesChecked || rows[1] === marriottCardTaxesUnverified;
 export type MarriottCardTaxes = 'checked' | 'unverified';
 /** A card rate's cancellation as read from its own "Rate Details" dialog (connector-room-modes.ts):
  * empty when not captured. */
 export interface MarriottCardCancellation {refundable?: boolean; description?: string; deadline?: string}
-export type MarriottCardRate = {title: string; audience: MarriottRoomAudience; total: number; cancellation: MarriottCardCancellation};
+/** One listed rate of a card: its title, audience label (rate type) and description as displayed, the
+ * inclusions it states and its cancellation. */
+export type MarriottCardRate = {title: string; audience: string; description: string | null; inclusions: string[]; total: number; cancellation: MarriottCardCancellation};
 export const marriottCardCancellationPrefix = 'Cancellation: ';
 const monthIndex = (name: string) => months.findIndex(m => name.slice(0, 3).toLowerCase() === m.toLowerCase());
 /** The cancellation sentence of a rate's details dialog. Free cancellation up to a displayed date
@@ -247,7 +262,7 @@ export function marriottPolicyCancellation(text: string, checkIn: string): Marri
     return {refundable: true, description, deadline};
 }
 export type MarriottCardParse = {
-    status: 'parsed'; quote: 'rates'; room: string; roomCode: string; taxes: MarriottCardTaxes; feeLabel: string | null; rates: MarriottCardRate[]; skipped: number;
+    status: 'parsed'; quote: 'rates'; room: string; roomCode: string; taxes: MarriottCardTaxes; feeLabel: string | null; rates: MarriottCardRate[]; skipped: number; omitted: number;
 } | {
     status: 'parsed'; quote: 'from'; room: string; roomCode: string; taxes: MarriottCardTaxes; feeLabel: string | null; total: number; skipped: number;
 } | {status: 'unparsed'; reason: MarriottRoomParseFailure; skipped: number};
@@ -256,7 +271,7 @@ const totalRow = (row: string | undefined) => { const m = /^(.+) Total Per Room$
 // The card's taxes-label: live 2026-10-19 "Includes 30 USD Destination Fee" (unchecked taxes); its wording under
 // the checked taxes control is not sampled yet, so any "Includes …" label is kept as displayed.
 const feeRow = (row: string | undefined) => !!row && /^Includes [A-Za-z0-9 ,.$&\/-]{1,100}$/.test(row);
-/** The live card rows: the expanded flexible rates (each total proven against its nightly figure and
+/** The live card rows: every expanded rate (each total proven against its nightly figure and
  * the nights); when the card was not expanded or its rates do not parse, the card's own from-price
  * stay total ("Rates from" … "Total Per Room", possibly a restricted rate). */
 export function parseMarriottRoomCards(room: MarriottRoomEvidence, query: Pick<HotelQuery, 'checkIn' | 'checkOut'>): MarriottCardParse {
@@ -264,7 +279,8 @@ export function parseMarriottRoomCards(room: MarriottRoomEvidence, query: Pick<H
     const fail = (reason: MarriottRoomParseFailure): MarriottCardParse => ({status: 'unparsed', reason, skipped});
     if (room.name === null) return fail('room-unnamed');
     const rows = room.rows;
-    if (room.omitted !== 0 || rows[0] !== room.name || !isMarriottCardRows(rows)) return fail('rows-incomplete');
+    // `omitted`: whole rates left out by the row bounds (the listed ones are complete segments).
+    if (rows[0] !== room.name || !isMarriottCardRows(rows)) return fail('rows-incomplete');
     const taxes: MarriottCardTaxes = rows[1] === marriottCardTaxesChecked ? 'checked' : 'unverified';
     const nights = Math.round((Date.parse(query.checkOut + 'T00:00:00Z') - Date.parse(query.checkIn + 'T00:00:00Z')) / 86400000);
     if (!Number.isSafeInteger(nights) || nights < 1 || nights > 30) return fail('segment-shape');
@@ -291,11 +307,11 @@ export function parseMarriottRoomCards(room: MarriottRoomEvidence, query: Pick<H
         const audience = rows[i++], nightly = nightlyRow(rows[i++]), total = totalRow(rows[i++]);
         const policy = rows[i]?.startsWith(marriottCardCancellationPrefix) ? rows[i++]!.slice(marriottCardCancellationPrefix.length) : null;
         if (rows[i++] !== 'Select' || nightly === null || total === null || !aligned(nightly, total) || !audience) return from();
-        if (!['Member Rate', 'Non-Member Rate'].includes(audience) || !marriottCardFlexible(title, description)) { skipped++; continue; }
-        rates.push({title, audience: audience as MarriottRoomAudience, total: total / 100, cancellation: policy === null ? {} : marriottPolicyCancellation(policy, query.checkIn)});
-        if (rates.length + skipped > marriottRoomRateLimit) return from();
+        // Every rate the card lists (member, non-member, package, prepay / non-refundable), labelled.
+        rates.push({title, audience, description: description || null, inclusions: marriottRateInclusions(title, description || null), total: total / 100, cancellation: marriottRateCancellation(title, description || null, policy, query.checkIn)});
+        if (rates.length > marriottCardRateLimit) return from();
     }
-    return rates.length ? {status: 'parsed', quote: 'rates', room: room.name, roomCode: code, taxes, feeLabel, rates, skipped} : from();
+    return rates.length ? {status: 'parsed', quote: 'rates', room: room.name, roomCode: code, taxes, feeLabel, rates, skipped, omitted: room.omitted} : from();
 }
 
 // ---- Live room cards in the site's points mode (header "Use Points/Awards", connector-room-modes.ts) ----
@@ -307,8 +323,8 @@ export function parseMarriottRoomCards(room: MarriottRoomEvidence, query: Pick<H
 export const marriottPointsCardMode = 'Use Points/Awards: points mode shown';
 export const marriottCardOfferPrefix = 'Offer: ', marriottCardSummaryPrefix = 'Summary: ';
 export const isMarriottPointsCardRows = (rows: readonly string[]) => rows[1] === marriottPointsCardMode;
-export interface MarriottPointsCardRate {title: string; points: number; label: string; cancellation: MarriottCardCancellation}
-export type MarriottPointsCardParse = {status: 'parsed'; room: string; roomCode: string; match: 'cash-room' | 'other-room'; rates: MarriottPointsCardRate[]; skipped: number}
+export interface MarriottPointsCardRate {title: string; points: number; label: string; description: string | null; inclusions: string[]; cancellation: MarriottCardCancellation}
+export type MarriottPointsCardParse = {status: 'parsed'; room: string; roomCode: string; match: 'cash-room' | 'other-room'; rates: MarriottPointsCardRate[]; skipped: number; omitted: number}
     | {status: 'unparsed'; reason: MarriottRoomPointsParseFailure; skipped: number};
 const pointsFigure = '((?:[1-9]\\d{0,2}(?:,\\d{3})+)|(?:[1-9]\\d*))';
 const stayPoints = [new RegExp(`${pointsFigure}\\s?(Points\\s?/\\s?Stay)`, 'i'), new RegExp(`${pointsFigure}\\s?(Total Points)`, 'i'), new RegExp(`${pointsFigure}\\s?(Points Total)`, 'i'), new RegExp(`${pointsFigure}\\s?(Total Per Room)`, 'i')];
@@ -333,7 +349,7 @@ export function parseMarriottPointsCards(room: MarriottRoomPointsEvidence, query
     const fail = (reason: MarriottRoomPointsParseFailure): MarriottPointsCardParse => ({status: 'unparsed', reason, skipped});
     const rows = room.rows;
     if (!room.name || rows[0] !== room.name || !isMarriottPointsCardRows(rows)) return fail('room-unnamed');
-    if (room.change !== 'changed' || room.omitted !== 0 || rows.at(-1) !== 'Select') return fail('rows-incomplete');
+    if (room.change !== 'changed' || rows.at(-1) !== 'Select') return fail('rows-incomplete');
     let i = 2;
     if (rows[i]?.startsWith(marriottCardSummaryPrefix)) i++;
     if (rows[i++] !== 'Hide Rates') return fail('preface-mismatch');
@@ -346,10 +362,12 @@ export function parseMarriottPointsCards(room: MarriottRoomPointsEvidence, query
         const offer = rows[i]?.startsWith(marriottCardOfferPrefix) ? rows[i++]!.slice(marriottCardOfferPrefix.length) : null;
         const policy = rows[i]?.startsWith(marriottCardCancellationPrefix) ? rows[i++]!.slice(marriottCardCancellationPrefix.length) : null;
         if (offer === null || rows[i++] !== 'Select') return fail('segment-shape');
+        // Every reward rate with one displayed stay figure in points, labelled; a rate with a cash part
+        // (points + cash, unsampled) or a per-night figure only is counted, not priced.
         const stay = marriottOfferStayPoints(offer);
-        if (!stay || !marriottCardFlexible(title, description)) { skipped++; continue; }
-        rates.push({title, points: stay.points, label: stay.label, cancellation: policy === null ? {} : marriottPolicyCancellation(policy, query.checkIn)});
-        if (rates.length + skipped > marriottRoomRateLimit) return fail('segment-shape');
+        if (!stay) { skipped++; continue; }
+        rates.push({title, points: stay.points, label: stay.label, description: description || null, inclusions: marriottRateInclusions(title, description || null), cancellation: marriottRateCancellation(title, description || null, policy, query.checkIn)});
+        if (rates.length > marriottCardRateLimit) return fail('segment-shape');
     }
-    return rates.length ? {status: 'parsed', room: room.name, roomCode: marriottRoomCode(room.name), match: room.match, rates, skipped} : fail('no-reward-rate');
+    return rates.length ? {status: 'parsed', room: room.name, roomCode: marriottRoomCode(room.name), match: room.match, rates, skipped, omitted: room.omitted} : fail('no-reward-rate');
 }

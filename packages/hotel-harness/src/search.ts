@@ -2,7 +2,7 @@ import { hotelName, projectedHotels } from './hotel-display.js';
 import { HotelError } from './errors.js';
 import { hotelProvider } from './providers/index.js';
 import { validateCommonResult } from './result.js';
-import { budgetUnverifiedLine, renderOffers } from './offers.js';
+import { budgetUnverifiedLine, rankEligibleOffers, renderOffer, renderOffers } from './offers.js';
 import { offerEvidenceHooks } from './provider-definitions.js';
 import { occupancyLabel, validateCriteria, validateQuery } from './request.js';
 import type { HotelOption, HotelQuery, HotelResult, ScanCoverage, SearchCriteria } from './types.js';
@@ -46,9 +46,11 @@ export function renderHotels(result: HotelResult, filters: {
     lines.push(...result.notes.map(note=>`${note.code}: ${note.detail}`));
     lines.push(`Profile ${result.accountProvenance.profile}; ${result.cached ? 'current session verified; historical profile capture' : result.accountProvenance.method === 'same-source-session-proof' ? 'session verified before and after retrieval' : 'session verified during retrieval'}; member-rate eligibility unverified.`);
     lines.push('Payments: ' + Object.entries(result.paymentCoverage).map(([kind, coverage]) => `${kind} ${coverage.status}${coverage.detail ? ' (' + coverage.detail + ')' : ''}`).join('; '));
+    const hook = offerEvidenceHooks[result.query.source];
     for (const hotel of rows) {
         lines.push(`\n${hotelName(hotel)} (${hotel.code}) | ${hotelQuoteCapture(hotel,result.cached)}`);
-        lines.push(...renderOffers(hotel.offers, '  ',offerEvidenceHooks[result.query.source].present));
+        if (hook.roomTypes) lines.push(...renderRoomTypes(result, hotel, filters.roomLimit));
+        else lines.push(...renderOffers(hotel.offers, '  ',hook.present));
         // Per-hotel coverage, including strategy gaps behind an overall available payment.
         const own = Object.entries(hotel.paymentCoverage).filter(([, coverage]) => coverage.status !== 'not-requested' && (coverage.status !== 'available' || coverage.detail));
         if (own.length)
@@ -66,6 +68,34 @@ export function renderHotels(result: HotelResult, filters: {
     if (!rows.length)
         lines.push('No verified offers meet the requested criteria within this scan; this is not proof of no hotel availability.');
     return lines.join('\n');
+}
+/** A provider listing every room type and rate: by default the cheapest stay offer per requested payment
+ * (one line each) and the listing's size; with `roomLimit`, that many room types (cheapest first), each
+ * with every one of its rates. */
+function renderRoomTypes(result: HotelResult, hotel: ReturnType<typeof projectedHotels>[number], roomLimit: number | undefined): string[] {
+    const present = offerEvidenceHooks[result.query.source].present, all = result.hotels.find(value => value.code === hotel.code)?.offers ?? hotel.offers;
+    type Offer = HotelOption['offers'][number];
+    const room = (offer: Offer) => offer.rooms.map(r => r.name).join(' + ') || offer.productLabel;
+    // The displayed stay amount in its own payment (cash total, else the quoted cash amount; points).
+    const amount = (offer: Offer) => offer.scope.unit !== 'all_rooms_stay' ? Infinity : offer.payment === 'points' ? offer.points?.amount ?? Infinity : offer.cash?.total ?? offer.cash?.amount ?? Infinity;
+    const byPayment = (a: Offer, b: Offer) => result.query.payments.indexOf(a.payment) - result.query.payments.indexOf(b.payment) || amount(a) - amount(b);
+    const eligible = rankEligibleOffers(all, result.query, result.criteria).sort(byPayment);
+    if (roomLimit === undefined) {
+        const lines: string[] = [];
+        for (const payment of result.query.payments) {
+            const cheapest = eligible.filter(offer => offer.payment === payment)[0];
+            if (cheapest) lines.push(`  Cheapest ${payment}: ` + renderOffer(cheapest, '', true, present).split('\n')[0]);
+        }
+        const types = new Set(eligible.filter(offer => offer.rooms.length).map(room));
+        if (eligible.length > lines.length) lines.push(`  ${eligible.length} offer(s) across ${types.size} room type(s); --room-limit N lists room types and every rate.`);
+        return lines;
+    }
+    // Room types cheapest first, each with every rate; offers without a room (a nightly-from headline) follow.
+    const order = [...new Set(eligible.filter(offer => offer.rooms.length).map(room))].slice(0, roomLimit);
+    return [...order.flatMap(name => {
+        const rates = eligible.filter(offer => offer.rooms.length && room(offer) === name);
+        return [`  Room type: ${name} (${rates.length} rate${rates.length === 1 ? '' : 's'})`, ...renderOffers(rates, '    ', present)];
+    }), ...renderOffers(eligible.filter(offer => !offer.rooms.length), '  ', present)];
 }
 export async function searchHotels(query: HotelQuery, options: SearchCriteria & {
     refresh?: boolean;

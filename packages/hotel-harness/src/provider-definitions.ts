@@ -5,7 +5,9 @@ import type { HotelOffer } from './types.js';
 import { presentMarriottOfferEvidence,validMarriottOfferEvidence } from './providers/marriott/offer-evidence.js';
 
 export interface OfferEvidencePresentation {hotelLocalDeadline:boolean;pointsSuffix?:string;lines:string[]}
-export interface OfferEvidenceHook {valid(offer:HotelOffer):boolean;present(offer:HotelOffer):OfferEvidencePresentation}
+/** `roomTypes`: the provider lists every room type with every rate (Marriott, 2026-10-20): text output
+ * shows the cheapest offer per payment by default and room type → rates with `--room-limit`. */
+export interface OfferEvidenceHook {valid(offer:HotelOffer):boolean;present(offer:HotelOffer):OfferEvidencePresentation;roomTypes?:true}
 const noProviderEvidence:OfferEvidenceHook={valid:offer=>offer.providerEvidence===undefined,present:()=>({hotelLocalDeadline:false,lines:[]})};
 
 interface HotelProviderDefinitionShape {
@@ -40,7 +42,7 @@ export const hotelProviderDefinitions = {
         loyaltyProgram: loyaltyPrograms.marriott,
         capabilities: hotelCapabilities.marriott,
         distanceScan: distanceScanPolicies.marriott,
-        offerEvidence:{valid:validMarriottOfferEvidence,present:presentMarriottOfferEvidence},
+        offerEvidence:{valid:validMarriottOfferEvidence,present:presentMarriottOfferEvidence,roomTypes:true},
     }),
 } as const;
 
