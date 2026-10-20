@@ -18,7 +18,7 @@ function roomOffers(code='KING',name='King',flex=400,advance=350,points:number|u
 }
 const hotel=(quote=cash):HotelOption=>{const offers=roomOffers();offers[0]!.cash=structuredClone(quote);return {code:'TEST1',name:'Example hotel',brand:'Holiday Inn',address:'Miami',currency:'USD',roomsCapturedAt:'2099-10-01T00:00:00.000Z',roomLink:'https://www.ihg.com/observed',offers,paymentCoverage:coverageFixture()};};
 // Generic ranking/rendering tests start at their public canonical input boundary.
-function selectedOffers(q:HotelQuery,property:HotelOption,criteria:SearchCriteria={}):HotelOffer[]{
+function selectedOffers(q:HotelQuery,property:HotelOption):HotelOffer[]{
  return property.offers.filter(offer=>q.payments.includes(offer.payment));
 }
 test('unknown mandatory fees and nightly amounts cannot satisfy all-room stay budgets',()=>{
@@ -60,7 +60,7 @@ test('points-only ranks within its loyalty program and presentation cannot leak 
 
 
 function resultWithOffers(q:HotelQuery,properties:HotelOption[],criteria:SearchCriteria={}):HotelResult {
- for(const property of properties)property.offers=selectedOffers(q,property,criteria);
+ for(const property of properties)property.offers=selectedOffers(q,property);
  return {...resultFixture(q,properties,'2099-10-01T00:00:00Z'),criteria:structuredClone(criteria)};
 }
 function comparisonWithResult(result:HotelResult,criteria:SearchCriteria={}):HotelComparisonResult {

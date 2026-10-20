@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import path from 'node:path';
 import type {TestContext} from 'node:test';
-import {connectorCapabilities, connectorProtocol, type Method, type Params, type Results} from '../../../browser-extension/src/hotel/connector/contract.js';
+import {connectorCapabilities, connectorProtocol} from '../../../browser-extension/src/hotel/connector/contract.js';
 import {randomHex, type Discovery} from '../../../browser-extension/src/hotel/connector/transport/wire.js';
 import {ihgState} from '../../../hotel-state/src/ihg.js';
 import {marriottState} from '../../../hotel-state/src/marriott.js';
@@ -49,13 +48,12 @@ export async function localFixture(t: TestContext, source: HotelSource, options:
     const events: string[] = [];
     const hooks: {acceptedDuration?: number; event?: (event: string, params?: unknown) => Promise<void>; proof?: (op: LocalHotelOperation, salt: string) => Promise<AccountObservation>} = {};
     const epoch = randomHex();
-    let reference: Results<'operation.open'>;
     const unlocked = () => {if (f.sessions instanceof TrackedSessions) assert.deepEqual(f.sessions.held, []);};
     const event = async (name: string, params?: unknown) => {unlocked(); events.push(name); await hooks.event?.(name, params);};
     const connect: NonNullable<LocalOperationOptions['connect']> = async options => {
         await event('connect', options);
         const client: OperationClient = {
-            async open(params) {await event('admission', params); return reference = {owner: {clientId: options.hello.clientId, operationId: randomHex(), epoch}, resumeProof: 'f'.repeat(64), deadline: Date.now() + (hooks.acceptedDuration ?? params.durationMs!)};},
+            async open(params) {await event('admission', params); return {owner: {clientId: options.hello.clientId, operationId: randomHex(), epoch}, resumeProof: 'f'.repeat(64), deadline: Date.now() + (hooks.acceptedDuration ?? params.durationMs!)};},
             async call(_reference, method, params) {
                 await event(method, params);
                 const result = method === 'human.wait' ? {ended: 'completed'} :

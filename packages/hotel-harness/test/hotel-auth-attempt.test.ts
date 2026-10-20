@@ -31,7 +31,6 @@ function fixture() {
 }
 const record = (directory: string) => JSON.parse(fs.readFileSync(path.join(directory, authAttemptName), 'utf8')) as AuthAttempt;
 const exists = (directory: string) => fs.existsSync(path.join(directory, authAttemptName));
-const hiltonV1 = (createdAt: number) => ({ version: 1, source: 'hilton', profile: 'transport', extensionId: 'p'.repeat(32), bindingFingerprint: 'b'.repeat(64), reason: 'password-effect-unknown', createdAt });
 const ihgV1 = (createdAt: number) => ({ version: 1, source: 'ihg', profile: 'personal', connectionDigest: 'd'.repeat(64), installationId: 'e'.repeat(64), bindingFingerprint: 'b'.repeat(64), reason: 'password-effect-unknown', createdAt });
 
 test('no interval, eligibility predicate or import API remains: a timestamp is evidence only', () => {
@@ -99,4 +98,3 @@ test('reservation is exact and durable; old, recent and future timestamps never 
     assert.throws(() => state.readAuthAttempt(f.marriott, 'unknown' as never, 'personal'), /INVALID_INPUT/);
     assert.equal(exists(f.marriott), false);
 });
-

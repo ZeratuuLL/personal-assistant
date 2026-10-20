@@ -627,29 +627,17 @@ func testMigrationTransaction() {
         TestRun.check(migrate(current: current, legacy: legacy) == .enrolled, "current item retries once with explicit interaction after accessor replacement")
         TestRun.check(current.reads == 2 && current.adds == 0 && legacy.deletes == 0, "current-item reauthorization preserves the record")
     }
-    do {
+    let currentReadFailures: [(label: String, outcomes: [KeychainOutcome], expected: AccessorStatus, reads: Int)] = [
+        ("refused interactive authorization", [.denied, .denied], .interactionRequired, 2),
+        ("invalid payload", [.success(Data("not-json".utf8))], .invalidPayload, 1),
+        ("locked item", [.locked], .vaultLocked, 1),
+        ("read failure", [.failure], .failed, 1),
+    ]
+    for failure in currentReadFailures {
         let current = FakeCredentialStore(oldCredential), legacy = FakeCredentialStore()
-        current.readOutcomes = [.denied, .denied]
-        TestRun.check(migrate(current: current, legacy: legacy) == .interactionRequired, "current item reports a refused interactive authorization")
-        TestRun.check(current.reads == 2 && current.adds == 0 && legacy.deletes == 0, "refused current-item authorization does not mutate")
-    }
-    do {
-        let current = FakeCredentialStore(oldCredential), legacy = FakeCredentialStore()
-        current.readOutcomes = [.success(Data("not-json".utf8))]
-        TestRun.check(migrate(current: current, legacy: legacy) == .invalidPayload, "invalid current-only payload is rejected")
-        TestRun.check(current.reads == 1 && current.adds == 0 && legacy.deletes == 0, "invalid current-only payload is preserved")
-    }
-    do {
-        let current = FakeCredentialStore(oldCredential), legacy = FakeCredentialStore()
-        current.readOutcomes = [.locked]
-        TestRun.check(migrate(current: current, legacy: legacy) == .vaultLocked, "locked current-only item does not request interaction")
-        TestRun.check(current.reads == 1 && current.adds == 0 && legacy.deletes == 0, "locked current-only item is preserved without retry")
-    }
-    do {
-        let current = FakeCredentialStore(oldCredential), legacy = FakeCredentialStore()
-        current.readOutcomes = [.failure]
-        TestRun.check(migrate(current: current, legacy: legacy) == .failed, "current-only read failure is preserved")
-        TestRun.check(current.reads == 1 && current.adds == 0 && legacy.deletes == 0, "current-only read failure does not retry or mutate")
+        current.readOutcomes = failure.outcomes
+        TestRun.check(migrate(current: current, legacy: legacy) == failure.expected, "current-only \(failure.label) is classified")
+        TestRun.check(current.reads == failure.reads && current.adds == 0 && legacy.deletes == 0, "current-only \(failure.label) does not mutate")
     }
     do {
         let current = FakeCredentialStore(oldCredential), legacy = FakeCredentialStore()
@@ -683,23 +671,16 @@ func testMigrationTransaction() {
         TestRun.check(migrate(current: current, legacy: legacy) == .cleanupPending, "delete failure reports cleanup pending")
         TestRun.check(current.payload != nil && legacy.payload != nil, "cleanup failure preserves both records")
     }
-    do {
+    let legacyReadFailures: [(label: String, outcomes: [KeychainOutcome], expected: AccessorStatus, reads: Int)] = [
+        ("refused interactive authorization", [.denied, .denied], .interactionRequired, 2),
+        ("locked item", [.locked], .vaultLocked, 1),
+        ("invalid payload", [.success(Data("not-json".utf8))], .invalidPayload, 1),
+    ]
+    for failure in legacyReadFailures {
         let current = FakeCredentialStore(), legacy = FakeCredentialStore(oldCredential)
-        legacy.readOutcomes = [.denied, .denied]
-        TestRun.check(migrate(current: current, legacy: legacy) == .interactionRequired, "one denied interactive retry stops")
-        TestRun.check(legacy.reads == 2 && current.adds == 0 && legacy.deletes == 0, "denial performs one retry without mutation")
-    }
-    do {
-        let current = FakeCredentialStore(), legacy = FakeCredentialStore(oldCredential)
-        legacy.readOutcomes = [.locked]
-        TestRun.check(migrate(current: current, legacy: legacy) == .vaultLocked, "locked legacy item remains locked")
-        TestRun.check(legacy.reads == 1 && current.adds == 0, "locked item is not retried or copied")
-    }
-    do {
-        let current = FakeCredentialStore(), legacy = FakeCredentialStore(oldCredential)
-        legacy.readOutcomes = [.success(Data("not-json".utf8))]
-        TestRun.check(migrate(current: current, legacy: legacy) == .invalidPayload, "invalid legacy payload is rejected")
-        TestRun.check(current.adds == 0 && legacy.deletes == 0, "invalid payload is preserved")
+        legacy.readOutcomes = failure.outcomes
+        TestRun.check(migrate(current: current, legacy: legacy) == failure.expected, "legacy \(failure.label) is classified")
+        TestRun.check(legacy.reads == failure.reads && current.adds == 0 && legacy.deletes == 0, "legacy \(failure.label) does not mutate")
     }
 }
 
