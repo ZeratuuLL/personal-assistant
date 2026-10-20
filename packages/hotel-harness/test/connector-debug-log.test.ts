@@ -237,13 +237,13 @@ test('payment forms redact card expiry while the public hilton.payment endpoint 
     assert.equal(calls[7].params.value, '[redacted]');
 });
 
-test('every JSONL record including stage events is capped at 8192 UTF-8 bytes with valid JSON and a truncation marker', async t => {
+test('every JSONL record including stage events is capped at 32768 UTF-8 bytes with valid JSON and a truncation marker', async t => {
     const f = fixture(t);
-    debugEvent('fixture', {hotelName: 'Grand Bay Hotel', text: '海景酒店 🏨 '.repeat(4000), password: 'TruncationPasswordCanary'});
-    await call(debugClient(clientWith(() => ({rows: Array.from({length: 1000}, () => ({text: 'Grand Bay Hotel — $219.50 海景酒店'}))})), 'ihg'), 'document.snapshot', {document});
-    finishDebug({marriottSearch: [{text: 'Garden room 🏨 '.repeat(2000), Cookie: 'TruncationCookieCanary'}]});
+    debugEvent('fixture', {hotelName: 'Grand Bay Hotel', text: '海景酒店 🏨 '.repeat(8000), password: 'TruncationPasswordCanary'});
+    await call(debugClient(clientWith(() => ({rows: Array.from({length: 2000}, () => ({text: 'Grand Bay Hotel — $219.50 海景酒店'}))})), 'ihg'), 'document.snapshot', {document});
+    finishDebug({marriottSearch: [{text: 'Garden room 🏨 '.repeat(4000), Cookie: 'TruncationCookieCanary'}]});
     for (const line of f.text().trimEnd().split('\n')) {
-        assert.ok(Buffer.byteLength(line + '\n') <= 8192);
+        assert.ok(Buffer.byteLength(line + '\n') <= 32768);
         assert.doesNotThrow(() => JSON.parse(line));
         assert.equal(line.includes('Canary'), false);
         assert.equal(line.includes('�'), false);
