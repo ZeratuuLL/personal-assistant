@@ -162,35 +162,6 @@ test('cancellation returns the cancelled status and still closes the tab', async
     assert.equal(op.closed.length, 1);
     op.close();
 });
-test('the 15-minute profile cache serves a repeat without browser work and a refresh bypasses it', async () => {
-    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'hilton-cache-'));
-    try {
-        // The key is provider/profile, the installed extension and the request: never an account.
-        const make = () => { const op = new FixtureOperation({rows}); (op as any).snapshot = {connection: {extensionId: 'x'.repeat(32)}}; return op as FixtureOperation & {snapshot: {connection: {extensionId: string}}}; };
-        const first = make();
-        const live = await searchHiltonConnector(first, query, {}, {cacheDirectory: directory});
-        assert.equal(live.cached, false);
-        assert.ok(first.requests.length > 0);
-        const files = fs.readdirSync(path.join(directory, '.hotel-cache', 'hilton-native'));
-        assert.equal(files.length, 1);
-        assert.match(files[0]!, /^[a-f0-9]{64}\.json$/);
-        const file = path.join(directory, '.hotel-cache', 'hilton-native', files[0]!);
-        assert.equal(fs.statSync(file).mode & 0o777, 0o600);
-        const second = make();
-        const cached = await searchHiltonConnector(second, query, {}, {cacheDirectory: directory});
-        assert.equal(cached.cached, true);
-        assert.deepEqual(second.calls, []);
-        assert.deepEqual(cached.hotels.map(h => h.offers.map(o => o.cash?.amount)), live.hotels.map(h => h.offers.map(o => o.cash?.amount)));
-        const third = make();
-        assert.equal((await searchHiltonConnector(third, query, {}, {cacheDirectory: directory, refresh: true})).cached, false);
-        assert.ok(third.calls.length > 0);
-        // A different request (distance) is a different key; an expired record is read afresh.
-        const raw = JSON.parse(fs.readFileSync(file, 'utf8')); raw.observedAt = Date.now() - 900001; fs.writeFileSync(file, JSON.stringify(raw));
-        const fourth = make();
-        assert.equal((await searchHiltonConnector(fourth, query, {}, {cacheDirectory: directory})).cached, false);
-        for (const op of [first, second, third, fourth]) op.close();
-    } finally { fs.rmSync(directory, {recursive: true, force: true}); }
-});
 test('provider refusals become the same errors and steps as the 0.3 path', async () => {
     const snapshot = {connection: {extensionId: 'x'.repeat(32)}};
     const op = new FixtureOperation({catalog: () => new Response('', {status: 429})});

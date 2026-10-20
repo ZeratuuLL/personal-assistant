@@ -42,7 +42,7 @@ export async function searchHilton(query:HotelQuery,criteria:SearchCriteria&{ref
    async (operation,parts)=>{
     const request=priceRequest(query,search),key=hiltonCacheKey(operation.snapshot.connection.extensionId,request);
     if(!refresh){const cached=readHiltonCache(parts.directory,key,request);if(cached)return authenticatedHiltonResult(query,cached.raw,search,true,cached.listings);}
-    const value=await searchHiltonConnector(operation,query,search,{cacheDirectory:staging,refresh:true,diagnostic:work={}});
+    const value=await searchHiltonConnector(operation,query,search,{cacheDirectory:staging,diagnostic:work={}});
     published=()=>{const entry=readHiltonCache(staging,key,request);if(entry)writeHiltonCache(parts.directory,key,entry);};
     return value;
    },value=>value.scan.attempts.stopReason==='session-lost'?value:undefined);
