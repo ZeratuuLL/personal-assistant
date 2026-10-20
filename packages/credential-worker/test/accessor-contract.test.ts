@@ -7,14 +7,16 @@ import {createHash} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {accessorPlistSupported} from '../../credential-client/src/client.js';
 
-// Root-gate source guard for the frozen protocol-3 Keychain accessor (Hotels 1.0 item 3.7).
+// Root-gate source guard for the frozen protocol-4 Keychain accessor.
 // Plain Node on every platform: no Swift, Keychain or installed state. It checks that the
 // protected native, plist, signing and installer files match the README manifest and that
-// the four runtime-protocol declarations agree with it. Whether a manifest change carries a
+// every runtime-protocol declaration, including the worker range, agrees with it. Whether a manifest change carries a
 // new reviewed revision and justification is an independent-review rule, not checked here.
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 const accessorDirectory = 'packages/credential-accessor';
 const clientFile = 'packages/credential-client/src/client.ts';
+const workerBuildFile = 'packages/credential-worker/build.mjs';
+const harnessGateFile = 'packages/hotel-harness/src/credentials.ts';
 const fixedProtected = ['Info.plist.template', 'Worker-Info.plist.template', 'scripts/build-install.sh', 'create-identity.mjs', 'ImportSigningIdentity.swift'];
 const begin = '<!-- accessor-source-freeze:begin -->', end = '<!-- accessor-source-freeze:end -->';
 const manifestKeys = ['compatibility', 'files', 'justification', 'protocol', 'sourceRevision'];
@@ -51,7 +53,7 @@ function shapeProblems(value: unknown): string[] {
     const manifest = value as Record<string, unknown>, problems: string[] = [];
     if (JSON.stringify(Object.keys(manifest).sort()) !== JSON.stringify(manifestKeys)) problems.push('manifest keys');
     if (typeof manifest.sourceRevision !== 'string' || !/^[0-9a-f]{40}$/.test(manifest.sourceRevision)) problems.push('sourceRevision');
-    if (manifest.protocol !== 3) problems.push('protocol');
+    if (manifest.protocol !== 4) problems.push('protocol');
     for (const key of ['justification', 'compatibility'] as const)
         if (typeof manifest[key] !== 'string' || !(manifest[key] as string).trim()) problems.push(key);
     const files = manifest.files;
@@ -68,12 +70,19 @@ function protocolDeclarations(root: string): Record<string, number | undefined> 
     const read = (file: string) => fs.existsSync(path.join(root, file)) ? fs.readFileSync(path.join(root, file), 'utf8') : '';
     const first = (text: string, pattern: RegExp) => { const match = pattern.exec(text); return match ? Number(match[1]) : undefined; };
     const client = read(clientFile), plistCheck = /export function accessorPlistSupported[\s\S]*?\n}/.exec(client)?.[0] ?? '';
+    const workerPlist = read(`${accessorDirectory}/Worker-Info.plist.template`), build = read(workerBuildFile), gate = read(harnessGateFile);
     return {
         // Same line format keychain-acceptance.sh parses.
         'BundleCheck.swift AccessorProtocol.version': first(read(`${accessorDirectory}/Sources/Core/BundleCheck.swift`), /^ {4}public static let version = (\d+)$/m),
         'Info.plist.template PAAccessorProtocolVersion': first(read(`${accessorDirectory}/Info.plist.template`), /<key>PAAccessorProtocolVersion<\/key>\s*<integer>(\d+)<\/integer>/),
         'build-install.sh ACCESSOR_PROTOCOL': first(read(`${accessorDirectory}/scripts/build-install.sh`), /^ACCESSOR_PROTOCOL=(\d+)$/m),
         'client.ts accessorPlistSupported': first(plistCheck, /PAAccessorProtocolVersion<\\\/key>\\s\*<integer>(\d+)<\\\/integer>/),
+        'Worker-Info.plist.template PAWorkerAccessorProtocolMinimum': first(workerPlist, /<key>PAWorkerAccessorProtocolMinimum<\/key>\s*<integer>(\d+)<\/integer>/),
+        'Worker-Info.plist.template PAWorkerAccessorProtocolMaximum': first(workerPlist, /<key>PAWorkerAccessorProtocolMaximum<\/key>\s*<integer>(\d+)<\/integer>/),
+        'build.mjs accessorProtocol.minimum': first(build, /accessorProtocol:\{minimum:(\d+),maximum:\d+\}/),
+        'build.mjs accessorProtocol.maximum': first(build, /accessorProtocol:\{minimum:\d+,maximum:(\d+)\}/),
+        'credentials.ts requireSealedHotelWorker minimum': first(gate, /accessorProtocol\?\.minimum!==(\d+)/),
+        'credentials.ts requireSealedHotelWorker maximum': first(gate, /accessorProtocol\?\.maximum!==(\d+)/),
     };
 }
 
@@ -102,8 +111,10 @@ function syntheticCopy(t: {after: (fn: () => void) => void}): string {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'accessor-contract-'));
     t.after(() => fs.rmSync(root, {recursive: true, force: true}));
     fs.cpSync(path.join(repository, accessorDirectory), path.join(root, accessorDirectory), {recursive: true, filter: source => path.basename(source) !== '.build'});
-    fs.mkdirSync(path.dirname(path.join(root, clientFile)), {recursive: true});
-    fs.copyFileSync(path.join(repository, clientFile), path.join(root, clientFile));
+    for (const file of [clientFile, workerBuildFile, harnessGateFile]) {
+        fs.mkdirSync(path.dirname(path.join(root, file)), {recursive: true});
+        fs.copyFileSync(path.join(repository, file), path.join(root, file));
+    }
     return root;
 }
 const accessorPath = (root: string, file: string) => path.join(root, accessorDirectory, file);
@@ -124,7 +135,8 @@ test('the frozen accessor sources, plists, signing tools and installer match the
 test('the client accepts exactly the manifest protocol from the accessor plist template', () => {
     const plist = fs.readFileSync(accessorPath(repository, 'Info.plist.template'), 'utf8');
     assert.equal(accessorPlistSupported(plist), true);
-    assert.equal(accessorPlistSupported(plist.replace(/(<key>PAAccessorProtocolVersion<\/key>\s*<integer>)3/, '$14')), false);
+    assert.equal(accessorPlistSupported(plist.replace(/(<key>PAAccessorProtocolVersion<\/key>\s*<integer>)4/, '$13')), false);
+    assert.equal(accessorPlistSupported(plist.replace(/(<key>PAAccessorProtocolVersion<\/key>\s*<integer>)4/, '$15')), false);
 });
 
 test('credential setup installs routinely and never upgrades the native accessor', () => {
@@ -161,13 +173,15 @@ test('added, deleted and renamed protected files fail the guard', t => {
         assert.deepEqual(freezeProblems(root), [`unrecorded protected file: ${added}`], added);
         fs.rmSync(accessorPath(root, added));
     }
-    for (const deleted of ['Sources/Core/Lock.swift', 'Sources/App/main.swift', ...fixedProtected.filter(name => name !== 'Info.plist.template' && name !== 'scripts/build-install.sh')]) {
+    // Files that also carry a protocol declaration report that mismatch too when deleted.
+    const declaring = ['Info.plist.template', 'Worker-Info.plist.template', 'scripts/build-install.sh'];
+    for (const deleted of ['Sources/Core/Lock.swift', 'Sources/App/main.swift', ...fixedProtected.filter(name => !declaring.includes(name))]) {
         const original = fs.readFileSync(accessorPath(root, deleted));
         fs.rmSync(accessorPath(root, deleted));
         assert.deepEqual(freezeProblems(root), [`missing protected file: ${deleted}`], deleted);
         fs.writeFileSync(accessorPath(root, deleted), original);
     }
-    for (const deleted of ['Info.plist.template', 'scripts/build-install.sh']) {
+    for (const deleted of declaring) {
         const original = fs.readFileSync(accessorPath(root, deleted));
         fs.rmSync(accessorPath(root, deleted));
         assert.ok(freezeProblems(root).includes(`missing protected file: ${deleted}`), deleted);
@@ -185,10 +199,16 @@ test('added, deleted and renamed protected files fail the guard', t => {
 test('each runtime-protocol declaration that differs from the manifest fails the guard', t => {
     const root = syntheticCopy(t);
     const cases: [string, string, RegExp, string][] = [
-        [accessorPath(root, 'Sources/Core/BundleCheck.swift'), 'BundleCheck.swift AccessorProtocol.version', /(public static let version = )3/, '$14'],
-        [accessorPath(root, 'Info.plist.template'), 'Info.plist.template PAAccessorProtocolVersion', /(<key>PAAccessorProtocolVersion<\/key>\s*<integer>)3/, '$14'],
-        [accessorPath(root, 'scripts/build-install.sh'), 'build-install.sh ACCESSOR_PROTOCOL', /^(ACCESSOR_PROTOCOL=)3$/m, '$14'],
-        [path.join(root, clientFile), 'client.ts accessorPlistSupported', /(PAAccessorProtocolVersion<\\\/key>\\s\*<integer>)3/, '$14'],
+        [accessorPath(root, 'Sources/Core/BundleCheck.swift'), 'BundleCheck.swift AccessorProtocol.version', /(public static let version = )4/, '$15'],
+        [accessorPath(root, 'Info.plist.template'), 'Info.plist.template PAAccessorProtocolVersion', /(<key>PAAccessorProtocolVersion<\/key>\s*<integer>)4/, '$15'],
+        [accessorPath(root, 'scripts/build-install.sh'), 'build-install.sh ACCESSOR_PROTOCOL', /^(ACCESSOR_PROTOCOL=)4$/m, '$15'],
+        [path.join(root, clientFile), 'client.ts accessorPlistSupported', /(PAAccessorProtocolVersion<\\\/key>\\s\*<integer>)4/, '$15'],
+        [accessorPath(root, 'Worker-Info.plist.template'), 'Worker-Info.plist.template PAWorkerAccessorProtocolMinimum', /(<key>PAWorkerAccessorProtocolMinimum<\/key>\s*<integer>)4/, '$13'],
+        [accessorPath(root, 'Worker-Info.plist.template'), 'Worker-Info.plist.template PAWorkerAccessorProtocolMaximum', /(<key>PAWorkerAccessorProtocolMaximum<\/key>\s*<integer>)4/, '$15'],
+        [path.join(root, workerBuildFile), 'build.mjs accessorProtocol.minimum', /(accessorProtocol:\{minimum:)4/, '$13'],
+        [path.join(root, workerBuildFile), 'build.mjs accessorProtocol.maximum', /(accessorProtocol:\{minimum:4,maximum:)4/, '$15'],
+        [path.join(root, harnessGateFile), 'credentials.ts requireSealedHotelWorker minimum', /(accessorProtocol\?\.minimum!==)4/, '$13'],
+        [path.join(root, harnessGateFile), 'credentials.ts requireSealedHotelWorker maximum', /(accessorProtocol\?\.maximum!==)4/, '$15'],
     ];
     for (const [file, location, pattern, replacement] of cases) {
         const original = fs.readFileSync(file, 'utf8'), changed = original.replace(pattern, replacement);
@@ -207,8 +227,8 @@ test('a malformed manifest fails the guard', t => {
     const mutations: [string, (manifest: Record<string, unknown>) => void][] = [
         ['sourceRevision', manifest => { manifest.sourceRevision = 'ee435f5'; }],
         ['sourceRevision', manifest => { manifest.sourceRevision = 'E'.repeat(40); }],
-        ['protocol', manifest => { manifest.protocol = 4; }],
-        ['protocol', manifest => { manifest.protocol = '3'; }],
+        ['protocol', manifest => { manifest.protocol = 3; }],
+        ['protocol', manifest => { manifest.protocol = '4'; }],
         ['justification', manifest => { manifest.justification = ' '; }],
         ['compatibility', manifest => { delete manifest.compatibility; }],
         ['manifest keys', manifest => { manifest.extra = true; }],

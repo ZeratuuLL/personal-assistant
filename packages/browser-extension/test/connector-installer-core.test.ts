@@ -249,24 +249,31 @@ test('the preserved 0.3 64-hex installation identity is published and verified i
     assert.equal((await verifySidecar(root, record)).installationId, legacyInstallationId);
 });
 
-test('native mirror follows the Swift transport-state checks', t => {
+test('native mirror follows the Swift shared-connection checks', t => {
     const root = temp(t); extensionDir(root); const record = connection(root);
-    const settings = {source: 'hilton', profile: 'personal'};
+    const settings = {source: 'hotels', profile: 'personal'};
+    // Settings are optional before setup: the installer never writes them.
     assert.deepEqual(nativeConnectionCheck(root), {ok: true});
+    assert.deepEqual(nativeConnectionCheck(root, 'personal'), {ok: false, failure: 'settings'}, 'expected settings must exist');
     fs.writeFileSync(path.join(root, 'hotel.json'), JSON.stringify({version: 2, ...settings}), {mode: 0o600});
-    assert.deepEqual(nativeConnectionCheck(root, settings), {ok: true});
+    assert.deepEqual(nativeConnectionCheck(root, 'personal'), {ok: true});
     // The extension directory is never inspected by the native paths.
-    fs.chmodSync(path.join(root, 'extension'), 0o500); assert.deepEqual(nativeConnectionCheck(root, settings), {ok: true}); fs.chmodSync(path.join(root, 'extension'), 0o700);
+    fs.chmodSync(path.join(root, 'extension'), 0o500); assert.deepEqual(nativeConnectionCheck(root, 'personal'), {ok: true}); fs.chmodSync(path.join(root, 'extension'), 0o700);
     const file = path.join(root, 'connection.json'), original = fs.readFileSync(file, 'utf8');
     // mode & 0o077 == 0 (0400 and 0600 both pass, any group/other bit fails).
     fs.chmodSync(file, 0o400); assert.equal(nativeConnectionCheck(root).ok, true); fs.chmodSync(file, 0o640); assert.deepEqual(nativeConnectionCheck(root), {ok: false, failure: 'connection'}); fs.chmodSync(file, 0o600);
-    for (const value of [{...record, extra: 1}, {...record, version: 1}, {...record, version: '2'}, {...record, version: true}, {...record, extensionId: 'A'.repeat(32)}, [record]]) {
+    for (const value of [{...record, extra: 1}, {...record, version: 1}, {...record, version: '2'}, {...record, version: true}, {...record, extensionId: 'A'.repeat(32)}, [record],
+        {...record, token: 'A'.repeat(64)}, {...record, token: 'a'.repeat(63)}, {...record, token: 1}, {...record, port: 1023}, {...record, port: 65536}, {...record, port: 41234.5}, {...record, port: '41234'}, {...record, port: true}]) {
         fs.writeFileSync(file, JSON.stringify(value)); assert.deepEqual(nativeConnectionCheck(root), {ok: false, failure: 'connection'}, JSON.stringify(value).slice(0, 40));
     }
+    for (const port of [1024, 65535]) { fs.writeFileSync(file, JSON.stringify({...record, port})); assert.deepEqual(nativeConnectionCheck(root), {ok: true}, String(port)); }
     fs.writeFileSync(file, original + ' '.repeat(32768)); assert.deepEqual(nativeConnectionCheck(root), {ok: false, failure: 'connection'});
     fs.writeFileSync(file, original);
-    fs.writeFileSync(path.join(root, 'hotel.json'), JSON.stringify({version: 2, ...settings, extra: 1})); assert.deepEqual(nativeConnectionCheck(root), {ok: false, failure: 'settings'});
-    fs.writeFileSync(path.join(root, 'hotel.json'), JSON.stringify({version: 2, ...settings})); assert.deepEqual(nativeConnectionCheck(root, {...settings, profile: 'other'}), {ok: false, failure: 'settings'});
+    const settingsFile = path.join(root, 'hotel.json');
+    for (const value of [{version: 2, ...settings, extra: 1}, {version: 2, source: 'hilton', profile: 'personal'}, {version: 1, source: 'hilton', profile: 'personal', browserSubdir: 'browser'}, {version: 3, ...settings}, {version: 2, source: 'hotels', profile: 'Bad Name'}]) {
+        fs.writeFileSync(settingsFile, JSON.stringify(value)); assert.deepEqual(nativeConnectionCheck(root), {ok: false, failure: 'settings'}, JSON.stringify(value));
+    }
+    fs.writeFileSync(settingsFile, JSON.stringify({version: 2, ...settings})); assert.deepEqual(nativeConnectionCheck(root, 'other'), {ok: false, failure: 'settings'});
     const alias = path.join(path.dirname(root), path.basename(root) + '-alias'); fs.symlinkSync(root, alias);
     t.after(() => fs.rmSync(alias, {force: true}));
     assert.deepEqual(nativeConnectionCheck(alias), {ok: false, failure: 'root'});

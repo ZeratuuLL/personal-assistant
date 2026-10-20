@@ -52,11 +52,11 @@ for (const source of ['hilton', 'ihg', 'marriott'] as const) for (const fault of
 
 test('G6 an old worker without sealed-channel capability is rejected before the unchanged native ABI runs', async t => {
     const f = await localFixture(t, 'hilton'), manifest = path.join(f.root, 'manifest.json');
-    for (const value of [{}, {hotelCredentialChannel: 1, accessorProtocol: {minimum: 1, maximum: 1}}]) {
+    for (const value of [{}, {hotelCredentialChannel: 1, accessorProtocol: {minimum: 1, maximum: 1}}, {hotelCredentialChannel: 1, accessorProtocol: {minimum: 3, maximum: 3}}]) {
         fs.writeFileSync(manifest, JSON.stringify(value));
         assert.throws(() => requireSealedHotelWorker(manifest), {code: 'CREDENTIAL_WORKER_UPDATE_REQUIRED'});
     }
-    fs.writeFileSync(manifest, JSON.stringify({hotelCredentialChannel: 1, accessorProtocol: {minimum: 3, maximum: 3}}));
+    fs.writeFileSync(manifest, JSON.stringify({hotelCredentialChannel: 1, accessorProtocol: {minimum: 4, maximum: 4}}));
     requireSealedHotelWorker(manifest);
 });
 
@@ -105,17 +105,17 @@ test('2.8.1 a native profile-busy still held after the bounded wait is a termina
 });
 
 // Live round 3 (2026-10-18): Hilton, IHG and Marriott searched in three separate processes. Marriott's
-// native delivery held the shared Hilton transport lock, and IHG's accessor met it as profile-busy.
+// native delivery held the shared hotels profile lock, and IHG's accessor met it as profile-busy.
 // That is cross-source contention: the same dispatch's accessor is re-run until the lock frees, and
 // the one saved attempt then proceeds (never PROFILE_BUSY, never a second ticket).
-test('live 3: another source\'s delivery holding the shared transport lock is waited for; the same attempt then proceeds', async t => {
+test('live 3: another source\'s delivery holding the shared hotels lock is waited for; the same attempt then proceeds', async t => {
     shortLockWait(t, 5000);
     const {f, op, pinDirectory, p} = await sealedFixture(t, 'ihg');
     let proofs = 0, invokes = 0, ticketId: string | undefined;
     f.hooks.proof = async (operation, salt) => ++proofs === 1 ? {status: 'signed-out'} : f.authenticated(operation, salt);
     const credentials = await connectorCredentials({operation: op, directory: f.directory, pinDirectory, document: async () => ({kind: 'document', id: randomHex()}),
         invokeAccessor: async () => {
-            // The other process's accessor holds the transport lock for the first two tries.
+            // The other process's accessor holds the shared hotels lock for the first two tries.
             if (++invokes < 3) return 'profile-busy';
             const dispatch = takeDispatch(f.directory, 'ihg'), ticket = dispatch.ticket;
             ticketId = ticket.ticket.id;

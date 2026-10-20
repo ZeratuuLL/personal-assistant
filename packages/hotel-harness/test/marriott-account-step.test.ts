@@ -115,7 +115,7 @@ test('the second identity read and the re-proof are told apart', async t => {
 });
 test('no binding is required; a failure before the driver runs carries no Marriott step', async t => {
  assert.equal((await connect(t, 'check')).error, undefined);
- const { error } = await connect(t, 'check', { configure: f => fs.rmSync(path.join(f.directory, '.marriott-public-route.json')) });
+ const { error } = await connect(t, 'check', { configure: f => fs.rmSync(path.join(f.bridge, 'hotel.json')) });
  assert.ok(error instanceof HotelError);
  assert.equal(error.step, undefined);
 });

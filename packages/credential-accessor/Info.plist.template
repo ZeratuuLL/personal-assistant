@@ -23,7 +23,7 @@
 	<key>LSUIElement</key>
 	<true/>
 	<key>PAAccessorProtocolVersion</key>
-	<integer>3</integer>
+	<integer>4</integer>
 	<key>PAHyattBootstrapRecoveryVersion</key>
 	<integer>1</integer>
 </dict>

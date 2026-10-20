@@ -52,7 +52,7 @@ async function fixture(t: TestContext) {
     fs.chmodSync(home, 0o700);
     const release = path.join(home, 'release'), buildDigest = builtRelease(release);
     const profilesRoot = path.join(home, 'profiles'), profile = 'dev-test';
-    const root = path.join(profilesRoot, 'hilton', profile, '.hotel-browser-bridge'), extension = path.join(root, 'extension');
+    const root = path.join(profilesRoot, 'hotels', profile, '.hotel-browser-bridge'), extension = path.join(root, 'extension');
     const workerHome = path.join(home, 'worker-home'), workerDirectory = path.join(workerHome, 'Library/Application Support/Personal Assistant/hotel-credential-worker');
     fs.mkdirSync(workerDirectory, {recursive: true, mode: 0o700});
     const {bundle: executable, entrySha256: workerSha256} = await workerBundle(home, {source: `import {runHotelPairingMode} from './packages/credential-worker/src/hotel-credential-channel/pairing-mode.ts';

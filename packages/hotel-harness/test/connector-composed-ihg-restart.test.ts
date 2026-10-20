@@ -19,10 +19,8 @@ import {randomHex} from '../../browser-extension/src/hotel/connector/transport/w
 import {bundledPrimitiveInjections} from '../../browser-extension/test/fixtures/hotel-primitives.js';
 import {chromeMock, connectionRoot} from '../../browser-extension/test/fixtures/hotel-connector-runtime.js';
 import {ownedTabLedgerKey} from '../../browser-extension/src/hotel/owned-tab-ledger.js';
-import {hiltonState} from '../../hotel-state/src/hilton.js';
-import {hotelConnectionRoot} from '../src/browser-connection.js';
+import {hotelBridgeState} from '../../hotel-state/src/bridge.js';
 import {connectorSidecarName} from '../src/connector/client-discovery.js';
-import {setupIhgOrdinaryRoute} from '../src/providers/ihg/account.js';
 import {ihgAnchorReferenceName} from '../src/providers/ihg/connector-anchor.js';
 import {Sessions} from '../src/session.js';
 import {IhgFixtureOperation} from './fixtures/ihg-connector.js';
@@ -50,13 +48,13 @@ const anchorId = () => (JSON.parse(fs.readFileSync(reference, 'utf8')) as {resou
 before(async () => {
     const manifest = path.join(isolatedHome, 'Library', 'Application Support', 'Personal Assistant', 'PersonalAssistantWorker.app', 'Contents', 'Resources', 'worker', 'manifest.json');
     fs.mkdirSync(path.dirname(manifest), {recursive: true});
-    fs.writeFileSync(manifest, JSON.stringify({hotelCredentialChannel: 1, accessorProtocol: {minimum: 3, maximum: 3}}), {mode: 0o600});
+    fs.writeFileSync(manifest, JSON.stringify({hotelCredentialChannel: 1, accessorProtocol: {minimum: 4, maximum: 4}}), {mode: 0o600});
     root = await connectionRoot(build, randomHex(32));
-    const sessions = new Sessions(profilesRoot), hilton = sessions.ensure('hilton', 'transport'), bridge = hotelConnectionRoot(hilton);
+    const sessions = new Sessions(profilesRoot); sessions.ensure('hotels', 'personal');
+    const bridge = sessions.bridgeRoot('personal');
     fs.mkdirSync(path.join(bridge, 'extension'), {recursive: true, mode: 0o700});
     for (const name of ['connection.json', connectorSidecarName]) { fs.copyFileSync(path.join(root.root, name), path.join(bridge, name)); fs.chmodSync(path.join(bridge, name), 0o600); }
-    hiltonState.writeHotelBrowserSettings(hilton, {version: 2, source: 'hilton', profile: 'transport'});
-    await setupIhgOrdinaryRoute('personal', 'hilton', 'transport', sessions);
+    hotelBridgeState.writeHotelBridgeSettings(profilesRoot, 'personal');
     const ihg = sessions.ensure('ihg', 'personal');
     reference = path.join(ihg, ihgAnchorReferenceName);
     chrome = chromeMock({extensionId: root.connection.extensionId, pages: () => '<main></main>'});

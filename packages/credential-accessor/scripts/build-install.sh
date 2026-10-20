@@ -15,7 +15,7 @@ usage: build-install.sh --worker DIR [--identity NAME] [--node PATH] [--output D
                         [--install] [--upgrade-accessor] [--dev]
 
   --worker DIR      parent-built worker directory containing entry.js (required);
-                    optional manifest.json: {"sources":["alaska"],"accessorProtocol":{"minimum":1,"maximum":1}}
+                    optional manifest.json: {"sources":["alaska"],"accessorProtocol":{"minimum":4,"maximum":4}}
   --identity NAME   code-signing identity name or SHA-1 (required unless --dev)
   --node PATH       Node executable to copy into the worker bundle; default is the
                     first existing of /opt/homebrew/bin/node, /usr/local/bin/node
@@ -47,7 +47,7 @@ WORKER_ID="com.personal-assistant.credential-worker"
 ACCESSOR_APP="PersonalAssistantKeychainAccessor.app"
 WORKER_APP="PersonalAssistantWorker.app"
 ACCESSOR_EXE="PersonalAssistantKeychainAccessor"
-ACCESSOR_PROTOCOL=3
+ACCESSOR_PROTOCOL=4
 
 fail() { echo "build-install: $*" >&2; exit 1; }
 say() { echo "build-install: $*" >&2; }
@@ -130,7 +130,7 @@ single_line_absolute "$HOME_DIR" || fail "home directory is not a clean absolute
 DEVICE_ROOT="$HOME_DIR/Library/Application Support/Personal Assistant"
 
 # Worker manifest: declared sources and the accessor protocol range it supports.
-SOURCES="alaska"; PROTO_MIN=3; PROTO_MAX=3
+SOURCES="alaska"; PROTO_MIN=4; PROTO_MAX=4
 if [ -f "$WORKER_DIR/manifest.json" ]; then
   not_symlink "$WORKER_DIR/manifest.json"
   MANIFEST="$("$NODE_CANDIDATE" -e '

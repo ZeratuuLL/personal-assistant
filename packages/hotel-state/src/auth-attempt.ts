@@ -25,8 +25,8 @@ const profilePattern = /^[a-z0-9_-]{1,32}$/;
 const timestamp = (value: unknown): value is number => Number.isSafeInteger(value) && Number(value) > 0;
 const sameAttempt = (a: AuthAttempt | undefined, b: AuthAttempt | undefined) => a === b || !!a && !!b &&
     a.version === b.version && a.source === b.source && a.profile === b.profile && a.attemptId === b.attemptId && a.attemptedAt === b.attemptedAt;
-// Codecs hold no state and acquire no locks. Callers hold the existing
-// target-then-transport profile locks around every read and reservation.
+// Codecs hold no state and acquire no locks. Callers hold the target provider
+// profile lock around every read and reservation.
 // Retired legacy suppression markers are never opened: they grant or deny nothing.
 export function createAuthAttemptState(error: StateErrorFactory = stateError) {
     function invalid(): never { throw error('HOTEL_BROWSER_STATE_INVALID'); }

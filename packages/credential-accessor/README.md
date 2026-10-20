@@ -34,7 +34,7 @@ repository.
 
 ## Stable contract
 
-This section is the authoritative contract of the frozen protocol-3 accessor.
+This section is the authoritative contract of the frozen protocol-4 accessor.
 Here `A` is `packages/credential-accessor`.
 
 ### Boundary
@@ -57,10 +57,11 @@ The accessor keeps, natively:
   bounds, private-stdin-only delivery, a sanitized worker environment,
   allowlisted value-free output, progress/status/exit semantics, cancellation
   and deadlines;
-- the target profile lock for the worker's whole lifetime and, for IHG and
-  Marriott, target-then-transport locking, a route re-read under both locks and
-  private route/connection validation before the Keychain read, including
-  IHG's connection digest (`A/Sources/Core/Operations.swift:190–227`).
+- the target profile lock for the worker's whole lifetime and, for every hotel
+  source (Hilton, IHG, Marriott and Hyatt), the shared same-name
+  `hotels/PROFILE` lock taken after it, with the shared profile and private
+  connection validated under both locks before the Keychain read
+  (`A/Sources/Core/Operations.swift:190–211`; `A/Sources/Core/HotelBridge.swift`).
 
 The signature checks cover the accessor itself and the credential recipient.
 The invoking CLI is not identity-checked and never receives a secret. Do not add
@@ -70,30 +71,33 @@ the recipient.
 Profile, installation, document and ticket identity are distinct from
 member-account identity. For Hilton, IHG and Marriott the native path holds no
 member-account binding, identity matching, attempt budget, cooldown or
-layer-selection policy. Their remaining route/transport validation is a
+layer-selection policy. Their shared-connection validation is a
 credential-delivery safeguard: the credential stays target-owned and is
-delivered only through the explicitly configured, idle Hilton transport.
+delivered only through the idle provider-neutral connection of the same profile
+name. No source is privileged and no route selects the connection.
 
 Session classification, account selection, invocation budgets, layer choice and
 human fallback belong to the hotel harness, connector and worker. That includes
 one saved attempt and one human fallback per provider/profile/top-level
 invocation, the durable exact-ticket reservation in `.hotel-auth-attempt.json`,
 the worker's exact-ticket gate
-(`packages/credential-worker/src/hotel-credential-channel/native-recovery.ts:25–26`),
+(`packages/credential-worker/src/hotel-credential-channel/native-recovery.ts:20–21`),
 sealed delivery, one submission and receipt/fresh-proof semantics. The accessor
 never reads `.hotel-auth-attempt.json`.
 
 The accessor is not provider-policy-free. These retained surfaces are unchanged
 and are not used by the three supported hotel paths:
 
-- Hyatt: `.hyatt-public-route.json`, bound recovery requiring
-  `.hyatt-account-binding.json`, explicit `--hyatt-account bootstrap` requiring
-  the binding path to be absent, the worker's `hotelHyattRecovery` capability
+- Hyatt: the same shared connection as the other hotel sources, bound recovery
+  requiring `.hyatt-account-binding.json` that names that connection
+  (`transport` `{source: "hotels", profile, extensionId}`) and its current
+  extension, explicit `--hyatt-account bootstrap` requiring the binding path to
+  be absent, the worker's `hotelHyattRecovery` capability
   `ordinary-extension-v3`, `PAHyattBootstrapRecoveryVersion` 1, and the
   `lastName` credential field and enrollment field
-  (`A/Sources/Core/HyattTransport.swift`; `BundleCheck.swift:177–190`;
-  `Operations.swift:199–210`). Hyatt is absent from the worker's declared
-  sources (`packages/credential-worker/build.mjs:17`), so its recovery is
+  (`A/Sources/Core/HyattAccount.swift`; `BundleCheck.swift:177–190`;
+  `Operations.swift:204–210`). Hyatt is absent from the worker's declared
+  sources (`packages/credential-worker/build.mjs:13`), so its recovery is
   `unsupported` with the current worker.
 - Delta and United: the `--browser chrome|firefox --human-policy
   allow|after-password` route pair, Firefox only for Delta
@@ -122,7 +126,7 @@ accepted only as one complete pair set, in either order.
   whether a differently signed copy is denied. An access denial is reported as
   `authorization-incomplete`.
 - `recover` validates names, the accessor and the worker, takes its locks,
-  validates routes, reads the credential and runs the worker.
+  validates the shared hotel connection, reads the credential and runs the worker.
 - `enroll` and `migrate` validate the accessor and worker first, so a record is
   never created for an identity that would later prompt.
 
@@ -248,10 +252,11 @@ format as `packages/flight-harness/scripts/profile_lock.py:14–29`, not the loc
 authority, and the accessor never parses it (`A/Sources/Core/Lock.swift`).
 
 - `status --verify-access` holds the target lock around its read.
-- `recover` takes the target lock after bundle validation, then for IHG,
-  Marriott and Hyatt the selected Hilton transport lock, re-reads the route
-  under both locks and fails closed if it changed. It holds both locks until the
-  worker exits.
+- `recover` takes the target lock after bundle validation, then for every hotel
+  source the shared `.locks/hotels/PROFILE.lock`, validates the shared profile
+  and connection under both locks and fails closed on any invalid state. It
+  holds both locks until the worker exits. The hotel harness installer and
+  setup take the same shared lock; provider transactions take only their own.
 - `enroll` and `migrate` hold the target lock. They release it only while a
   fresh accessor process verifies the record, then reacquire it and revalidate
   the profile.
@@ -265,17 +270,17 @@ permission bits.
 
 | File | Accessor reader and checks | Writer |
 | --- | --- | --- |
-| target and transport `.harness-profile.json` v1 | owned regular file, at most 4096 bytes, `version` 1, matching `source` and `profile`, other keys tolerated (`Naming.swift:129–141`) | `packages/hotel-harness/src/session.ts:29–36`; `packages/flight-harness/src/profile.ts:50–51` |
-| IHG target `.ihg-ordinary-route.json` v1 | private, at most 4096 bytes, exact keys `version/source/profile/transport/connectionDigest`, `version` 1, `source` `ihg`, matching `profile`, `connectionDigest` 64 lowercase hex, `transport` exact keys `source/profile` with `source` `hilton` and a valid profile (`IhgTransport.swift:13–29`) | `packages/hotel-state/src/ihg.ts:114` via `packages/hotel-harness/src/providers/ihg/account.ts:24` |
-| Marriott target `.marriott-public-route.json` v1 | private, at most 4096 bytes, exact keys `version/source/profile/transport`, `version` 1, `source` `marriott`, matching `profile`, `transport` as for IHG (`MarriottTransport.swift:10–26`) | `packages/hotel-state/src/marriott.ts:222` via `packages/hotel-harness/src/providers/marriott/state.ts:21` |
-| transport `.hotel-browser-bridge/connection.json` v2 | owned bridge directory; private file, at most 32768 bytes, exact keys `version/token/port/publicKey/extensionId/extensionDirectory`, `version` 2, `extensionId` `^[a-p]{32}$`. IHG also requires `token` `^[a-f0-9]{64}$`, an integer non-boolean `port` in 1024–65535, and `sha256(JSON.stringify([extensionId, port, token]))` equal to the route's `connectionDigest` (`IhgTransport.swift:39–64`). Marriott checks no token, port or digest (`MarriottTransport.swift:35–55`). | `packages/browser-extension/src/install.ts:430–437` (`Connection`, line 14) |
-| Marriott transport `.hotel-browser-bridge/hotel.json` v2 | private, at most 4096 bytes, exact keys `version/source/profile`, `version` 2, `source` `hilton`, the transport `profile` (`MarriottTransport.swift:42–47`). IHG does not read it. | `packages/hotel-state/src/hilton.ts:198–200` via `packages/hotel-harness/src/browser-connection.ts:72` |
+| target and shared `.harness-profile.json` v1 | owned regular file, at most 4096 bytes, `version` 1, matching `source` (`hotels` for the shared profile) and `profile`, other keys tolerated (`Naming.swift:129–141`) | `packages/hotel-harness/src/session.ts:41–48`; `packages/flight-harness/src/profile.ts:50–51` |
+| shared `hotels/PROFILE/.hotel-browser-bridge/connection.json` v2 | owned bridge directory; private file, at most 32768 bytes, exact keys `version/token/port/publicKey/extensionId/extensionDirectory`, `version` 2, `extensionId` `^[a-p]{32}$`, `token` `^[a-f0-9]{64}$`, an integer non-boolean `port` in 1024–65535 (`HotelBridge.swift:26–52`) | `packages/browser-extension/src/install.ts` (`Connection`, line 14), mirrored by `packages/browser-extension/src/hotel/connector/release/native.ts` |
+| shared `hotels/PROFILE/.hotel-browser-bridge/hotel.json` v2 | private, at most 4096 bytes, exact keys `version/source/profile`, `version` 2, `source` `hotels`, the shared `profile` (`HotelBridge.swift:26–52`) | `packages/hotel-state/src/bridge.ts` via `packages/hotel-harness/src/browser-connection.ts` (`browser setup`) |
+| Hyatt target `.hyatt-account-binding.json` v1 | private, at most 4096 bytes, exact keys, `transport` naming the shared connection and its current extension (`HyattAccount.swift`) | no current writer (Hyatt is unsupported) |
 | `browser-profiles/.locks/SOURCE/PROFILE.lock` | see [Locks](#locks); written, never parsed | `packages/flight-harness/scripts/profile_lock.py` |
 
-The IHG digest is the lowercase hex SHA-256 of the UTF-8 string
-`["EXTENSION_ID",PORT,"TOKEN"]`, matching `fingerprint` in
-`packages/hotel-state/src/ihg.ts:45`. The validated character sets need no JSON
-escaping. Each route's `transport` currently selects a Hilton profile.
+The TypeScript reader `packages/hotel-state/src/bridge.ts` applies the same
+ancestor, profile-marker and private-file checks read-only before every harness
+and worker use. Nothing reads the earlier Hilton-owned connection location or any
+route file; relocation is manual (see
+[device-local state](../../docs/device-local-state.md#hotel-state-contract)).
 
 Routine valid value updates of these files and compatible codec changes require
 no accessor reinstall. Changing a consumed path, version, exact key set, digest
@@ -291,22 +296,26 @@ Both bundles are signed by the same device-local certificate created by
 
 - Accessor: identifier `com.personal-assistant.keychain-accessor`, static
   `Contents/Info.plist` copied from `A/Info.plist.template` with
-  `PAAccessorProtocolVersion` 3. It contains no worker files, so worker updates
+  `PAAccessorProtocolVersion` 4. It contains no worker files, so worker updates
   never change its code directory hash.
 - Worker: identifier `com.personal-assistant.credential-worker`,
   `CFBundleExecutable` `node`, `PAWorkerSources` (1–32 valid names), and
-  `PAWorkerAccessorProtocolMinimum`/`Maximum`, which must contain 3. The
+  `PAWorkerAccessorProtocolMinimum`/`Maximum`, which must contain 4. The
   installer writes these from the worker's `manifest.json`
-  (`A/scripts/build-install.sh:132–150,200–227`).
-- `AccessorProtocol.version` 3 (`A/Sources/Core/BundleCheck.swift:5–7`),
-  `ACCESSOR_PROTOCOL=3` (`A/scripts/build-install.sh:50`) and the client's
-  plist check (`packages/credential-client/src/client.ts:62–65`) agree. The
-  client refuses an accessor plist without protocol 3 as
-  `KEYCHAIN_ACCESSOR_UPDATE_REQUIRED` before running it.
+  (`A/scripts/build-install.sh:132–150,200–227`); the template and
+  `packages/credential-worker/build.mjs:13` both declare 4..4, and the hotel
+  harness requires that range before invoking the accessor
+  (`packages/hotel-harness/src/credentials.ts:52`).
+- `AccessorProtocol.version` 4 (`A/Sources/Core/BundleCheck.swift:5–7`),
+  `ACCESSOR_PROTOCOL=4` (`A/scripts/build-install.sh:50`) and the client's
+  plist check (`packages/credential-client/src/client.ts:49–51`) agree. The
+  client refuses an accessor plist without protocol 4 as
+  `KEYCHAIN_ACCESSOR_UPDATE_REQUIRED` before running it, and routine
+  `--install` refuses an installed accessor outside the worker's range.
 
 ### Versioning and changes
 
-Runtime protocol 3 is the only runtime compatibility number. An incompatible
+Runtime protocol 4 is the only runtime compatibility number. An incompatible
 change to a native command, credential, state-file or delivery contract updates
 `AccessorProtocol.version`, `PAAccessorProtocolVersion`, the installer's
 expectation, the client pin and the worker range together, and ships through a
@@ -324,8 +333,9 @@ neither a protocol change nor an accessor reinstall.
 `packages/credential-worker/test/accessor-contract.test.ts` runs in the root
 test suite on every platform, without Swift, Keychain or installed state. It
 fails when a protected file is added, removed, renamed or changed without a
-matching manifest, or when one of the four protocol declarations differs from
-the manifest. Whether a manifest change carries a new reviewed revision and
+matching manifest, or when one of the protocol declarations differs from the
+manifest: the native constant, accessor plist, installer constant, client pin,
+worker plist minimum/maximum and the build manifest's worker range. Whether a manifest change carries a new reviewed revision and
 justification is checked by independent review, not by the test.
 
 Protected files are `A/Sources/**/*.swift`, both plist templates,
@@ -340,33 +350,32 @@ scripts, and the worker are outside the freeze.
 <!-- accessor-source-freeze:begin -->
 ```json
 {
-  "sourceRevision": "da0e27249f30f09f55e637698669a252edad862c",
-  "protocol": 3,
-  "justification": "Hotels 1.0 item 3.7 froze the protocol-3 accessor installed after AUTH-S (ee435f5). da0e272 changes only scripts/build-install.sh: the installer no longer keeps <app>.backup-* copies or rolls the accessor back from one, and fails when the old bundle cannot be fully removed. The native sources, plists and signing tools are unchanged. Approved by the user on 2026-10-20 (PR #33).",
-  "compatibility": "Protocol 3 unchanged; worker range 3..3; no reinstall or Keychain re-authorization required.",
+  "sourceRevision": "70e919aeadb1e7f857d4442e5a30c7d77cd5dbee",
+  "protocol": 4,
+  "justification": "Provider-neutral hotel bridge, no transport routes: Hilton, IHG, Marriott and Hyatt recovery now take the target lock and then the shared same-name hotels/PROFILE lock, and validate the shared profile marker and the private, owned, bounded hotels/PROFILE/.hotel-browser-bridge connection (settings naming hotels/PROFILE; v2 connection with extension ID, token and port checks) before any Keychain read. HotelBridge.swift replaces the route readers IhgTransport.swift, MarriottTransport.swift and HyattTransport.swift; HyattAccount.swift keeps Hyatt's account-binding and bootstrap checks against the shared connection, and Hyatt stays unsupported by the worker. Hilton has no special privilege. Recipient signature, protocol-range and sealed-worker checks and the Keychain service/account naming are unchanged. The runtime protocol is 3 -> 4 in BundleCheck.swift, both plist templates and the installer; build-install.sh changes only its protocol constants and usage example and keeps the PR #33 no-backup install behaviour. Approved by the user on 2026-10-20.",
+  "compatibility": "Incompatible: runtime protocol 4 and worker range 4..4. Routine npm run setup:credentials refuses a protocol-3 accessor; a deliberate build-install.sh --install --upgrade-accessor installation is required, after which macOS may ask once per saved account to allow Keychain access (run migrate, then status --verify-access, per enrolled source/profile). The Hotels extension connection must be moved manually to browser-profiles/hotels/PROFILE/.hotel-browser-bridge and set up once with hotel browser setup --profile PROFILE; nothing migrates it automatically.",
   "files": [
     {"path": "ImportSigningIdentity.swift", "sha256": "f763b6a612b449460ab32bc360d2a3a4a295500c77bcb02c51504d77849fcd91"},
-    {"path": "Info.plist.template", "sha256": "6f296c8db86aeeb2b3ffe89dc966b380d444b58d8b85e31b5c0730ea8374d4f1"},
+    {"path": "Info.plist.template", "sha256": "d65a6ff10db95f23b4fe7cbde02f8ed42b1a1998d0ceb8cf2277d0aad101614f"},
     {"path": "Sources/App/EnrollUI.swift", "sha256": "c3ce3e17772bbb64ae763dc68ad285387d93319e0f4b14237b340e91af6e8feb"},
     {"path": "Sources/App/main.swift", "sha256": "6494a182f557d57bf7aa9b8d04f70799e351942a4a0acb77d319001edb2255c7"},
-    {"path": "Sources/Core/BundleCheck.swift", "sha256": "dbada19eacb6d52b6408aa70444f44647613bb8128598b94f304291507ffbec9"},
+    {"path": "Sources/Core/BundleCheck.swift", "sha256": "8fdbddbe6958d3dd27e4bd486a319799b2d6d7c752be08bdb49cd7f067553e91"},
     {"path": "Sources/Core/CommandParser.swift", "sha256": "abbf8dec3b9064c4aab6e6f141e9ffc60a08fc4d311a54f74fadc642cedb0372"},
     {"path": "Sources/Core/Credential.swift", "sha256": "e6f97ed76a7f6b727cb4715d6a4415d7bdf54a0d3e6dda061b0ae376db4f4436"},
     {"path": "Sources/Core/CredentialNamespace.swift", "sha256": "ce981a77a447da549dfd73a36b1cdb65fa593812cd16346decdb6a384db9fd5c"},
-    {"path": "Sources/Core/HyattTransport.swift", "sha256": "01f7829c9ab953528232c1053d704580b4bdb9385e4dfed1ef87b86a06cd383e"},
-    {"path": "Sources/Core/IhgTransport.swift", "sha256": "bc2249bf343862560a6b39c77c3a6503dfdfbb3ea1963905829460e401dbbbfe"},
+    {"path": "Sources/Core/HotelBridge.swift", "sha256": "8f9c4c0d45beeba281c1e1b151b1f365d275c01d02343b23d3c5da7a49eb453d"},
+    {"path": "Sources/Core/HyattAccount.swift", "sha256": "3367da07d5d922201208ab8683557c47d00679c23de5db71fc3ab7660cece1b6"},
     {"path": "Sources/Core/Keychain.swift", "sha256": "ca104c4ec4b6e58e883dc3c364cb44b674427a08405db54b4e2d17e0615ee92b"},
     {"path": "Sources/Core/Lock.swift", "sha256": "a1c5deb5ad4ba1454f34c6d1c3e44d826423af43d895de440797fbbb2fa949e7"},
-    {"path": "Sources/Core/MarriottTransport.swift", "sha256": "06a12710bd3e322a64e4a835e759e732248fc5cbd98ad05573da1ef679b76ec4"},
     {"path": "Sources/Core/Migration.swift", "sha256": "3b08aba44e72e890a27cc150a8fda82dad62ed266a7a7a2d73d08d1ee5e73d14"},
     {"path": "Sources/Core/Naming.swift", "sha256": "7a54aee29bea221b0de0699cf4db84abf043b5abe6466d7af45b5bb210025631"},
-    {"path": "Sources/Core/Operations.swift", "sha256": "26acf05f7ebd1e3e4050da7f69ae1563f10c0aa5febc7cdb83bba2d3c923efb1"},
+    {"path": "Sources/Core/Operations.swift", "sha256": "b85c385fc0079ec3b3b2ce4691e0b09daa6cfaab36ef7c0f2fa59f7527cf115a"},
     {"path": "Sources/Core/RecoveryRoute.swift", "sha256": "5b75e428d8f9619320450dd07efd456544904bb9cac48c0ef443e174fab0709d"},
     {"path": "Sources/Core/Status.swift", "sha256": "62c813f45d3a65cd760029641391afbad9924638d6f589ec9aa2f4e0cd0633ca"},
     {"path": "Sources/Core/Worker.swift", "sha256": "035a3815c05900d4dc75284fd03bb0e2381888bdc22b82801344a923f8930e43"},
-    {"path": "Worker-Info.plist.template", "sha256": "906e659d55b10c6f79e705fac3b672be50ae2586e2ffc02c3c96e7b921b8c977"},
+    {"path": "Worker-Info.plist.template", "sha256": "10b2ddc0ea921a4044b0f8bfbda70f6b382bca3b0264fa66eb73002319ca3146"},
     {"path": "create-identity.mjs", "sha256": "00737c7beb55d7c40f3ad96f5851258f02bc6f40e4575c8aad6dfc976dac302a"},
-    {"path": "scripts/build-install.sh", "sha256": "47daf656f6f9f68cf9a62f8b7cb8915e13a38bd8f0965c25d551e8dba454f4fe"}
+    {"path": "scripts/build-install.sh", "sha256": "599645c25c1b43f1187696b0811abfb32ec66dec54bdb99bf5f79819810c63a7"}
   ]
 }
 ```

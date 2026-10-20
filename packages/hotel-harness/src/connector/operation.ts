@@ -78,7 +78,7 @@ export class LocalHotelOperation {
         const op = new LocalHotelOperation(options);
         try {
             op.check();
-            op.current = await marked(options.state.snapshot({deadline: op.deadline, signal: op.signal}), {at: 'lock', phase: 'snapshot'});
+            op.current = await marked(options.state.snapshot(), {at: 'lock', phase: 'snapshot'});
             const read = await readConnectorDiscovery(op.current.connectionRoot);
             if (!isDeepStrictEqual(read.connection, op.current.connection)) throw new HotelError('PROFILE_MISMATCH');
             op.discovery = immutableAccountSnapshot(read.discovery);
@@ -234,7 +234,7 @@ export class LocalHotelOperation {
         this.check();
         const read = await readConnectorDiscovery(this.current.connectionRoot);
         if (!isDeepStrictEqual(read.connection, this.current.connection) || !isDeepStrictEqual(read.discovery, this.discovery)) throw new HotelError('PROFILE_MISMATCH');
-        this.current = await this.options.state.reserve(this.current, ticket.ticket.id, {laneHeld: true});
+        this.current = await this.options.state.reserve(this.current, ticket.ticket.id);
         this.reserved = ticket.ticket.id;
         this.issued++; // the one `credentials.submit` the reserved lane sends for this ticket
         this.check();

@@ -12,11 +12,8 @@ import {transportConfigurationFile} from '../../browser-extension/src/hotel/conn
 import {randomHex} from '../../browser-extension/src/hotel/connector/transport/wire.js';
 import {bundledPrimitiveInjections} from '../../browser-extension/test/fixtures/hotel-primitives.js';
 import {chromeMock, connectionRoot} from '../../browser-extension/test/fixtures/hotel-connector-runtime.js';
-import {hiltonState} from '../../hotel-state/src/hilton.js';
-import {hotelConnectionRoot} from '../src/browser-connection.js';
+import {hotelBridgeState} from '../../hotel-state/src/bridge.js';
 import {connectorSidecarName} from '../src/connector/client-discovery.js';
-import {setupIhgOrdinaryRoute} from '../src/providers/ihg/account.js';
-import {setupMarriottPublicRoute} from '../src/providers/marriott/state.js';
 import {Sessions} from '../src/session.js';
 import {configure as configureHilton} from './fixtures/hilton-connector.js';
 import {IhgFixtureOperation} from './fixtures/ihg-connector.js';
@@ -76,15 +73,15 @@ let stop = async () => {};
 before(async () => {
     const manifest = path.join(isolatedHome, 'Library', 'Application Support', 'Personal Assistant', 'PersonalAssistantWorker.app', 'Contents', 'Resources', 'worker', 'manifest.json');
     fs.mkdirSync(path.dirname(manifest), {recursive: true});
-    fs.writeFileSync(manifest, JSON.stringify({hotelCredentialChannel: 1, accessorProtocol: {minimum: 3, maximum: 3}}), {mode: 0o600});
+    fs.writeFileSync(manifest, JSON.stringify({hotelCredentialChannel: 1, accessorProtocol: {minimum: 4, maximum: 4}}), {mode: 0o600});
 
     const root = await connectionRoot(build, randomHex(32));
-    const sessions = new Sessions(profilesRoot), hilton = sessions.ensure('hilton', 'transport'), bridge = hotelConnectionRoot(hilton);
+    // One neutral connection for profile `personal`, used by all three providers.
+    const sessions = new Sessions(profilesRoot); sessions.ensure('hotels', 'personal');
+    const bridge = sessions.bridgeRoot('personal');
     fs.mkdirSync(path.join(bridge, 'extension'), {recursive: true, mode: 0o700});
     for (const name of ['connection.json', connectorSidecarName]) { fs.copyFileSync(path.join(root.root, name), path.join(bridge, name)); fs.chmodSync(path.join(bridge, name), 0o600); }
-    hiltonState.writeHotelBrowserSettings(hilton, {version: 2, source: 'hilton', profile: 'transport'});
-    await setupIhgOrdinaryRoute('personal', 'hilton', 'transport', sessions);
-    await setupMarriottPublicRoute('personal', 'hilton', 'transport', sessions);
+    hotelBridgeState.writeHotelBridgeSettings(profilesRoot, 'personal');
 
     const chrome = chromeMock({extensionId: root.connection.extensionId, pages: url => new URL(url).hostname === 'www.marriott.com' ? marriottHtml(url) : '<main></main>'});
     Object.assign(chrome.local, root.storage);
@@ -105,14 +102,14 @@ function cli(args: string[]): Promise<{code: number | null; stdout: string; stde
 }
 const searchArgs = (source: string, profile: string, destination: string, extra: string[] = []) => ['search', '--source', source, '--profile', profile, '--destination', destination, '--check-in', '2026-11-23', '--check-out', source === 'ihg' ? '2026-11-25' : '2026-11-26', '--adults', '2', '--payments', 'cash', '--json', ...extra];
 
-for (const [source, profile] of [['hilton', 'transport'], ['ihg', 'personal'], ['marriott', 'personal']] as const)
+for (const [source, profile] of [['hilton', 'personal'], ['ihg', 'personal'], ['marriott', 'personal']] as const)
     test(`${source}: auth check runs end to end through the CLI and the composed worker`, async () => {
         const result = await cli(['auth', 'check', '--source', source, '--profile', profile]);
         assert.equal(result.code, 0, result.stderr);
         assert.match(result.stdout, new RegExp(`${source === 'ihg' ? 'IHG' : source === 'hilton' ? 'Hilton' : 'Marriott'} profile ${profile}: session verified`));
     });
 test('hilton: a search runs end to end through the CLI and the composed worker', async () => {
-    const result = await cli(searchArgs('hilton', 'transport', 'Miami, FL, United States'));
+    const result = await cli(searchArgs('hilton', 'personal', 'Miami, FL, United States'));
     assert.equal(result.code, 0, result.stderr);
     const found = JSON.parse(result.stdout);
     assert.equal(found.accountContext, 'session-verified'); assert.ok(found.hotels.length >= 1); assert.ok(found.hotels[0].offers.length >= 1);
@@ -131,18 +128,25 @@ test('marriott: a search runs end to end through the CLI and the composed worker
 });
 
 test('compare runs end to end through the CLI and the composed worker for two providers', async () => {
-    const result = await cli(['compare', '--source', 'hilton', '--source', 'marriott', '--profile', 'transport', '--profile', 'personal', '--destination', 'Miami, FL, USA', '--check-in', '2026-11-23', '--check-out', '2026-11-26', '--adults', '2', '--payments', 'cash', '--json']);
+    const result = await cli(['compare', '--source', 'hilton', '--source', 'marriott', '--profile', 'personal', '--destination', 'Miami, FL, USA', '--check-in', '2026-11-23', '--check-out', '2026-11-26', '--adults', '2', '--payments', 'cash', '--json']);
     assert.equal(result.code, 0, result.stderr);
     const found = JSON.parse(result.stdout);
     assert.deepEqual(found.outcomes.map((outcome: {query: {source: string}; status: string}) => [outcome.query.source, outcome.status]), [['hilton', 'success'], ['marriott', 'success']]);
 });
-test('browser setup configures an IHG and a Marriott route to the installed connector through the CLI', async () => {
-    for (const [source, profile] of [['ihg', 'second'], ['marriott', 'second']] as const) {
-        const result = await cli(['browser', 'setup', '--source', source, '--profile', profile, '--transport-source', 'hilton', '--transport-profile', 'transport']);
-        assert.equal(result.code, 0, result.stderr);
-        assert.match(result.stdout, /existing|already installed/);
-        assert.ok(fs.readdirSync(path.join(profilesRoot, source, profile)).some(name => /route/.test(name)), source);
+test('one browser setup serves every provider profile of the same name through the CLI, without routes', async () => {
+    const settings = path.join(profilesRoot, 'hotels', 'personal', '.hotel-browser-bridge', 'hotel.json');
+    fs.rmSync(settings);
+    const setup = await cli(['browser', 'setup', '--profile', 'personal']);
+    assert.equal(setup.code, 0, setup.stderr);
+    assert.match(setup.stdout, /Hotels connector 1\.0\.0 is installed for profile personal; Hilton, IHG and Marriott profile personal use it/);
+    assert.deepEqual(JSON.parse(fs.readFileSync(settings, 'utf8')), {version: 2, source: 'hotels', profile: 'personal'});
+    for (const args of [['--source', 'ihg', '--profile', 'personal'], ['--profile', 'personal', '--transport-source', 'hilton', '--transport-profile', 'personal'], ['--profile', 'personal', '--browser-directory', 'browser']]) {
+        const refused = await cli(['browser', 'setup', ...args]);
+        assert.notEqual(refused.code, 0, args.join(' '));
+        assert.match(refused.stderr, /INVALID_INPUT/);
     }
-    const hilton = await cli(['browser', 'setup', '--source', 'hilton', '--profile', 'transport']);
-    assert.equal(hilton.code, 0, hilton.stderr); assert.match(hilton.stdout, /Hotels connector 1\.0\.0 is installed/);
+    for (const source of ['hilton', 'ihg', 'marriott'])
+        assert.deepEqual(fs.readdirSync(path.join(profilesRoot, source, 'personal')).filter(name => /route|bridge/.test(name)), [], source);
+    const check = await cli(['auth', 'check', '--source', 'ihg', '--profile', 'personal']);
+    assert.equal(check.code, 0, check.stderr);
 });

@@ -4,15 +4,12 @@ import { BridgeError } from '../../browser-extension/src/errors.js';
 import { ConnectorError } from './connector/client.js';
 import { readConnectorDiscovery } from './connector/client-discovery.js';
 import { attachConnectorStep,boundaryStep } from './connector/diagnostics.js';
-import { readDeviceConnection } from '../../browser-extension/src/install.js';
+import type { Connection } from '../../browser-extension/src/install.js';
 import { HotelError } from './errors.js';
-import {createHiltonState} from '../../hotel-state/src/hilton.js';
-import { Sessions,validate } from './session.js';
-import type { HotelSource } from './sources.js';
-// Profile settings and the device connection only: account bindings and legacy markers are not live state.
-const browserState=createHiltonState(code=>new HotelError(code));
-export const {writeHotelBrowserSettings,hotelConnectionRoot}=browserState;
-export function assertHotelBrowserSource(source:string):asserts source is 'hilton' {if(source!=='hilton')throw new HotelError('HOTEL_BROWSER_UNSUPPORTED');}
+import { createHotelBridgeState,hotelBridgeNamespace } from '../../hotel-state/src/bridge.js';
+import { Sessions } from './session.js';
+// Neutral settings and the device connection only: account bindings and legacy markers are not live state.
+const bridgeState=createHotelBridgeState(code=>new HotelError(code));
 export { mapError as hotelBrowserError };
 const connectorCodes:Record<string,HotelError['code']>={'update-required':'HOTEL_BROWSER_UPDATE_REQUIRED','pairing-required':'HOTEL_BROWSER_UPDATE_REQUIRED','pin-mismatch':'HOTEL_BROWSER_UPDATE_REQUIRED','admission-timeout':'HOTEL_BROWSER_CONNECTION_REQUIRED','permission-required':'HOTEL_BROWSER_PERMISSION_REQUIRED','cancelled':'LOGIN_CANCELLED','network-error':'NETWORK_ERROR','rate-limited':'ACCESS_DENIED','access-denied':'ACCESS_DENIED','cleanup-unconfirmed':'HOTEL_CLEANUP_FAILED','retained-resource-unresolved':'HOTEL_CLEANUP_FAILED'};
 /** Connector failures keep their fixed codes; everything else maps as before. A failure that crossed a
@@ -44,24 +41,25 @@ const shellQuote=(value:string)=>"'"+value.replace(/'/g,"'\\''")+"'";
 const installerCommand=(mode:'install'|'upgrade',root:string,profile:string)=>`npm run hotel-connector -- ${mode} --root ${shellQuote(root)} --profile ${profile}`;
 const installerHelp='See npm run hotel-connector -- --help for the build, worker and installation-id options.';
 /** The public `browser setup`: a non-installing diagnostic. It reads the installed connector's signed
- * discovery; when present it records the Hilton settings file the other readers need. It never
- * installs, pairs, builds or reloads anything: that is the deliberate installer's job. */
-export async function hotelConnectorSetup(source:HotelSource,profile:string,options:{sessions?:Sessions}={}):Promise<{installed:boolean;release?:string;text:string}> {
- validate(source,profile);assertHotelBrowserSource(source);
+ * discovery at `<profiles-root>/hotels/<profile>/.hotel-browser-bridge`; when present it records the
+ * neutral settings file every provider's same-name profile reads. It never installs, pairs, builds,
+ * reloads or relocates anything: that is the deliberate installer's job. */
+export async function hotelConnectorSetup(profile:string,options:{sessions?:Sessions}={}):Promise<{installed:boolean;release?:string;text:string}> {
  const sessions=options.sessions??new Sessions();
- try{return await sessions.locked(source,profile,async directory=>{
-  const root=hotelConnectionRoot(directory);
+ const root=sessions.bridgeRoot(profile);
+ try{return await sessions.locked(hotelBridgeNamespace,profile,async()=>{
   if(!fs.lstatSync(path.join(root,'connection.json'),{throwIfNoEntry:false}))
    return {installed:false,text:`Hotels connector installation required. Run:\n  ${installerCommand('install',sessions.root,profile)}\n${installerHelp}`};
   let release:string;
   try{release=(await readConnectorDiscovery(root)).discovery.connector.release;}
   catch{return {installed:false,text:`Hotels connector installation required. Run:\n  ${installerCommand('upgrade',sessions.root,profile)}\n${installerHelp}`};}
-  writeHotelBrowserSettings(directory,{version:2,source,profile});
-  return {installed:true,release,text:`Hotels connector ${release} is installed for ${source}/${profile}. Settings recorded; nothing was installed or changed. Then run: npm run hotel -- auth check --source ${source} --profile ${profile}`};
+  bridgeState.writeHotelBridgeSettings(sessions.root,profile);
+  return {installed:true,release,text:`Hotels connector ${release} is installed for profile ${profile}; Hilton, IHG and Marriott profile ${profile} use it. Settings recorded; nothing was installed or changed. Then run: npm run hotel -- auth check --source SOURCE --profile ${profile}`};
  });}catch(error){throw mapError(error);}
 }
 
-// Developer discovery selects an existing installation; it says nothing about a signed-in session.
-export function readHotelConnection(directory:string,source:HotelSource,profile:string){
- browserState.readHotelBrowserSettings(directory,source,profile);return readDeviceConnection(hotelConnectionRoot(directory));
+/** The neutral connection for `profile`, without a lock. Developer discovery selects an existing
+ * installation; it says nothing about a signed-in session. */
+export function readHotelConnection(sessions:Sessions,profile:string):Connection {
+ return bridgeState.readHotelBridge(sessions.root,profile);
 }

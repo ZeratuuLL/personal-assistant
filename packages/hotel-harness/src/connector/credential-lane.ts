@@ -1,9 +1,9 @@
 import {ConnectorError} from './client.js';
 
-/** The in-process credential lane. One native credential delivery runs at a time in this process,
- * and no Hilton state transaction runs while one does: an IHG or Marriott delivery holds the Hilton
- * transport's native lock, so meeting it would be a cross-source PROFILE_BUSY. Arrival order is
- * kept. A waiter holds no file lock; its wait ends at the caller's deadline or signal. */
+/** The in-process credential lane. One native credential delivery runs at a time in this process:
+ * every hotel delivery holds the shared `hotels/<profile>` native lock, so two in this process would
+ * meet as a cross-source PROFILE_BUSY. Arrival order is kept. A waiter holds no file lock; its wait
+ * ends at the caller's deadline or signal. */
 let tail: Promise<void> = Promise.resolve();
 
 export async function acquireCredentialLane(deadline: number, signal?: AbortSignal): Promise<() => void> {
@@ -25,11 +25,11 @@ export async function acquireCredentialLane(deadline: number, signal?: AbortSign
     return release;
 }
 
-/** The Hilton transport's profile lock is shared by every hotel source and by separate CLI
+/** The shared `hotels/<profile>` lock is common to every hotel source and to separate CLI
  * processes: a native delivery (any source, any process) holds it for its worker's lifetime, and
  * the in-process lane above cannot see another process. Meeting it is ordinary cross-source
- * contention, so a Hilton transaction or a native `profile-busy` waits for it, polling, for at most
- * `waitMs` within the caller's own deadline; only a lock still held then is PROFILE_BUSY. */
+ * contention, so a native `profile-busy` waits for it, polling, for at most `waitMs` within the
+ * caller's own deadline; only a lock still held then is PROFILE_BUSY. */
 export const sharedLock = {waitMs: 60_000, pollMs: 250};
 export function sharedLockEnd(deadline: number): number { return Math.min(deadline, Date.now() + sharedLock.waitMs); }
 /** One cancellable poll interval; false when the wait is over (signal or end reached). */

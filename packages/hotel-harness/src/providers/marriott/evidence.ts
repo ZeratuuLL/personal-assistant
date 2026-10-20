@@ -207,13 +207,10 @@ export function validHotelAccountAttestation(result: unknown, query: HotelQuery)
         result.query.profile !== query.profile)
         return false;
     const provenance = result.accountProvenance;
-    if (!exact(provenance, ['method', 'source', 'profile', 'transport', 'provedBefore', 'provedAfter']) ||
+    if (!exact(provenance, ['method', 'source', 'profile', 'provedBefore', 'provedAfter']) ||
         provenance.method !== 'same-source-session-proof' ||
         provenance.source !== query.source ||
-        provenance.profile !== query.profile ||
-        !exact(provenance.transport, ['source', 'profile']) ||
-        provenance.transport.source !== 'hilton' ||
-        !profile(provenance.transport.profile))
+        provenance.profile !== query.profile)
         return false;
     const before = isoTime(provenance.provedBefore), after = isoTime(provenance.provedAfter);
     if (before === undefined ||

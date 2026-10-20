@@ -53,10 +53,6 @@ export interface HotelAccountProvenance {
     method: 'same-source-session-proof';
     source: 'marriott';
     profile: string;
-    transport: {
-        source: 'hilton';
-        profile: string;
-    };
     provedBefore: string;
     provedAfter: string;
 }

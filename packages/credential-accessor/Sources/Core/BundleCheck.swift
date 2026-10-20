@@ -3,7 +3,7 @@ import Security
 
 /// Protocol between the immutable native accessor and the replaceable worker bundle.
 public enum AccessorProtocol {
-    public static let version = 3
+    public static let version = 4
 }
 
 public enum BundleVerdict: Equatable {

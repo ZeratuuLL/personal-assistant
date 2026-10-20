@@ -49,7 +49,7 @@ export function requireSealedHotelWorker(manifestFile = path.join(os.homedir(),'
    const st=fs.fstatSync(fd);
    if(!st.isFile()||st.uid!==process.getuid?.()||st.size>4096)throw Error();
    const manifest=JSON.parse(fs.readFileSync(fd,'utf8'));
-   if(manifest.hotelCredentialChannel!==1||manifest.accessorProtocol?.minimum!==3||manifest.accessorProtocol?.maximum!==3)throw Error();
+   if(manifest.hotelCredentialChannel!==1||manifest.accessorProtocol?.minimum!==4||manifest.accessorProtocol?.maximum!==4)throw Error();
   }finally{fs.closeSync(fd);}
  }catch{throw new HotelError('CREDENTIAL_WORKER_UPDATE_REQUIRED');}
 }
@@ -94,7 +94,7 @@ export async function connectorCredentials(options: {
    // Under the operation's credential lane: it is released only when this accessor promise
    // settles (runAccessor settles on the child's close), never on a race or deadline.
    // The accessor reports `profile-busy` only from its lock acquisition, before any Keychain read
-   // or worker start; the Hilton transport lock it needs is shared with every other source's
+   // or worker start; the shared hotels profile lock it needs is shared with every other source's
    // delivery in other processes. That contention is waited for (sharedLock), re-running the same
    // accessor for the same published dispatch, never an immediate PROFILE_BUSY.
    const accessor=options.invokeAccessor??((source,profile,signal)=>runAccessor('recover',['recover',source,profile],{signal}));

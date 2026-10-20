@@ -25,7 +25,7 @@ export async function workerBundle(directory: string, entry: {source: string} | 
     if ('real' in entry) await build({...common, entryPoints: [path.join(repository, 'packages/credential-worker/src/entry.ts')], alias: {'playwright-core': entry.playwright}});
     else await build({...common, stdin: {contents: entry.source, resolveDir: repository, sourcefile: 'synthetic-worker.ts', loader: 'ts'}});
     fs.writeFileSync(path.join(worker, 'package.json'), JSON.stringify({type: 'module', private: true}));
-    fs.writeFileSync(path.join(worker, 'manifest.json'), JSON.stringify({sources: ['hilton', 'ihg', 'marriott'], hotelCredentialChannel: 1, accessorProtocol: {minimum: 3, maximum: 3}}));
+    fs.writeFileSync(path.join(worker, 'manifest.json'), JSON.stringify({sources: ['hilton', 'ihg', 'marriott'], hotelCredentialChannel: 1, accessorProtocol: {minimum: 4, maximum: 4}}));
     fs.cpSync(path.join(repository, 'node_modules', 'ws'), path.join(worker, 'node_modules', 'ws'), {recursive: true, dereference: true});
     return {bundle, entrySha256: createHash('sha256').update(fs.readFileSync(path.join(worker, 'entry.js'))).digest('hex')};
 }

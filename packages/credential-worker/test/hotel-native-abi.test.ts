@@ -26,12 +26,15 @@ test('G6 unchanged native accessor ABI runs the signed submission worker, then a
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'hotel-n5-native-')));
     t.after(() => fs.rmSync(root, {recursive: true, force: true}));
     const home = path.join(root, 'home'), device = path.join(home, 'Library', 'Application Support', 'Personal Assistant');
-    const directory = path.join(device, 'browser-profiles', 'hilton', 'fixture'), bridge = path.join(directory, '.hotel-browser-bridge');
+    // Hilton's own profile plus the neutral same-name connection the accessor and worker resolve directly.
+    const directory = path.join(device, 'browser-profiles', 'hilton', 'fixture'), shared = path.join(device, 'browser-profiles', 'hotels', 'fixture'), bridge = path.join(shared, '.hotel-browser-bridge');
+    fs.mkdirSync(directory, {recursive: true, mode: 0o700});
     fs.mkdirSync(path.join(bridge, 'extension'), {recursive: true, mode: 0o700});
     const pinDirectory = path.join(device, 'hotel-credential-worker'); fs.mkdirSync(pinDirectory, {mode: 0o700});
     const write = (file: string, value: unknown) => fs.writeFileSync(file, JSON.stringify(value), {mode: 0o600});
     write(path.join(directory, '.harness-profile.json'), {version: 1, source: 'hilton', profile: 'fixture'});
-    write(path.join(bridge, 'hotel.json'), {version: 2, source: 'hilton', profile: 'fixture'});
+    write(path.join(shared, '.harness-profile.json'), {version: 1, source: 'hotels', profile: 'fixture'});
+    write(path.join(bridge, 'hotel.json'), {version: 2, source: 'hotels', profile: 'fixture'});
     const store = identityStore(), document = {kind: 'document' as const, id: randomHex()}; let effects = 0;
     const channel = new HotelCredentialChannel(store, {submit: async (_document, secret) => {assert.deepEqual(secret, {username: 'native-fixture-user', password: 'native-fixture-password'}); effects++; return 'submitted';}});
     const f = await fixture({capabilities: [...channel.capabilities, methods['tab.create'].capability], async execute(c, context) {
@@ -54,7 +57,7 @@ test('G6 unchanged native accessor ABI runs the signed submission worker, then a
     const workerFiles = path.join(worker, 'Contents', 'Resources', 'worker');
     fs.mkdirSync(workerFiles, {recursive: true, mode: 0o700}); fs.mkdirSync(path.join(worker, 'Contents', 'MacOS'), {recursive: true, mode: 0o700});
     fs.copyFileSync(process.execPath, path.join(worker, 'Contents', 'MacOS', 'node'));
-    const plist = fs.readFileSync('packages/credential-accessor/Worker-Info.plist.template', 'utf8').replace(/(<key>PAWorkerAccessorProtocol(?:Minimum|Maximum)<\/key>\s*<integer>)1/g, '$13').replace('<string>alaska</string>', '<string>hilton</string>');
+    const plist = fs.readFileSync('packages/credential-accessor/Worker-Info.plist.template', 'utf8').replace('<string>alaska</string>', '<string>hilton</string>');
     fs.writeFileSync(path.join(worker, 'Contents', 'Info.plist'), plist);
     await build({entryPoints: ['packages/credential-worker/src/entry.ts'], outfile: path.join(workerFiles, 'entry.js'), bundle: true, platform: 'node', format: 'esm', target: 'node22', external: ['playwright-core', 'ws'], logLevel: 'silent'});
     write(path.join(workerFiles, 'package.json'), {type: 'module'});

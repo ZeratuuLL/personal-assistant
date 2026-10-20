@@ -28,7 +28,7 @@ const codeOf = (code: string) => (error: unknown) => { assert.ok(error instanceo
 test('browser setup without an installed connector prints the install line and creates nothing', async t => {
     const f = hotelConnectionFixture(t, {configured: false});
     const before = tree(f.root);
-    const result = await hotelConnectorSetup('hilton', 'transport', {sessions: f.sessions});
+    const result = await hotelConnectorSetup('transport', {sessions: f.sessions});
     assert.equal(result.installed, false);
     assert.match(result.text, /npm run hotel-connector -- install --root '.+' --profile transport/);
     assert.deepEqual(tree(f.root), before);
@@ -36,7 +36,7 @@ test('browser setup without an installed connector prints the install line and c
 test('browser setup with a connection but no valid discovery prints the upgrade line and changes nothing', async t => {
     const f = hotelConnectionFixture(t);
     const settings = path.join(f.bridge, 'hotel.json'), original = fs.readFileSync(settings, 'utf8'), before = tree(f.root);
-    const result = await hotelConnectorSetup('hilton', 'transport', {sessions: f.sessions});
+    const result = await hotelConnectorSetup('transport', {sessions: f.sessions});
     assert.equal(result.installed, false);
     assert.match(result.text, /npm run hotel-connector -- upgrade --root '.+' --profile transport/);
     assert.equal(fs.readFileSync(settings, 'utf8'), original);
@@ -46,17 +46,17 @@ test('browser setup with the installed connector writes hotel.json and reports t
     const f = await localFixture(t, 'hilton');
     const settings = path.join(f.bridge, 'hotel.json');
     fs.rmSync(settings);
-    const result = await hotelConnectorSetup('hilton', 'transport', {sessions: f.sessions});
+    const result = await hotelConnectorSetup('transport', {sessions: f.sessions});
     assert.equal(result.installed, true); assert.equal(result.release, '1.0.0');
-    assert.match(result.text, /Hotels connector 1\.0\.0 is installed/);
-    assert.deepEqual(JSON.parse(fs.readFileSync(settings, 'utf8')), {version: 2, source: 'hilton', profile: 'transport'});
+    assert.match(result.text, /Hotels connector 1\.0\.0 is installed for profile transport; Hilton, IHG and Marriott profile transport use it/);
+    assert.deepEqual(JSON.parse(fs.readFileSync(settings, 'utf8')), {version: 2, source: 'hotels', profile: 'transport'});
     assert.equal(fs.lstatSync(settings).mode & 0o777, 0o600);
 });
 test('browser setup never installs', () => {
     const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'hotel-cli-home-')));
     try {
         const run = (...args: string[]) => spawnSync(process.execPath, ['--import', 'tsx', path.resolve('packages/hotel-harness/src/cli.ts'), ...args], {encoding: 'utf8', env: {...process.env, HOME: home}, timeout: 60000});
-        const setup = run('browser', 'setup', '--source', 'hilton', '--profile', 'transport');
+        const setup = run('browser', 'setup', '--profile', 'transport');
         assert.equal(setup.status, 0, setup.stderr); assert.match(setup.stdout, /installation required\. Run:\n  npm run hotel-connector -- install --root '/);
         // The default root contains spaces: the printed command must survive a shell and keep it as one argument.
         const line = setup.stdout.split('\n').find(entry => entry.includes('hotel-connector -- install'))!.trim();
@@ -77,7 +77,8 @@ test('ordinary commands never install, pair or repair: a missing discovery fails
     await assert.rejects(hiltonAccount.connect('transport', 'check', {connector}), codeOf('HOTEL_BROWSER_UPDATE_REQUIRED'));
     await assert.rejects(marriottAccount.connect('personal', 'check', {connector}), (error: unknown) => error instanceof HotelError);
     assert.equal(connected, 0);
-    assert.deepEqual(tree(f.root).filter(entry => !/personal|marriott/.test(entry)), before);
+    // Provider profiles are created on use; the installation and its connection are unchanged.
+    assert.deepEqual(tree(f.root).filter(entry => !/^\/sessions\/(?:hilton|ihg|marriott)(?:\/|$)/.test(entry)), before);
     assert.equal(tree(f.root).some(entry => /hotels-connector|pins?|extension\/worker/.test(entry)), false);
 });
 test('a valid session needs no sealed worker; only the saved-credential branch checks it, before any reservation', async t => {

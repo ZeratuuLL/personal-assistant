@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { marriottPublicPriceStages } from './providers/marriott/protocol.js';
+import { hotelConnectorSetup } from './browser-connection.js';
 import { accountStepLines,compareHotels,comparisonJSON,renderComparison,validatedAccountStep } from './comparison.js';
 import { debugEnabled,defaultDebugDir,ensureDebugDir,finishDebug,runStamp,startDebug } from './connector/debug-log.js';
 import { connectorStepLines,withConnectorStep } from './connector/diagnostics.js';
@@ -29,16 +30,15 @@ async function main(): Promise<void> {
   const {values:parsed, positionals} = parseArgs({allowPositionals: true, options: {
     currency:{type:'string'},payments:{type:'string'},'max-distance':{type:'string'},'distance-unit':{type:'string'},'cash-min':{type:'string'},'cash-max':{type:'string'},'points-min':{type:'string'},'points-max':{type:'string'},'points-program':{type:'string'},'arrival-from':{type:'string'},'arrival-through':{type:'string'},nights:{type:'string'},'weekdays-only':{type:'boolean'},
     destination: {type:'string'}, 'check-in':{type:'string'}, 'check-out':{type:'string'}, adults:{type:'string'}, name:{type:'string'}, brand:{type:'string'}, limit:{type:'string'}, 'room-limit':{type:'string'}, refresh:{type:'boolean'}, json:{type:'boolean'}, 'all-rates':{type:'boolean'},
-    'transport-source':{type:'string'},'transport-profile':{type:'string'},'browser-directory':{type:'string'}, source: {type: 'string',multiple:true}, profile: {type: 'string',multiple:true}, help: {type: 'boolean'}, 'verify-access':{type:'boolean'}, debug:{type:'boolean'}, 'debug-dir':{type:'string'},
+    source: {type: 'string',multiple:true}, profile: {type: 'string',multiple:true}, help: {type: 'boolean'}, 'verify-access':{type:'boolean'}, debug:{type:'boolean'}, 'debug-dir':{type:'string'},
   }});
   const values={...parsed,source:parsed.source?.[0],profile:parsed.profile?.[0]};
   if(isHotelSource(values.source))selectedSource=values.source;
   debugDir=values['debug-dir'];
   if (values.help || !positionals.length) {
-    console.log('hotel sources | profiles --source SOURCE | profile add --source SOURCE --profile NAME\nConnection: browser setup --source SOURCE --profile NAME [setup: --transport-source hilton --transport-profile INSTALLED_PROFILE]\nAccount: auth login|check|status|enroll|migrate --source SOURCE --profile NAME\nSearch: search --source SOURCE --profile NAME --destination PLACE --check-in YYYY-MM-DD --check-out YYYY-MM-DD [--adults 1] [--payments cash,points] [--max-distance NUMBER --distance-unit mi|km] [--all-rates] [--room-limit N (room types with --all-rates; implies it)] [--json] [--debug [--debug-dir DIR]]\nCompare: compare --source ihg --source hilton --source marriott --profile NAME with the same search options. Distance applies independently to all targets.\nSources: ihg, hilton, marriott. One room, 1–3 adults, no children. Ordinary Chrome only. Every live call uses the current saved session, at most one Keychain password attempt on positive signed-out evidence, then one bounded human sign-in when needed. There is no hold or automatic retry.\nPrices retain observed fees and cancellation terms; unverified charges and incomplete coverage are labelled. No booking is performed.');
+    console.log('hotel sources | profiles --source SOURCE | profile add --source SOURCE --profile NAME\nConnection: browser setup --profile NAME (one Hotels extension connection for the Hilton, IHG and Marriott profiles named NAME)\nAccount: auth login|check|status|enroll|migrate --source SOURCE --profile NAME\nSearch: search --source SOURCE --profile NAME --destination PLACE --check-in YYYY-MM-DD --check-out YYYY-MM-DD [--adults 1] [--payments cash,points] [--max-distance NUMBER --distance-unit mi|km] [--all-rates] [--room-limit N (room types with --all-rates; implies it)] [--json] [--debug [--debug-dir DIR]]\nCompare: compare --source ihg --source hilton --source marriott --profile NAME with the same search options. Distance applies independently to all targets.\nSources: ihg, hilton, marriott. One room, 1–3 adults, no children. Ordinary Chrome only. Every live call uses the current saved session, at most one Keychain password attempt on positive signed-out evidence, then one bounded human sign-in when needed. There is no hold or automatic retry.\nPrices retain observed fees and cancellation terms; unverified charges and incomplete coverage are labelled. No booking is performed.');
     return;
   }
-  if((values['transport-source']!==undefined||values['transport-profile']!==undefined)&&positionals.join(' ')!=='browser setup')throw new HotelError('INVALID_INPUT');
   const sessions = new Sessions();
   if (positionals.join(' ') === 'sources') {
     for(const provider of (Object.keys(hotelSourceCatalog) as HotelSource[]).map(hotelProvider))console.log(`${provider.source} — ${hotelSourceCatalog[provider.source].name}; ${provider.capabilities.currency==='requested'?'requested currency':'USD'}, ${provider.capabilities.payments.join('/')}; ordinary Chrome, one room, 1–3 adults, no children.`); return;
@@ -48,7 +48,6 @@ async function main(): Promise<void> {
   }
   const searchCommand=positionals.join(' ');
   if(searchCommand==='search'||searchCommand==='compare'){
-    if(values['browser-directory']!==undefined)throw new HotelError('INVALID_INPUT');
     if(searchCommand==='search'&&((parsed.source?.length??0)!==1||(parsed.profile?.length??0)!==1))throw new HotelError('INVALID_COMPARISON');
     const targets=comparisonTargets(parsed.source??[],parsed.profile??[]);
     const maxDistanceKm=parseMaxDistance(values['max-distance'],values['distance-unit']);
@@ -83,15 +82,16 @@ async function main(): Promise<void> {
   }
   if(values.debug||values['debug-dir']!==undefined)throw new HotelError('INVALID_INPUT');
   if((parsed.source?.length??0)>1||(parsed.profile?.length??0)>1)throw new HotelError('INVALID_INPUT');
+  if(positionals.join(' ')==='browser setup'){
+    // One neutral connection serves every provider's same-name profile; it names no source.
+    if(values.source!==undefined||values['verify-access']||!values.profile)throw new HotelError('INVALID_INPUT');
+    console.log((await hotelConnectorSetup(values.profile,{sessions})).text);return;
+  }
   validate(values.source, values.profile);
   if(!isHotelSource(values.source))throw new HotelError('INVALID_INPUT');
   const source=values.source,label=hotelSourceCatalog[source].label;
   const command = positionals.join(' ');
   if(values['verify-access']&&command!=='auth status')throw new HotelError('INVALID_INPUT');
-  if(values['browser-directory']!==undefined && command!=='browser setup')throw new HotelError('INVALID_INPUT');
-  if(command==='browser setup'){
-    console.log(await hotelProvider(source).account.setupConnection(values.profile,{sessions,browserDirectory:values['browser-directory'],transportSource:values['transport-source'],transportProfile:values['transport-profile']}));return;
-  }
   const provider=hotelProvider(source);
   if(command==='auth login'||command==='auth check'){
     console.log(await provider.account.connect(values.profile,command==='auth login'?'login':'check',{sessions,onHumanLogin:message=>console.error(message)}));return;

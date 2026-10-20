@@ -35,11 +35,13 @@ identifiers or page captures in ordinary results.
 `src/providers/provider.ts` defines the small provider contract; `providers/index.ts`
 resolves IHG, Hilton and Marriott. CLI account dispatch, query support, searches,
 comparison payment planning and scan limits use that contract. Each provider owns
-its session proof, retrieval and normalization. Global connection installation
-and explicit browser opening live in `browser-connection.ts`; they do not prove a
-session. `packages/hotel-state/src/` owns persisted provider codecs and
-atomic writes shared with the credential worker; IHG/Marriott `state.ts` adapters
-and `browser-connection.ts` supply paths and harness errors. See [saved state](../../docs/device-local-state.md#hotel-state-contract).
+its session proof, retrieval and normalization. Connection installation lives in
+`connector-install.ts` and explicit browser opening in `connector/wake.ts`; they
+do not prove a session. `packages/hotel-state/src/` owns the codecs and atomic writes shared with
+the credential worker: `bridge.ts` for the provider-neutral connection and
+`auth-attempt.ts` for the common sign-in attempt record. `session.ts` supplies
+provider and shared `hotels` profile paths and locks; `browser-connection.ts`
+supplies `browser setup`, the unlocked connection read and harness error mapping. See [saved state](../../docs/device-local-state.md#hotel-state-contract).
 
 Normalizers return `HotelPriceEvidence`: required offers, per-hotel and aggregate
 payment coverage, and scan coverage. IHG projects every usable non-confidential
@@ -103,14 +105,14 @@ Ordinary searches return compact failures and verified price evidence. They do
 not collect exploratory DOM snapshots or write rate-page captures. Wire-version
 negotiation rejects an outdated extension before the incompatible operation runs.
 The flight manifest and protocol are independent. Building produces checkout-local
-artifacts. `hotel browser setup --source hilton --profile NAME` is a read-only
-installation diagnostic that also records the Hilton settings. Installing and
+artifacts. `hotel browser setup --profile NAME` is a read-only installation
+diagnostic that also records the neutral settings. Installing and
 updating is the deliberate `npm run hotel-connector -- install|upgrade` command (flags,
 including the signed credential worker, are in the [hotel skill](../../skills/hotel-search/SKILL.md#setup-and-account-commands));
 `restore-backup` rolls back. There is one installation per device, and tool runs never pair. A session check
 is a separate operation.
-IHG and Marriott setup only configure routes to that installation, so they do not
-update its files or loaded code.
+One connection, `<profiles-root>/hotels/NAME/.hotel-browser-bridge`, serves the
+Hilton, IHG and Marriott profiles named NAME directly; there are no routes.
 
 Price failures retain stage/reason and bounded evidence. Hilton availability-shape
 and IHG offers-projection rejections name the first structural defect (missing,
@@ -156,15 +158,14 @@ is created and connector execution is unchanged.
 
 Saved state belongs in protected device storage; see
 [device-local state](../../docs/device-local-state.md). A profile selects saved
-credentials and a Chrome state, not a provider account. Transport installation
-routes are checked on every state read. Preserve both lock scopes during credential
-recovery.
+credentials and a Chrome state, not a provider account. Every state read validates
+the neutral connection read-only. Provider transactions lock only their own
+profile; native recovery holds the target lock and then the shared `hotels` profile
+lock, and no provider is privileged.
 
-The current browser connection is configured through a Hilton transport profile;
-IHG and Marriott store explicit routes to that installation. This is a storage
-compatibility constraint, not an instruction to use the Hilton account at other
-providers. Moving the connection to a provider-neutral location requires a tested
-migration; never silently rewrite or choose between conflicting routes.
+Nothing detects or moves an installation from an earlier location; a one-time
+manual relocation is described in [device-local state](../../docs/device-local-state.md).
+Never silently rewrite or choose between conflicting connections.
 
 Use the [hotel skill](../../skills/hotel-search/SKILL.md#setup-and-account-commands)
 for setup, session checks and credential enrollment commands. Each provider owns
@@ -175,7 +176,7 @@ credential attempt second, and bounded human interaction third on every live cal
 
 - Reject unsupported source, occupancy, currency and payment requests before
   opening tabs or reading credentials.
-- Match operation ownership, installation identity and routes at every trust
+- Match operation ownership, installation identity and connection at every trust
   boundary; a page displaying an account-like label is not a session proof.
 - Never retry a password submission whose effect is unknown. The attempt record
   is written before dispatch and survives every outcome; nothing clears it.
@@ -211,7 +212,8 @@ Tests follow request/comparison, common offers/results, provider account/state,
 retrieval/normalization, injected pages, owned tabs, host/protocol and packaging
 boundaries. `test/fixtures/result.ts` supplies common result evidence and
 `test/fixtures/host.ts` supplies private temporary connections and deny-by-default
-hosts; `test/fixtures/marriott-public.ts` adds the Marriott route.
+hosts on the neutral connection; `test/fixtures/connector-operation.ts` adds one
+provider profile per source.
 Extension page serialization lives in `../browser-extension/test/fixtures/hotel-page.ts`;
 page tests remain separate from Node account/state tests. Preserve named auth,
 uncertainty, cleanup, fee and price-arithmetic assertions when consolidating tests.

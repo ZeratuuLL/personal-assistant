@@ -32,7 +32,7 @@ function fixture(t:TestContext, replies:Reply[]) {
   const log = path.join(home, 'helper-calls.jsonl');
   fs.mkdirSync(path.dirname(executable), {recursive:true});
   fs.writeFileSync(path.join(support, 'PersonalAssistantKeychainAccessor.app', 'Contents', 'Info.plist'), `<?xml version="1.0" encoding="UTF-8"?>
-<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.personal-assistant.keychain-accessor</string><key>PAAccessorProtocolVersion</key><integer>3</integer></dict></plist>`);
+<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.personal-assistant.keychain-accessor</string><key>PAAccessorProtocolVersion</key><integer>4</integer></dict></plist>`);
   fs.writeFileSync(script, `const fs = require('node:fs');
 const log = ${JSON.stringify(log)};
 const replies = ${JSON.stringify(replies)};
