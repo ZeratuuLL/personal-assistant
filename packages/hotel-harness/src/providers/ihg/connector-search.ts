@@ -4,10 +4,11 @@ import {ConnectorError, randomHex} from '../../../../browser-extension/src/hotel
 import {ScanLedger} from '../../distance-core.js';
 import {defaultIhgMaxDistanceKm} from '../../request.js';
 import {HotelError} from '../../errors.js';
+import {boundaryStep} from '../../connector/diagnostics.js';
 import {inPlaceRefusal, refusalChannelText, reloadResultsOnce} from '../../connector/reload.js';
 import {validatePriceEvidence} from '../../result.js';
 import type {HotelQuery, HotelResult, SearchCriteria} from '../../types.js';
-import {delay, tabCreate, tabReady} from './connector-account.js';
+import {delay, tabCreate, tabNavigate, tabReady, type IhgAccountDriver, type IhgAccountOperation} from './connector-account.js';
 import {catalogRadiusMiles, consumed, ihgCatalogQuery, parseIhgCatalog, readConfiguration, readFailure, searchPairsMatch, selectResultsDestination, selectRootDestination, type IhgFailure} from './connector-catalog.js';
 import {projectIhgOffers} from './connector-offers.js';
 import {factOf, rebuildTree, truncated, type IhgOperation, type Observation} from './connector-observation.js';
@@ -28,7 +29,21 @@ export interface IhgSearchOptions {
     navigationWaitMs?: number;
     /** Receives the value-free step suffix of a failure: the connector code, and the method in flight. */
     diagnostic?: {step?: string};
+    /** Operation rotation: the account driver lends its proved tab and the command reopens its
+     * operation. Without it (or without a proved tab) the search keeps one operation and its own tab. */
+    rotation?: IhgRotation;
 }
+export interface IhgRotation {
+    driver: Pick<IhgAccountDriver, 'lend' | 'retainLent' | 'adoptLent' | 'replaceLent'>;
+    /** Finishes the current operation with confirmed cleanup, then opens the next one under the
+     * command's original absolute deadline (connector-run.ts). */
+    reopen(): Promise<IhgAccountOperation>;
+}
+/** The connector keeps every command record of an operation until it ends (8 MiB, nothing
+ * refunded): live (2026-10-20), 31 offers responses below the 2 MiB bound exhausted it after 27
+ * reads. Fixed batches of 12 offers fetches per operation keep the first operation (with the
+ * catalog and proof records) and each continuation well below that ceiling. */
+export const ihgOffersPerOperation = 12;
 type Phase = IhgPriceResult['phase'];
 type TabHandle = Handle & {kind: 'tab'};
 type DocumentHandle = Handle & {kind: 'document'};
@@ -45,8 +60,8 @@ const offersReadMs = Math.min(70000, methods['fetch.read'].maxTimeoutMs);
 /** fetch.read reserves the requested body allowance plus 32 KiB against the operation's
  * fixed 8 MiB budget. Four capped debug logs retain complete destination/redirect records
  * below 32 KiB and only lower bounds for truncated catalog/offers records; successful offers
- * contain 7-13 products and 31-35 rate plans, but no raw response byte count. Keep early reads
- * at their contract maxima and use a conservative 1 MiB estimate for offers. */
+ * contain 7-13 products and 31-35 rate plans, but no raw response byte count. Keep every read at
+ * its honest contract maximum; operation rotation bounds the non-refunded command overhead. */
 export const ihgFetchBodyBytes = {
     destinations: 128 * 1024,
     redirect: 128 * 1024,
@@ -67,6 +82,12 @@ export function ihgRefusalSuffix(error: unknown): string {
 }
 const month = (date: string) => String(Number(date.slice(5, 7)) - 1).padStart(2, '0') + date.slice(0, 4);
 const day = (date: string) => String(Number(date.slice(8)));
+/** The registered results URL of this stay (registered keys only, which routeAllowed admits). */
+function registeredResultsHref(resolved: string, query: IhgPriceRequest['query']): string {
+    const href = new URL('https://www.ihg.com/hotels/us/en/find-hotels/hotel-search');
+    for (const [key, value] of Object.entries({qDest: resolved, qCiD: day(query.checkIn), qCoD: day(query.checkOut), qCiMy: month(query.checkIn), qCoMy: month(query.checkOut), qAdlt: String(query.adults), qRms: '1', qChld: '0', qRtP: '6CBARC'})) href.searchParams.set(key, value);
+    return href.href;
+}
 
 /** A fixed, provider-text-free explanation of the reward capture state. */
 export function ihgRewardDetail(summary: IhgRewardSummary): string {
@@ -112,10 +133,14 @@ const offersError = (error: unknown): IhgOffersPageResult | 'timeout' => {
 export async function searchIhgPrices(operation: IhgOperation, request: IhgPriceRequest, options: IhgSearchOptions = {}): Promise<IhgPriceResult> {
     // Value-free diagnostics: the connector method in flight when an error escapes.
     let thrown: {method: Method; error: unknown} | undefined, suffix = '';
+    // The current operation: rotation replaces it between offers batches.
+    let current = operation;
     const op: IhgOperation = {
-        call: (async (method: Method, params: never, callOptions?: {timeoutMs?: number}) => { try { return await operation.call(method, params, callOptions); } catch (error) { thrown = {method, error}; throw error; } }) as IhgOperation['call'],
-        remaining: () => operation.remaining(), get signal() { return operation.signal; }, get deadline() { return operation.deadline; }, reference: operation.reference,
+        call: (async (method: Method, params: never, callOptions?: {timeoutMs?: number}) => { try { return await current.call(method, params, callOptions); } catch (error) { thrown = {method, error}; throw error; } }) as IhgOperation['call'],
+        remaining: () => current.remaining(), get signal() { return current.signal; }, get deadline() { return current.deadline; }, get reference() { return current.reference; },
     };
+    // The proved account tab, lent to this search (rotation): navigated, re-retained and adopted, never closed here.
+    const lent = options.rotation?.driver.lend(), rotation = lent ? options.rotation : undefined;
     // The pinned results document and its observed URL, once acquired: a document-changed refusal
     // of a results read is then classified (value-free) before cleanup.
     // `refusal` is the error the step's code came from: its own diagnostic is the class suffix (2.7.1).
@@ -143,9 +168,10 @@ export async function searchIhgPrices(operation: IhgOperation, request: IhgPrice
      * tab.state shows no document or the same one (A1). Every nested call and pause is clamped to
      * the window, no call starts once it has run out, and a reply that arrives after it (an equal
      * comparison included) is refused; expiry and cancellation end it. Each refusal names its
-     * exit, value-free: `exit` below. */
+     * exit, value-free: `exit` below. Without a root (rotation) the tab's current results document
+     * is acquired the same way. */
     type Acquired = {document: DocumentHandle; here: UrlObservation};
-    const settledResults = async (root: DocumentHandle, resolved: string, windowMs = options.navigationWaitMs ?? 30000): Promise<Acquired | {exit: string}> => {
+    const settledResults = async (root: DocumentHandle | undefined, resolved: string, windowMs = options.navigationWaitMs ?? 30000): Promise<Acquired | {exit: string}> => {
         const end = Date.now() + Math.min(windowMs, within()), left = () => end - Date.now();
         const clamp = (method: Method) => ({timeoutMs: Math.max(1, Math.min(methods[method].defaultTimeoutMs, left()))});
         // The latest sample, value-free: what the window ended on.
@@ -162,8 +188,8 @@ export async function searchIhgPrices(operation: IhgOperation, request: IhgPrice
                 if (!seen) {
                     const state = await op.call('tab.wait', {tab: tab!, ready: 'interactive'}, {timeoutMs: Math.max(1, left())});
                     if (left() <= 0) break;
-                    if (state.route === 'ihg.search' && state.document && state.document.id !== root.id) seen = state.document;
-                    else last = !state.document ? 'absent' : state.document.id === root.id ? 'root' : 'route';
+                    if (state.route === 'ihg.search' && state.document && state.document.id !== root?.id) seen = state.document;
+                    else last = !state.document ? 'absent' : state.document.id === root?.id ? 'root' : 'route';
                 }
                 if (seen && !candidate) {
                     if (left() <= 0) break;
@@ -196,8 +222,8 @@ export async function searchIhgPrices(operation: IhgOperation, request: IhgPrice
     };
     const fail = (failure: IhgFailure) => { if (failure.phase !== phase) suffix = ''; phase = failure.phase; result = failed(failure.status === 'destination-ambiguous' ? 'query-unverified' : failure.status as IhgPriceResult['status'], failure.phase); };
     try {
-        const created = await tabCreate(op, 'ihg.public-root', 'https://www.ihg.com/');
-        tab = created.tab;
+        if (lent) await tabNavigate(op, tab = lent, 'ihg.public-root', 'https://www.ihg.com/');
+        else tab = (await tabCreate(op, 'ihg.public-root', 'https://www.ihg.com/')).tab;
         const root = (await tabReady(op, tab, 'interactive')).document;
         if (!root) throw new ConnectorError('document-changed');
         // Public home: destination lookup and the redirect request (ihgDestinationRedirectPage).
@@ -328,10 +354,8 @@ export async function searchIhgPrices(operation: IhgOperation, request: IhgPrice
         // verified acquisition the original failure stands, exactly as before (connector/reload.ts).
         if (!listed && (phase as Phase) === 'results-request' && suffix === '-code-document-changed' && inPlaceRefusal(refusal) && refusalDiagnostic(refusal.code, refusal.diagnostic)?.registeredSame === true && !op.signal.aborted) {
             const original = {suffix, refusal, classify, result};
-            const href = new URL('https://www.ihg.com/hotels/us/en/find-hotels/hotel-search');
-            for (const [key, value] of Object.entries({qDest: resolved, qCiD: day(query.checkIn), qCoD: day(query.checkOut), qCiMy: month(query.checkIn), qCoMy: month(query.checkOut), qAdlt: String(query.adults), qRms: '1', qChld: '0', qRtP: '6CBARC'})) href.searchParams.set(key, value);
             const old = results;
-            const reloaded = await reloadResultsOnce(() => op.call('tab.navigate', {tab: tab!, route: 'ihg.search', href: href.href, actionId: randomHex()}),
+            const reloaded = await reloadResultsOnce(() => op.call('tab.navigate', {tab: tab!, route: 'ihg.search', href: registeredResultsHref(resolved, query), actionId: randomHex()}),
                 async windowMs => { const acquired = await settledResults(old, resolved, Math.min(windowMs, options.navigationWaitMs ?? windowMs)); return 'exit' in acquired ? null : acquired; }, within() - finalProofReserveMs);
             if (!reloaded) { ({suffix, refusal, classify, result} = original); phase = 'results-request'; return finish(); }
             results = reloaded.document; here = reloaded.here;
@@ -357,8 +381,38 @@ export async function searchIhgPrices(operation: IhgOperation, request: IhgPrice
         // 2.7.1: the previous hotel's offers read refused document-changed. When the next
         // continuity check then ends the scan, the step keeps that original refusal and its class.
         let offersRefusal: unknown;
-        scan: for (const property of properties) {
+        // Rotation: offers fetches in the current operation; a hotel whose own offers read reported
+        // buffer-exhausted goes back to the front of the queue once and forces the next operation.
+        const queue = [...properties], retried = new Set<string>();
+        let fetched = 0, exhausted = false;
+        /** One operation boundary: the lent tab is retained again on the results document, the
+         * operation finishes with confirmed cleanup, and the next one adopts the retained tab. Fresh
+         * tab, document and URL handles are then re-established read-only by the same acquisition as
+         * after the redirect, without a navigation. Only a definitively refused adoption permits one
+         * direct acquisition at the registered results URL (the ledger decides whether it may create);
+         * no destination, redirect or catalog request repeats. Anything else fails closed. */
+        const rotate = async (): Promise<boolean> => {
+            phase = 'offers-rotation';
+            const reference = await rotation!.driver.retainLent(current as IhgAccountOperation, tab!);
+            pinned = undefined;
+            current = await rotation!.reopen();
+            const adopted = await rotation!.driver.adoptLent(current as IhgAccountOperation, reference);
+            if (adopted) tab = adopted.tab;
+            else {
+                tab = (await tabCreate(op, 'ihg.search', registeredResultsHref(resolved, query))).tab;
+                rotation!.driver.replaceLent(tab);
+            }
+            const acquired = await settledResults(undefined, resolved, Math.min(options.navigationWaitMs ?? 30000, within() - finalProofReserveMs));
+            if ('exit' in acquired) { fail({status: 'site-changed', phase}); suffix = '-exit-' + acquired.exit; return false; }
+            results = acquired.document; here = acquired.here;
+            pinned = {document: results, url: here.url};
+            fetched = 0; exhausted = false;
+            return true;
+        };
+        scan: while (queue.length) {
             if (within() <= finalProofReserveMs) { stopReason = 'time-budget'; break; }
+            if (rotation && (exhausted || fetched >= ihgOffersPerOperation) && !await rotate()) return finish();
+            const property = queue.shift()!;
             phase = 'offers';
             if (!await stable()) {
                 terminalStatus = 'site-changed'; terminalPhase = 'offers-response-document'; stopReason = 'site-changed';
@@ -368,10 +422,17 @@ export async function searchIhgPrices(operation: IhgOperation, request: IhgPrice
             }
             offersRefusal = undefined;
             let page: IhgOffersPageResult, read: Observation | undefined;
+            fetched++;
             try {
                 read = await op.call('fetch.read', {document: results, endpoint: 'ihg.offers', input: offerInput(request, property.code), salt, maxBodyBytes: ihgFetchBodyBytes.offers}, {timeoutMs: Math.max(1000, Math.min(offersReadMs, within() - finalProofReserveMs))});
                 page = offersGate(read) ?? projectIhgOffers(rebuildTree(read), query, property);
             } catch (error) {
+                // Deferred without an attempt, then retried once in the next operation; a second
+                // exhaustion is that hotel failing below.
+                if (rotation && connectorCode(error) === 'buffer-exhausted' && !retried.has(property.code)) {
+                    retried.add(property.code); queue.unshift(property); exhausted = true;
+                    continue;
+                }
                 const mapped = offersError(error);
                 if (connectorCode(error) === 'document-changed') offersRefusal = error;
                 // The offers-only deadline is earlier than the operation deadline: record the attempted
@@ -428,7 +489,9 @@ export async function searchIhgPrices(operation: IhgOperation, request: IhgPrice
         suffix = (escaped && escaped.error === error ? '-at-' + escaped.method.replace('.', '-') : '') + '-code-' + connectorCode(error);
         refusal = error;
         if (pinned && connectorCode(error) === 'document-changed') classify = true;
-        result = failed(op.signal.aborted || code === 'cancelled' ? 'cancelled' : Date.now() >= deadline || code === 'timeout' ? 'timeout' : code === 'network-error' ? 'network-error' : 'site-changed', phase);
+        // A rotation whose operation close was not confirmed is terminal before anything else opens.
+        if (boundaryStep(error, connectorCode(error))?.startsWith('connector-cleanup-')) { phase = 'cleanup'; result = failed('cleanup-failed', phase); }
+        else result = failed(op.signal.aborted || code === 'cancelled' ? 'cancelled' : Date.now() >= deadline || code === 'timeout' ? 'timeout' : code === 'network-error' ? 'network-error' : 'site-changed', phase);
     }
     return await finish();
     async function finish(): Promise<IhgPriceResult> {
@@ -456,7 +519,8 @@ export async function searchIhgPrices(operation: IhgOperation, request: IhgPrice
         }
         suffix += original;
         let cleanupComplete = true;
-        if (tab) cleanupComplete = await op.call('tab.close', {tab}).then(() => true, () => false);
+        // A lent (or replacing) tab stays the account driver's: the final proof navigates it home.
+        if (tab && !lent) cleanupComplete = await op.call('tab.close', {tab}).then(() => true, () => false);
         tab = undefined;
         if (!cleanupComplete) suffix = '';
         if (options.diagnostic && !['complete', 'partial'].includes(result.status)) options.diagnostic.step = suffix;
