@@ -62,13 +62,13 @@ const offersReadMs = Math.min(70000, methods['fetch.read'].maxTimeoutMs);
 /** fetch.read reserves the requested body allowance plus 32 KiB against the operation's
  * fixed 8 MiB budget. Live offers bodies (2026-10-20, the full fieldset): 31 hotels all below
  * 2 MiB, none refused as oversized at a 3 MiB allowance; the minimal request (offersInput) only
- * shrinks them. 2 MiB leaves room for the projected observation's copies under the budget while
- * the protocol continues to accept a 4 MiB body. */
+ * shrinks them. A 10-night New York stay (2026-10-20) refused 9 of 71 hotels as oversized at
+ * 2 MiB, so offers ask for the protocol maximum, 4 MiB; reads run one at a time. */
 export const ihgFetchBodyBytes = {
     destinations: 128 * 1024,
     redirect: 128 * 1024,
     catalog: 2 * 1024 * 1024,
-    offers: 2 * 1024 * 1024,
+    offers: 4 * 1024 * 1024,
 } as const;
 const connectorCode = (error: unknown): ErrorCode => error instanceof ConnectorError && (errorCodes as readonly string[]).includes(error.code) ? error.code as ErrorCode : 'internal-error';
 /** 2.7.1: the value-free class suffix of an original `document-changed` refusal, from that
