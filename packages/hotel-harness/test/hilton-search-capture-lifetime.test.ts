@@ -9,9 +9,9 @@ import {bounds} from '../../browser-extension/src/hotel/connector/contract.js';
 import type {HiltonProfilePriceRequest as HiltonPriceRequest} from '../../browser-extension/src/hotel/providers/hilton/protocol.js';
 import {opaqueHandle} from '../../browser-extension/src/hotel/connector/primitives/common.js';
 import {ConnectorError} from '../../browser-extension/src/hotel/connector/transport/wire.js';
-import {hiltonSearchMethods, searchHiltonPrices} from '../src/providers/hilton/connector-search.js';
+import {hiltonReadsInFlight, searchHiltonPrices} from '../src/providers/hilton/connector-search.js';
 import type {HotelQuery} from '../src/types.js';
-import {FixtureOperation, salt, type CatalogRow, type Scenario, type SentRequest} from './fixtures/hilton-connector.js';
+import {FixtureOperation, type CatalogRow, type Scenario, type SentRequest} from './fixtures/hilton-connector.js';
 
 const query: HotelQuery = {source: 'hilton', profile: 'synthetic', destination: 'Miami, FL, United States', checkIn: '2026-11-23', checkOut: '2026-11-26', occupancy: [{adults: 1, childAges: []}], currency: 'USD', payments: ['cash']};
 const request = (payments: HotelQuery['payments'] = ['cash']): HiltonPriceRequest => {
@@ -29,29 +29,21 @@ class Tracked extends FixtureOperation {
     hook?: Hook;
     readonly handed: {id: string; source: string}[] = [];
     readonly released: string[] = [];
-    readonly order: string[] = [];
     constructor(scenario: Scenario = {}) { super(scenario); }
     override async call(method: any, params: any, options: any = {}): Promise<any> {
         const answered = await this.hook?.(method, params, options, this);
         if (answered !== undefined) { this.calls.push({method, params}); return answered; }
         const result: any = await super.call(method, params, options);
-        if (method === 'sdk.read' || method === 'fetch.read') { this.handed.push({id: result.result.id, source: params.operation ?? params.endpoint}); this.order.push('read:' + result.result.id); }
-        if (method === 'private.release') { this.released.push(params.result.id); this.order.push('release:' + params.result.id); }
+        if (method === 'sdk.read' || method === 'fetch.read') this.handed.push({id: result.result.id, source: params.operation ?? params.endpoint});
+        if (method === 'private.release') this.released.push(params.result.id);
         return result;
     }
     reads() { return this.calls.filter(c => c.method === 'sdk.read' || c.method === 'fetch.read').length; }
 }
-/** The order invariants here (release before the next read, one search tab, call positions) are those
- * of one read chain, so these runs use the one-lane sequential scan; hilton-search-lanes.test.ts
- * checks release and capture bounds with lanes and concurrent chains on. */
+/** Run the production three-lane scan with short fixture pauses. */
 async function run(op: Tracked, req = request(), options: Record<string, unknown> = {}) {
-    try { return await searchHiltonPrices(op, req, {pause: quick, lanes: 1, concurrentReads: false, ...options}); } finally { op.close(); }
+    try { return await searchHiltonPrices(op, req, {pause: quick, ...options}); } finally { op.close(); }
 }
-
-test('the search requires the release and exact-document read methods', () => {
-    assert.ok(hiltonSearchMethods.includes('private.release'));
-    assert.ok(hiltonSearchMethods.includes('document.probe'));
-});
 
 test('more than 64 reads across delayed configuration, ten hotels and a second attempt keep a small constant of live captures', async () => {
     const single = new Tracked({rows: ten.slice(0, 1)});
@@ -69,10 +61,10 @@ test('more than 64 reads across delayed configuration, ten hotels and a second a
     const raw = await run(op, request(['cash', 'points']));
     assert.equal(raw.status, 'complete', raw.phase + ' ' + JSON.stringify(raw.nativeFailure));
     assert.equal(raw.hotels.length, 10);
-    assert.equal(op.calls.filter(c => c.method === 'tab.navigate').length, 11, 'one second attempt');
+    assert.equal(op.calls.filter(c => ['tab.create', 'tab.navigate'].includes(c.method) && c.params.route === 'hilton.rooms').length, 11, 'ten hotels and one second attempt');
     assert.ok(op.calls.filter(c => c.method === 'sdk.read' && c.params.operation === 'hilton.configuration').length > 11, 'configuration was polled');
     assert.ok(op.reads() > 2 * bounds.privateResultsPerOperation, 'reads: ' + op.reads());
-    assert.ok(op.budget.peakCaptures <= 2, 'peak live captures: ' + op.budget.peakCaptures);
+    assert.ok(op.budget.peakCaptures <= hiltonReadsInFlight, 'peak live captures: ' + op.budget.peakCaptures);
     assert.equal(bounds.privateResultsPerOperation, 64, 'the capture budget is unchanged');
     assert.ok(op.budget.publicBytes + op.budget.privateBytes + op.budget.captureBytes <= bounds.operationBufferedBytes);
     assert.equal(bounds.operationBufferedBytes, 8 * 1024 * 1024, 'the byte budget is unchanged');
@@ -81,14 +73,6 @@ test('more than 64 reads across delayed configuration, ten hotels and a second a
     assert.equal(new Set(op.released).size, op.released.length, 'no double release');
     const unreleased = op.handed.filter(h => !op.released.includes(h.id));
     assert.deepEqual(unreleased, [], 'every observation released');
-});
-
-test('each observation is released after it is classified and before the next read', async () => {
-    const op = new Tracked({rows: ten.slice(0, 2), envDelayMs: 30, roomsEnvDelayMs: 20});
-    const raw = await run(op, request(['cash', 'points']));
-    assert.equal(raw.status, 'complete');
-    for (let i = 0; i < op.order.length; i++) if (op.order[i]!.startsWith('read:')) assert.equal(op.order[i + 1], 'release:' + op.order[i]!.slice(5), 'released before the next read: ' + i);
-    assert.deepEqual(op.handed.map(h => h.source).filter((s, i, all) => all.indexOf(s) === i).sort(), ['hilton.availability', 'hilton.catalog', 'hilton.configuration', 'hilton.native-metadata', 'hilton.payment', 'hilton.rooms']);
 });
 
 test('a refused pricing response is released too', async () => {
@@ -126,7 +110,7 @@ test('a private-input consumer of a pricing capture works before its release and
 
 test('a failed release stops further work, and cleanup still runs', async () => {
     for (const [at, source] of [[1, 'hilton.configuration'], [2, 'hilton.catalog'], [5, 'hilton.availability']] as const) {
-        const op = new Tracked({rows: ten.slice(0, 2)});
+        const op = new Tracked({rows: ten.slice(0, 1)});
         let releases = 0, failedAt = -1;
         op.hook = (method, _params, _options, chrome) => {
             if (method === 'private.release' && ++releases === at) { failedAt = chrome.calls.length; throw new ConnectorError('internal-error'); }

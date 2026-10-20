@@ -1,6 +1,6 @@
 import type {HiltonCatalog, HiltonCatalogFailureReason, HiltonCatalogHotel} from '../../../../browser-extension/src/hotel/providers/hilton/search-page.js';
 import {hiltonPropertyCodePattern} from '../../../../browser-extension/src/hotel/providers/hilton/protocol.js';
-import {at, factOf, identityOf, rebuildTree, rootKind, truncated, type Observation} from './connector-observation.js';
+import {at, factOf, identityOf, rebuildTree, rootKind, truncated, type Observation} from '../connector-observation.js';
 
 const empty = (status: HiltonCatalog['status'], failure?: HiltonCatalogFailureReason, resolvedDestination: string | null = null): HiltonCatalog =>
     ({status, resolvedDestination, hotels: [], truncated: false, bounded: true, ...failure ? {failure} : {}});

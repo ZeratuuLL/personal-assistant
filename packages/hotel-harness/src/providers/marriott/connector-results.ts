@@ -94,13 +94,6 @@ export async function snapshotMarriottResults(b: MarriottBrowser, document: Docu
         return page;
     } catch (error) { traceMarriott({step: 'snapshot', outcome: 'error', code: errorClass(error), unmet: why.unmet, page: o.page, ms: Date.now() - began}); throw error; }
 }
-/** The requested stay: an untouched native destination echo when the connector still finds one, else
- * the document's own URL (url.observe: destination, dates, rooms, guests). */
-async function stayProof(b: MarriottBrowser, document: DocumentHandle, q: MarriottPublicQuery, label: string): Promise<MarriottDestinationProof> {
-    // Live 2026-10-19: the built-in `marriott.query-echo` lookup runs to its call timeout on the current
-    // layout, so the stay is proven from the document's own URL only.
-    return await requestedStay(b, document, q, label) ? 'verified' : 'mismatch';
-}
 /** `why.unmet` names the last check reached (value-free); a failed check leaves its name. */
 async function snapshot(b: MarriottBrowser, document: DocumentHandle, q: MarriottPublicQuery, o: ResultsReadOptions, why: {unmet: string}): Promise<MarriottPublicPricePage> {
     const ready = readiness();
@@ -123,7 +116,7 @@ async function snapshot(b: MarriottBrowser, document: DocumentHandle, q: Marriot
     if (view.range === 'ambiguous') return fail('site-changed');
     if (view.range === null || !view.cards.some(card => card.cash.length > 0)) { ready.destination = 'absent'; return fail('query-unverified', 'missing'); }
     why.unmet = 'requested-stay';
-    const proof = o.proof ?? await stayProof(b, document, q, o.label);
+    const proof = o.proof ?? (await requestedStay(b, document, q, o.label) ? 'verified' : 'mismatch');
     ready.destination = proof === 'ambiguous' ? 'ambiguous' : 'visible';
     if (proof !== 'verified') return fail('query-unverified', proof);
     const {from, to, total} = view.range, pageNumber = o.page, terminal = to === total, cards = view.cards;
@@ -247,7 +240,7 @@ async function readPageOne(b: MarriottBrowser, tab: TabHandle, document: Documen
     waited(ready ? 'ready' : 'expired');
     // The URL is final once the results are ready: the stay is verified first, so a slow lazy-card
     // render can never starve its proof (live 2026-10-19: url.observe timed out after prepare).
-    const proof = ready ? await stayProof(b, document, q, o.label) : undefined;
+    const proof = ready ? await requestedStay(b, document, q, o.label) ? 'verified' as const : 'mismatch' as const : undefined;
     if (proof === 'verified') await prepare(b, document, Math.min(waitEnd, Date.now() + b.timing.prepareMs));
     let page = await snapshotMarriottResults(b, document, q, {...o, responseStatus: true, page: 1, proof});
     const waitMs = Math.min(120000, Date.now() - began);
@@ -301,7 +294,7 @@ export async function requestedStay(b: MarriottBrowser, document: DocumentHandle
 }
 /** `reload`: the registered direct results URL of the requested stay, for the one reload after an
  * in-place rewrite of the shell (direct searches only). */
-type ReadOptions = Omit<ResultsReadOptions, 'responseStatus' | 'page'> & {short: boolean; stopAtPage?: number; reload?: string};
+type ReadOptions = Omit<ResultsReadOptions, 'responseStatus' | 'page'> & {short: boolean; reload?: string};
 /** Click-only pagination. A stop is reported as what it was: the time budget
  * only when time ran out; an unreadable Next control or a next page that never
  * arrived is `site-changed`. */
@@ -309,7 +302,7 @@ async function paginate(b: MarriottBrowser, tab: TabHandle, document: DocumentHa
     if (page.status !== 'ready' || page.coverage.catalog.stopReason === 'completed') return {page, document, staticShell};
     const pages = [page];
     let current = document, stop: 'time-budget' | 'site-changed' = 'time-budget';
-    while (pages.at(-1)!.coverage.catalog.stopReason !== 'completed' && (o.stopAtPage === undefined || pages.at(-1)!.pagination.page < o.stopAtPage)) {
+    while (pages.at(-1)!.coverage.catalog.stopReason !== 'completed') {
         // Next loads a page (paced): the step starts once it may.
         await b.paceReady();
         const previous = pages.at(-1)!, number = previous.pagination.page + 1, began = Date.now();
@@ -341,7 +334,7 @@ async function paginate(b: MarriottBrowser, tab: TabHandle, document: DocumentHa
                 // Render and read only once the range advanced: the old page's cards are never scrolled.
                 const view = await readReadiness(b, current);
                 if (!view.ready || view.from !== previous.pagination.to + 1) { unmet = view.ready ? 'range-advance' : 'readiness'; continue; }
-                const proof = await stayProof(b, current, q, o.label);
+                const proof = await requestedStay(b, current, q, o.label) ? 'verified' as const : 'mismatch' as const;
                 if (proof === 'verified') await prepare(b, current, Math.min(until, Date.now() + b.timing.prepareMs));
                 const candidate = await snapshotMarriottResults(b, current, q, {...o, responseStatus: false, page: number, proof});
                 // The range may advance before the cards are replaced: earlier (nearer) cards are still the old page's.

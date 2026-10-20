@@ -4,7 +4,6 @@ import {randomHex} from '../../browser-extension/src/hotel/connector/transport/w
 import {HotelRecoveryPolicy, InitialRecovery} from '../src/connector/recovery.js';
 import {HiltonAccountDriver, hiltonAccountMethods} from '../src/providers/hilton/connector-account.js';
 import {hiltonSearchMethods, searchHiltonConnector} from '../src/providers/hilton/connector-search.js';
-import {HotelError} from '../src/errors.js';
 import type {HotelQuery} from '../src/types.js';
 import {localFixture} from './fixtures/connector-operation.js';
 import {FixtureOperation, salt as pageSalt, type Scenario} from './fixtures/hilton-connector.js';

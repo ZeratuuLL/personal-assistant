@@ -3,7 +3,7 @@ import {createHash} from 'node:crypto';
 import test from 'node:test';
 import {ConnectorError} from '../src/connector/client.js';
 import {delay, HiltonAccountDriver} from '../src/providers/hilton/connector-account.js';
-import type {HiltonOperation} from '../src/providers/hilton/connector-observation.js';
+import type {ConnectorOperation as HiltonOperation} from '../src/providers/connector-observation.js';
 import {HotelError} from '../src/errors.js';
 import {pageSeams} from '../src/connector/page-budget.js';
 import {shortPages} from './fixtures/page-guard.js';

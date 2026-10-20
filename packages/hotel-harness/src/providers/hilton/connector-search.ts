@@ -8,10 +8,10 @@ import {HotelError} from '../../errors.js';
 import {validatePriceEvidence} from '../../result.js';
 import {distanceScanPolicies} from '../../sources.js';
 import type {HotelQuery, HotelResult, SearchCriteria} from '../../types.js';
-import {hiltonCacheKey, readHiltonCache, writeHiltonCache} from './connector-cache.js';
-import {delay, tabCreate, tabReady} from './connector-account.js';
+import {hiltonCacheKey, writeHiltonCache} from './connector-cache.js';
+import {delay, tabCreate, tabReady} from '../connector-tab.js';
 import {parseCatalog} from './connector-catalog.js';
-import type {HiltonOperation} from './connector-observation.js';
+import type {ConnectorOperation as HiltonOperation} from '../connector-observation.js';
 import {HiltonReleaseFailure, hiltonConnectorPrices, probePinnedDocument, releaseResult, type HiltonPricingTrace, type PinnedDocumentCheck} from './connector-pricing.js';
 import {hiltonResult, validateHiltonEvidence} from './normalize.js';
 import {type HiltonHotelListing, type HiltonListings} from './listing.js';
@@ -23,10 +23,6 @@ export interface HiltonSearchOptions {
     budgetMs?: number; /** Per-document cap on waiting for the rooms pricing configuration (default 15 s). */ roomsConfigurationMs?: number; /** Configuration-readiness poll pause (0.3: 750 ms). */ pause?: (ms: number, signal: AbortSignal) => Promise<void>;
     /** Receives the value-free step suffix of a booking or pricing failure, and where rooms work stood when the operation stopped. */
     diagnostic?: HiltonSearchDiagnostic;
-    /** Hotels priced at once, each in its own owned tab (1–3, default `hiltonPricingLanes`). */
-    lanes?: number;
-    /** Dispatch a hotel's independent strategy chains together (default `hiltonConcurrentReads`). */
-    concurrentReads?: boolean;
     /** Receives, per hotel in the result, every rate its room-rate reads listed (by hotel code). */
     listings?: HiltonListings;
 }
@@ -36,7 +32,7 @@ export interface HiltonSearchOptions {
  * lanes. A hotel's strategy chains stay one after another: with three lanes the in-flight cap below
  * is already full, so concurrent chains (live, bbb50f2) added no throughput, only longer per-hotel
  * spans past the pricing slot's lifetime and more page probes queued on busy pages. */
-export const hiltonPricingLanes = 3, hiltonConcurrentReads = false;
+export const hiltonPricingLanes = 3;
 /** At most this many Hilton pricing reads in flight across all lanes (user decision 2026-10-20: 5).
  * Three lanes with up to `hiltonRoomReadsInFlight` room-rate reads each can fill it; each read
  * reserves only `hiltonPricingBodyBytes` (256 KiB) plus 32 KiB, so five fit the 8 MiB operation
@@ -116,14 +112,11 @@ export async function searchHiltonPrices(operation: HiltonOperation, req: Hilton
     // D1 diagnostics: the failing property, the reads so far, where it failed and the tab state after.
     let reads = 0, hotelNumber = 0, retries = 0, settled = '';
     const trace: HiltonPricingTrace = {};
-    const lanes = Math.max(1, Math.min(hiltonPricingLanes, Math.floor(options.lanes ?? hiltonPricingLanes)));
-    const concurrentReads = options.concurrentReads ?? hiltonConcurrentReads;
-    // Only concurrent work needs the in-flight cap; sequential pricing has one read at a time.
-    const gate = lanes > 1 || concurrentReads ? readGate(hiltonReadsInFlight) : undefined;
+    const gate = readGate(hiltonReadsInFlight);
     const op: HiltonOperation = {
         call: ((method: Method, params: never, callOptions?: {timeoutMs?: number}) => {
             if (method === 'sdk.read' || method === 'fetch.read') reads++;
-            if (!gate || method !== 'fetch.read') return operation.call(method, params, callOptions);
+            if (method !== 'fetch.read') return operation.call(method, params, callOptions);
             return gate(operation.signal).then(release => operation.call(method, params, callOptions).finally(release));
         }) as HiltonOperation['call'],
         remaining: () => operation.remaining(), get signal() { return operation.signal; }, get deadline() { return operation.deadline; }, reference: operation.reference,
@@ -137,7 +130,7 @@ export async function searchHiltonPrices(operation: HiltonOperation, req: Hilton
     const pause = options.pause ?? delay;
     // A fresh observation salt for this search's reads, never from disk; digests are unused.
     const salt = randomBytes(32).toString('hex');
-    let progress: HiltonPriceResult['catalogProgress'] = null, failure: HiltonCatalogFailureReason | null = null;
+    let progress: HiltonPriceResult['catalogProgress'] = null;
     // B2-C: rooms work records where it stands; a stop freezes that location before any refusal can replace it.
     // With lanes, the earliest running hotel is the one a stop reports (else the latest started).
     let at: HiltonStopLocation['at'];
@@ -187,7 +180,7 @@ export async function searchHiltonPrices(operation: HiltonOperation, req: Hilton
         if (catalog.status !== 'ok') {
             result = emptyPriceResult(req, catalog.status as HiltonPriceResult['status'], phase);
             result.catalogProgress = progress;
-            result.catalogFailure = catalog.failure ?? failure;
+            result.catalogFailure = catalog.failure ?? null;
             if (catalog.status === 'destination-unverified') result.resolvedDestination = catalog.resolvedDestination;
         } else {
             result = {...emptyPriceResult(req, 'complete', 'completed'), resolvedDestination: catalog.resolvedDestination};
@@ -262,7 +255,7 @@ export async function searchHiltonPrices(operation: HiltonOperation, req: Hilton
                 const {destination: _destination, ...query} = req.query;
                 const listing: {value?: HiltonHotelListing} = {};
                 // One hotel's pricing never outlives its document's pricing slot; its own bound stays the native default.
-                const prices = await hiltonConnectorPrices(hop, page.document, salt, {...query, ctyhocn: hotel.code, timeoutMs: left(Math.max(1, Math.min(hiltonHotelPricingMs, within() - hotelReadyCapMs)))}, work.trace, {tab: laneTab, pause, spent: previous?.prices.requestCount, concurrent: concurrentReads, listing});
+                const prices = await hiltonConnectorPrices(hop, page.document, salt, {...query, ctyhocn: hotel.code, timeoutMs: left(Math.max(1, Math.min(hiltonHotelPricingMs, within() - hotelReadyCapMs)))}, work.trace, {tab: laneTab, pause, spent: previous?.prices.requestCount, listing});
                 let check: PinnedDocumentCheck;
                 work.at = 'state';
                 try {
@@ -378,7 +371,7 @@ export async function searchHiltonPrices(operation: HiltonOperation, req: Hilton
                     commit();
                 }
             };
-            await Promise.all(Array.from({length: Math.min(lanes, selected.length)}, (_, number) => lane(number)));
+            await Promise.all(Array.from({length: Math.min(hiltonPricingLanes, selected.length)}, (_, number) => lane(number)));
             if (thrown) throw thrown.error;
             if (['complete', 'partial'].includes(result.status)) {
                 phase = 'completed';
@@ -392,7 +385,7 @@ export async function searchHiltonPrices(operation: HiltonOperation, req: Hilton
         if (error instanceof HiltonReleaseFailure) { delete trace.at; delete trace.code; delete trace.seen; settled = ''; }
         const code = error instanceof ConnectorError ? error.code : 'internal-error';
         result = emptyPriceResult(req, code === 'cancelled' ? 'cancelled' : code === 'timeout' || Date.now() >= deadline ? 'timeout' : op.signal.aborted ? 'cancelled' : 'site-changed', phase);
-        if (phase === 'catalog') { result.catalogProgress = progress; result.catalogFailure = failure ?? 'driver-contract'; }
+        if (phase === 'catalog') { result.catalogProgress = progress; result.catalogFailure = 'driver-contract'; }
     }
     if (options.diagnostic && ['booking', 'pricing'].includes(result.phase) && !['complete', 'partial'].includes(result.status))
         options.diagnostic.step = (hotelNumber ? `-hotel-${hotelNumber}` : '') + (retries ? `-retry-${retries}` : '') + `-reads-${reads}` + (trace.at ? `-at-${trace.at}` + (trace.code ? `-code-${trace.code}` + (trace.seen && trace.at.startsWith('fetch-') && trace.code === 'unauthorized-endpoint' ? `-${trace.seen.fetch}` + (trace.seen.metadata ? `-${trace.seen.metadata}` : '') : '') : '') : '') + settled;
@@ -413,7 +406,6 @@ export interface HiltonSearchOperation extends HiltonOperation { readonly snapsh
 export interface HiltonSearchDependencies extends HiltonSearchOptions {
     /** Private profile directory that holds `.hotel-cache`; omitted disables the cache. */
     cacheDirectory?: string;
-    refresh?: boolean;
 }
 const statusCodes = {'signed-out': 'SIGNED_OUT', 'access-denied': 'ACCESS_DENIED', 'rate-limited': 'ACCESS_DENIED', challenge: 'VERIFICATION_REQUIRED', 'site-changed': 'SITE_CHANGED', 'browser-required': 'HOTEL_BROWSER_CONNECTION_REQUIRED', 'permission-required': 'HOTEL_BROWSER_PERMISSION_REQUIRED', cancelled: 'LOGIN_CANCELLED', timeout: 'NETWORK_ERROR', 'network-error': 'NETWORK_ERROR', 'cleanup-failed': 'HOTEL_CLEANUP_FAILED', 'destination-unverified': 'DESTINATION_AMBIGUOUS'} as const;
 export function authenticatedHiltonResult(query: HotelQuery, raw: HiltonPriceResult, criteria: SearchCriteria, cached = false, listings: HiltonListings = {}): HotelResult {
@@ -431,10 +423,6 @@ export async function searchHiltonConnector(op: HiltonSearchOperation, query: Ho
     const {source: _source, profile, ...q} = query;
     const request: HiltonPriceRequest = {source: 'hilton', profile, action: 'search-prices-v2', query: q, maxDistanceKm: criteria.maxDistanceKm ?? defaultHiltonMaxDistanceKm, name: criteria.name ?? null, brand: criteria.brand ?? null};
     const key = hiltonCacheKey(op.snapshot.connection.extensionId, request);
-    if (deps.cacheDirectory && !deps.refresh) {
-        const cached = readHiltonCache(deps.cacheDirectory, key, request);
-        if (cached) return authenticatedHiltonResult(query, cached.raw, criteria, true, cached.listings);
-    }
     const diagnostic = deps.diagnostic ?? {};
     const listings: HiltonListings = {};
     const raw = await searchHiltonPrices(op, request, {...deps, diagnostic, listings});

@@ -9,7 +9,6 @@ import {FixtureOperation, guest, json, member, plan, policy, privateValue, salt,
 // Ports of E/test/hotel-native-prices.test.ts onto the engine: the same source-shaped
 // responses, now served to the registered fetch.read primitives.
 const input: HiltonNativePriceInput = {ctyhocn: 'MIABVHX', checkIn: '2026-11-23', checkOut: '2026-11-26', occupancy: [{adults: 1, childAges: []}], currency: 'USD', payments: ['cash', 'points', 'cash_points']};
-const copy = <T>(v: T): T => JSON.parse(JSON.stringify(v));
 type Options = Scenario & {input?: HiltonNativePriceInput};
 async function invoke(options: Options = {}) {
     const requested = options.input ?? input;

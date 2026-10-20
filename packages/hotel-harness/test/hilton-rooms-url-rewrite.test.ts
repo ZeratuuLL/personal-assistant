@@ -11,7 +11,7 @@ import type {Method, Params, Results} from '../../browser-extension/src/hotel/co
 import {searchHiltonConnector, searchHiltonPrices} from '../src/providers/hilton/connector-search.js';
 import {HotelError} from '../src/errors.js';
 import type {HotelQuery} from '../src/types.js';
-import {FixtureOperation, salt, type CatalogRow, type Scenario, type SentRequest} from './fixtures/hilton-connector.js';
+import {FixtureOperation, type CatalogRow, type Scenario, type SentRequest} from './fixtures/hilton-connector.js';
 
 const query: HotelQuery = {source: 'hilton', profile: 'synthetic', destination: 'Miami, FL, United States', checkIn: '2026-11-23', checkOut: '2026-11-26', occupancy: [{adults: 1, childAges: []}], currency: 'USD', payments: ['cash']};
 const request = (): HiltonPriceRequest => {

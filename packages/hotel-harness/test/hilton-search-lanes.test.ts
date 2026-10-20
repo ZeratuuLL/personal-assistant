@@ -1,10 +1,9 @@
-// Opt-in concurrent Hilton pricing (lanes and concurrent strategy chains) over the real
-// HotelPrimitives: the outcome equals the one-at-a-time scan, at most three pricing reads are in
-// flight across lanes, and the first hotel whose outcome ends the scan drops every later one.
+// Production Hilton pricing lanes over the real HotelPrimitives: three hotels may be in flight,
+// and the first hotel whose outcome ends the scan drops every later one.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type {HiltonProfilePriceRequest as HiltonPriceRequest} from '../../browser-extension/src/hotel/providers/hilton/protocol.js';
-import {hiltonReadsInFlight, searchHiltonPrices, type HiltonSearchOptions} from '../src/providers/hilton/connector-search.js';
+import {hiltonReadsInFlight, searchHiltonPrices} from '../src/providers/hilton/connector-search.js';
 import type {HotelQuery} from '../src/types.js';
 import {FixtureOperation, json, type CatalogRow, type Scenario, type SentRequest} from './fixtures/hilton-connector.js';
 import {ConnectorError} from '../../browser-extension/src/hotel/connector/transport/wire.js';
@@ -13,32 +12,21 @@ const query: HotelQuery = {source: 'hilton', profile: 'synthetic', destination: 
 const request = (payments: HotelQuery['payments']): HiltonPriceRequest => { const {source: _s, profile, ...q} = query; return {source: 'hilton', profile, action: 'search-prices-v2', query: {...q, payments}, maxDistanceKm: 48.28032, name: null, brand: null}; };
 const six: CatalogRow[] = Array.from({length: 6}, (_, i) => ({ctyhocn: 'MIA' + String.fromCharCode(65 + i) + 'AHX', miles: 1 + i}));
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
-const concurrent: HiltonSearchOptions = {lanes: 3, concurrentReads: true};
-const sequentialScan: HiltonSearchOptions = {lanes: 1, concurrentReads: false};
-async function scan(scenario: Scenario, options: HiltonSearchOptions, payments: HotelQuery['payments'] = ['cash', 'points']) {
+async function scan(scenario: Scenario, payments: HotelQuery['payments'] = ['cash', 'points']) {
     let inFlight = 0, peak = 0;
     const op = new FixtureOperation({rows: six, ...scenario, pricing: (async (r: SentRequest, i: number, page: any) => {
         inFlight++; peak = Math.max(peak, inFlight);
         try { await sleep(15); return await scenario.pricing?.(r, i, page); } finally { inFlight--; }
     }) as Scenario['pricing']});
-    try { return {raw: await searchHiltonPrices(op, request(payments), options), op, peak}; } finally { op.close(); }
+    try { return {raw: await searchHiltonPrices(op, request(payments)), op, peak}; } finally { op.close(); }
 }
 const code = (r: SentRequest) => r.url.searchParams.get('ctyhocn');
 
-test('lanes and concurrent chains price exactly what the sequential scan prices, with three hotels in flight', async () => {
-    const sequential = await scan({}, sequentialScan);
-    const parallel = await scan({}, concurrent);
-    // The production default prices with three lanes (strategy chains one after another).
-    const defaults = await scan({}, {});
-    assert.deepEqual(defaults.raw.hotels, sequential.raw.hotels); assert.equal(defaults.peak, 3);
-    assert.equal(sequential.raw.status, 'complete');
+test('three production lanes price every hotel and keep their reads and captures bounded', async () => {
+    const parallel = await scan({});
     assert.equal(parallel.raw.status, 'complete');
-    assert.deepEqual(parallel.raw.hotels, sequential.raw.hotels);
-    assert.deepEqual(parallel.raw.scan, sequential.raw.scan);
-    assert.equal(parallel.raw.requestCount, sequential.raw.requestCount);
-    assert.equal(sequential.peak, 1);
-    // Three lanes with concurrent strategy chains fill the global cap of five reads in flight.
-    assert.equal(parallel.peak, hiltonReadsInFlight, 'five pricing reads in flight across three lanes');
+    assert.equal(parallel.raw.hotels.length, six.length);
+    assert.equal(parallel.peak, 3, 'three hotels in flight');
     assert.equal(hiltonReadsInFlight, 5);
     assert.equal(parallel.op.closed.length, 3, 'the catalog tab and two lane tabs are closed');
     // Live captures stay one per lane in flight, and every one is released by the end.
@@ -56,16 +44,13 @@ test('the first hotel whose outcome ends the scan drops later hotels, even when 
         if (code(r) === six[1]!.ctyhocn && r.url.searchParams.get('originalOpName') === 'getShopPaymentOptions' && r.variables.selectedRoomRateCodes.some((s: any) => s.pamIncrementIndex !== null)) return json({errors: [{message: 'x'}]});
         return undefined as unknown as Response;
     }};
-    const sequential = await scan(scenario, sequentialScan, ['cash', 'cash_points']);
-    const parallel = await scan(scenario, concurrent, ['cash', 'cash_points']);
-    assert.equal(sequential.raw.status, 'partial');
-    assert.equal(sequential.raw.scan.attempts.stopReason, 'provider-failure');
-    assert.deepEqual(sequential.raw.hotels.map(h => h.code), [six[0]!.ctyhocn, six[1]!.ctyhocn]);
-    assert.deepEqual(parallel.raw.hotels, sequential.raw.hotels);
-    assert.deepEqual(parallel.raw.scan, sequential.raw.scan);
+    const parallel = await scan(scenario, ['cash', 'cash_points']);
+    assert.equal(parallel.raw.status, 'partial');
+    assert.equal(parallel.raw.scan.attempts.stopReason, 'provider-failure');
+    assert.deepEqual(parallel.raw.hotels.map(h => h.code), [six[0]!.ctyhocn, six[1]!.ctyhocn]);
 });
 
-// Live (bbb50f2, lanes 3, concurrent chains): regressions for the observed failure shapes.
+// Live (bbb50f2, lanes 3): regressions for the observed failure shapes.
 const pricingEndpoints = new Set(['hilton.availability', 'hilton.rooms', 'hilton.payment']);
 async function defaultsScan(prepare: (op: FixtureOperation) => void = () => {}, wrap?: (call: FixtureOperation['call']) => FixtureOperation['call']) {
     let inFlight = 0, peak = 0;

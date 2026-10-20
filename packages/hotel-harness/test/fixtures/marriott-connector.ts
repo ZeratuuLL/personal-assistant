@@ -157,7 +157,7 @@ export async function marriottEngineFixture(t: TestContext, router: Router) {
 // room-rates-page.ts and the registry's native destination recipe).
 export const query: MarriottPublicQuery = {destination: 'Miami, FL, USA', checkIn: '2026-11-23', checkOut: '2026-11-26', adults: 2};
 export const directHref = buildMarriottDirectResultsUrl(query)!;
-export interface Hotel {name: string; code: string; amount: number | null; miles: number | null; brand?: string}
+export interface Hotel {name: string; code: string; amount: number | null; miles: number | null}
 export const header = (q = query) => `<label for="destination-search-:R1laj6:-input">Destination</label><input id="destination-search-:R1laj6:-input" name="input-text-Destination" role="textbox" autocomplete="off" type="text" value="${q.destination}"><input id=":R16laj6:" name="input-text-Dates" role="textbox" readonly type="text" value="Nov 23 - 26"><input id=":R4maj6:" name="input-text-Rooms &amp; Guests" role="textbox" readonly type="text" value="1 Room, ${q.adults} Guest${q.adults === 1 ? '' : 's'}">`;
 /** One result card in the live layout of 2026-10-19 (Tampa page-view samples): a cardContainer with
  * the name button (class title-container, aria-label = name), the "| N mi from destination" text, a
@@ -169,9 +169,9 @@ export function card(hotel: Hotel, extra = ''): string {
     const distance = hotel.miles === null ? '' : `<span class="distance-value"> | ${hotel.miles} mi from destination</span>`;
     return `<div class="property-card"><div data-testid="cardContainer-testid" class="px-0 property-card-container container"><div><button class="t-subtitle-xl card-title-xl-to-m title-container hqv-modal-opener" aria-label="${hotel.name}">${hotel.name}</button></div><a data-testid="reviews" href="/en-US/hotels/${hotel.code.toLowerCase()}/reviews/">4.1 (1,012 reviews)</a>${distance}<span> A hotel. </span>${cash}<a aria-label="View Rates" class="view-rates-button-container" href="${href(true)}">View Rates</a>${extra}</div></div>`;
 }
-export function resultsPage(hotels: Hotel[], o: {page?: number; perPage?: number; total?: number; href?: string; q?: MarriottPublicQuery} = {}): string {
+export function resultsPage(hotels: Hotel[], o: {page?: number; perPage?: number; total?: number; q?: MarriottPublicQuery} = {}): string {
     const page = o.page ?? 1, perPage = o.perPage ?? hotels.length, total = o.total ?? hotels.length, from = (page - 1) * perPage + 1, to = from + hotels.length - 1;
-    const nextHref = (o.href ?? directHref) + '&page=' + (page + 1);
+    const nextHref = directHref + '&page=' + (page + 1);
     const next = to < total ? `<a class="shop-pagination-arrow shop-pagination-next t-font-s" aria-label="NextPage" href="${nextHref.replace(/&/g, '&amp;')}">Next</a>` : '<a class="shop-pagination-arrow shop-pagination-next t-font-s disabled" aria-label="NextPage">Next</a>';
     return `<header>${header(o.q)}</header><main><div class="results-header-container"><span>${from} - ${to} of ${total} Results</span> Sort by: <button aria-label="Sort by options: Distance dropdown" type="button">Distance</button></div><div class="shop-pagination"><a class="shop-pagination-item active t-label-s" aria-label="${page}">${page}</a>${next}</div>${hotels.map(hotel => card(hotel)).join('')}</main>`;
 }

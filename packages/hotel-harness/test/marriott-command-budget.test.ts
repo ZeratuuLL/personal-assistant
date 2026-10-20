@@ -39,7 +39,7 @@ export function catalog(): {pages: Hotel[][]; matching: Hotel[]} {
     for (let i = 0; i < 80; i++) {
         const page = i < 40 ? 0 : 1, j = i % 40, miles = page === 0 ? 0.5 + j * 0.6 : 24.5 + j * 0.3;
         const courtyard = page === 0 && j % 4 === 0;
-        const hotel: Hotel = {name: `${courtyard ? 'Courtyard' : 'JW Marriott'} Miami ${i + 1}`, code: `MIA${String(i + 1).padStart(3, '0')}`, amount: 150 + i, miles: Math.round(miles * 10) / 10, brand: courtyard ? 'Courtyard' : 'JW'};
+        const hotel: Hotel = {name: `${courtyard ? 'Courtyard' : 'JW Marriott'} Miami ${i + 1}`, code: `MIA${String(i + 1).padStart(3, '0')}`, amount: 150 + i, miles: Math.round(miles * 10) / 10};
         pages[page]!.push(hotel);
         if (courtyard) matching.push(hotel);
     }
@@ -143,14 +143,14 @@ export function meter(site: FakeMarriottSite) {
 /** Fast polls, with windows and budgets wide enough for slow JSDOM reads of 40-card pages
  * under a loaded root gate: waits end on their conditions, not on these bounds. */
 export const roomyTiming = {...fastTiming, settleMs: 15000, navigationMs: 15000, expandMs: 15000, prepareMs: 3000, cashBudgetMs: 1200000, ratesBudgetMs: 1500000, rewardBudgetMs: 1700000};
-async function composed(t: TestContext, router: Router, ready?: Parameters<typeof delayedReadiness>[1], o: {brand?: string; query?: HotelQuery; detailTabs?: number; site?: (site: FakeMarriottSite) => void; op?: (op: LocalHotelOperation, site: FakeMarriottSite) => void} = {}) {
+async function composed(t: TestContext, router: Router, ready?: Parameters<typeof delayedReadiness>[1], o: {brand?: string; query?: HotelQuery; site?: (site: FakeMarriottSite) => void; op?: (op: LocalHotelOperation, site: FakeMarriottSite) => void} = {}) {
     const f = await marriottEngineFixture(t, testPages(router)), m = meter(f.site), handles = handleLedger(f.site);
     delayedReadiness(f.site, ready);
     o.site?.(f.site);
     const op = await f.open();
     o.op?.(op, f.site);
     let result: HotelResult;
-    try { result = await searchMarriottThroughConnector(op, o.query ?? q, {brand: o.brand ?? 'Courtyard'}, {timing: roomyTiming, ...o.detailTabs ? {detailTabs: o.detailTabs} : {}}); }
+    try { result = await searchMarriottThroughConnector(op, o.query ?? q, {brand: o.brand ?? 'Courtyard'}, {timing: roomyTiming}); }
     finally { await op.close(); }
     return {f, m, op, result, handles};
 }
@@ -228,7 +228,7 @@ test('rows without the tax statement click the tax checkbox once, then read the 
 });
 // Read readiness and bounded settling: a small two-page catalog.
 const small = (): ReturnType<typeof catalog> => {
-    const hotel = (i: number, miles: number): Hotel => ({name: `Courtyard Miami ${i}`, code: `MIA00${i}`, amount: 150 + i, miles, brand: 'Courtyard'});
+    const hotel = (i: number, miles: number): Hotel => ({name: `Courtyard Miami ${i}`, code: `MIA00${i}`, amount: 150 + i, miles});
     const pages = [[hotel(1, 0.5), hotel(2, 1)], [hotel(3, 2), hotel(4, 40)]];
     return {pages, matching: pages.flat().slice(0, 3)};
 };
@@ -297,7 +297,7 @@ test('a detail landing on expiredSession.mi stops all detail work at once and ke
     const expired = 'https://www.marriott.com/reservation/expiredSession.mi';
     const router = smallSite(href => new URL(href).pathname === '/search/availabilityCalendar.mi' ? {redirect: expired}
         : href === expired ? {html: '<title>Expired Session</title><main><h1>Oops, Your Session Timed Out.</h1><a href="/">Start a New Search</a></main>'} : null);
-    const {f, result} = await composed(t, router, undefined, {detailTabs: 1});
+    const {f, result} = await composed(t, router);
     // The first detail expired: no further detail page was opened; the catalog cash stays.
     assert.deepEqual([result.scan.attempts.attempted, result.scan.attempts.stopReason], [1, 'site-changed']);
     assert.equal(f.site.calls.filter(call => call.method === 'tab.create' && (call.params as {route?: string}).route === undefined).length, 1);
@@ -363,7 +363,7 @@ test('a ceiling reached mid-property keeps verified cash, bounds the unfinished 
     // The second property's room tab creation reaches the ceiling (one detail at a time).
     let rooms = 0;
     const c = ceilingAt((method, params) => method === 'tab.create' && params.route === undefined && ++rooms === 2);
-    const {f, op, result} = await composed(t, smallSite(), undefined, {op: c.op, detailTabs: 1});
+    const {f, op, result} = await composed(t, smallSite(), undefined, {op: c.op});
     assert.equal(result.scan.attempts.stopReason, 'result-budget');
     // Property 1 finished; property 2 is unfinished (result-budget); property 3 is unattempted.
     assert.deepEqual([result.scan.attempts.attempted, result.scan.attempts.failed], [2, 1]);
@@ -391,7 +391,7 @@ test('a real failed close after a budget stop still reports cleanup failure', as
     let rooms = 0;
     const c = ceilingAt((method, params) => method === 'tab.create' && params.route === undefined && ++rooms === 2);
     let failed = false;
-    await assert.rejects(composed(t, smallSite(), undefined, {op: c.op, detailTabs: 1, site: site => {
+    await assert.rejects(composed(t, smallSite(), undefined, {op: c.op, site: site => {
         const dispatch = site.dispatch.bind(site);
         site.dispatch = async (method: Method, params: any) => {
             if (method === 'tab.close' && c.seen.stopAt && !failed) { failed = true; throw Object.assign(new Error('close'), {code: 'cleanup-unconfirmed'}); }
@@ -408,7 +408,7 @@ test('a ceiling reached before verified cash is no search result and never a sit
 });
 
 test('ten enriched properties normalize: room summaries are split across notes within the 2048-character bound', async t => {
-    const hotel = (i: number): Hotel => ({name: `Courtyard Miami Downtown Brickell Riverfront ${i}`, code: `MIA0${String(i).padStart(2, '0')}`, amount: 150 + i, miles: 0.5 + i / 10, brand: 'Courtyard'});
+    const hotel = (i: number): Hotel => ({name: `Courtyard Miami Downtown Brickell Riverfront ${i}`, code: `MIA0${String(i).padStart(2, '0')}`, amount: 150 + i, miles: 0.5 + i / 10});
     const ten = Array.from({length: 10}, (_, i) => hotel(i + 1));
     const {result} = await composed(t, budgetSite({pages: [ten], matching: ten}, {perPage: 10, total: 10, rooms: few}), undefined, {query: {...q, payments: ['cash']}});
     validateHotelResult(result, {...q, payments: ['cash']});

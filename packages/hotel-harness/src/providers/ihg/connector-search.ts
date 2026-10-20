@@ -8,12 +8,12 @@ import {boundaryStep} from '../../connector/diagnostics.js';
 import {inPlaceRefusal, refusalChannelText, reloadResultsOnce} from '../../connector/reload.js';
 import {validatePriceEvidence} from '../../result.js';
 import type {HotelQuery, HotelResult, SearchCriteria} from '../../types.js';
-import {delay, tabCreate, tabNavigate, tabReady, type IhgAccountDriver, type IhgAccountOperation} from './connector-account.js';
-import {catalogRadiusMiles, consumed, ihgCatalogQuery, parseIhgCatalog, readConfiguration, readFailure, searchPairsMatch, selectResultsDestination, selectRootDestination, type IhgFailure} from './connector-catalog.js';
+import type {IhgAccountDriver, IhgAccountOperation} from './connector-account.js';
+import {delay, tabCreate, tabNavigate, tabReady} from '../connector-tab.js';
+import {catalogRadiusMiles, consumed, ihgCatalogQuery, parseIhgCatalog, readConfiguration, readFailure, resultsUrl, searchPairsMatch, selectResultsDestination, selectRootDestination, type IhgFailure} from './connector-catalog.js';
 import {projectIhgOffers} from './connector-offers.js';
-import {factOf, rebuildTree, truncated, type IhgOperation, type Observation} from './connector-observation.js';
+import {factOf, rebuildTree, truncated, type ConnectorOperation as IhgOperation, type Observation} from '../connector-observation.js';
 import {projectIhgPriceResult, validateIhgEvidence} from './normalize.js';
-import {IhgRetrievalError} from './errors.js';
 import {validateIhgOrdinarySearch} from './search.js';
 import {emptyIhgProfilePriceResult as emptyIhgPriceResult, fallbackIhgPriceRewards, ihgCatalogHotelLimit, ihgProfilePriceResultMatchesRequest as ihgPriceResultMatchesRequest, validIhgProfilePriceRequest as validIhgPriceRequest, validIhgPriceRewards, type IhgPriceCoverage, type IhgProfilePriceRequest as IhgPriceRequest, type IhgProfilePriceResult as IhgPriceResult, type IhgPriceScanCoverage, type IhgPricedHotel, type IhgRewardSummary, type IhgScanStopReason} from './protocol.js';
 import {validIhgOffersPageResult, type IhgOffersPageResult} from './search-page.js';
@@ -39,13 +39,6 @@ export interface IhgRotation {
      * confirmed cleanup and opens the next one under the original absolute deadline. */
     reopen(): Promise<IhgAccountOperation>;
 }
-/** Offers fetches per operation before a planned rotation. Live 2026-10-20 the connector kept
- * every command's bytes until the operation ended (31 offers reads exhausted 8 MiB after 27), so
- * batches were 12. The connector now refunds a command's bytes when it settles and drops the raw
- * offers body after projection: an operation holds only fixed per-command records, so the catalog
- * maximum (ihgCatalogRows, 120) fits one operation and no planned rotation happens. A hotel whose
- * own read still reports buffer-exhausted keeps the one retry in a fresh operation. */
-export const ihgOffersPerOperation = 120;
 type Phase = IhgPriceResult['phase'];
 type TabHandle = Handle & {kind: 'tab'};
 type DocumentHandle = Handle & {kind: 'document'};
@@ -83,13 +76,6 @@ export function ihgRefusalSuffix(error: unknown): string {
 }
 const month = (date: string) => String(Number(date.slice(5, 7)) - 1).padStart(2, '0') + date.slice(0, 4);
 const day = (date: string) => String(Number(date.slice(8)));
-/** The registered results URL of this stay (registered keys only, which routeAllowed admits). */
-function registeredResultsHref(resolved: string, query: IhgPriceRequest['query']): string {
-    const href = new URL('https://www.ihg.com/hotels/us/en/find-hotels/hotel-search');
-    for (const [key, value] of Object.entries({qDest: resolved, qCiD: day(query.checkIn), qCoD: day(query.checkOut), qCiMy: month(query.checkIn), qCoMy: month(query.checkOut), qAdlt: String(query.adults), qRms: '1', qChld: '0', qRtP: '6CBARC'})) href.searchParams.set(key, value);
-    return href.href;
-}
-
 /** A fixed, provider-text-free explanation of the reward capture state. */
 export function ihgRewardDetail(summary: IhgRewardSummary): string {
     if (summary.status === 'captured') return 'IHG Reward Night data was captured; points are shown only after validation.';
@@ -363,7 +349,7 @@ export async function searchIhgPrices(operation: IhgOperation, request: IhgPrice
         if (!listed && (phase as Phase) === 'results-request' && suffix === '-code-document-changed' && inPlaceRefusal(refusal) && refusalDiagnostic(refusal.code, refusal.diagnostic)?.registeredSame === true && !op.signal.aborted) {
             const original = {suffix, refusal, classify, result};
             const old = results;
-            const reloaded = await reloadResultsOnce(() => op.call('tab.navigate', {tab: tab!, route: 'ihg.search', href: registeredResultsHref(resolved, query), actionId: randomHex()}),
+            const reloaded = await reloadResultsOnce(() => op.call('tab.navigate', {tab: tab!, route: 'ihg.search', href: resultsUrl(resolved, query), actionId: randomHex()}),
                 async windowMs => { const acquired = await settledResults(old, resolved, Math.min(windowMs, options.navigationWaitMs ?? windowMs)); return 'exit' in acquired ? null : acquired; }, within() - finalProofReserveMs);
             if (!reloaded) { ({suffix, refusal, classify, result} = original); phase = 'results-request'; return finish(); }
             results = reloaded.document; here = reloaded.here;
@@ -392,7 +378,7 @@ export async function searchIhgPrices(operation: IhgOperation, request: IhgPrice
         // Rotation: offers fetches in the current operation; a hotel whose own offers read reported
         // buffer-exhausted goes back to the front of the queue once and forces the next operation.
         const queue = [...properties], retried = new Set<string>();
-        let fetched = 0, exhausted = false;
+        let exhausted = false;
         /** One operation boundary: explicitly close the lent results tab, require ordinary confirmed
          * operation cleanup, open the replacement operation, then create one fresh tab directly at
          * the registered results URL. Fresh document and URL handles are re-established read-only by
@@ -403,18 +389,18 @@ export async function searchIhgPrices(operation: IhgOperation, request: IhgPrice
             await rotation!.driver.releaseLent(current as IhgAccountOperation, tab!);
             pinned = undefined;
             current = await rotation!.reopen();
-            tab = (await tabCreate(op, 'ihg.search', registeredResultsHref(resolved, query))).tab;
+            tab = (await tabCreate(op, 'ihg.search', resultsUrl(resolved, query))).tab;
             rotation!.driver.replaceLent(tab);
             const acquired = await settledResults(undefined, resolved, Math.min(options.navigationWaitMs ?? 30000, within() - finalProofReserveMs));
             if ('exit' in acquired) { fail({status: 'site-changed', phase}); suffix = '-exit-' + acquired.exit; return false; }
             results = acquired.document; here = acquired.here;
             pinned = {document: results, url: here.url};
-            fetched = 0; exhausted = false;
+            exhausted = false;
             return true;
         };
         scan: while (queue.length) {
             if (within() <= finalProofReserveMs) { stopReason = 'time-budget'; break; }
-            if (rotation && (exhausted || fetched >= ihgOffersPerOperation) && !await rotate()) return finish();
+            if (rotation && exhausted && !await rotate()) return finish();
             const property = queue.shift()!;
             phase = 'offers';
             if (!await stable()) {
@@ -425,7 +411,6 @@ export async function searchIhgPrices(operation: IhgOperation, request: IhgPrice
             }
             offersRefusal = undefined;
             let page: IhgOffersPageResult, read: Observation | undefined;
-            fetched++;
             try {
                 read = await op.call('fetch.read', {document: results, endpoint: 'ihg.offers', input: ihgOffersInput(request, property.code), salt, maxBodyBytes: ihgFetchBodyBytes.offers}, {timeoutMs: Math.max(1000, Math.min(offersReadMs, within() - finalProofReserveMs))});
                 page = offersGate(read) ?? projectIhgOffers(rebuildTree(read), query, property);
@@ -473,7 +458,7 @@ export async function searchIhgPrices(operation: IhgOperation, request: IhgPrice
             }
             const checked = sanitizeRewards(page, request);
             const usable = checked.hotel && checked.hotel.quotes.length === 0 && checked !== page ? {status: 'unavailable' as const, phase: 'offers-definitions' as const, hotel: null, rewardSummary: fallbackIhgPriceRewards(request).summary} : checked;
-            if (!validIhgOffersPageResult(usable, query, resolved, property)) { ledger.record('failed'); continue; }
+            if (!validIhgOffersPageResult(usable, query, property)) { ledger.record('failed'); continue; }
             if (usable.status === 'ready') {
                 priced.push(usable.hotel!);
                 ledger.record('priced');
@@ -541,12 +526,11 @@ export async function searchIhgPrices(operation: IhgOperation, request: IhgPrice
     }
 }
 
-export type IhgSearchOperation = IhgOperation;
 const statusCodes = {'signed-out': 'SIGNED_OUT', 'access-denied': 'ACCESS_DENIED', 'rate-limited': 'ACCESS_DENIED', challenge: 'VERIFICATION_REQUIRED', 'site-changed': 'SITE_CHANGED', 'browser-required': 'HOTEL_BROWSER_CONNECTION_REQUIRED', 'permission-required': 'HOTEL_BROWSER_PERMISSION_REQUIRED', cancelled: 'HOTEL_SEARCH_CANCELLED', timeout: 'HOTEL_SEARCH_TIMEOUT', 'network-error': 'NETWORK_ERROR', 'cleanup-failed': 'HOTEL_CLEANUP_FAILED', 'pricing-unavailable': 'PRICING_UNAVAILABLE', 'migration-pending': 'HOTEL_BROWSER_UPDATE_REQUIRED'} as const;
 const destinationPhases: readonly string[] = ['destination-clarify', 'destination-selection', 'catalog-destination-shape', 'catalog-destination-match', 'redirect', 'destination-proof'];
 /** The HotelRecoveryPolicy `work` for an IHG search. The caller has already verified the
  * profile's signed-in session (and will verify it again); everything here is the silent price search. */
-export async function searchIhgConnector(op: IhgSearchOperation, query: HotelQuery, criteria: SearchCriteria = {}, options: IhgSearchOptions = {}): Promise<HotelResult> {
+export async function searchIhgConnector(op: IhgOperation, query: HotelQuery, criteria: SearchCriteria = {}, options: IhgSearchOptions = {}): Promise<HotelResult> {
     validateIhgOrdinarySearch(query, criteria);
     const request: IhgPriceRequest = {source: 'ihg', profile: query.profile, action: 'search-prices-v2', query: {destination: query.destination, checkIn: query.checkIn, checkOut: query.checkOut, adults: query.occupancy[0]!.adults, currency: 'USD', payments: [...query.payments]}, maxDistanceKm: criteria.maxDistanceKm ?? defaultIhgMaxDistanceKm, name: criteria.name ?? null, brand: criteria.brand ?? null};
     const diagnostic: {step?: string; suggestions?: string[]} = {};
@@ -555,12 +539,12 @@ export async function searchIhgConnector(op: IhgSearchOperation, query: HotelQue
         const destinationFailure = raw.status === 'query-unverified' && destinationPhases.includes(raw.phase);
         const code = raw.status === 'query-unverified' ? (destinationFailure ? 'DESTINATION_AMBIGUOUS' : 'SITE_CHANGED') : statusCodes[raw.status as keyof typeof statusCodes] ?? 'SITE_CHANGED';
         const step = 'ihg-' + raw.phase + (raw.accountStage ? '-' + raw.accountStage : '') + (diagnostic.step ?? '');
-        const error=new (raw.status === 'signed-out' && raw.phase !== 'initial-account' ? IhgRetrievalError : HotelError)(code, step);
+        const error = new HotelError(code, step);
         if(destinationFailure&&diagnostic.suggestions?.length)error.message+=' Offered choices: '+diagnostic.suggestions.join(' | ')+'.';
         throw error;
     }
     const evidence = projectIhgPriceResult(query, raw, criteria);
     validatePriceEvidence(evidence, query);
-    validateIhgEvidence(evidence, query);
+    validateIhgEvidence(evidence);
     return {...evidence, version: 9, accountContext: 'session-verified', accountProvenance: {method: 'in-operation-session-proof', source: 'ihg', profile: query.profile, capturedAt: evidence.capturedAt}};
 }

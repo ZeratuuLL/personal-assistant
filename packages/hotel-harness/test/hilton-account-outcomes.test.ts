@@ -7,7 +7,7 @@ import {ConnectorError} from '../src/connector/client.js';
 import {HotelRecoveryPolicy} from '../src/connector/recovery.js';
 import type {LocalHotelOperation} from '../src/connector/operation.js';
 import {HiltonAccountDriver} from '../src/providers/hilton/connector-account.js';
-import type {HiltonOperation} from '../src/providers/hilton/connector-observation.js';
+import type {ConnectorOperation as HiltonOperation} from '../src/providers/connector-observation.js';
 import {owner, salt, cookie, FixtureOperation} from './fixtures/hilton-connector.js';
 import {hiltonTransport, signedOutSdk} from './fixtures/account-diagnostics.js';
 

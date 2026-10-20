@@ -1,4 +1,3 @@
-import { type AccountProof } from '../../../../browser-extension/src/account-protocol.js';
 import { hotelAccountStages, type HotelAccountStage } from '../../../../browser-extension/src/hotel/protocol.js';
 import { detailedPricedHotels, distanceScanPolicies, validDistanceScanFacts, type AttemptCoverage, type CatalogCoverage } from '../../distance-core.js';
 /** One accepted IHG offers response is bounded at 4 MiB by fetch.read. Projection
@@ -6,8 +5,6 @@ import { detailedPricedHotels, distanceScanPolicies, validDistanceScanFacts, typ
  * source body instead of applying smaller lossy cash/reward sub-budgets. */
 export const ihgOffersBodyLimit = 4 * 1024 * 1024;
 export const ihgPriceHotelLimit = ihgOffersBodyLimit * 2;
-export const ihgPriceCashLimit = ihgPriceHotelLimit;
-export const ihgPriceRewardLimit = ihgPriceHotelLimit;
 export const ihgDefinitionListLimit = 512;
 export const ihgOfferListLimit = 4096;
 export const ihgMixedOptionLimit = 512;
@@ -35,16 +32,10 @@ export interface IhgPriceQuery {
     currency: 'USD';
     payments: IhgPricePayment[];
 }
-/** The current harness's profile-based request has no account expectation. */
-export type IhgProfilePriceRequest = Omit<IhgPriceRequest, 'expected'>;
-/** The current harness's profile-based result has no account proof. */
-export type IhgProfilePriceResult = Omit<IhgPriceResult, 'proof'>;
-/** Legacy 0.3 envelope: the profile request plus the bound account expectation. */
-export interface IhgPriceRequest {
+export interface IhgProfilePriceRequest {
     source: 'ihg';
     profile: string;
     action: 'search-prices-v2';
-    expected: AccountProof;
     query: IhgPriceQuery;
     maxDistanceKm: number;
     name: string | null;
@@ -166,11 +157,10 @@ export type IhgPriceCoverage = Record<IhgPricePayment, {
     status: IhgPricePaymentStatus;
     detail: string | null;
 }>;
-export interface IhgPriceResult {
+export interface IhgProfilePriceResult {
     kind: 'hotel-ihg-prices-v1';
     status: IhgPriceStatus;
     phase: IhgPricePhase;
-    proof: AccountProof;
     query: IhgPriceQuery;
     observedAt: number;
     resolvedDestination: string | null;
@@ -271,7 +261,7 @@ export function validIhgPriceRewards(value: unknown, request: IhgProfilePriceReq
         return false;
     if (!value.offers.every((offer: unknown) => validRewardOffer(offer, request.query, mixed)) || new Set(value.offers.map((offer: IhgRewardOffer) => offer.sourceOfferIndex)).size !== value.offers.length)
         return false;
-    return bytes(value) <= ihgPriceRewardLimit;
+    return bytes(value) <= ihgPriceHotelLimit;
 }
 export function validIhgPricedHotel(value: unknown, request: IhgProfilePriceRequest): value is IhgPricedHotel {
     if (ihgPricedHotelValidationStage(value, request) !== 'valid')
@@ -312,7 +302,7 @@ export function ihgPricedHotelValidationStage(value: unknown, request: IhgProfil
         return 'property-shape';
     {
         const { rewards: _, ...cash } = value;
-        if (bytes(cash) > ihgPriceCashLimit || bytes(value) > ihgPriceHotelLimit)
+        if (bytes(cash) > ihgPriceHotelLimit || bytes(value) > ihgPriceHotelLimit)
             return 'quotes';
     }
     try {
@@ -364,8 +354,7 @@ export function validIhgPriceScanCoverage(value: unknown, request: IhgProfilePri
     const scan = value as unknown as IhgPriceScanCoverage;
     return validDistanceScanFacts(scan, distanceScanPolicies.ihg) && detailedPricedHotels(scan) === hotels.length;
 }
-/** The shared result validation for the current profile envelope (and, through the legacy
- * wrapper above, the 0.3 one). */
+/** The shared result validation for the current profile envelope. */
 export function ihgProfilePriceResultMatchesRequest(value: unknown, request: IhgProfilePriceRequest): value is IhgProfilePriceResult {
     if (!validIhgProfilePriceRequest(request) || !object(value) || !exact(value, ['kind', 'status', 'phase', 'query', 'observedAt', 'resolvedDestination', 'hotels', 'maxDistanceKm', 'scanCoverage', 'paymentCoverage', 'accountStage']) || value.kind !== 'hotel-ihg-prices-v1' || !ihgPriceStatuses.includes(value.status) || !ihgPricePhases.includes(value.phase) || JSON.stringify(value.query) !== JSON.stringify(request.query) || !Number.isSafeInteger(value.observedAt) || value.observedAt <= 0 || value.maxDistanceKm !== request.maxDistanceKm || !(value.accountStage === null || hotelAccountStages.includes(value.accountStage)) || !Array.isArray(value.hotels) || value.hotels.length > ihgCatalogHotelLimit || !value.hotels.every((hotel: unknown) => validIhgPricedHotel(hotel, request)))
         return false;

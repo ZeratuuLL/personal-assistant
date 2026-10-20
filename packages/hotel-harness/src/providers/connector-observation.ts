@@ -1,8 +1,8 @@
-import type {Handle, Method, OperationOwner, Params, Results} from '../../../../browser-extension/src/hotel/connector/contract.js';
+import type {Method, OperationOwner, Params, Results} from '../../../browser-extension/src/hotel/connector/contract.js';
 
-/** The subset of LocalHotelOperation the Hilton engine uses. A fixture can
+/** The subset of LocalHotelOperation the provider engines use. A fixture can
  * implement it over HotelPrimitives; LocalHotelOperation satisfies it as is. */
-export interface HiltonOperation {
+export interface ConnectorOperation {
     /** `end`: a page step's fixed absolute request end (contract 4b); an implementation may ignore it. */
     call<M extends Method>(method: M, params: Params<M>, options?: {timeoutMs?: number; end?: number}): Promise<Results<M>>;
     remaining(): number;
@@ -19,8 +19,6 @@ export const identityOf = (observation: Observation, id: string) => observation.
 /** 'bytes' limits come from the privacy filter dropping one leaf; 0.3 treated such a
  * leaf as unusable text. Every other limit means the read is truncated. */
 export const truncated = (observation: Observation): boolean => !observation.complete && observation.limit !== 'bytes';
-export const resultHandle = (observation: Observation): Handle & {kind: 'private-result'} => observation.result;
-
 export const withheld = Symbol('withheld');
 /** Rebuilds the provider response from the projected observation: kinds and
  * lengths from `structure`, leaves from `public` cells. GraphQL aliases are

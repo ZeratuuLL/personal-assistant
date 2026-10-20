@@ -2,19 +2,8 @@
 // which the extension no longer bundles): the raw result never crosses the connector wire.
 import { exactKeys } from '../../../../browser-extension/src/protocol.js';
 import { distanceScanPolicies, validAttemptCoverage, validCatalogCoverage, type AttemptCoverage } from '../../distance-core.js';
-import { validMarriottPriceUrlChange, type MarriottPriceUrlChange, validMarriottPublicQuery, type MarriottPublicQuery } from '../../../../browser-extension/src/hotel/providers/marriott/query.js';
+import { validMarriottPublicQuery, type MarriottPublicQuery } from '../../../../browser-extension/src/hotel/providers/marriott/query.js';
 import { marriottRoomCardLimit, validMarriottRoomName, validMarriottRoomRows } from './room-rows.js';
-export const marriottDestinationDiagnosticStages = ['initial-pin', 'pre-fill-pin', 'page-execution', 'input-readiness', 'opener-click', 'focus', 'pre-fill-reacquisition', 'refocus', 'fill', 'input-event', 'input-reacquisition', 'catalog-read', 'final-pin', 'result-validation'] as const;
-export const marriottDestinationDiagnosticReasons = ['origin-mismatch', 'url-changed', 'document-changed', 'document-not-ready', 'document-unavailable', 'invalid-input', 'input-missing', 'input-ambiguous', 'input-hidden', 'input-disabled', 'input-readonly', 'input-aria-disabled', 'context-account', 'context-history', 'context-footer', 'context-auth-form', 'context-sensitive-control', 'context-oversized', 'ancestor-limit', 'input-detached', 'input-changed', 'dom-limit', 'refusal-marker-limit', 'catalog-limit', 'baseline-limit', 'evidence-limit', 'setter-unavailable', 'script-failed', 'page-result-invalid', 'unexpected-exception'] as const;
-export type MarriottDestinationDiagnosticStage = typeof marriottDestinationDiagnosticStages[number];
-export type MarriottDestinationDiagnosticReason = typeof marriottDestinationDiagnosticReasons[number];
-export interface MarriottDestinationDiagnostic {
-    stage: MarriottDestinationDiagnosticStage;
-    reason: MarriottDestinationDiagnosticReason;
-}
-export function validMarriottDestinationDiagnostic(value: unknown): value is MarriottDestinationDiagnostic {
-    return exactKeys(value, ['stage', 'reason']) && typeof value.stage === 'string' && marriottDestinationDiagnosticStages.includes(value.stage as MarriottDestinationDiagnosticStage) && typeof value.reason === 'string' && marriottDestinationDiagnosticReasons.includes(value.reason as MarriottDestinationDiagnosticReason);
-}
 // Output redaction is deliberately stricter than page context classification.
 const privateText = /[\x00-\x1f\x7f]|[\w.+-]+@[\w.-]+\.[a-z]{2,}|bearer\s|(?:api[_-]?key|token|secret|authorization)\s*[:=]|(?:access|refresh|session)[_-]?token|eyJ[A-Za-z0-9_-]{16}|\d{7,}|account|profile|password|passcode|credential|username|email|authenticat|sign[\s_-]?in|log[\s_-]?in|member|loyalty|bonvoy|worldofhyatt|confirmation|payment|receipt|recent|history|saved/i;
 export const safeMarriottText = (value: unknown, max: number): value is string => typeof value === 'string' && value.trim().length > 0 && value.length <= max && !privateText.test(value) && !/[<>]|https?:\/\//i.test(value);
@@ -25,7 +14,7 @@ export const safeMarriottPropertyName = (value: unknown): value is string => typ
 // Stale extensions must fail capability negotiation before opening a provider tab.
 // The result is built and read in the harness (it never crosses the connector wire): every room card of
 // every attempted hotel in both modes fits (live 2026-10-20: about 2 KiB per card).
-export const marriottPublicPriceVersion = 39, marriottPublicPriceLimit = 8 * 1024 * 1024;
+export const marriottPublicPriceLimit = 8 * 1024 * 1024;
 export interface MarriottPublicPriceRequest {
     source: 'marriott';
     profile: string;
@@ -43,8 +32,8 @@ export interface MarriottPublicPriceRequest {
 // stable text; `expand-unverified` may carry its unchanged or unstable text.
 export const marriottRoomStepReasons = ['header-mismatch', 'controls-unverified', 'points-mode-active', 'tax-toggle-unverified', 'room-missing', 'room-replaced', 'expand-unverified', 'rates-unparsed'] as const;
 // `access-denied`: the card's rates link served Marriott's edge "Access Denied" page (live 2026-10-20).
-export const marriottRateReasons = ['cash-not-ready', 'catalog-price-missing', 'result-budget', 'link-not-found', 'link-ambiguous', 'context-changed', 'navigation-unverified', 'no-navigation', 'foreign-landing', 'sign-in-landing', 'landing-unverified', 'access-denied', 'reader-pending', ...marriottRoomStepReasons] as const;
-export const marriottRateLandingPaths = ['availability-calendar', 'reservation', 'property', 'search-results', 'search', 'sign-in', 'other'] as const;
+export const marriottRateReasons = ['cash-not-ready', 'catalog-price-missing', 'result-budget', 'link-not-found', 'context-changed', 'navigation-unverified', 'foreign-landing', 'sign-in-landing', 'landing-unverified', 'access-denied', 'reader-pending', ...marriottRoomStepReasons] as const;
+export const marriottRateLandingPaths = ['availability-calendar', 'reservation', 'search-results', 'sign-in', 'other'] as const;
 // Raw public text of the one room card selected before the click; `name` only when that
 // card held a single room heading unique on the page, otherwise null and no name is
 // claimed. `change` compares the card's own text after the click with before it and is
@@ -77,7 +66,7 @@ export const unverifiedMarriottRates = (reason: typeof marriottRateReasons[numbe
 // with its own unique heading: the proven cash room when present (`cash-room`), otherwise
 // the first named reward room (`other-room`, never the cash room's name). A checked
 // points box proves the control mode only; rows stay unparsed evidence, never a price.
-export const marriottRoomPointsReasons = ['cash-not-ready', 'result-budget', 'rates-not-reached', 'header-mismatch', 'points-control-unverified', 'points-actuation-unverified', 'points-mode-unverified', 'landing-unverified', 'foreign-landing', 'room-missing', 'room-replaced', 'expand-unverified', 'context-changed', 'timeout', 'points-unparsed'] as const;
+export const marriottRoomPointsReasons = ['cash-not-ready', 'result-budget', 'rates-not-reached', 'header-mismatch', 'points-control-unverified', 'points-actuation-unverified', 'points-mode-unverified', 'foreign-landing', 'room-missing', 'expand-unverified', 'context-changed', 'timeout', 'points-unparsed'] as const;
 // Cash room-step outcomes that verified the room page header and taxes first.
 export const marriottRoomPageReasons = ['rates-unparsed', 'expand-unverified', 'room-missing', 'room-replaced'] as const;
 export interface MarriottRoomPointsEvidence {
@@ -154,7 +143,7 @@ export function validMarriottRatesPart(v: unknown): v is MarriottRatesPart {
         }).pathClass === 'sign-in';
     return landing === null;
 }
-export const marriottCardFailures = ['name-missing', 'name-ambiguous', 'rate-ambiguous', 'private-context', 'ancestor-limit', 'invalid-rate'] as const;
+export const marriottCardFailures = ['name-missing', 'name-ambiguous', 'rate-ambiguous', 'invalid-rate'] as const;
 export interface MarriottPublicProperty {
     name: string;
     amount: number | null;
@@ -209,92 +198,16 @@ export interface MarriottPublicPricePage {
     coverage: MarriottCatalogCoverage;
     observedAt: number;
 }
-export const marriottPublicPriceStages = ['initialize', 'open-home', 'initial-document', 'select-execution', 'pre-submit-pin', 'submit-execution', 'default-settle', 'requested-navigation', 'requested-settle', 'direct-navigation', 'direct-settle', 'price-read', 'result-validation', 'cleanup'] as const;
-export const marriottDirectSettlingStates = ['pending-navigation', 'document-loading', 'awaiting-stability', 'read-timeout', 'tab-unavailable'] as const;
-export interface MarriottDirectSettlingDiagnostic {
-    lastState: typeof marriottDirectSettlingStates[number] | null;
-}
-export const marriottPriceReadPhases = ['pre-pin', 'execution', 'page-invalid', 'post-pin'] as const;
-export const marriottPricePinReasons = ['document-unavailable', 'document-not-ready', 'origin-mismatch', 'url-changed', 'script-failed', 'document-changed'] as const;
-export type MarriottPricePageRead = Pick<MarriottPublicPricePage, 'status' | 'ratesParsed' | 'candidateCount' | 'propertyCount' | 'readiness' | 'initialResponseStatus' | 'documentRead'>;
-export type MarriottPriceInitialRead = MarriottPricePageRead & {
-    destinationProof: MarriottDestinationProof | null;
-};
-export type MarriottPriceExecutionPart = 'initial-snapshot' | 'hints' | 'final-snapshot';
-export const marriottInjectionObservations = ['same', 'replaced', 'unavailable', 'budget-unavailable', 'tab-unavailable', 'navigation-pending', 'untrusted-or-query-changed', 'context-changed', 'probe-failed', 'timeout'] as const;
-export type MarriottInjectionObservation = typeof marriottInjectionObservations[number];
+export const marriottPublicPriceStages = ['initialize', 'open-home', 'select-execution', 'submit-execution', 'default-settle', 'requested-navigation', 'requested-settle', 'direct-navigation', 'direct-settle', 'price-read', 'result-validation', 'cleanup'] as const;
 const responseStatus = (v: unknown) => v === null || Number.isInteger(v) && Number(v) >= 100 && Number(v) <= 599;
 const metadataKeys = (v: unknown, keys: string[]) => typeof v === 'object' && v !== null ? [...keys, ...['initialResponseStatus', 'documentRead'].filter(key => Object.hasOwn(v, key))] : keys;
 const readinessKeys = (v: unknown) => typeof v === 'object' && v !== null ? [...['destination', 'destinationHint', 'rateHint', 'wait', 'waitMs', 'passes'], ...['window'].filter(key => Object.hasOwn(v, key))] : ['destination', 'destinationHint', 'rateHint', 'wait', 'waitMs', 'passes'];
 const validDocumentRead = (v: Record<string, unknown>) => !Object.hasOwn(v, 'documentRead') || v.documentRead === 'replacement';
-export interface MarriottPriceReadDiagnostic {
-    documentRead?: 'replacement';
-    injectionObservation?: MarriottInjectionObservation;
-    initialRead: MarriottPriceInitialRead | null;
-    executionPart: MarriottPriceExecutionPart | null;
-    phase: typeof marriottPriceReadPhases[number];
-    reason: typeof marriottPricePinReasons[number] | 'injection-failed' | null;
-    pageRead: MarriottPricePageRead | null;
-    urlChange: MarriottPriceUrlChange | null;
-}
-export function validMarriottPricePageRead(v: unknown): v is MarriottPricePageRead {
-    if (!exactKeys(v, metadataKeys(v, ['status', 'ratesParsed', 'candidateCount', 'propertyCount', 'readiness'])) || !validDocumentRead(v) || Object.hasOwn(v, 'initialResponseStatus') && !responseStatus(v.initialResponseStatus) || !['ready', 'query-unverified', 'pricing-unavailable', 'access-denied', 'challenge', 'rate-limited', 'site-changed'].includes(String(v.status)) || typeof v.ratesParsed !== 'boolean' || !Number.isSafeInteger(v.candidateCount) || Number(v.candidateCount) < 0 || !Number.isSafeInteger(v.propertyCount) || Number(v.propertyCount) < 0 || Number(v.propertyCount) > Number(v.candidateCount))
-        return false;
-    const r = v.readiness;
-    if (v.documentRead === 'replacement' && (!Object.hasOwn(v, 'initialResponseStatus') || typeof r !== 'object' || r === null || (r as Record<string, unknown>).wait !== 'not-needed' || (r as Record<string, unknown>).passes !== 1))
-        return false;
-    if (!exactKeys(r, readinessKeys(r)) || !marriottDestinationReadiness.includes(r.destination as any) || ![null, true, false].includes(r.destinationHint as any) || ![null, true, false].includes(r.rateHint as any) || (r.destinationHint === null) !== (r.rateHint === null) || !['not-needed', 'hints-ready', 'expired', 'context-changed', 'budget-exhausted'].includes(String(r.wait)) || !Number.isSafeInteger(r.waitMs) || Number(r.waitMs) < 0 || Number(r.waitMs) > 120000 || ![1, 2].includes(Number(r.passes)) || typeof r.passes !== 'number' || r.passes === 1 && Object.hasOwn(r, 'window') || r.passes === 2 && !['short', 'ordinary'].includes(String(r.window)))
-        return false;
-    if (r.wait === 'not-needed' && (r.passes !== 1 || r.waitMs !== 0 || r.destinationHint !== null || r.rateHint !== null) || r.wait === 'hints-ready' && (r.passes !== 2 || r.destinationHint !== true || r.rateHint !== true) || ['context-changed', 'budget-exhausted'].includes(String(r.wait)) && r.passes !== 1 || r.wait === 'context-changed' && v.status !== 'site-changed' || r.window === 'short' && (r.wait !== 'expired' || r.destinationHint === true || r.rateHint === true))
-        return false;
-    if (!v.ratesParsed && (v.candidateCount !== 0 || v.propertyCount !== 0) || ['ready', 'pricing-unavailable'].includes(String(v.status)) !== v.ratesParsed || v.ratesParsed && r.destination !== 'visible' || v.status === 'ready' && Number(v.propertyCount) < 1)
-        return false;
-    return true;
-}
-export function validMarriottPriceInitialRead(v: unknown): v is MarriottPriceInitialRead {
-    if (!exactKeys(v, metadataKeys(v, ['status', 'ratesParsed', 'candidateCount', 'propertyCount', 'readiness', 'destinationProof'])))
-        return false;
-    const { destinationProof, ...pageRead } = v;
-    if (!validMarriottPricePageRead(pageRead) || Object.hasOwn(v, 'documentRead') || pageRead.readiness.wait !== 'not-needed')
-        return false;
-    return v.status === 'query-unverified' && destinationProof === 'missing' && ['absent', 'visible-empty'].includes(pageRead.readiness.destination) || v.status === 'pricing-unavailable' && destinationProof === 'verified' && v.ratesParsed === true && v.candidateCount === 0;
-}
-export function validMarriottPriceReadDiagnostic(v: unknown): v is MarriottPriceReadDiagnostic {
-    if (!exactKeys(v, [...['phase', 'reason', 'pageRead', 'urlChange', 'initialRead', 'executionPart'], ...['injectionObservation', 'documentRead'].filter(key => typeof v === 'object' && v !== null && Object.hasOwn(v, key))]) || !validDocumentRead(v) || !marriottPriceReadPhases.includes(v.phase as any) || v.reason !== null && (v.reason === 'injection-failed' ? v.phase !== 'execution' || !marriottInjectionObservations.includes(v.injectionObservation as any) : !['pre-pin', 'post-pin'].includes(String(v.phase)) || !marriottPricePinReasons.includes(v.reason as any)) || Object.hasOwn(v, 'injectionObservation') && v.reason !== 'injection-failed' || v.initialRead !== null && !validMarriottPriceInitialRead(v.initialRead))
-        return false;
-    if (v.documentRead === 'replacement' && (v.initialRead !== null || v.executionPart !== null && v.executionPart !== 'final-snapshot'))
-        return false;
-    if (v.phase === 'post-pin') {
-        if (v.executionPart !== null || !validMarriottPricePageRead(v.pageRead) || v.pageRead.documentRead !== v.documentRead)
-            return false;
-    }
-    else {
-        if (v.pageRead !== null)
-            return false;
-        if (v.phase === 'pre-pin') {
-            if (v.initialRead !== null || v.executionPart !== null)
-                return false;
-        }
-        else if (!['initial-snapshot', 'hints', 'final-snapshot'].includes(String(v.executionPart)) || v.documentRead !== 'replacement' && (v.executionPart === 'initial-snapshot') !== (v.initialRead === null))
-            return false;
-    }
-    return v.reason === 'url-changed' ? validMarriottPriceUrlChange(v.urlChange) : v.urlChange === null;
-}
 export interface MarriottPublicPriceDiagnostic {
     stage: typeof marriottPublicPriceStages[number];
-    directSettling: MarriottDirectSettlingDiagnostic | null;
-    priceRead: MarriottPriceReadDiagnostic | null;
-    selection: MarriottDestinationDiagnostic | null;
 }
 export function validMarriottPublicPriceDiagnostic(v: unknown): v is MarriottPublicPriceDiagnostic {
-    if (!exactKeys(v, ['stage', 'directSettling', 'priceRead', 'selection']) || !marriottPublicPriceStages.includes(v.stage as any) || v.selection !== null && (v.stage !== 'select-execution' || !validMarriottDestinationDiagnostic(v.selection)))
-        return false;
-    if (v.priceRead !== null && (v.stage !== 'price-read' || !validMarriottPriceReadDiagnostic(v.priceRead)))
-        return false;
-    if (v.stage !== 'direct-settle')
-        return v.directSettling === null;
-    const d = v.directSettling;
-    return exactKeys(d, ['lastState']) && (d.lastState === null || marriottDirectSettlingStates.includes(d.lastState as any));
+    return exactKeys(v, ['stage']) && marriottPublicPriceStages.includes(v.stage as any);
 }
 export interface MarriottPublicPriceResult {
     kind: 'marriott-public-prices-v1' | 'marriott-public-prices-direct-v1';
@@ -368,11 +281,9 @@ export function marriottPublicPricesMatch(v: unknown, req: MarriottPublicPriceRe
     if(!req.rates&&attempts.stopReason!==(selectedCount?'not-requested':'completed'))return false;
     if (v.diagnostic !== null && !validMarriottPublicPriceDiagnostic(v.diagnostic) || v.status === 'ready' && v.diagnostic !== null)
         return false;
-    if (v.page !== null && v.diagnostic !== null && v.diagnostic.priceRead !== null)
-        return false;
     if (req.action === 'search-public-prices-v1' && v.diagnostic !== null && ['direct-navigation', 'direct-settle'].includes((v.diagnostic as MarriottPublicPriceDiagnostic).stage))
         return false;
-    if (req.action !== 'search-public-prices-direct-v1' && (v.page?.documentRead !== undefined || v.diagnostic?.priceRead?.documentRead !== undefined))
+    if (req.action !== 'search-public-prices-direct-v1' && v.page?.documentRead !== undefined)
         return false;
     if (v.status === 'destination-ambiguous' && v.choices.length === 0)
         return false;

@@ -12,7 +12,7 @@ import type {LocalHotelOperation} from '../src/connector/operation.js';
 import {verifyAccount} from '../src/providers/connector-run.js';
 import {hiltonMethods} from '../src/providers/hilton/account.js';
 import {delay, HiltonAccountDriver} from '../src/providers/hilton/connector-account.js';
-import type {HiltonOperation} from '../src/providers/hilton/connector-observation.js';
+import type {ConnectorOperation as HiltonOperation} from '../src/providers/connector-observation.js';
 import {hiltonEntry, hiltonTransport, ownedConnect, signedInSdk, signedOutSdk} from './fixtures/account-diagnostics.js';
 import {FixtureOperation, salt} from './fixtures/hilton-connector.js';
 import {shortPages} from './fixtures/page-guard.js';

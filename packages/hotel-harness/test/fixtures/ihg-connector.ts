@@ -25,9 +25,9 @@ export function resultsHref(destination = resolvedLabel, stay = {checkIn: '2026-
     return url.href;
 }
 
-export interface CatalogHotel {code: string; name?: string; brand?: string; km?: number; miles?: number; street?: string}
+export interface CatalogHotel {code: string; name?: string; brand?: string; km?: number; miles?: number}
 export function catalogPayload(hotels: CatalogHotel[]): any {
-    return {data: {getHotels: {hotelInfo: hotels.map(h => ({hotelCode: h.code, address: {street1: h.street ?? '1 Test Street', city: 'Miami', state: {code: 'FL'}, zip: '33101', country: {name: 'United States'}}, distanceFrom: {...h.km !== undefined ? {kilometers: h.km} : {}, ...h.miles !== undefined ? {miles: h.miles} : {}}, brandInfo: {SPBrandName: h.brand ?? 'Holiday Inn'}, profile: {name: h.name ?? `Holiday Inn Miami ${h.code}`}, mediaPrivate: {secret: keyCanary}}))}}};
+    return {data: {getHotels: {hotelInfo: hotels.map(h => ({hotelCode: h.code, address: {street1: '1 Test Street', city: 'Miami', state: {code: 'FL'}, zip: '33101', country: {name: 'United States'}}, distanceFrom: {...h.km !== undefined ? {kilometers: h.km} : {}, ...h.miles !== undefined ? {miles: h.miles} : {}}, brandInfo: {SPBrandName: h.brand ?? 'Holiday Inn'}, profile: {name: h.name ?? `Holiday Inn Miami ${h.code}`}, mediaPrivate: {secret: keyCanary}}))}}};
 }
 export interface OfferShape {stay?: {checkIn: string; checkOut: string; adults: number}; code: string; rewards?: boolean; cash?: boolean; extra?: (hotel: any) => void}
 /** The availability response for one hotel: a cash offer, optionally the observed Reward Night offer. */
@@ -54,10 +54,6 @@ export interface Scenario {
      * runs. Like ConnectorSessions, every command's own bytes are refunded to a fixed record when it
      * settles; this models anything a read keeps beyond that record. */
     offersRetainedBytes?: number;
-    /** Each `tab.adopt` (1-based): `restart` is an extension restart that could not prove the anchor
-     * (refused; the expired anchor is retired, so one tab.create may follow); `unresolved` refuses
-     * while the anchor stays unresolved (tab.create is refused too). */
-    adoption?: (count: number) => 'restart' | 'unresolved' | undefined;
     /** Account page: signed in (default), signed out, or the SDK identity beside a visible Sign In (`site-inactive`). */
     account?: 'signed-in' | 'signed-out' | 'site-inactive' | 'password-visible' | 'refusal' | 'challenge';
     uid?: string;
@@ -69,7 +65,6 @@ export interface Scenario {
     hotels?: CatalogHotel[];
     catalog?: (request: SentRequest) => Response | object | undefined;
     offers?: (request: SentRequest, code: string, index: number) => Response | object | undefined;
-    stay?: {checkIn: string; checkOut: string; adults: number};
     rewards?: boolean;
     cash?: boolean;
     /** Replaces the page configuration globals (e.g. missing or malformed). */
@@ -124,7 +119,7 @@ export class IhgFixtureOperation implements IhgAccountOperation {
     private readonly all: Fixture[] = [];
     /** Private results by the page fixture whose HotelPrimitives captured them (private.release routing). */
     private readonly results = new Map<string, Fixture>();
-    private anchor: {resource: string; id: string; claimed: boolean; operation: number} | undefined;
+    private anchor: {resource: string; id: string; operation: number} | undefined;
     private operation = 0;
     private navigateAfterClick = false;
     /** Handles of an earlier operation (adoption issues fresh ones): `stale-handle`. */
@@ -133,13 +128,11 @@ export class IhgFixtureOperation implements IhgAccountOperation {
     private readonly aliases = new Map<string, Handle>();
     /** The operation that observed each URL handle. */
     private readonly urlOperation = new Map<string, number>();
-    private adoptions = 0;
     /** Offers provider requests per operation (index: `beginOperation` count). */
     readonly offersByOperation: number[] = [];
     /** A new operation starts: the retained anchor then belongs to an ended operation, and the
      * connector's retained command bytes start again from zero. */
     beginOperation() { this.operation++; this.budget.publicBytes = 0; }
-    get operations() { return this.operation; }
     private signedIn: boolean;
     constructor(readonly scenario: Scenario = {}) { this.signedIn = (scenario.account ?? 'signed-in') === 'signed-in'; }
     remaining() { return this.deadline - Date.now(); }
@@ -167,7 +160,7 @@ export class IhgFixtureOperation implements IhgAccountOperation {
     }
     private respond(url: URL, init: RequestInit): Response | Promise<Response> {
         const s = this.scenario, body = init.body ? JSON.parse(String(init.body)) : undefined, request: SentRequest = {url, init, body};
-        const stay = s.stay ?? {checkIn: '2026-11-23', checkOut: '2026-11-25', adults: 2};
+        const stay = {checkIn: '2026-11-23', checkOut: '2026-11-25', adults: 2};
         const reply = (value: Response | object | undefined, fallback: () => object) => value instanceof Response ? value : json(value ?? fallback());
         if (url.pathname === '/locations/v1/destinations') {
             this.log.destinations.push(request);
@@ -291,17 +284,15 @@ export class IhgFixtureOperation implements IhgAccountOperation {
         if (method === 'tab.retain') {
             const entry = this.tabs.get(p.tab.id)!;
             assert.ok(entry);
-            this.anchor = {resource: this.anchor?.resource ?? randomHex(), id: p.tab.id, claimed: false, operation: this.operation};
+            this.anchor = {resource: this.anchor?.resource ?? randomHex(), id: p.tab.id, operation: this.operation};
             return {resource: {kind: 'retained-resource', id: this.anchor.resource}} as any;
         }
         if (method === 'tab.adopt') {
             if (this.scenario.anchor === 'unresolved') throw new ConnectorError('retained-resource-unresolved');
             if (!this.anchor || this.anchor.resource !== p.resource.id) throw new ConnectorError('ownership-mismatch');
-            const refusal = this.scenario.adoption?.(++this.adoptions);
-            if (refusal === 'restart') { this.tabs.delete(this.anchor.id); this.anchor = undefined; }
             const anchor = this.anchor;
             // The ledger transfers the anchor only as the ended operation's last open tab.
-            if (!anchor || refusal || [...this.tabs.keys()].some(id => id !== anchor.id)) throw new ConnectorError('retained-resource-unresolved');
+            if (!anchor || [...this.tabs.keys()].some(id => id !== anchor.id)) throw new ConnectorError('retained-resource-unresolved');
             // The adopting operation gets fresh tab and document handles; the old ones lose authority.
             const old = anchor.id, entry = this.tabs.get(old)!, id = randomHex();
             this.tabs.delete(old); this.tabs.set(id, entry); this.retired.add(old);
@@ -311,7 +302,7 @@ export class IhgFixtureOperation implements IhgAccountOperation {
                 this.byDocument.set(fresh.id, fixture); this.retired.add(entry.document.id);
                 entry.document = fresh;
             }
-            this.anchor = {...anchor, id, claimed: true, operation: this.operation};
+            this.anchor = {...anchor, id, operation: this.operation};
             return this.state(id, entry) as any;
         }
         if (method === 'human.wait') {

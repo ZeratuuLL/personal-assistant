@@ -6,7 +6,7 @@ import {opaqueHandle, PrimitiveError} from '../../../browser-extension/src/hotel
 import {ConnectorError} from '../../../browser-extension/src/hotel/connector/transport/wire.js';
 import type {ExecutionContext} from '../../../browser-extension/src/hotel/connector/transport/session.js';
 import type {HotelBrowserApi, HotelScript} from '../../../browser-extension/src/hotel/runtime.js';
-import type {HiltonOperation} from '../../src/providers/hilton/connector-observation.js';
+import type {ConnectorOperation as HiltonOperation} from '../../src/providers/connector-observation.js';
 
 // Source-shaped Hilton pages and GraphQL over the real HotelPrimitives (JSDOM
 // documents, serialized injections, projection and policy). No browser, network,

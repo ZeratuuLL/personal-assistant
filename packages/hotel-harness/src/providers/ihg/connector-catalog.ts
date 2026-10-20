@@ -1,6 +1,6 @@
 import {methods, type Handle} from '../../../../browser-extension/src/hotel/connector/contract.js';
 import {ConnectorError} from '../../../../browser-extension/src/hotel/connector/transport/wire.js';
-import {at, factOf, own, rebuildTree, rootKind, truncated, withheld, type IhgOperation, type Observation} from './connector-observation.js';
+import {at, factOf, own, rebuildTree, rootKind, truncated, withheld, type ConnectorOperation as IhgOperation, type Observation} from '../connector-observation.js';
 import {ihgCatalogHotelLimit, type IhgCatalogCoverage, type IhgPriceQuery, type IhgPricePhase} from './protocol.js';
 import type {IhgCatalogPageStatus, IhgPropertyProjection} from './search-page.js';
 
@@ -185,7 +185,7 @@ export function searchPairsMatch(pairs: readonly {key: string; value: string}[],
     return one('qDest', destination) && dayOf('qCiD', query.checkIn) && dayOf('qCoD', query.checkOut) && one('qCiMy', month(query.checkIn)) && one('qCoMy', month(query.checkOut)) && one('qAdlt', String(query.adults)) && one('qRms', '1') && one('qChld', '0') && one('qRtP', '6CBARC');
 }
 
-export interface IhgCatalog {resolvedDestination: string; properties: IhgPropertyProjection[]; coverage: IhgCatalogCoverage}
+export interface IhgCatalog {properties: IhgPropertyProjection[]; coverage: IhgCatalogCoverage}
 export interface IhgCatalogFilters {query: IhgPriceQuery; resolved: string; name: string | null; brand: string | null; maxDistanceKm: number; extent: IhgCatalogCoverage['extent']}
 /** Port of the property projection of ihgCatalogPage over the projected `ihg.catalog`
  * observation (hotelCode grammar, cleaning, dual-unit distance witness within 0.2 km,
@@ -236,7 +236,7 @@ export function parseIhgCatalog(observation: Observation, filters: IhgCatalogFil
     }
     const matchingHotels = hotelInfo.reduce<number>((total, hotel) => { const item = names(hotel); return total + (item !== null && selected(item) ? 1 : 0); }, 0);
     matching.sort((left, right) => left.distanceKm - right.distanceKm || (left.code < right.code ? -1 : left.code > right.code ? 1 : 0));
-    return {resolvedDestination: resolved, properties: matching, coverage: {hotels: hotelInfo.length, matching: matchingHotels, withinDistance: matching.length, distanceUnknown: distanceUnknownHotels, extent: filters.extent, stopReason: 'completed'}};
+    return {properties: matching, coverage: {hotels: hotelInfo.length, matching: matchingHotels, withinDistance: matching.length, distanceUnknown: distanceUnknownHotels, extent: filters.extent, stopReason: 'completed'}};
 }
 /** The provider's catalog distance unit is miles; the requested boundary drives both the coordinate radius and the fallback expansion. */
 export const catalogRadiusMiles = (maxDistanceKm: number) => maxDistanceKm / 1.609344;

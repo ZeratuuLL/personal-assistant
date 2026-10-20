@@ -1,11 +1,14 @@
 import {methods, type Handle, type Method, type Params, type Results} from '../../../../browser-extension/src/hotel/connector/contract.js';
-import {ConnectorError, randomHex} from '../../../../browser-extension/src/hotel/connector/transport/wire.js';
+import {ConnectorError} from '../../../../browser-extension/src/hotel/connector/transport/wire.js';
 import type {HotelAccountStage} from '../../../../browser-extension/src/hotel/protocol.js';
 import {HotelError} from '../../errors.js';
 import type {AccountDriver, AccountObservation} from '../../connector/recovery.js';
 import {inPage, isPageTimeout, operationLive, type PageGuard, type PageKind} from '../../connector/page-budget.js';
 import {HiltonAccountTrace} from './account-errors.js';
-import {factOf, identityOf, truncated, type HiltonOperation, type Observation} from './connector-observation.js';
+import {factOf, identityOf, truncated, type ConnectorOperation as HiltonOperation, type Observation} from '../connector-observation.js';
+import {delay, tabCreate, tabNavigate, tabReady} from '../connector-tab.js';
+
+export {delay} from '../connector-tab.js';
 
 export const hiltonHomeURL = 'https://www.hilton.com/en/hilton-honors/guest/my-account/';
 export const hiltonLoginURL = 'https://www.hilton.com/en/hilton-honors/login/';
@@ -83,17 +86,6 @@ export function interpretNativeRequest(r: Observation): HiltonInspection {
 type TabState = Results<'tab.state'>;
 type DocumentHandle = Handle & {kind: 'document'};
 type PrivateResult = Params<'private.release'>['result'];
-export const delay = (ms: number, signal: AbortSignal) => new Promise<void>((resolve, reject) => {
-    if (signal.aborted) return reject(new ConnectorError('cancelled'));
-    const done = () => { clearTimeout(timer); signal.removeEventListener('abort', onAbort); };
-    const onAbort = () => { done(); reject(new ConnectorError('cancelled')); };
-    const timer = setTimeout(() => { done(); resolve(); }, ms);
-    signal.addEventListener('abort', onAbort, {once: true});
-});
-export const tabReady = async (op: HiltonOperation, tab: Handle & {kind: 'tab'}, ready: 'interactive' | 'complete' = 'interactive'): Promise<TabState> => op.call('tab.wait', {tab, ready});
-export const tabCreate = (op: HiltonOperation, route: Params<'tab.create'>['route'], href: string): Promise<TabState> => op.call('tab.create', {route, href, intentId: randomHex()});
-export const tabNavigate = (op: HiltonOperation, tab: Handle & {kind: 'tab'}, route: Params<'tab.navigate'>['route'], href: string): Promise<TabState> => op.call('tab.navigate', {tab, route, href, actionId: randomHex()});
-
 export interface HiltonAccountOptions {
     /** Stabilization pauses; tests inject shorter ones. Page ends come only from the shared page
      * guard (contract 4b): no Hilton-specific proof, form, completeness or human-tab window. */
