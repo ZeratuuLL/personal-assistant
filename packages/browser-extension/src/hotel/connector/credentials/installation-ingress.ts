@@ -33,7 +33,7 @@ import type {PairingOffer} from '../pairing.js';
 import {beginPairing, connectorIdentityStore, finishPairing, pairingSignature, type PairingSession} from './bootstrap.js';
 import {digest, type IdentityStore} from './crypto.js';
 import {installationCapabilityFile, installationConfigBytes, installationExchangeMs, installationFrameBytes, installationPagePath, installationPortName} from './installation-constants.js';
-import {bodies, connectorHelloSchema, installationMac, installationTranscript, listenerHelloSchema, listenerProofSchema, openFrame, parseInstallationFrame,
+import {bodies, installationMac, installationTranscript, listenerHelloSchema, listenerProofSchema, openFrame, parseInstallationFrame,
     refusalCode, sealFrame, validCapabilityConfig, verifyInstallationMac, type CapabilityConfig, type InstallationContext} from './installation-wire.js';
 
 export interface IngressPort {

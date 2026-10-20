@@ -1,6 +1,6 @@
 import {bounds, methods, pageChecks, type PageCheck, validateCommand, resolveLimits, replyMatchesCommand, extendedCapabilities, type CapturedObservationPolicy,
-    type Command, type ErrorCode, type Handle, type OperationOwner, type Results, type Method, type Params} from '../contract.js';
-import {authorities, configurationContinuations, endpoints, sdkOperations, privatePairs, privatePairValues, readContinuitySources, routeAllowed, routeClasses, publicRootSources, publicRoots, originalOperationNames, pricingCaches, type AuthorityId, type EndpointId, type SdkOperation} from '../security-registry.js';
+    type Command, type ErrorCode, type Handle, type OperationOwner, type Results, type Params} from '../contract.js';
+import {authorities, configurationContinuations, endpoints, sdkOperations, privatePairs, privatePairValues, readContinuitySources, routeClasses, publicRootSources, publicRoots, originalOperationNames, pricingCaches, type AuthorityId, type EndpointId, type SdkOperation} from '../security-registry.js';
 import {origins, providers, publicEvidenceValue, type EndpointClass, type Projection, type Provider} from '../policy-schema.js';
 import {readDocuments, readDocumentPolicies, type GraphOperation} from '../graphql-registry.js';
 import {validateReadDocument, type ReadDocument} from '../graphql-policy.js';
@@ -9,9 +9,9 @@ import type {PricingCacheRule, UrlObserveSourceRule} from '../registry/shared.js
 import {jsonBytes, publicText} from '../schema.js';
 import {PrimitiveError, publicValue, opaqueHandle, ownerKey, atPath, bounded, checkDeadline, pause} from './common.js';
 import {projectCapture, type CapturedRead, type Observation, type ProjectionPolicy} from './projection.js';
-import type {hotelDocumentPrimitive, DocumentRequest} from './document-page.js';
-import type {captureHotelRead, CaptureRequest, PricingCacheSelection} from './capture-page.js';
-import type {NetworkRequest} from './network-page.js';
+import type {hotelDocumentEntry, DocumentRequest} from './document-core.js';
+import type {captureHotelEntry, CaptureRequest, PricingCacheSelection} from './capture-core.js';
+import type {NetworkRequest} from './capture/hilton.js';
 import type {documentPinProbe, currentHrefProbe, sameDocumentProbe, documentReadyProbe} from './probe-page.js';
 import {packagedInjections} from './packaged-injections.js';
 import {RefusalRecorder, refuse, tagged, type AttachmentTimer, type RefusalFrame} from './refusal-diagnostics.js';
@@ -66,8 +66,8 @@ interface Observer {owner: OperationOwner; document: DocumentBinding; expiresAt:
  * loaded by importScripts) defines in the worker realm; each is passed to
  * executeScript as-is, so it must be self-contained text. */
 export interface PrimitiveInjections {
-    readonly document: Readonly<Record<Provider, typeof hotelDocumentPrimitive>>;
-    readonly capture: Readonly<Record<Provider, typeof captureHotelRead>>;
+    readonly document: Readonly<Record<Provider, typeof hotelDocumentEntry>>;
+    readonly capture: Readonly<Record<Provider, typeof captureHotelEntry>>;
     readonly network: Readonly<Record<Provider, (request: NetworkRequest) => NetworkObserverReply>>;
     readonly probes: {readonly pin: typeof documentPinProbe; readonly href: typeof currentHrefProbe; readonly same: typeof sameDocumentProbe; readonly ready: typeof documentReadyProbe};
 }
@@ -906,7 +906,7 @@ export class HotelPrimitives implements PrimitiveExecutor {
         // capture is published or disposed (contract 5a), not merely until its logical deadline.
         const buffer = this.reserve(op, context, (request.fetch?.maxBytes ?? 65536) + 32768);
         try {
-            let response: Awaited<ReturnType<typeof captureHotelRead>>;
+            let response: Awaited<ReturnType<typeof captureHotelEntry>>;
             try { response = await this.inject(binding, context, 'MAIN', this.injections.capture[binding.provider], [request], true); }
             catch (error) { throw tagged(error, {branch: 'capture-reply', reply: 'absent'}); }
             const reply = response.ok ? 'ok' : response.code;

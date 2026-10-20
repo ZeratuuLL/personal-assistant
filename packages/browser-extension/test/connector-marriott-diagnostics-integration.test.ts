@@ -11,7 +11,7 @@ import {endpoints, identityPaths, probeFacts, factValues, marriottLoginShapeFiel
 import {loginEventFields, loginObserverFacts} from '../src/hotel/connector/registry/marriott.js';
 import {marriottLoginFormFacts, marriottLoginEventFacts} from '../src/hotel/recovery-protocol.js';
 import {marriottLoginObserverFacts, marriottLoginObserverValues, marriottLoginObservation} from '../src/hotel/connector/primitives/capture/marriott-login.js';
-import type {NetworkRequest} from '../src/hotel/connector/primitives/network-page.js';
+import type {NetworkRequest} from '../src/hotel/connector/primitives/capture/hilton.js';
 import type {NetworkObserverReply} from '../src/hotel/connector/primitives/executor.js';
 import {hotelNetworkObservation} from '../src/hotel/connector/primitives/capture/hilton.js';
 

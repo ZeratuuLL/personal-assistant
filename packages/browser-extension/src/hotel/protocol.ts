@@ -1,6 +1,6 @@
 import {exactKeys} from '../protocol.js';
 import {validProof,type AccountProof} from '../account-protocol.js';
-import {hotelProtocolVersion} from './protocol-version.js';
+import {hotelProtocolVersion} from './compatibility.mjs';
 export type {AccountProof};
 export {hotelProtocolVersion};
 // Additive negotiation: v4 includes IHG account proof, saved-credential

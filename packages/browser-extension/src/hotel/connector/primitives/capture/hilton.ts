@@ -228,8 +228,7 @@ export function hiltonCapture(ctx: CaptureContext): CaptureHooks {
     };
 }
 
-// The Hilton login observer (C1b-4, map 3.4): moved verbatim from network-page.ts,
-// which stays as its facade. Its serialized text is unchanged.
+// The Hilton login observer is serialized as its own injected function.
 export interface NetworkRequest {action: 'start' | 'read' | 'stop'; key: string; href: string; expiresAt: number}
 export type NetworkReply = {ok: true; result: Results<'network.read'>} | {ok: false; code: ErrorCode};
 /** Fixed login observation. Request bodies/headers are never inspected. Bounded

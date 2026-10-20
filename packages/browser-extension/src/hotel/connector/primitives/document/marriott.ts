@@ -3,8 +3,7 @@ import type {DocumentContext, DocumentHooks, DocumentLateHooks, DocumentReply, N
 /** Marriott document mechanics (C1b-3), composed with document-core.ts by the
  * generated dispatcher for https://www.marriott.com documents only. Serialized
  * alone: type-only imports, every helper inside this function. Its eager
- * preparation keeps the original order and position (former document-page.ts
- * mapped lines 365–561); it runs on Marriott documents only. */
+ * preparation runs on Marriott documents only. */
 export function marriottDocument(ctx: DocumentContext): DocumentHooks {
     const {request, fail} = ctx;
     const nativeFactIds = ['marriott.destination-hint','marriott.rate-hint','navigation.response-status','marriott.results-state'];

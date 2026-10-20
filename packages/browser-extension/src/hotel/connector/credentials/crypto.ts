@@ -2,7 +2,7 @@
  * credential API, discovery trust, key generation on recovery, or exception text. */
 import * as s from '../schema.js';
 import {ownerSchema, submissionStages} from '../contract.js';
-import type {EndpointIdentity, EndpointPin, EndpointRole, CredentialTicket, SealedCredentialEnvelope, SubmissionReceipt} from '../pairing.js';
+import type {EndpointIdentity, EndpointPin, EndpointRole, SealedCredentialEnvelope, SubmissionReceipt} from '../pairing.js';
 import {ConnectorError, randomHex} from '../transport/wire.js';
 
 export const hex = (bytes: ArrayBuffer | Uint8Array): string => Array.from(new Uint8Array(bytes), n => n.toString(16).padStart(2, '0')).join('');

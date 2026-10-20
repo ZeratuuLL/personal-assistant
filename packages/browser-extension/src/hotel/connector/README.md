@@ -7,7 +7,7 @@ functions remain migration inputs.
 
 `primitives/executor.ts` exports `HotelPrimitives`, which implements N1's `PrimitiveExecutor` for document reads, sanitized
 snapshots, registered SDK/fetch observations, stored proofs, public actions and
-bounded waits/scrolling. Compose it with N2's tab executor and N5's credential
+bounded scrolling. Compose it with N2's tab executor and N5's credential
 executor. After an N2 create/adopt/state operation, `documentForTab` (or
 `attachDocument`, below) resolves the owned tab and pins Chrome's exact document ID. Bind N2's tab handle in the same
 execution context before returning the combined tab/document result. The lifecycle
@@ -38,8 +38,8 @@ Action IDs are claimed before effects and remain single-use across socket loss.
 Identical markup never preserves a node identity. Destination reacquisition is
 limited to one pre-write replacement. Named-room reacquisition is armed by an
 observed click and permits only bounded, guarded read-only replacement; it emits
-a new handle and never repeats the click. Stable waits require two consecutive
-observations. Each scroll is at most one viewport. Export checks count serialized
+a new handle and never repeats the click. Each scroll is at most one viewport.
+Export checks count serialized
 UTF-8 bytes, including the outer reply, against N0's bounds.
 
 MAIN-world capture recipes are fixed per SDK/endpoint. They read approved private
@@ -69,7 +69,7 @@ navigation or a replaced document refuses. Opening a new binding, navigation and
 
 Chrome's document identity is the continuity proof: every page-side injection targets the
 binding's exact `documentId` and checks the reply's. So the page side (document kernel
-`pin`/`rebase`/`release`, every read: `dom.read`, `document.probe`/`extract`/`snapshot`/`wait`,
+`pin`/`rebase`/`release`, every read: `dom.read`, `document.probe`/`extract`/`snapshot`,
 and the generic `dom.scroll`/`dom.click`;
 the pin and readiness probes) never refuses a same-origin href on the binding's own path, in
 either direction of Chrome's tab-URL lag; `rebase` sets the page state's href to the binding's,
@@ -285,11 +285,3 @@ provider-specific rules (restricted probe facts, public context, url.observe
 sources, presentation keys, retained purposes) from those assemblies, so a
 provider change does not edit the contract. Its remaining provider literals are
 frozen wire-schema values.
-
-`registry/ownership.json` is the machine-readable table: each provider's
-module, origins, `test/connector-<provider>-*.test.ts` namespace and
-`test/fixtures/<provider>/` fixture directory, plus the exact provider literals
-each core file may still contain. Primitive files awaiting the C1b split are
-listed with their current literals, which may shrink but not grow.
-`test/connector-registry-ownership.test.ts` enforces the table and seeds
-violations to show the assemblers refuse them.
