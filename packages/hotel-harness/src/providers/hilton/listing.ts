@@ -22,7 +22,8 @@ export interface HiltonListedRate {
     amount: number;
     refundable: boolean | null;
 }
-export interface HiltonRoomTypeCoverage {fit: number; read: number}
+/** `read`: room types whose rates were read; `unusable`: read room types whose response was unusable. */
+export interface HiltonRoomTypeCoverage {fit: number; read: number; unusable?: number}
 export interface HiltonHotelListing {
     rates: HiltonListedRate[];
     /** Occupancy-fit room types in the availability response and how many had their rates read. */
@@ -38,7 +39,11 @@ export const hiltonListedRateCap = 400;
 const code = (v: unknown): v is string => typeof v === 'string' && /^[A-Za-z0-9_-]{1,32}$/.test(v) && !/[0-9]{8,}/.test(v);
 const text = (v: unknown): v is string => typeof v === 'string' && v.trim().length > 0 && v.length <= 180 && !/[\u0000-\u001f\u007f]/.test(v);
 const exact = (v: object, keys: string[]) => Object.keys(v).sort().join(',') === [...keys].sort().join(',');
-const coverage = (v: unknown): boolean => !!v && typeof v === 'object' && exact(v, ['fit', 'read']) && Number.isSafeInteger((v as HiltonRoomTypeCoverage).fit) && Number.isSafeInteger((v as HiltonRoomTypeCoverage).read) && (v as HiltonRoomTypeCoverage).read >= 0 && (v as HiltonRoomTypeCoverage).read <= (v as HiltonRoomTypeCoverage).fit && (v as HiltonRoomTypeCoverage).fit <= 150;
+const coverage = (v: unknown): boolean => {
+    if (!v || typeof v !== 'object' || !(exact(v, ['fit', 'read']) || exact(v, ['fit', 'read', 'unusable']))) return false;
+    const {fit, read, unusable = 0} = v as HiltonRoomTypeCoverage;
+    return Number.isSafeInteger(fit) && Number.isSafeInteger(read) && Number.isSafeInteger(unusable) && read >= 0 && unusable >= 0 && read + unusable <= fit && fit <= 150 && ((v as HiltonRoomTypeCoverage).unusable === undefined || unusable > 0);
+};
 export function validHiltonListing(v: unknown): v is HiltonHotelListing {
     if (!v || typeof v !== 'object' || Array.isArray(v) || !exact(v, ['rates', 'roomTypes', 'cashUnit'])) return false;
     const l = v as HiltonHotelListing;

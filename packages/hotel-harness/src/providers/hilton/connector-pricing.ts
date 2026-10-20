@@ -568,8 +568,16 @@ export async function hiltonConnectorPrices(op: HiltonOperation, document: Handl
             read: number;
             /** The room-rate reads in progress (concurrent cash chains share them). */
             reading?: Promise<void>;
+            /** Read room types whose response was unusable: left unverified, never the hotel's failure. */
+            failed: Set<string>;
         };
-        const cashReads: Reads = {rates: new Map(), rooms: new Map(), read: 0}, awardReads: Reads = {rates: new Map(), rooms: new Map(), read: 0};
+        const cashReads: Reads = {rates: new Map(), rooms: new Map(), read: 0, failed: new Set()}, awardReads: Reads = {rates: new Map(), rooms: new Map(), read: 0, failed: new Set()};
+        // Live (142a99d, hotel 4): two of a hotel's concurrent room-rate reads came back HTTP 200 with a
+        // body that was not JSON (response.json false, 4 KiB, about 0.2 s), so the whole search ended
+        // query-unverified. Such a response, an unusable shape, an oversized body or a network error of
+        // one room type's read leaves only that room type unverified; access, session, rate-limit,
+        // challenge and account outcomes still end the hotel as before.
+        const roomTypeOnly = (error: unknown) => ['query-unverified', 'network-error', 'oversized'].includes(obj(error)?.nativePriceFailure);
         const candidateKey = (roomTypeCode: string, ratePlanCode: string) => JSON.stringify([roomTypeCode, ratePlanCode]);
         const maxCashPaymentAttempts = 3;
         /** Whether one more room-rate read may start: the first always does; later ones only while the
@@ -591,8 +599,8 @@ export async function hiltonConnectorPrices(op: HiltonOperation, document: Handl
                         read = request(b, 'rooms', { ...base, selectedRoomTypeCode: chosen.roomTypeCode, ratePlanDescEnhance: true });
                         reads.rates.set(chosen.roomTypeCode, read);
                     }
-                    started.push(read);
-                    try { await read; } catch { stopped = true; }
+                    started.push(read.catch(error => { if (!roomTypeOnly(error)) throw error; reads.failed.add(chosen.roomTypeCode); return null as unknown as Record<string, any>; }));
+                    try { await started.at(-1); } catch { stopped = true; }
                 }
             };
             await Promise.all(Array.from({length: Math.min(hiltonRoomReadsInFlight, fit.length - next)}, worker));
@@ -600,17 +608,25 @@ export async function hiltonConnectorPrices(op: HiltonOperation, document: Handl
             const failed = (await Promise.allSettled(started)).find(r => r.status === 'rejected');
             if (failed) throw (failed as PromiseRejectedResult).reason;
             for (const chosen of fit.slice(0, reads.read)) {
-                if (reads.rooms.has(chosen.roomTypeCode)) continue;
-                const avail = shopShape((await reads.rates.get(chosen.roomTypeCode)!).shopAvail).shop;
-                if (avail.roomTypes.length !== 1)
-                    fail('query-unverified', 'room-types-count');
-                if (obj(avail.roomTypes[0])?.roomTypeCode !== chosen.roomTypeCode)
-                    fail('query-unverified', 'room-type-mismatch');
-                const r = obj(avail.roomTypes[0])!;
-                if (!Array.isArray(award ? r.redemptionRoomRates : r.roomOnlyRates))
-                    fail('query-unverified', 'room-rates-type');
-                reads.rooms.set(chosen.roomTypeCode, r);
+                if (reads.rooms.has(chosen.roomTypeCode) || reads.failed.has(chosen.roomTypeCode)) continue;
+                try {
+                    const avail = shopShape((await reads.rates.get(chosen.roomTypeCode)!).shopAvail).shop;
+                    if (avail.roomTypes.length !== 1)
+                        fail('query-unverified', 'room-types-count');
+                    if (obj(avail.roomTypes[0])?.roomTypeCode !== chosen.roomTypeCode)
+                        fail('query-unverified', 'room-type-mismatch');
+                    const r = obj(avail.roomTypes[0])!;
+                    if (!Array.isArray(award ? r.redemptionRoomRates : r.roomOnlyRates))
+                        fail('query-unverified', 'room-rates-type');
+                    reads.rooms.set(chosen.roomTypeCode, r);
+                } catch (error) {
+                    if (!roomTypeOnly(error)) throw error;
+                    reads.failed.add(chosen.roomTypeCode);
+                }
             }
+            // An unusable response may be a refusal page: the page's own refusal and challenge
+            // headings still end the hotel.
+            if (reads.failed.size) await continuity();
         };
         // `exhausted` means every fit room type in the native response was examined.
         const run = async (b: Branch, strategy: HiltonNativePriceStrategy, reads: Reads, tried?: Set<string>): Promise<{
@@ -647,7 +663,9 @@ export async function hiltonConnectorPrices(op: HiltonOperation, document: Handl
             // Every candidate of every read room type, in native order; the cheapest one is selected.
             const candidates: {rate: Record<string, any>; chosen: Record<string, any>; room: Record<string, any>; order: number}[] = [];
             for (const chosen of fit.slice(0, reads.read)) {
-                const room = reads.rooms.get(chosen.roomTypeCode)!;
+                const room = reads.rooms.get(chosen.roomTypeCode);
+                if (!room)
+                    continue;
                 for (const value of (award ? room.redemptionRoomRates : room.roomOnlyRates) as unknown[]) {
                     const rate = obj(value);
                     if (!rate)
@@ -667,7 +685,7 @@ export async function hiltonConnectorPrices(op: HiltonOperation, document: Handl
             }
             const best = ranked[0];
             if (!best)
-                return { exhausted: reads.read === fit.length };
+                return { exhausted: reads.read === fit.length && reads.failed.size === 0 };
             const { rate, chosen, room } = best;
             const selection: Selection = { roomTypeCode: chosen.roomTypeCode, ratePlanCode: rate.ratePlanCode, roomTypeName: chosen.roomTypeName, ratePlanName: rate.ratePlan.ratePlanName, adults: occupancy.adults, childAges: [], pamIncrementIndex: null, candidateRefundable: refundable(rate.guarantee), awardPoints: award && int(rate.totalCostPoints, 1) ? rate.totalCostPoints : null, redemptionType: award ? publicText(rate.ratePlan?.redemptionType, 96) : null, expectedPoints: null, rateAmount: !award && num(rate.rateAmount) ? rate.rateAmount : null, ...award ? retailProvenance(room, chosen.roomTypeCode) : { retailCodes: [], retailOverflow: false } };
             b.phase = 'payment-totals';
@@ -722,7 +740,7 @@ export async function hiltonConnectorPrices(op: HiltonOperation, document: Handl
                         add({ payment: 'points', roomTypeCode: chosen.roomTypeCode, roomTypeName, ratePlanCode: rate.ratePlanCode, ratePlanName, rateType: hiltonRateType(plan, { redemption: true }), amount: rate.totalCostPoints, refundable: refundable(rate.guarantee) });
                     }
                 }
-            const coverageOf = (reads: Reads) => reads.fit ? { fit: reads.fit.length, read: reads.read } : undefined;
+            const coverageOf = (reads: Reads) => reads.fit ? { fit: reads.fit.length, read: reads.read - reads.failed.size, ...reads.failed.size ? { unusable: reads.failed.size } : {} } : undefined;
             const cash = input.payments.includes('cash') ? coverageOf(cashReads) : undefined, points = input.payments.includes('points') ? coverageOf(awardReads) : undefined;
             return { rates, roomTypes: { ...cash ? { cash } : {}, ...points ? { points } : {} }, cashUnit };
         };

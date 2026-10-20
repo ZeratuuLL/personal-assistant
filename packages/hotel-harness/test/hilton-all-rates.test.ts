@@ -153,3 +153,21 @@ test('live (e364763): reads that start together on one document share one pinned
     assert.equal(fetches, 6, 'availability, three room types, two payments');
     assert.equal(probes, fetches - 2, 'the three room reads dispatched together probed the page once');
 });
+
+test('live (142a99d): a room type whose rates read returns a non-JSON 200 body is unverified alone; the search goes on', async () => {
+    const notJson = () => new Response('<html>busy</html>', {status: 200, headers: {'content-type': 'text/html'}});
+    const {raw, listings} = await search({mutate: multiRoom(), pricing: r => original(r) === 'getRoomRates' && r.variables.selectedRoomTypeCode === 'Q2' ? notJson() : undefined});
+    assert.equal(raw.status, 'partial');
+    assert.deepEqual(raw.hotels[0]!.prices.quotes.map(q => [q.strategy, q.rooms[0]!.roomTypeCode, q.rooms[0]!.ratePlanCode]), [['cash-refundable', 'K1', 'FLEX'], ['cash-nonrefundable', 'K1', 'ADV'], ['points', 'K1', 'AWARD'], ['cash_points', 'K1', 'AWARD']]);
+    assert.deepEqual(listings.MIABVHX!.roomTypes, {cash: {fit: 2, read: 1, unusable: 1}, points: {fit: 2, read: 1, unusable: 1}});
+    assert.ok(listings.MIABVHX!.rates.every(r => r.roomTypeCode === 'K1'));
+    const result = authenticatedHiltonResult(query, raw, {}, false, listings);
+    assert.match(result.hotels[0]!.roomsCoverage!, /cash: 1 of 2 fit room type\(s\) read \(1 returned an unusable response; unverified\)/);
+});
+
+test('every room type unusable leaves the strategies unverified, never unavailable, and never fails the search', async () => {
+    const {raw, listings} = await search({mutate: multiRoom(), pricing: r => original(r) === 'getRoomRates' ? new Response('', {status: 200, headers: {'content-type': 'text/html'}}) : undefined}, ['cash']);
+    assert.equal(raw.status, 'partial');
+    assert.deepEqual(raw.hotels[0]!.prices.coverage.map(c => c.status), ['unverified', 'unverified']);
+    assert.deepEqual(listings.MIABVHX!.roomTypes, {cash: {fit: 2, read: 0, unusable: 2}});
+});
