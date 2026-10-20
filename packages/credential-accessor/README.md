@@ -423,7 +423,7 @@ inspects the installed accessor's certificate signature, leaf and declared
 protocol without rebuilding or touching its bytes (`:171–182`). It builds and
 signs only the worker (`:229–233`), requires the worker signer to match the
 installed accessor's leaf (`:235–241`), and replaces only the worker bundle
-(`:262–265`). The installer resolves the device root from the passwd home
+(`:263–266`). The installer resolves the device root from the passwd home
 (`:127–130`), so routine installation has no scratch-root mode. Tests lay out
 bundles themselves and do not run it.
 
