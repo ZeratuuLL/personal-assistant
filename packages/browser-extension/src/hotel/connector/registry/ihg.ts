@@ -57,11 +57,15 @@ const offerPaths = [
 ];
 // redirectURL is a private capture read only through url.observe (C0b F6);
 // it was never emitted as a public cell.
+/** The ihg.offers `fieldset` query allowlist. The registered default (fixedQuery) requests all of
+ * them; a request's optional input `fieldset` (any subset; the page moves it from the body to the
+ * query, in this order) replaces it. */
+const offerFieldsets = ['rateDetails', 'rateDetails.policies', 'rateDetails.bonusRates', 'rateDetails.upsells', 'alternatePayments'] as const;
 const endpoints = {
     'ihg.destinations': {responseMime: 'json-or-absent', ...endpoint(ihgOrigin, '/locations/v1/destinations', 'GET', 'omit', s.object({destination: s.publicText(160, 1), chainCode: s.publicText(32, 1), 'ihg-language': s.optional(s.publicText(32, 1))}), projection(['*.clarifiedLocation', '*.latitude', '*.longitude'], ['*.searchContext'])), facts: ['http.status','response.json','document.same','document.root-same'], queryKeys: ['destination', 'chainCode', 'ihg-language'], maxBodyBytes: 131072, defaultBodyBytes: 131072},
     'ihg.redirect': {responseMime: 'json-or-absent', ...endpoint(ihgOrigin, '/channels/direct/redirect/v1/getRedirect', 'GET', 'omit', s.object({path: s.literal('hotelsearchresults'), destination: s.publicText(160, 1), localeCode: s.publicText(16, 1), regionCode: s.publicText(16, 1), brandCode: s.publicText(32, 1), checkInDate: s.text(2, 1, /^(?:[1-9]|[12][0-9]|3[01])$/), checkInMonthYear: s.text(6, 6, /^\d{6}$/), checkOutDate: s.text(2, 1, /^(?:[1-9]|[12][0-9]|3[01])$/), checkOutMonthYear: s.text(6, 6, /^\d{6}$/), numberOfAdults: s.enumeration(['1','2','3']), numberOfChildren: s.literal('0'), numberOfRooms: s.literal('1'), rateCode: s.literal('6CBARC'), qRtP: s.literal('6CBARC'), corporateNumber: s.literal(''), _pmid: s.literal(''), radius: s.publicText(32, 1), brands: s.publicText(256), sortOrder: s.enumeration(['','BRAND'])}), projection([], ['redirectURL'])), facts: ['http.status','response.json','document.same','document.root-same'], queryKeys: ['path', 'destination', 'localeCode', 'regionCode', 'brandCode', 'checkInDate', 'checkInMonthYear', 'checkOutDate', 'checkOutMonthYear', 'numberOfAdults', 'numberOfChildren', 'numberOfRooms', 'rateCode', 'qRtP', 'corporateNumber', '_pmid', 'radius', 'brands', 'sortOrder'], fixedQuery: {path: 'hotelsearchresults', numberOfChildren: '0', numberOfRooms: '1', rateCode: '6CBARC', qRtP: '6CBARC', corporateNumber: '', _pmid: ''}, maxBodyBytes: 131072, defaultBodyBytes: 131072},
     'ihg.catalog': {responseMime: 'json-or-absent', ...endpoint(ihgOrigin, '/graphql/v1/hotels', 'POST', 'include', s.object({detailsInput: s.object({rebrandStartDate: date, geoLocation: s.optional(s.object({lat: s.number, lon: s.number, radius: s.number})), fallbackSearch: s.optional(s.object({minHotels: s.literal(120), maxRadius: s.number, incrementRadiusBy: s.number})), geoLocationDistance: s.object({distanceType: s.literal('STRAIGHT_LINE'), distanceUnit: s.literal('MI')}), size: s.integer(1, 120), sortBy: s.literal('DISTANCE')})}), graphProjection('ihg.catalog')), graph: 'ihg.catalog', facts: ['http.status', 'response.json', 'graphql.errors', 'graphql.errors-shape', 'graphql.error-status', 'graphql.denial', 'document.same']},
-    'ihg.offers': {responseMime: 'json-or-absent', ...endpoint(ihgOrigin, '/availability/v3/hotels/offers', 'POST', 'include', s.object({products: s.array(s.object({productCode: s.literal('SR'), guestCounts: s.array(s.union(s.object({otaCode: s.literal('AQC10'), count: s.integer(1, 3)}), s.object({otaCode: s.literal('AQC8'), count: s.literal(0)})), 2, 2), startDate: date, endDate: date, quantity: s.literal(1)}), 1, 1), startDate: date, endDate: date, hotelMnemonics: s.array(s.text(5, 5, /^[A-Z0-9]{5}$/), 1, 1), rates: s.object({ratePlanCodes: s.array(s.object({internal: s.literal('IVANI')}), 1, 1)}), options: s.object({disabilityMode: s.literal('ACCESSIBLE_AND_NON_ACCESSIBLE'), returnAdditionalRatePlanDescriptions: s.literal(true), includePackageDetails: s.literal(true), includeTaxDetails: s.literal(true)})}), projection(offerPaths)), maxBodyBytes: 4 * 1024 * 1024, maxTimeoutMs: 70000, queryKeys: ['fieldset'], fixedQuery: {fieldset: 'rateDetails,rateDetails.policies,rateDetails.bonusRates,rateDetails.upsells,alternatePayments'}},
+    'ihg.offers': {responseMime: 'json-or-absent', ...endpoint(ihgOrigin, '/availability/v3/hotels/offers', 'POST', 'include', s.object({products: s.array(s.object({productCode: s.literal('SR'), guestCounts: s.array(s.union(s.object({otaCode: s.literal('AQC10'), count: s.integer(1, 3)}), s.object({otaCode: s.literal('AQC8'), count: s.literal(0)})), 2, 2), startDate: date, endDate: date, quantity: s.literal(1)}), 1, 1), startDate: date, endDate: date, hotelMnemonics: s.array(s.text(5, 5, /^[A-Z0-9]{5}$/), 1, 1), rates: s.object({ratePlanCodes: s.array(s.object({internal: s.literal('IVANI')}), 1, 1)}), options: s.object({disabilityMode: s.literal('ACCESSIBLE_AND_NON_ACCESSIBLE'), returnAdditionalRatePlanDescriptions: s.optional(s.boolean), includePackageDetails: s.optional(s.boolean), includeTaxDetails: s.optional(s.boolean)}), fieldset: s.optional(s.array(s.enumeration(offerFieldsets), offerFieldsets.length))}), projection(offerPaths)), maxBodyBytes: 4 * 1024 * 1024, maxTimeoutMs: 70000, queryKeys: ['fieldset'], fixedQuery: {fieldset: offerFieldsets.join(',')}},
 } as const satisfies Record<string, EndpointClass>;
 // de7e97e catalog snapshot; ihg-public-contract-page.test.ts:169–177. The same
 // already-authorized own-data source/sinks continue once, without new lifetime.
@@ -81,9 +85,11 @@ const publicRootSources = ['ihg.configuration', 'ihg.destinations', 'ihg.redirec
  * schema-validated public inputs. No caller headers/cookies/referrer/URLs. */
 const requestMetadata = {config: 'APIGEE/IHG_Page', endpointMustEqual: 'https://apis.ihg.com/', apiKeyHeader: 'x-ihg-api-key', apiKeyMaxLength: 512, languageHeader: 'ihg-language', catalogLanguage: 'language-country-uppercase', offersLanguage: 'locale-unless-us/en', redirectCredentials: 'omit', destinationCredentials: 'omit'} as const;
 /** These source predicates are evaluated on the one private captured response,
- * before projection. The CLI may request fewer paths, never waive a predicate. */
+ * before projection. The CLI may request fewer paths, never waive a predicate. Offer
+ * eligibility (availability, plan resolution, Reward Nights) belongs to the harness; only the
+ * privacy invariant remains: a confidential-amount plan's cash totals stay hidden. */
 const projectionPredicates = {
-    'ihg.offers': [{paths: ['hotels.*.rateDetails.offers.*.totalRate'], require: ['offer-AVAILABLE', 'rate-plan-resolved-by-code', 'rate-plan-isRewardNight-not-true', 'rate-plan-areAmountsConfidential-not-true', 'offer-rewardNights-absent']}],
+    'ihg.offers': [{paths: ['hotels.*.rateDetails.offers.*.totalRate'], require: ['rate-plan-areAmountsConfidential-not-true']}],
 } as const;
 
 /** Reviewed IHG search-page redirect proof: preserve the request's destination,
@@ -105,29 +111,16 @@ function searchContext(value: unknown): boolean {
     return !(!value || typeof value !== 'object' || Array.isArray(value) || text.length > 16384 || /[\x00-\x1f\x7f<>]|https?:\/\/|[\w.+-]+@[\w.-]+\.[a-z]{2,}|bearer\s|(?:api[_-]?key|access[_-]?token|refresh[_-]?token|secret|authorization|password|passcode|credential|username)\s*[:=]/i.test(text));
 }
 /** The ihg.offers totalRate guard (projection predicate above), evaluated on the
- * one private captured response before a totalRate leaf is projected. */
-function amountsPublic(value: unknown, path: readonly (string | number)[], {own, atPath, maxNodes, incomplete}: ProjectionHelpers): boolean {
+ * one private captured response before a totalRate leaf is projected: hidden when any rate
+ * plan definition of the offer's code marks its amounts confidential (member-confidential
+ * data), or when the definitions exceed the bounded scan. Everything else is exposed. */
+function amountsPublic(value: unknown, path: readonly (string | number)[], {own, atPath, maxNodes}: ProjectionHelpers): boolean {
     if (path[0] !== 'hotels' || path[2] !== 'rateDetails' || path[3] !== 'offers' || path[5] !== 'totalRate') return true;
     const hotel = atPath(value, path.slice(0, 2)), offer = atPath(value, path.slice(0, 5));
-    const plans = own(hotel, 'ratePlanDefinitions');
-    if (!Array.isArray(plans) || plans.length > maxNodes) return false;
-    const code = own(offer, 'ratePlanCode'), matches = plans.filter(p => own(p, 'code') === code);
-    // ihg-public-contract-page:371 (8ba609c): repeated whole-identical JSON
-    // definitions are legitimate. Never choose the first conflicting definition.
-    let comparisons = 0;
-    const equalJson = (a: unknown, b: unknown, depth = 0): boolean => {
-        if (++comparisons > maxNodes || depth > 32) incomplete();
-        if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') return a === b;
-        if (Array.isArray(a) !== Array.isArray(b)) return false;
-        const ak = Object.keys(a), bk = Object.keys(b);
-        if (ak.length > maxNodes || bk.length > maxNodes) incomplete();
-        return ak.length === bk.length && ak.every(k => {
-            const x = Object.getOwnPropertyDescriptor(a,k), y = Object.getOwnPropertyDescriptor(b,k);
-            return !!x && !!y && Object.hasOwn(x,'value') && Object.hasOwn(y,'value') && equalJson(x.value,y.value,depth+1);
-        });
-    };
-    return typeof code === 'string' && matches.length > 0 && matches.slice(1).every(plan => equalJson(matches[0],plan)) && own(offer, 'availableStatus') === 'AVAILABLE' &&
-        own(matches[0], 'isRewardNight') !== true && own(matches[0], 'areAmountsConfidential') !== true && own(offer, 'rewardNights') === undefined;
+    const plans = own(hotel, 'ratePlanDefinitions'), code = own(offer, 'ratePlanCode');
+    if (!Array.isArray(plans)) return true;
+    if (plans.length > maxNodes) return false;
+    return !plans.some(plan => own(plan, 'code') === code && own(plan, 'areAmountsConfidential') === true);
 }
 // Exact clean() call sites in IHG search-page.ts at de7e97e: catalog 462–486;
 // offers 1033–1040,1088–1098,1154–1166,1241–1245,1287–1308. Correlation

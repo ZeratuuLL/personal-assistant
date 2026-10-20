@@ -93,7 +93,7 @@ export function projectIhgOffers(tree: unknown, query: IhgPriceQuery, property: 
         if (!offers)
             return fail('site-changed');
         progress = 'offers-definitions';
-        const productMap = new Map<string, unknown>(), planMap = new Map<string, unknown>();
+        const productMap = new Map<string, unknown>(), planMap = new Map<string, unknown>(), conflicting = new Set<string>();
         for (const item of products) {
             const code = data(item, 'inventoryTypeCode');
             if (typeof code !== 'string' || code.length < 1 || code.length > 32)
@@ -107,6 +107,8 @@ export function projectIhgOffers(tree: unknown, query: IhgPriceQuery, property: 
                 continue;
             if (!planMap.has(code))
                 planMap.set(code, item);
+            else if (JSON.stringify(planMap.get(code)) !== JSON.stringify(item))
+                conflicting.add(code);
         }
         const definitionMap = new Map<unknown, unknown>();
         for (const item of definitions) {
@@ -123,7 +125,11 @@ export function projectIhgOffers(tree: unknown, query: IhgPriceQuery, property: 
             const rateCode = data(offer, 'ratePlanCode');
             if (typeof rateCode !== 'string' || rateCode.length < 1 || rateCode.length > 64)
                 continue;
-            const plan = planMap.get(rateCode);
+            // Cash eligibility is decided here (the connector projects every non-confidential total):
+            // an available offer whose rate plan resolves to one consistent definition and is
+            // neither a Reward Night plan nor confidential, with no Reward Night block. Reward
+            // Nights are priced as points by the reward pass below.
+            const plan = conflicting.has(rateCode) ? undefined : planMap.get(rateCode);
             if (!plan || data(offer, 'availableStatus') !== 'AVAILABLE' || data(plan, 'isRewardNight') === true || data(offer, 'rewardNights') !== undefined || data(plan, 'areAmountsConfidential') === true)
                 continue;
             const uses = list(data(offer, 'productUses'), 40);

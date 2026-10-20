@@ -319,7 +319,8 @@ test('public URL and structured identifier values cannot export unregistered or 
     assert.equal(publicPathAllowed(endpoints['ihg.redirect'].projection,['redirectURL']),false);
     assert.ok(!(authorities['marriott.catalog'].attributes as readonly string[]).includes('href'));
     assert.equal(publicValueAllowed('marriott.property',['marshacode'],'member-account-1234'),false);
-    assert.ok(projectionPredicates['ihg.offers'][0].require.includes('offer-rewardNights-absent'));
+    // Offer eligibility moved to the harness; only the confidential-amount invariant remains.
+    assert.deepEqual(projectionPredicates['ihg.offers'][0].require, ['rate-plan-areAmountsConfidential-not-true']);
 });
 
 test('the DOM export cap includes its wire envelope at 512 KiB', () => {

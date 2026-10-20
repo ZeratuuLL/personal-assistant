@@ -214,18 +214,19 @@ test('G4 expired operation IDs cannot be reopened after result eviction in the s
     } finally {sessions.stop();}
 });
 
-test('G1 large rejected replay inputs exhaust the bounded operation budget before metadata count', async () => {
+test('G1 large rejected inputs are refunded at settlement: only bounded records remain, never their payloads', async () => {
     let executed = 0;
     const sessions = new ConnectorSessions(await ConnectorScheduler.create(memoryStore(), 0), {...emptyExecutor, capabilities: [capability('document.extract')], async execute() {executed++; return {};}}), p = peer();
     try {
         const op = await open(sessions, p), params = {document: {kind: 'document', id: randomHex()}, authority: 'marriott.catalog', selectors: Array(16).fill('.' + 'x'.repeat(1000)), fields: ['text']};
-        let exhausted = false;
+        // 512 commands of about 16 KiB, charged three times while each runs: 24 MiB if none were refunded.
         for (let i = 0; i < 512; i++) {
             const reply = await sessions.dispatch(p, command(op.owner, 'document.extract', params));
-            if (!reply.ok && reply.error.code === 'buffer-exhausted') {exhausted = true; break;}
             assert.equal(reply.ok ? '' : reply.error.code, 'ownership-mismatch');
         }
-        assert.equal(exhausted, true); assert.equal(executed, 0);
+        assert.equal(executed, 0);
+        const operation = [...(sessions as any).operations.values()][0];
+        assert.ok(operation.publicBytes < 1024 * 1024, String(operation.publicBytes));
     } finally {sessions.stop();}
 });
 

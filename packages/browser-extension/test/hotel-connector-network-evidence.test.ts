@@ -33,7 +33,7 @@ test('R2 GraphQL envelope shape and ordered HTTP-equivalent codes retain local r
     }finally{f.close();}
 });
 
-test('R2 IHG whole-identical duplicate plans retain cash totals and conflicting duplicates exclude them',async()=>{
+test('R2 IHG duplicate plans retain cash totals unless a definition of the code marks amounts confidential',async()=>{
     // Actual offersPayload and duplicate fixture at ihg-public-contract-page:371,
     // 8ba609c. Expected cash total is independent of the connector projection.
     const baseline=native.offersPayload();
@@ -48,7 +48,8 @@ test('R2 IHG whole-identical duplicate plans retain cash totals and conflicting 
         if(kind==='nested')duplicate.additionalDescriptions={longRateName:'Conflicting long name'};
         plans.push(duplicate,{});
         const r=await project(value),totals=r.public.filter(c=>c.path.includes('totalRate'));
-        assert.equal(totals.length>0,kind==='identical',kind);
+        // Plan resolution and Reward Night eligibility belong to the harness now.
+        assert.equal(totals.length>0,kind!=='confidential',kind);
         if(kind==='identical')for(const [path,v] of Object.entries({'average.baseAmount':'100','average.basePlusExcludedFeesAmount':'110','average.amountAfterTax':'120','amountAfterTax':'360','feeTaxSubTotals.0.amount':'30','feeTaxSubTotals.0.feeTaxGroups.0.amount':'30'}))assert.equal(totals.find(c=>c.path.slice(6).join('.')===path)?.value,v,path);
     }
 });
@@ -72,15 +73,6 @@ test('R2 IHG canonicalizes only reviewed prose paths and never repairs correlati
     const destination=await project([{clarifiedLocation:'  Miami  '}],'ihg.destinations');assert.equal(destination.public[0]?.value,'  Miami  ');
     const catalog=native.catalogPayload();catalog.data.getHotels.hotelInfo[0].profile.name='  Ｈoliday\r\n Inn  ';
     assert.equal((await project(catalog,'ihg.catalog')).public.find(c=>c.path.at(-1)==='name'&&c.path.includes('profile'))?.value,'Holiday Inn');
-});
-
-test('R2 IHG duplicate-definition comparison exhaustion cannot masquerade as complete evidence',async()=>{
-    for(const [kind,size,complete] of [['depth',30,true],['depth',33,false],['nodes',23994,true],['nodes',24001,false]] as const) {
-        const value=native.offersPayload(),plans=value.hotels[0].ratePlanDefinitions;
-        let extra:any='public';if(kind==='depth')for(let i=0;i<size;i++)extra={next:extra};else extra=Array(size).fill('public');
-        plans[0].extra=extra;plans.push(structuredClone(plans[0]));
-        const result=project(value);if(complete)assert.equal((await result).complete,true);else await assert.rejects(result,(e:any)=>e.code==='incomplete');
-    }
 });
 
 test('R2 IHG private context accepts only bounded source-shaped objects and fails before the catalog request',async()=>{

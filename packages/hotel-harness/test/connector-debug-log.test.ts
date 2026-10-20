@@ -359,3 +359,14 @@ test('quoted and percent-encoded JSON bodies retain public fields while redactin
     assert.deepEqual(JSON.parse(decodeURIComponent(record.encodedArray)), [expected]);
     assert.deepEqual(JSON.parse(JSON.parse(decodeURIComponent(record.encodedString))), expected);
 });
+
+test('a buffer-exhausted refusal logs its value-free budget stage and KiB counts', async () => {
+    const {failureShape} = await import('../src/connector/debug-log.js');
+    const {ConnectorError} = await import('../../browser-extension/src/hotel/connector/transport/wire.js');
+    const {budgetDiagnostic} = await import('../../browser-extension/src/hotel/connector/contract.js');
+    const error = new ConnectorError('buffer-exhausted', budgetDiagnostic('reply', {publicBytes: 10 * 1024, privateBytes: 3 * 1024 * 1024, captureBytes: 1}, 5 * 1024 * 1024));
+    assert.deepEqual(failureShape(error), {outcome: 'error', code: 'buffer-exhausted', refusal: {budgetStage: 'reply', budgetPublicKiB: 10, budgetPrivateKiB: 3072, budgetCaptureKiB: 1, budgetRequestKiB: 5120, budgetLimitKiB: 8192}});
+    // A budget field on another code, or an incomplete budget, is not a diagnostic.
+    assert.equal(new ConnectorError('document-changed', {budgetStage: 'reply'}).diagnostic, undefined);
+    assert.equal(new ConnectorError('buffer-exhausted', {budgetStage: 'reply'}).diagnostic, undefined);
+});

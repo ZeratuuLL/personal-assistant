@@ -102,8 +102,13 @@ retained private payloads, and confirm cleanup or quiescence using the shared
 absolute cleanup deadline. A failed/unconfirmed cleanup retains the site fence.
 N3 must await `context.report429()` to persist cooldown before finishing a
 throttled request. Inputs retained for replay, public replies and private results
-share the operation buffer budget. Per-operation metadata and outstanding requests
-also have fixed caps. Human waits share one non-renewing 15-minute window.
+share the operation buffer budget. A command's own bytes are charged while it runs
+and refunded to a fixed replay record (digests, not payloads) when it settles. A
+successful read reply replaced by a refusal (`buffer-exhausted` at delivery or
+outbound, or an invalid result) discards its private result through
+`discardResult`, so no unreachable capture stays charged. A `buffer-exhausted`
+refusal carries a value-free budget diagnostic (stage and KiB counts) to an opted-in
+peer. Per-operation metadata and outstanding requests also have fixed caps. Human waits share one non-renewing 15-minute window.
 
 Supply a private connector-local `LeaseStore` (for example a namespaced
 `chrome.storage.local` record) before constructing sessions. Acquire persists the

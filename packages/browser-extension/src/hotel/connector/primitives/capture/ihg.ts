@@ -118,8 +118,17 @@ export function ihgCapture(ctx: CaptureContext): CaptureHooks {
             }, after: undefined};
             return undefined;
         },
-        prepareFetch: (rule, _url, headers, input) => {
+        prepareFetch: (rule, url, headers, input) => {
             if (rule.provider !== 'ihg') return undefined;
+            // ihg.offers: an optional input `fieldset` (validated subset of the registered default)
+            // replaces the default query value; it never reaches the request body.
+            if (request.source === 'ihg.offers' && Object.hasOwn(input, 'fieldset')) {
+                const allowed = String(rule.fixedQuery.fieldset ?? '').split(','), chosen = input.fieldset;
+                delete input.fieldset;
+                if (!Array.isArray(chosen) || chosen.some((field: unknown) => typeof field !== 'string' || !allowed.includes(field))) return 'unauthorized-endpoint';
+                const fields = allowed.filter(field => chosen.includes(field));
+                if (fields.length) url.searchParams.set('fieldset', fields.join(',')); else url.searchParams.delete('fieldset');
+            }
             const retained=request.fetch!.configuration;
             if(retained&&request.source!=='ihg.catalog'||request.fetch!.continuation&&request.source!=='ihg.destinations')return 'unauthorized-endpoint';
             const endpoint = retained?.endpoint??own(window, 'APIGEE_ENDPOINT'), key = retained?.key??own(window, 'APIGEE_APIKEY_VALUE'), data = retained??path(window, ['IHG_Page', 'Data']);

@@ -39,11 +39,13 @@ export interface IhgRotation {
      * confirmed cleanup and opens the next one under the original absolute deadline. */
     reopen(): Promise<IhgAccountOperation>;
 }
-/** The connector keeps every command record of an operation until it ends (8 MiB, nothing
- * refunded): live (2026-10-20), 31 offers responses below the 2 MiB bound exhausted it after 27
- * reads. Fixed batches of 12 offers fetches per operation keep the first operation (with the
- * catalog and proof records) and each continuation well below that ceiling. */
-export const ihgOffersPerOperation = 12;
+/** Offers fetches per operation before a planned rotation. Live 2026-10-20 the connector kept
+ * every command's bytes until the operation ended (31 offers reads exhausted 8 MiB after 27), so
+ * batches were 12. The connector now refunds a command's bytes when it settles and drops the raw
+ * offers body after projection: an operation holds only fixed per-command records, so the catalog
+ * maximum (ihgCatalogRows, 120) fits one operation and no planned rotation happens. A hotel whose
+ * own read still reports buffer-exhausted keeps the one retry in a fresh operation. */
+export const ihgOffersPerOperation = 120;
 type Phase = IhgPriceResult['phase'];
 type TabHandle = Handle & {kind: 'tab'};
 type DocumentHandle = Handle & {kind: 'document'};
@@ -58,16 +60,15 @@ const cleanupReserveMs = methods['tab.close'].defaultTimeoutMs, diagnosticBudget
 // at the call site, the enclosing page/operation deadline.
 const offersReadMs = Math.min(70000, methods['fetch.read'].maxTimeoutMs);
 /** fetch.read reserves the requested body allowance plus 32 KiB against the operation's
- * fixed 8 MiB budget. Four capped debug logs retain complete destination/redirect records
- * below 32 KiB and only lower bounds for truncated catalog/offers records; successful offers
- * contain 7-13 products and 31-35 rate plans, but no raw response byte count. Offers run one at a
- * time with release before the next; 3 MiB leaves room for two reservation envelopes plus framing
- * under the fixed budget while the protocol continues to accept a 4 MiB projected body. */
+ * fixed 8 MiB budget. Live offers bodies (2026-10-20, the full fieldset): 31 hotels all below
+ * 2 MiB, none refused as oversized at a 3 MiB allowance; the minimal request (offersInput) only
+ * shrinks them. 2 MiB leaves room for the projected observation's copies under the budget while
+ * the protocol continues to accept a 4 MiB body. */
 export const ihgFetchBodyBytes = {
     destinations: 128 * 1024,
     redirect: 128 * 1024,
     catalog: 2 * 1024 * 1024,
-    offers: 3 * 1024 * 1024,
+    offers: 2 * 1024 * 1024,
 } as const;
 const connectorCode = (error: unknown): ErrorCode => error instanceof ConnectorError && (errorCodes as readonly string[]).includes(error.code) ? error.code as ErrorCode : 'internal-error';
 /** 2.7.1: the value-free class suffix of an original `document-changed` refusal, from that
@@ -101,7 +102,13 @@ function sanitizeRewards(value: IhgOffersPageResult, request: IhgPriceRequest): 
     const rewards = fallbackIhgPriceRewards(request);
     return {...value, hotel: {...value.hotel, rewards}, rewardSummary: rewards.summary};
 }
-const offerInput = (request: IhgPriceRequest, code: string) => ({products: [{productCode: 'SR' as const, guestCounts: [{otaCode: 'AQC10' as const, count: request.query.adults}, {otaCode: 'AQC8' as const, count: 0 as const}] as never, startDate: request.query.checkIn, endDate: request.query.checkOut, quantity: 1 as const}], startDate: request.query.checkIn, endDate: request.query.checkOut, hotelMnemonics: [code], rates: {ratePlanCodes: [{internal: 'IVANI' as const}]}, options: {disabilityMode: 'ACCESSIBLE_AND_NON_ACCESSIBLE' as const, returnAdditionalRatePlanDescriptions: true as const, includePackageDetails: true as const, includeTaxDetails: true as const}});
+/** The minimal offers request: only what projectIhgOffers reads. Rate details and policies always;
+ * tax details for the fee/tax subtotals and definitions behind the totals; additional plan
+ * descriptions for longRateName (rate name and type). Package details, bonus rates and upsells are
+ * never read. Alternate payments (Reward Night points and Points & Cash) only when requested. */
+export const ihgOffersInput = (request: IhgPriceRequest, code: string) => ({products: [{productCode: 'SR' as const, guestCounts: [{otaCode: 'AQC10' as const, count: request.query.adults}, {otaCode: 'AQC8' as const, count: 0 as const}] as never, startDate: request.query.checkIn, endDate: request.query.checkOut, quantity: 1 as const}], startDate: request.query.checkIn, endDate: request.query.checkOut, hotelMnemonics: [code], rates: {ratePlanCodes: [{internal: 'IVANI' as const}]},
+    options: {disabilityMode: 'ACCESSIBLE_AND_NON_ACCESSIBLE' as const, returnAdditionalRatePlanDescriptions: true, includePackageDetails: false, includeTaxDetails: true},
+    fieldset: ['rateDetails', 'rateDetails.policies', ...request.query.payments.some(payment => payment !== 'cash') ? ['alternatePayments'] : []] as ('rateDetails' | 'rateDetails.policies' | 'alternatePayments')[]});
 const redirectInput = (request: IhgPriceRequest, resolved: string, config: {brand: string; language: string; country: string}) => {
     const q = request.query, core = config.brand.toLowerCase() === '6c';
     return {path: 'hotelsearchresults' as const, destination: resolved, localeCode: config.language, regionCode: config.country, brandCode: config.brand, checkInDate: day(q.checkIn), checkInMonthYear: month(q.checkIn), checkOutDate: day(q.checkOut), checkOutMonthYear: month(q.checkOut), numberOfAdults: String(q.adults) as '1', numberOfChildren: '0' as const, numberOfRooms: '1' as const, rateCode: '6CBARC' as const, qRtP: '6CBARC' as const, corporateNumber: '' as const, _pmid: '' as const, radius: '30', brands: core ? 'ic.ki.vn.in.cp.hi.ex.rs.cv.sb.cw.ul.6c.rc.tc.ma.va.vx.re.sp.ct.nd.ii' : '', sortOrder: core ? '' as const : 'BRAND' as const};
@@ -420,7 +427,7 @@ export async function searchIhgPrices(operation: IhgOperation, request: IhgPrice
             let page: IhgOffersPageResult, read: Observation | undefined;
             fetched++;
             try {
-                read = await op.call('fetch.read', {document: results, endpoint: 'ihg.offers', input: offerInput(request, property.code), salt, maxBodyBytes: ihgFetchBodyBytes.offers}, {timeoutMs: Math.max(1000, Math.min(offersReadMs, within() - finalProofReserveMs))});
+                read = await op.call('fetch.read', {document: results, endpoint: 'ihg.offers', input: ihgOffersInput(request, property.code), salt, maxBodyBytes: ihgFetchBodyBytes.offers}, {timeoutMs: Math.max(1000, Math.min(offersReadMs, within() - finalProofReserveMs))});
                 page = offersGate(read) ?? projectIhgOffers(rebuildTree(read), query, property);
             } catch (error) {
                 const bufferExhausted = connectorCode(error) === 'buffer-exhausted';

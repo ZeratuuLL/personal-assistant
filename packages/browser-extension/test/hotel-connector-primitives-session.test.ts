@@ -7,7 +7,8 @@ import {ConnectorSessions, type PrimitiveExecutor} from '../src/hotel/connector/
 import {ConnectorScheduler} from '../src/hotel/connector/transport/scheduler.js';
 import {bounds, methods, type Command} from '../src/hotel/connector/contract.js';
 
-test('G8 N1 and N3 share retained capture, replay and pending-frame buffer accounting', async t => {
+/** The real N3 executor behind N1, on an IHG reservation page whose offers endpoint returns `body(n)` for the n-th call. */
+async function ihgSession(t: {after(fn: () => void): void}, body: (call: number) => unknown) {
     const f = primitiveFixture({href: 'https://www.ihg.com/hotels/us/en/reservation', provider: 'ihg', html: '', extended: true}); t.after(f.close);
     const executor: PrimitiveExecutor = {capabilities: [...f.primitive.capabilities, methods['tab.create'].capability],
         async execute(command, context) {
@@ -17,27 +18,98 @@ test('G8 N1 and N3 share retained capture, replay and pending-frame buffer accou
                 return {tab: f.tab, document, route: 'ihg.home', ready: 'complete', owned: true};
             }
             return f.primitive.execute(command, context);
-        }, settle: (owner, deadline) => f.primitive.settle(owner, deadline)};
+        }, settle: (owner, deadline) => f.primitive.settle(owner, deadline), discardResult: (owner, id) => f.primitive.discardResult(owner, id)};
     const scheduler = await ConnectorScheduler.create(memoryStore(), 0), sessions = new ConnectorSessions(scheduler, executor);
-    const peer = {id: '4'.repeat(32), clientId: f.context.owner.clientId, lane: 'ordinary' as const};
+    t.after(() => sessions.stop());
+    const peer = {id: '4'.repeat(32), clientId: f.context.owner.clientId, lane: 'ordinary' as const, refusalDiagnostic: true};
     f.setEpoch(sessions.epoch);
     const send = (command: Command) => sessions.dispatch(peer, command);
     assert.equal((await send(f.command('operation.open', {provider: 'ihg', purpose: 'search'}))).ok, true);
     const created = await send(f.command('tab.create', {route: 'ihg.home', href: f.win.location.href, intentId: '5'.repeat(32)}));
-    assert.equal(created.ok, true); if (!created.ok) return;
-    const document = (created.result as any).document;
+    assert.equal(created.ok, true);
+    const document = (created as any).result.document;
     f.win.eval(`window.APIGEE_ENDPOINT='https://apis.ihg.com/'; window.APIGEE_APIKEY_VALUE='private-api-key'; window.IHG_Page={Data:{brand:'ihg',language:'en',country:'us',locale:'en_US'}};`);
-    let calls = 0; const base = JSON.stringify({padding: ''});
-    f.win.fetch = async () => { calls++; return new Response(JSON.stringify({padding: ' '.repeat(bounds.ihgOffersMaxBytes - Buffer.byteLength(base))}), {headers: {'content-type': 'application/json'}}); };
+    let calls = 0;
+    f.win.fetch = async () => new Response(JSON.stringify(body(++calls)), {headers: {'content-type': 'application/json'}});
+    const operation = () => [...(sessions as any).operations.values()][0];
+    return {f, sessions, peer, send, document, operation, calls: () => calls};
+}
+const padded = (bytes: number) => ({padding: ' '.repeat(bytes - Buffer.byteLength(JSON.stringify({padding: ''})))});
+
+test('G8 N1 and N3 share retained capture and pending-frame accounting; an undeliverable reply releases its capture', async t => {
+    const {f, sessions, peer, send, document, operation, calls} = await ihgSession(t, () => padded(bounds.ihgOffersMaxBytes));
     const request = f.command('fetch.read', {document, endpoint: 'ihg.offers', input: ihgOfferInput, salt, maxBodyBytes: bounds.ihgOffersMaxBytes});
     const first = await send(request); assert.equal(first.ok, true);
-    const replay = await send({...request, requestId: '6'.repeat(32)}); assert.equal(replay.ok, false); if (!replay.ok) assert.equal(replay.error.code, 'buffer-exhausted');
-    assert.equal(calls, 1);
-    if (first.ok) {
-        const proof = await send(f.command('private.prove', {result: (first.result as any).result})); assert.equal(proof.ok, true); if (proof.ok) assert.deepEqual(proof.result, first.result);
-        const outbound = sessions.outbound(first, bounds.outboundBytes); assert.equal(outbound.ok, false); if (!outbound.ok) assert.equal(outbound.error.code, 'buffer-exhausted');
-    }
+    // The raw 4 MiB body is not retained after projection, so a second 4 MiB read dispatches.
+    const second = await send({...request, requestId: '6'.repeat(32)}); assert.equal(second.ok, true); assert.equal(calls(), 2);
+    if (!first.ok || !second.ok) return;
+    const proof = await send(f.command('private.prove', {result: (first.result as any).result})); assert.equal(proof.ok, true); if (proof.ok) assert.deepEqual(proof.result, first.result);
+    const op = operation(), before = {private: op.privateBytes, capture: op.captureBytes, captures: op.captures.size};
+    // A socket backlog that leaves no room replaces the reply: its private result is released everywhere.
+    const outbound = sessions.outbound(second, bounds.operationBufferedBytes, peer); assert.equal(outbound.ok, false);
+    if (!outbound.ok) { assert.equal(outbound.error.code, 'buffer-exhausted'); assert.equal(outbound.error.diagnostic?.budgetStage, 'outbound'); assert.equal(outbound.error.diagnostic?.budgetLimitKiB, bounds.operationBufferedBytes / 1024); }
+    assert.equal(op.captures.size, before.captures - 1); assert.ok(op.captureBytes < before.capture); assert.ok(op.privateBytes < before.private);
+    const lost = await send(f.command('private.prove', {result: (second.result as any).result})); assert.equal(!lost.ok && lost.error.code, 'ownership-mismatch');
+    // Idempotent: a repeated replacement changes nothing more.
+    sessions.outbound(second, bounds.operationBufferedBytes, peer); assert.equal(op.captures.size, before.captures - 1);
+    // A peer without the diagnostic opt-in receives the code only.
+    const plain = sessions.outbound(first, bounds.operationBufferedBytes); assert.deepEqual(!plain.ok && plain.error, {code: 'buffer-exhausted'});
     const closed = await send(f.command('operation.close', {})); assert.equal(closed.ok, true);
+});
+
+test('a reply replaced by buffer-exhausted at delivery discards its capture; the next read dispatches and succeeds', async () => {
+    const {capability, command, peer} = await import('./fixtures/hotel-connector-transport.js');
+    const {endpoints} = await import('../src/hotel/connector/security-registry.js');
+    const tab = {kind: 'tab' as const, id: '7'.repeat(32)}, document = {kind: 'document' as const, id: '9'.repeat(32)};
+    const discarded: string[] = []; let reads = 0, executorBytes = 0;
+    const executor: PrimitiveExecutor = {capabilities: [capability('tab.create'), capability('fetch.read')], async settle() {return true;},
+        discardResult(_owner, id) { discarded.push(id); executorBytes = 0; return executorBytes; },
+        async execute(c, context) {
+            if (c.method === 'tab.create') { context.bindHandle({handle: tab, connected: true, quarantined: false}); context.bindHandle({handle: document, tab: tab.id, document: document.id, connected: true, quarantined: false}); return {tab, document, route: 'ihg.home', ready: 'complete', owned: true}; }
+            const large = ++reads === 1, result = {kind: 'private-result' as const, id: reads.toString(16).padStart(32, '0')};
+            const observation = {result, salt, capturedAt: Date.now(), structure: [], identities: [], facts: [], complete: true, limit: null,
+                public: Array.from({length: large ? 900 : 1}, (_, i) => ({path: ['hotels', 0, 'productDefinitions', i, 'description'], value: 'Room description words. '.repeat(160)}))};
+            context.bindHandle({handle: result, tab: tab.id, document: document.id, connected: true, quarantined: false});
+            context.capture({projection: endpoints['ihg.offers'].projection, identities: [], facts: [], salt, result, observation});
+            // The executor's own retained copy (raw plus observation) for this result.
+            executorBytes = large ? 5 * 1024 * 1024 : 4096; context.retainPrivateBytes(executorBytes);
+            return observation;
+        }};
+    const sessions = new ConnectorSessions(await ConnectorScheduler.create(memoryStore(), 0), executor), p = {...peer(), refusalDiagnostic: true};
+    try {
+        const o = {clientId: p.clientId, operationId: '1'.repeat(32), epoch: sessions.epoch};
+        assert.equal((await sessions.dispatch(p, command(o, 'operation.open', {provider: 'ihg', purpose: 'search'}))).ok, true);
+        assert.equal((await sessions.dispatch(p, command(o, 'tab.create', {route: 'ihg.home', href: 'https://www.ihg.com/hotels/us/en/reservation', intentId: '8'.repeat(32)}))).ok, true);
+        const read = () => command(o, 'fetch.read', {document, endpoint: 'ihg.offers', input: ihgOfferInput, salt});
+        const refused = await sessions.dispatch(p, read());
+        assert.equal(!refused.ok && refused.error.code, 'buffer-exhausted');
+        if (!refused.ok) assert.equal(refused.error.diagnostic?.budgetStage, 'reply');
+        const op = [...(sessions as any).operations.values()][0];
+        assert.deepEqual(discarded, ['1'.padStart(32, '0')]);
+        assert.equal(op.captures.size, 0); assert.equal(op.captureBytes, 0); assert.equal(op.privateBytes, 0);
+        assert.equal(op.handles.has('1'.padStart(32, '0')), false);
+        const next = await sessions.dispatch(p, read());
+        assert.equal(next.ok, true); assert.equal(reads, 2); assert.equal(op.captures.size, 1);
+    } finally {sessions.stop();}
+});
+
+test('settled commands refund their payload bytes: 200 large offers reads with release stay within one operation budget', async t => {
+    const {f, send, document, operation, calls} = await ihgSession(t, () => padded(1024 * 1024));
+    // 256 registered public paths make each command about 23 KiB (charged three times while it runs).
+    const publicPaths = Array.from({length: 256}, (_, i) => ['hotels', i % 16, 'rateDetails', 'offers', i >> 4, 'totalRate', 'feeTaxSubTotals', 0, 'feeTaxGroups', 0, 'amount']);
+    let after10 = 0;
+    for (let i = 0; i < 200; i++) {
+        const read = await send(f.command('fetch.read', {document, endpoint: 'ihg.offers', input: ihgOfferInput, salt, maxBodyBytes: 2 * 1024 * 1024, publicPaths}));
+        assert.equal(read.ok, true, `read ${i}: ${read.ok ? '' : JSON.stringify(read.error)}`); if (!read.ok) return;
+        const released = await send(f.command('private.release', {result: (read.result as any).result})); assert.equal(released.ok, true);
+        if (i === 9) after10 = operation().publicBytes;
+    }
+    assert.equal(calls(), 200);
+    const op = operation();
+    assert.equal(op.captures.size, 0); assert.equal(op.captureBytes, 0);
+    // Only fixed per-record bytes remain: no payload grows with the operation.
+    assert.ok(op.publicBytes < 512 * 1024, String(op.publicBytes));
+    assert.ok((op.publicBytes - after10) / 190 < 4096, 'per-hotel growth is a bounded record only');
 });
 test('settled read replies stay unreachable and uncounted; duplicates in flight join; released captures leave the budget', async () => {
     const {capability, command, deferred, open, peer} = await import('./fixtures/hotel-connector-transport.js');
