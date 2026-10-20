@@ -5,7 +5,7 @@ import {HotelError} from '../../errors.js';
 import type {AccountDriver, AccountObservation} from '../../connector/recovery.js';
 import {inPage, isPageTimeout, operationLive, type PageGuard, type PageKind} from '../../connector/page-budget.js';
 import {HiltonAccountTrace} from './account-errors.js';
-import {factOf, identityOf, truncated, type HiltonOperation, type Observation} from './connector-observation.js';
+import {factOf, identityOf, truncated, type ConnectorOperation as HiltonOperation, type Observation} from '../connector-observation.js';
 
 export const hiltonHomeURL = 'https://www.hilton.com/en/hilton-honors/guest/my-account/';
 export const hiltonLoginURL = 'https://www.hilton.com/en/hilton-honors/login/';

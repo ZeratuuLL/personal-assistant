@@ -14,7 +14,7 @@ import {HotelRecoveryPolicy, type CredentialRecovery} from '../src/connector/rec
 import {verifyAccount} from '../src/providers/connector-run.js';
 import {hiltonMethods} from '../src/providers/hilton/account.js';
 import {delay, HiltonAccountDriver, hiltonHomeURL, hiltonLoginURL} from '../src/providers/hilton/connector-account.js';
-import type {HiltonOperation} from '../src/providers/hilton/connector-observation.js';
+import type {ConnectorOperation as HiltonOperation} from '../src/providers/connector-observation.js';
 import {Sessions} from '../src/session.js';
 import {hiltonChrome, hiltonEntry, ownedConnect, signedInSdk} from './fixtures/account-diagnostics.js';
 import {localFixture} from './fixtures/connector-operation.js';

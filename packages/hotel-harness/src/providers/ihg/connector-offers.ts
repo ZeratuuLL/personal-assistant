@@ -1,6 +1,6 @@
 import type {IhgOffersPageResult, IhgOffersPageStatus, IhgPropertyProjection} from './search-page.js';
 import {ihgDefinitionListLimit, ihgMixedOptionLimit, ihgOfferListLimit, ihgPriceHotelLimit, type ihgOffersPagePhases, type IhgPriceQuery, type IhgPricedHotel} from './protocol.js';
-import {own} from './connector-observation.js';
+import {own} from '../connector-observation.js';
 
 type IhgOffersPagePhase = typeof ihgOffersPagePhases[number];
 const object = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);

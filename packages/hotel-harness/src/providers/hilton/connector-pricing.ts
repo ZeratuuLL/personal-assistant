@@ -2,7 +2,7 @@ import type {Handle, Results} from '../../../../browser-extension/src/hotel/conn
 import {ConnectorError} from '../../../../browser-extension/src/hotel/connector/transport/wire.js';
 import {validHiltonNativePriceInput, type HiltonNativePriceInput, type HiltonNativePriceResult, type HiltonNativePriceQuote, type HiltonNativePriceStrategy, type HiltonNativePriceStatus, type HiltonNativePricePhase, type HiltonNativePriceReason, type HiltonNativeValidationReason, type HiltonNativeValidationEvidence} from '../../../../browser-extension/src/hotel/providers/hilton/protocol.js';
 import {hiltonReadDocuments} from './requests.js';
-import {at, factOf, identityOf, rebuildTree, rootKind, truncated, type HiltonOperation, type Observation} from './connector-observation.js';
+import {at, factOf, identityOf, rebuildTree, rootKind, truncated, type ConnectorOperation as HiltonOperation, type Observation} from '../connector-observation.js';
 import {hiltonListedRateCap, hiltonRateType, type HiltonHotelListing, type HiltonListedRate} from './listing.js';
 
 export const hiltonPriceRequestCap = 60;

@@ -1,8 +1,8 @@
-import type {Handle, Method, OperationOwner, Params, Results} from '../../../../browser-extension/src/hotel/connector/contract.js';
+import type {Handle, Method, OperationOwner, Params, Results} from '../../../browser-extension/src/hotel/connector/contract.js';
 
-/** The subset of LocalHotelOperation the Hilton engine uses. A fixture can
+/** The subset of LocalHotelOperation the provider engines use. A fixture can
  * implement it over HotelPrimitives; LocalHotelOperation satisfies it as is. */
-export interface HiltonOperation {
+export interface ConnectorOperation {
     /** `end`: a page step's fixed absolute request end (contract 4b); an implementation may ignore it. */
     call<M extends Method>(method: M, params: Params<M>, options?: {timeoutMs?: number; end?: number}): Promise<Results<M>>;
     remaining(): number;

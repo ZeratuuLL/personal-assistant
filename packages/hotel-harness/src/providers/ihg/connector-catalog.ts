@@ -1,6 +1,6 @@
 import {methods, type Handle} from '../../../../browser-extension/src/hotel/connector/contract.js';
 import {ConnectorError} from '../../../../browser-extension/src/hotel/connector/transport/wire.js';
-import {at, factOf, own, rebuildTree, rootKind, truncated, withheld, type IhgOperation, type Observation} from './connector-observation.js';
+import {at, factOf, own, rebuildTree, rootKind, truncated, withheld, type ConnectorOperation as IhgOperation, type Observation} from '../connector-observation.js';
 import {ihgCatalogHotelLimit, type IhgCatalogCoverage, type IhgPriceQuery, type IhgPricePhase} from './protocol.js';
 import type {IhgCatalogPageStatus, IhgPropertyProjection} from './search-page.js';
 

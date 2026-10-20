@@ -11,7 +11,7 @@ import type {HotelQuery, HotelResult, SearchCriteria} from '../../types.js';
 import {delay, tabCreate, tabNavigate, tabReady, type IhgAccountDriver, type IhgAccountOperation} from './connector-account.js';
 import {catalogRadiusMiles, consumed, ihgCatalogQuery, parseIhgCatalog, readConfiguration, readFailure, searchPairsMatch, selectResultsDestination, selectRootDestination, type IhgFailure} from './connector-catalog.js';
 import {projectIhgOffers} from './connector-offers.js';
-import {factOf, rebuildTree, truncated, type IhgOperation, type Observation} from './connector-observation.js';
+import {factOf, rebuildTree, truncated, type ConnectorOperation as IhgOperation, type Observation} from '../connector-observation.js';
 import {projectIhgPriceResult, validateIhgEvidence} from './normalize.js';
 import {IhgRetrievalError} from './errors.js';
 import {validateIhgOrdinarySearch} from './search.js';

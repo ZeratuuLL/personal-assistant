@@ -11,7 +11,7 @@ import type {HotelQuery, HotelResult, SearchCriteria} from '../../types.js';
 import {hiltonCacheKey, readHiltonCache, writeHiltonCache} from './connector-cache.js';
 import {delay, tabCreate, tabReady} from './connector-account.js';
 import {parseCatalog} from './connector-catalog.js';
-import type {HiltonOperation} from './connector-observation.js';
+import type {ConnectorOperation as HiltonOperation} from '../connector-observation.js';
 import {HiltonReleaseFailure, hiltonConnectorPrices, probePinnedDocument, releaseResult, type HiltonPricingTrace, type PinnedDocumentCheck} from './connector-pricing.js';
 import {hiltonResult, validateHiltonEvidence} from './normalize.js';
 import {type HiltonHotelListing, type HiltonListings} from './listing.js';

@@ -8,7 +8,7 @@ import {inPage, type PageGuard, type PageKind} from '../../connector/page-budget
 import {markBoundary} from '../../connector/diagnostics.js';
 import type {RetainedReference} from '../../connector/operation.js';
 import {IhgAnchorStore} from './connector-anchor.js';
-import {factOf, identityOf, truncated, type IhgOperation, type Observation} from './connector-observation.js';
+import {factOf, identityOf, truncated, type ConnectorOperation as IhgOperation, type Observation} from '../connector-observation.js';
 
 export const ihgHomeURL = 'https://www.ihg.com/hotels/us/en/reservation';
 /** Everything a session proof and explicit login (human wait) need, on their own. */

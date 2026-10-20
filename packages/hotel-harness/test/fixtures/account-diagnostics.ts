@@ -15,7 +15,7 @@ import {authAttemptState} from '../../../hotel-state/src/auth-attempt.js';
 import {ConnectorError} from '../../src/connector/client.js';
 import type {CredentialRecovery} from '../../src/connector/recovery.js';
 import type {ConnectorSeams} from '../../src/providers/connector-run.js';
-import type {HiltonOperation} from '../../src/providers/hilton/connector-observation.js';
+import type {ConnectorOperation as HiltonOperation} from '../../src/providers/connector-observation.js';
 import type {HotelQuery} from '../../src/types.js';
 import {localFixture} from './connector-operation.js';
 import {FixtureOperation, member, type Scenario} from './hilton-connector.js';
