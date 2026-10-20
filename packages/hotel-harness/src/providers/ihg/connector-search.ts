@@ -14,7 +14,7 @@ import {factOf, rebuildTree, truncated, type IhgOperation, type Observation} fro
 import {projectIhgPriceResult, validateIhgEvidence} from './normalize.js';
 import {IhgRetrievalError} from './errors.js';
 import {validateIhgOrdinarySearch} from './search.js';
-import {emptyIhgProfilePriceResult as emptyIhgPriceResult, fallbackIhgPriceRewards, ihgCatalogHotelLimit, ihgProfilePriceResultMatchesRequest as ihgPriceResultMatchesRequest, validIhgProfilePriceRequest as validIhgPriceRequest, validIhgPriceRewards, type IhgPriceCoverage, type IhgProfilePriceRequest as IhgPriceRequest, type IhgProfilePriceResult as IhgPriceResult, type IhgPriceScanCoverage, type IhgPricedHotel, type IhgRewardSummary, type IhgScanStopReason} from './protocol.js';
+import {emptyIhgProfilePriceResult as emptyIhgPriceResult, fallbackIhgPriceRewards, ihgCatalogHotelLimit, ihgOffersBodyLimit, ihgProfilePriceResultMatchesRequest as ihgPriceResultMatchesRequest, validIhgProfilePriceRequest as validIhgPriceRequest, validIhgPriceRewards, type IhgPriceCoverage, type IhgProfilePriceRequest as IhgPriceRequest, type IhgProfilePriceResult as IhgPriceResult, type IhgPriceScanCoverage, type IhgPricedHotel, type IhgRewardSummary, type IhgScanStopReason} from './protocol.js';
 import {validIhgOffersPageResult, type IhgOffersPageResult} from './search-page.js';
 
 export const ihgSearchMethods = ['tab.create', 'tab.navigate', 'tab.state', 'tab.wait', 'tab.close', 'sdk.read', 'fetch.read', 'url.observe', 'url.navigate', 'url.compare', 'document.probe', 'private.release'] as const satisfies readonly Method[];
@@ -51,8 +51,8 @@ export const ihgFetchBodyBytes = {
     destinations: 128 * 1024,
     redirect: 128 * 1024,
     catalog: 2 * 1024 * 1024,
-    // Live 2026-10-20: two Tampa offers responses exceeded 1 MiB (oversized); offers fetches run one at a time.
-    offers: 2 * 1024 * 1024,
+    // Offers fetches run one at a time; retain the connector contract's accepted 4 MiB body.
+    offers: ihgOffersBodyLimit,
 } as const;
 const connectorCode = (error: unknown): ErrorCode => error instanceof ConnectorError && (errorCodes as readonly string[]).includes(error.code) ? error.code as ErrorCode : 'internal-error';
 /** 2.7.1: the value-free class suffix of an original `document-changed` refusal, from that
@@ -394,6 +394,13 @@ export async function searchIhgPrices(operation: IhgOperation, request: IhgPrice
                     stopReason = page.status;
                     if (priced.length === 0) { terminalStatus = page.status; terminalPhase = page.phase; } else stoppedAfterVerifiedPrefix = true;
                     break;
+                }
+                // A complete native projection that cannot cross the bounded
+                // page-result envelope is terminal and retains its value-free
+                // phase in the user-visible diagnostic instead of becoming an
+                // anonymous per-hotel failure in an otherwise partial scan.
+                if (page.status === 'site-changed' && page.phase === 'offers-projection-result-limit') {
+                    terminalStatus = 'site-changed'; terminalPhase = page.phase; stopReason = 'site-changed'; break;
                 }
                 if (page.status === 'site-changed' && page.phase === 'offers-response-4xx' && priced.length === 0) { terminalStatus = 'site-changed'; terminalPhase = page.phase; stopReason = 'site-changed'; break; }
                 continue;

@@ -216,6 +216,17 @@ export function renderOffers(offers: HotelOffer[], indent = '',presentEvidence?:
         return text;
     });
 }
+/** Detailed IHG presentation groups native alternatives by their returned room.
+ * It only rearranges existing offers; it never combines rooms with rate plans. */
+export function renderOffersByRoom(offers: HotelOffer[], indent = '',presentEvidence?:(offer:HotelOffer)=>OfferEvidencePresentation): string[] {
+    const groups=new Map<string,{label:string;offers:HotelOffer[]}>();
+    for(const offer of offers){
+        const key=JSON.stringify(offer.rooms.map(room=>[room.code,room.quantity] as const));
+        const label=offer.rooms.map(room=>room.quantity>1?`${room.quantity} × ${room.name}`:room.name).join(' + ')||offer.productLabel;
+        const group=groups.get(key)??{label,offers:[]};group.offers.push(offer);groups.set(key,group);
+    }
+    return [...groups.values()].flatMap(group=>[`${indent}Room: ${group.label}`,`${indent}  Rates:`,...renderOffers(group.offers,indent+'    ',presentEvidence)]);
+}
 export function hotelLocalDeadlineParts(deadline: string): {
     date: Date;
     hour: number | null;

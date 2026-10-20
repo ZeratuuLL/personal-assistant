@@ -1,19 +1,26 @@
 import { type AccountProof } from '../../../../browser-extension/src/account-protocol.js';
 import { hotelAccountStages, type HotelAccountStage } from '../../../../browser-extension/src/hotel/protocol.js';
 import { detailedPricedHotels, distanceScanPolicies, validDistanceScanFacts, type AttemptCoverage, type CatalogCoverage } from '../../distance-core.js';
-export const ihgPriceCashLimit = 192 * 1024;
-export const ihgPriceRewardLimit = 96 * 1024;
+/** One accepted IHG offers response is bounded at 4 MiB by fetch.read. Projection
+ * repeats bounded room/plan labels beside their native rows, so allow twice the
+ * source body instead of applying smaller lossy cash/reward sub-budgets. */
+export const ihgOffersBodyLimit = 4 * 1024 * 1024;
+export const ihgPriceHotelLimit = ihgOffersBodyLimit * 2;
+export const ihgPriceCashLimit = ihgPriceHotelLimit;
+export const ihgPriceRewardLimit = ihgPriceHotelLimit;
+export const ihgDefinitionListLimit = 512;
+export const ihgOfferListLimit = 4096;
+export const ihgMixedOptionLimit = 512;
 export const ihgCatalogHotelLimit = 120;
-/** The raw aggregate never crosses the connector wire. Allow every catalog hotel
- * at its accepted cash/reward limits, 32 bytes each for joining those parts and
- * array framing, and 16 KiB for the bounded query, coverage and result metadata. */
-export const ihgPriceResponseLimit = ihgCatalogHotelLimit * (ihgPriceCashLimit + ihgPriceRewardLimit + 32) + 16 * 1024;
+/** The raw aggregate never crosses the connector wire. Every one of the 120
+ * catalog hotels may retain one maximally sized projected offers result. */
+export const ihgPriceResponseLimit = ihgCatalogHotelLimit * (ihgPriceHotelLimit + 32) + 16 * 1024;
 export const ihgMaxDistanceKm:number = distanceScanPolicies.ihg.maxDistanceKm;
 export const ihgCatalogExtents = distanceScanPolicies.ihg.extents;
 export type IhgCatalogExtent = typeof ihgCatalogExtents[number];
 // The offers page reports one of these value-free phases. The `offers-projection-*` entries name the
 // first structural gate that rejected the selected hotel's response, never any response value.
-export const ihgOffersPagePhases = ['offers-input-query', 'offers-input-document', 'offers-input-property', 'offers-correlation', 'offers-config', 'offers-fetch', 'offers-response-document', 'offers-response-href', 'offers-response-4xx', 'offers-response-5xx', 'offers-response-status', 'offers-response-length', 'offers-response-body', 'offers-response-size-lt4m', 'offers-response-size-ge4m', 'offers-response-html', 'offers-response-json', 'offers-shape', 'offers-projection', 'offers-projection-currency-absent', 'offers-projection-currency-unsupported', 'offers-projection-products-absent', 'offers-projection-products-type', 'offers-projection-products-limit', 'offers-projection-rate-plans-absent', 'offers-projection-rate-plans-type', 'offers-projection-rate-plans-limit', 'offers-projection-offers-absent', 'offers-projection-offers-type', 'offers-projection-offers-limit', 'offers-definitions', 'offers-room', 'offers-occupancy', 'offers-policy', 'offers-money', 'offers-charges'] as const;
+export const ihgOffersPagePhases = ['offers-input-query', 'offers-input-document', 'offers-input-property', 'offers-correlation', 'offers-config', 'offers-fetch', 'offers-response-document', 'offers-response-href', 'offers-response-4xx', 'offers-response-5xx', 'offers-response-status', 'offers-response-length', 'offers-response-body', 'offers-response-size-lt4m', 'offers-response-size-ge4m', 'offers-response-html', 'offers-response-json', 'offers-shape', 'offers-projection', 'offers-projection-currency-absent', 'offers-projection-currency-unsupported', 'offers-projection-products-absent', 'offers-projection-products-type', 'offers-projection-products-limit', 'offers-projection-rate-plans-absent', 'offers-projection-rate-plans-type', 'offers-projection-rate-plans-limit', 'offers-projection-offers-absent', 'offers-projection-offers-type', 'offers-projection-offers-limit', 'offers-projection-result-limit', 'offers-definitions', 'offers-room', 'offers-occupancy', 'offers-policy', 'offers-money', 'offers-charges'] as const;
 export const ihgPricePhases = ['initialization', 'initial-account', 'destination-clarify', 'destination-injection', 'destination-injection-repin', 'destination-injection-repin-origin', 'destination-injection-repin-document', 'destination-injection-retry', 'destination-injection-rejected', 'destination-injection-replaced', 'destination-injection-moved', 'catalog-input-query', 'catalog-input-document', 'catalog-input-config', 'catalog-config-timeout-absent', 'catalog-config-timeout-page', 'catalog-config-timeout-endpoint', 'catalog-config-timeout-key', 'catalog-config-lexical', 'catalog-config-invalid-page', 'catalog-config-invalid-endpoint', 'catalog-config-invalid-key', 'catalog-config-threw', 'catalog-config-accessor', 'catalog-config-document', 'catalog-destination-request', 'catalog-destination-response-document', 'catalog-destination-response-4xx', 'catalog-destination-response-5xx', 'catalog-destination-response-status', 'catalog-destination-response-body', 'catalog-destination-shape', 'catalog-destination-match', 'input-query', 'input-document', 'input-config', 'destination-request', 'destination-response-document', 'destination-response-4xx', 'destination-response-5xx', 'destination-response-status', 'destination-response-length', 'destination-response-body', 'destination-response-json', 'destination-shape', 'destination-selection', 'redirect-config', 'redirect-request', 'redirect-response-document', 'redirect-response-4xx', 'redirect-response-5xx', 'redirect-response-status', 'redirect-response-length', 'redirect-response-body', 'redirect-response-json', 'redirect-shape', 'redirect-proof', 'redirect', 'results-navigation', 'property-projection', 'property-projection-input-contract', 'property-projection-input-document', 'property-projection-input-query', 'property-projection-dom-limit', 'property-projection-anchor-limit', 'property-projection-card-limit', 'property-projection-property-conflict', 'property-projection-document-changed', 'property-projection-exception', 'property-projection-no-correlated-anchor', 'property-projection-no-projectable-property', 'property-projection-filter-miss', 'offers', 'offers-execution', 'offers-validation', 'offers-validation-hotel', 'offers-validation-envelope', 'offers-validation-property', 'offers-validation-property-shape', 'offers-validation-property-code', 'offers-validation-property-name', 'offers-validation-property-address', 'offers-validation-property-brand', 'offers-validation-property-availability', 'offers-validation-property-distance', 'offers-validation-property-rating', 'offers-validation-property-link', 'offers-validation-room-link', 'offers-validation-quotes', 'offers-validation-rewards', 'offers-validation-quote', 'offers-validation-identity', ...ihgOffersPagePhases, 'final-account', 'completed', 'cleanup', 'entry', 'form', 'destination-proof', 'results', 'results-config', 'results-request', 'results-response', 'results-response-document', 'results-response-href', 'results-response-4xx', 'results-response-5xx', 'results-response-status', 'results-response-body', 'results-shape', 'property'] as const;
 export const ihgPriceStatuses = ['complete', 'partial', 'signed-out', 'identity-mismatch', 'access-denied', 'rate-limited', 'challenge', 'site-changed', 'browser-required', 'permission-required', 'cancelled', 'timeout', 'network-error', 'cleanup-failed', 'query-unverified', 'pricing-unavailable', 'migration-pending'] as const;
 export type IhgPricePhase = typeof ihgPricePhases[number];
@@ -60,11 +67,13 @@ export interface IhgPriceCharge {
     }[];
 }
 export interface IhgPriceCashQuote {
+    sourceOfferIndex: number;
     roomCode: string;
     roomName: string;
     description: string;
     rateCode: string;
     rateName: string;
+    rateType: string;
     refundable: boolean;
     memberRate: boolean;
     cancellation: string | null;
@@ -119,11 +128,13 @@ export interface IhgRewardMixed {
     invalid: boolean;
 }
 export interface IhgRewardOffer {
+    sourceOfferIndex: number;
     roomCode: string;
     roomName: string;
     description: string;
     rateCode: string;
     rateName: string;
+    rateType: string;
     refundable: boolean | null;
     cancellation: string | null;
     cancellationDeadline: string | null;
@@ -201,7 +212,7 @@ function validCharge(value: unknown): value is IhgPriceCharge {
     return object(value) && exact(value, ['name', 'kind', 'stayAmount', 'includedInBase', 'rules']) && closedText(value.name, 160) && ['FEE', 'TAX'].includes(value.kind) && money(value.stayAmount) && typeof value.includedInBase === 'boolean' && Array.isArray(value.rules) && value.rules.length <= 20 && value.rules.every(validRule);
 }
 function validQuote(value: unknown, request: IhgProfilePriceRequest): value is IhgPriceCashQuote {
-    if (!object(value) || !exact(value, ['roomCode', 'roomName', 'description', 'rateCode', 'rateName', 'refundable', 'memberRate', 'cancellation', 'cancellationDeadline', 'averageNightlyBase', 'averageNightlyWithFees', 'averageNightlyWithTaxes', 'stayTotalWithTaxes', 'charges']) || !closedText(value.roomCode, 32) || !closedText(value.roomName, 256) || !closedText(value.description, 4096, true) || !closedText(value.rateCode, 64) || !closedText(value.rateName, 256) || typeof value.refundable !== 'boolean' || typeof value.memberRate !== 'boolean' || !nullableText(value.cancellation, 4096) || !nullableText(value.cancellationDeadline, 64) || ![value.averageNightlyBase, value.averageNightlyWithFees, value.averageNightlyWithTaxes, value.stayTotalWithTaxes].every(money) || !Array.isArray(value.charges) || value.charges.length > 40 || !value.charges.every(validCharge))
+    if (!object(value) || !exact(value, ['sourceOfferIndex', 'roomCode', 'roomName', 'description', 'rateCode', 'rateName', 'rateType', 'refundable', 'memberRate', 'cancellation', 'cancellationDeadline', 'averageNightlyBase', 'averageNightlyWithFees', 'averageNightlyWithTaxes', 'stayTotalWithTaxes', 'charges']) || !Number.isSafeInteger(value.sourceOfferIndex) || value.sourceOfferIndex < 0 || value.sourceOfferIndex >= ihgOfferListLimit || !closedText(value.roomCode, 32) || !closedText(value.roomName, 256) || !closedText(value.description, 4096, true) || !closedText(value.rateCode, 64) || !closedText(value.rateName, 256) || !closedText(value.rateType, 80) || typeof value.refundable !== 'boolean' || typeof value.memberRate !== 'boolean' || !nullableText(value.cancellation, 4096) || !nullableText(value.cancellationDeadline, 64) || ![value.averageNightlyBase, value.averageNightlyWithFees, value.averageNightlyWithTaxes, value.stayTotalWithTaxes].every(money) || !Array.isArray(value.charges) || value.charges.length > 40 || !value.charges.every(validCharge))
         return false;
     if (value.averageNightlyWithFees < value.averageNightlyBase || value.averageNightlyWithTaxes < value.averageNightlyWithFees)
         return false;
@@ -233,26 +244,29 @@ function validRewardOption(value: unknown, query: IhgPriceQuery): value is IhgRe
         finite(totalCash, 1e9) && finite(averageDailyCash, 1e9) && count(totalPointsPurchased) && count(totalPointsRedeemed) && closedText(consent, 8192) && validRewardPoints(points, query);
 }
 function validRewardOffer(value: unknown, query: IhgPriceQuery, mixed: boolean): value is IhgRewardOffer {
-    if (!object(value) || !exact(value, ['roomCode', 'roomName', 'description', 'rateCode', 'rateName', 'refundable', 'cancellation', 'cancellationDeadline', 'pointsOnly', 'pointsCash']) || !closedText(value.roomCode, 32) || !closedText(value.roomName, 256) || !closedText(value.description, 4096, true) || !closedText(value.rateCode, 64) || !closedText(value.rateName, 256) ||
+    if (!object(value) || !exact(value, ['sourceOfferIndex', 'roomCode', 'roomName', 'description', 'rateCode', 'rateName', 'rateType', 'refundable', 'cancellation', 'cancellationDeadline', 'pointsOnly', 'pointsCash']) || !Number.isSafeInteger(value.sourceOfferIndex) || value.sourceOfferIndex < 0 || value.sourceOfferIndex >= ihgOfferListLimit || !closedText(value.roomCode, 32) || !closedText(value.roomName, 256) || !closedText(value.description, 4096, true) || !closedText(value.rateCode, 64) || !closedText(value.rateName, 256) || !closedText(value.rateType, 80) ||
         !(value.refundable === null || typeof value.refundable === 'boolean') || !nullableText(value.cancellation, 8192) || !nullableText(value.cancellationDeadline, 64) || !(value.pointsOnly === null || validRewardPoints(value.pointsOnly, query)))
         return false;
     const block = value.pointsCash;
     if (block === null)
         return true;
-    if (!mixed || !object(block) || !exact(block, ['nonRefundable', 'options', 'invalid']) || typeof block.invalid !== 'boolean' || !(block.nonRefundable === null || closedText(block.nonRefundable, 8192)) || !Array.isArray(block.options) || block.options.length > 20)
+    if (!mixed || !object(block) || !exact(block, ['nonRefundable', 'options', 'invalid']) || typeof block.invalid !== 'boolean' || !(block.nonRefundable === null || closedText(block.nonRefundable, 8192)) || !Array.isArray(block.options) || block.options.length > ihgMixedOptionLimit)
         return false;
     return block.invalid ? block.nonRefundable === null && block.options.length === 0 : block.options.every((option: unknown) => validRewardOption(option, query));
 }
-// Shape, bounds and request consistency of the reward part (at most 96 KiB).
+// Shape, bounds and request consistency of the reward part. The byte bound is
+// large enough to preserve every reward row from one accepted 4 MiB response.
 export function validIhgPriceRewards(value: unknown, request: IhgProfilePriceRequest): value is IhgPriceRewards {
-    if (!object(value) || !exact(value, ['summary', 'offers', 'fees']) || !validIhgRewardSummary(value.summary) || !Array.isArray(value.offers) || value.offers.length > 20 || !Array.isArray(value.fees) || value.fees.length > 20 || !value.fees.every(validRule))
+    if (!object(value) || !exact(value, ['summary', 'offers', 'fees']) || !validIhgRewardSummary(value.summary) || !Array.isArray(value.offers) || value.offers.length > ihgOfferListLimit || !Array.isArray(value.fees) || value.fees.length > ihgDefinitionListLimit || !value.fees.every(validRule))
         return false;
     const summary = value.summary, requested = ihgRewardsRequested(request.query), mixed = request.query.payments.includes('cash_points') && !summary.mixedDropped;
     if (!requested)
         return summary.status === 'not-requested' && value.offers.length === 0 && value.fees.length === 0 && !summary.mixedDropped && summary.reasons.length === 0 && [summary.rewardPlans, summary.rewardOffers, summary.correlated, summary.pointsOnly, summary.pointsCash, summary.options].every(bucket => bucket === 'none');
     if (summary.status === 'not-requested' || (summary.status === 'captured') !== (value.offers.length > 0) || summary.status !== 'captured' && value.fees.length > 0)
         return false;
-    return value.offers.every((offer: unknown) => validRewardOffer(offer, request.query, mixed)) && bytes(value) <= ihgPriceRewardLimit;
+    if (!value.offers.every((offer: unknown) => validRewardOffer(offer, request.query, mixed)) || new Set(value.offers.map((offer: IhgRewardOffer) => offer.sourceOfferIndex)).size !== value.offers.length)
+        return false;
+    return bytes(value) <= ihgPriceRewardLimit;
 }
 export function validIhgPricedHotel(value: unknown, request: IhgProfilePriceRequest): value is IhgPricedHotel {
     if (ihgPricedHotelValidationStage(value, request) !== 'valid')
@@ -280,8 +294,8 @@ export function ihgPricedHotelValidationStage(value: unknown, request: IhgProfil
     if (!text(value.roomLink, 4096))
         return 'property-link';
     // Cash quotes appear only when cash was requested; a hotel needs a cash quote or
-    // captured reward offers. The cash part keeps its v18 192 KiB acceptance.
-    if (!Array.isArray(value.quotes) || value.quotes.length > 20 || !request.query.payments.includes('cash') && value.quotes.length > 0)
+    // captured reward offers. The complete projected hotel has one explicit byte bound.
+    if (!Array.isArray(value.quotes) || value.quotes.length > ihgOfferListLimit || !request.query.payments.includes('cash') && value.quotes.length > 0)
         return 'quotes';
     if (!value.quotes.every((quote: unknown) => validQuote(quote, request)))
         return 'quote';
@@ -293,7 +307,7 @@ export function ihgPricedHotelValidationStage(value: unknown, request: IhgProfil
         return 'property-shape';
     {
         const { rewards: _, ...cash } = value;
-        if (bytes(cash) > ihgPriceCashLimit)
+        if (bytes(cash) > ihgPriceCashLimit || bytes(value) > ihgPriceHotelLimit)
             return 'quotes';
     }
     try {
@@ -304,7 +318,7 @@ export function ihgPricedHotelValidationStage(value: unknown, request: IhgProfil
     catch {
         return 'room-link';
     }
-    const identities = value.quotes.map((quote: IhgPriceCashQuote) => JSON.stringify([quote.roomCode, quote.rateCode, quote.refundable]));
+    const identities = value.quotes.map((quote: IhgPriceCashQuote) => quote.sourceOfferIndex);
     return new Set(identities).size === identities.length ? 'valid' : 'identity';
 }
 // The raw provider result never marks points or Points & Cash available. Cash is available

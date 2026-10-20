@@ -68,36 +68,37 @@ test('missing or empty mixed blocks stay unverified even when pure points were c
         assert.equal(hotel.offers.find(o => o.payment === 'points')?.points?.amount, 41000);
     }
 });
-test('malformed mixed options invalidate only their mixed capture, preserving cash and pure points', async () => {
+test('malformed mixed options discard only invalid splits when the remaining native splits are usable', async () => {
     const options = (payload: any) => reward(payload).rewardNights.pointsCash.options;
-    const edits: ((payload: any) => void)[] = [
-        p => { options(p)[0].daily[0].stayDate = '2026-11-24'; },
-        p => { options(p)[0].daily[0].points++; },
-        p => { options(p)[0].daily[0].points = -1; },
-        p => { options(p)[0].averageDailyPoints = 1; },
-        p => { options(p)[0].totalPoints = 37000.5; },
-        p => { options(p)[0].currency = 'EUR'; },
-        p => { options(p)[0].totalCash = -1; },
-        p => { options(p)[0].averageDailyCash = 20; },
-        p => { options(p)[0].totalPointsPurchased = 1; },
-        p => { options(p)[0].totalPointsRedeemed = 41001; },
-        p => { options(p)[0].consent = ''; },
-        p => { options(p)[0].consent = 'I authorize a charge. '.repeat(400); },
-        p => { delete reward(p).rewardNights.pointsCash.nonRefundable; },
-        p => { reward(p).policies.cancellationNoShow.description = ''; },
-        p => { options(p)[0].depositId = 'x'.repeat(129); },
-        p => { delete options(p)[0].depositId; },
-        p => { options(p)[1].depositId = options(p)[0].depositId; },
-        p => { reward(p).rewardNights.pointsCash.options = 'not-an-array'; },
+    const edits: {edit:(payload:any)=>void;mixed:number;failures?:number}[] = [
+        {edit:p => { options(p)[0].daily[0].stayDate = '2026-11-24'; },mixed:0,failures:1},
+        {edit:p => { options(p)[0].daily[0].points++; },mixed:5,failures:1},
+        {edit:p => { options(p)[0].daily[0].points = -1; },mixed:0,failures:1},
+        {edit:p => { options(p)[0].averageDailyPoints = 1; },mixed:5,failures:1},
+        {edit:p => { options(p)[0].totalPoints = 37000.5; },mixed:0,failures:1},
+        {edit:p => { options(p)[0].currency = 'EUR'; },mixed:0,failures:1},
+        {edit:p => { options(p)[0].totalCash = -1; },mixed:0,failures:1},
+        {edit:p => { options(p)[0].averageDailyCash = 20; },mixed:5,failures:1},
+        {edit:p => { options(p)[0].totalPointsPurchased = 1; },mixed:5,failures:1},
+        {edit:p => { options(p)[0].totalPointsRedeemed = 41001; },mixed:5,failures:1},
+        {edit:p => { options(p)[0].consent = ''; },mixed:0,failures:1},
+        {edit:p => { options(p)[0].consent = 'I authorize a charge. '.repeat(400); },mixed:0,failures:1},
+        {edit:p => { delete reward(p).rewardNights.pointsCash.nonRefundable; },mixed:0,failures:6},
+        {edit:p => { reward(p).policies.cancellationNoShow.description = ''; },mixed:0,failures:6},
+        {edit:p => { options(p)[0].depositId = 'x'.repeat(129); },mixed:0,failures:1},
+        {edit:p => { delete options(p)[0].depositId; },mixed:0,failures:1},
+        {edit:p => { options(p)[1].depositId = options(p)[0].depositId; },mixed:6},
+        {edit:p => { reward(p).rewardNights.pointsCash.options = 'not-an-array'; },mixed:0,failures:1},
     ];
-    for (const [index, edit] of edits.entries()) {
-        const payload = fresh(); edit(payload);
+    for (const [index, expectation] of edits.entries()) {
+        const payload = fresh(); expectation.edit(payload);
         const hotel = await property(payload);
-        assert.equal(hotel.offers.some(o => o.payment === 'cash_points'), false, 'edit ' + index);
-        assert.equal(hotel.paymentCoverage.cash_points.status, 'error', 'edit ' + index);
+        assert.equal(hotel.offers.filter(o => o.payment === 'cash_points').length, expectation.mixed, 'edit ' + index);
+        assert.equal(hotel.paymentCoverage.cash_points.status, expectation.mixed ? 'available' : 'error', 'edit ' + index);
+        assert.equal(hotel.paymentCoverage.cash_points.failureCount, expectation.failures, 'edit ' + index);
         assert.equal(hotel.offers.find(o => o.payment === 'cash')?.cash?.total, 240, 'edit ' + index);
         assert.equal(hotel.offers.find(o => o.payment === 'points')?.points?.amount, 41000, 'edit ' + index);
-        assert.match(hotel.paymentCoverage.cash_points.detail ?? '', /could not be verified/);
+        if (expectation.failures) assert.match(hotel.paymentCoverage.cash_points.detail ?? '', /could not be verified/);
     }
 });
 test('missing pure-points prerequisite cannot verify mixed amounts and does not erase cash', async () => {
@@ -107,7 +108,7 @@ test('missing pure-points prerequisite cannot verify mixed amounts and does not 
     assert.equal(hotel.offers.find(o => o.payment === 'cash')?.cash?.total, 240);
     assert.equal(hotel.offers.some(offer => offer.payment === 'cash_points'), false);
 });
-test('option limits apply per native reward offer and per room; split identities are scoped to rate plan', async () => {
+test('large native option sets and repeated rate rows retain every split with row-scoped identities', async () => {
     const template = (payload: any) => structuredClone(reward(payload).rewardNights.pointsCash.options[0]);
     const withRates = (payload: any, from: number, to: number) => {
         const base = reward(payload), plans = payload.hotels[0].ratePlanDefinitions;
@@ -117,16 +118,15 @@ test('option limits apply per native reward offer and per room; split identities
     reward(payload).rewardNights.pointsCash.options = Array.from({length: 20}, (_, i) => ({...structuredClone(seed), depositId: 'OPTION' + i}));
     assert.equal((await property(payload)).offers.filter(o => o.payment === 'cash_points').length, 20);
     reward(payload).rewardNights.pointsCash.options.push({...structuredClone(seed), depositId: 'EXCESS'});
-    assert.equal((await property(payload)).paymentCoverage.cash_points.status, 'error');
-    reward(payload).rewardNights.pointsCash.options.pop();
+    assert.equal((await property(payload)).offers.filter(o=>o.payment==='cash_points').length,21);
     withRates(payload, 1, 5);
     const full = await property(payload);
-    assert.equal(full.offers.filter(o => o.payment === 'cash_points').length, 100);
-    assert.equal(new Set(full.offers.filter(offer => offer.payment === 'cash_points').map(offer => offer.id)).size, 100);
+    assert.equal(full.offers.filter(o => o.payment === 'cash_points').length, 105);
+    assert.equal(new Set(full.offers.filter(offer => offer.payment === 'cash_points').map(offer => offer.id)).size, 105);
     withRates(payload, 5, 6);
     const overflow = await property(payload);
-    assert.equal(overflow.offers.some(o => o.payment === 'cash_points'), false);
-    assert.equal(overflow.paymentCoverage.cash_points.status, 'error');
+    assert.equal(overflow.offers.filter(o => o.payment === 'cash_points').length, 126);
+    assert.equal(overflow.paymentCoverage.cash_points.status, 'available');
     assert.equal(overflow.offers.find(o => o.payment === 'points')?.points?.amount, 41000);
 });
 test('cash-only ignores malformed unrequested mixed fields, and mixed-only IHG requests are supported', async () => {
@@ -182,7 +182,7 @@ test('single and comparison output preserve all selected splits and separate can
         assert.equal((text.match(/This point purchase fee is non-refundable/g) ?? []).length, 1, 'shared native terms are displayed once per room/rate');
     }
 });
-test('mixed failures remain sticky across later valid rewards while pure points still select independently', async () => {
+test('a malformed reward row does not discard valid mixed or pure-points rows', async () => {
     for (const kind of ['pure-points', 'mixed'] as const) for (const failedFirst of [true, false]) {
         const payload = fresh(), bad = reward(payload), good = structuredClone(bad);
         good.ratePlanCode = 'GOOD'; payload.hotels[0].ratePlanDefinitions.push({code: 'GOOD', name: 'REWARD NIGHTS', isRewardNight: true});
@@ -190,12 +190,12 @@ test('mixed failures remain sticky across later valid rewards while pure points 
         const flex = payload.hotels[0].rateDetails.offers[0];
         payload.hotels[0].rateDetails.offers = failedFirst ? [flex, bad, good] : [flex, good, bad];
         const before = structuredClone(payload), hotel = await property(payload);
-        assert.equal(hotel.paymentCoverage.cash_points.status, 'error');
+        assert.equal(hotel.paymentCoverage.cash_points.status, 'available');
         assert.equal(hotel.paymentCoverage.cash_points.failureCount, 1);
-        assert.equal(hotel.offers.some(offer => offer.payment === 'cash_points'), false);
+        assert.equal(hotel.offers.filter(offer => offer.payment === 'cash_points').length, kind === 'mixed' ? 11 : 6);
         assert.equal(hotel.offers.find(offer => offer.payment === 'cash')?.cash?.total, 240);
-        assert.equal(hotel.offers.find(offer => offer.payment === 'points')?.points?.amount, 41000);
-        if (kind === 'pure-points') assert.equal(hotel.offers.find(offer => offer.payment === 'points')?.rateCode, 'GOOD');
+        assert.ok(hotel.offers.some(offer => offer.payment === 'points'&&offer.points?.amount===41000));
+        if (kind === 'pure-points') assert.deepEqual(hotel.offers.filter(offer => offer.payment === 'points').map(offer=>offer.rateCode), ['GOOD']);
         assert.deepEqual(payload, before, 'normalization never mutates the provider data');
     }
 });

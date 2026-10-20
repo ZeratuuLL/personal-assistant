@@ -1,4 +1,4 @@
-import { ihgMaxDistanceKm, ihgOffersPagePhases, validIhgPriceQuery, type IhgPriceQuery, ihgRewardsRequested, validIhgPricedHotel, validIhgRewardSummary, type IhgPriceRequest, type IhgPricedHotel, type IhgRewardSummary } from './protocol.js';
+import { ihgMaxDistanceKm, ihgOffersPagePhases, ihgPriceHotelLimit, validIhgPriceQuery, type IhgPriceQuery, ihgRewardsRequested, validIhgPricedHotel, validIhgRewardSummary, type IhgPriceRequest, type IhgPricedHotel, type IhgRewardSummary } from './protocol.js';
 export interface IhgPropertyProjection {
     code: string;
     name: string;
@@ -23,9 +23,8 @@ export interface IhgOffersPageResult {
     hotel: IhgPricedHotel | null;
     rewardSummary: IhgRewardSummary | null;
 }
-// A single page projection keeps the established 192 KiB cash and 96 KiB reward
-// parts plus fixed metadata. The aggregate result has a separate harness-local budget.
-const ihgOffersPageLimit = 320 * 1024;
+// A single page projection retains every usable row from one accepted 4 MiB body.
+const ihgOffersPageLimit = ihgPriceHotelLimit;
 export function validIhgOffersPageResult(value: unknown, query: IhgPriceQuery, resolvedDestination: string, property: IhgPropertyProjection): value is IhgOffersPageResult {
     if (!validIhgPriceQuery(query) || !object(property) || typeof property.code !== 'string' || !/^[A-Z0-9]{5}$/.test(property.code) || typeof property.roomLink !== 'string' || property.roomLink.length > 4096 || !object(value) || Object.keys(value).sort().join(',') !== 'hotel,phase,rewardSummary,status' || !['ready', 'unavailable', 'access-denied', 'rate-limited', 'network-error', 'site-changed', 'query-unverified'].includes(String(value.status)) || !(ihgOffersPagePhases as readonly string[]).includes(String(value.phase)) || (ihgProjectionGateStatus(value.phase) ?? value.status) !== value.status)
         return false;

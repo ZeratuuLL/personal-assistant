@@ -1,5 +1,5 @@
 import type {IhgOffersPageResult, IhgOffersPageStatus, IhgPropertyProjection} from './search-page.js';
-import {type ihgOffersPagePhases, type IhgPriceQuery, type IhgPricedHotel} from './protocol.js';
+import {ihgDefinitionListLimit, ihgMixedOptionLimit, ihgOfferListLimit, ihgPriceHotelLimit, type ihgOffersPagePhases, type IhgPriceQuery, type IhgPricedHotel} from './protocol.js';
 import {own} from './connector-observation.js';
 
 type IhgOffersPagePhase = typeof ihgOffersPagePhases[number];
@@ -16,6 +16,14 @@ const numeric = (value: unknown): number | null => {
     if (typeof value !== 'string' && typeof value !== 'number' || !/^(?:0|[1-9]\d*)(?:\.\d{1,2})?$/.test(String(value))) return null;
     const number = Number(value);
     return Number.isFinite(number) && number >= 0 && number <= 1e9 ? number : null;
+};
+const planRateType = (plan: unknown): string | null => {
+    const audience = data(plan, 'isLoyaltyIdRequired') === true ? 'Member' : 'Public';
+    const evidence = [data(plan, 'name'), data(plan, 'providerDescription'), data(data(plan, 'additionalDescriptions'), 'longRateName')].filter(value => typeof value === 'string').join(' ');
+    const kind = data(plan, 'isPackage') === true ? 'package' : /advance|prepaid|prepay|book early|early booking/i.test(evidence) ? 'advance purchase'
+        : /non[-\s]?refundable/i.test(evidence) ? 'non-refundable' : /best\s+flexible/i.test(evidence) ? 'best flexible'
+        : /flex(?:ible)?|best available/i.test(evidence) ? 'flexible' : 'rate';
+    return clean(`${audience} ${kind}`, 80);
 };
 
 /** One selected hotel's offers response, already rebuilt from the projected `ihg.offers`
@@ -66,18 +74,16 @@ export function projectIhgOffers(tree: unknown, query: IhgPriceQuery, property: 
                 return value;
             return null;
         };
-        const rateDetails = data(hotel, 'rateDetails'), definitions = list(data(rateDetails, 'feeTaxDefinitions'), 200) ?? [];
-        const products = gate(data(hotel, 'productDefinitions'), 100, 'offers-projection-products-absent', 'offers-projection-products-type', 'offers-projection-products-limit');
+        const rateDetails = data(hotel, 'rateDetails'), definitions = list(data(rateDetails, 'feeTaxDefinitions'), ihgDefinitionListLimit) ?? [];
+        const products = gate(data(hotel, 'productDefinitions'), ihgDefinitionListLimit, 'offers-projection-products-absent', 'offers-projection-products-type', 'offers-projection-products-limit');
         if (!products)
             return fail('site-changed');
-        const plans = gate(data(hotel, 'ratePlanDefinitions'), 100, 'offers-projection-rate-plans-absent', 'offers-projection-rate-plans-type', 'offers-projection-rate-plans-limit');
+        const plans = gate(data(hotel, 'ratePlanDefinitions'), ihgDefinitionListLimit, 'offers-projection-rate-plans-absent', 'offers-projection-rate-plans-type', 'offers-projection-rate-plans-limit');
         if (!plans)
             return fail('site-changed');
-        // The response body is already capped at 2 MiB and each pass retains at most
-        // 20 projected offers. A 1,000-row input bound accommodates the observed
-        // provider fan-out while keeping both linear passes and all retained output
-        // within the existing processing and transport budgets.
-        const offers = gate(data(rateDetails, 'offers'), 1000, 'offers-projection-offers-absent', 'offers-projection-offers-type', 'offers-projection-offers-limit');
+        // The response body is capped at 4 MiB. Keep a high structural count bound,
+        // but never truncate a list that passed it.
+        const offers = gate(data(rateDetails, 'offers'), ihgOfferListLimit, 'offers-projection-offers-absent', 'offers-projection-offers-type', 'offers-projection-offers-limit');
         if (!offers)
             return fail('site-changed');
         progress = 'offers-definitions';
@@ -104,26 +110,21 @@ export function projectIhgOffers(tree: unknown, query: IhgPriceQuery, property: 
         }
         const projected: Quote[] = [];
         const nights = (Date.parse(query.checkOut) - Date.parse(query.checkIn)) / 86400000;
-        // v19: cash quotes are projected only when cash was requested; the loop body is unchanged.
-        for (const offer of query.payments.includes('cash') ? offers : []) {
+        // Cash quotes are projected only when cash was requested; every usable
+        // native row remains a distinct quote.
+        for (const [sourceOfferIndex, offer] of (query.payments.includes('cash') ? offers : []).entries()) {
             progress = 'offers-definitions';
-            if (projected.length >= 20)
-                break;
             const rateCode = data(offer, 'ratePlanCode');
             if (typeof rateCode !== 'string' || rateCode.length < 1 || rateCode.length > 64)
                 continue;
             const plan = planMap.get(rateCode);
             if (!plan || data(offer, 'availableStatus') !== 'AVAILABLE' || data(plan, 'isRewardNight') === true || data(offer, 'rewardNights') !== undefined || data(plan, 'areAmountsConfidential') === true)
                 continue;
-            const planName = [data(plan, 'name'), data(plan, 'providerDescription'), data(data(plan, 'additionalDescriptions'), 'longRateName')].filter(value => typeof value === 'string').join(' ').replace(/no breakfast|without breakfast|breakfast not included/gi, '');
-            if (data(plan, 'isPackage') === true || /breakfast|dinner|meal|parking package|bonus points/i.test(planName))
-                continue;
             const uses = list(data(offer, 'productUses'), 40);
             if (!uses)
                 continue;
-            const extras = uses.some(use => data(use, 'isMainProduct') !== true && Number(data(use, 'quantity')) > 0);
             const main = uses.filter(use => data(use, 'isMainProduct') === true);
-            if (extras || main.length !== 1)
+            if (main.length !== 1)
                 continue;
             const use = main[0]!, roomCode = data(use, 'inventoryTypeCode');
             if (typeof roomCode !== 'string' || roomCode.length < 1 || roomCode.length > 32)
@@ -149,9 +150,9 @@ export function projectIhgOffers(tree: unknown, query: IhgPriceQuery, property: 
                 return fail('query-unverified');
             progress = 'offers-occupancy';
             const roomName = clean(data(definition, 'inventoryTypeName'), 256), description = clean(data(definition, 'description') ?? '', 4096, true);
-            const longName = data(data(plan, 'additionalDescriptions'), 'longRateName'), rateName = clean(typeof longName === 'string' ? longName : data(plan, 'name') ?? rateCode, 256);
+            const longName = data(data(plan, 'additionalDescriptions'), 'longRateName'), rateName = clean(typeof longName === 'string' ? longName : data(plan, 'name') ?? rateCode, 256), rateType = planRateType(plan);
             const policies = data(offer, 'policies'), refundable = data(policies, 'isRefundable');
-            if (roomName === null || description === null || rateName === null)
+            if (roomName === null || description === null || rateName === null || rateType === null)
                 return fail('site-changed');
             if (typeof refundable !== 'boolean')
                 continue;
@@ -226,14 +227,13 @@ export function projectIhgOffers(tree: unknown, query: IhgPriceQuery, property: 
                         return fail('site-changed');
                 }
             progress = 'offers-charges';
-            projected.push({ roomCode, roomName, description, rateCode, rateName, refundable, memberRate: data(plan, 'isLoyaltyIdRequired') === true, cancellation, cancellationDeadline, averageNightlyBase: base, averageNightlyWithFees: withFees, averageNightlyWithTaxes: afterTax, stayTotalWithTaxes: stay, charges });
+            projected.push({ sourceOfferIndex, roomCode, roomName, description, rateCode, rateName, rateType, refundable, memberRate: data(plan, 'isLoyaltyIdRequired') === true, cancellation, cancellationDeadline, averageNightlyBase: base, averageNightlyWithFees: withFees, averageNightlyWithTaxes: afterTax, stayTotalWithTaxes: stay, charges });
         }
         // v19 Reward Night pass over the same response, only when points or Points &
         // Cash was requested. It applies the cash path's correlation checks, never
         // reads the confidential reward `totalRate`, never calls `fail()` and never
         // changes cash: any problem marks only the reward part. Arithmetic is left to
-        // the harness. The reward part has its own 96 KiB budget: drop Points & Cash
-        // options first, then every reward offer (summary only).
+        // the harness. Every accepted reward row is retained.
         const wantsMixed = query.payments.includes('cash_points'), wantsRewards = wantsMixed || query.payments.includes('points');
         const encoder = new TextEncoder(), size = (value: unknown) => encoder.encode(JSON.stringify(value)).byteLength;
         const bucket = (count: number): Summary['rewardPlans'] => count === 0 ? 'none' : count < 10 ? '1-9' : count < 100 ? '10-99' : '100+';
@@ -277,7 +277,7 @@ export function projectIhgOffers(tree: unknown, query: IhgPriceQuery, property: 
                     return { nonRefundable, options: [], invalid: false };
                 if (!Array.isArray(raw))
                     return invalid('shape');
-                if (raw.length > 20)
+                if (raw.length > ihgMixedOptionLimit)
                     return invalid('limit');
                 const options: Mixed['options'] = [];
                 for (const option of raw) {
@@ -301,15 +301,11 @@ export function projectIhgOffers(tree: unknown, query: IhgPriceQuery, property: 
                 if (data(plan, 'isRewardNight') === true)
                     tally.plans++;
             const captured: RewardOffer[] = [];
-            for (const offer of offers) {
+            for (const [sourceOfferIndex, offer] of offers.entries()) {
                 const rateCode = data(offer, 'ratePlanCode'), plan = typeof rateCode === 'string' ? planMap.get(rateCode) : undefined, block = data(offer, 'rewardNights');
                 if (data(plan, 'isRewardNight') !== true && block === undefined)
                     continue;
                 tally.offers++;
-                if (captured.length >= 20) {
-                    reasons.add('limit');
-                    continue;
-                }
                 if (typeof rateCode !== 'string' || rateCode.length < 1 || rateCode.length > 64 || !plan) {
                     reasons.add('shape');
                     continue;
@@ -318,14 +314,9 @@ export function projectIhgOffers(tree: unknown, query: IhgPriceQuery, property: 
                     reasons.add('availability');
                     continue;
                 }
-                const planName = [data(plan, 'name'), data(plan, 'providerDescription'), data(data(plan, 'additionalDescriptions'), 'longRateName')].filter(value => typeof value === 'string').join(' ').replace(/no breakfast|without breakfast|breakfast not included/gi, '');
                 const uses = list(data(offer, 'productUses'), 40);
                 if (!uses) {
                     reasons.add('shape');
-                    continue;
-                }
-                if (data(plan, 'isPackage') === true || /breakfast|dinner|meal|parking package|bonus points/i.test(planName) || uses.some(use => data(use, 'isMainProduct') !== true && Number(data(use, 'quantity')) > 0)) {
-                    reasons.add('package');
                     continue;
                 }
                 const main = uses.filter(use => data(use, 'isMainProduct') === true), use = main[0], roomCode = data(use, 'inventoryTypeCode'), definition = typeof roomCode === 'string' ? productMap.get(roomCode) : undefined;
@@ -356,12 +347,12 @@ export function projectIhgOffers(tree: unknown, query: IhgPriceQuery, property: 
                     continue;
                 }
                 tally.correlated++;
-                const roomName = clean(data(definition, 'inventoryTypeName'), 256), description = clean(data(definition, 'description') ?? '', 4096, true), longName = data(data(plan, 'additionalDescriptions'), 'longRateName'), rateName = clean(typeof longName === 'string' ? longName : data(plan, 'name') ?? rateCode, 256);
+                const roomName = clean(data(definition, 'inventoryTypeName'), 256), description = clean(data(definition, 'description') ?? '', 4096, true), longName = data(data(plan, 'additionalDescriptions'), 'longRateName'), rateName = clean(typeof longName === 'string' ? longName : data(plan, 'name') ?? rateCode, 256), rateType = planRateType(plan);
                 const policies = data(offer, 'policies'), refundable = data(policies, 'isRefundable'), cancelBlock = data(policies, 'cancellationNoShow'), cancellationRaw = data(cancelBlock, 'description'), deadlineRaw = data(data(cancelBlock, 'deadline'), 'dateTime');
                 // Reward cancellation text is the Points & Cash points-refund term: up to 8192
                 // characters, never truncated (a longer or unsafe term marks the offer `text`).
                 const cancellation = cancellationRaw === undefined ? null : clean(cancellationRaw, 8192, true), cancellationDeadline = deadlineRaw === undefined ? null : clean(deadlineRaw, 64, true);
-                if (roomName === null || description === null || rateName === null || cancellationRaw !== undefined && cancellation === null || deadlineRaw !== undefined && cancellationDeadline === null) {
+                if (roomName === null || description === null || rateName === null || rateType === null || cancellationRaw !== undefined && cancellation === null || deadlineRaw !== undefined && cancellationDeadline === null) {
                     reasons.add('text');
                     continue;
                 }
@@ -387,7 +378,7 @@ export function projectIhgOffers(tree: unknown, query: IhgPriceQuery, property: 
                     tally.pointsCash++;
                     tally.options += pointsCash.options.length;
                 }
-                captured.push({ roomCode, roomName, description, rateCode, rateName, refundable: typeof refundable === 'boolean' ? refundable : null, cancellation, cancellationDeadline, pointsOnly, pointsCash });
+                captured.push({ sourceOfferIndex, roomCode, roomName, description, rateCode, rateName, rateType, refundable: typeof refundable === 'boolean' ? refundable : null, cancellation, cancellationDeadline, pointsOnly, pointsCash });
             }
             // Hotel fee rules shown with reward quotes (their reward applicability stays unverified).
             const fees: Rewards['fees'] = [];
@@ -397,11 +388,6 @@ export function projectIhgOffers(tree: unknown, query: IhgPriceQuery, property: 
                 const parents = list(data(definition, 'parentTaxIds'), 40);
                 if (data(definition, 'otaCodeType') !== 'FEE' && !(parents && parents.length))
                     continue;
-                if (fees.length >= 20) {
-                    reasons.add('limit');
-                    feesValid = false;
-                    break;
-                }
                 const name = clean(data(definition, 'name') ?? 'Hotel charge', 160), ruleDescription = data(definition, 'formattedDescription'), frequency = data(definition, 'chargeFrequency'), unit = data(definition, 'chargeUnit'), computation = data(definition, 'computationType'), currency = data(definition, 'currency'), paid = data(definition, 'isPaidAtHotel'), rawValues = data(definition, 'values'), values = rawValues === undefined ? [] : list(rawValues, 20);
                 if (name === null || ruleDescription !== undefined && describe(ruleDescription, 2048) === null || frequency !== undefined && describe(frequency, 80) === null || unit !== undefined && describe(unit, 80) === null || computation !== undefined && describe(computation, 80) === null) {
                     reasons.add('text');
@@ -425,13 +411,10 @@ export function projectIhgOffers(tree: unknown, query: IhgPriceQuery, property: 
                 }
                 fees.push({ name, description: describe(ruleDescription, 2048), frequency: describe(frequency, 80), unit: describe(unit, 80), computation: describe(computation, 80), values: projectedValues, currency: currency === undefined ? null : 'USD', paidAtHotel: paid === undefined ? null : paid as boolean });
             }
-            const status: Summary['status'] = captured.length ? 'captured' : tally.offers ? 'uncorrelated' : 'absent', limit = 96 * 1024;
+            const status: Summary['status'] = captured.length ? 'captured' : tally.offers ? 'uncorrelated' : 'absent', limit = ihgPriceHotelLimit;
             const full: Rewards = { summary: summary(status), offers: captured, fees: status === 'captured' && feesValid ? fees : [] };
             if (size(full) <= limit)
                 return full;
-            const pure: Rewards = { summary: summary(status, true), offers: captured.map(offer => ({ ...offer, pointsCash: null })), fees: full.fees };
-            if (wantsMixed && size(pure) <= limit)
-                return pure;
             return { summary: summary('budget', wantsMixed), offers: [], fees: [] };
         };
         let rewards: Rewards;
@@ -441,25 +424,14 @@ export function projectIhgOffers(tree: unknown, query: IhgPriceQuery, property: 
         catch {
             rewards = { summary: summary(wantsRewards ? 'error' : 'not-requested'), offers: [], fees: [] };
         }
-        const unique = new Map<string, Quote>();
-        for (const quote of projected) {
-            const identity = JSON.stringify([quote.roomCode, quote.rateCode, quote.refundable]), prior = unique.get(identity);
-            if (!prior || quote.stayTotalWithTaxes < prior.stayTotalWithTaxes)
-                unique.set(identity, quote);
-        }
-        const quotes = [...unique.values()];
+        const quotes = [...projected];
         quotes.sort((a, b) => a.stayTotalWithTaxes - b.stayTotalWithTaxes || a.roomName.localeCompare(b.roomName));
         const unavailable = (reward: Summary): IhgOffersPageResult => ({ status: 'unavailable', phase: progress, hotel: null, rewardSummary: wantsRewards ? reward : null });
         if (!quotes.length && rewards.summary.status !== 'captured')
             return unavailable(rewards.summary);
         const priced: IhgPricedHotel = { code: property.code, name: property.name, address: property.address, brand: property.brand, availability: property.availability, distanceKm: property.distanceKm, rating: null, roomLink: property.roomLink, quotes, rewards };
-        // The 320 KiB total never reduces cash: an oversized result drops reward offers.
-        if (size({ status: 'ready', phase: progress, hotel: priced, rewardSummary: rewards.summary }) > 320 * 1024 && rewards.offers.length) {
-            const dropped: Rewards = { summary: summary('budget', wantsMixed), offers: [], fees: [] };
-            if (!quotes.length)
-                return unavailable(dropped.summary);
-            priced.rewards = dropped;
-        }
+        if (size({ status: 'ready', phase: progress, hotel: priced, rewardSummary: rewards.summary }) > ihgPriceHotelLimit)
+            return { status: 'site-changed', phase: 'offers-projection-result-limit', hotel: null, rewardSummary: null };
             return { status: 'ready', phase: progress, hotel: priced, rewardSummary: priced.rewards.summary };
     })();
 }

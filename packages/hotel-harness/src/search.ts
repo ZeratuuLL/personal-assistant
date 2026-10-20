@@ -1,8 +1,8 @@
-import { hotelName, projectedHotels } from './hotel-display.js';
+import { completeProjectedHotels, hotelName, hotelProjectionDisclosure, projectedHotels, summaryHotels } from './hotel-display.js';
 import { HotelError } from './errors.js';
 import { hotelProvider } from './providers/index.js';
 import { validateCommonResult } from './result.js';
-import { budgetUnverifiedLine, renderOffers } from './offers.js';
+import { budgetUnverifiedLine, renderOffers, renderOffersByRoom } from './offers.js';
 import { offerEvidenceHooks } from './provider-definitions.js';
 import { occupancyLabel, validateCriteria, validateQuery } from './request.js';
 import type { HotelOption, HotelQuery, HotelResult, ScanCoverage, SearchCriteria } from './types.js';
@@ -28,8 +28,8 @@ export function hotelJSON(result: HotelResult, filters: {
     limit?: number;
     roomLimit?: number;
 } = {}) {
-    const hotels = projectedHotels(result, filters);
-    return { ...result, totalHotelsReturned: result.hotels.length, hotels, partialFailures: result.hotels.filter(hotel => hotel.roomsError).map(hotel => ({ code: hotel.code, name: hotel.name, error: hotel.roomsError, paymentCoverage: hotel.paymentCoverage })) };
+    const ihg=result.query.source === 'ihg',hotels = ihg ? completeProjectedHotels(result, filters) : projectedHotels(result, filters);
+    return { ...result, totalHotelsReturned: result.hotels.length, ...(ihg?{hotelProjection:hotelProjectionDisclosure(result, filters, hotels.length)}:{}), hotels, partialFailures: result.hotels.filter(hotel => hotel.roomsError).map(hotel => ({ code: hotel.code, name: hotel.name, error: hotel.roomsError, paymentCoverage: hotel.paymentCoverage })) };
 }
 export function renderHotels(result: HotelResult, filters: {
     name?: string;
@@ -37,7 +37,8 @@ export function renderHotels(result: HotelResult, filters: {
     limit?: number;
     roomLimit?: number;
 }): string {
-    const rows = projectedHotels(result, filters);
+    const detailedIhg = result.query.source === 'ihg' && filters.roomLimit !== undefined;
+    const rows = result.query.source === 'ihg' ? detailedIhg ? projectedHotels(result, filters) : summaryHotels(result, filters) : projectedHotels(result, filters);
     const lines = [
         `${hotelProvider(result.query.source).label} | ${result.resolvedDestination ?? result.query.destination} | ${result.query.checkIn} → ${result.query.checkOut} | ${occupancyLabel(result.query.occupancy)}`,
         `${result.cached ? 'Cached' : 'Live'} hotel list ${result.capturedAt} | ${rows.length} shown of ${result.hotels.length} returned`
@@ -48,7 +49,9 @@ export function renderHotels(result: HotelResult, filters: {
     lines.push('Payments: ' + Object.entries(result.paymentCoverage).map(([kind, coverage]) => `${kind} ${coverage.status}${coverage.detail ? ' (' + coverage.detail + ')' : ''}`).join('; '));
     for (const hotel of rows) {
         lines.push(`\n${hotelName(hotel)} (${hotel.code}) | ${hotelQuoteCapture(hotel,result.cached)}`);
-        lines.push(...renderOffers(hotel.offers, '  ',offerEvidenceHooks[result.query.source].present));
+        if (result.query.source === 'ihg' && !detailedIhg && hotel.totalOffersReturned > hotel.totalOffersShown)
+            lines.push(`  Showing the cheapest eligible quote per requested payment (${hotel.totalOffersShown} of ${hotel.totalOffersReturned} eligible quotes). Use --json for all eligible IHG quotes in displayed hotels.`);
+        lines.push(...(detailedIhg ? renderOffersByRoom(hotel.offers, '  ',offerEvidenceHooks[result.query.source].present) : renderOffers(hotel.offers, '  ',offerEvidenceHooks[result.query.source].present)));
         // Per-hotel coverage, including strategy gaps behind an overall available payment.
         const own = Object.entries(hotel.paymentCoverage).filter(([, coverage]) => coverage.status !== 'not-requested' && (coverage.status !== 'available' || coverage.detail));
         if (own.length)
