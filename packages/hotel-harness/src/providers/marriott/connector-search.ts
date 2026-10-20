@@ -1,4 +1,4 @@
-import {emptyMarriottPublicPrices, marriottPublicPricesMatch, safeMarriottText, marriottRoomPageReasons, unverifiedMarriottRates, unverifiedMarriottRoomPoints, type MarriottPublicPriceDiagnostic, type MarriottPublicPricePage, type MarriottPublicPriceRequest, type MarriottPublicPriceResult} from '../../../../browser-extension/src/hotel/providers/marriott/protocol.js';
+import {emptyMarriottPublicPrices, marriottPublicPricesMatch, safeMarriottText, marriottRoomPageReasons, unverifiedMarriottRates, unverifiedMarriottRoomPoints, type MarriottRoomPointsPart, type MarriottPublicPriceDiagnostic, type MarriottPublicPricePage, type MarriottPublicPriceRequest, type MarriottPublicPriceResult} from '../../../../browser-extension/src/hotel/providers/marriott/protocol.js';
 import {buildMarriottDirectResultsUrl, normalizeMarriottPlace, type MarriottPublicQuery} from '../../../../browser-extension/src/hotel/providers/marriott/query.js';
 import type {MarriottPublicRoute} from '../../../../hotel-state/src/marriott.js';
 import {ConnectorError} from '../../connector/client.js';
@@ -10,10 +10,10 @@ import type {HotelPriceEvidence, HotelQuery, HotelResult, SearchCriteria} from '
 import {actionId, MarriottBrowser, MarriottBudgetStop, marriottCommandBudget, marriottDetailTabs, marriottTiming, type DocumentHandle, type MarriottTiming, type TabHandle} from './connector-browser.js';
 import {MarriottAccountDriver} from './connector-account.js';
 import {readMarriottResults, requestedStay, resultsRead, settledRequestedStay} from './connector-results.js';
-import {marriottRateLanding, type DetailReach} from './connector-rooms.js';
+import {marriottRateLanding, marriottRoomPointsStep, type DetailReach} from './connector-rooms.js';
 import {pageStepMs} from '../../connector/page-budget.js';
 import {traceDetailView} from './page-view.js';
-import {isMarriottCardRows, parseMarriottRoomCards, parseMarriottRoomOffers} from './room-offers.js';
+import {isMarriottCardRows, isMarriottPointsCardRows, parseMarriottPointsCards, parseMarriottRoomCards, parseMarriottRoomOffers} from './room-offers.js';
 import {attestHotelResult} from './evidence.js';
 import {assertMarriottPublicQuery, normalizeMarriottPublicPrices} from './normalize.js';
 import {errorClass, traceMarriott} from './search-trace.js';
@@ -39,6 +39,11 @@ class MarriottSearchRun {
     private readonly links = new Map<string, string>();
     /** A detail landed on Marriott's expired-session page: no further detail page is opened. */
     private expired = false;
+    /** Two consecutive properties whose points step failed the same way: no further points step (its reason is kept for the rest). */
+    private pointsStop: MarriottRoomPointsPart['reason'] | null = null;
+    private lastPointsFailure: string | null = null;
+    /** Room-step stage samples (connector-room-modes.ts), one per label per run. */
+    private readonly steps = new Set<string>();
     private leaked = false;
     private stageValue: Stage = 'initialize';
     private get stage(): Stage { return this.stageValue; }
@@ -212,15 +217,16 @@ class MarriottSearchRun {
         else if (result.attempts.attempted === selected) result.attempts.stopReason = 'completed';
     }
     private bytes(result: MarriottPublicPriceResult): number { return new TextEncoder().encode(JSON.stringify(result)).length; }
-    /** One property's detail on its own tab and browser view: the room page (one page step). Room
-     * points have no sampled room-page control yet: they stay unverified and the reached room page is
-     * sampled once (page-view.ts). It fails alone; `stop` ends the detail (a result budget). */
+    /** One property's detail on its own tab and browser view: the room page (one page step: taxes,
+     * the cash card, its rates' cancellation), then, for points, a second page step on the same tab
+     * through the site's own points switch. Two consecutive identical points failures end the points
+     * steps (the cash steps go on). It fails alone; `stop` ends the detail (a result budget). */
     private async detail(result: MarriottPublicPriceResult, index: number, started: number, sampled: Set<string>): Promise<{failure: string | null; stop: boolean}> {
         const request = this.request, t = this.b.timing, ratesDeadline = started + t.ratesBudgetMs, pointsDeadline = started + t.rewardBudgetMs, selected = result.page!.coverage.catalog.withinDistance;
         const property = result.page!.properties[index]!, detail = result.details[index]!, b = this.b.fork();
-        /** One layout sample per distinct failure, at most three per run (debug log only). */
+        /** One layout sample per distinct failure, at most five per run (debug log only). */
         const sample = async (tab: TabHandle | null, document: DocumentHandle | null, label: string, deadline: number) => {
-            if (!tab || sampled.has(label) || sampled.size >= 3) return;
+            if (!tab || sampled.has(label) || sampled.size >= 5) return;
             sampled.add(label);
             await traceDetailView(b, tab, document, deadline, label);
         };
@@ -231,7 +237,7 @@ class MarriottSearchRun {
             const before = {...detail};
             // The room page: one page step from the new tab to its read room card.
             b.stepEnd = Math.min(ratesDeadline, Date.now() + pageStepMs);
-            detail.rates = await marriottRateLanding(b, {name: property.name, propertyCode: property.propertyCode, amount: property.amount!, link: this.links.get(property.propertyCode) ?? null}, this.q, b.stepEnd, reached, tab => this.tabs.add(tab));
+            detail.rates = await marriottRateLanding(b, {name: property.name, propertyCode: property.propertyCode, amount: property.amount!, link: this.links.get(property.propertyCode) ?? null}, this.q, b.stepEnd, reached, tab => this.tabs.add(tab), this.steps);
             b.stepEnd = undefined;
             if (reached.expired) this.expired = true;
             outcome = detail.rates.reason ?? 'rates';
@@ -248,9 +254,24 @@ class MarriottSearchRun {
                 await sample(reached.tab, reached.landing?.document ?? reached.document, label, ratesDeadline);
             }
             if (request.roomPoints) {
-                // No direct points URL and no sampled points control: unverified; the room page is sampled for the next round.
-                detail.roomPoints = unverifiedMarriottRoomPoints(reached.landing && marriottRoomPageReasons.includes(rates.reason as never) ? 'points-control-unverified' : 'rates-not-reached');
-                if (reached.landing) await sample(reached.tab, reached.landing.document, 'points-control-unverified', pointsDeadline);
+                const roomPage = !!reached.landing && marriottRoomPageReasons.includes(rates.reason as never);
+                if (!roomPage) detail.roomPoints = unverifiedMarriottRoomPoints('rates-not-reached');
+                else if (this.pointsStop) detail.roomPoints = unverifiedMarriottRoomPoints(this.pointsStop);
+                else if (Date.now() + 10000 >= pointsDeadline) detail.roomPoints = unverifiedMarriottRoomPoints('timeout');
+                else {
+                    // The points step: its own page step on the same room page, through the site's own "Use Points/Awards" switch.
+                    b.stepEnd = Math.min(pointsDeadline, Date.now() + pageStepMs);
+                    detail.roomPoints = await marriottRoomPointsStep(b, reached.landing!, this.q, property, cashRoom?.name ?? null, b.stepEnd, reached, this.steps);
+                    b.stepEnd = undefined;
+                    if (reached.expired) this.expired = true;
+                    const points = detail.roomPoints, read = points.room && isMarriottPointsCardRows(points.room.rows) ? parseMarriottPointsCards(points.room, this.q) : null;
+                    const pointsFailure = read?.status === 'parsed' ? null : 'points-' + (read ? read.reason : points.reason);
+                    traceMarriott({step: 'enrich', name: 'points', page: index + 1, outcome: pointsFailure ?? 'points'});
+                    if (pointsFailure) await sample(reached.tab, reached.landing?.document ?? reached.document, pointsFailure, pointsDeadline);
+                    // Two consecutive properties with the same points failure: the layout, not the hotel; no further points step.
+                    if (pointsFailure !== null && pointsFailure === this.lastPointsFailure && points.reason !== 'points-unparsed') { this.pointsStop = points.reason; traceMarriott({step: 'enrich', outcome: 'points-repeated-failure', code: pointsFailure}); }
+                    this.lastPointsFailure = pointsFailure;
+                }
             }
             if (this.bytes(result) > 120 * 1024) {
                 Object.assign(detail, before, {rates: unverifiedMarriottRates('result-budget'), ...(request.roomPoints ? {roomPoints: unverifiedMarriottRoomPoints('result-budget')} : {})});

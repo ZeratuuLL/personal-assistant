@@ -5,18 +5,33 @@ const exact=(value:object,keys:string[])=>Object.keys(value).sort().join(',')===
 export function validMarriottOfferEvidence(offer:HotelOffer):boolean {
  const evidence=offer.providerEvidence;
  if(evidence===undefined)return true;
- if(evidence.kind==='room-card-total')return exact(evidence,['kind','quote','totalLabel','taxes','feeLabel','audienceLabel'])&&['rate','from-price'].includes(evidence.quote)&&evidence.totalLabel==='Total Per Room'&&['shown-with-taxes-and-fees','taxes-unverified'].includes(evidence.taxes)&&(evidence.feeLabel===null||typeof evidence.feeLabel==='string'&&/^Includes [\d,]+(?:\.\d{2})? USD [A-Za-z ]{1,40} Fee$/.test(evidence.feeLabel))&&(evidence.quote==='rate'?['Member Rate','Non-Member Rate'].includes(evidence.audienceLabel as string):evidence.audienceLabel===null);
+ if(evidence.kind==='room-card-total')return exact(evidence,['kind','quote','totalLabel','taxes','feeLabel','audienceLabel'])&&['rate','from-price'].includes(evidence.quote)&&evidence.totalLabel==='Total Per Room'&&['shown-with-taxes-and-fees','taxes-unverified'].includes(evidence.taxes)&&(evidence.feeLabel===null||typeof evidence.feeLabel==='string'&&/^Includes [A-Za-z0-9 ,.$&\/-]{1,100}$/.test(evidence.feeLabel))&&(evidence.quote==='rate'?['Member Rate','Non-Member Rate'].includes(evidence.audienceLabel as string):evidence.audienceLabel===null);
+ if(evidence.kind==='reward-card-points')return exact(evidence,['kind','totalLabel','roomMatch'])&&typeof evidence.totalLabel==='string'&&/^(?:points ?\/ ?stay|total points|points total|total per room)$/i.test(evidence.totalLabel)&&['cash-room','other-room'].includes(evidence.roomMatch);
  if(evidence.kind==='room-rate-total')return exact(evidence,['kind','totalLabel','feeStatement','audienceLabel'])&&evidence.totalLabel==='Total Per Room'&&evidence.feeStatement==='Taxes and all fees included'&&['Member Rate','Non-Member Rate'].includes(evidence.audienceLabel);
  return evidence.kind==='reward-room-points'&&exact(evidence,['kind','unitLabel','audienceLabel','roomMatch'])&&evidence.unitLabel==='Points / Stay'&&evidence.audienceLabel==='Member Rate'&&['cash-room','other-room'].includes(evidence.roomMatch);
 }
+/** A live card rate's cancellation as read from its Rate Details dialog. */
+function cardCancellationLine(offer:HotelOffer):string {
+ const c=offer.cancellation;
+ if(c.refundable===true&&c.deadline)return /T\d\d:\d\d$/.test(c.deadline)?'Free-cancellation cutoff from the rate\'s "Rate Details", in hotel local time as displayed; the UTC offset is not stated.':'Free-cancellation deadline from the rate\'s "Rate Details" is a date only as displayed; time of day and time zone are not stated.';
+ if(c.refundable===false)return 'Shown as non-refundable in the rate\'s "Rate Details".';
+ if(c.description)return 'Cancellation terms as displayed in the rate\'s "Rate Details"; refundability and deadline were not recognized.';
+ return 'Cancellation terms were not captured for this rate; refundability and deadline unverified.';
+}
 export function presentMarriottOfferEvidence(offer:HotelOffer):OfferEvidencePresentation {
  const evidence=offer.providerEvidence;if(!evidence)return {hotelLocalDeadline:false,lines:[]};
- if(evidence.kind==='room-card-total')return {hotelLocalDeadline:false,lines:[
+ if(evidence.kind==='room-card-total')return {hotelLocalDeadline:true,lines:[
   evidence.quote==='rate'?`Displayed provider "${evidence.totalLabel}" for the full stay of one room.`:`The room card's own from-price ("Rates from", "${evidence.totalLabel}") for the full stay of one room; the rate plan behind it (possibly prepaid or non-refundable) was not read.`,
   evidence.taxes==='shown-with-taxes-and-fees'?'Shown with the page\'s "Show with taxes and fees" control checked; no tax breakdown was shown.':'The page\'s "Show with taxes and fees" control was not proven checked: taxes and fees may be excluded.',
   ...evidence.feeLabel?[`The card states "${evidence.feeLabel}".`]:[],
-  'Cancellation terms were not captured for this rate; refundability and deadline unverified.',
+  cardCancellationLine(offer),
   ...evidence.audienceLabel?[`${evidence.audienceLabel} as displayed; rate audience and eligibility unverified.`]:[],
+ ]};
+ if(evidence.kind==='reward-card-points')return {hotelLocalDeadline:true,pointsSuffix:` for the stay (as displayed "${evidence.totalLabel}"); additional cash taxes/fees unverified`,lines:[
+  `Displayed provider points for the full stay of one room ("${evidence.totalLabel}"), read after switching the room page to the site's own "Use Points/Awards" mode. Any additional cash taxes or fees for this reward stay are unverified; none are taken from the cash rates.`,
+  evidence.roomMatch==='cash-room'?'Same room type as the cash room rates.':'A different room type from the cash room rates.',
+  cardCancellationLine(offer),
+  'Award eligibility and availability at booking unverified.',
  ]};
  if(evidence.kind==='room-rate-total')return {hotelLocalDeadline:true,lines:[
   `Displayed provider "${evidence.totalLabel}" for the full stay; the provider states "${evidence.feeStatement}". No tax or fee breakdown was shown.`,

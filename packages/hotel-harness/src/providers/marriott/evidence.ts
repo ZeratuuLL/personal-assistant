@@ -4,7 +4,13 @@ import { validatePriceEvidence } from '../../result.js';
 import { loyaltyPrograms } from '../../sources.js';
 import type { HotelAccountProvenance, HotelOffer, HotelPriceEvidence, HotelQuery, HotelResult } from '../../types.js';
 import { validMarriottOfferEvidence } from './offer-evidence.js';
-import { marriottCancellationDeadline, marriottRestrictedRateTitle, marriottRoomCode } from './room-offers.js';
+import { marriottCancellationDeadline, marriottPolicyCancellation, marriottRestrictedRateTitle, marriottRoomCode } from './room-offers.js';
+/** A live card rate's cancellation: none captured, or exactly what its displayed description reads as. */
+function validCardCancellation(offer: HotelOffer, query: HotelQuery): boolean {
+    const cancel = offer.cancellation;
+    if (Object.keys(cancel ?? {}).length === 0) return true;
+    return typeof cancel.description === 'string' && cancel.description.length > 0 && cancel.description.length <= 240 && JSON.stringify(marriottPolicyCancellation(cancel.description, query.checkIn)) === JSON.stringify(cancel);
+}
 // Shared room identity and cancellation contract. Price/payment evidence below
 // is still validated independently at publication, including account attestation.
 function validRoomEnvelope(offer: HotelOffer, query: HotelQuery, cancellationRequired:boolean): boolean {
@@ -59,7 +65,7 @@ export function validateMarriottOffer(offer: HotelOffer, query: HotelQuery): voi
         // checked "Show with taxes and fees" control; no cancellation terms are claimed.
         const cash = offer.cash, shown = roomCard.taxes === 'shown-with-taxes-and-fees';
         const cents = (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value > 0 && value <= 100000 && Math.abs(value * 100 - Math.round(value * 100)) < 1e-6;
-        if (!validRoomEnvelope(offer, query, false) || !exactKeys(offer.cancellation, []) ||
+        if (!validRoomEnvelope({...offer, cancellation: {}}, query, false) || !validCardCancellation(offer, query) || roomCard.quote === 'from-price' && !exactKeys(offer.cancellation, []) ||
             offer.payment !== 'cash' || offer.points || offer.mixed || offer.scope?.unit !== 'all_rooms_stay' ||
             offer.productLabel !== (roomCard.quote === 'rate' ? `Room rate (${roomCard.audienceLabel})` : 'Room from-price (Total Per Room)') ||
             roomCard.quote === 'from-price' && offer.rateName !== 'Rates from' ||
@@ -93,6 +99,17 @@ export function validateMarriottOffer(offer: HotelOffer, query: HotelQuery): voi
                 offer.points.amount > 10000000)
             changed();
     }
+    const cardPoints = offer?.providerEvidence?.kind==='reward-card-points'?offer.providerEvidence:undefined;
+    if (cardPoints !== undefined) {
+        // One Marriott room, 1-3 adults: one live card rate's displayed stay points read in the site's
+        // points mode, its cancellation as its Rate Details read it. No cash part at all.
+        if (!validRoomEnvelope({...offer, cancellation: {}}, query, false) || !validCardCancellation(offer, query) ||
+            offer.payment !== 'points' || offer.cash !== undefined || offer.mixed ||
+            offer.productLabel !== 'Reward room rate (points mode)' || offer.scope?.unit !== 'all_rooms_stay' ||
+            !exactKeys(offer.points, ['program', 'amount']) || offer.points.program !== loyaltyPrograms.marriott ||
+            !Number.isSafeInteger(offer.points.amount) || offer.points.amount < 1 || offer.points.amount > 10000000)
+            changed();
+    }
     const publicScope = 'per_room_night';
     const publicSource = query.source === 'marriott' && offer?.productLabel === 'Public nightly-from cash';
     const publicNightly = publicSource &&
@@ -114,7 +131,7 @@ export function validateMarriottOffer(offer: HotelOffer, query: HotelQuery): voi
     // otherwise unverified; never a stay total, cash part or room selection.
     if (offer?.productLabel === 'Displayed points')
         changed();
-    if (!roomPrice && !roomCard && !roomPoints && !publicNightly)
+    if (!roomPrice && !roomCard && !roomPoints && !cardPoints && !publicNightly)
         changed();
 }
 export function validateMarriottEvidence(result: HotelPriceEvidence, query: HotelQuery): void {
@@ -133,7 +150,7 @@ export function validateMarriottEvidence(result: HotelPriceEvidence, query: Hote
         // One nightly headline is separate from room cash and reward stays. Every
         // detailed hotel remains limited to one room per payment.
         const room = offers.filter(offer => offer.providerEvidence?.kind==='room-rate-total' || offer.providerEvidence?.kind==='room-card-total');
-        const reward = offers.filter(offer => offer.providerEvidence?.kind==='reward-room-points');
+        const reward = offers.filter(offer => offer.providerEvidence?.kind==='reward-room-points' || offer.providerEvidence?.kind==='reward-card-points');
         const cards = offers.filter(offer => offer.providerEvidence === undefined);
         const invalidGroup = (list: HotelOffer[], payment: 'cash' | 'points') => list.length > 12 ||
             new Set(list.map(offer => JSON.stringify(offer.rooms))).size !== 1 ||

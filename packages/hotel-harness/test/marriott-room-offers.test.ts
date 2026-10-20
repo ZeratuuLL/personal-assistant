@@ -276,3 +276,24 @@ test('only cash room evidence permits exactly empty cancellation and renders its
  rejected(roomOffer({cancellation:{},rateName:'Prepay Non-Refundable'}));
  rejected(rewardOffer({cancellation:{}}),pq);
 });
+
+// Live room cards: a rate's Rate Details sentence and a points-mode rate's own text.
+test('a Rate Details cancellation sentence reads as a deadline, non-refundable, or description only', async () => {
+    const {marriottPolicyCancellation} = await import('../src/providers/marriott/room-offers.js');
+    const checkIn = '2026-11-23';
+    assert.deepEqual(marriottPolicyCancellation('You may cancel your reservation for no charge until 11:59 PM hotel time on Saturday, November 21, 2026 (2 days before arrival).', checkIn),
+        {refundable: true, description: 'You may cancel your reservation for no charge until 11:59 PM hotel time on Saturday, November 21, 2026 (2 days before arrival).', deadline: '2026-11-21T23:59'});
+    assert.deepEqual(marriottPolicyCancellation('Free cancellation before or on Nov 21, 2026', checkIn), {refundable: true, description: 'Free cancellation before or on Nov 21, 2026', deadline: '2026-11-21'});
+    assert.deepEqual(marriottPolicyCancellation('Prepay in full, non-refundable if cancelled more than 1 day after booking.', checkIn), {refundable: false, description: 'Prepay in full, non-refundable if cancelled more than 1 day after booking.'});
+    // A date after check-in, or wording without a free-cancellation statement, is no deadline.
+    assert.deepEqual(marriottPolicyCancellation('You may cancel for no charge until November 30, 2026.', checkIn), {description: 'You may cancel for no charge until November 30, 2026.'});
+    assert.deepEqual(marriottPolicyCancellation('Cancellations are subject to the hotel policy.', checkIn), {description: 'Cancellations are subject to the hotel policy.'});
+});
+test('a points-mode rate prices only one explicit stay figure in points without a cash part', async () => {
+    const {marriottOfferStayPoints} = await import('../src/providers/marriott/room-offers.js');
+    assert.deepEqual(marriottOfferStayPoints('Member Rate 45,000 Points / Night 90,000 Points / Stay'), {points: 90000, label: 'Points / Stay'});
+    assert.deepEqual(marriottOfferStayPoints('Includes 30 USD Destination Fee Member Rate 90,000 Total Points'), {points: 90000, label: 'Total Points'});
+    assert.equal(marriottOfferStayPoints('Member Rate 30,000 Points + 120 USD / Night'), null);
+    assert.equal(marriottOfferStayPoints('Member Rate 45,000 Points / Night'), null);
+    assert.equal(marriottOfferStayPoints('90,000 Points / Stay 85,000 Points / Stay'), null);
+});

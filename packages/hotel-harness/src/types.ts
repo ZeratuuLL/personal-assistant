@@ -177,6 +177,12 @@ export interface HotelOffer {
         unitLabel: 'Points / Stay';
         audienceLabel: 'Member Rate';
         roomMatch: 'cash-room' | 'other-room';
+    } | {
+    // Marriott live room cards after the room page's own "Use Points/Awards" switch: one rate's
+    // displayed stay points under its displayed label (e.g. "Points / Stay"); no cash part is known.
+        kind:'reward-card-points';
+        totalLabel: string;
+        roomMatch: 'cash-room' | 'other-room';
     };
     cash?: {
         currency: string;
