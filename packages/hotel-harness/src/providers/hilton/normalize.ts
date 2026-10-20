@@ -9,6 +9,8 @@ import { loyaltyPrograms } from '../../sources.js';
 import type { Charge, FeeInformation, HotelOffer, HotelOption, HotelPriceEvidence, HotelQuery, PaymentCoverage, PaymentKind, SearchCriteria } from '../../types.js';
 import { retainedCriteria } from '../../request.js';
 import { distanceScanProjection, scanUnattempted } from '../../distance-scan.js';
+import { validHiltonListing, type HiltonHotelListing, type HiltonListedRate, type HiltonListings } from './listing.js';
+import { validHiltonOfferEvidence } from './offer-evidence.js';
 const strategies: HiltonNativePriceStrategy[] = ['cash-refundable', 'cash-nonrefundable', 'points', 'cash_points'];
 const fail = (step = 'hilton-native-offer'): never => { throw new HotelError('SITE_CHANGED', step); };
 const text = (value: unknown, max = 512): value is string => typeof value === 'string' && value.trim().length > 0 && value.length <= max && !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(value);
@@ -45,7 +47,10 @@ function nativeCash(quote: HiltonNativePriceQuote): NonNullable<HotelOffer['cash
 }
 /** Normalize only final, explicitly matched native selections. The caller owns
  * bound-account verification before and after the complete browser operation. */
-export function normalizeHiltonNativeOffers(query: HotelQuery, hotel: HotelOption, result: HiltonNativePriceResult, criteria: SearchCriteria = {}): HotelOffer[] {
+export function normalizeHiltonNativeOffers(query: HotelQuery, hotel: HotelOption, result: HiltonNativePriceResult, criteria: SearchCriteria = {}, listing?: HiltonHotelListing): HotelOffer[] {
+    if (listing !== undefined && !validHiltonListing(listing))
+        fail('hilton-listed-rates');
+    const listedOf = (payment: PaymentKind, roomTypeCode: string, ratePlanCode: string) => listing?.rates.find(r => r.payment === payment && r.roomTypeCode === roomTypeCode && r.ratePlanCode === ratePlanCode);
     validateResult(query, result, hotel.code);
     if (hotel.currency !== query.currency || !text(hotel.code, 32) || !hotel.roomsCapturedAt || !Number.isFinite(Date.parse(hotel.roomsCapturedAt)))
         fail('hilton-native-hotel');
@@ -61,7 +66,8 @@ export function normalizeHiltonNativeOffers(query: HotelQuery, hotel: HotelOptio
             payment: quote.payment, rateCode, rateName, productLabel: quote.payment === 'cash_points' ? `Points & Money (${allocationDescription}; one allocation checked, others untested)` : rateName, rooms,
             scope: { unit: 'all_rooms_stay', checkIn: quote.checkIn, checkOut: quote.checkOut, occupancy: structuredClone(query.occupancy) },
             cancellation: { refundable: quote.cancellation.refundable ?? undefined, description: quote.cancellation.descriptions.length ? quote.cancellation.descriptions.join('\n') : undefined },
-            sourceLink: hotel.roomLink, capturedAt: hotel.roomsCapturedAt!, cash: nativeCash(quote) };
+            sourceLink: hotel.roomLink, capturedAt: hotel.roomsCapturedAt!, cash: nativeCash(quote),
+            rateEvidence: { kind: 'hilton-rate', totals: 'verified', rateType: listedOf(quote.payment, room.roomTypeCode, room.ratePlanCode)?.rateType ?? (quote.payment === 'cash' ? 'retail' : 'member') } };
         if (quote.payment !== 'cash')
             offer.points = { program: loyaltyPrograms.hilton, amount: quote.points };
         if (quote.mixed)
@@ -70,7 +76,32 @@ export function normalizeHiltonNativeOffers(query: HotelQuery, hotel: HotelOptio
         validateOffer(offer, query);
         offers.push(offer);
     }
+    // Every other listed rate, as listed (Hotels 1.0): room types in native order, then their rates.
+    const verified = new Set(offers.map(offer => JSON.stringify([offer.payment, offer.rooms[0]!.code, offer.rateCode])));
+    const listed = (listing?.rates ?? []).filter(rate => query.payments.includes(rate.payment) && !verified.has(JSON.stringify([rate.payment, rate.roomTypeCode, rate.ratePlanCode])));
+    for (const roomTypeCode of [...new Set(listed.map(rate => rate.roomTypeCode))])
+        for (const rate of listed.filter(rate => rate.roomTypeCode === roomTypeCode)) {
+            const offer = listedOffer(query, hotel, rate, listing!.cashUnit);
+            validateOffer(offer, query);
+            offers.push(offer);
+        }
     return offers;
+}
+function listedOffer(query: HotelQuery, hotel: HotelOption, rate: HiltonListedRate, cashUnit: HiltonHotelListing['cashUnit']): HotelOffer {
+    const cash = rate.payment === 'cash';
+    return { id: JSON.stringify([hotel.code, 'listed', rate.payment, rate.roomTypeCode, rate.ratePlanCode]), payment: rate.payment, rateCode: rate.ratePlanCode, rateName: rate.ratePlanName, productLabel: rate.ratePlanName,
+        rooms: [{ code: rate.roomTypeCode, name: rate.roomTypeName, quantity: 1 }],
+        scope: { unit: !cash || cashUnit === 'stay' ? 'all_rooms_stay' : cashUnit === 'night' ? 'per_room_night' : 'unverified', checkIn: query.checkIn, checkOut: query.checkOut, occupancy: structuredClone(query.occupancy) },
+        cancellation: { refundable: rate.refundable ?? undefined }, sourceLink: hotel.roomLink, capturedAt: hotel.roomsCapturedAt!,
+        ...cash ? { cash: { currency: query.currency, amount: rate.amount, taxesIncluded: 'unverified' as const, feesIncluded: 'unverified' as const, mandatoryCharges: 'unverified' as const, charges: [], feeInformation: [] } } : { points: { program: loyaltyPrograms.hilton, amount: rate.amount } },
+        rateEvidence: { kind: 'hilton-rate', totals: 'as-listed', rateType: rate.rateType } };
+}
+/** Room types read, per payment kind, as one coverage sentence. */
+function listingCoverage(listing: HiltonHotelListing | undefined): string {
+    if (!listing) return 'No listed rates were kept for this hotel.';
+    const kinds = (['cash', 'points'] as const).flatMap(kind => listing.roomTypes[kind] ? [`${kind}: ${listing.roomTypes[kind]!.read} of ${listing.roomTypes[kind]!.fit} fit room type(s) read`] : []);
+    const unread = (['cash', 'points'] as const).some(kind => listing.roomTypes[kind] && listing.roomTypes[kind]!.read < listing.roomTypes[kind]!.fit);
+    return `${listing.rates.length} listed rate(s); ${kinds.join('; ') || 'no room types read'}.${unread ? ' Room types not read within the page\'s pricing window are unverified, not unavailable.' : ''}`;
 }
 export function hiltonNativePaymentCoverage(query: HotelQuery, result: HiltonNativePriceResult): PaymentCoverage {
     validateResult(query, result);
@@ -89,7 +120,7 @@ export function hiltonNativePaymentCoverage(query: HotelQuery, result: HiltonNat
         const status = quoted ? 'available' : failed ? 'error' : rows.every(row => row.status === 'unsupported') ? 'unsupported' : 'unverified';
         const contractReason = rows.find(row => row.reason)?.reason;
         const partial = rows.some(row => row.status !== 'quoted');
-        const detail = [payment === 'cash_points' && quoted ? `One native Points & Money allocation was quoted (${allocationDescription}); other allocations and splits were not checked.` : 'Bounded native check: one quote per strategy from up to three fit room types for one room, or the first fit type per room otherwise.',
+        const detail = [payment === 'cash_points' && quoted ? `One native Points & Money allocation was quoted (${allocationDescription}); other allocations and splits were not checked.` : 'Verified totals for the cheapest rate per strategy across the read fit room types; other rates are as listed.',
             rows.map(row => `${row.strategy}: ${row.status === 'quoted' && !result.quotes.some(quote => quote.strategy === row.strategy) ? 'unverified' : row.status === 'unavailable' ? 'none in examined room types' : row.status}${row.validationReason ? ` (${row.validationReason})` : ''}`).join('; '),
             contractReason ? `The ${payment === 'points' ? 'points' : 'mixed-payment'} totals request could not be verified (${contractReason}); earlier verified quotes were retained.` : undefined,
             failed ? `Native read ended with ${result.status}; coverage is incomplete.` : partial ? 'Other rate availability remains unverified.' : undefined].filter(Boolean).join(' ');
@@ -97,12 +128,12 @@ export function hiltonNativePaymentCoverage(query: HotelQuery, result: HiltonNat
     }
     return coverage;
 }
-export function hiltonResult(query: HotelQuery, raw: HiltonPriceResult, criteria: SearchCriteria, cached = false): HotelPriceEvidence {
+export function hiltonResult(query: HotelQuery, raw: HiltonPriceResult, criteria: SearchCriteria, cached = false, listings: HiltonListings = {}): HotelPriceEvidence {
     const hotels: HotelOption[] = raw.hotels.map(h => {
         const hotel: HotelOption = { code: h.code, name: h.name, brand: h.brand, address: h.address, ...(h.distanceKm === null ? {} : { distanceKm: h.distanceKm }), currency: query.currency, offers: [], paymentCoverage: hiltonNativePaymentCoverage(query, h.prices),
             roomLink: hiltonBookingURL(h.code, raw.query), roomsCapturedAt: new Date(raw.observedAt).toISOString(),
-            roomsCoverage: 'One quoted native room selection per attempted rate strategy (one room: up to three fit room types tried in provider order; several rooms: the first fit type per room); returned selections cover the requested rooms and nights. Other room types, rates, mixed-payment room allocations and splits were not exhaustively checked.' };
-        hotel.offers = normalizeHiltonNativeOffers(query, hotel, h.prices, criteria);
+            roomsCoverage: `Every rate of every read fit room type, as listed in Hilton's room list; the cheapest rate per strategy (refundable cash, non-refundable cash, points, Points & Money) has a payment-verified total. ${listingCoverage(listings[h.code])} Points & Money appears only as verified (its amounts exist only in payment reads); other mixed-payment allocations and splits were not checked.` };
+        hotel.offers = normalizeHiltonNativeOffers(query, hotel, h.prices, criteria, listings[h.code]);
         if (!h.prices.quotes.length && !['complete', 'unavailable'].includes(h.prices.status))
             hotel.roomsError = h.prices.status + ' at ' + h.prices.phase;
         return hotel;
@@ -118,7 +149,7 @@ export function hiltonResult(query: HotelQuery, raw: HiltonPriceResult, criteria
             paymentCoverage[payment].detail = `Partial coverage: ${unattempted} distance-selected hotel${unattempted === 1 ? ' was' : 's were'} not attempted because the scan stopped for ${raw.scan.attempts.stopReason}. ${paymentCoverage[payment].detail ?? ''}`.trim();
     return { query, criteria:retainedCriteria(criteria), resolvedDestination: raw.resolvedDestination ?? undefined, capturedAt: new Date(raw.observedAt).toISOString(), hotels, cached,
         notes: [
-            { code: 'hilton-room-coverage', detail: 'Room choices are not exhaustive; one quoted native room selection was retained per attempted rate strategy.' },
+            { code: 'hilton-room-coverage', detail: 'Every rate of every read fit room type is listed. Only the cheapest rate per strategy per hotel has a payment-verified total; every other rate is as listed in Hilton\'s room list (taxes per listed fields; none are listed), never a verified total.' },
             { code: 'price-volatility', detail: 'Prices may change before booking.' },
             ...raw.scan.attempts.stopReason === 'session-lost' ? [{ code: 'hilton-session-lost', detail: `The Hilton session ended mid-search after ${raw.scan.attempts.attempted} attempted hotel${raw.scan.attempts.attempted === 1 ? '' : 's'}. Cash and points prices verified before that point are kept; no cash, points or member prices are claimed after that point (${unattempted} remaining hotel${unattempted === 1 ? '' : 's'} not attempted). You may repeat the search as a new request.` }] : [],
         ],
@@ -130,7 +161,8 @@ export function validateHiltonEvidence(evidence: HotelPriceEvidence, query: Hote
         throw new HotelError('SITE_CHANGED', 'hotel-capture-counts');
     for (const hotel of evidence.hotels)
         for (const offer of hotel.offers) {
-            if (offer.providerEvidence || offer.scope.unit !== 'all_rooms_stay')
+            // Only an as-listed rate may lack the stay scope; a verified total always covers the stay.
+            if (!validHiltonOfferEvidence(offer) || offer.rateEvidence?.totals !== 'as-listed' && offer.scope.unit !== 'all_rooms_stay')
                 throw new HotelError('SITE_CHANGED', 'normalized-offer');
         }
 }

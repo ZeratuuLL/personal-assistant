@@ -3,7 +3,7 @@ import { HotelError } from './errors.js';
 import { hotelProvider } from './providers/index.js';
 import { validateCommonResult } from './result.js';
 import { budgetUnverifiedLine, renderOffers } from './offers.js';
-import { offerEvidenceHooks } from './provider-definitions.js';
+import { offerEvidenceHooks,type OfferEvidenceHook } from './provider-definitions.js';
 import { occupancyLabel, validateCriteria, validateQuery } from './request.js';
 import type { HotelOption, HotelQuery, HotelResult, ScanCoverage, SearchCriteria } from './types.js';
 import { distanceScanSummary,scanBudgetUnverified } from './distance-scan.js';
@@ -27,6 +27,7 @@ export function hotelJSON(result: HotelResult, filters: {
     brand?: string;
     limit?: number;
     roomLimit?: number;
+    allRates?: boolean;
 } = {}) {
     const hotels = projectedHotels(result, filters);
     return { ...result, totalHotelsReturned: result.hotels.length, hotels, partialFailures: result.hotels.filter(hotel => hotel.roomsError).map(hotel => ({ code: hotel.code, name: hotel.name, error: hotel.roomsError, paymentCoverage: hotel.paymentCoverage })) };
@@ -36,6 +37,8 @@ export function renderHotels(result: HotelResult, filters: {
     brand?: string;
     limit?: number;
     roomLimit?: number;
+    /** List every eligible rate, grouped by room type, instead of the default summary. */
+    allRates?: boolean;
 }): string {
     const rows = projectedHotels(result, filters);
     const lines = [
@@ -48,7 +51,17 @@ export function renderHotels(result: HotelResult, filters: {
     lines.push('Payments: ' + Object.entries(result.paymentCoverage).map(([kind, coverage]) => `${kind} ${coverage.status}${coverage.detail ? ' (' + coverage.detail + ')' : ''}`).join('; '));
     for (const hotel of rows) {
         lines.push(`\n${hotelName(hotel)} (${hotel.code}) | ${hotelQuoteCapture(hotel,result.cached)}`);
-        lines.push(...renderOffers(hotel.offers, '  ',offerEvidenceHooks[result.query.source].present));
+        if (filters.allRates)
+            for (const code of [...new Set(hotel.offers.map(offer => offer.rooms[0]?.code ?? ''))]) {
+                const group = hotel.offers.filter(offer => (offer.rooms[0]?.code ?? '') === code);
+                lines.push(`  ${group[0]!.rooms[0]?.name ?? group[0]!.productLabel}: ${group.length} rate(s)`);
+                lines.push(...renderOffers(group, '    ',offerEvidenceHooks[result.query.source].present));
+            }
+        else {
+            lines.push(...renderOffers(hotel.offers, '  ',offerEvidenceHooks[result.query.source].present));
+            if ((offerEvidenceHooks[result.query.source] as OfferEvidenceHook).summary && hotel.totalOffersReturned > hotel.offers.length)
+                lines.push(`  ${hotel.totalOffersReturned - hotel.offers.length} more rate(s) across ${hotel.totalRoomTypesReturned} room type(s); --all-rates lists every room type and rate.`);
+        }
         // Per-hotel coverage, including strategy gaps behind an overall available payment.
         const own = Object.entries(hotel.paymentCoverage).filter(([, coverage]) => coverage.status !== 'not-requested' && (coverage.status !== 'available' || coverage.detail));
         if (own.length)

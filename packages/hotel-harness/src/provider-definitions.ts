@@ -3,9 +3,12 @@ import { hotelCapabilities, hotelSourceCatalog, loyaltyPrograms, type HotelCapab
 export type { HotelCapabilities, HotelSource } from './sources.js';
 import type { HotelOffer } from './types.js';
 import { presentMarriottOfferEvidence,validMarriottOfferEvidence } from './providers/marriott/offer-evidence.js';
+import { hiltonOfferEvidence } from './providers/hilton/offer-evidence.js';
 
 export interface OfferEvidencePresentation {hotelLocalDeadline:boolean;pointsSuffix?:string;lines:string[]}
-export interface OfferEvidenceHook {valid(offer:HotelOffer):boolean;present(offer:HotelOffer):OfferEvidencePresentation}
+export interface OfferEvidenceHook {valid(offer:HotelOffer):boolean;present(offer:HotelOffer):OfferEvidencePresentation;
+    /** Optional default-summary projection of one hotel's ranked eligible offers (all rates stay in the result). */
+    summary?(offers:HotelOffer[]):HotelOffer[]}
 const noProviderEvidence:OfferEvidenceHook={valid:offer=>offer.providerEvidence===undefined,present:()=>({hotelLocalDeadline:false,lines:[]})};
 
 interface HotelProviderDefinitionShape {
@@ -33,7 +36,7 @@ export const hotelProviderDefinitions = {
         loyaltyProgram: loyaltyPrograms.hilton,
         capabilities: hotelCapabilities.hilton,
         distanceScan: distanceScanPolicies.hilton,
-        offerEvidence:noProviderEvidence,
+        offerEvidence:hiltonOfferEvidence,
     }),
     marriott: defineProvider({
         ...hotelSourceCatalog.marriott,
