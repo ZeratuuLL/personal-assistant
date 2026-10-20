@@ -462,7 +462,7 @@ test('2.10.1 a never-settling injection: observations stay inconclusive without 
 test('2.10.1 optional attachment after create, navigate and adopt: a completed lifecycle transition returns without a document, never effect-unknown', async t => {
     let holding = false;
     const first = gate(); let current = first;
-    const {f, client, reference, tabId} = await observedIhg(t, {syncCommit: true, delay: script => holding && isPin(script) ? current.wait() : undefined});
+    const {client, reference, tabId} = await observedIhg(t, {syncCommit: true, delay: script => holding && isPin(script) ? current.wait() : undefined});
     holding = true;
     const created = await client.call(reference, 'tab.create', {route: 'ihg.home', href: ihgHome, intentId: randomHex()}, {timeoutMs: 1500});
     assert.deepEqual([created.ready, created.route, created.document, created.owned], ['complete', 'ihg.home', null, true], 'create: the authoritative tab result');

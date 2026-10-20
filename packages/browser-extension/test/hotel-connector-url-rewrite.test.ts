@@ -325,7 +325,7 @@ test('live regression: a Marriott results shell rewrite that adds a fragment and
 });
 
 test('B4 composed: a visible pending navigation is refused; a hidden foreign destination cannot carry an injection across', async t => {
-    const {chrome, client, open} = await runtimeFixture(t);
+    const {chrome, open} = await runtimeFixture(t);
     const visible = await open('hilton', 'hilton.rooms', rooms);
     chrome.navigatePending(visible.tabId, set(rooms, 'ctyhocn', 'TPADTHF'));
     await assert.rejects(visible.probe(), {code: 'document-changed'});

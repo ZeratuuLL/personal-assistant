@@ -235,7 +235,7 @@ test('4a async captures accept reviewed same-Document presentation and bound fin
     await assert.rejects(f.execute('sdk.read', {document, operation:'ihg.account', salt}), (e: any) => e.code === 'oversized');
 });
 
-test('Ruling 1 text canonicalisation is confined to registered IHG public leaves and cannot erase incomplete cancellation evidence', async t => {
+test('Ruling 1 text canonicalisation is confined to registered IHG public leaves and cannot erase incomplete cancellation evidence', async () => {
     const {projectCapture} = await import('../src/hotel/connector/primitives/projection.js');
     const {endpoints} = await import('../src/hotel/connector/security-registry.js');
     const rule = endpoints['ihg.offers'];

@@ -62,7 +62,7 @@ async function setup({contexts = true} = {}) {
     const owned = () => [...chrome.tabs.keys()].filter(id => id !== unrelated);
     // A human navigates the late tab elsewhere (not through the lifecycle); resolves at commit.
     const navigateAway = (url: string) => new Promise<void>(resolve => {
-        chrome.onPage((id, committed) => { if (committed === url) resolve(); });
+        chrome.onPage((_id, committed) => { if (committed === url) resolve(); });
         void update(owned()[0], {url});
     });
     // Barrier: the staging navigation of the owned tab has committed (its extension document exists).
