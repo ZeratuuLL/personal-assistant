@@ -72,13 +72,13 @@ export function cardsFrom(rows: Row[]): DomCard[] {
     return cards;
 }
 
-export interface ResultsView {range: ResultsRange | null | 'ambiguous'; cards: DomCard[]; total: number}
+export interface ResultsView {range: ResultsRange | null | 'ambiguous'; cards: DomCard[]}
 /** Two dom.read calls: the summary texts and the rendered cards with their name and rate-link rows. */
 export async function readResultsView(b: MarriottBrowser, document: DocumentHandle): Promise<ResultsView> {
     const summary = await b.call('dom.read', {document, selector: summarySelector, fields: ['text'], limit: 200, maxTextPerRow: 160});
     const rows = await b.call('dom.read', {document, selector: cardRowsSelector, fields: ['text', 'attributes', 'tag'], attributeNames: ['data-testid', 'class', 'href', 'aria-label'], limit: 200, maxTextPerRow: 400});
     const cards = cardsFrom(rows.rows);
-    return {range: rangeFrom(summary.rows), cards, total: cards.length};
+    return {range: rangeFrom(summary.rows), cards};
 }
 /** Readiness: one results range and at least one rendered card with a cash link (no fixed hint probes). */
 export interface Readiness {range: boolean; cash: number; cards: number; ready: boolean; expected: number | null; from: number | null}

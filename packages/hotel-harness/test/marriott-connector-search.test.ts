@@ -499,20 +499,9 @@ test('Marriott text output: by default the cheapest offer per payment and the li
     assert.match(full, /\n  Room type: Room type 2, 1 King \(4 rates\)\n    Room type 2, 1 King \| cash \| USD 579\.00/);
     assert.match(full, /\n  Public nightly-from cash \| cash \| USD 401\.00 per room\/night/);
 });
-// Live 2026-10-20 run (Tampa, 20 hotels): after six hotels the rates links of hotels 7 and 8 served Marriott's edge
-// "Access Denied" page on availabilityCalendar.mi; the run reported them as an unread page and stopped on a
-// repeated failure ("site-changed"). The first such page now stops every further detail request as access-denied.
-test('live 2026-10-20: an "Access Denied" rates link stops all further hotel details as access-denied', async t => {
-    const second: Hotel = {name: 'Courtyard Miami Downtown', code: 'MIACY', amount: 199, miles: 2};
-    const denied = site([jw, second], href => href.includes('/search/availabilityCalendar.mi') ? {html: '<html><head><title>Access Denied</title></head><body><h1>Access Denied</h1><p>Reference #18.abc</p></body></html>'} : null);
-    const {f, result} = await run(t, denied, cash);
-    validateHotelResult(result, cash);
-    assert.equal(result.scan.attempts.stopReason, 'access-denied');
-    assert.equal(result.scan.attempts.attempted, 1);
-    assert.equal(f.site.calls.filter(call => call.method === 'tab.create' && (call.params as {href?: string}).href?.includes('availabilityCalendar')).length, 1);
-    assert.match(result.hotels.find(hotel => hotel.name === jw.name)!.paymentCoverage.cash.detail!, /Access Denied/);
-});
-test('Access Denied is reported clearly: the hotel it hit, that Marriott blocked further pages, try again later; nothing is retried', async t => {
+// Live 2026-10-20 run: after six hotels Marriott served its edge Access Denied page. The first such
+// page now stops every further detail request, retains the catalog prices, and explains the stop.
+test('live 2026-10-20: Access Denied stops details once and is reported clearly', async t => {
     const second: Hotel = {name: 'Courtyard Miami Downtown', code: 'MIACY', amount: 199, miles: 2};
     const page = '<html><head><title>Access Denied</title></head><body><h1>Access Denied</h1><p>Reference #18.abc</p></body></html>';
     const denied = site([jw, second], href => href.includes('/search/availabilityCalendar.mi') ? {html: page} : null);
@@ -520,6 +509,10 @@ test('Access Denied is reported clearly: the hotel it hit, that Marriott blocked
     let result;
     try { result = await searchMarriottThroughConnector(op, cash, {}, {timing: fastTiming, notice: line => lines.push(line)}); }
     finally { await op.close(); }
+    validateHotelResult(result, cash);
+    assert.equal(result.scan.attempts.stopReason, 'access-denied');
+    assert.equal(result.scan.attempts.attempted, 1);
+    assert.match(result.hotels.find(hotel => hotel.name === jw.name)!.paymentCoverage.cash.detail!, /Access Denied/);
     const note = result.notes.find(value => value.code === 'marriott-access-denied');
     assert.match(note!.detail, /^Marriott blocked further pages \("Access Denied"\) at hotel 1 of 2 \(JW Marriott Miami\); the remaining 1 hotel\(s\) were not opened .*nothing was retried\. Try again later\.$/);
     assert.deepEqual(lines, ['Marriott blocked further pages ("Access Denied") at hotel 1 of 2 (JW Marriott Miami); the remaining hotels were not opened. Try again later.']);

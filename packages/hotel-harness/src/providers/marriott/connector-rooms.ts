@@ -739,9 +739,8 @@ const pointsOffer = (slide: V2Slide) => {
 /** Each points room's `match` against the cash cards read for the same hotel (by room name). */
 export function matchPointsRooms(rates: MarriottRatesPart | undefined, points: MarriottRoomPointsPart | undefined): void {
     if (!points) return;
-    const key = (name: string) => name.normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();
-    const cash = new Set([rates?.room, ...rates?.rooms ?? []].flatMap(room => room?.name ? [key(room.name)] : []));
-    for (const room of [points.room, ...points.rooms ?? []]) if (room) room.match = cash.has(key(room.name)) ? 'cash-room' : 'other-room';
+    const cash = new Set([rates?.room, ...rates?.rooms ?? []].flatMap(room => room?.name ? [normalizeText(room.name)] : []));
+    for (const room of [points.room, ...points.rooms ?? []]) if (room) room.match = cash.has(normalizeText(room.name)) ? 'cash-room' : 'other-room';
 }
 /** The points step on the reached room page (its own page step, more while cards remain and
  * `deadline` allows): the site's own mode switch (connector-room-modes.ts) unless the page already

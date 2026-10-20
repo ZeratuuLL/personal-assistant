@@ -33,10 +33,11 @@ test('an empty destination echo is reported as present and empty, never its valu
     const shape = marriottTraceRecords().find(r => r.step === 'shape')!.shape!;
     assert.match(shape, / echo-dest 1 dest-empty true echo-dates 1 echo-guests 1$/);
 });
-test('a ready page 1 records no shape', async t => {
+test('a ready page 1 records no diagnostic shape or page view', async t => {
     const page = await read(t, resultsPage([{name: 'JW Marriott Miami', code: 'MIAJW', amount: 401, miles: 1}]));
     assert.equal(page.status, 'ready');
     assert.equal(marriottTraceRecords().some(r => r.step === 'shape'), false);
+    assert.equal(marriottTraceRecords().some(r => r.step === 'page-view'), false);
 });
 test('live 2026-10-19: a not-ready page 1 leaves one compact page-view record read through dom.read', async t => {
     const html = '<title>Hotels Near Miami</title><main><h1>Find Your Hotel</h1><h2 data-testid="results-header">1 - 20 of 75 Results</h2><div class="property-card-container" data-testid="property-card-1">Card</div><div role="alert">We are unable to process your request</div><input type="password" value="pw-marker"></main>';
@@ -48,11 +49,6 @@ test('live 2026-10-19: a not-ready page 1 leaves one compact page-view record re
     assert.match(view, /^title="Hotels Near Miami" h\(2\)=\[Find Your Hotel \| 1 - 20 of 75 Results\] cards=1 results=\[1 - 20 of 75 Results\] alerts=\[We are unable to process your request\] testids\(2\)=\[results-header,property-card-1\]$/);
     assert.ok(!view.includes('pw-marker'));
     assert.match(marriottTraceLines()[0]!, /page-view title="Hotels Near Miami"/);
-});
-test('a ready page 1 records no page-view', async t => {
-    const page = await read(t, resultsPage([{name: 'JW Marriott Miami', code: 'MIAJW', amount: 401, miles: 1}]));
-    assert.equal(page.status, 'ready');
-    assert.equal(marriottTraceRecords().some(r => r.step === 'page-view'), false);
 });
 test('live 2026-10-19: a page 1 whose shell wait fails still leaves one page-view record of the tab\'s current document', async t => {
     resetMarriottTrace();

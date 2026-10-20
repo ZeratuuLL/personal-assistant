@@ -61,7 +61,7 @@ class MarriottSearchRun {
     private get stage(): Stage { return this.stageValue; }
     /** Each stage entry is traced (value-free) so a stall names where it was. */
     private set stage(stage: Stage) { this.stageValue = stage; traceMarriott({step: 'stage', name: stage}); }
-    constructor(private readonly b: MarriottBrowser, private readonly request: MarriottPublicPriceRequest, private readonly detailTabs = marriottDetailTabs, private readonly extras: RunExtras = {}) {}
+    constructor(private readonly b: MarriottBrowser, private readonly request: MarriottPublicPriceRequest, private readonly extras: RunExtras = {}) {}
     private get q(): MarriottPublicQuery { return this.request.query; }
     /** The home form is acted on (complete); a results document is only read. */
     private open(route: 'marriott.search' | 'marriott.home', href: string, until: number) {
@@ -102,7 +102,7 @@ class MarriottSearchRun {
                         this.stage = 'default-settle';
                         let state = await this.b.ready(home.tab, Math.min(deadline, Date.now() + t.navigationMs), home.document, resultsRead);
                         if (state.route !== 'marriott.search') throw new Failure('site-changed');
-                        if (!await this.requested(state.document!, selected.label)) {
+                        if (!await requestedStay(this.b, state.document!, this.q, selected.label)) {
                             this.stage = 'requested-navigation';
                             const observed = await this.b.call('url.observe', {document: state.document!, source: 'current-document'});
                             const transformed = await this.b.call('url.transform', {document: state.document!, url: observed.url, recipe: 'marriott.requested-stay', input: {destination: selected.label, checkIn: this.q.checkIn, checkOut: this.q.checkOut, adults: this.q.adults}});
@@ -152,7 +152,6 @@ class MarriottSearchRun {
         if (opened.state.route !== 'marriott.search' || !await settledRequestedStay(this.b, opened.document, this.q, this.q.destination, until)) throw new Failure('site-changed');
         return opened;
     }
-    private requested(document: DocumentHandle, label: string): Promise<boolean> { return requestedStay(this.b, document, this.q, label); }
     private async select(document: DocumentHandle, deadline: number): Promise<{outcome: 'verified'; label: string} | {outcome: 'ambiguous' | 'unverified'; choices: string[]} | {outcome: 'site-changed'}> {
         const inputs = await this.b.rows({document, authority: 'marriott.destination', selectors: ['input'], fields: ['node']});
         if (inputs.length !== 1) return {outcome: 'site-changed'};
@@ -209,7 +208,7 @@ class MarriottSearchRun {
             // The next detail in a new operation when this one's command records near the ceiling.
             if (this.extras.rotation && (this.b.op.commands ?? 0) + marriottHotelCommandReserve >= marriottCommandBudget.ceiling && !await this.rotate()) break;
             const wave: number[] = [];
-            while (wave.length < this.detailTabs && index < page.properties.length) {
+            while (wave.length < marriottDetailTabs && index < page.properties.length) {
                 const property = page.properties[index]!, detail = result.details[index]!;
                 if (property.amount === null) {
                     detail.rates = unverifiedMarriottRates('catalog-price-missing');
@@ -369,10 +368,9 @@ class MarriottSearchRun {
     }
 }
 
-/** `detailTabs`: concurrent property details (default `marriottDetailTabs`). `rotation`: continue the
- * details in new operations near the command ceiling (without it the detail stops there,
+/** `rotation`: continue the details in new operations near the command ceiling (without it the detail stops there,
  * `result-budget`). `notice`: one-line progress notices (default stderr). */
-export interface MarriottConnectorOptions {timing?: MarriottTiming; detailTabs?: number; rotation?: MarriottRotation; notice?: (line: string) => void}
+export interface MarriottConnectorOptions {timing?: MarriottTiming; rotation?: MarriottRotation; notice?: (line: string) => void}
 function priceRequest(query: HotelQuery, criteria: SearchCriteria, action: MarriottPublicPriceRequest['action']): MarriottPublicPriceRequest {
     return {source: 'marriott', profile: query.profile, action, query: {destination: query.destination, checkIn: query.checkIn, checkOut: query.checkOut, adults: query.occupancy[0]!.adults}, maxDistanceKm: criteria.maxDistanceKm ?? defaultMarriottMaxDistanceKm, name: criteria.name ?? null, brand: criteria.brand ?? null, rates: true, ...(query.payments.includes('points') ? {roomPoints: true as const} : {})};
 }
@@ -389,16 +387,16 @@ export async function readMarriottConnectorPrices(op: LocalHotelOperation, query
     b.traced = true;
     if (timing.pageGapMs) b.pacer = new MarriottPacer(timing.pageGapMs);
     const extras: RunExtras = {rotation: options.rotation, notice: options.notice};
-    let request = priceRequest(query, criteria, 'search-public-prices-direct-v1'), attempt = await new MarriottSearchRun(b, request, options.detailTabs, extras).run();
+    let request = priceRequest(query, criteria, 'search-public-prices-direct-v1'), attempt = await new MarriottSearchRun(b, request, extras).run();
     let directRetry: string | undefined, directShell: Attempt | undefined;
     if (attempt.result.status !== 'ready' && attempt.staticShell) {
-        attempt = await new MarriottSearchRun(b, request, options.detailTabs, extras).run();
+        attempt = await new MarriottSearchRun(b, request, extras).run();
         directRetry = attempt.result.status === 'ready' ? 'ready' : attempt.staticShell ? 'static-shell' : attempt.result.status;
     }
     if (directRetry === 'static-shell') {
         directShell = attempt;
         request = priceRequest(query, criteria, 'search-public-prices-v1');
-        attempt = await new MarriottSearchRun(b, request, options.detailTabs, extras).run();
+        attempt = await new MarriottSearchRun(b, request, extras).run();
     }
     const response = attempt.result;
     if (response.status !== 'ready') {
@@ -440,8 +438,8 @@ export async function searchMarriottThroughConnector(operation: LocalHotelOperat
     let provedBefore = '';
     const policy = new HotelRecoveryPolicy(operation, driver, options.credentials, options.invocation);
     // A rotated search's final proof runs in the operation that replaced the original (the policy follows it).
-    const follow = (policy as unknown as {follow?: (next: LocalHotelOperation) => void}).follow?.bind(policy), reopen = options.reopen;
-    const rotation: MarriottRotation | undefined = reopen && follow ? {reopen: async () => { const next = await reopen(); follow(next); return next; }} : undefined;
+    const reopen = options.reopen;
+    const rotation: MarriottRotation | undefined = reopen ? {reopen: async () => { const next = await reopen(); policy.follow(next); return next; }} : undefined;
     const evidence = await policy.run(async op => {
         provedBefore = new Date().toISOString();
         return readMarriottConnectorPrices(op, query, criteria, {...options, rotation});

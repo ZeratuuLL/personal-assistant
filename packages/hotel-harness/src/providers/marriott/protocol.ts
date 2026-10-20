@@ -32,8 +32,8 @@ export interface MarriottPublicPriceRequest {
 // stable text; `expand-unverified` may carry its unchanged or unstable text.
 export const marriottRoomStepReasons = ['header-mismatch', 'controls-unverified', 'points-mode-active', 'tax-toggle-unverified', 'room-missing', 'room-replaced', 'expand-unverified', 'rates-unparsed'] as const;
 // `access-denied`: the card's rates link served Marriott's edge "Access Denied" page (live 2026-10-20).
-export const marriottRateReasons = ['cash-not-ready', 'catalog-price-missing', 'result-budget', 'link-not-found', 'link-ambiguous', 'context-changed', 'navigation-unverified', 'no-navigation', 'foreign-landing', 'sign-in-landing', 'landing-unverified', 'access-denied', 'reader-pending', ...marriottRoomStepReasons] as const;
-export const marriottRateLandingPaths = ['availability-calendar', 'reservation', 'property', 'search-results', 'search', 'sign-in', 'other'] as const;
+export const marriottRateReasons = ['cash-not-ready', 'catalog-price-missing', 'result-budget', 'link-not-found', 'context-changed', 'navigation-unverified', 'foreign-landing', 'sign-in-landing', 'landing-unverified', 'access-denied', 'reader-pending', ...marriottRoomStepReasons] as const;
+export const marriottRateLandingPaths = ['availability-calendar', 'reservation', 'search-results', 'sign-in', 'other'] as const;
 // Raw public text of the one room card selected before the click; `name` only when that
 // card held a single room heading unique on the page, otherwise null and no name is
 // claimed. `change` compares the card's own text after the click with before it and is
@@ -66,7 +66,7 @@ export const unverifiedMarriottRates = (reason: typeof marriottRateReasons[numbe
 // with its own unique heading: the proven cash room when present (`cash-room`), otherwise
 // the first named reward room (`other-room`, never the cash room's name). A checked
 // points box proves the control mode only; rows stay unparsed evidence, never a price.
-export const marriottRoomPointsReasons = ['cash-not-ready', 'result-budget', 'rates-not-reached', 'header-mismatch', 'points-control-unverified', 'points-actuation-unverified', 'points-mode-unverified', 'landing-unverified', 'foreign-landing', 'room-missing', 'room-replaced', 'expand-unverified', 'context-changed', 'timeout', 'points-unparsed'] as const;
+export const marriottRoomPointsReasons = ['cash-not-ready', 'result-budget', 'rates-not-reached', 'header-mismatch', 'points-control-unverified', 'points-actuation-unverified', 'points-mode-unverified', 'foreign-landing', 'room-missing', 'expand-unverified', 'context-changed', 'timeout', 'points-unparsed'] as const;
 // Cash room-step outcomes that verified the room page header and taxes first.
 export const marriottRoomPageReasons = ['rates-unparsed', 'expand-unverified', 'room-missing', 'room-replaced'] as const;
 export interface MarriottRoomPointsEvidence {
@@ -143,7 +143,7 @@ export function validMarriottRatesPart(v: unknown): v is MarriottRatesPart {
         }).pathClass === 'sign-in';
     return landing === null;
 }
-export const marriottCardFailures = ['name-missing', 'name-ambiguous', 'rate-ambiguous', 'private-context', 'ancestor-limit', 'invalid-rate'] as const;
+export const marriottCardFailures = ['name-missing', 'name-ambiguous', 'rate-ambiguous', 'invalid-rate'] as const;
 export interface MarriottPublicProperty {
     name: string;
     amount: number | null;
