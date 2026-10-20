@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {performance} from 'node:perf_hooks';
-import {errorCodes, handleKinds, pageChecks, refusalDiagnostic, submissionStages, type Method} from '../../../browser-extension/src/hotel/connector/contract.js';
+import {budgetStages, errorCodes, handleKinds, pageChecks, refusalDiagnostic, submissionStages, type Method} from '../../../browser-extension/src/hotel/connector/contract.js';
 import {authorities, endpoints, factValues, probeFacts, registeredFactIds, routeClasses, sdkOperations, structuredAttributes} from '../../../browser-extension/src/hotel/connector/security-registry.js';
 import {urlComparisonRecipes, urlNavigationRecipes, urlObserveSources, urlRefusalClasses, urlTransformRecipes} from '../../../browser-extension/src/hotel/connector/url-policy.js';
 import {profilesRoot} from '../session.js';
@@ -47,9 +47,11 @@ const enums: Record<string, Set<string>> = {
     pageCheck: set(pageChecks),
     routeBefore: set(['none'], names(routeClasses)),
     routeAfter: set(['none'], names(routeClasses)),
+    budgetStage: set(budgetStages),
 };
 /** Keys whose integer value is a count, bound or duration (never a price or identifier). */
-const counts = new Set(['visitedNodes', 'keysAddedCount', 'keysRemovedCount', 'durationMs', 'admissionMs', 'maxNodes', 'maxRows', 'maxBytes', 'maxBodyBytes', 'pollMs', 'waitMs']);
+const counts = new Set(['visitedNodes', 'keysAddedCount', 'keysRemovedCount', 'durationMs', 'admissionMs', 'maxNodes', 'maxRows', 'maxBytes', 'maxBodyBytes', 'pollMs', 'waitMs',
+    'budgetPublicKiB', 'budgetPrivateKiB', 'budgetCaptureKiB', 'budgetRequestKiB', 'budgetLimitKiB']);
 /** Nested objects the extractor descends into (each again allowlist-only). */
 const nested = new Set(['observation', 'before', 'after', 'channel', 'observe']);
 /** Array element enums (closed sets) logged as members. */

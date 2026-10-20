@@ -182,12 +182,38 @@ test('G8 streamed fetch body immediately below, at and above cap cancels without
     }
 });
 
-test('G2 IHG public total projection enforces availability, reward and confidential rate predicates', async () => {
-    for (const change of [{}, {isRewardNight: true}, {areAmountsConfidential: true}]) {
-        const raw = {hotels: [{ratePlanDefinitions: [{code: 'R', ...change}], rateDetails: {offers: [{ratePlanCode: 'R', availableStatus: 'AVAILABLE', totalRate: {amountAfterTax: 120}}]}}]};
+test('G2 IHG public total projection exposes totals the harness now judges; confidential-amount plans stay hidden', async () => {
+    // Previously hidden: unavailable offers, unresolved plans, Reward Night plans and offers carrying rewardNights.
+    const cases: [string, Record<string, unknown>, Record<string, unknown>, boolean][] = [
+        ['plain', {}, {}, true], ['reward-plan', {isRewardNight: true}, {}, true], ['unavailable', {}, {availableStatus: 'UNAVAILABLE'}, true],
+        ['unresolved', {code: 'OTHER'}, {}, true], ['reward-nights', {}, {rewardNights: {pointsOnly: {totalPoints: 1}}}, true], ['confidential', {areAmountsConfidential: true}, {}, false],
+    ];
+    for (const [name, plan, offer, exposed] of cases) {
+        const raw = {hotels: [{ratePlanDefinitions: [{code: 'R', ...plan}], rateDetails: {offers: [{ratePlanCode: 'R', availableStatus: 'AVAILABLE', totalRate: {amountAfterTax: 120}, ...offer}]}}]};
         const result = await projectCapture({value: raw, facts: [], complete: true, limit: null, capturedAt: Date.now(), bytes: 200}, {source: 'ihg.offers', projection: endpoints['ihg.offers'].projection, identities: [], facts: []}, salt, opaqueHandle('private-result'));
-        assert.equal(result.observation.public.some(cell => cell.path.includes('amountAfterTax')), Object.keys(change).length === 0);
+        assert.equal(result.observation.public.some(cell => cell.path.includes('amountAfterTax')), exposed, name);
     }
+});
+
+test('IHG offers options and fieldset come from the registered allowlist; the fieldset moves to the query', async t => {
+    const f = primitiveFixture({href: 'https://www.ihg.com/hotels/us/en/reservation', provider: 'ihg', html: '', extended: true}); t.after(f.close); const document = await f.pin();
+    f.win.eval(`window.APIGEE_ENDPOINT='https://apis.ihg.com/'; window.APIGEE_APIKEY_VALUE='private-api-key'; window.IHG_Page={Data:{brand:'ihg',language:'en',country:'us',locale:'en_US'}};`);
+    const sent: {url: URL; body: any}[] = [];
+    f.win.fetch = async (url, init) => { sent.push({url: new URL(String(url)), body: JSON.parse(String(init?.body))}); return new Response('{}', {headers: {'content-type': 'application/json'}}); };
+    const read = (input: unknown) => f.execute('fetch.read', {document, endpoint: 'ihg.offers', input, salt, maxBodyBytes: 2 * 1024 * 1024});
+    const minimal = {...ihgOfferInput, options: {disabilityMode: 'ACCESSIBLE_AND_NON_ACCESSIBLE', includeTaxDetails: true, includePackageDetails: false}, fieldset: ['rateDetails.policies', 'rateDetails']};
+    await read(minimal);
+    assert.equal(sent[0]!.url.searchParams.get('fieldset'), 'rateDetails,rateDetails.policies');
+    assert.equal(sent[0]!.url.pathname, '/availability/v3/hotels/offers'); assert.equal(sent[0]!.url.origin, 'https://apis.ihg.com');
+    assert.deepEqual(sent[0]!.body.options, minimal.options); assert.equal(Object.hasOwn(sent[0]!.body, 'fieldset'), false);
+    // Without a choice the registered default is unchanged; an empty choice sends no fieldset.
+    await read(ihgOfferInput);
+    assert.equal(sent[1]!.url.searchParams.get('fieldset'), 'rateDetails,rateDetails.policies,rateDetails.bonusRates,rateDetails.upsells,alternatePayments');
+    await read({...ihgOfferInput, fieldset: []}); assert.equal(sent[2]!.url.searchParams.has('fieldset'), false);
+    // Outside the allowlist: refused before any request.
+    for (const input of [{...ihgOfferInput, fieldset: ['rateDetails', 'loyalty']}, {...ihgOfferInput, fieldset: 'rateDetails'}, {...ihgOfferInput, options: {...ihgOfferInput.options, includeTaxDetails: 'yes'}},
+        {...ihgOfferInput, options: {...ihgOfferInput.options, includeMemberDetails: true}}, {...ihgOfferInput, options: {...ihgOfferInput.options, disabilityMode: 'ACCESSIBLE'}}]) await rejectsCode(read(input), 'invalid-input');
+    assert.equal(sent.length, 3);
 });
 
 test('G8 IHG 4 MiB requires capability and retained private results count toward operation buffer', async t => {
@@ -195,7 +221,8 @@ test('G8 IHG 4 MiB requires capability and retained private results count toward
     await rejectsCode(f.execute('fetch.read', {document, endpoint: 'ihg.offers', input: ihgOfferInput, salt, maxBodyBytes: bounds.ihgOffersMaxBytes}), 'update-required');
     const g = primitiveFixture({href: 'https://www.marriott.com/', html: ''}); t.after(g.close); const gd = await g.pin();
     g.win.fetch = async () => new Response(JSON.stringify({authenticated: true, data: {consumerID: 'private-member'}, padding: 'x'.repeat(50000)}), {headers: {'content-type': 'application/json'}});
-    await g.execute('fetch.read', {document: gd, endpoint: 'marriott.session', input: {}, salt}); assert.ok(g.bytes > 50000);
+    // The retained private result (its observation) counts; a raw body no later command reads is not kept.
+    await g.execute('fetch.read', {document: gd, endpoint: 'marriott.session', input: {}, salt}); assert.ok(g.bytes > 0 && g.bytes < 50000);
     g.context.retainPrivateBytes = () => { throw new (class extends Error {readonly code = 'buffer-exhausted';})('buffer-exhausted'); };
     await assert.rejects(g.execute('fetch.read', {document: gd, endpoint: 'marriott.session', input: {}, salt}));
 });
@@ -316,13 +343,15 @@ test('G2 fixed fetch metadata preserves omit, private source-to-sink and GraphQL
     assert.ok(value.identities.every((v: any) => v.shape === 'valid')); assert.ok(value.facts.some((v: any) => v.id === 'guest.request-response-equal' && v.value === 'equal')); assert.doesNotMatch(JSON.stringify(value), /123456789/);
 });
 
-test('G8 accepted 4 MiB IHG response does not authorize oversized projection or cumulative buffering', async t => {
+test('G8 accepted 4 MiB IHG response does not authorize oversized projection; its raw body is not retained', async t => {
     const f = primitiveFixture({href: 'https://www.ihg.com/hotels/us/en/reservation', provider: 'ihg', html: '', extended: true}); t.after(f.close); const document = await f.pin();
     f.win.eval(`window.APIGEE_ENDPOINT='https://apis.ihg.com/'; window.APIGEE_APIKEY_VALUE='private-api-key'; window.IHG_Page={Data:{brand:'ihg',language:'en',country:'us',locale:'en_US'}};`);
     const base = JSON.stringify({padding: ''}); let calls = 0;
     f.win.fetch = async () => { calls++; return new Response(JSON.stringify({padding: ' '.repeat(bounds.ihgOffersMaxBytes - Buffer.byteLength(base))}), {headers: {'content-type': 'application/json'}}); };
     const value = await f.execute('fetch.read', {document, endpoint: 'ihg.offers', input: ihgOfferInput, salt, maxBodyBytes: bounds.ihgOffersMaxBytes}); assert.equal(value.complete, true);
-    await rejectsCode(f.execute('fetch.read', {document, endpoint: 'ihg.offers', input: ihgOfferInput, salt, maxBodyBytes: bounds.ihgOffersMaxBytes}), 'buffer-exhausted'); assert.equal(calls, 1);
+    // Only the observation stays charged (no consumer reads an offers body again): a second 4 MiB read dispatches.
+    assert.ok(f.bytes < 1024 * 1024);
+    assert.equal((await f.execute('fetch.read', {document, endpoint: 'ihg.offers', input: ihgOfferInput, salt, maxBodyBytes: bounds.ihgOffersMaxBytes})).complete, true); assert.equal(calls, 2);
     const raw = {hotels: Array.from({length: 8000}, () => ({hotelMnemonic: 'MIAAA'}))};
     const overflow = {publicPaths: ['hotels.*.hotelMnemonic'], privatePaths: [], maxEntries: 24000, maxTextLength: 8192};
     // A small source can expand substantially when canonical/structural paths

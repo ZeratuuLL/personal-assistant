@@ -241,6 +241,7 @@ export class ComposedExecutor implements PrimitiveExecutor {
             if (!(result && deferred?.(result))) this.record(context, method, timer);
         }
     }
+    discardResult(owner: OperationOwner, resultId: string): number | undefined { return this.primitives.discardResult(owner, resultId); }
     async settle(owner: OperationOwner, deadline: number): Promise<boolean> {
         let primitives = await this.primitives.settle(owner, deadline);
         const credentials = await this.channel.settle(owner);

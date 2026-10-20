@@ -108,7 +108,7 @@ export class ConnectorTransport {
                         return;
                     }
                     const reply = await this.sessions.dispatch(owner, value);
-                    if (peer === owner && current()) send(this.sessions.outbound(reply, socket.bufferedAmount));
+                    if (peer === owner && current()) send(this.sessions.outbound(reply, socket.bufferedAmount, owner));
                 } finally { pending--; }
             })().catch(error => {
                 // Do not serialize exceptions, rejected inputs, URLs or stack traces.

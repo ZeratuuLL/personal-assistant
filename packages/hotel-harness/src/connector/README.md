@@ -168,11 +168,16 @@ adopted tab failed to navigate, clears the stale reference after acquisition and
 writes the new one on authenticated settlement. The connector remains authoritative
 across process restarts.
 
-An operation's command records are never refunded before it ends, so an IHG search rotates
-its operation after every 12 offers reads (`providers/ihg/connector-search.ts`), and once
-early for a hotel whose own offers read reported `buffer-exhausted` (retried once there).
+The connector refunds a command's bytes when it settles (only a fixed replay record stays) and
+keeps no raw offers body after projection, so a whole IHG catalog fits one operation: the planned
+rotation interval (`ihgOffersPerOperation`, `providers/ihg/connector-search.ts`) equals the
+catalog maximum and never fires. An IHG search rotates its operation only for a hotel whose own
+offers read reported `buffer-exhausted` (retried once there).
 Offers reads are sequential, each received capture is released before the next, and the harness
-requests at most 3 MiB for an offers body while the protocol still accepts a 4 MiB projected body.
+sends the minimal offers request and asks for at most 2 MiB for its body while the protocol
+still accepts a 4 MiB body. Offer eligibility (availability, plan resolution, Reward Nights as
+points) is decided by `providers/ihg/connector-offers.ts`; the connector only hides the totals
+of confidential-amount rate plans.
 At each operation boundary the driver explicitly closes the lent owned results tab, clears its
 saved anchor only after that close confirms, and `connector-run.ts` requires ordinary confirmed
 operation cleanup before opening the next operation. The replacement creates one fresh tab

@@ -39,13 +39,35 @@ export const refusalChannelSchema = s.object({originSame: s.boolean, pathSame: s
  * readiness hook, or the executeScript reply (another Chrome document, or no result). */
 export const pageChecks = ['href-guard', 'state-missing', 'state-document', 'stored-href', 'provider-ready', 'provider-after', 'inject-document', 'inject-result', 'ready-probe', 'href-probe', 'same-probe'] as const;
 export type PageCheck = typeof pageChecks[number];
-export const refusalDiagnosticSchema = s.object({refusalClass: s.optional(s.enumeration(urlRefusalClasses)), addedUnregisteredOnly: s.optional(s.boolean), registeredSame: s.optional(s.boolean), channel: s.optional(refusalChannelSchema), pageCheck: s.optional(s.enumeration(pageChecks))});
+/** Which operation-budget check refused a `buffer-exhausted` command: the command record, an
+ * executor reservation or retained private bytes, the session's capture-policy copy, the reply
+ * delivery check, or the outbound frame/socket backlog check. */
+export const budgetStages = ['command', 'private', 'capture', 'reply', 'outbound'] as const;
+const kib = s.integer(0, 1024 * 1024);
+/** Value-free byte counts of a `buffer-exhausted` refusal, in KiB rounded up: what the operation
+ * holds (public records, private captures/reservations, capture policies), what this check asked
+ * for, and the fixed limit. Never a value, path or handle. */
+const budgetFields = {budgetStage: s.enumeration(budgetStages), budgetPublicKiB: kib, budgetPrivateKiB: kib, budgetCaptureKiB: kib, budgetRequestKiB: kib, budgetLimitKiB: kib};
+const budgetKeys = Object.keys(budgetFields) as (keyof typeof budgetFields)[];
+export const refusalDiagnosticSchema = s.object({refusalClass: s.optional(s.enumeration(urlRefusalClasses)), addedUnregisteredOnly: s.optional(s.boolean), registeredSame: s.optional(s.boolean), channel: s.optional(refusalChannelSchema), pageCheck: s.optional(s.enumeration(pageChecks)),
+    budgetStage: s.optional(budgetFields.budgetStage), budgetPublicKiB: s.optional(kib), budgetPrivateKiB: s.optional(kib), budgetCaptureKiB: s.optional(kib), budgetRequestKiB: s.optional(kib), budgetLimitKiB: s.optional(kib)});
 export type RefusalDiagnostic = s.Infer<typeof refusalDiagnosticSchema>;
-/** A fresh copy of a valid, non-empty diagnostic of a `document-changed` code, else undefined.
+const kibOf = (bytes: number) => Math.min(1024 * 1024, Math.max(0, Math.ceil(bytes / 1024)));
+/** The budget diagnostic of a `buffer-exhausted` refusal (byte counts, rounded up to KiB). */
+export function budgetDiagnostic(stage: typeof budgetStages[number], bytes: {publicBytes: number; privateBytes: number; captureBytes: number}, requestBytes: number, limitBytes: number = bounds.operationBufferedBytes): RefusalDiagnostic {
+    return {budgetStage: stage, budgetPublicKiB: kibOf(bytes.publicBytes), budgetPrivateKiB: kibOf(bytes.privateBytes), budgetCaptureKiB: kibOf(bytes.captureBytes), budgetRequestKiB: kibOf(Number.isFinite(requestBytes) ? requestBytes : 0), budgetLimitKiB: kibOf(limitBytes)};
+}
+/** A fresh copy of a valid, non-empty diagnostic, else undefined: URL/page facts of a
+ * `document-changed` code, or the complete budget counts of a `buffer-exhausted` code.
  * Revalidated wherever it is created, exported or received. `addedUnregisteredOnly` true
  * implies `registeredSame` true; a contradiction is not evidence. */
 export function refusalDiagnostic(code: unknown, value: unknown): RefusalDiagnostic | undefined {
+    if (code === 'buffer-exhausted') {
+        if (!refusalDiagnosticSchema.check(value) || !Object.keys(value).every(key => (budgetKeys as string[]).includes(key)) || !budgetKeys.every(key => value[key] !== undefined)) return undefined;
+        return Object.fromEntries(budgetKeys.map(key => [key, value[key]])) as RefusalDiagnostic;
+    }
     if (code !== 'document-changed' || !refusalDiagnosticSchema.check(value)) return undefined;
+    if (budgetKeys.some(key => value[key] !== undefined)) return undefined;
     if (value.addedUnregisteredOnly === true && value.registeredSame !== true) return undefined;
     const copy: RefusalDiagnostic = {...value.refusalClass !== undefined ? {refusalClass: value.refusalClass} : {},
         ...value.addedUnregisteredOnly !== undefined ? {addedUnregisteredOnly: value.addedUnregisteredOnly} : {}, ...value.registeredSame !== undefined ? {registeredSame: value.registeredSame} : {},
@@ -53,7 +75,7 @@ export function refusalDiagnostic(code: unknown, value: unknown): RefusalDiagnos
         ...value.pageCheck !== undefined ? {pageCheck: value.pageCheck} : {}};
     return Object.keys(copy).length ? copy : undefined;
 }
-const diagnosedError = s.object({code: s.literal('document-changed'), diagnostic: refusalDiagnosticSchema});
+const diagnosedError = s.object({code: s.enumeration(['document-changed', 'buffer-exhausted']), diagnostic: refusalDiagnosticSchema});
 export const errorSchema = s.union(s.object({code: s.enumeration(errorCodes)}),
     s.schema<s.Infer<typeof diagnosedError>>(v => diagnosedError.check(v) && refusalDiagnostic(v.code, v.diagnostic) !== undefined));
 /** No exception message, URL, provider error body or dynamic diagnostic fields. */
@@ -352,7 +374,19 @@ export function resolveLimits(command: Command): ResolvedLimits {
 }
 export type ConnectorProtocolVersion = typeof connectorProtocol;
 
-export interface CapturedObservationPolicy {projection: Projection; identities: readonly string[]; facts: readonly string[]; salt: string; result: Handle; observation?: unknown}
+/** `observationDigest` (connector session copy): `observationDigest()` of the captured observation,
+ * kept instead of a second full copy; `observation` itself where a client keeps it. */
+export interface CapturedObservationPolicy {projection: Projection; identities: readonly string[]; facts: readonly string[]; salt: string; result: Handle; observation?: unknown; observationDigest?: string}
+/** A non-cryptographic 64-bit digest (two FNV-1a lanes, plus the length) of a value's JSON. The
+ * session keeps it instead of a payload copy: the self-consistency check that private.prove repeats
+ * the very observation its executor captured, and a repeated request ID's command fingerprint. */
+export function jsonDigest(value: unknown): string {
+    const text = JSON.stringify(value) ?? '';
+    let a = 0x811c9dc5, b = 0x01000193 ^ 0x9e3779b9;
+    for (let i = 0; i < text.length; i++) { const c = text.charCodeAt(i); a = Math.imul(a ^ c, 0x01000193); b = Math.imul(b ^ c, 0x01000193) ^ (b >>> 15); }
+    return (a >>> 0).toString(16).padStart(8, '0') + (b >>> 0).toString(16).padStart(8, '0') + text.length.toString(16);
+}
+export const observationDigest = jsonDigest;
 /** Semantic reply validation belongs at both bridge boundaries. Captured policy
  * comes from the connector ledger/client's original request, never reply data. */
 export function replyMatchesCommand(value: unknown, command: Command, capture?: CapturedObservationPolicy): boolean {
@@ -408,7 +442,7 @@ export function replyMatchesCommand(value: unknown, command: Command, capture?: 
         if (result.salt !== params.salt || !publicObservationValid(result, projection, rule.identities, rule.facts) || [...result.public, ...result.structure].some(cell => cell.responsePath !== undefined) || result.public.some((cell: s.Infer<typeof publicCell>) => !publicValueAllowed(params.operation, cell.path, cell.value))) return false;
     }
     if (value.method === 'private.prove') {
-        if (!capture || result.result.id !== params.result.id || result.result.id !== capture.result.id || result.salt !== capture.salt || !publicObservationValid(result, capture.projection, capture.identities, capture.facts) || capture.observation === undefined || JSON.stringify(result) !== JSON.stringify(capture.observation)) return false;
+        if (!capture || result.result.id !== params.result.id || result.result.id !== capture.result.id || result.salt !== capture.salt || !publicObservationValid(result, capture.projection, capture.identities, capture.facts) || (capture.observation !== undefined ? JSON.stringify(result) !== JSON.stringify(capture.observation) : capture.observationDigest === undefined || observationDigest(result) !== capture.observationDigest)) return false;
     }
     if (value.method === 'network.read' && result.facts.some((f: s.Infer<typeof fact>) => !observerFacts.includes(f.id))) return false;
     return true;

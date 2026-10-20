@@ -1,5 +1,5 @@
 import type {CredentialTicket} from '../pairing.js';
-import {bounds, commandSchema, inputSchemas, methods, outputSchemas, ownsHandle, replyMatchesCommand, resolveDeadline, validateCommand,
+import {bounds, budgetDiagnostic, commandSchema, inputSchemas, jsonDigest, methods, observationDigest, outputSchemas, ownsHandle, replyMatchesCommand, resolveDeadline, validateCommand,
     type CapturedObservationPolicy, type Command, type ErrorCode, type Handle, type HandleBinding, type Method,
     type OperationOwner, type Params, type Reply} from '../contract.js';
 import {jsonBytes} from '../schema.js';
@@ -46,6 +46,10 @@ export interface PrimitiveExecutor {
     capabilities: readonly string[];
     execute(command: Command, context: ExecutionContext): Promise<unknown>;
     settle(owner: OperationOwner, deadline: number): Promise<boolean>;
+    /** Drop one private result whose reply never reaches the client (replaced by a refusal): its
+     * capture and bytes, idempotently. Returns the operation's new private-byte total (retained
+     * bytes plus outstanding reservations), or undefined when the executor holds no such state. */
+    discardResult?(owner: OperationOwner, resultId: string): number | undefined;
 }
 interface RecordEntry {fingerprint: string; reply?: Reply; pending: Promise<Reply>}
 /** Contract 5a: the lifecycle of one started command, kept until the real settlement of the
@@ -101,7 +105,14 @@ interface Operation {
     humanDeadline?: number;
 }
 const operationKey = (owner: OperationOwner) => owner.clientId + ':' + owner.operationId;
-const fingerprint = (c: Command) => JSON.stringify([c.method, c.params]);
+/** A digest, never the payload: a repeated request ID or action ID is compared by it. */
+const fingerprint = (c: Command) => jsonDigest([c.method, c.params]);
+/** What a settled command still holds for replay protection: its request ID, the fingerprint
+ * digest and the record entry (plus its kept reply, charged separately). Its own payload copies
+ * are refunded at settlement. */
+const settledRecordBytes = 512;
+type Budget = Pick<Operation, 'publicBytes' | 'privateBytes' | 'captureBytes'>;
+const exhausted = (stage: Parameters<typeof budgetDiagnostic>[0], op: Budget, request: number) => new ConnectorError('buffer-exhausted', budgetDiagnostic(stage, op, request));
 /** The wire error for this peer: the closed diagnostic only to a peer that opted in, else code-only. */
 export const peerFailure = (peer: Pick<Peer, 'refusalDiagnostic'>, error: unknown): ReturnType<typeof fixedFailure> => {
     const failure = fixedFailure(error);
@@ -158,12 +169,30 @@ export class ConnectorSessions {
     }
     /** Include the serialized frame and socket backlog in the operation budget.
      * A cached result is not permission to allocate another oversized envelope. */
-    outbound(reply: Reply, bufferedBytes: number): Reply {
+    outbound(reply: Reply, bufferedBytes: number, peer: Pick<Peer, 'refusalDiagnostic'> = {}): Reply {
         const op = this.operations.get(operationKey(reply.owner));
-        if (op && op.publicBytes + op.privateBytes + op.captureBytes + bufferedBytes + jsonBytes(reply) > bounds.operationBufferedBytes) {
-            return {protocol: 1, requestId: reply.requestId, owner: reply.owner, method: reply.method, ok: false, error: {code: 'buffer-exhausted'}} as Reply;
+        const size = jsonBytes(reply);
+        if (op && op.publicBytes + op.privateBytes + op.captureBytes + bufferedBytes + size > bounds.operationBufferedBytes) {
+            const failure = fixedFailure(exhausted('outbound', op, bufferedBytes + size));
+            this.discardUnreachable(op, reply);
+            return replyForPeer(peer, {protocol: 1, requestId: reply.requestId, owner: reply.owner, method: reply.method, ok: false, error: failure} as Reply);
         }
         return reply;
+    }
+    /** A successful fetch.read/sdk.read reply that will not reach the client carries the only
+     * reference to its new private result: drop that capture everywhere (executor capture and
+     * bytes, this session's policy copy and handle binding). Idempotent; never throws. */
+    private discardUnreachable(op: Operation, reply: Reply): void {
+        if (!reply.ok || (reply.method !== 'fetch.read' && reply.method !== 'sdk.read')) return;
+        const id = (reply.result as {result?: Handle} | undefined)?.result?.id;
+        if (typeof id !== 'string') return;
+        const prior = op.captures.get(id);
+        if (prior) { op.captureBytes -= jsonBytes(prior); op.captures.delete(id); }
+        op.handles.delete(id);
+        try {
+            const total = this.executor.discardResult?.({...op.owner}, id);
+            if (typeof total === 'number' && Number.isSafeInteger(total) && total >= 0 && !op.cleanupComplete) op.privateBytes = total;
+        } catch { /* accounting only */ }
     }
     private state(op: Operation) { return {state: op.state, deadline: op.deadline, creationStopped: op.state !== 'active'}; }
     async dispatch(peer: Peer, value: unknown): Promise<Reply> {
@@ -210,12 +239,13 @@ export class ConnectorSessions {
             return previous.reply ?? (methods[c.method].cancellation === 'effect-unknown-after-dispatch' ? errorReply(c, 'effect-unknown') : previous.pending);
         }
         if (op.records.size >= bounds.handlesPerOperation) throw new ConnectorError('buffer-exhausted');
-        // Charge command plus request/action fingerprints conservatively; these
-        // are payloads too, even when the executor ultimately rejects the input.
-        const retainedCommandBytes = jsonBytes(c) * 3;
-        if (op.publicBytes + op.privateBytes + op.captureBytes + retainedCommandBytes + 1024 > bounds.operationBufferedBytes) throw new ConnectorError('buffer-exhausted');
-        op.publicBytes += retainedCommandBytes;
         if (op.state !== 'active' && !(c.method === 'operation.open' && op.state === 'queued')) throw new ConnectorError('cancelled');
+        // Charge command plus request/action fingerprints conservatively while the command runs;
+        // these are payloads too, even when the executor ultimately rejects the input. Refunded to
+        // settledRecordBytes once the command settles (delivery below).
+        const retainedCommandBytes = jsonBytes(c) * 3;
+        if (op.publicBytes + op.privateBytes + op.captureBytes + retainedCommandBytes + 1024 > bounds.operationBufferedBytes) throw exhausted('command', op, retainedCommandBytes + 1024);
+        op.publicBytes += retainedCommandBytes;
         const selected = op;
         const entry: RecordEntry = {fingerprint: fingerprint(c), pending: Promise.resolve(undefined as unknown as Reply)};
         op.records.set(c.requestId, entry);
@@ -250,11 +280,17 @@ export class ConnectorSessions {
         // only the refusal, so no reply body stays reachable from it.
         const read = methods[c.method].cancellation === 'stop-read';
         const delivery = run().then(reply => {
+            // Settled: the command's payload copies are no longer held; keep only its record.
+            selected.publicBytes -= retainedCommandBytes - Math.min(retainedCommandBytes, settledRecordBytes);
             const size = jsonBytes(reply);
-            if (selected.publicBytes + selected.privateBytes + selected.captureBytes + size + 1024 > bounds.operationBufferedBytes) reply = errorReply(c, 'buffer-exhausted');
+            if (selected.publicBytes + selected.privateBytes + selected.captureBytes + size + 1024 > bounds.operationBufferedBytes) {
+                const failure = fixedFailure(exhausted('reply', selected, size + 1024));
+                this.discardUnreachable(selected, reply);
+                reply = errorReply(c, failure);
+            }
             else if (!read) selected.publicBytes += size;
             entry.reply = read ? errorReply(c, 'invalid-input') : reply;
-            if (read) entry.pending = Promise.resolve(entry.reply);
+            if (read) { entry.pending = Promise.resolve(entry.reply); selected.publicBytes += jsonBytes(entry.reply); }
             return reply;
         });
         entry.pending = delivery;
@@ -419,9 +455,11 @@ export class ConnectorSessions {
             capture: policy => {
                 const refusal = retired(); if (refusal) throw refusal;
                 if (!op.captures.has(policy.result.id) && op.captures.size >= bounds.privateResultsPerOperation) throw new ConnectorError('buffer-exhausted');
-                const copy = structuredClone(policy), size = jsonBytes(copy);
+                // The executor keeps the observation itself; this copy keeps only its digest.
+                const {observation, ...rest} = policy;
+                const copy: CapturedObservationPolicy = structuredClone({...rest, ...(observation !== undefined ? {observationDigest: observationDigest(observation)} : {})}), size = jsonBytes(copy);
                 const prior = op.captures.get(policy.result.id), total = op.captureBytes + size - (prior ? jsonBytes(prior) : 0);
-                if (total + op.privateBytes + op.publicBytes > bounds.operationBufferedBytes) throw new ConnectorError('buffer-exhausted');
+                if (total + op.privateBytes + op.publicBytes > bounds.operationBufferedBytes) throw exhausted('capture', op, size);
                 op.captureBytes = total; op.captures.set(policy.result.id, copy);
             },
             releaseCaptures: ids => { for (const id of ids) { const prior = op.captures.get(id); if (prior) { op.captureBytes -= jsonBytes(prior); op.captures.delete(id); } } },
@@ -451,7 +489,10 @@ export class ConnectorSessions {
                 throw new ConnectorError(op.controller.signal.aborted ? 'cancelled' : 'timeout');
             }
             let reply = successReply(c, result);
-            if (!replyMatchesCommand(reply, c, op.captures.get((c.params as {result?: Handle}).result?.id ?? ''))) reply = errorReply(c, record.effect ? 'effect-unknown' : jsonBytes(reply) > methods[c.method].maxOutputBytes ? 'oversized' : 'invalid-result');
+            if (!replyMatchesCommand(reply, c, op.captures.get((c.params as {result?: Handle}).result?.id ?? ''))) {
+                const refused = errorReply(c, record.effect ? 'effect-unknown' : jsonBytes(reply) > methods[c.method].maxOutputBytes ? 'oversized' : 'invalid-result');
+                this.discardUnreachable(op, reply); reply = refused;
+            }
             if (action) { action.reply = reply; if (!reply.ok && reply.error.code === 'effect-unknown') poison(); }
             return reply;
         } catch (error) {
@@ -479,7 +520,8 @@ export class ConnectorSessions {
         }
     }
     private privateBytes(op: Operation, bytes: number): void {
-        if (!Number.isSafeInteger(bytes) || bytes < 0 || bytes + op.captureBytes + op.publicBytes > bounds.operationBufferedBytes) throw new ConnectorError('buffer-exhausted');
+        if (!Number.isSafeInteger(bytes) || bytes < 0) throw new ConnectorError('buffer-exhausted');
+        if (bytes + op.captureBytes + op.publicBytes > bounds.operationBufferedBytes) throw exhausted('private', op, bytes - op.privateBytes);
         op.privateBytes = bytes;
     }
     /** Retry every unconfirmed cleanup (optionally of one site) within the default

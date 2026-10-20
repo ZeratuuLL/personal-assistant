@@ -663,3 +663,34 @@ test('2.7.1: an offers read refused document-changed keeps its original class wh
         assert.equal(op.calls.filter(c => c.method === 'url.compare').length >= 1, true);
     } finally { op.close(); }
 });
+
+test('IHG offers requests are minimal: rate details, policies and taxes, alternate payments only for points, 2 MiB', async () => {
+    for (const [payments, fieldset] of [[['cash'], 'rateDetails,rateDetails.policies'], [['cash', 'points'], 'rateDetails,rateDetails.policies,alternatePayments']] as const) {
+        const {raw, op} = await run({rewards: payments.length > 1}, request({}, [...payments]));
+        assert.ok(raw.hotels.length > 0, raw.status);
+        assert.ok(op.log.offers.length > 0);
+        for (const sent of op.log.offers) {
+            assert.equal(sent.url.searchParams.get('fieldset'), fieldset);
+            assert.deepEqual(sent.body.options, {disabilityMode: 'ACCESSIBLE_AND_NON_ACCESSIBLE', returnAdditionalRatePlanDescriptions: true, includePackageDetails: false, includeTaxDetails: true});
+            assert.equal(Object.hasOwn(sent.body, 'fieldset'), false);
+        }
+        assert.ok(op.calls.filter(call => call.method === 'fetch.read' && call.params.endpoint === 'ihg.offers').every(call => call.params.maxBodyBytes === 2 * 1024 * 1024));
+    }
+});
+
+test('IHG cash eligibility is the harness rule now that the connector projects every non-confidential total', async () => {
+    // The connector exposes these totals; only an available offer of one consistent, non-Reward,
+    // non-confidential plan without a Reward Night block becomes a cash quote. The Reward Night
+    // offer stays a points rate.
+    const {raw} = await run({rewards: true, offers: (_request, code) => json(offersPayload({code, rewards: true, extra: hotel => {
+        const flex = hotel.rateDetails.offers[0], copy = (rateCode: string, change: Record<string, unknown> = {}) => ({...structuredClone(flex), ratePlanCode: rateCode, ...change});
+        hotel.ratePlanDefinitions.push({code: 'GONE', name: 'Unavailable rate'}, {code: 'DUP', name: 'Duplicate rate'}, {code: 'DUP', name: 'Conflicting duplicate'}, {code: 'SAME', name: 'Repeated rate'}, {code: 'SAME', name: 'Repeated rate'}, {code: 'SECRET', name: 'Member secret', areAmountsConfidential: true});
+        hotel.rateDetails.offers.push(copy('GONE', {availableStatus: 'UNAVAILABLE'}), copy('DUP'), copy('SAME'), copy('SECRET'), copy('MISSING'), copy('IVANI'), copy('FLEX', {rewardNights: structuredClone(hotel.rateDetails.offers[1].rewardNights)}));
+    }}))}, request({}, ['cash', 'points']));
+    assert.ok(raw.hotels.length > 0, raw.status);
+    for (const hotel of raw.hotels) {
+        assert.deepEqual(hotel.quotes.map(quote => quote.rateCode).sort(), ['FLEX', 'SAME']);
+        assert.equal(hotel.rewards.summary.status, 'captured');
+        assert.ok(hotel.rewards.offers.some(offer => offer.rateCode === 'IVANI' && offer.pointsOnly !== null));
+    }
+});

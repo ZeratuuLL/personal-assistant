@@ -50,9 +50,9 @@ export interface Scenario {
      * operation (`beginOperation`) starts with no retained command bytes. */
     operationBudget?: boolean;
     /** With `operationBudget`: the bytes one `ihg.offers` read leaves retained for the rest of its
-     * operation (nothing refunded), beside the requested body allowance plus 32 KiB the connector
-     * reserves while it runs. Calibrated to the live ceiling (2026-10-20: 27 offers reads, then
-     * `buffer-exhausted`); the fixture's transient reply accounting alone never reaches it. */
+     * operation, beside the requested body allowance plus 32 KiB the connector reserves while it
+     * runs. Like ConnectorSessions, every command's own bytes are refunded to a fixed record when it
+     * settles; this models anything a read keeps beyond that record. */
     offersRetainedBytes?: number;
     /** Each `tab.adopt` (1-based): `restart` is an extension restart that could not prove the anchor
      * (refused; the expired anchor is retired, so one tab.create may follow); `unresolved` refuses
@@ -264,7 +264,9 @@ export class IhgFixtureOperation implements IhgAccountOperation {
         if (budget.publicBytes + budget.privateBytes + budget.captureBytes + charged + reserved + 1024 > bounds.operationBufferedBytes) throw new ConnectorError('buffer-exhausted');
         budget.publicBytes += charged + (offers ? this.scenario.offersRetainedBytes! : 0);
         budget.peakBytes = Math.max(budget.peakBytes, budget.publicBytes + budget.privateBytes + budget.captureBytes);
-        const result = await this.dispatch(method, params, options);
+        let result: Results<M>;
+        // Settled: the command's payload copies are refunded to a fixed 512-byte record.
+        try { result = await this.dispatch(method, params, options); } finally { budget.publicBytes -= charged - Math.min(charged, 512); }
         const replyBytes = size({protocol: 1, requestId: command.requestId, owner, method, ok: true, result});
         if (budget.publicBytes + budget.privateBytes + budget.captureBytes + replyBytes + 1024 > bounds.operationBufferedBytes) throw new ConnectorError('buffer-exhausted');
         if (methods[method].cancellation !== 'stop-read') budget.publicBytes += replyBytes;

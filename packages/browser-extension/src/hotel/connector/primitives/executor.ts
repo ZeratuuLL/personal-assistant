@@ -29,6 +29,13 @@ const primitiveMethods = ['dom.read', 'dom.scroll', 'dom.click', 'destination.ob
 /** Read-only document commands that share their tab's execution fence (contract 5a, `serial`). */
 const sharedReads: readonly string[] = ['fetch.read', 'sdk.read', 'document.probe'];
 export const primitiveCapabilities = primitiveMethods.map(method => methods[method].capability);
+/** Capture sources whose raw response value a later command reads again (a captured-result
+ * private pair or url.observe source). Every other capture keeps only its observation (and any
+ * configuration continuation): the raw response body is not retained after projection. */
+const rawValueSources: ReadonlySet<string> = new Set([
+    ...Object.values(privatePairs).flatMap(rule => rule.source.kind === 'captured-result' ? rule.source.id.split('|') : []),
+    ...Object.values(urlObserveSources as Readonly<Record<string, UrlObserveSourceRule>>).flatMap(rule => rule.kind === 'captured-result' ? [rule.endpoint] : []),
+]);
 interface DocumentBinding {handle: Handle & {kind: 'document'}; owner: OperationOwner; provider: Provider; tab: Handle; tabId: number; chromeDocument: string; href: string; captures: number;
     /** The registered route this document was opened on. Same-document continuity keeps it while the
      * page's path still matches it (url-policy onRoutePath); query and fragment do not matter.
@@ -399,6 +406,19 @@ export class HotelPrimitives implements PrimitiveExecutor {
         op.captures.delete(id); op.privateBytes -= capture.bytes;
         context.releaseCaptures([id]);
         return {acknowledged: true};
+    }
+    /** N1's discard of a private result whose reply was replaced by a refusal (session
+     * `discardUnreachable`): the capture, its bytes and handle go; idempotent. Returns this
+     * operation's new private total (retained plus reservations) for N1 to adopt. */
+    discardResult(owner: OperationOwner, id: string): number | undefined {
+        const op = this.operations.get(ownerKey(owner));
+        if (!op) return undefined;
+        const capture = op.captures.get(id);
+        if (capture) { op.captures.delete(id); op.privateBytes -= capture.bytes; }
+        op.handles.delete(id);
+        let reserved = 0;
+        for (const bytes of op.reservations.values()) reserved += bytes;
+        return op.privateBytes + reserved;
     }
     /** A capture accepted by a request that was then retired: its owner drops it, with its
      * bytes and N1's policy copy. Never throws; a capture already released is left alone. */
@@ -942,13 +962,14 @@ export class HotelPrimitives implements PrimitiveExecutor {
             const projected = await projectCapture(capture, policy, p.salt, handle);
             checkDeadline(context.deadline, context.signal);
             const redirectInput = workerLookups.retainsInput(policy.source) ? structuredClone(p.input) as Record<string, unknown> : undefined;
-            const bytes = rawBytes + jsonBytes(projected.observation) + (redirectInput ? jsonBytes(redirectInput) : 0);
+            const raw: CapturedRead = rawValueSources.has(policy.source) ? capture : {...capture, value: undefined};
+            const bytes = (raw === capture ? rawBytes : jsonBytes(raw)) + jsonBytes(projected.observation) + (redirectInput ? jsonBytes(redirectInput) : 0);
             // Our retained copy, N1's capture policy/replay copy and pending frame
             // share the same operation limit; N1 accounts for its own copies.
             buffer.update(bytes);
             this.bind(context, handle, binding.tab, binding.handle.id);
             context.capture(projected.policy);
-            op.captures.set(handle.id, {document: binding.handle.id, source: policy.source, raw: capture, graph: policy.graph, ...(redirectInput ? {redirectInput} : {}), ...projected, bytes});
+            op.captures.set(handle.id, {document: binding.handle.id, source: policy.source, raw, graph: policy.graph, ...(redirectInput ? {redirectInput} : {}), ...projected, bytes});
             op.privateBytes += bytes; buffer.release();
             // Contract 5a: if this request is retired before N1 accepts its reply, its
             // connector owner discards the capture; no client release is needed.
