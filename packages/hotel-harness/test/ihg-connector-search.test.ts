@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
-import {methods} from '../../browser-extension/src/hotel/connector/contract.js';
+import {bounds, methods} from '../../browser-extension/src/hotel/connector/contract.js';
 import test from 'node:test';
 import {ihgProfilePriceResultMatchesRequest as ihgPriceResultMatchesRequest, type IhgProfilePriceRequest as IhgPriceRequest} from '../src/providers/ihg/protocol.js';
 import {HotelError} from '../src/errors.js';
 import {ConnectorError} from '../../browser-extension/src/hotel/connector/transport/wire.js';
 import {ihgErrorDisplay} from '../src/providers/ihg/errors.js';
-import {searchIhgConnector, searchIhgPrices} from '../src/providers/ihg/connector-search.js';
+import {ihgFetchBodyBytes, searchIhgConnector, searchIhgPrices} from '../src/providers/ihg/connector-search.js';
 import {normalizeIhgHotel, projectIhgPriceResult} from '../src/providers/ihg/normalize.js';
 import {renderHotels} from '../src/search.js';
 import type {HotelQuery} from '../src/types.js';
@@ -23,6 +23,40 @@ const fast = {pause: async () => {}, configWaitMs: 50};
 async function run(scenario: Scenario, req = request(), options = {}) {
     const op = new IhgFixtureOperation(scenario);
     try { return {raw: await searchIhgPrices(op, req, {...fast, ...options}), op}; } finally { op.close(); }
+}
+const bodyBytes = (value: string) => new TextEncoder().encode(value).byteLength;
+/** A source-shaped JSON response whose unprojected provider fields bring the raw body to
+ * exactly `target` bytes. The connector budgets the whole response before projection. */
+function sizedJson(body: any, target: number): Response {
+    const value = structuredClone(body), owner = Array.isArray(value) ? value[0] : value;
+    assert.ok(owner && typeof owner === 'object');
+    owner.providerEnvelope = '';
+    const empty = JSON.stringify(value), padding = target - bodyBytes(empty);
+    assert.ok(padding >= 0, `body already exceeds ${target} bytes`);
+    owner.providerEnvelope = 'x'.repeat(padding);
+    const text = JSON.stringify(value);
+    assert.equal(bodyBytes(text), target);
+    return new Response(text, {headers: {'content-type': 'application/json'}});
+}
+/** Match the largest logged offers shape: 13 products and 35 rate plans. The debug logger
+ * truncates before recording a raw byte count, so the target body size remains an estimate. */
+function realisticOffers(code: string): any {
+    const value = offersPayload({code, rewards: true}), hotel = value.hotels[0];
+    const product = hotel.productDefinitions[0], plan = hotel.ratePlanDefinitions[0];
+    hotel.productDefinitions = Array.from({length: 13}, (_, index) => ({...product,
+        inventoryTypeCode: index === 0 ? 'KING' : `ROOM${String(index).padStart(2, '0')}`,
+        productCode: index === 0 ? 'SR' : `P${String(index).padStart(2, '0')}`,
+        inventoryTypeName: `IHG room type ${index}`,
+        description: `Production-shaped room description ${index}`,
+    }));
+    hotel.ratePlanDefinitions = [plan, hotel.ratePlanDefinitions[1], ...Array.from({length: 33}, (_, index) => ({
+        code: `R${String(index).padStart(3, '0')}`,
+        name: `IHG rate plan ${index}`,
+        providerDescription: `Production-shaped rate description ${index}`,
+        additionalDescriptions: {longRateName: `Long rate name ${index}`},
+        isRewardNight: false, areAmountsConfidential: false, isPackage: false, isLoyaltyIdRequired: false,
+    }))];
+    return value;
 }
 /** Profile-session search needs no binding: the operation as it is. */
 const bound = (op: IhgFixtureOperation) => op;
@@ -182,6 +216,38 @@ test('31 in-range hotels retain rich cash and reward detail without an aggregate
     const projected = hotelJSON(authenticatedFixture(evidence));
     assert.equal(projected.totalHotelsReturned, 31);
     assert.equal(projected.hotels.length, 3, 'rendering keeps its independent default projection');
+});
+test('a 31-hotel scan with realistic IHG body sizes stays inside the retained-command operation budget', async () => {
+    const hotels = Array.from({length: 31}, (_, i) => ({code: 'H' + String(i).padStart(4, '0'), km: 1 + i / 100}));
+    const estimatedBodies = {destinations: 6 * 1024, redirect: 6 * 1024, catalog: 96 * 1024, offers: 384 * 1024} as const;
+    const op = new IhgFixtureOperation({
+        operationBudget: true,
+        hotels,
+        destinationRows: () => sizedJson([{clarifiedLocation: resolvedLabel, latitude: 25.76, longitude: -80.19}], estimatedBodies.destinations),
+        redirect: () => sizedJson({redirectURL: 'https://www.ihg.com/hotels/us/en/find-hotels/hotel-search?qDest=Miami%2C+Florida%2C+United+States&qCiD=23&qCoD=25&qCiMy=102026&qCoMy=102026&qAdlt=2&qRms=1&qChld=0&qRtP=6CBARC'}, estimatedBodies.redirect),
+        catalog: () => sizedJson({data: {getHotels: {hotelInfo: hotels.map(h => ({hotelCode: h.code, address: {street1: '1 Test Street', city: 'Miami', state: {code: 'FL'}, zip: '33101', country: {name: 'United States'}}, distanceFrom: {kilometers: h.km}, brandInfo: {SPBrandName: 'Holiday Inn'}, profile: {name: `Holiday Inn Miami ${h.code}`}}))}}}, estimatedBodies.catalog),
+        offers: (_request, code, index) => sizedJson(index === 1 ? realisticOffers(code) : offersPayload({code, rewards: true}), estimatedBodies.offers),
+    });
+    try {
+        const raw = await searchIhgPrices(op, request({}, ['cash', 'points']), {...fast, budgetMs: 500000});
+        assert.equal(raw.status, 'partial');
+        assert.deepEqual(raw.scanCoverage!.attempts, {attempted: 31, noVerifiedPrice: 0, failed: 0, stopReason: 'completed'});
+        assert.equal(raw.hotels.length, 31);
+        assert.equal(op.log.offers.length, 31);
+        assert.deepEqual([op.log.destinations.length, op.log.redirects.length, op.log.catalogs.length, op.log.offers.length], [2, 1, 1, 31], 'no provider requests were added');
+        assert.ok(op.budget.peakBytes <= bounds.operationBufferedBytes);
+        const nextOffersReservation = ihgFetchBodyBytes.offers + 32 * 1024;
+        assert.ok(2 * op.budget.publicBytes + op.budget.privateBytes + op.budget.captureBytes + nextOffersReservation < bounds.operationBufferedBytes,
+            'even a conservative 60-hotel command-byte projection leaves room for another bounded offers read');
+        const requested = op.calls.filter(call => call.method === 'fetch.read').map(call => [call.params.endpoint, call.params.maxBodyBytes]);
+        assert.deepEqual(requested.slice(0, 4), [
+            ['ihg.destinations', ihgFetchBodyBytes.destinations],
+            ['ihg.redirect', ihgFetchBodyBytes.redirect],
+            ['ihg.destinations', ihgFetchBodyBytes.destinations],
+            ['ihg.catalog', ihgFetchBodyBytes.catalog],
+        ]);
+        assert.ok(requested.slice(4).every(([endpoint, max]) => endpoint === 'ihg.offers' && max === ihgFetchBodyBytes.offers));
+    } finally { op.close(); }
 });
 test('a redirect that never commits ends as a results-navigation site change', async () => {
     const {raw, op} = await run({navigation: 'stuck'}, request(), {navigationWaitMs: 40, pause: (ms: number) => new Promise(resolve => setTimeout(resolve, Math.min(ms, 5)))});
