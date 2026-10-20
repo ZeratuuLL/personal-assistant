@@ -46,8 +46,18 @@ export function offersPayload({stay = {checkIn: '2026-11-23', checkOut: '2026-11
 
 export interface SentRequest {url: URL; init: RequestInit; body: any}
 export interface Scenario {
-    /** Enforce one ConnectorSessions-style byte budget across every fixture page. */
+    /** Enforce one ConnectorSessions-style byte budget across every fixture page. A new
+     * operation (`beginOperation`) starts with no retained command bytes. */
     operationBudget?: boolean;
+    /** With `operationBudget`: the bytes one `ihg.offers` read leaves retained for the rest of its
+     * operation (nothing refunded), beside the requested body allowance plus 32 KiB the connector
+     * reserves while it runs. Calibrated to the live ceiling (2026-10-20: 27 offers reads, then
+     * `buffer-exhausted`); the fixture's transient reply accounting alone never reaches it. */
+    offersRetainedBytes?: number;
+    /** Each `tab.adopt` (1-based): `restart` is an extension restart that could not prove the anchor
+     * (refused; the expired anchor is retired, so one tab.create may follow); `unresolved` refuses
+     * while the anchor stays unresolved (tab.create is refused too). */
+    adoption?: (count: number) => 'restart' | 'unresolved' | undefined;
     /** Account page: signed in (default), signed out, or the SDK identity beside a visible Sign In (`site-inactive`). */
     account?: 'signed-in' | 'signed-out' | 'site-inactive' | 'password-visible' | 'refusal' | 'challenge';
     uid?: string;
@@ -115,8 +125,19 @@ export class IhgFixtureOperation implements IhgAccountOperation {
     private anchor: {resource: string; id: string; claimed: boolean; operation: number} | undefined;
     private operation = 0;
     private navigateAfterClick = false;
-    /** A new operation starts: the retained anchor then belongs to an ended operation. */
-    beginOperation() { this.operation++; }
+    /** Handles of an earlier operation (adoption issues fresh ones): `stale-handle`. */
+    private readonly retired = new Set<string>();
+    /** An adopted document handle's page-side handle. */
+    private readonly aliases = new Map<string, Handle>();
+    /** The operation that observed each URL handle. */
+    private readonly urlOperation = new Map<string, number>();
+    private adoptions = 0;
+    /** Offers provider requests per operation (index: `beginOperation` count). */
+    readonly offersByOperation: number[] = [];
+    /** A new operation starts: the retained anchor then belongs to an ended operation, and the
+     * connector's retained command bytes start again from zero. */
+    beginOperation() { this.operation++; this.budget.publicBytes = 0; }
+    get operations() { return this.operation; }
     private signedIn: boolean;
     constructor(readonly scenario: Scenario = {}) { this.signedIn = (scenario.account ?? 'signed-in') === 'signed-in'; }
     remaining() { return this.deadline - Date.now(); }
@@ -161,6 +182,7 @@ export class IhgFixtureOperation implements IhgAccountOperation {
         }
         if (url.pathname === '/availability/v3/hotels/offers') {
             this.log.offers.push(request);
+            this.offersByOperation[this.operation] = (this.offersByOperation[this.operation] ?? 0) + 1;
             const code = body.hotelMnemonics[0] as string;
             const custom = s.offers?.(request, code, this.log.offers.length) as unknown;
             if (custom instanceof Promise) return custom.then(value => reply(value as never, () => ({}))) as Promise<Response>;
@@ -234,9 +256,11 @@ export class IhgFixtureOperation implements IhgAccountOperation {
         if (!this.scenario.operationBudget) return this.dispatch(method, params, options);
         const budget = this.budget, size = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).byteLength;
         const command: Command = {protocol: 1, owner, requestId: randomHex(), method, params, deadline: this.deadline, ...(options.timeoutMs === undefined ? {} : {timeoutMs: options.timeoutMs})};
-        const charged = 3 * size(command);
-        if (budget.publicBytes + budget.privateBytes + budget.captureBytes + charged + 1024 > bounds.operationBufferedBytes) throw new ConnectorError('buffer-exhausted');
-        budget.publicBytes += charged;
+        const charged = 3 * size(command), p = params as any;
+        const offers = this.scenario.offersRetainedBytes !== undefined && method === 'fetch.read' && p.endpoint === 'ihg.offers';
+        const reserved = offers ? (p.maxBodyBytes ?? 0) + 32 * 1024 : 0;
+        if (budget.publicBytes + budget.privateBytes + budget.captureBytes + charged + reserved + 1024 > bounds.operationBufferedBytes) throw new ConnectorError('buffer-exhausted');
+        budget.publicBytes += charged + (offers ? this.scenario.offersRetainedBytes! : 0);
         budget.peakBytes = Math.max(budget.peakBytes, budget.publicBytes + budget.privateBytes + budget.captureBytes);
         const result = await this.dispatch(method, params, options);
         const replyBytes = size({protocol: 1, requestId: command.requestId, owner, method, ok: true, result});
@@ -248,6 +272,7 @@ export class IhgFixtureOperation implements IhgAccountOperation {
     private async dispatch<M extends Method>(method: M, params: Params<M>, options: {timeoutMs?: number} = {}): Promise<Results<M>> {
         const p = params as any;
         this.calls.push({method, params});
+        if (this.retired.has(p.tab?.id) || this.retired.has(p.document?.id) || method === 'url.compare' && this.urlOperation.has(p.url?.id) && this.urlOperation.get(p.url.id) !== this.operation) throw new ConnectorError('stale-handle');
         if (method === 'tab.create') {
             if (this.anchor && this.anchor.operation !== this.operation || this.scenario.anchor === 'unresolved') throw new ConnectorError('retained-resource-unresolved');
             const {id, entry} = await this.open(p.href);
@@ -268,9 +293,22 @@ export class IhgFixtureOperation implements IhgAccountOperation {
         if (method === 'tab.adopt') {
             if (this.scenario.anchor === 'unresolved') throw new ConnectorError('retained-resource-unresolved');
             if (!this.anchor || this.anchor.resource !== p.resource.id) throw new ConnectorError('ownership-mismatch');
-            const entry = this.tabs.get(this.anchor.id)!;
-            this.anchor.claimed = true; this.anchor.operation = this.operation;
-            return this.state(this.anchor.id, entry) as any;
+            const refusal = this.scenario.adoption?.(++this.adoptions);
+            if (refusal === 'restart') { this.tabs.delete(this.anchor.id); this.anchor = undefined; }
+            const anchor = this.anchor;
+            // The ledger transfers the anchor only as the ended operation's last open tab.
+            if (!anchor || refusal || [...this.tabs.keys()].some(id => id !== anchor.id)) throw new ConnectorError('retained-resource-unresolved');
+            // The adopting operation gets fresh tab and document handles; the old ones lose authority.
+            const old = anchor.id, entry = this.tabs.get(old)!, id = randomHex();
+            this.tabs.delete(old); this.tabs.set(id, entry); this.retired.add(old);
+            if (entry.document) {
+                const fresh = {kind: 'document', id: randomHex()} as Handle, fixture = this.byDocument.get(entry.document.id)!;
+                this.aliases.set(fresh.id, this.aliases.get(entry.document.id) ?? entry.document);
+                this.byDocument.set(fresh.id, fixture); this.retired.add(entry.document.id);
+                entry.document = fresh;
+            }
+            this.anchor = {...anchor, id, claimed: true, operation: this.operation};
+            return this.state(id, entry) as any;
         }
         if (method === 'human.wait') {
             // The real lifecycle presents a sign-in tab only on the ihg.home route.
@@ -304,7 +342,11 @@ export class IhgFixtureOperation implements IhgAccountOperation {
         if (method === 'fetch.read' && p.continuation && this.scenario.resultsChurn) fixture.win.history.replaceState(null, '', this.scenario.resultsChurn(fixture.win.location.href));
         const rewritten = this.scenario.rewrite?.(method, params, fixture.win.location.href);
         if (rewritten) fixture.win.history.replaceState(null, '', rewritten);
-        const result = await fixture.execute(method, params, options.timeoutMs);
+        // The page's own handles: an adopted document alias, and the page's tab for a tab-scoped
+        // read or navigation of a tab whose page was opened by tab.navigate or adopted.
+        const local = {...p, document: this.aliases.get(p.document.id) ?? p.document, ...p.tab ? {tab: fixture.tab} : {}};
+        const result = await fixture.execute(method, local, options.timeoutMs);
+        if (method === 'url.observe') this.urlOperation.set(result.url.id, this.operation);
         if (method === 'sdk.read' || method === 'fetch.read') this.results.set(result.result.id, fixture);
         if (method === 'public.click' && this.navigateAfterClick) {
             this.navigateAfterClick = false;

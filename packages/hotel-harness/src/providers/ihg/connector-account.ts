@@ -122,6 +122,33 @@ export class IhgAccountDriver implements AccountDriver {
         if (!tab || !this.authenticated) return;
         this.anchors.write(await op.retain(tab));
     }
+    /** Operation rotation (connector-search.ts). The ledger keeps one IHG anchor and transfers
+     * it only when it is the ended operation's last open tab, so the proved tab is lent to the
+     * search: retained again on the results document at each boundary, adopted by the next
+     * operation, and that operation's handle is the one the final proof uses. */
+    lend(): TabHandle | undefined { return this.authenticated ? this.tab : undefined; }
+    async retainLent(op: IhgAccountOperation, tab: TabHandle): Promise<RetainedReference> {
+        const reference = await op.retain(tab);
+        this.anchors.write(reference);
+        return reference;
+    }
+    /** The next operation's adoption; undefined when the ledger definitively refused it (the
+     * same answers as `acquire`). Uncertain failures throw. */
+    async adoptLent(op: IhgAccountOperation, reference: RetainedReference): Promise<Results<'tab.adopt'> | undefined> {
+        this.tab = undefined;
+        let adopted: Results<'tab.adopt'>;
+        try { adopted = await op.adopt(reference); }
+        catch (error) {
+            if (!(error instanceof ConnectorError) || error.code !== 'retained-resource-unresolved' && error.code !== 'ownership-mismatch') throw error;
+            if (error.code === 'ownership-mismatch') this.anchors.clear();
+            return undefined;
+        }
+        this.anchors.clear();
+        this.tab = adopted.tab;
+        return adopted;
+    }
+    /** The one tab created after a refused adoption replaces the lent one. */
+    replaceLent(tab: TabHandle): void { this.anchors.clear(); this.tab = tab; }
     /** Credential preparation (contract 4b): one complete same-branch, same-document paired negative
      * inspection with the full 1,500 ms gap on the home tab, returning the document it proved. Gigya's
      * no-visible-form path needs no visible form. An authenticated inspection is a full fresh proof

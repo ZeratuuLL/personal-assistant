@@ -16,7 +16,8 @@ export async function searchIhg(query:HotelQuery,criteria:SearchCriteria&{signal
  const {signal,dispose}=commandSignal(external);
  try{
   return await runWork<HotelResult>({source:'ihg',profile:query.profile,action:'search',methods:ihgMethods,capabilities:ihgCapabilities,driver:directory=>new IhgAccountDriver({anchors:new IhgAnchorStore(directory)}),signal,onHumanLogin,seams:connector,invocation},
-   operation=>searchIhgConnector(operation,query,search));
+   // Rotation: the proved account tab carries the search across operations (connector-search.ts).
+   (operation,parts)=>searchIhgConnector(operation,query,search,parts.reopen?{rotation:{driver:parts.driver as IhgAccountDriver,reopen:parts.reopen}}:{}));
  }finally{dispose();}
 }
 

@@ -168,6 +168,17 @@ adopted tab failed to navigate, clears the stale reference after acquisition and
 writes the new one on authenticated settlement. The connector remains authoritative
 across process restarts.
 
+An operation's command records are never refunded before it ends, so an IHG search rotates
+its operation after every 12 offers reads (`providers/ihg/connector-search.ts`), and once
+early for a hotel whose own offers read reported `buffer-exhausted` (retried once there).
+The search uses the proved account tab, because the ledger transfers the one anchor only as
+the ended operation's last open tab. At each boundary the driver retains that tab on the
+results document, `connector-run.ts` closes the operation with confirmed cleanup (a failure
+is terminal) and opens the next one under the original deadline, and the next operation
+adopts it and re-acquires its results document read-only. Only a definitive adoption
+refusal permits one `tab.create` at the registered results URL, under the rule above.
+`HotelRecoveryPolicy.follow` makes the final proof run in the last operation, on its tab.
+
 Integration points:
 
 - **Credential channel:** `CredentialRecovery.prepare` resolves the owned credential

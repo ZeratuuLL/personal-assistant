@@ -42,7 +42,8 @@ export function ihgErrorDisplay(step:string|undefined):string[]{
   const rest=step.slice(prefix.length);
   for(const suffix of suffixes.get(rest)??[])matches.push(['Stage: '+phase,...suffix]);
   if(searchSuffix.test(rest))matches.push(['Stage: '+phase,'Step: '+step]);
-  if(phase==='results-navigation'&&navigationExit.test(rest))matches.push(['Stage: '+phase,'Step: '+step]);
+  // Operation rotation re-acquires the results document with the same acquisition.
+  if((phase==='results-navigation'||phase==='offers-rotation')&&navigationExit.test(rest))matches.push(['Stage: '+phase,'Step: '+step]);
   if(continuityPhases.includes(phase)&&continuityExit.test(rest))matches.push(['Stage: '+phase,'Step: '+step]);
  }
  return matches.length===1?matches[0]!:[];

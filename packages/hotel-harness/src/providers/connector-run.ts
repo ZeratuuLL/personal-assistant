@@ -40,7 +40,13 @@ export interface ConnectorRun {
  /** Shared across all operations for this provider/profile in one top-level invocation. */
  invocation?: InvocationAuth;
 }
-export interface RunParts { directory: string; driver: AccountDriver; credentials?: CredentialRecovery; invocation: InvocationAuth }
+export interface RunParts {
+ directory: string; driver: AccountDriver; credentials?: CredentialRecovery; invocation: InvocationAuth;
+ /** IHG operation rotation: finishes the current operation with confirmed cleanup (a failure is
+  * terminal), then opens the next one with the same purpose and methods under the command's
+  * original absolute deadline. Retained resources are the only thing that crosses it. */
+ reopen?: () => Promise<LocalHotelOperation>;
+}
 
 // An abortable signal that also reacts to Ctrl-C for the lifetime of one command.
 export function commandSignal(external?: AbortSignal): { signal: AbortSignal; dispose: () => void } {
@@ -112,7 +118,17 @@ async function execute<T>(run: ConnectorRun, body: (operation: LocalHotelOperati
  const capabilities = run.source === 'hilton' ? run.capabilities : [...new Set([...run.capabilities ?? [], tabUnregisteredObservation.capability])];
  // The final prepared-document validation of credential preparation reads `document.probe`.
  const requiredMethods: readonly Method[] = purpose === 'authentication' ? [...new Set<Method>([...run.methods, 'document.probe'])] : run.methods;
- const operation = await LocalHotelOperation.open({ state, logicVersion: hotelLogicVersion, purpose, requiredMethods, capabilities, durationMs, signal: run.signal, connect: seams.connect });
+ const open = (ms: number) => LocalHotelOperation.open({ state, logicVersion: hotelLogicVersion, purpose, requiredMethods, capabilities, durationMs: ms, signal: run.signal, connect: seams.connect });
+ // The live operation; undefined only between a confirmed close and the next open.
+ let operation: LocalHotelOperation | undefined = await open(durationMs);
+ const first = operation;
+ const reopen = async () => {
+  const previous = operation!;
+  operation = undefined;
+  await previous.close();
+  if (deadline - Date.now() <= 0) throw new ConnectorError('timeout');
+  return operation = await open(deadline - Date.now());
+ };
  let result: T;
  try {
   const prove = driver.prove.bind(driver);
@@ -131,15 +147,15 @@ async function execute<T>(run: ConnectorRun, body: (operation: LocalHotelOperati
    return humanTab(op);
   };
   // A shared `search` operation never signs in: it may not hold the exclusive credential or human steps.
-  const credentials = purpose === 'search' ? undefined : lazyCredentials(operation, directory, humanTab, seams, driver.credentialDocument?.bind(driver), traced.receipt?.bind(driver));
-  result = await body(operation, { directory, driver, credentials, invocation });
+  const credentials = purpose === 'search' ? undefined : lazyCredentials(first, directory, humanTab, seams, driver.credentialDocument?.bind(driver), traced.receipt?.bind(driver));
+  result = await body(first, { directory, driver, credentials, invocation, reopen });
  } catch (error) {
   // The escalation reopens only after confirmed cleanup; a cleanup failure is terminal.
-  if (error instanceof InitialRecovery) { await operation.close(true); throw error; }
-  await operation.close(true).catch(() => undefined);
+  if (error instanceof InitialRecovery) { await first.close(true); throw error; }
+  await operation?.close(true).catch(() => undefined);
   throw error;
  }
- await operation.close();
+ await operation?.close();
  return result;
 }
 
@@ -169,7 +185,12 @@ export function verifyAccount(run: ConnectorRun): Promise<void> {
 
 /** A search: original work runs once inside the policy, after the session check and any sign-in. */
 export function runWork<T>(run: ConnectorRun, work: (operation: LocalHotelOperation, parts: RunParts) => Promise<T>, sessionLost?: (value: T) => boolean): Promise<T> {
- return runConnector(run, (operation, parts) => new HotelRecoveryPolicy(operation, parts.driver, parts.credentials, parts.invocation).run(op => work(op, parts), sessionLost), 'search');
+ return runConnector(run, (operation, parts) => {
+  const policy = new HotelRecoveryPolicy(operation, parts.driver, parts.credentials, parts.invocation);
+  // A rotated work's final proof runs in the operation that replaced the original.
+  const reopen = parts.reopen && (async () => { const next = await parts.reopen!(); policy.follow(next); return next; });
+  return policy.run(op => work(op, { ...parts, reopen }), sessionLost);
+ }, 'search');
 }
 
 export const withSessions = (seams: ConnectorSeams | undefined, sessions: Sessions | undefined): ConnectorSeams | undefined => sessions ? { ...seams, sessions: seams?.sessions ?? sessions } : seams;
