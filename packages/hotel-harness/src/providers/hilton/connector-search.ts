@@ -9,7 +9,7 @@ import {validatePriceEvidence} from '../../result.js';
 import {distanceScanPolicies} from '../../sources.js';
 import type {HotelQuery, HotelResult, SearchCriteria} from '../../types.js';
 import {hiltonCacheKey, writeHiltonCache} from './connector-cache.js';
-import {delay, tabCreate, tabReady} from './connector-account.js';
+import {delay, tabCreate, tabReady} from '../connector-tab.js';
 import {parseCatalog} from './connector-catalog.js';
 import type {ConnectorOperation as HiltonOperation} from '../connector-observation.js';
 import {HiltonReleaseFailure, hiltonConnectorPrices, probePinnedDocument, releaseResult, type HiltonPricingTrace, type PinnedDocumentCheck} from './connector-pricing.js';

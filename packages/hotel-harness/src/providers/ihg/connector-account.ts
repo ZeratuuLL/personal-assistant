@@ -9,6 +9,7 @@ import {markBoundary} from '../../connector/diagnostics.js';
 import type {RetainedReference} from '../../connector/operation.js';
 import {IhgAnchorStore} from './connector-anchor.js';
 import {factOf, identityOf, truncated, type ConnectorOperation as IhgOperation, type Observation} from '../connector-observation.js';
+import {delay, tabCreate, tabNavigate, tabReady} from '../connector-tab.js';
 
 export const ihgHomeURL = 'https://www.ihg.com/hotels/us/en/reservation';
 /** Everything a session proof and explicit login (human wait) need, on their own. */
@@ -49,19 +50,8 @@ export function interpretAccount(r: Observation): IhgInspection {
     return pending('ihg-site-session-unverified');
 }
 
-export const delay = (ms: number, signal: AbortSignal) => new Promise<void>((resolve, reject) => {
-    if (signal.aborted) return reject(new ConnectorError('cancelled'));
-    const done = () => { clearTimeout(timer); signal.removeEventListener('abort', onAbort); };
-    const onAbort = () => { done(); reject(new ConnectorError('cancelled')); };
-    const timer = setTimeout(() => { done(); resolve(); }, ms);
-    signal.addEventListener('abort', onAbort, {once: true});
-});
-type TabState = Results<'tab.state'>;
 type TabHandle = Handle & {kind: 'tab'};
 type DocumentHandle = Handle & {kind: 'document'};
-export const tabReady = (op: IhgOperation, tab: TabHandle, ready: 'interactive' | 'complete' = 'interactive'): Promise<TabState> => op.call('tab.wait', {tab, ready});
-export const tabCreate = (op: IhgOperation, route: Params<'tab.create'>['route'], href: string): Promise<TabState> => op.call('tab.create', {route, href, intentId: randomHex()});
-export const tabNavigate = (op: IhgOperation, tab: TabHandle, route: Params<'tab.navigate'>['route'], href: string): Promise<TabState> => op.call('tab.navigate', {tab, route, href, actionId: randomHex()});
 
 /** What the driver needs beyond the shared operation surface; LocalHotelOperation satisfies it. */
 export interface IhgAccountOperation extends IhgOperation {
