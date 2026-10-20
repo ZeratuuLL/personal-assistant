@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {primitiveFixture} from '../../../browser-extension/test/fixtures/hotel-primitives.js';
-import {bounds, methods, type Handle, type Method, type OperationOwner, type Params, type Results} from '../../../browser-extension/src/hotel/connector/contract.js';
+import {bounds, methods, type Command, type Handle, type Method, type OperationOwner, type Params, type Results} from '../../../browser-extension/src/hotel/connector/contract.js';
 import {ConnectorError, randomHex} from '../../../browser-extension/src/hotel/connector/transport/wire.js';
 import type {IhgAccountOperation} from '../../src/providers/ihg/connector-account.js';
 import type {RetainedReference} from '../../src/connector/operation.js';
@@ -46,6 +46,8 @@ export function offersPayload({stay = {checkIn: '2026-11-23', checkOut: '2026-11
 
 export interface SentRequest {url: URL; init: RequestInit; body: any}
 export interface Scenario {
+    /** Enforce one ConnectorSessions-style byte budget across every fixture page. */
+    operationBudget?: boolean;
     /** Account page: signed in (default), signed out, or the SDK identity beside a visible Sign In (`site-inactive`). */
     account?: 'signed-in' | 'signed-out' | 'site-inactive' | 'password-visible' | 'refusal' | 'challenge';
     uid?: string;
@@ -96,6 +98,8 @@ export class IhgFixtureOperation implements IhgAccountOperation {
     readonly log: Log = {destinations: [], redirects: [], catalogs: [], offers: [], clicks: 0, accountReads: 0};
     readonly calls: {method: string; params: any}[] = [];
     readonly closed: string[] = [];
+    /** Retained session commands/replies plus executor-private and capture bytes. */
+    readonly budget = {publicBytes: 0, privateBytes: 0, captureBytes: 0, peakBytes: 0};
     deadline = Date.now() + 600000;
     /** The connector's default `tab.wait` timeout; tests may shorten it (same deadline rule). */
     waitDefaultMs: number = methods['tab.wait'].defaultTimeoutMs;
@@ -174,23 +178,33 @@ export class IhgFixtureOperation implements IhgAccountOperation {
         // original byte publisher still enforces the bound and reports fixture.bytes.
         const publishBytes = fixture.context.retainPrivateBytes, bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).byteLength;
         let privateBytes = 0, captureBytes = 0;
+        const publish = (nextPrivate: number, nextCapture: number) => {
+            if (!this.scenario.operationBudget) { publishBytes(nextPrivate + nextCapture); return; }
+            const budget = this.budget;
+            const aggregatePrivate = budget.privateBytes - privateBytes + nextPrivate;
+            const aggregateCapture = budget.captureBytes - captureBytes + nextCapture;
+            const total = budget.publicBytes + aggregatePrivate + aggregateCapture;
+            if (total > bounds.operationBufferedBytes) throw new ConnectorError('buffer-exhausted');
+            budget.privateBytes = aggregatePrivate; budget.captureBytes = aggregateCapture;
+            budget.peakBytes = Math.max(budget.peakBytes, total);
+        };
         fixture.context.capture = policy => {
             if (!fixture.captures.has(policy.result.id) && fixture.captures.size >= bounds.privateResultsPerOperation) throw new ConnectorError('buffer-exhausted');
             const copy = structuredClone(policy), prior = fixture.captures.get(policy.result.id);
             const total = captureBytes + bytes(copy) - (prior ? bytes(prior) : 0);
-            publishBytes(privateBytes + total);
+            publish(privateBytes, total);
             captureBytes = total; fixture.captures.set(policy.result.id, copy);
         };
         fixture.context.retainPrivateBytes = value => {
             if (!Number.isSafeInteger(value) || value < 0) throw new ConnectorError('buffer-exhausted');
-            publishBytes(value + captureBytes); privateBytes = value;
+            publish(value, captureBytes); privateBytes = value;
         };
         fixture.context.releaseCaptures = ids => {
             for (const id of ids) {
                 const prior = fixture.captures.get(id);
                 if (prior) { captureBytes -= bytes(prior); fixture.captures.delete(id); }
             }
-            publishBytes(privateBytes + captureBytes);
+            publish(privateBytes, captureBytes);
         };
         const impl = Object.getOwnPropertySymbols(fixture.win.location).map(symbol => (fixture.win.location as any)[symbol]).find(v => v && typeof v.assign === 'function');
         assert.ok(impl);
@@ -217,6 +231,21 @@ export class IhgFixtureOperation implements IhgAccountOperation {
     }
     async adopt(reference: RetainedReference): Promise<Results<'tab.adopt'>> { return this.call('tab.adopt', {resource: reference.resource, purpose: 'ihg-anchor'}); }
     async call<M extends Method>(method: M, params: Params<M>, options: {timeoutMs?: number} = {}): Promise<Results<M>> {
+        if (!this.scenario.operationBudget) return this.dispatch(method, params, options);
+        const budget = this.budget, size = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).byteLength;
+        const command: Command = {protocol: 1, owner, requestId: randomHex(), method, params, deadline: this.deadline, ...(options.timeoutMs === undefined ? {} : {timeoutMs: options.timeoutMs})};
+        const charged = 3 * size(command);
+        if (budget.publicBytes + budget.privateBytes + budget.captureBytes + charged + 1024 > bounds.operationBufferedBytes) throw new ConnectorError('buffer-exhausted');
+        budget.publicBytes += charged;
+        budget.peakBytes = Math.max(budget.peakBytes, budget.publicBytes + budget.privateBytes + budget.captureBytes);
+        const result = await this.dispatch(method, params, options);
+        const replyBytes = size({protocol: 1, requestId: command.requestId, owner, method, ok: true, result});
+        if (budget.publicBytes + budget.privateBytes + budget.captureBytes + replyBytes + 1024 > bounds.operationBufferedBytes) throw new ConnectorError('buffer-exhausted');
+        if (methods[method].cancellation !== 'stop-read') budget.publicBytes += replyBytes;
+        budget.peakBytes = Math.max(budget.peakBytes, budget.publicBytes + budget.privateBytes + budget.captureBytes + (methods[method].cancellation === 'stop-read' ? replyBytes : 0));
+        return result;
+    }
+    private async dispatch<M extends Method>(method: M, params: Params<M>, options: {timeoutMs?: number} = {}): Promise<Results<M>> {
         const p = params as any;
         this.calls.push({method, params});
         if (method === 'tab.create') {

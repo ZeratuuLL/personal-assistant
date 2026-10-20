@@ -14,7 +14,7 @@ import {bounds} from '../../browser-extension/src/hotel/connector/contract.js';
 import {ConnectorError} from '../../browser-extension/src/hotel/connector/transport/wire.js';
 import type {IhgProfilePriceRequest as IhgPriceRequest} from '../src/providers/ihg/protocol.js';
 import {IhgAccountDriver, ihgAccountMethods} from '../src/providers/ihg/connector-account.js';
-import {ihgSearchMethods, searchIhgPrices} from '../src/providers/ihg/connector-search.js';
+import {ihgFetchBodyBytes, ihgSearchMethods, searchIhgPrices} from '../src/providers/ihg/connector-search.js';
 import {IhgFixtureOperation, offersPayload, resolvedLabel, salt, uid, type Scenario} from './fixtures/ihg-connector.js';
 
 const request = (change: Partial<IhgPriceRequest> = {}): IhgPriceRequest =>
@@ -153,8 +153,8 @@ test('the private search context reaches the catalog while live, and a released 
     assert.equal(after, 'ownership-mismatch', 'a released capture is no longer a private input');
 });
 
-test('120 small offers do not waive the 4 MiB offers body bound: an oversized response is only that hotel failing', async () => {
-    const op = new Tracked({hotels: hotels(3), offers: (_r, code) => code === 'H0001' ? offersPayload({code, extra: h => { h.padding = 'x'.repeat(4 * 1024 * 1024 + 1); }}) : undefined});
+test('120 small offers do not waive the 1 MiB caller body bound: an oversized response is only that hotel failing', async () => {
+    const op = new Tracked({hotels: hotels(3), offers: (_r, code) => code === 'H0001' ? offersPayload({code, extra: h => { h.padding = 'x'.repeat(ihgFetchBodyBytes.offers + 1); }}) : undefined});
     const raw = await search(op);
     assert.deepEqual(raw.hotels.map(h => h.code), ['H0000', 'H0002']);
     assert.deepEqual(raw.scanCoverage!.attempts, {attempted: 3, noVerifiedPrice: 0, failed: 1, stopReason: 'completed'});

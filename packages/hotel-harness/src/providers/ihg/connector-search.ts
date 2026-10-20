@@ -42,6 +42,17 @@ const cleanupReserveMs = methods['tab.close'].defaultTimeoutMs, diagnosticBudget
 // Request up to 70 s per hotel, bounded by the generic fetch capability and,
 // at the call site, the enclosing page/operation deadline.
 const offersReadMs = Math.min(70000, methods['fetch.read'].maxTimeoutMs);
+/** fetch.read reserves the requested body allowance plus 32 KiB against the operation's
+ * fixed 8 MiB budget. Four capped debug logs retain complete destination/redirect records
+ * below 32 KiB and only lower bounds for truncated catalog/offers records; successful offers
+ * contain 7-13 products and 31-35 rate plans, but no raw response byte count. Keep early reads
+ * at their contract maxima and use a conservative 1 MiB estimate for offers. */
+export const ihgFetchBodyBytes = {
+    destinations: 128 * 1024,
+    redirect: 128 * 1024,
+    catalog: 2 * 1024 * 1024,
+    offers: 1024 * 1024,
+} as const;
 const connectorCode = (error: unknown): ErrorCode => error instanceof ConnectorError && (errorCodes as readonly string[]).includes(error.code) ? error.code as ErrorCode : 'internal-error';
 /** 2.7.1: the value-free class suffix of an original `document-changed` refusal, from that
  * error's own closed diagnostic only (never a later comparison): empty without a class. An
@@ -194,14 +205,14 @@ export async function searchIhgPrices(operation: IhgOperation, request: IhgPrice
         if ('status' in home) return fail(home), finish();
         phase = 'destination-request';
         let rootRows: Observation;
-        try { rootRows = await op.call('fetch.read', {document: root, endpoint: 'ihg.destinations', input: {destination: query.destination, chainCode: home.config.brand}, salt}); } catch (error) { return fail(readFailed(error, phase)), finish(); }
+        try { rootRows = await op.call('fetch.read', {document: root, endpoint: 'ihg.destinations', input: {destination: query.destination, chainCode: home.config.brand}, salt, maxBodyBytes: ihgFetchBodyBytes.destinations}); } catch (error) { return fail(readFailed(error, phase)), finish(); }
         // Root destinations: released once the destination is selected.
         const selected = await consumed(op, rootRows.result, () => selectRootDestination(rootRows, query.destination));
         if ('status' in selected) return fail(selected), finish();
         const resolved = selected.label;
         phase = 'redirect-request';
         let redirect: Observation;
-        try { redirect = await op.call('fetch.read', {document: root, endpoint: 'ihg.redirect', input: redirectInput(request, resolved, home.config), salt}); } catch (error) { return fail(readFailed(error, phase)), finish(); }
+        try { redirect = await op.call('fetch.read', {document: root, endpoint: 'ihg.redirect', input: redirectInput(request, resolved, home.config), salt, maxBodyBytes: ihgFetchBodyBytes.redirect}); } catch (error) { return fail(readFailed(error, phase)), finish(); }
         const refused = factOf(redirect, 'http.status');
         if (refused !== 200 || truncated(redirect) || factOf(redirect, 'response.json') !== 'true') return fail({status: refused === 403 ? 'access-denied' : refused === 429 ? 'rate-limited' : 'site-changed', phase: typeof refused === 'number' && refused >= 400 && refused < 500 ? 'redirect-response-4xx' : typeof refused === 'number' && refused >= 500 ? 'redirect-response-5xx' : 'redirect-response-body'}), finish();
         phase = 'redirect-proof';
@@ -285,7 +296,7 @@ export async function searchIhgPrices(operation: IhgOperation, request: IhgPrice
             phase = 'catalog-destination-request';
             if (!await stable()) { fail({status: 'site-changed', phase}); suffix = continuity; return undefined; }
             let again: Observation;
-            try { again = await op.call('fetch.read', {document: results, endpoint: 'ihg.destinations', input: {destination: query.destination, chainCode: page.config.brand, 'ihg-language': page.config.locale}, salt, continuation: 'ihg.destinations-catalog'}); } catch (error) { fail(readFailed(error, phase)); return undefined; }
+            try { again = await op.call('fetch.read', {document: results, endpoint: 'ihg.destinations', input: {destination: query.destination, chainCode: page.config.brand, 'ihg-language': page.config.locale}, salt, maxBodyBytes: ihgFetchBodyBytes.destinations, continuation: 'ihg.destinations-catalog'}); } catch (error) { fail(readFailed(error, phase)); return undefined; }
             const row = selectResultsDestination(again, resolved);
             if ('status' in row) { fail(row); return undefined; }
             phase = 'destination-proof';
@@ -299,7 +310,7 @@ export async function searchIhgPrices(operation: IhgOperation, request: IhgPrice
             // Results destinations: released once the catalog's configuration continuation and
             // optional private search-context input have settled (sent or refused).
             const listed = await consumed(op, again.result, async (): Promise<{list: Observation} | {failure: IhgFailure}> => {
-                try { return {list: await op.call('fetch.read', {document: results, endpoint: 'ihg.catalog', query: ihgCatalogQuery, input: {detailsInput}, salt, configurationSource: again.result, ...context ? {privateInputs: [{pair: 'ihg.search-context' as const, result: again.result, indices: [row.index]}]} : {}})}; } catch (error) { return {failure: readFailed(error, phase)}; }
+                try { return {list: await op.call('fetch.read', {document: results, endpoint: 'ihg.catalog', query: ihgCatalogQuery, input: {detailsInput}, salt, maxBodyBytes: ihgFetchBodyBytes.catalog, configurationSource: again.result, ...context ? {privateInputs: [{pair: 'ihg.search-context' as const, result: again.result, indices: [row.index]}]} : {}})}; } catch (error) { return {failure: readFailed(error, phase)}; }
             });
             if ('failure' in listed) { fail(listed.failure); return undefined; }
             return {list: listed.list, coordinates};
@@ -357,7 +368,7 @@ export async function searchIhgPrices(operation: IhgOperation, request: IhgPrice
             offersRefusal = undefined;
             let page: IhgOffersPageResult, read: Observation | undefined;
             try {
-                read = await op.call('fetch.read', {document: results, endpoint: 'ihg.offers', input: offerInput(request, property.code), salt, maxBodyBytes: 4 * 1024 * 1024}, {timeoutMs: Math.max(1000, Math.min(offersReadMs, within() - finalProofReserveMs))});
+                read = await op.call('fetch.read', {document: results, endpoint: 'ihg.offers', input: offerInput(request, property.code), salt, maxBodyBytes: ihgFetchBodyBytes.offers}, {timeoutMs: Math.max(1000, Math.min(offersReadMs, within() - finalProofReserveMs))});
                 page = offersGate(read) ?? projectIhgOffers(rebuildTree(read), query, property);
             } catch (error) {
                 const mapped = offersError(error);
