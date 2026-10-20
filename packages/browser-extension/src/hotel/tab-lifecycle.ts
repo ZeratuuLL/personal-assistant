@@ -618,7 +618,8 @@ export class HotelTabLifecycle {
             const op = this.operation(state, owner), item = this.intent(op, params.tab);
             if (op.ended || item.route === null || !['hilton.login', 'marriott.login', 'ihg.home'].includes(item.route)) throw new TabLifecycleError('unauthorized-action');
             const tab = await this.read(item, deadline); check();
-            if (!tab.url || !routeAllowed(item.route, tab.url) || tab.pendingUrl !== undefined || !Number.isSafeInteger(tab.windowId)) throw new TabLifecycleError('unauthorized-action');
+            const presentable = !!tab.url && (routeAllowed(item.route, tab.url) || item.route === 'hilton.login' && !!parseObservedUrl(item.route, tab.url));
+            if (!tab.url || !presentable || tab.pendingUrl !== undefined || !Number.isSafeInteger(tab.windowId)) throw new TabLifecycleError('unauthorized-action');
             item.humanUntil = Math.min(item.humanUntil ?? Date.now() + bounds.humanWaitMs, deadline.end, Date.now() + (params.durationMs ?? bounds.humanWaitMs));
             if (Date.now() >= item.humanUntil) throw new TabLifecycleError('timeout');
             await save();

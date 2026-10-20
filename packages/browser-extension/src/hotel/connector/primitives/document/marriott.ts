@@ -14,7 +14,7 @@ export function marriottDocument(ctx: DocumentContext): DocumentHooks {
     // remain identical; only its two exact presentation pairs and the bounded
     // numbered hash may vary. No room, login or account route is included.
     const readContinuity=()=>request.operation==='document.probe'&&Array.isArray(request.params.facts)&&request.params.facts.length>0&&request.params.facts.every((id:unknown)=>nativeFactIds.includes(id as string))
-        ||request.operation==='document.extract'&&['marriott.catalog','marriott.query-echo','marriott.pagination','marriott.rate-link'].includes(request.authority as string)
+        ||request.operation==='document.extract'&&['marriott.catalog','marriott.query-echo','marriott.pagination'].includes(request.authority as string)
         ?{origin:'https://www.marriott.com',path:'/search/findHotels.mi',
             query:['destinationAddress.destination','fromDate','fromDateDefaultFormat','t-start','toDate','toDateDefaultFormat','fromToDate_submit','t-end','fromToDate','flexibleDateSearch','lengthOfStay','roomCount','numAdultsPerRoom','childrenCount','useRewardsPoints','recordsPerPage','searchType','isSearch','isInternalSearch','isRateCalendar','isTransient','sortOrder','page','destinationAddress.latitude','destinationAddress.longitude','destinationAddress.city','destinationAddress.stateProvince','destinationAddress.country','destinationAddress.postalCode'],
             registeredOnly:false,presentation:[['deviceType','desktop-web'],['view','list']] as const,ignorePresentation:true,addedAfter:[],numberedFragment:true}:undefined;
@@ -370,44 +370,11 @@ export function marriottDocument(ctx: DocumentContext): DocumentHooks {
             } catch { return false; }
         };
         const noBooking = (el: Element) => !/\b(select|reserve|book|purchase|pay)\b/i.test(label(el) ?? '') && el.tagName === 'BUTTON' && el.getAttribute('type') === 'button' && !el.hasAttribute('formaction');
-        const rateLabel = (el:Element): string | null => {
-            if (!safe(el)) return null;
-            for (const attr of ['aria-label','title']) { const value = el.getAttribute(attr); if (value?.trim()) return value.length <= 256 && clean(value,256) ? norm(value) : null; }
-            const value = text(el); return value && value.length <= 256 ? value : null;
-        };
-        const selectedLinks = () => {
-            if (p.context?.kind !== 'marriott-rate' || url.pathname !== '/search/findHotels.mi') return [];
-            const names = all('button:not([type])').filter(n => { const value = rateLabel(n); return value !== null && value !== 'Go To Details opens in New window'; });
-            if (names.filter(n => rateLabel(n) === p.context.hotel).length !== 1) return [];
-            const nightly = (name:string) => { const m=/^((?:[1-9]\d{0,5}|[1-9]\d{0,2}(?:,\d{3})+)(?:\.\d{2})?)\s*USD\s*\/\s*Night$/i.exec(name); return m ? Number(m[1]!.replace(/,/g,'')) : null; };
-            const links = all('a').flatMap(el => {
-                const label = rateLabel(el);
-                if (!label || label.toLowerCase() !== 'view rates' && nightly(label) !== p.context.amount || el.getAttribute('target') && el.getAttribute('target') !== '_self' || associatedForm(el)) return [];
-                try { const u = new URL(el.getAttribute('href') ?? '', document.baseURI);
-                    if (u.origin !== request.origin || u.pathname !== '/search/availabilityCalendar.mi' || u.username || u.password || u.hash || u.href.length > 8192) return [];
-                    return [{el,href:u.href,kind:label.toLowerCase()==='view rates'?'view':'price'}];
-                } catch { return []; }
-            });
-            if (links.length > 256) return [];
-            const paired = links.filter(link => {
-                for (const container of ancestors(link.el).slice(1,13)) {
-                    if (!container.matches('div,section,article,li') || !safe(container) || elements.some(n=>contains(container,n)&&sensitive(n))) break;
-                    const inside = names.filter(n=>contains(container,n));
-                    if (inside.length > 1) break;
-                    if (inside.length === 1) return rateLabel(inside[0]!) === p.context.hotel;
-                }
-                return false;
-            });
-            const views = paired.filter(l=>l.kind==='view'), group = views.length ? views : paired.filter(l=>l.kind==='price');
-            return new Set(group.map(l=>l.href)).size === 1 ? group.map(l=>l.el) : [];
-        };
-        const rateLinks = selectedLinks();
         const roomName = (el: Element): string | null => { const names = headings.filter(n => contains(el, n) && !hotelHeadings.includes(n)); return names.length === 1 ? text(names[0]!) : null; };
         const predicates = (el: Element): Record<string, () => boolean> => {
             const card = roomCard(el), header = headers.find(n => contains(n, el)), form = associatedForm(el);
             const exact = (v: string) => label(el) === v;
             return {
-                'bounded-public-property-rate-pair': () => (rateLinks.includes(el)), 'guarded-property-and-nightly-rate': () => (rateLinks.includes(el)),
                 'public-hotel-search-region': () => (!!searchRoot && (contains(searchRoot, el) || listboxes.some(n => contains(n, el))) || authority === 'marriott.query-echo' && url.pathname === '/search/findHotels.mi' && !!destination && dates.length > 0 && guests.length === 1 && controlId(el) !== null),
                 'unique-labelled-destination-textbox': () => (unique(destinations, el)), 'safe-associated-form': () => (formSafe(el)), 'no-sensitive-sibling-control': () => (!!searchRoot && noSensitive(searchRoot)),
                 'listbox-associated-with-destination': () => (unique(listboxes) && contains(listboxes[0]!, el)), 'public-place-option': () => (el.getAttribute('role') === 'option' && enabled(el) && text(el) !== null),
@@ -501,5 +468,5 @@ export function marriottDocument(ctx: DocumentContext): DocumentHooks {
             },
         };
     };
-    return {readContinuity, linkAuthority: (authority: string) => authority === 'marriott.rate-link', probes, prepare};
+    return {readContinuity, probes, prepare};
 }

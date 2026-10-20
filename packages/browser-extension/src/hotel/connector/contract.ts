@@ -103,10 +103,7 @@ const guards = s.array(s.union(
     s.object({kind: s.literal('count-equals'), selector, value: s.integer(0, 32)}),
 ), 16);
 const domLimits = {maxNodes: s.optional(s.integer(1, bounds.domMaxNodes)), maxBytes: s.optional(s.integer(1, bounds.domExportBytes)), maxRows: s.optional(s.integer(1, bounds.documentRows))};
-const publicContext = s.optional(s.union(
-    s.object({kind:s.literal('marriott-stay'),hotel:s.publicText(256,1),checkIn:s.text(10,10,/^\d{4}-\d\d-\d\d$/),checkOut:s.text(10,10,/^\d{4}-\d\d-\d\d$/),adults:s.integer(1,3)}),
-    s.object({kind:s.literal('marriott-rate'),hotel:s.publicText(256,1),amount:s.schema<number>(v=>typeof v==='number' && Number.isFinite(v) && v>0 && v<=100000)}),
-));
+const publicContext = s.optional(s.object({kind:s.literal('marriott-stay'),hotel:s.publicText(256,1),checkIn:s.text(10,10,/^\d{4}-\d\d-\d\d$/),checkOut:s.text(10,10,/^\d{4}-\d\d-\d\d$/),adults:s.integer(1,3)}));
 const scopedRead = {document, context: publicContext, root: s.optional(node), authority, selectors: s.array(selector, bounds.selectors, 1), ...domLimits};
 const effect = {document, context: publicContext, node, authority, actionId: s.id, guards};
 const observationRequest = {document, salt: s.digest};
@@ -170,7 +167,7 @@ export const inputSchemas = {
     'tab.adopt': s.object({resource: handle('retained-resource'), purpose: s.literal('ihg-anchor')}),
     'tab.close': s.object({tab}),
     'destination.observe': s.object({document}),
-    'url.observe': s.union(s.object({document, source: s.literal('current-document')}), s.object({document, source: s.literal('ihg.redirect'), result: privateResult}), s.object({document, source: s.literal('marriott.rate-link'), node})),
+    'url.observe': s.union(s.object({document, source: s.literal('current-document')}), s.object({document, source: s.literal('ihg.redirect'), result: privateResult})),
     'url.transform': s.object({document, url: privateUrl, recipe: keys(urlTransformRecipes), input: urlStay}),
     'url.compare': s.object({document, url: privateUrl, recipe: keys(urlComparisonRecipes)}),
     'url.navigate': s.object({document, url: privateUrl, tab, recipe: keys(urlNavigationRecipes), actionId: s.id}),

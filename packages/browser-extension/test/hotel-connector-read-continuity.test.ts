@@ -68,7 +68,7 @@ test('B3-U descriptors: each page copy names exactly its registered route, prese
     assert.equal(doc(marriottDocument, {operation: 'document.probe', params: {facts: ['marriott.destination-hint', 'page.password-visible']}}), undefined, 'mixed facts');
     assert.equal(doc(marriottDocument, {operation: 'document.probe', params: {facts: ['document.ready']}}), undefined, 'shared facts only');
     assert.equal(doc(marriottDocument, {operation: 'document.probe', params: {facts: []}}), undefined, 'empty facts');
-    for (const authority of ['marriott.catalog', 'marriott.query-echo', 'marriott.pagination', 'marriott.rate-link']) assert.ok(doc(marriottDocument, {operation: 'document.extract', authority}), authority);
+    for (const authority of ['marriott.catalog', 'marriott.query-echo', 'marriott.pagination']) assert.ok(doc(marriottDocument, {operation: 'document.extract', authority}), authority);
     for (const authority of ['marriott.destination', 'marriott.suggestions', 'marriott.find-hotels', undefined]) assert.equal(doc(marriottDocument, {operation: 'document.extract', authority}), undefined, String(authority));
     for (const operation of ['document.wait', 'document.snapshot', 'public.click', 'document.scroll', 'url.link', 'url.navigate']) assert.equal(doc(marriottDocument, {operation, authority: 'marriott.catalog', params: {facts: ['marriott.results-state']}}), undefined, operation);
 });

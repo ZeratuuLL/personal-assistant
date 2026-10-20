@@ -55,7 +55,7 @@
       "src/hotel/connector/graphql-policy.ts": [],
       "src/hotel/connector/schema.ts": [],
       "src/hotel/connector/policy-schema.ts": ["hilton", "ihg", "marriott", "https://www.hilton.com", "https://www.ihg.com", "https://www.marriott.com", "marriott-destination-before-first-write-once", "marriott-named-room-read-only"],
-      "src/hotel/connector/contract.ts": ["hilton", "ihg", "marriott", "marriott-stay", "marriott-rate", "ihg-anchor", "ihg.redirect", "marriott.rate-link", "ihg.destinations-catalog", "hilton.login-observer", "marriott.login-observer", "hotels.ihg-offers-4m.v1"]
+      "src/hotel/connector/contract.ts": ["hilton", "ihg", "marriott", "marriott-stay", "ihg-anchor", "ihg.redirect", "ihg.destinations-catalog", "hilton.login-observer", "marriott.login-observer", "hotels.ihg-offers-4m.v1"]
     }
   },
   "pendingSplit": {

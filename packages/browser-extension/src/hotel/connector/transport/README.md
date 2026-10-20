@@ -70,8 +70,11 @@ retirement, a definite preflight refusal's own code otherwise). An executor that
 reported nothing (a direct executor outside this protocol) keeps the
 conservative `effect-unknown` for a retired effect, as does a navigation that
 N2 retires inside its transaction after the ledger checkpoint. An effect that
-fails or retires after the boundary is `effect-unknown`, and the raw work it
-started (an injection, or N2's `tabs.update` registered by the composed
+fails or retires after the boundary is `effect-unknown`, except that the page
+kernel's `stale-handle`, `node-replaced`, `unauthorized-action` and `guard-failed`
+refusals prove the action was not claimed and pass through without poisoning the
+operation. The raw work an uncertain effect started (an injection, or N2's
+`tabs.update` registered by the composed
 executor's `dispatchEffect` hook) keeps its settlement fence until Chrome
 settles it. Known effects are recorded by a
 command's own dispatch and never rolled back. Logical dispatch stays ordered per

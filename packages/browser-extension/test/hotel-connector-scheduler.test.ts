@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {ConnectorScheduler, delay} from '../src/hotel/connector/transport/scheduler.js';
 import {ConnectorSessions, type PrimitiveExecutor} from '../src/hotel/connector/transport/session.js';
 import {bounds, type Handle, type Results} from '../src/hotel/connector/contract.js';
-import {randomHex} from '../src/hotel/connector/transport/wire.js';
+import {ConnectorError, randomHex} from '../src/hotel/connector/transport/wire.js';
 import {capability, command, deferred, emptyExecutor, memoryStore, open, owner, peer} from './fixtures/hotel-connector-transport.js';
 const signal = () => new AbortController().signal;
 const leaseOwner = () => ({clientId: randomHex(), operationId: randomHex(), epoch: randomHex()});
@@ -123,6 +123,35 @@ test('G4 uncertain actions are never redispatched and later primitives wait for 
         const cancelled = await sessions.dispatch(p, command(op.owner, 'operation.cancel'));
         assert.deepEqual(cancelled.ok && cancelled.result, {cancelled: true, effects: 'unknown', cleanup: 'complete'});
     } finally {action.resolve(state); sessions.stop();}
+});
+
+test('G4 definite pre-action refusals after the dispatch boundary pass through without poisoning the operation', async () => {
+    const tab: Handle = {kind: 'tab', id: randomHex()};
+    const state = {tab, document: null, route: 'marriott.home', ready: 'complete', owned: true};
+    let refusal: 'stale-handle' | 'node-replaced' | 'unauthorized-action' | 'guard-failed' | undefined, navigations = 0;
+    const executor: PrimitiveExecutor = {capabilities: [capability('tab.create'), capability('tab.navigate')], async settle() {return true;}, async execute(c, ctx) {
+        if (c.method === 'tab.create') {ctx.bindHandle({handle: tab, connected: true, quarantined: false}); return state;}
+        navigations++; ctx.admitted?.(); ctx.dispatching?.();
+        if (refusal) {const code = refusal; refusal = undefined; throw new ConnectorError(code);}
+        return state;
+    }};
+    const sessions = new ConnectorSessions(await ConnectorScheduler.create(memoryStore(), 0), executor), p = peer();
+    try {
+        const op = await open(sessions, p);
+        await sessions.dispatch(p, command(op.owner, 'tab.create', {route: 'marriott.home', href: 'https://www.marriott.com/', intentId: randomHex()}));
+        for (const code of ['stale-handle', 'node-replaced', 'unauthorized-action', 'guard-failed'] as const) {
+            refusal = code;
+            const actionId = randomHex(), params = {tab, route: 'marriott.home' as const, href: 'https://www.marriott.com/', actionId};
+            const denied = await sessions.dispatch(p, command(op.owner, 'tab.navigate', params));
+            assert.equal(denied.ok ? '' : denied.error.code, code);
+            const replay = await sessions.dispatch(p, command(op.owner, 'tab.navigate', params));
+            assert.equal(replay.ok ? '' : replay.error.code, code, `${code} is replayed without redispatch`);
+            assert.equal((await sessions.dispatch(p, command(op.owner, 'tab.navigate', {...params, actionId: randomHex()}))).ok, true, `${code} kept the operation usable`);
+        }
+        assert.equal(navigations, 8);
+        const closed = await sessions.dispatch(p, command(op.owner, 'operation.close'));
+        assert.deepEqual(closed.ok && closed.result, {closed: true, cleanup: 'complete'});
+    } finally {sessions.stop();}
 });
 
 test('G4 cancellation retains exclusivity until active work and resource cleanup are quiescent', async () => {

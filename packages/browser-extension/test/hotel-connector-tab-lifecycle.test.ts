@@ -9,13 +9,13 @@ import { lifecycleFixture, fixtureId, fixtureInstallationId, createParams, withi
 test('R2 registered navigation journals before atomic dispatch and preserves ownership and target guards', async () => {
     const f=lifecycleFixture(), owner=await f.operation();
     const {tab}=await f.lifecycle.create(owner,createParams(),within());
-    const target={recipe:'marriott.selected-rate' as const,sourceHref:createParams().href,href:'https://www.marriott.com/search/availabilityCalendar.mi?propertyCode=MIAAA&opaque=private'};
+    const target={recipe:'marriott.requested-results' as const,sourceHref:createParams().href,href:'https://www.marriott.com/search/findHotels.mi?opaque=private'};
     let dispatches=0;
     const dispatch=async(id:number)=>{assert.equal(id,10);assert.equal(f.saved.operations[0]!.intents[0]!.stage,'ledger-recorded');dispatches++;f.tabs.get(id)!.url=target.href;};
     for(const bad of [{...target,href:target.href+'#/1/'},{...target,href:'https://evil.example/search/availabilityCalendar.mi'},{...target,recipe:'ihg.redirect-results' as const}])await assert.rejects(f.lifecycle.navigateRegistered(owner,tab,bad,dispatch,within()),{code:'unauthorized-origin'});
     const foreign=await f.operation(2);await assert.rejects(f.lifecycle.navigateRegistered(foreign,tab,target,dispatch,within()),{code:'ownership-mismatch'});
     await f.lifecycle.navigateRegistered(owner,tab,target,dispatch,within());
-    assert.equal(dispatches,1);assert.equal(f.saved.operations[0]!.intents[0]!.stage,'navigated');assert.equal(f.saved.operations[0]!.intents[0]!.route,'marriott.availability-calendar');
+    assert.equal(dispatches,1);assert.equal(f.saved.operations[0]!.intents[0]!.stage,'navigated');assert.equal(f.saved.operations[0]!.intents[0]!.route,'marriott.search');
     assert.doesNotMatch(JSON.stringify(f.saved),/opaque|private/);
     await assert.rejects(f.lifecycle.navigateRegistered(owner,tab,target,dispatch,within()),{code:'document-changed'});
     assert.equal(dispatches,1);
@@ -329,6 +329,22 @@ test('N2 sign-in presentation has one durable 15-minute end without renewal on r
     const count = f.calls.length;
     await assert.rejects(f.lifecycle.presentSignIn(owner, params, within(2 * bounds.humanWaitMs)), {code: 'timeout'});
     assert.ok(f.calls.slice(count).every(c => c.name === 'get'));
+});
+
+test('N2 Hilton sign-in presentation alone accepts its observed page-owned query rewrite', async () => {
+    const f = lifecycleFixture(), owner = await f.operation(1, 'hilton');
+    const created = await f.lifecycle.create(owner, createParams(1, 'hilton'), within());
+    const tabId = [...f.tabs.keys()][0]!;
+    await f.api.tabs.update(tabId, {url: 'https://www.hilton.com/en/hilton-honors/login/?opaque=PRIVATE'});
+    await f.lifecycle.presentSignIn(owner, {tab: created.tab, purpose: 'sign-in'}, within());
+    assert.equal(f.tabs.get(tabId)!.active, true);
+
+    const other = lifecycleFixture(), otherOwner = await other.operation(1, 'marriott');
+    const otherCreated = await other.lifecycle.create(otherOwner, {intentId: fixtureId(1), route: 'marriott.login', href: 'https://www.marriott.com/sign-in.mi'}, within());
+    const otherTabId = [...other.tabs.keys()][0]!;
+    await other.api.tabs.update(otherTabId, {url: 'https://www.marriott.com/sign-in.mi?opaque=PRIVATE'});
+    await assert.rejects(other.lifecycle.presentSignIn(otherOwner, {tab: otherCreated.tab, purpose: 'sign-in'}, within()), {code: 'unauthorized-action'});
+    assert.notEqual(other.tabs.get(otherTabId)!.active, true);
 });
 
 test('N2 price pages cannot be presented as a human sign-in wait', async () => {

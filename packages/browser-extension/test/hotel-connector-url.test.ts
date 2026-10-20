@@ -57,29 +57,6 @@ test('R2 navigation lost acknowledgment and cancellation cannot replay a consume
     }
 });
 
-test('R2 selected-link navigation rechecks the original node href pairing and private context atomically', async t => {
-    const link='https://www.marriott.com/search/availabilityCalendar.mi?opaque=a&opaque=b';
-    for(const change of ['none','remount','href','name','private','history','form','document','source']as const){
-        const f=navigationFixture({href,html:'<article><button>JW Marriott Miami</button><a href="'+link+'">237 USD / Night</a></article>'});t.after(f.close);const document=await f.pin();
-        const read=await f.execute('document.extract',{document,authority:'marriott.rate-link',selectors:['a'],fields:['node'],context:{kind:'marriott-rate',hotel:'JW Marriott Miami',amount:237}});
-        const target=await f.execute('url.observe',{document,source:'marriott.rate-link',node:nodeFrom(read)});
-        f.setHook(async()=>{
-            const anchor=f.win.document.querySelector('a')!;
-            if(change==='remount')anchor.replaceWith(anchor.cloneNode(true));
-            if(change==='href')anchor.setAttribute('href',link+'&changed=1');
-            if(change==='name')f.win.document.querySelector('button')!.textContent='Other Hotel';
-            if(change==='private')anchor.className='member-offer';
-            if(change==='history')anchor.setAttribute('data-testid','recent-stays');
-            if(change==='form')f.win.document.querySelector('article')!.outerHTML='<form>'+f.win.document.querySelector('article')!.innerHTML+'</form>';
-            if(change==='document')f.replaceDocument();
-            if(change==='source')f.win.history.replaceState(null,'',href+'&opaque=changed');
-        });
-        const run=f.execute('url.navigate',{document,url:target.url,tab:f.tab,recipe:'marriott.selected-rate',actionId:actionId()});
-        if(change==='none'){assert.equal((await run).effect,'performed');assert.deepEqual(f.destinations,[link]);}
-        else{await assert.rejects(run,(e:any)=>e.code==='effect-unknown');assert.equal(f.dispatches,0,change);}
-    }
-});
-
 const redirectInput={path:'hotelsearchresults',destination:'Miami',localeCode:'en',regionCode:'us',brandCode:'6c',checkInDate:'3',checkInMonthYear:'102026',checkOutDate:'5',checkOutMonthYear:'102026',numberOfAdults:'2',numberOfChildren:'0',numberOfRooms:'1',rateCode:'6CBARC',qRtP:'6CBARC',corporateNumber:'',_pmid:'',radius:'30',brands:'',sortOrder:''};
 const redirectHref='https://www.ihg.com/hotels/us/en/find-hotels/hotel-search?qDest=Miami&qCiD=03&qCoD=5&qCiMy=102026&qCoMy=102026&qAdlt=2&qChld=0&qRms=1&qRtP=6CBARC&opaque=a&opaque=b';
 test('R2 IHG redirect navigation requires every original request guard and preserves opaque segments', async t => {
