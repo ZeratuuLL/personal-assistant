@@ -7,7 +7,7 @@ import {debugEvent} from './debug-log.js';
  * value. Recording never changes an outcome. */
 
 /** Why a page step set the saved veto (contract 4b restriction). */
-export const restrictCauses = [
+const restrictCauses = [
     // The shared page seam.
     'restrictive-fact', 'evidence-read-refused', 'candidate-read-context-changed', 'candidate-continuity-lost', 'candidate-work-failed',
     // Final prepared-document validation of credential preparation.
@@ -17,22 +17,22 @@ export const restrictCauses = [
 ] as const;
 export type RestrictCause = typeof restrictCauses[number];
 /** Why the invocation's saved layer was vetoed: a page restriction, or a completed proof outcome. */
-export const vetoCauses = [...restrictCauses, 'proof-challenge', 'proof-unknown', 'signed-out-ineligible', 'preparation-human-required'] as const;
+const vetoCauses = [...restrictCauses, 'proof-challenge', 'proof-unknown', 'signed-out-ineligible', 'preparation-human-required'] as const;
 export type VetoCause = typeof vetoCauses[number];
-export const proofVerdicts = ['authenticated', 'signed-out', 'unknown', 'challenge'] as const;
-export type ProofVerdict = typeof proofVerdicts[number];
+const proofVerdicts = ['authenticated', 'signed-out', 'unknown', 'challenge'] as const;
+type ProofVerdict = typeof proofVerdicts[number];
 /** The reason class beside a verdict: saved eligibility for signed-out, the unknown kind. */
-export const proofReasons = ['session', 'saved-eligible', 'saved-ineligible', 'unavailable', 'context-changed', 'challenge'] as const;
-export type ProofReason = typeof proofReasons[number];
+const proofReasons = ['session', 'saved-eligible', 'saved-ineligible', 'unavailable', 'context-changed', 'challenge'] as const;
+type ProofReason = typeof proofReasons[number];
 /** What the saved layer did, or why it was skipped. */
-export const savedOutcomes = ['skipped-no-credentials', 'skipped-vetoed', 'skipped-used', 'skipped-human-entered',
+const savedOutcomes = ['skipped-no-credentials', 'skipped-vetoed', 'skipped-used', 'skipped-human-entered',
     'preparation-unavailable', 'preparation-authenticated', 'preparation-human-required', 'closed-at-reservation',
     'store-not-enrolled', 'store-vault-locked', 'store-access-denied', 'receipt-invalid', 'receipt-unknown', 'not-submitted', 'submitted'] as const;
 export type SavedOutcome = typeof savedOutcomes[number];
 /** The fixed code the human layer was entered with. */
-export const humanReasons = ['SIGNED_OUT', 'LOGIN_UNCONFIRMED', 'SESSION_UNKNOWN', 'VERIFICATION_REQUIRED'] as const;
+const humanReasons = ['SIGNED_OUT', 'LOGIN_UNCONFIRMED', 'SESSION_UNKNOWN', 'VERIFICATION_REQUIRED'] as const;
 export type HumanReason = typeof humanReasons[number];
-export type PathPurpose = 'search' | 'authentication';
+type PathPurpose = 'search' | 'authentication';
 
 export type PathRecord = {provider: PageProvider; purpose: PathPurpose} & (
     {step: 'proof'; kind: PageKind; verdict: ProofVerdict; reason: ProofReason} |
@@ -43,7 +43,7 @@ export type PathRecord = {provider: PageProvider; purpose: PathPurpose} & (
 /** A record without its provider and purpose (the policy adds both). */
 export type PathStep = PathRecord extends infer R ? R extends PathRecord ? Omit<R, 'provider' | 'purpose'> : never : never;
 
-export const maxPathRecords = 64;
+const maxPathRecords = 64;
 const records: PathRecord[] = [];
 /** This process's records, oldest first. */
 export const pathRecords = (): PathRecord[] => records.map(record => ({...record}));

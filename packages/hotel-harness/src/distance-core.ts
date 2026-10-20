@@ -1,5 +1,3 @@
-export const distanceBasis = 'provider-straight-line-from-resolved-destination' as const;
-
 export type DistanceCatalogExtent = 'requested-radius' | 'provider-defined' | 'provider-pagination';
 /** Why a scan stopped. `result-budget` is a result-collection resource bound (result bytes, or a
  * provider's local command budget), never time, a site change or a provider refusal. */
@@ -64,7 +62,6 @@ export function validDistanceScanFacts(facts: DistanceScanFacts, policy: Distanc
     return true;
 }
 
-export const selectedHotels=(facts:DistanceScanFacts)=>facts.catalog.withinDistance;
 export const unattemptedHotels=(facts:DistanceScanFacts)=>facts.catalog.withinDistance-facts.attempts.attempted;
 export const detailedPricedHotels=(facts:DistanceScanFacts)=>facts.attempts.attempted-facts.attempts.noVerifiedPrice-facts.attempts.failed;
 export function distanceScanIsTruncated(facts: DistanceScanFacts, policy: DistanceScanPolicy): boolean {

@@ -5,7 +5,7 @@ import {accountBrowserDirectory, accountMatches, establishAccountBinding, newAcc
 import {recoverOnPage,type Credential,type RecoverySource} from './recovery.js';
 import type {RecoveryEvent,RecoveryResult} from './outcome.js';
 
-export interface AccountRecoveryRuntime {
+interface AccountRecoveryRuntime {
   launch:(directory:string,visible?:boolean)=>Promise<BrowserContext>;
   onVerificationReady?:()=>void;
   inspectIdentity:(page:Page)=>Promise<string|null>;

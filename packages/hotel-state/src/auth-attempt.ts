@@ -8,7 +8,7 @@ import { writePrivate, stateError, type StateErrorFactory } from './private-file
 // deliver; it is never an account record. Its timestamp is evidence only: it imposes no
 // hold and grants or denies nothing. Writing it means an attempt may have happened.
 export const authAttemptName = '.hotel-auth-attempt.json';
-export type AuthAttemptSource = 'hilton' | 'ihg' | 'marriott';
+type AuthAttemptSource = 'hilton' | 'ihg' | 'marriott';
 export type AuthAttempt = {
     version: 1;
     source: AuthAttemptSource;
@@ -16,7 +16,7 @@ export type AuthAttempt = {
     attemptId: string;
     attemptedAt: number;
 };
-export type AuthReservation =
+type AuthReservation =
     | { status: 'reserved'; attempt: AuthAttempt }
     | { status: 'changed'; attempt: AuthAttempt | undefined };
 const sources: readonly AuthAttemptSource[] = ['hilton', 'ihg', 'marriott'];

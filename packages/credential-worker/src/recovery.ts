@@ -70,7 +70,7 @@ async function loginForm(page: Page, source:RecoverySource): Promise<{form:Locat
   }
   return candidates.length === 1 ? candidates[0] : undefined;
 }
-export interface RecoveryOptions { source?:RecoverySource; onEvent?:(event:RecoveryEvent)=>void; waitForVerification?:boolean; onVerificationReady?:()=>void }
+interface RecoveryOptions { source?:RecoverySource; onEvent?:(event:RecoveryEvent)=>void; waitForVerification?:boolean; onVerificationReady?:()=>void }
 export async function recoverOnPage(page: Page, credential: Credential, timeoutMs = 45_000, options:RecoveryOptions = {}): Promise<RecoveryResult> {
   const source=options.source??recoverySources.alaska;
   const emit=options.onEvent??(()=>{});

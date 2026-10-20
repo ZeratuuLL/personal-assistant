@@ -13,17 +13,17 @@ import {debugEvent} from './debug-log.js';
  * step. The 10,000 ms usability target is diagnostic only. Provider code keeps every evidence and
  * stability check; the guard owns only the end, call retirement, the first terminal cause and
  * explicit completion. It has no recipe, witness or child state. */
-export const pageTargetMs = 10000;
+const pageTargetMs = 10000;
 export const pageStepMs = 20000;
 
 export const pageKinds = ['initial-proof', 'final-proof', 'post-submit', 'post-human', 'search', 'rooms', 'pricing', 'human-preparation', 'credential-preparation'] as const;
 export type PageKind = typeof pageKinds[number];
-export const pagePhases = ['load', 'usable', 'evidence'] as const;
-export type PagePhase = typeof pagePhases[number];
+const pagePhases = ['load', 'usable', 'evidence'] as const;
+type PagePhase = typeof pagePhases[number];
 export type PageProvider = 'hilton' | 'ihg' | 'marriott';
 
 /** The public timeout step: `page-<kind>-<phase>-timeout`. */
-export const pageTimeoutStep = (kind: PageKind, phase: PagePhase): string => `page-${kind}-${phase}-timeout`;
+const pageTimeoutStep = (kind: PageKind, phase: PagePhase): string => `page-${kind}-${phase}-timeout`;
 const timeoutSteps = new Map(pageKinds.flatMap(kind => pagePhases.map(phase => [pageTimeoutStep(kind, phase), {kind, phase}] as const)));
 /** Only a complete step of the closed grammar is valid. */
 export const validPageStep = (step: string | undefined): boolean => step !== undefined && timeoutSteps.has(step);
@@ -34,7 +34,7 @@ export function pageStepLines(step: string | undefined): string[] {
 }
 /** `HOTEL_PAGE_TIMEOUT`: terminal and value-free. Never pending readiness, signed-out or completed
  * unknown evidence, and never authority for a saved or human recovery layer. */
-export const pageTimeout = (kind: PageKind, phase: PagePhase): HotelError => new HotelError('HOTEL_PAGE_TIMEOUT', pageTimeoutStep(kind, phase));
+const pageTimeout = (kind: PageKind, phase: PagePhase): HotelError => new HotelError('HOTEL_PAGE_TIMEOUT', pageTimeoutStep(kind, phase));
 export const isPageTimeout = (error: unknown): boolean => error instanceof HotelError && error.code === 'HOTEL_PAGE_TIMEOUT';
 
 /** Wall (absolute request ends) and monotonic (every limit check) clocks. */
@@ -45,7 +45,7 @@ export const pageSeams: {clock: PageClock; stepMs: number} = {clock: {wall: () =
 /** Mandatory cleanup keeps its own existing bound: never cut, refused or retried by a page end. Its
  * failure is recorded on the guard at the seam (it blocks publication whatever the provider does
  * with the rejection) and the step awaits the attempts it started. */
-export const pageCleanupMethods: readonly Method[] = ['private.release', 'tab.close', 'network.stop'];
+const pageCleanupMethods: readonly Method[] = ['private.release', 'tab.close', 'network.stop'];
 /** Reads whose rejection is a failed evidence read (contract 4b: it sets the saved veto). Context
  * changes (`contextCodes`) before a counted candidate exists are ordinary loading; inside a
  * `counted` scope they are the candidate's lost continuity and restrict at the seam. */
@@ -66,7 +66,7 @@ const restrictiveFacts: Readonly<Record<string, readonly string[]>> = {
     'page.challenge': ['true'], 'page.refusal': ['true'], 'login.shape': ['challenge', 'denied'],
     'marriott.login-shape.notice-class': ['challenge', 'access-denied', 'locked', 'rate-limited'],
 };
-export const restrictiveFact = (id: string, value: unknown): boolean => restrictiveFacts[id]?.includes(String(value)) ?? false;
+const restrictiveFact = (id: string, value: unknown): boolean => restrictiveFacts[id]?.includes(String(value)) ?? false;
 const restrictive = (value: unknown): boolean => {
     const facts = value && typeof value === 'object' ? (value as {facts?: unknown}).facts : undefined;
     return Array.isArray(facts) && facts.some(fact => fact && typeof fact === 'object' && restrictiveFact(String((fact as {id?: unknown}).id), (fact as {value?: unknown}).value));
@@ -87,7 +87,7 @@ export function operationLive(op: Pick<PageCallTarget, 'signal' | 'remaining'>):
     if (op.signal?.aborted) throw new ConnectorError('cancelled');
     if (op.remaining && op.remaining() <= 0) throw new ConnectorError('timeout');
 }
-export interface PageGuardOptions {
+interface PageGuardOptions {
     kind: PageKind;
     provider: PageProvider;
     /** The original operation end (absolute wall time). */
@@ -97,10 +97,10 @@ export interface PageGuardOptions {
     /** The invocation's saved veto (contract 4b): called on every restriction. */
     onRestrict?: (cause: RestrictCause) => void;
 }
-export type PageOutcome = 'completed' | 'page-timeout' | 'operation-timeout' | 'cancelled' | 'stopped' | 'cleanup-failed';
+type PageOutcome = 'completed' | 'page-timeout' | 'operation-timeout' | 'cancelled' | 'stopped' | 'cleanup-failed';
 /** One closed, value-free record per page step. Durations are bounded integers; unobserved
  * milestones are absent, never estimated. */
-export interface PageRecord {
+interface PageRecord {
     provider: PageProvider; kind: PageKind; outcome: PageOutcome; phase?: PagePhase;
     /** To completion or cutoff; the cleanup/reporting tail after it is `tailMs`, kept apart. */
     elapsedMs: number; tailMs: number; targetMiss: boolean; interactiveMs?: number; usableMs?: number; replacements: number;
@@ -425,7 +425,7 @@ function outcomeOf(guard: PageGuard, error: unknown): PageOutcome {
 }
 
 /** Bounded, in-memory, value-free page records of this process (failure diagnostics only). */
-export const maxPageRecords = 64;
+const maxPageRecords = 64;
 const records: PageRecord[] = [];
 export const pageRecords = (): PageRecord[] => records.map(record => ({...record}));
 function keep(record: PageRecord): void {
@@ -464,7 +464,5 @@ export function inPage<T>(options: PageGuardOptions, work: (guard: PageGuard) =>
     if (current) return work(current);
     return withPage(new PageGuard(options), async guard => { const value = await work(guard); if (output) guard.complete(); return value; });
 }
-/** Runs `work` outside any page step (human interaction, delivery mechanics, settlement). */
-export const outsidePage = <T>(work: () => Promise<T>): Promise<T> => scope.exit(work);
 /** Completes the current page, if any (a test double's explicit completion). */
 export function completePage<T>(value: T): T { currentPage()?.complete(); return value; }

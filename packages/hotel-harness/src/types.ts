@@ -19,7 +19,7 @@ export interface Charge {
     includedInStayTotal: boolean | 'unverified';
     rules: FeeInformation[];
 }
-export type QuoteInclusion = 'included' | 'excluded' | 'unverified';
+type QuoteInclusion = 'included' | 'excluded' | 'unverified';
 export interface HotelQuery {
     source: HotelSource;
     profile: string;
@@ -72,7 +72,7 @@ export interface HotelPriceEvidence {
     scan: ScanCoverage;
     paymentCoverage: PaymentCoverage;
 }
-export type AccountProvenance = HotelAccountProvenance | {
+type AccountProvenance = HotelAccountProvenance | {
     /** A fresh in-operation session proof, a session proved before retrieval whose final proof
      * found it signed out (IHG partial), or a historical capture of this profile (Hilton cache)
      * that is not session evidence. */
@@ -93,7 +93,7 @@ export type Occupancy = {
 }[];
 export type PaymentKind = 'cash' | 'points' | 'cash_points';
 export type OfferEligibility = 'eligible' | 'over-budget' | 'under-budget' | 'budget-unverified';
-export type PaymentStatus = 'available' | 'checked-unavailable' | 'unsupported' | 'unverified' | 'error' | 'not-requested';
+type PaymentStatus = 'available' | 'checked-unavailable' | 'unsupported' | 'unverified' | 'error' | 'not-requested';
 export type PaymentCoverage = Record<PaymentKind, {
     status: PaymentStatus;
     detail?: string;
@@ -127,7 +127,7 @@ export interface SearchCriteria {
         };
     };
 }
-export interface OfferScope {
+interface OfferScope {
     unit: 'all_rooms_stay' | 'per_room_night' | 'unverified';
     occupancy: Occupancy;
     checkIn: string;
@@ -135,7 +135,7 @@ export interface OfferScope {
 }
 /** Hilton (Hotels 1.0 all-rates listing): the rate plan's type and whether its amount is a
  * payment-verified total (`verified`) or the room list's amount as listed (`as-listed`). */
-export interface HiltonRateEvidence {
+interface HiltonRateEvidence {
     kind:'hilton-rate';
     totals:'verified'|'as-listed';
     rateType:'retail'|'member'|'special'|'package';

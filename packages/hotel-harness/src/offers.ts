@@ -1,6 +1,6 @@
 import { HotelError } from './errors.js';
 import { validateOccupancy } from './request.js';
-import { hotelCapabilities, loyaltyPrograms,type HotelSource } from './sources.js';
+import { hotelCapabilities, loyaltyPrograms } from './sources.js';
 import type { OfferEvidencePresentation } from './provider-definitions.js';
 import type { FeeInformation, HotelOffer, HotelOption, HotelQuery, OfferEligibility,PaymentCoverage, SearchCriteria } from './types.js';
 export const budgetUnverifiedLine = (count: number) => String(count) + ' offer(s) excluded because their complete cash or points cost could not be verified against the supplied budgets; this is not proof of unavailability.';
@@ -126,14 +126,6 @@ export function rankEligibleOffers(offers: HotelOffer[], query: HotelQuery,crite
     return offers.filter(offer => offerEligibility(offer,criteria) === 'eligible' && query.payments.includes(offer.payment))
         .sort((a, b) => objectiveAmount(a, query) - objectiveAmount(b, query));
 }
-// Internal display selection receives the already ranked eligible offers.
-export function projectRankedOffers(eligible: HotelOffer[], roomLimit: number): HotelOffer[] {
-    // Keep each provider-quoted room selection intact. Rates for the same selection
-    // remain independent alternatives; the projection neither joins nor splits them.
-    const selection = (offer: HotelOffer) => JSON.stringify(offer.rooms.map(room => [room.code, room.quantity] as const).sort(([a], [b]) => a.localeCompare(b)));
-    const selections = new Set([...new Set(eligible.map(selection))].slice(0, roomLimit));
-    return eligible.filter(offer => selections.has(selection(offer)));
-}
 export function rankHotels(hotels: HotelOption[], query: HotelQuery,criteria:SearchCriteria={}): HotelOption[] {
     const price = (hotel: HotelOption) => Math.min(...rankEligibleOffers(hotel.offers, query,criteria).map(offer => objectiveAmount(offer, query)));
     return [...hotels].sort((a, b) => price(a) - price(b) || (a.distanceKm ?? Infinity) - (b.distanceKm ?? Infinity) || a.name.localeCompare(b.name));
@@ -231,7 +223,7 @@ export function hotelLocalDeadlineParts(deadline: string): {
     return { date, hour: m[4] === undefined ? null : Number(m[4]), minute: Number(m[5] ?? '0') };
 }
 // "cancel by 2026-11-21" or "cancel before 2026-11-21 17:59 hotel time"; null if malformed.
-export function hotelLocalCancellationLabel(deadline: string): string | null {
+function hotelLocalCancellationLabel(deadline: string): string | null {
     const p = hotelLocalDeadlineParts(deadline);
     if (!p)
         return null;

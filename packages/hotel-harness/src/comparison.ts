@@ -12,7 +12,6 @@ import { comparisonTargets,expandStays,occupancyLabel,validateCriteria,validateQ
 import { hotelJSON,hotelQuoteCapture,renderScanCoverage,searchHotels } from './search.js';
 import {allRatesRequested,projectedHotels,renderHotelOffers} from './hotel-display.js';
 import type { HotelQuery,HotelResult,PaymentKind,SearchCriteria,StaySelection } from './types.js';
-import { offerEvidenceHooks } from './provider-definitions.js';
 import { distanceScanPolicies } from './sources.js';
 import { scanBudgetUnverified } from './distance-scan.js';
 import {InvocationAuth} from './connector/recovery.js';
@@ -35,9 +34,9 @@ export function validatedAccountStep(step:string|undefined):string|undefined{
 }
 /** The display lines of a validated account step (none for any other step). */
 export const accountStepLines=(step:string|undefined):string[]=>step?.startsWith('marriott-account')?marriottErrorDisplay(step):hiltonAccountErrorDisplay(step);
-export interface ComparisonPaymentPlan {requested:PaymentKind[];attempted:PaymentKind[];unsupported:PaymentKind[]}
+interface ComparisonPaymentPlan {requested:PaymentKind[];attempted:PaymentKind[];unsupported:PaymentKind[]}
 type Planned={query:HotelQuery;paymentPlan?:ComparisonPaymentPlan};
-export type HotelComparisonOutcome=Planned&({status:'success';result:HotelResult}|{status:'unsupported';reason:{code:'PAYMENT_UNSUPPORTED';message:string}}|{status:'not-run';reason:{code:string;message:string};blockedBy:{checkIn:string;checkOut:string}}|{status:'error';error:{code:string;message:string;step?:string}});
+type HotelComparisonOutcome=Planned&({status:'success';result:HotelResult}|{status:'unsupported';reason:{code:'PAYMENT_UNSUPPORTED';message:string}}|{status:'not-run';reason:{code:string;message:string};blockedBy:{checkIn:string;checkOut:string}}|{status:'error';error:{code:string;message:string;step?:string}});
 export interface HotelComparisonResult {version:1;capturedAt:string;request:HotelComparisonRequest;plannedStays:{checkIn:string;checkOut:string}[];attemptedStays:{checkIn:string;checkOut:string}[];outcomes:HotelComparisonOutcome[];coverage:string}
 export function comparisonPaymentPlan(source:HotelQuery['source'],requested:PaymentKind[]):ComparisonPaymentPlan{
  const attempted=requested.filter(payment=>hotelProvider(source).capabilities.payments.includes(payment));
@@ -59,7 +58,7 @@ export async function compareHotels(request:HotelComparisonRequest,options:{head
  // stays within a source stay sequential to preserve that profile's lock/session lifecycle.
  const queues=new Map<string,number[]>();
  queries.forEach((entry,index)=>{const key=entry.query.source+'/'+entry.query.profile;const queue=queues.get(key);if(queue)queue.push(index);else queues.set(key,[index]);});
- const runQueue=async(key:string,indices:number[])=>{
+ const runQueue=async(indices:number[])=>{
   let blocked:{code:string;message:string;checkIn:string;checkOut:string}|undefined;
   const invocation=new InvocationAuth();
   for(const index of indices){
@@ -73,7 +72,7 @@ export async function compareHotels(request:HotelComparisonRequest,options:{head
    catch(error){const safe=withConnectorStep(error instanceof HotelError?error:new HotelError('BROWSER_ERROR'));slots[index]={query,status:'error',paymentPlan,error:{code:safe.code,message:safe.message,step:validatedAccountStep(safe.step)}};if(query.source==='hilton'||!mayContinue.has(safe.code))blocked={code:safe.code,message:safe.message,checkIn:query.checkIn,checkOut:query.checkOut};}
   }
  };
- await Promise.all([...queues].map(([key,indices])=>runQueue(key,indices)));
+ await Promise.all([...queues.values()].map(runQueue));
  const outcomes=slots as HotelComparisonOutcome[];
  const attempted=new Map<string,{checkIn:string;checkOut:string}>();
  queries.forEach((entry,index)=>{if(ran.has(index))attempted.set(entry.query.checkIn+'/'+entry.query.checkOut,{checkIn:entry.query.checkIn,checkOut:entry.query.checkOut});});

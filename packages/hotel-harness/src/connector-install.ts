@@ -93,14 +93,14 @@ restore-backup options:
   --help                   Show this text.
 `;
 
-export type CommandErrorCode = 'usage' | 'release-invalid' | 'release-digest-mismatch' | 'composition-unavailable' | 'worker-invalid' |
+type CommandErrorCode = 'usage' | 'release-invalid' | 'release-digest-mismatch' | 'composition-unavailable' | 'worker-invalid' |
     'identity-required' | 'backup-invalid' | 'backup-exists' | 'backup-inside-installation' | 'build-failed';
-export class CommandError extends Error {
+class CommandError extends Error {
     constructor(readonly code: CommandErrorCode, readonly detail = '') { super(code); }
 }
 
 /** Operator interaction. `confirm` prints one instruction and resolves when the operator is ready. */
-export interface CommandIO {
+interface CommandIO {
     out(line: string): void;
     err(line: string): void;
     confirm(instruction: string, signal: AbortSignal): Promise<void>;
@@ -157,7 +157,7 @@ const digest = /^[a-f0-9]{64}$/;
 const extensionFileName = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const sha256 = (bytes: string | Buffer) => createHash('sha256').update(bytes).digest('hex');
 
-export function parseArguments(argv: readonly string[]): Arguments {
+function parseArguments(argv: readonly string[]): Arguments {
     const [mode, ...rest] = argv;
     if (mode !== 'install' && mode !== 'upgrade' && mode !== 'restore-backup') throw new CommandError('usage', mode === undefined ? 'Name a mode.' : 'Unknown mode.');
     const flags = new Map<string, string>();
@@ -230,7 +230,7 @@ const guidance: Record<string, string> = {
 };
 /** One fixed, value-free line per failure. Error text from lower layers is never echoed
  * except the installer's own fixed recovery instructions. */
-export function describeError(error: unknown): string {
+function describeError(error: unknown): string {
     if (error instanceof CommandError) return `${error.code}: ${error.detail || guidance[error.code]}`;
     if (error instanceof ReleaseError) {
         if (error.code === 'install-lock-stale' || error.code === 'extension-foreign-entry') return error.message;
@@ -287,7 +287,7 @@ async function signingLeaf(bundle: string, identifier: string): Promise<Buffer> 
 /** Mirrors the accessor's ordinary worker check (BundleCheck.swift WorkerBundle.validate):
  * strict signature and seal, fixed identifier, and the same leaf certificate as the
  * installed accessor. An intact sealed bundle covers its Node, entry.js and dependencies. */
-export async function verifySignedWorker(bundle: string): Promise<void> {
+async function verifySignedWorker(bundle: string): Promise<void> {
     const [worker, accessor] = await Promise.all([signingLeaf(bundle, workerIdentifier), signingLeaf(installedAccessor(), accessorIdentifier)]);
     if (!worker.equals(accessor)) throw new Error('signer');
 }

@@ -45,7 +45,6 @@ function mapError(error:unknown):HotelError {
 const shellQuote=(value:string)=>"'"+value.replace(/'/g,"'\\''")+"'";
 const installerCommand=(mode:'install'|'upgrade',root:string,profile:string)=>`npm run hotel-connector -- ${mode} --root ${shellQuote(root)} --profile ${profile}`;
 const installerHelp='See npm run hotel-connector -- --help for the build, worker and installation-id options.';
-export const installerGuidance=(mode:'install'|'upgrade',sessions:Sessions,profile:string)=>`\n  ${installerCommand(mode,sessions.root,profile)}\n${installerHelp}`;
 /** The public `browser setup`: a non-installing diagnostic. It reads the installed connector's signed
  * discovery; when present it records the Hilton settings file the other readers need. It never
  * installs, pairs, builds or reloads anything: that is the deliberate installer's job. */

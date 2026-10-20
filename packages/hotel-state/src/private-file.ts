@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import { randomBytes } from 'node:crypto';
-export type StateErrorCode = 'HOTEL_BROWSER_STATE_INVALID' | 'HOTEL_BROWSER_UNSUPPORTED' | 'IHG_ORDINARY_ROUTE_REQUIRED' | 'MARRIOTT_PUBLIC_ROUTE_REQUIRED' | 'INVALID_INPUT';
+type StateErrorCode = 'HOTEL_BROWSER_STATE_INVALID' | 'HOTEL_BROWSER_UNSUPPORTED' | 'IHG_ORDINARY_ROUTE_REQUIRED' | 'MARRIOTT_PUBLIC_ROUTE_REQUIRED' | 'INVALID_INPUT';
 export type StateErrorFactory = (code: StateErrorCode) => Error;
 export const stateError: StateErrorFactory = code => new Error(code);
 // Caller owns locks and error classification. Preserve atomic replacement versus
