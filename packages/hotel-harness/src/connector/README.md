@@ -169,13 +169,11 @@ writes the new one on authenticated settlement. The connector remains authoritat
 across process restarts.
 
 The connector refunds a command's bytes when it settles (only a fixed replay record stays) and
-keeps no raw offers body after projection, so a whole IHG catalog fits one operation: the planned
-rotation interval (`ihgOffersPerOperation`, `providers/ihg/connector-search.ts`) equals the
-catalog maximum and never fires. An IHG search rotates its operation only for a hotel whose own
-offers read reported `buffer-exhausted` (retried once there).
+keeps no raw offers body after projection, so a whole IHG catalog fits one operation. An IHG
+search rotates its operation only for a hotel whose own offers read reported `buffer-exhausted`
+(retried once there).
 Offers reads are sequential, each received capture is released before the next, and the harness
-sends the minimal offers request and asks for at most 2 MiB for its body while the protocol
-still accepts a 4 MiB body. Offer eligibility (availability, plan resolution, Reward Nights as
+sends the minimal offers request and asks for the protocol maximum, 4 MiB, for its body. Offer eligibility (availability, plan resolution, Reward Nights as
 points) is decided by `providers/ihg/connector-offers.ts`; the connector only hides the totals
 of confidential-amount rate plans.
 At each operation boundary the driver explicitly closes the lent owned results tab, clears its
