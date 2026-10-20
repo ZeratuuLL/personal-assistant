@@ -3,8 +3,6 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createHash, generateKeyPairSync } from 'node:crypto';
-import { extensionId } from '../../browser-extension/src/install.js';
 import * as attemptModule from '../../hotel-state/src/auth-attempt.js';
 import { authAttemptName, createAuthAttemptState, type AuthAttempt } from '../../hotel-state/src/auth-attempt.js';
 import { Sessions } from '../src/session.js';
@@ -12,22 +10,12 @@ import { Sessions } from '../src/session.js';
 // codecs under test, and their bytes are compared after every read.
 const state = createAuthAttemptState();
 const invalid = /HOTEL_BROWSER_STATE_INVALID/;
-const publicKey = generateKeyPairSync('rsa', { modulusLength: 2048 }).publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
 const hour = 60 * 60 * 1000;
 function fixture() {
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'hotel-auth-attempt-'))), sessions = new Sessions(path.join(root, 'profiles'));
     const hilton = sessions.ensure('hilton', 'transport'), ihg = sessions.ensure('ihg', 'personal'), marriott = sessions.ensure('marriott', 'personal');
-    const bridge = path.join(hilton, '.hotel-browser-bridge');
-    fs.mkdirSync(bridge, { mode: 0o700 });
-    fs.mkdirSync(path.join(bridge, 'extension'), { mode: 0o700 });
-    const connection = { version: 2 as const, token: 'a'.repeat(64), port: 23456, publicKey, extensionId: extensionId(publicKey), extensionDirectory: 'extension' };
     const write = (file: string, value: unknown) => fs.writeFileSync(file, typeof value === 'string' ? value : JSON.stringify(value) + '\n', { mode: 0o600 });
-    write(path.join(bridge, 'connection.json'), connection);
-    write(path.join(bridge, 'hotel.json'), { version: 2, source: 'hilton', profile: 'transport' });
-    const connectionDigest = createHash('sha256').update(JSON.stringify([connection.extensionId, 23456, 'a'.repeat(64)])).digest('hex');
-    write(path.join(ihg, '.ihg-ordinary-route.json'), { version: 1, source: 'ihg', profile: 'personal', transport: { source: 'hilton', profile: 'transport' }, connectionDigest });
-    write(path.join(marriott, '.marriott-public-route.json'), { version: 1, source: 'marriott', profile: 'personal', transport: { source: 'hilton', profile: 'transport' } });
-    return { root, sessions, hilton, ihg, marriott, bridge, connection, connectionDigest, write, close: () => fs.rmSync(root, { recursive: true, force: true }) };
+    return { root, sessions, hilton, ihg, marriott, write, close: () => fs.rmSync(root, { recursive: true, force: true }) };
 }
 const record = (directory: string) => JSON.parse(fs.readFileSync(path.join(directory, authAttemptName), 'utf8')) as AuthAttempt;
 const exists = (directory: string) => fs.existsSync(path.join(directory, authAttemptName));

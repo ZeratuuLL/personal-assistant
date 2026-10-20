@@ -190,40 +190,24 @@ public enum Operations {
             let lock = try ProfileLock.acquire(target.layout)
             defer { lock.release() }
 
-            // Hotel credentials remain target-owned. Their explicitly configured
-            // Hilton profile is only the browser transport, and must also be
-            // idle before any credential bytes are read. Re-read the route
-            // under both locks so a concurrent repoint fails closed.
-            var transportLock: ProfileLock?
-            defer { transportLock?.release() }
-            if target.layout.source == "hyatt" {
-                let route = try HyattTransportRoute.read(target: target.layout)
-                let transport = try route.layout(deviceRoot: target.layout.deviceRoot)
-                transportLock = try ProfileLock.acquire(transport)
-                guard try HyattTransportRoute.read(target: target.layout) == route else {
-                    throw AccessorFailure(.invalidInput)
+            // Hotel credentials remain target-owned. Every hotel source uses the
+            // same-name shared hotels connection directly; it must also be idle
+            // before any credential bytes are read, so take its lock after the
+            // target lock and validate the connection under both.
+            var bridgeLock: ProfileLock?
+            defer { bridgeLock?.release() }
+            if HotelBridge.sources.contains(target.layout.source) {
+                let bridge = try HotelBridge.layout(target: target.layout)
+                bridgeLock = try ProfileLock.acquire(bridge)
+                try bridge.validate()
+                let extensionID = try HotelBridge.validate(bridge)
+                if target.layout.source == "hyatt" {
+                    if hyattBootstrap {
+                        try HyattAccount.validateBootstrapState(target: target.layout)
+                    } else {
+                        try HyattAccount.validateBinding(target: target.layout, bridge: bridge, extensionID: extensionID)
+                    }
                 }
-                if hyattBootstrap {
-                    try route.validateBootstrapState(target: target.layout, transport: transport)
-                } else {
-                    try route.validateAccountBinding(target: target.layout, transport: transport)
-                }
-            } else if target.layout.source == "ihg" {
-                let route = try IhgTransportRoute.read(target: target.layout)
-                let transport = try route.layout(deviceRoot: target.layout.deviceRoot)
-                transportLock = try ProfileLock.acquire(transport)
-                guard try IhgTransportRoute.read(target: target.layout) == route else {
-                    throw AccessorFailure(.invalidInput)
-                }
-                try route.validateTransport(transport: transport)
-            } else if target.layout.source == "marriott" {
-                let route = try MarriottTransportRoute.read(target: target.layout)
-                let transport = try route.layout(deviceRoot: target.layout.deviceRoot)
-                transportLock = try ProfileLock.acquire(transport)
-                guard try MarriottTransportRoute.read(target: target.layout) == route else {
-                    throw AccessorFailure(.invalidInput)
-                }
-                try route.validateState(target: target.layout, transport: transport)
             }
 
             let credential: Credential

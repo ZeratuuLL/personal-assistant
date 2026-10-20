@@ -12,8 +12,7 @@ import {transportConfigurationFile} from '../../browser-extension/src/hotel/conn
 import {randomHex} from '../../browser-extension/src/hotel/connector/transport/wire.js';
 import {bundledPrimitiveInjections} from '../../browser-extension/test/fixtures/hotel-primitives.js';
 import {chromeMock, connectionRoot} from '../../browser-extension/test/fixtures/hotel-connector-runtime.js';
-import {hiltonState} from '../../hotel-state/src/hilton.js';
-import {hotelConnectionRoot} from '../src/browser-connection.js';
+import {hotelBridgeState} from '../../hotel-state/src/bridge.js';
 import {connectorSidecarName} from '../src/connector/client-discovery.js';
 import {Sessions} from '../src/session.js';
 import {configure as configureHilton, type Scenario, type SentRequest} from './fixtures/hilton-connector.js';
@@ -28,12 +27,13 @@ let held = false, stop = async () => {};
 before(async () => {
     const manifest = path.join(isolatedHome, 'Library', 'Application Support', 'Personal Assistant', 'PersonalAssistantWorker.app', 'Contents', 'Resources', 'worker', 'manifest.json');
     fs.mkdirSync(path.dirname(manifest), {recursive: true});
-    fs.writeFileSync(manifest, JSON.stringify({hotelCredentialChannel: 1, accessorProtocol: {minimum: 3, maximum: 3}}), {mode: 0o600});
+    fs.writeFileSync(manifest, JSON.stringify({hotelCredentialChannel: 1, accessorProtocol: {minimum: 4, maximum: 4}}), {mode: 0o600});
     const root = await connectionRoot(build, randomHex(32));
-    const sessions = new Sessions(profilesRoot), hilton = sessions.ensure('hilton', 'transport'), bridge = hotelConnectionRoot(hilton);
+    const sessions = new Sessions(profilesRoot); sessions.ensure('hotels', 'transport');
+    const bridge = sessions.bridgeRoot('transport');
     fs.mkdirSync(path.join(bridge, 'extension'), {recursive: true, mode: 0o700});
     for (const name of ['connection.json', connectorSidecarName]) { fs.copyFileSync(path.join(root.root, name), path.join(bridge, name)); fs.chmodSync(path.join(bridge, name), 0o600); }
-    hiltonState.writeHotelBrowserSettings(hilton, {version: 2, source: 'hilton', profile: 'transport'});
+    hotelBridgeState.writeHotelBridgeSettings(profilesRoot, 'transport');
     // A held rooms document: Chrome keeps the tab loading while the document is interactive, until the configuration is published.
     const chrome = chromeMock({extensionId: root.connection.extensionId, pages: () => '<main></main>', heldLoading: url => held && isRooms(url)});
     Object.assign(chrome.local, root.storage);

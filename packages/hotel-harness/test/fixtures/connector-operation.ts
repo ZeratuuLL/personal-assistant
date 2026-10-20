@@ -3,8 +3,6 @@ import path from 'node:path';
 import type {TestContext} from 'node:test';
 import {connectorCapabilities, connectorProtocol} from '../../../browser-extension/src/hotel/connector/contract.js';
 import {randomHex, type Discovery} from '../../../browser-extension/src/hotel/connector/transport/wire.js';
-import {ihgState} from '../../../hotel-state/src/ihg.js';
-import {marriottState} from '../../../hotel-state/src/marriott.js';
 import {HotelError} from '../../src/errors.js';
 import {Sessions} from '../../src/session.js';
 import type {HotelSource} from '../../src/sources.js';
@@ -34,11 +32,9 @@ export class TrackedSessions extends Sessions {
 /** `port` selects the connection/credential (admission) endpoint. By default each fixture gets
  * its own free port; a concurrency scenario shares one by passing it explicitly. */
 export async function localFixture(t: TestContext, source: HotelSource, options: {realLocks?: boolean; port?: number} = {}) {
-    const f = hotelConnectionFixture(t, {port: options.port ?? await freePort(), sessions: root => options.realLocks ? new Sessions(root) : new TrackedSessions(root)});
     const profile = source === 'hilton' ? 'transport' : 'personal';
+    const f = hotelConnectionFixture(t, {profile, port: options.port ?? await freePort(), sessions: root => options.realLocks ? new Sessions(root) : new TrackedSessions(root)});
     const directory = f.sessions.ensure(source, profile);
-    if (source === 'ihg') ihgState.writeIhgRoute(directory, {version: 1, source, profile, transport: {source: 'hilton', profile: 'transport'}, connectionDigest: ihgState.fingerprint(f.connection)});
-    else if (source === 'marriott') marriottState.writeMarriottRoute(directory, {version: 1, source, profile, transport: {source: 'hilton', profile: 'transport'}});
     const state = new LocalHotelState(source, profile, f.sessions);
     const discovery: Discovery = {version: 1, generation: randomHex(), installationId: legacyInstallationId, extensionId: f.connection.extensionId, legacyPort: f.connection.port,
         credentialPort: f.connection.port, ordinaryPorts: Array.from({length: 8}, (_, i) => f.connection.port + i + 1),

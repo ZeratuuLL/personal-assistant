@@ -1,37 +1,16 @@
 import type { Method } from '../../../../browser-extension/src/hotel/connector/contract.js';
-import { hotelBrowserError,readHotelConnection } from '../../browser-connection.js';
-import { HotelError } from '../../errors.js';
-import { Sessions,validate } from '../../session.js';
+import { validate } from '../../session.js';
 import { commandSignal,verifyAccount,withSessions } from '../connector-run.js';
-import type { AccountOptions,ConnectionOptions } from '../provider.js';
+import type { AccountOptions } from '../provider.js';
 import { ihgAccountMethods,IhgAccountDriver } from './connector-account.js';
 import { IhgAnchorStore } from './connector-anchor.js';
 import { ihgSearchMethods } from './connector-search.js';
-import { fingerprint,writeIhgRoute,type Route } from './state.js';
 
 /** Engine method lists plus the 4 MiB offers capability the IHG price reads need. */
 export const ihgMethods = [...new Set([...ihgAccountMethods,...ihgSearchMethods])] as readonly Method[];
 export const ihgCapabilities = ['hotels.ihg-offers-4m.v1'] as const;
 
-export async function setupIhgOrdinaryRoute(profile:string,transportSource:string|undefined,transportProfile:string|undefined,sessions=new Sessions()):Promise<string>{
- validate('ihg',profile);validate(transportSource,transportProfile);
- if(transportSource!=='hilton')throw new HotelError('HOTEL_BROWSER_UNSUPPORTED');
- try{return await sessions.locked('hilton',transportProfile,async transportDirectory=>{
-  const connection=readHotelConnection(transportDirectory,'hilton',transportProfile);
-  return sessions.locked('ihg',profile,async directory=>{
-   const connectionDigest=fingerprint(connection);
-   const route:Route={version:1,source:'ihg',profile,transport:{source:'hilton',profile:transportProfile},connectionDigest};
-   writeIhgRoute(directory,route);
-   return `IHG ${profile} uses the Hotels extension already installed for ${transportSource}/${transportProfile}. Allow www.ihg.com in the extension, then run hotel auth check --source ihg --profile ${profile} to verify the signed-in session. No browser profile is copied.`;
-  });
- });}catch(error){throw hotelBrowserError(error);}
-}
-
 export const ihgAccount = {
- async setupConnection(profile:string,options:ConnectionOptions):Promise<string>{
-  if(options.browserDirectory!==undefined)throw new HotelError('INVALID_INPUT');
-  return setupIhgOrdinaryRoute(profile,options.transportSource,options.transportProfile,options.sessions);
- },
  async connect(profile:string,action:'check'|'login',options:AccountOptions):Promise<string>{
   validate('ihg',profile);
   const {signal,dispose}=commandSignal(options.signal);

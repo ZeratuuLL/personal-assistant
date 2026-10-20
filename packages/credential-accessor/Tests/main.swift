@@ -398,12 +398,12 @@ func accessorPlist(executable: String, identifier: String = CodeSigning.accessor
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleName</key><string>\(executable)</string>
     <key>CFBundleVersion</key><string>1</string>
-    <key>PAAccessorProtocolVersion</key><integer>3</integer>
+    <key>PAAccessorProtocolVersion</key><integer>4</integer>
     </dict></plist>
     """
 }
 
-func workerPlist(executable: String = "node", sources: [String] = ["alaska"], minimum: Int = 3, maximum: Int = 3) -> String {
+func workerPlist(executable: String = "node", sources: [String] = ["alaska"], minimum: Int = 4, maximum: Int = 4) -> String {
     let list = sources.map { "<string>\($0)</string>" }.joined()
     return """
     <?xml version="1.0" encoding="UTF-8"?>
@@ -469,10 +469,10 @@ func testSignerComparison() {
     TestRun.check(!CodeSigning.sameSigner(nil, b, allowAdHoc: true), "ad-hoc accessor with certificate worker rejected")
     TestRun.check(!CodeSigning.sameSigner(nil, nil, allowAdHoc: false), "two ad-hoc signatures rejected in production")
     TestRun.check(CodeSigning.sameSigner(nil, nil, allowAdHoc: true), "two ad-hoc signatures accepted only in test mode")
-    TestRun.check(WorkerManifest(sources: alaskaOnly, minimumProtocol: 3, maximumProtocol: 3).supportsThisAccessor, "protocol 3 supported")
-    TestRun.check(!WorkerManifest(sources: alaskaOnly, minimumProtocol: 2, maximumProtocol: 2).supportsThisAccessor, "legacy protocol rejected")
-    TestRun.check(!WorkerManifest(sources: alaskaOnly, minimumProtocol: 4, maximumProtocol: 4).supportsThisAccessor, "future protocol range rejected")
-    TestRun.check(AccessorProtocol.version == 3, "accessor protocol is 3")
+    TestRun.check(WorkerManifest(sources: alaskaOnly, minimumProtocol: 4, maximumProtocol: 4).supportsThisAccessor, "protocol 4 supported")
+    TestRun.check(!WorkerManifest(sources: alaskaOnly, minimumProtocol: 3, maximumProtocol: 3).supportsThisAccessor, "legacy protocol 3 rejected")
+    TestRun.check(!WorkerManifest(sources: alaskaOnly, minimumProtocol: 5, maximumProtocol: 5).supportsThisAccessor, "future protocol range rejected")
+    TestRun.check(AccessorProtocol.version == 4, "accessor protocol is 4")
 }
 
 func testAccessorBundle() {
@@ -496,11 +496,11 @@ func testAccessorBundle() {
 func testWorkerBundle() {
     guard let pair = syntheticPair(name: "Split") else { TestRun.check(false, "own executable"); return }
     let worker = pair.worker
-    TestRun.check((try? worker.manifest()) == WorkerManifest(sources: alaskaOnly, minimumProtocol: 3, maximumProtocol: 3), "manifest parsed")
+    TestRun.check((try? worker.manifest()) == WorkerManifest(sources: alaskaOnly, minimumProtocol: 4, maximumProtocol: 4), "manifest parsed")
     TestRun.check(worker.declaredSources() == alaskaOnly, "declared sources readable without a signature")
     TestRun.expectFailure(.accessorInvalid, "unsigned worker refused") { _ = try worker.validate(signer: nil, allowAdHoc: true) }
     guard pair.signBoth() else { TestRun.skip("codesign unavailable; worker bundle checks not run"); return }
-    TestRun.check((try? worker.validate(signer: nil, allowAdHoc: true)) == WorkerManifest(sources: alaskaOnly, minimumProtocol: 3, maximumProtocol: 3), "valid worker accepted in test mode")
+    TestRun.check((try? worker.validate(signer: nil, allowAdHoc: true)) == WorkerManifest(sources: alaskaOnly, minimumProtocol: 4, maximumProtocol: 4), "valid worker accepted in test mode")
     TestRun.expectFailure(.accessorInvalid, "ad-hoc worker refused in production") { _ = try worker.validate(signer: nil) }
     TestRun.expectFailure(.accessorInvalid, "certificate accessor rejects ad-hoc worker") { _ = try worker.validate(signer: Data([1, 2, 3]), allowAdHoc: true) }
 
@@ -513,7 +513,7 @@ func testWorkerBundle() {
     _ = pair.signWorker()
     TestRun.check((try? worker.validate(signer: nil, allowAdHoc: true)) != nil, "re-sealed worker accepted")
 
-    pair.writeWorkerPlist(workerPlist(minimum: 4, maximum: 4))
+    pair.writeWorkerPlist(workerPlist(minimum: 5, maximum: 5))
     _ = pair.signWorker()
     var notes: [String] = []
     do { _ = try worker.validate(signer: nil, allowAdHoc: true); TestRun.check(false, "future protocol accepted") }
@@ -844,60 +844,116 @@ func testRoutedOperationRecovery() {
     TestRun.check(Operations.recover(source: "alaska", profile: "routed", route: route, context: context) == .invalidInput, "direct illegal route rejected before bundle or Keychain")
 }
 
-func testHyattTransportRouteAndLock() {
-    let target = Scratch.profileLayout(source: "hyatt", profile: "personal")
-    let transport = ProfileLayout(deviceRoot: target.deviceRoot, source: "hilton", profile: "chrome")
-    try? FileManager.default.createDirectory(atPath: transport.profileDirectory, withIntermediateDirectories: true,
-                                             attributes: [.posixPermissions: 0o700])
-    Scratch.write(transport.bindingFile, "{\"version\":1,\"source\":\"hilton\",\"profile\":\"chrome\"}")
-    let routeFile = target.profileDirectory + "/.hyatt-public-route.json"
-    let valid = "{\"version\":1,\"source\":\"hyatt\",\"profile\":\"personal\",\"transport\":{\"source\":\"hilton\",\"profile\":\"chrome\"}}"
-    Scratch.write(routeFile, valid)
-    let replace: (String, String) -> Void = { file, contents in
-        try? FileManager.default.removeItem(atPath: file)
-        Scratch.write(file, contents)
+/// One shared hotels connection for the target's profile name, as the harness
+/// writes it: `hotels/PROFILE/.harness-profile.json`, then `.hotel-browser-bridge/`
+/// with neutral `hotel.json` and a v2 `connection.json`.
+struct BridgeFixture {
+    let layout: ProfileLayout
+    let directory: String
+    let extensionID: String
+    var settingsFile: String { directory + "/hotel.json" }
+    var connectionFile: String { directory + "/connection.json" }
+    var settings: String { "{\"version\":2,\"source\":\"hotels\",\"profile\":\"\(layout.profile)\"}" }
+    var connection: String {
+        "{\"version\":2,\"token\":\"\(String(repeating: "d", count: 64))\",\"port\":12345,\"publicKey\":\"public\",\"extensionId\":\"\(extensionID)\",\"extensionDirectory\":\"extension\"}"
     }
-    let extensionID = String(repeating: "a", count: 32)
-    let account = "{\"version\":1,\"source\":\"hyatt\",\"profile\":\"personal\",\"transport\":{\"source\":\"hilton\",\"profile\":\"chrome\",\"extensionId\":\"\(extensionID)\"},\"salt\":\"\(String(repeating: "b", count: 64))\",\"identityDigest\":\"\(String(repeating: "c", count: 64))\",\"establishedAt\":1}"
-    Scratch.write(target.profileDirectory + "/.hyatt-account-binding.json", account)
-    let bridge = transport.profileDirectory + "/.hotel-browser-bridge"
-    try? FileManager.default.createDirectory(atPath: bridge, withIntermediateDirectories: true,
-                                             attributes: [.posixPermissions: 0o700])
-    Scratch.write(bridge + "/hotel.json", "{\"version\":2,\"source\":\"hilton\",\"profile\":\"chrome\"}")
-    Scratch.write(bridge + "/connection.json", "{\"version\":2,\"token\":\"\(String(repeating: "d", count: 64))\",\"port\":12345,\"publicKey\":\"public\",\"extensionId\":\"\(extensionID)\",\"extensionDirectory\":\"extension\"}")
+
+    @discardableResult
+    static func create(target: ProfileLayout, extensionID: String = String(repeating: "a", count: 32)) -> BridgeFixture {
+        let layout = ProfileLayout(deviceRoot: target.deviceRoot, source: "hotels", profile: target.profile)
+        try? FileManager.default.createDirectory(atPath: layout.profileDirectory, withIntermediateDirectories: true,
+                                                 attributes: [.posixPermissions: 0o700])
+        Scratch.write(layout.bindingFile, "{\"version\":1,\"source\":\"hotels\",\"profile\":\"\(layout.profile)\"}")
+        let fixture = BridgeFixture(layout: layout, directory: layout.profileDirectory + "/.hotel-browser-bridge", extensionID: extensionID)
+        try? FileManager.default.createDirectory(atPath: fixture.directory, withIntermediateDirectories: true,
+                                                 attributes: [.posixPermissions: 0o700])
+        Scratch.write(fixture.settingsFile, fixture.settings)
+        Scratch.write(fixture.connectionFile, fixture.connection)
+        return fixture
+    }
+}
+
+func replaceFile(_ file: String, _ contents: String) {
+    try? FileManager.default.removeItem(atPath: file)
+    Scratch.write(file, contents)
+}
+
+func testHotelBridgeValidation() {
+    let target = Scratch.profileLayout(source: "ihg", profile: "personal")
+    TestRun.expectFailure(.invalidInput, "a missing shared hotels profile is refused") { _ = try HotelBridge.layout(target: target) }
+    let bridge = BridgeFixture.create(target: target)
     do {
-        let route = try HyattTransportRoute.read(target: target)
-        TestRun.check(route == HyattTransportRoute(source: "hilton", profile: "chrome"), "Hyatt route parses exact target and transport")
-        TestRun.check(try route.layout(deviceRoot: target.deviceRoot) == transport, "Hyatt route resolves an existing bound transport")
-    } catch { TestRun.check(false, "valid Hyatt transport route parses") }
+        let layout = try HotelBridge.layout(target: target)
+        TestRun.check(layout == bridge.layout, "every hotel source resolves the same-name hotels profile")
+        TestRun.check(try HotelBridge.validate(layout) == bridge.extensionID, "a valid neutral connection returns its extension")
+    } catch { TestRun.check(false, "valid neutral connection") }
+    TestRun.expectFailure(.invalidInput, "a provider layout is never a bridge") { _ = try HotelBridge.validate(target) }
 
-    for (label, contents) in [
-        ("wrong target", "{\"version\":1,\"source\":\"hyatt\",\"profile\":\"other\",\"transport\":{\"source\":\"hilton\",\"profile\":\"chrome\"}}"),
-        ("wrong transport", "{\"version\":1,\"source\":\"hyatt\",\"profile\":\"personal\",\"transport\":{\"source\":\"marriott\",\"profile\":\"chrome\"}}"),
-        ("extra field", "{\"version\":1,\"source\":\"hyatt\",\"profile\":\"personal\",\"extra\":true,\"transport\":{\"source\":\"hilton\",\"profile\":\"chrome\"}}")
+    // The hotels profile metadata must name the neutral namespace.
+    replaceFile(bridge.layout.bindingFile, "{\"version\":1,\"source\":\"hilton\",\"profile\":\"personal\"}")
+    TestRun.expectFailure(.invalidInput, "hotels profile metadata naming a provider is refused") { _ = try HotelBridge.layout(target: target) }
+    replaceFile(bridge.layout.bindingFile, "{\"version\":1,\"source\":\"hotels\",\"profile\":\"personal\"}")
+
+    let validate: () throws -> Void = { _ = try HotelBridge.validate(try HotelBridge.layout(target: target)) }
+    for (label, file, contents) in [
+        ("settings for another profile", bridge.settingsFile, bridge.settings.replacingOccurrences(of: "personal", with: "other")),
+        ("provider settings", bridge.settingsFile, "{\"version\":2,\"source\":\"hilton\",\"profile\":\"personal\"}"),
+        ("legacy browser-directory settings", bridge.settingsFile, "{\"version\":1,\"source\":\"hilton\",\"profile\":\"personal\",\"browserSubdir\":\"browser\"}"),
+        ("settings with an extra key", bridge.settingsFile, "{\"version\":2,\"source\":\"hotels\",\"profile\":\"personal\",\"extra\":true}"),
+        ("settings with another version", bridge.settingsFile, bridge.settings.replacingOccurrences(of: "\"version\":2", with: "\"version\":3")),
+        ("malformed settings", bridge.settingsFile, "{not json"),
+        ("oversized settings", bridge.settingsFile, bridge.settings + String(repeating: " ", count: 4096)),
+        ("connection with malformed extension", bridge.connectionFile, bridge.connection.replacingOccurrences(of: bridge.extensionID, with: "not-an-extension")),
+        ("connection with old version", bridge.connectionFile, bridge.connection.replacingOccurrences(of: "\"version\":2", with: "\"version\":1")),
+        ("connection with malformed token", bridge.connectionFile, bridge.connection.replacingOccurrences(of: String(repeating: "d", count: 64), with: "short")),
+        ("connection with a privileged port", bridge.connectionFile, bridge.connection.replacingOccurrences(of: "12345", with: "80")),
+        ("connection with a boolean port", bridge.connectionFile, bridge.connection.replacingOccurrences(of: "12345", with: "true")),
+        ("connection with an extra key", bridge.connectionFile, bridge.connection.replacingOccurrences(of: "\"version\":2,", with: "\"version\":2,\"extra\":1,")),
+        ("oversized connection", bridge.connectionFile, bridge.connection + String(repeating: " ", count: 32768))
     ] {
-        replace(routeFile, contents)
-        TestRun.expectFailure(.invalidInput, "Hyatt route rejects \(label)") { _ = try HyattTransportRoute.read(target: target) }
+        replaceFile(file, contents)
+        TestRun.expectFailure(.invalidInput, "shared connection rejects \(label)") { try validate() }
+        replaceFile(file, file == bridge.settingsFile ? bridge.settings : bridge.connection)
     }
-    replace(routeFile, valid)
-    chmod(routeFile, 0o644)
-    TestRun.expectFailure(.invalidInput, "Hyatt route rejects a group/world-readable file") { _ = try HyattTransportRoute.read(target: target) }
-    replace(routeFile, valid)
+    for file in [bridge.settingsFile, bridge.connectionFile] {
+        let name = (file as NSString).lastPathComponent
+        chmod(file, 0o644)
+        TestRun.expectFailure(.invalidInput, "shared connection rejects a group/world-readable \(name)") { try validate() }
+        chmod(file, 0o600)
+        try? FileManager.default.removeItem(atPath: file)
+        TestRun.expectFailure(.invalidInput, "shared connection rejects a missing \(name)") { try validate() }
+        let elsewhere = target.deviceRoot + "/elsewhere-" + name
+        Scratch.write(elsewhere, file == bridge.settingsFile ? bridge.settings : bridge.connection)
+        try? FileManager.default.createSymbolicLink(atPath: file, withDestinationPath: elsewhere)
+        TestRun.expectFailure(.invalidInput, "shared connection rejects a symlinked \(name)") { try validate() }
+        replaceFile(file, file == bridge.settingsFile ? bridge.settings : bridge.connection)
+    }
+    // A symlinked bridge directory is never followed.
+    let moved = target.deviceRoot + "/bridge-elsewhere"
+    try? FileManager.default.moveItem(atPath: bridge.directory, toPath: moved)
+    try? FileManager.default.createSymbolicLink(atPath: bridge.directory, withDestinationPath: moved)
+    TestRun.expectFailure(.invalidInput, "shared connection rejects a symlinked bridge directory") { try validate() }
+    try? FileManager.default.removeItem(atPath: bridge.directory)
+    try? FileManager.default.moveItem(atPath: moved, toPath: bridge.directory)
+    do { try validate(); TestRun.check(true, "shared connection restored") } catch { TestRun.check(false, "shared connection restored") }
+}
 
+func testHyattAccountAndLock() {
+    let target = Scratch.profileLayout(source: "hyatt", profile: "personal")
+    let bridge = BridgeFixture.create(target: target)
+    let extensionID = bridge.extensionID
+    let account = "{\"version\":1,\"source\":\"hyatt\",\"profile\":\"personal\",\"transport\":{\"source\":\"hotels\",\"profile\":\"personal\",\"extensionId\":\"\(extensionID)\"},\"salt\":\"\(String(repeating: "b", count: 64))\",\"identityDigest\":\"\(String(repeating: "c", count: 64))\",\"establishedAt\":1}"
     let bindingFile = target.profileDirectory + "/.hyatt-account-binding.json"
-    let settingsFile = bridge + "/hotel.json"
-    let connectionFile = bridge + "/connection.json"
-    let settings = "{\"version\":2,\"source\":\"hilton\",\"profile\":\"chrome\"}"
-    let connection = "{\"version\":2,\"token\":\"\(String(repeating: "d", count: 64))\",\"port\":12345,\"publicKey\":\"public\",\"extensionId\":\"\(extensionID)\",\"extensionDirectory\":\"extension\"}"
+    Scratch.write(bindingFile, account)
     let validateBound: () throws -> Void = {
-        let route = try HyattTransportRoute.read(target: target)
-        try route.validateAccountBinding(target: target, transport: route.layout(deviceRoot: target.deviceRoot))
+        let layout = try HotelBridge.layout(target: target)
+        try HyattAccount.validateBinding(target: target, bridge: layout, extensionID: try HotelBridge.validate(layout))
     }
     let validateBootstrap: () throws -> Void = {
-        let route = try HyattTransportRoute.read(target: target)
-        try route.validateBootstrapState(target: target, transport: route.layout(deviceRoot: target.deviceRoot))
+        _ = try HotelBridge.validate(try HotelBridge.layout(target: target))
+        try HyattAccount.validateBootstrapState(target: target)
     }
-    do { try validateBound(); TestRun.check(true, "Hyatt binding matches route and current extension") }
+    do { try validateBound(); TestRun.check(true, "Hyatt binding matches the shared connection and current extension") }
     catch { TestRun.check(false, "valid Hyatt binding continuity") }
     TestRun.expectFailure(.invalidInput, "Hyatt bootstrap refuses a valid existing binding") { try validateBootstrap() }
 
@@ -905,11 +961,12 @@ func testHyattTransportRouteAndLock() {
     let elsewhere = target.deviceRoot + "/hyatt-elsewhere"
     Scratch.write(elsewhere, account)
     let unsafeBindings: [(String, () -> Void)] = [
-        ("extension mismatch", { replace(bindingFile, account.replacingOccurrences(of: extensionID, with: String(repeating: "e", count: 32))) }),
-        ("other transport profile", { replace(bindingFile, account.replacingOccurrences(of: "\"profile\":\"chrome\"", with: "\"profile\":\"other\"")) }),
-        ("malformed JSON", { replace(bindingFile, "{not json") }),
-        ("missing field", { replace(bindingFile, account.replacingOccurrences(of: ",\"establishedAt\":1", with: "")) }),
-        ("wrong mode", { replace(bindingFile, account); chmod(bindingFile, 0o644) }),
+        ("extension mismatch", { replaceFile(bindingFile, account.replacingOccurrences(of: extensionID, with: String(repeating: "e", count: 32))) }),
+        ("other connection profile", { replaceFile(bindingFile, account.replacingOccurrences(of: "\"source\":\"hotels\",\"profile\":\"personal\"", with: "\"source\":\"hotels\",\"profile\":\"other\"")) }),
+        ("old Hilton transport", { replaceFile(bindingFile, account.replacingOccurrences(of: "\"source\":\"hotels\"", with: "\"source\":\"hilton\"")) }),
+        ("malformed JSON", { replaceFile(bindingFile, "{not json") }),
+        ("missing field", { replaceFile(bindingFile, account.replacingOccurrences(of: ",\"establishedAt\":1", with: "")) }),
+        ("wrong mode", { replaceFile(bindingFile, account); chmod(bindingFile, 0o644) }),
         ("symlink to valid binding", { try? FileManager.default.removeItem(atPath: bindingFile); try? FileManager.default.createSymbolicLink(atPath: bindingFile, withDestinationPath: elsewhere) }),
         ("dangling symlink", { try? FileManager.default.removeItem(atPath: bindingFile); try? FileManager.default.createSymbolicLink(atPath: bindingFile, withDestinationPath: target.deviceRoot + "/hyatt-missing") }),
         ("directory", { try? FileManager.default.removeItem(atPath: bindingFile); try? FileManager.default.createDirectory(atPath: bindingFile, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700]) })
@@ -924,27 +981,17 @@ func testHyattTransportRouteAndLock() {
     catch { TestRun.check(false, "valid Hyatt explicit bootstrap state") }
     TestRun.expectFailure(.invalidInput, "Hyatt bound mode never treats a missing binding as bootstrap") { try validateBound() }
 
-    // The selected transport must be valid in both modes.
+    // The shared connection must be valid in both modes.
     for bound in [false, true] {
-        if bound { replace(bindingFile, account) } else { try? FileManager.default.removeItem(atPath: bindingFile) }
+        if bound { replaceFile(bindingFile, account) } else { try? FileManager.default.removeItem(atPath: bindingFile) }
         let state = bound ? "bound" : "bootstrap"
         let validate = bound ? validateBound : validateBootstrap
-        for (label, file, contents) in [
-            ("settings for another profile", settingsFile, settings.replacingOccurrences(of: "chrome", with: "other")),
-            ("settings with old version", settingsFile, settings.replacingOccurrences(of: "\"version\":2", with: "\"version\":1")),
-            ("connection with malformed extension", connectionFile, connection.replacingOccurrences(of: extensionID, with: "not-an-extension")),
-            ("connection with old version", connectionFile, connection.replacingOccurrences(of: "\"version\":2", with: "\"version\":1"))
-        ] {
-            replace(file, contents)
-            TestRun.expectFailure(.invalidInput, "Hyatt \(state) state rejects \(label)") { try validate() }
-            replace(file, file == settingsFile ? settings : connection)
-        }
-        try? FileManager.default.removeItem(atPath: settingsFile)
-        TestRun.expectFailure(.invalidInput, "Hyatt \(state) state rejects missing transport settings") { try validate() }
-        replace(settingsFile, settings)
-        try? FileManager.default.removeItem(atPath: connectionFile)
-        TestRun.expectFailure(.invalidInput, "Hyatt \(state) state rejects missing transport connection") { try validate() }
-        replace(connectionFile, connection)
+        try? FileManager.default.removeItem(atPath: bridge.settingsFile)
+        TestRun.expectFailure(.invalidInput, "Hyatt \(state) state rejects missing shared settings") { try validate() }
+        replaceFile(bridge.settingsFile, bridge.settings)
+        replaceFile(bridge.connectionFile, bridge.connection.replacingOccurrences(of: "\"version\":2", with: "\"version\":1"))
+        TestRun.expectFailure(.invalidInput, "Hyatt \(state) state rejects an invalid shared connection") { try validate() }
+        replaceFile(bridge.connectionFile, bridge.connection)
         do { try validate(); TestRun.check(true, "Hyatt \(state) state restored") }
         catch { TestRun.check(false, "Hyatt \(state) state restored") }
     }
@@ -953,11 +1000,11 @@ func testHyattTransportRouteAndLock() {
     let argumentsFile = target.deviceRoot + "/hyatt-worker-arguments"
     // The synthetic worker records exactly the arguments the accessor passed.
     let entry = "printf '%s\\n' \"$@\" > \"\(argumentsFile)\"; touch \"\(marker)\"; read -r line; sleep 1; echo authenticated\n"
-    guard let pair = syntheticPair(name: "HyattTransport", entry: entry) else { TestRun.check(false, "synthetic Hyatt transport pair"); return }
+    guard let pair = syntheticPair(name: "HyattAccount", entry: entry) else { TestRun.check(false, "synthetic Hyatt pair"); return }
     pair.writeWorkerPlist(workerPlist(sources: ["hyatt"]))
     let workerManifest = pair.worker.workerDirectory + "/manifest.json"
     Scratch.write(workerManifest, "{\"hotelHyattRecovery\":\"\(WorkerBundle.hyattBootstrapRecovery)\"}")
-    guard pair.signBoth() else { TestRun.skip("codesign unavailable; Hyatt transport recovery not run"); return }
+    guard pair.signBoth() else { TestRun.skip("codesign unavailable; Hyatt recovery not run"); return }
     var context = pair.context(deviceRoot: target.deviceRoot)
     context.testCredentialOverride = Credential(username: "fixture-user", lastName: "Fixture", password: "fixture-pass")
     let boundArguments = "hyatt\npersonal\n", bootstrapArguments = "hyatt\npersonal\n--hyatt-account\nbootstrap\n"
@@ -975,9 +1022,9 @@ func testHyattTransportRouteAndLock() {
         while !FileManager.default.fileExists(atPath: marker), Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
         TestRun.check(FileManager.default.fileExists(atPath: marker), "Hyatt \(state) worker starts under both locks")
         TestRun.expectFailure(.profileBusy, "Hyatt \(state) target lock held while worker runs") { _ = try ProfileLock.acquire(target) }
-        TestRun.expectFailure(.profileBusy, "Hyatt \(state) transport lock held while worker runs") { _ = try ProfileLock.acquire(transport) }
+        TestRun.expectFailure(.profileBusy, "Hyatt \(state) shared hotels lock held while worker runs") { _ = try ProfileLock.acquire(bridge.layout) }
         TestRun.check(finished.wait(timeout: .now() + 5) == .success, "Hyatt \(state) recovery finishes")
-        TestRun.check(result == .authenticated, "Hyatt \(state) recovery holds target and configured transport locks")
+        TestRun.check(result == .authenticated, "Hyatt \(state) recovery holds the target and shared hotels locks")
         let received = (try? String(contentsOfFile: argumentsFile, encoding: .utf8)) ?? ""
         TestRun.check(received == (bootstrap ? bootstrapArguments : boundArguments), "Hyatt \(state) mode reaches the worker exactly")
     }
@@ -989,20 +1036,17 @@ func testHyattTransportRouteAndLock() {
     }
     let busyLocks: (Bool) -> Void = { bootstrap in
         let state = bootstrap ? "bootstrap" : "bound"
-        if let held = try? ProfileLock.acquire(transport) {
-            TestRun.check(Operations.recover(source: "hyatt", profile: "personal", hyattBootstrap: bootstrap, context: context) == .profileBusy,
-                          "busy Hyatt transport is refused before \(state) credential recovery")
-            held.release()
-        } else { TestRun.check(false, "hold Hyatt transport lock") }
-        if let held = try? ProfileLock.acquire(target) {
-            TestRun.check(Operations.recover(source: "hyatt", profile: "personal", hyattBootstrap: bootstrap, context: context) == .profileBusy,
-                          "busy Hyatt target is refused before \(state) credential recovery")
-            held.release()
-        } else { TestRun.check(false, "hold Hyatt target lock") }
+        for (label, layout) in [("shared hotels", bridge.layout), ("target", target)] {
+            if let held = try? ProfileLock.acquire(layout) {
+                TestRun.check(Operations.recover(source: "hyatt", profile: "personal", hyattBootstrap: bootstrap, context: context) == .profileBusy,
+                              "busy Hyatt \(label) lock is refused before \(state) credential recovery")
+                held.release()
+            } else { TestRun.check(false, "hold Hyatt \(label) lock") }
+        }
     }
 
     // Bound (no mode) recovery keeps its exact behavior.
-    replace(bindingFile, account)
+    replaceFile(bindingFile, account)
     busyLocks(false)
     recoverUnderLocks(false)
 
@@ -1015,19 +1059,19 @@ func testHyattTransportRouteAndLock() {
     recoverUnderLocks(true)
     TestRun.check(FileChecks.isAbsent(bindingFile), "Hyatt accessor never fabricates an account binding")
 
-    // Explicit bootstrap refuses any existing binding entry or invalid transport.
-    replace(bindingFile, account)
+    // Explicit bootstrap refuses any existing binding entry or invalid connection.
+    replaceFile(bindingFile, account)
     refusedBeforeWorker("bootstrap with existing valid binding", true, .invalidInput)
-    replace(bindingFile, "{not json")
+    replaceFile(bindingFile, "{not json")
     refusedBeforeWorker("bootstrap with corrupt binding", true, .invalidInput)
     try? FileManager.default.removeItem(atPath: bindingFile)
     try? FileManager.default.createSymbolicLink(atPath: bindingFile, withDestinationPath: target.deviceRoot + "/hyatt-missing")
     refusedBeforeWorker("bootstrap with dangling binding symlink", true, .invalidInput)
     refusedBeforeWorker("bound recovery with dangling binding symlink", false, .invalidInput)
     try? FileManager.default.removeItem(atPath: bindingFile)
-    replace(connectionFile, connection.replacingOccurrences(of: "\"version\":2", with: "\"version\":1"))
-    refusedBeforeWorker("bootstrap with invalid transport", true, .invalidInput)
-    replace(connectionFile, connection)
+    replaceFile(bridge.connectionFile, bridge.connection.replacingOccurrences(of: "\"version\":2", with: "\"version\":1"))
+    refusedBeforeWorker("bootstrap with invalid shared connection", true, .invalidInput)
+    replaceFile(bridge.connectionFile, bridge.connection)
 
     // Direct callers cannot attach the Hyatt mode to another source or route.
     TestRun.check(Operations.recover(source: "marriott", profile: "personal", hyattBootstrap: true, context: context) == .invalidInput,
@@ -1043,11 +1087,103 @@ func testHyattTransportRouteAndLock() {
         if let contents { Scratch.write(workerManifest, contents) }
         guard pair.signWorker() else { TestRun.check(false, "re-sign Hyatt \(label)"); return }
         refusedBeforeWorker("bootstrap with \(label)", true, .accessorInvalid)
-        replace(bindingFile, account)
+        replaceFile(bindingFile, account)
         recoverUnderLocks(false)
         try? FileManager.default.removeItem(atPath: bindingFile)
     }
-    replace(bindingFile, account)
+    replaceFile(bindingFile, account)
+}
+
+/// Hilton, IHG and Marriott recover alike: the target lock, then the shared
+/// same-name hotels lock, both held for the worker's lifetime. Obsolete route and
+/// account files in the target profile are neither required nor read.
+func testHotelRecoveryLocks(source: String) {
+    let label = source.uppercased()
+    let target = Scratch.profileLayout(source: source, profile: "personal")
+    let bridge = BridgeFixture.create(target: target)
+    let elsewhere = target.deviceRoot + "/obsolete-elsewhere"
+    Scratch.write(elsewhere, "{\"obsolete\":true}")
+    for name in [".ihg-ordinary-route.json", ".marriott-public-route.json", ".ihg-ordinary-account.json", ".marriott-account-binding.json"] {
+        try? FileManager.default.createSymbolicLink(atPath: target.profileDirectory + "/" + name, withDestinationPath: elsewhere)
+    }
+    let marker = target.deviceRoot + "/\(source)-worker-started"
+    let entry = "touch \"" + marker + "\"; read -r line; sleep 1; echo authenticated\n"
+    guard let pair = syntheticPair(name: "Hotel" + label, entry: entry) else { TestRun.check(false, "synthetic \(label) pair"); return }
+    pair.writeWorkerPlist(workerPlist(sources: [source]))
+    guard pair.signBoth() else { TestRun.skip("codesign unavailable; \(label) recovery not run"); return }
+    var context = pair.context(deviceRoot: target.deviceRoot)
+    context.testCredentialOverride = fixtureCredential
+    guard let held = try? ProfileLock.acquire(bridge.layout) else { TestRun.check(false, "hold \(label) shared hotels lock"); return }
+    TestRun.check(Operations.recover(source: source, profile: "personal", context: context) == .profileBusy,
+                  "busy shared hotels lock is refused before \(label) credential recovery")
+    held.release()
+    TestRun.check(!FileManager.default.fileExists(atPath: marker), "\(label) worker never starts while the shared lock is busy")
+    var result: AccessorStatus?; let finished = DispatchSemaphore(value: 0)
+    Thread { result = Operations.recover(source: source, profile: "personal", context: context); finished.signal() }.start()
+    let deadline = Date().addingTimeInterval(5)
+    while !FileManager.default.fileExists(atPath: marker), Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
+    TestRun.check(FileManager.default.fileExists(atPath: marker), "\(label) worker starts under both locks")
+    TestRun.expectFailure(.profileBusy, "\(label) target lock held while worker runs") { _ = try ProfileLock.acquire(target) }
+    TestRun.expectFailure(.profileBusy, "\(label) shared hotels lock held while worker runs") { _ = try ProfileLock.acquire(bridge.layout) }
+    TestRun.check(finished.wait(timeout: .now() + 5) == .success, "\(label) recovery finishes")
+    TestRun.check(result == .authenticated, "\(label) recovery holds the target and shared hotels locks")
+
+    try? FileManager.default.removeItem(atPath: marker)
+    replaceFile(bridge.settingsFile, bridge.settings.replacingOccurrences(of: "personal", with: "other"))
+    TestRun.check(Operations.recover(source: source, profile: "personal", context: context) == .invalidInput,
+                  "\(label) refuses an invalid shared connection before Keychain")
+    TestRun.check(!FileManager.default.fileExists(atPath: marker), "\(label) never starts its worker with an invalid shared connection")
+    replaceFile(bridge.settingsFile, bridge.settings)
+}
+
+/// The one real installation is moved by hand; the accessor never looks for, uses
+/// or moves the old provider-owned layout. Simulated entirely in a scratch root.
+func testOldLayoutIgnored() {
+    let target = Scratch.profileLayout(source: "marriott", profile: "personal")
+    let hilton = ProfileLayout(deviceRoot: target.deviceRoot, source: "hilton", profile: "personal")
+    try? FileManager.default.createDirectory(atPath: hilton.profileDirectory, withIntermediateDirectories: true,
+                                             attributes: [.posixPermissions: 0o700])
+    Scratch.write(hilton.bindingFile, "{\"version\":1,\"source\":\"hilton\",\"profile\":\"personal\"}")
+    let old = hilton.profileDirectory + "/.hotel-browser-bridge"
+    let extensionID = String(repeating: "a", count: 32)
+    let connection = "{\"version\":2,\"token\":\"\(String(repeating: "d", count: 64))\",\"port\":12345,\"publicKey\":\"public\",\"extensionId\":\"\(extensionID)\",\"extensionDirectory\":\"extension\"}"
+    Scratch.write(old + "/connection.json", connection)
+    Scratch.write(old + "/hotel.json", "{\"version\":2,\"source\":\"hilton\",\"profile\":\"personal\"}")
+    Scratch.write(target.profileDirectory + "/.marriott-public-route.json", "{\"version\":1,\"source\":\"marriott\",\"profile\":\"personal\",\"transport\":{\"source\":\"hilton\",\"profile\":\"personal\"}}")
+    let marker = target.deviceRoot + "/old-layout-worker-started"
+    guard let pair = syntheticPair(name: "OldLayout", entry: "touch \"" + marker + "\"; read -r line; echo authenticated\n") else {
+        TestRun.check(false, "synthetic old-layout pair"); return
+    }
+    pair.writeWorkerPlist(workerPlist(sources: ["marriott", "hilton"]))
+    guard pair.signBoth() else { TestRun.skip("codesign unavailable; old-layout recovery not run"); return }
+    var context = pair.context(deviceRoot: target.deviceRoot)
+    context.testCredentialOverride = fixtureCredential
+    let neutral = target.deviceRoot + "/hotels/personal"
+    for source in ["marriott", "hilton"] {
+        TestRun.check(Operations.recover(source: source, profile: "personal", context: context) == .invalidInput,
+                      "\(source) refuses before Keychain while only the old provider-owned layout exists")
+    }
+    TestRun.check(!FileManager.default.fileExists(atPath: marker), "the old layout never reaches a worker")
+    TestRun.check(FileChecks.isAbsent(neutral), "the accessor never creates or moves into the neutral layout")
+    TestRun.check(FileManager.default.fileExists(atPath: old + "/connection.json"), "the old installation is left untouched")
+
+    // Manual relocation, as the coordinator does it after merge, followed by the
+    // harness setup's neutral metadata. Only then does recovery proceed.
+    try? FileManager.default.createDirectory(atPath: neutral, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    try? FileManager.default.moveItem(atPath: old, toPath: neutral + "/.hotel-browser-bridge")
+    TestRun.check(Operations.recover(source: "marriott", profile: "personal", context: context) == .invalidInput,
+                  "a moved bridge without neutral metadata is refused")
+    Scratch.write(neutral + "/.harness-profile.json", "{\"version\":1,\"source\":\"hotels\",\"profile\":\"personal\"}")
+    TestRun.check(Operations.recover(source: "marriott", profile: "personal", context: context) == .invalidInput,
+                  "moved provider-owned settings are never accepted as neutral")
+    replaceFile(neutral + "/.hotel-browser-bridge/hotel.json", "{\"version\":2,\"source\":\"hotels\",\"profile\":\"personal\"}")
+    TestRun.check(Operations.recover(source: "marriott", profile: "personal", context: context) == .authenticated,
+                  "the manually moved connection serves Marriott after neutral setup")
+    TestRun.check(Operations.recover(source: "hilton", profile: "personal", context: context) == .authenticated,
+                  "the same connection serves Hilton directly")
+    TestRun.check(FileChecks.isAbsent(old), "nothing recreates the old bridge")
+    TestRun.check((try? String(contentsOfFile: neutral + "/.hotel-browser-bridge/connection.json", encoding: .utf8)) == connection,
+                  "the moved connection identity is unchanged")
 }
 
 func testFileAbsence() {
@@ -1063,139 +1199,6 @@ func testFileAbsence() {
     chmod(closed, 0o600)
     if getuid() != 0 { TestRun.check(!FileChecks.isAbsent(closed + "/missing"), "EACCES is not absence") }
     chmod(closed, 0o700)
-}
-
-func testTransportRecoveryLocks(source: String, pairName: String, target: ProfileLayout, transport: ProfileLayout) {
-    let label = source.uppercased()
-    let marker = target.deviceRoot + "/\(source)-worker-started"
-    let entry = "touch \"" + marker + "\"; read -r line; sleep 1; echo authenticated\n"
-    guard let pair = syntheticPair(name: pairName, entry: entry) else { TestRun.check(false, "synthetic \(label) transport pair"); return }
-    pair.writeWorkerPlist(workerPlist(sources: [source]))
-    guard pair.signBoth() else { TestRun.skip("codesign unavailable; \(label) transport recovery not run"); return }
-    var context = pair.context(deviceRoot: target.deviceRoot)
-    context.testCredentialOverride = fixtureCredential
-    guard let held = try? ProfileLock.acquire(transport) else { TestRun.check(false, "hold \(label) transport lock"); return }
-    TestRun.check(Operations.recover(source: source, profile: "personal", context: context) == .profileBusy,
-                  "busy \(label) transport is refused before credential recovery")
-    held.release()
-    var result: AccessorStatus?; let finished = DispatchSemaphore(value: 0)
-    Thread { result = Operations.recover(source: source, profile: "personal", context: context); finished.signal() }.start()
-    let deadline = Date().addingTimeInterval(5)
-    while !FileManager.default.fileExists(atPath: marker), Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
-    TestRun.check(FileManager.default.fileExists(atPath: marker), "\(label) worker starts under both locks")
-    TestRun.expectFailure(.profileBusy, "\(label) target lock held while worker runs") { _ = try ProfileLock.acquire(target) }
-    TestRun.expectFailure(.profileBusy, "\(label) transport lock held while worker runs") { _ = try ProfileLock.acquire(transport) }
-    TestRun.check(finished.wait(timeout: .now() + 5) == .success, "\(label) recovery finishes")
-    TestRun.check(result == .authenticated, "\(label) recovery holds target and configured transport locks")
-}
-
-func testIhgTransportRouteAndLock() {
-    let target = Scratch.profileLayout(source: "ihg", profile: "personal")
-    let transport = ProfileLayout(deviceRoot: target.deviceRoot, source: "hilton", profile: "chrome")
-    try? FileManager.default.createDirectory(atPath: transport.profileDirectory, withIntermediateDirectories: true,
-                                             attributes: [.posixPermissions: 0o700])
-    Scratch.write(transport.bindingFile, "{\"version\":1,\"source\":\"hilton\",\"profile\":\"chrome\"}")
-    // Node: sha256(JSON.stringify(["f"*32, 12345, "e"*64])), the TypeScript route fingerprint.
-    let digest = "062af24c47a05af1cb16eca5ccb429b35a27830cc4abfb70ef21772eabab6d4a"
-    let routeFile = target.profileDirectory + "/.ihg-ordinary-route.json"
-    let valid = "{\"version\":1,\"source\":\"ihg\",\"profile\":\"personal\",\"transport\":{\"source\":\"hilton\",\"profile\":\"chrome\"},\"connectionDigest\":\"" + digest + "\"}"
-    Scratch.write(routeFile, valid)
-    let bridge = transport.profileDirectory + "/.hotel-browser-bridge"
-    try? FileManager.default.createDirectory(atPath: bridge, withIntermediateDirectories: true,
-                                             attributes: [.posixPermissions: 0o700])
-    let connection = "{\"version\":2,\"token\":\"" + String(repeating: "e", count: 64) + "\",\"port\":12345,\"publicKey\":\"public\",\"extensionId\":\"" + String(repeating: "f", count: 32) + "\",\"extensionDirectory\":\"extension\"}"
-    Scratch.write(bridge + "/connection.json", connection)
-    do {
-        let route = try IhgTransportRoute.read(target: target)
-        TestRun.check(route == IhgTransportRoute(source: "hilton", profile: "chrome", connectionDigest: digest), "IHG route parses exact target and transport")
-        let resolved = try route.layout(deviceRoot: target.deviceRoot)
-        TestRun.check(resolved == transport, "IHG route resolves an existing transport")
-        try route.validateTransport(transport: resolved)
-        TestRun.check(true, "IHG profile/route-only state is valid without an account binding")
-    } catch { TestRun.check(false, "valid IHG transport route parses without a binding") }
-    // Obsolete or symlinked binding files are ignored: the profile selects the credential.
-    let ihgBinding = target.profileDirectory + "/.ihg-ordinary-account.json"
-    Scratch.write(target.deviceRoot + "/ihg-elsewhere", "{\"obsolete\":true}")
-    try? FileManager.default.createSymbolicLink(atPath: ihgBinding, withDestinationPath: target.deviceRoot + "/ihg-elsewhere")
-    do {
-        try IhgTransportRoute.read(target: target).validateTransport(transport: transport)
-        TestRun.check(true, "IHG ignores any account binding file")
-    } catch { TestRun.check(false, "IHG ignores any account binding file") }
-    Scratch.write(routeFile, valid.replacingOccurrences(of: "\"profile\":\"personal\"", with: "\"profile\":\"other\""))
-    TestRun.expectFailure(.invalidInput, "IHG route for another profile refused before Keychain") { _ = try IhgTransportRoute.read(target: target) }
-    Scratch.write(routeFile, valid.replacingOccurrences(of: "\"source\":\"hilton\"", with: "\"source\":\"marriott\""))
-    TestRun.expectFailure(.invalidInput, "IHG route with a wrong transport refused before Keychain") { _ = try IhgTransportRoute.read(target: target) }
-    TestRun.check(IhgTransportRoute.connectionDigest(extensionID: String(repeating: "f", count: 32), port: 12345, token: String(repeating: "e", count: 64)) == digest,
-                  "IHG native connection digest matches the TypeScript encoding")
-    // A well-formed route digest for another connection is refused before Keychain.
-    Scratch.write(routeFile, valid.replacingOccurrences(of: digest, with: String(repeating: "a", count: 64)))
-    TestRun.expectFailure(.invalidInput, "IHG route digest mismatch refused before Keychain") {
-        try IhgTransportRoute.read(target: target).validateTransport(transport: transport)
-    }
-    Scratch.write(routeFile, valid)
-    for (name, changed) in [("port", connection.replacingOccurrences(of: "12345", with: "12346")),
-                            ("token", connection.replacingOccurrences(of: String(repeating: "e", count: 64), with: String(repeating: "d", count: 64)))] {
-        Scratch.write(bridge + "/connection.json", changed)
-        TestRun.expectFailure(.invalidInput, "IHG connection with a different \(name) refused before Keychain") {
-            try IhgTransportRoute.read(target: target).validateTransport(transport: transport)
-        }
-    }
-    Scratch.write(bridge + "/connection.json", connection.replacingOccurrences(of: "\"version\":2", with: "\"version\":1"))
-    TestRun.expectFailure(.invalidInput, "IHG invalid transport connection refused before Keychain") {
-        try IhgTransportRoute.read(target: target).validateTransport(transport: transport)
-    }
-    Scratch.write(bridge + "/connection.json", connection)
-
-    testTransportRecoveryLocks(source: "ihg", pairName: "IhgTransport", target: target, transport: transport)
-}
-
-func testMarriottTransportRouteAndLock() {
-    let target = Scratch.profileLayout(source: "marriott", profile: "personal")
-    let transport = ProfileLayout(deviceRoot: target.deviceRoot, source: "hilton", profile: "chrome")
-    try? FileManager.default.createDirectory(atPath: transport.profileDirectory, withIntermediateDirectories: true,
-                                             attributes: [.posixPermissions: 0o700])
-    Scratch.write(transport.bindingFile, "{\"version\":1,\"source\":\"hilton\",\"profile\":\"chrome\"}")
-    let extensionID = String(repeating: "a", count: 32)
-    Scratch.write(target.profileDirectory + "/.marriott-public-route.json", "{\"version\":1,\"source\":\"marriott\",\"profile\":\"personal\",\"transport\":{\"source\":\"hilton\",\"profile\":\"chrome\"}}")
-    let bindingFile = target.profileDirectory + "/.marriott-account-binding.json"
-    let account = "{\"version\":1,\"source\":\"marriott\",\"profile\":\"personal\",\"transport\":{\"source\":\"hilton\",\"profile\":\"chrome\",\"extensionId\":\"\(extensionID)\"},\"salt\":\"\(String(repeating: "b", count: 64))\",\"identityDigest\":\"\(String(repeating: "c", count: 64))\",\"establishedAt\":1}"
-    Scratch.write(bindingFile, account)
-    let bridge = transport.profileDirectory + "/.hotel-browser-bridge"
-    try? FileManager.default.createDirectory(atPath: bridge, withIntermediateDirectories: true,
-                                             attributes: [.posixPermissions: 0o700])
-    Scratch.write(bridge + "/hotel.json", "{\"version\":2,\"source\":\"hilton\",\"profile\":\"chrome\"}")
-    Scratch.write(bridge + "/connection.json", "{\"version\":2,\"token\":\"\(String(repeating: "d", count: 64))\",\"port\":12345,\"publicKey\":\"public\",\"extensionId\":\"\(extensionID)\",\"extensionDirectory\":\"extension\"}")
-    do {
-        let route = try MarriottTransportRoute.read(target: target)
-        TestRun.check(route == MarriottTransportRoute(source: "hilton", profile: "chrome"), "Marriott route parses exact target and transport")
-        let resolved = try route.layout(deviceRoot: target.deviceRoot)
-        TestRun.check(resolved == transport, "Marriott route resolves an existing transport")
-        try route.validateState(target: target, transport: resolved)
-        TestRun.check(true, "Marriott profile/route-only state is valid")
-    } catch { TestRun.check(false, "valid Marriott transport route parses") }
-    // Any binding file is ignored: absent, symlinked or for another extension.
-    let elsewhere = target.deviceRoot + "/marriott-elsewhere"
-    Scratch.write(elsewhere, account)
-    try? FileManager.default.removeItem(atPath: bindingFile)
-    try? FileManager.default.createSymbolicLink(atPath: bindingFile, withDestinationPath: elsewhere)
-    do {
-        try MarriottTransportRoute.read(target: target).validateState(target: target, transport: transport)
-        TestRun.check(true, "Marriott ignores a symlinked binding")
-    } catch { TestRun.check(false, "Marriott ignores a symlinked binding") }
-    try? FileManager.default.removeItem(atPath: bindingFile)
-    Scratch.write(bindingFile, account.replacingOccurrences(of: extensionID, with: String(repeating: "e", count: 32)))
-    do {
-        try MarriottTransportRoute.read(target: target).validateState(target: target, transport: transport)
-        TestRun.check(true, "Marriott ignores a binding for another extension")
-    } catch { TestRun.check(false, "Marriott ignores a binding for another extension") }
-    try? FileManager.default.removeItem(atPath: bindingFile)
-    Scratch.write(bridge + "/hotel.json", "{\"version\":2,\"source\":\"hilton\",\"profile\":\"other\"}")
-    TestRun.expectFailure(.invalidInput, "Marriott transport settings for another profile refused before Keychain") {
-        try MarriottTransportRoute.read(target: target).validateState(target: target, transport: transport)
-    }
-    Scratch.write(bridge + "/hotel.json", "{\"version\":2,\"source\":\"hilton\",\"profile\":\"chrome\"}")
-
-    testTransportRecoveryLocks(source: "marriott", pairName: "MarriottTransport", target: target, transport: transport)
 }
 
 testNaming()
@@ -1218,7 +1221,10 @@ testOperationPreflight()
 testOperationEnrollmentVerification()
 testOperationRecovery()
 testRoutedOperationRecovery()
-testHyattTransportRouteAndLock()
-testIhgTransportRouteAndLock()
-testMarriottTransportRouteAndLock()
+testHotelBridgeValidation()
+testHyattAccountAndLock()
+testHotelRecoveryLocks(source: "hilton")
+testHotelRecoveryLocks(source: "ihg")
+testHotelRecoveryLocks(source: "marriott")
+testOldLayoutIgnored()
 TestRun.finish()

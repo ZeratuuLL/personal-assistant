@@ -3,16 +3,28 @@ import path from 'node:path';
 import {profilesDir} from '../../flight-harness/src/config.js';
 import {withProfileLock} from '../../flight-harness/src/profile-lock.js';
 import {FlightError} from '../../flight-harness/src/errors.js';
+import {hotelBridgeNamespace,hotelBridgeRoot} from '../../hotel-state/src/bridge.js';
 import {isHotelSource,validateHotelProfile as validate} from './sources.js';
 export const profilesRoot=profilesDir;
 export {HotelError} from './errors.js';
 import {HotelError} from './errors.js';
 export { validateHotelProfile as validate } from './sources.js';
+/** A provider source, or the neutral `hotels` namespace that owns the one Hotels extension
+ * connection every provider profile of the same name uses. */
+function validateNamespace(source:string,profile:string):void{
+  if(source!==hotelBridgeNamespace)return validate(source,profile);
+  if(!/^[a-z0-9_-]{1,32}$/.test(profile))throw new HotelError('INVALID_INPUT');
+}
 export class Sessions {
   constructor(readonly root = profilesRoot) {}
   directory(source: string, profile: string): string {
-    validate(source, profile);
+    validateNamespace(source, profile);
     return path.join(this.root, source, profile);
+  }
+  /** `<root>/hotels/<profile>/.hotel-browser-bridge`, shared by every provider's same-name profile. */
+  bridgeRoot(profile: string): string {
+    validateNamespace(hotelBridgeNamespace, profile);
+    return hotelBridgeRoot(this.root, profile);
   }
   private safe(directory: string): void {
     for (let current = directory;; current = path.dirname(current)) {

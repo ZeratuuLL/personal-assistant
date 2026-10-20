@@ -165,7 +165,7 @@ outside Git; passwords stay behind the native macOS Keychain Accessor. A profile
 selects saved credentials and a Chrome state, not a provider account: any session
 signed in to that Chrome profile is used. See the
 [saved-state contract](../../docs/device-local-state.md#hotel-state-contract) for
-installation routes and the sign-in attempt record. Never ask for passwords
+the shared connection and the sign-in attempt record. Never ask for passwords
 in chat or pass them as shell arguments.
 
 - `HOTEL_BROWSER_SETUP_REQUIRED`, `HOTEL_BROWSER_UPDATE_REQUIRED` or a missing
@@ -179,14 +179,11 @@ in chat or pass them as shell arguments.
   backup opens its reload page when possible, falls back to asking for a manual
   reload, and checks the connection before reporting success. A 0.3 backup only
   prints the Reload instructions.
-  `npm run hotel -- browser setup --source hilton --profile NAME` is a read-only
-  installation diagnostic that also records the Hilton settings; it installs and
-  updates nothing, and tool runs never pair.
-- `IHG_ORDINARY_ROUTE_REQUIRED` or `MARRIOTT_PUBLIC_ROUTE_REQUIRED`: select the
-  existing installation once with
-  `npm run hotel -- browser setup --source SOURCE --profile NAME --transport-source hilton --transport-profile INSTALLED_PROFILE`.
-  This records a route to the Chrome installation, not the Hilton account. It
-  neither updates the extension nor checks the provider session.
+  `npm run hotel -- browser setup --profile NAME` is a read-only installation
+  diagnostic that also records the neutral settings; it installs and updates
+  nothing, and tool runs never pair. That one connection serves the Hilton, IHG and
+  Marriott profiles named NAME; it neither selects a provider account nor checks a
+  provider session.
 - `HOTEL_BROWSER_CONNECTION_REQUIRED`: open the selected Chrome profile and enable
   the extension. Use Chrome Extensions Retry only for a load error.
   When nothing connects, the CLI opens the extension's wake page once and retries;
@@ -196,11 +193,13 @@ in chat or pass them as shell arguments.
   commands finish, then repeat.
   `HOTEL_BROWSER_PERMISSION_REQUIRED` (or a provider-specific permission error):
   allow that site in the extension's site access. Keep Chrome running.
-- `CREDENTIAL_WORKER_UPDATE_REQUIRED` or missing shared Keychain support: run
-  `npm run setup:credentials`. Routine setup updates the worker and preserves an
-  existing native accessor. It does not reload Chrome, sign in or enroll
-  new credentials. `KEYCHAIN_ACCESSOR_UPDATE_REQUIRED` requires deliberate native
-  upgrade maintenance; see [accessor packaging](../../packages/credential-accessor/README.md#packaging-and-installation).
+- `CREDENTIAL_WORKER_UPDATE_REQUIRED` or missing shared Keychain support: the user
+  runs `npm run setup:credentials`. Routine setup updates the worker and preserves
+  a compatible native accessor; it refuses an accessor on an older protocol. It
+  does not reload Chrome, sign in or enroll new credentials. An older accessor and
+  `KEYCHAIN_ACCESSOR_UPDATE_REQUIRED` require the user's deliberate
+  `--upgrade-accessor` installation, which macOS may follow with one Keychain access
+  request per saved account; see [accessor packaging](../../packages/credential-accessor/README.md#packaging-and-installation).
 - `auth status` reports credential enrollment; `auth enroll` changes it only when
   the user asks; `auth migrate` moves legacy records into the shared credential
   service.

@@ -1,6 +1,5 @@
 import {emptyMarriottPublicPrices, marriottPublicPriceLimit, marriottPublicPricesMatch, safeMarriottText, marriottRoomPageReasons, unverifiedMarriottRates, unverifiedMarriottRoomPoints, type MarriottRoomPointsPart, type MarriottPublicPriceDiagnostic, type MarriottPublicPricePage, type MarriottPublicPriceRequest, type MarriottPublicPriceResult} from './protocol.js';
 import {buildMarriottDirectResultsUrl, normalizeMarriottPlace, type MarriottPublicQuery} from '../../../../browser-extension/src/hotel/providers/marriott/query.js';
-import type {MarriottPublicRoute} from '../../../../hotel-state/src/marriott.js';
 import {ConnectorError} from '../../connector/client.js';
 import type {LocalHotelOperation} from '../../connector/operation.js';
 import {HotelRecoveryPolicy, type CredentialRecovery} from '../../connector/recovery.js';
@@ -444,6 +443,5 @@ export async function searchMarriottThroughConnector(operation: LocalHotelOperat
         provedBefore = new Date().toISOString();
         return readMarriottConnectorPrices(op, query, criteria, {...options, rotation});
     });
-    const route = operation.snapshot.route as MarriottPublicRoute;
-    return attestHotelResult(evidence, {method: 'same-source-session-proof', source: 'marriott', profile: query.profile, transport: {source: 'hilton', profile: route.transport.profile}, provedBefore, provedAfter: new Date().toISOString()});
+    return attestHotelResult(evidence, {method: 'same-source-session-proof', source: 'marriott', profile: query.profile, provedBefore, provedAfter: new Date().toISOString()});
 }

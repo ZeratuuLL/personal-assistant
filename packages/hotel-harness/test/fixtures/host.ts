@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { TestContext } from 'node:test';
 import { extensionId, type Connection } from '../../../browser-extension/src/install.js';
-import { hotelConnectionRoot } from '../../src/browser-connection.js';
+import { hotelBridgeNamespace } from '../../../hotel-state/src/bridge.js';
 import { Sessions } from '../../src/session.js';
 
 const publicKey = generateKeyPairSync('rsa',{modulusLength:2048}).publicKey.export({type:'spki',format:'der'}).toString('base64');
@@ -21,16 +21,17 @@ export function fixturePort(): number {
   if (!fixturePorts.has(port)) { fixturePorts.add(port); return port; }
  }
 }
-export function hotelConnectionFixture(t:TestContext, options:{profile?:string;port?:number;token?:string;legacySettings?:boolean;configured?:boolean;sessions?:(root:string)=>Sessions}={}) {
+export function hotelConnectionFixture(t:TestContext, options:{profile?:string;port?:number;token?:string;configured?:boolean;sessions?:(root:string)=>Sessions}={}) {
  const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'hotel-connection-')));
  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
  const profile=options.profile??'transport',sessions=options.sessions?.(path.join(root,'sessions'))??new Sessions(path.join(root,'sessions'));
- const directory=sessions.ensure('hilton',profile),bridge=hotelConnectionRoot(directory);
+ // The neutral connection every provider profile named `profile` uses.
+ const directory=sessions.ensure(hotelBridgeNamespace,profile),bridge=sessions.bridgeRoot(profile);
  const connection:Connection={version:2,token:options.token??'a'.repeat(64),port:options.port??fixturePort(),publicKey,extensionId:extensionId(publicKey),extensionDirectory:'extension'};
  if(options.configured!==false){
-  for(const dir of [bridge,path.join(bridge,'extension'),path.join(directory,'.hotel-browser-chrome')])fs.mkdirSync(dir,{mode:0o700});
+  for(const dir of [bridge,path.join(bridge,'extension')])fs.mkdirSync(dir,{mode:0o700});
   writePrivateJSON(path.join(bridge,'connection.json'),connection);
-  writePrivateJSON(path.join(bridge,'hotel.json'),options.legacySettings?{version:1,source:'hilton',profile,browserSubdir:'.hotel-browser-chrome'}:{version:2,source:'hilton',profile});
+  writePrivateJSON(path.join(bridge,'hotel.json'),{version:2,source:hotelBridgeNamespace,profile});
  }
  return {root,sessions,directory,bridge,connection};
 }

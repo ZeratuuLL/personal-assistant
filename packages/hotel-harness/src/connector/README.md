@@ -6,8 +6,8 @@ run through them via `H/src/providers/connector-run.ts`; `auth reauthorize` and
 `browser activate` are gone. No module here installs, repairs, activates or replaces the
 connector: that is `npm run hotel-connector`.
 
-`LocalHotelOperation.open` reads the selected profile's explicit route using the
-existing codecs, negotiates required methods/capabilities, and uses N1's typed
+`LocalHotelOperation.open` reads the profile name's neutral connection
+(`hotels/<profile>/.hotel-browser-bridge`) using the shared codec, negotiates required methods/capabilities, and uses N1's typed
 client. Different CLI logic versions share the same connector release/build.
 The absolute deadline includes admission and survives explicit reconnect. Calls
 are never replayed. A cancelled admission keeps its listener until N1 returns the
@@ -20,13 +20,12 @@ A refused call throws `ConnectorError` with the fixed code. An IHG results-read
 evidence for the IHG step suffix only, never a reason to retry or continue.
 
 `LocalHotelState` uses short transactions that lock only their own `(source, profile)`.
-Hilton's target is its transport. IHG/Marriott select and reread their route and reserve
-attempts under their target lock, and read the selected Hilton transport's settings,
-connection and discovery without its lock; every private-file, digest, discovery and
-snapshot check still applies, and drift is `PROFILE_MISMATCH` at the next revalidation.
-IHG/Marriott target locks stay fail-fast (`PROFILE_BUSY`); the Hilton lock is the shared
-transport lock and is waited for (below). No transaction
-accepts a browser or asynchronous work callback. Snapshots include the connection, route,
+Every provider reserves attempts under its target lock and reads the neutral connection,
+its settings, ancestors and discovery without the shared lock; every private-file,
+ownership, discovery and snapshot check still applies, and drift is `PROFILE_MISMATCH` at
+the next revalidation. Target locks are fail-fast (`PROFILE_BUSY`), and no provider's
+transaction takes the shared lock. No transaction
+accepts a browser or asynchronous work callback. Snapshots include the connection,
 discovery and the common attempt record (`.hotel-auth-attempt.json`, `hotel-state/src/auth-attempt.ts`);
 account-binding and retired suppression files are never read or imported.
 Admission, human waits, accessor invocation and provider work run outside the locks,
@@ -36,15 +35,14 @@ inside checkouts, including symlinked paths, fail before profile creation.
 
 The credential lane (`credential-lane.ts`) runs one native credential delivery at a time in
 this process (`LocalHotelOperation.admitCredential`, before the saved slot, ticket,
-reservation and dispatch), and a Hilton transaction in this process waits for it. Release
-follows the accessor promise, which the credential client settles on the child's close, never
-the operation's race, deadline or abort. The unchanged accessor holds its target lock and, for
-IHG/Marriott, the Hilton transport lock for the worker's lifetime, and hotel sources run in
-separate processes that the in-process lane cannot see. Meeting the shared Hilton lock is
-therefore ordinary cross-source contention, never `PROFILE_BUSY` at once: a Hilton transaction
-that finds it held, and a native `profile-busy` (reported only from the accessor's lock
-acquisition, before any Keychain read or worker start, so the same dispatch's accessor is
-re-run), poll for it (`sharedLock`, 250 ms) for at most 60 s within the caller's deadline. Only
+reservation and dispatch). Release follows the accessor promise, which the credential client
+settles on the child's close, never the operation's race, deadline or abort. The accessor holds
+its target lock and then the shared `hotels/<profile>` lock for the worker's lifetime, and hotel
+sources run in separate processes that the in-process lane cannot see. Meeting the shared lock
+is therefore ordinary cross-source contention, never `PROFILE_BUSY` at once: a native
+`profile-busy` (reported only from the accessor's lock acquisition, before any Keychain read or
+worker start, so the same dispatch's accessor is re-run) polls for it (`sharedLock`, 250 ms) for
+at most 60 s within the caller's deadline. Only
 a lock still held after that is a terminal `PROFILE_BUSY`, never a receipt problem or human
 fallback.
 

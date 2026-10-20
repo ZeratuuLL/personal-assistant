@@ -6,11 +6,12 @@ import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {assertIsolated} from './isolated-home.js';
-import {hotelConnectionRoot, writeHotelBrowserSettings} from '../../../../hotel-harness/src/browser-connection.js';
+import {hotelBridgeNamespace, hotelBridgeState} from '../../../../hotel-state/src/bridge.js';
 import {install} from '../../../src/install.js';
 import {Sessions} from '../../../../hotel-harness/src/session.js';
 
-export const source = 'hilton';
+/** The neutral hotels namespace that owns the one connection for `profile`. */
+export const namespace = hotelBridgeNamespace;
 export const profile = 'personal';
 const inventoryFile = fileURLToPath(new URL('../../../hotel-bundle.json', import.meta.url));
 const inventory = JSON.parse(fs.readFileSync(inventoryFile, 'utf8')) as {scripts: Record<string, string>; assets: Record<string, string>};
@@ -77,15 +78,15 @@ export function legacyFixture() {
     assertIsolated(root);
     fs.chmodSync(root, 0o700);
     const sessions = new Sessions(path.join(root, 'browser-profiles'));
-    const directory = sessions.ensure(source, profile);
-    const bridge = hotelConnectionRoot(directory);
+    const directory = sessions.ensure(namespace, profile);
+    const bridge = sessions.bridgeRoot(profile);
     const bundles = path.join(root, 'bundles');
     const bundle = (version: string, marker?: string) => writeBundle(path.join(bundles, version + (marker ? '-' + marker : '')), version, marker);
     // What the retired 0.3 setup did: the shared `install()` plus the hotel.json settings file.
     const setup = async (bundleDirectory: string) => {
         const extraAssets = new Map(extraAssetNames.map(name => [name, fs.readFileSync(path.join(bundleDirectory, name), 'utf8')] as const));
         const installed = await install(bridge, undefined, undefined, bundleDirectory, extraAssets, {renderInstructions: () => ''});
-        writeHotelBrowserSettings(directory, {version: 2, source, profile});
+        hotelBridgeState.writeHotelBridgeSettings(sessions.root, profile);
         return installed;
     };
     return {root, sessions, directory, bridge, extension: path.join(bridge, 'extension'), bundle, setup,

@@ -1,10 +1,7 @@
 import type { Method } from '../../../../browser-extension/src/hotel/connector/contract.js';
-import { hotelConnectorSetup } from '../../browser-connection.js';
-import { HotelError } from '../../errors.js';
-import { assertHotelBrowserSource } from '../../browser-connection.js';
 import { validate } from '../../session.js';
 import { commandSignal,verifyAccount,withSessions } from '../connector-run.js';
-import type { AccountOptions,ConnectionOptions } from '../provider.js';
+import type { AccountOptions } from '../provider.js';
 import { labelHiltonAccountError } from './account-errors.js';
 import { hiltonAccountMethods,HiltonAccountDriver } from './connector-account.js';
 import { hiltonSearchMethods } from './connector-search.js';
@@ -13,12 +10,8 @@ import { hiltonSearchMethods } from './connector-search.js';
 export const hiltonMethods = [...new Set([...hiltonAccountMethods,...hiltonSearchMethods,'human.wait'])] as readonly Method[];
 
 export const hiltonAccount = {
- async setupConnection(profile:string,options:ConnectionOptions):Promise<string>{
-  if(options.transportSource!==undefined||options.transportProfile!==undefined)throw new HotelError('INVALID_INPUT');
-  return (await hotelConnectorSetup('hilton',profile,options)).text;
- },
  async connect(profile:string,action:'check'|'login',options:AccountOptions):Promise<string>{
-  validate('hilton',profile);assertHotelBrowserSource('hilton');
+  validate('hilton',profile);
   const {signal,dispose}=commandSignal(options.signal);
   // One fresh driver per operation; a failure is labelled from the latest driver's trace.
   let driver:HiltonAccountDriver|undefined;

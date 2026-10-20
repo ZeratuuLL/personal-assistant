@@ -23,9 +23,9 @@
 	<key>LSUIElement</key>
 	<true/>
 	<key>PAWorkerAccessorProtocolMinimum</key>
-	<integer>1</integer>
+	<integer>4</integer>
 	<key>PAWorkerAccessorProtocolMaximum</key>
-	<integer>1</integer>
+	<integer>4</integer>
 	<key>PAWorkerSources</key>
 	<array>
 		<string>alaska</string>

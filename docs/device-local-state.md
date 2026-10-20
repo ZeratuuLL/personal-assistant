@@ -101,35 +101,50 @@ Use updated code after promotion. Old code will no longer find its checkout-loca
 Slack settings. Do not create a second login there. Archives preserve original
 bytes but cannot make an old refresh token valid after provider rotation.
 
-IHG and Marriott account aliases keep an explicit device-local route to the
-selected Hotels extension installation. The connection currently lives under a
-Hilton transport profile; routing reuses that installation, not its account.
-Searches hold the transport lock and independently verify the selected provider's
-account before and after retrieval. Do not copy browser or account data between
-profiles. See the [hotel guide](../packages/hotel-harness/README.md).
+Hilton, IHG and Marriott share one Hotels extension connection per profile name:
+`browser-profiles/hotels/<profile>/.hotel-browser-bridge`. Each provider profile of
+that name uses it directly; there are no routes between profiles. Searches verify
+the selected provider's own session before and after retrieval. Do not copy browser
+or account data between profiles. See the [hotel guide](../packages/hotel-harness/README.md).
 
 ## Hotel state contract
 
 Audience: developers maintaining hotel persistence. The hotel
 [component guide](../packages/hotel-harness/README.md) owns execution architecture.
-`packages/hotel-state/src/{ihg,hilton,marriott}.ts` each own their provider's
-profile, route and connection codecs, plus read-only readers of retired legacy
-binding/suppression files. `auth-attempt.ts` owns the one provider-neutral sign-in
-attempt record. `private-file.ts` owns atomic private writes. This is source shared
-by harness and credential worker, not a separately installed service. It reuses the
-browser install private-file reader and protocol validators; it imports neither
-harness nor credential worker.
+`packages/hotel-state/src/bridge.ts` owns the provider-neutral connection codec,
+`auth-attempt.ts` the one provider-neutral sign-in attempt record, and
+`private-file.ts` atomic private writes. This is source shared by harness and
+credential worker, not a separately installed service. It reuses the browser
+install private-file reader and protocol validators; it imports neither harness nor
+credential worker.
 
-Harness `src/providers/{ihg,marriott}/state.ts` and `src/browser-connection.ts`
-supply profile paths and public error mappings. Credential recovery uses the same codecs with worker
-errors. The callers retain their existing target/transport locks, lock order,
-fresh reads and authorization decisions; the codecs do not acquire those locks.
+The harness `src/session.ts` and `src/browser-connection.ts` supply paths, the
+neutral setup and public error mappings; credential recovery uses the same codec
+with worker errors. Callers own locks; the codecs acquire none.
 
-Hilton transport state remains in `.hotel-browser-bridge/`: `connection.json` and
-`hotel.json`. IHG keeps `.ihg-ordinary-route.json` and Marriott
-`.marriott-public-route.json` under the selected provider profile, with the existing
-connection fingerprint checks. A profile selects saved credentials and a Chrome
-state, not a provider account: no account binding is read or written.
+`browser-profiles/hotels/<profile>/` holds `.harness-profile.json`
+(`{version: 1, source: "hotels", profile}`) and `.hotel-browser-bridge/` with
+`connection.json` and `hotel.json` (`{version: 2, source: "hotels", profile}`). The
+installer creates the connection; `hotel browser setup --profile <profile>` writes
+`hotel.json` and the profile marker. Every read checks, without creating or
+repairing anything, that the profiles root, `hotels` and `hotels/<profile>` are real
+owned directories, the marker names `hotels/<profile>`, and the bridge directory and
+its files are private, owned and not symlinks. Provider accounts, sessions, attempt
+records and settings stay under `browser-profiles/<source>/<profile>/`. A profile
+selects saved credentials and a Chrome state, not a provider account: no account
+binding is read or written.
+
+Locks: a hotel transaction takes only its own `.locks/<source>/<profile>.lock`. The
+installer and setup take `.locks/hotels/<profile>.lock`; native recovery takes the
+target lock, then that shared lock, for the worker's lifetime.
+
+Nothing detects, reads, migrates or moves the earlier Hilton-owned connection
+location. Relocating an existing installation is a manual, one-time move of its
+`.hotel-browser-bridge` directory into `browser-profiles/hotels/<profile>/`,
+followed by one ordinary `browser setup --profile <profile>`, which rewrites the
+moved `hotel.json` and creates the neutral profile marker. The connection and its
+installation identity are unchanged. Until that setup, the moved metadata is
+refused; run it before any connector upgrade, which also validates `hotel.json`.
 
 Each provider profile directory holds at most one `.hotel-auth-attempt.json`
 (`{version: 1, source, profile, attemptId, attemptedAt}`): the time of the last

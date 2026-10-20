@@ -48,7 +48,7 @@ test('direct engine search proves the account before and after retrieval and ret
     const {f, result} = await run(t, site([jw, unknownDistance, far]));
     validateHotelResult(result, cash);
     assert.equal(result.version, 9); assert.equal(result.accountContext, 'session-verified'); assert.equal(result.cached, false);
-    assert.equal(result.accountProvenance!.profile, 'personal'); assert.deepEqual((result.accountProvenance as {transport?: unknown}).transport, {source: 'hilton', profile: 'transport'});
+    assert.equal(result.accountProvenance!.profile, 'personal'); assert.equal(Object.hasOwn(result.accountProvenance!, 'transport'), false, 'no transport route in provenance');
     assert.deepEqual(result.scan.catalog, {hotels: 3, matching: 3, withinDistance: 1, distanceUnknown: 1, extent: 'provider-pagination', stopReason: 'completed'});
     assert.equal(result.hotels.length, 1); assert.equal(result.hotels[0]!.name, jw.name); assert.equal(result.hotels[0]!.distanceKm, 1.5 * 1.609344);
     const nightly = result.hotels[0]!.offers.find(offer => offer.productLabel === 'Public nightly-from cash')!;

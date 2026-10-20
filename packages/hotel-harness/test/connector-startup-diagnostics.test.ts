@@ -9,7 +9,7 @@ import {mapConnectorError} from '../src/browser-connection.js';
 import {HotelError} from '../src/errors.js';
 import {localFixture} from './fixtures/connector-operation.js';
 import {runWork} from '../src/providers/connector-run.js';
-import {sharedLock} from '../src/connector/credential-lane.js';
+import {LocalHotelState} from '../src/connector/state.js';
 import {configureExtensionWake, defaultExtensionWake, wakeNote} from '../src/connector/wake.js';
 
 /** What leaves the process for a local failure: mapped, then the output projection. */
@@ -25,8 +25,7 @@ async function holdLock(sessions: {locked: (source: string, profile: string, wor
 }
 
 test('B5-2 a real lock held by another holder gives PROFILE_BUSY at the opening snapshot', async t => {
-    // The shared Hilton lock is waited for (bounded); one still held after the wait is PROFILE_BUSY.
-    const saved = {...sharedLock}; Object.assign(sharedLock, {waitMs: 400, pollMs: 50}); t.after(() => {Object.assign(sharedLock, saved);});
+    // Another holder of the target's own lock fails the transaction at once.
     const f = await localFixture(t, 'hilton', {realLocks: true});
     // snapshot: held before the operation opens; nothing reaches the connector.
     let release = await holdLock(f.sessions);
@@ -36,8 +35,7 @@ test('B5-2 a real lock held by another holder gives PROFILE_BUSY at the opening 
 });
 
 test('B5-2 review: the ordinary search entry reports a held external lock at its first snapshot', async t => {
-    // The shared Hilton lock is waited for (bounded); one still held after the wait is PROFILE_BUSY.
-    const saved = {...sharedLock}; Object.assign(sharedLock, {waitMs: 400, pollMs: 50}); t.after(() => {Object.assign(sharedLock, saved);});
+    // Another holder of the target's own lock fails the transaction at once.
     const f = await localFixture(t, 'hilton', {realLocks: true});
     const release = await holdLock(f.sessions);
     try {
@@ -137,10 +135,10 @@ test('wake: the CLI-configured wake opens the extension wake page once per proce
     const opened: string[] = [], notes: string[] = [];
     configureExtensionWake({open: async url => { opened.push(url); }, note: line => notes.push(line)});
     t.after(() => configureExtensionWake({open: undefined, note: undefined}));
-    const f = await localFixture(t, 'hilton');
+    const f = await localFixture(t, 'hilton', {realLocks: true});
     const fail = async () => { throw new ConnectorError('admission-timeout'); };
     // Two operations whose connect timed out (for example two sources of one compare) share the one wake.
-    const errors = await Promise.all([failure(f.open({connect: fail})), failure(f.open({connect: fail}))]);
+    const errors = await Promise.all([failure(f.open({connect: fail})), failure(f.open({connect: fail, state: new LocalHotelState('ihg', f.profile, f.sessions)}))]);
     for (const error of errors) assert.equal(surfaced(error).code, 'HOTEL_EXTENSION_NOT_STARTED');
     assert.deepEqual(opened, [`chrome-extension://${f.discovery.extensionId}/bridge-wakeup.html`]);
     assert.deepEqual(notes, [wakeNote]);

@@ -42,7 +42,7 @@ import {maxExtensionFileBytes, protectExtension, readExtensionFile, unprotectExt
 import {readTransition} from '../../browser-extension/src/hotel/connector/release/transition.js';
 import {signDiscovery, verifySidecar, writeSidecar, type SignedDiscovery} from '../../browser-extension/src/hotel/connector/release/sidecar.js';
 import {parseTransportConfiguration, transportConfigurationFile} from '../../browser-extension/src/hotel/connector/runtime/configuration.js';
-import {hiltonState} from '../../hotel-state/src/hilton.js';
+import {hotelBridgeNamespace} from '../../hotel-state/src/bridge.js';
 import {readConnectorDiscovery} from './connector/client-discovery.js';
 import {HotelConnectorClient} from './connector/client.js';
 // The CLI entry's real opener: the user's Chrome on macOS. Anything else rejects, which selects the manual fallback.
@@ -53,13 +53,14 @@ export const usage = `Usage: npm run hotel-connector -- <mode> --root <profiles-
 
 Deliberately installs, upgrades or restores the Hotels 1.0 connector for exactly one
 named profile. --root and --profile are always required; nothing has a default.
-The connection root is <profiles-root>/hilton/<name>/.hotel-browser-bridge.
+The connection root is <profiles-root>/hotels/<name>/.hotel-browser-bridge; the
+Hilton, IHG and Marriott profiles named <name> all use it.
 On macOS it opens the reload and installation pages in Chrome itself; if that
 fails (or the running build has no reload page) it prints what to do and waits.
 
 There is one installation per device. Install dev versions with upgrade; do not
 create a second installation. Tests must use a temporary root and a synthetic worker.
-install does not write the Hilton hotel.json settings file; setup still owns it.
+install does not write the hotel.json settings file; browser setup still owns it.
 
 Modes:
   install          First installation on this device for the profile.
@@ -310,7 +311,7 @@ const within = (child: string, parent: string) => child === parent || child.star
 /** Copy every installed extension file into a new private directory outside the connection
  * root. The source is read under the profile lock and the shared install lock. */
 async function saveBackup(sessions: Sessions, profile: string, root: string, target: string): Promise<number> {
-    return sessions.locked('hilton', profile, async () => {
+    return sessions.locked(hotelBridgeNamespace, profile, async () => {
         if (!fs.lstatSync(root, {throwIfNoEntry: false})) throw new ReleaseError('setup-required');
         return withInstallLock(root, () => {
             let connection;
@@ -349,7 +350,7 @@ async function reloadThroughBrowser(extensionId: string, build: string, deps: Co
 async function installOrUpgrade(args: Arguments, deps: CommandDependencies, signal: AbortSignal): Promise<void> {
     const {io} = deps;
     const sessions = new Sessions(args.root);
-    const root = hiltonState.hotelConnectionRoot(sessions.directory('hilton', args.profile));
+    const root = sessions.bridgeRoot(args.profile);
     io.out(`Target: profile ${args.profile}, connection root ${root}`);
     // Refuse before any write when the runtime composition or the inputs are missing.
     const composition = deps.composition;
@@ -383,8 +384,8 @@ async function installOrUpgrade(args: Arguments, deps: CommandDependencies, sign
         }
     }
     // First install creates only the connector's v2 record and extension; it does not write the
-    // Hilton hotel.json settings file that setupHotelBrowser writes (left to CLI integration).
-    const profileLock = <T>(work: () => Promise<T>) => sessions.locked('hilton', args.profile, () => work());
+    // neutral hotel.json settings file that `browser setup` writes (left to CLI integration).
+    const profileLock = <T>(work: () => Promise<T>) => sessions.locked(hotelBridgeNamespace, args.profile, () => work());
     const installer = await ConnectorInstaller.begin({root, mode: args.mode === 'install' ? 'first-install' : 'upgrade', profileLock}, {release: artifact.release, build: artifact.build});
     // A resumed transaction keeps its own publication identity.
     expectedInstallationId ??= installer.transition.publication?.installationId;
@@ -437,7 +438,7 @@ async function installOrUpgrade(args: Arguments, deps: CommandDependencies, sign
 async function restoreBackup(args: Arguments, deps: CommandDependencies, signal: AbortSignal): Promise<void> {
     const {io} = deps;
     const sessions = new Sessions(args.root);
-    const root = hiltonState.hotelConnectionRoot(sessions.directory('hilton', args.profile));
+    const root = sessions.bridgeRoot(args.profile);
     io.out(`Target: profile ${args.profile}, connection root ${root}`);
     const backup = new Map<string, string>();
     const source = fs.lstatSync(args.from!, {throwIfNoEntry: false});
@@ -460,7 +461,7 @@ async function restoreBackup(args: Arguments, deps: CommandDependencies, signal:
     if (protect && !restored) throw new CommandError('backup-invalid', 'The 1.0 backup has no transport configuration.');
     if (protect && !deps.composition) throw new CommandError('composition-unavailable');
     let extensionId = '', published: Discovery | undefined;
-    await sessions.locked('hilton', args.profile, async () => {
+    await sessions.locked(hotelBridgeNamespace, args.profile, async () => {
         if (!fs.lstatSync(root, {throwIfNoEntry: false})) throw new ReleaseError('setup-required');
         // Re-sign the restored release's own discovery under this installation's token before any write.
         let signed: SignedDiscovery | undefined;

@@ -3,12 +3,6 @@ import type { ConnectorSeams } from './connector-run.js';
 import type { HotelCapabilities, HotelSource } from '../sources.js';
 import type { HotelPriceEvidence, HotelQuery, HotelResult, SearchCriteria } from '../types.js';
 import type { InvocationAuth } from '../connector/recovery.js';
-export interface ConnectionOptions {
-    sessions?: Sessions;
-    browserDirectory?: string;
-    transportSource?: string;
-    transportProfile?: string;
-}
 export interface AccountOptions {
     sessions?: Sessions;
     onHumanLogin?: (message: string) => void;
@@ -30,7 +24,6 @@ export interface HotelProvider {
     search(query: HotelQuery, criteria: SearchCriteria, context: SearchContext): Promise<HotelResult>;
     validateEvidence(evidence: HotelPriceEvidence, query: HotelQuery): void;
     account: {
-        setupConnection(profile: string, options: ConnectionOptions): Promise<string>;
         connect(profile: string, action: 'check' | 'login', options: AccountOptions): Promise<string>;
     };
 }

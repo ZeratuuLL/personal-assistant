@@ -47,7 +47,7 @@ function accessorArguments(operation:AccessorOperation,source:string,profile:str
   return [operation,source,profile,...(options.verifyAccess?['--verify-access']:[])];
 }
 export function accessorPlistSupported(plist:string):boolean{
-  return plist.length<=65_536&&/<key>CFBundleIdentifier<\/key>\s*<string>com\.personal-assistant\.keychain-accessor<\/string>/.test(plist)&&/<key>PAAccessorProtocolVersion<\/key>\s*<integer>3<\/integer>/.test(plist);
+  return plist.length<=65_536&&/<key>CFBundleIdentifier<\/key>\s*<string>com\.personal-assistant\.keychain-accessor<\/string>/.test(plist)&&/<key>PAAccessorProtocolVersion<\/key>\s*<integer>4<\/integer>/.test(plist);
 }
 function validateAccessorInstall():void{
   for(const [target,kind] of [[accessorBundle,'directory'],[path.join(accessorBundle,'Contents'),'directory'],[path.join(accessorBundle,'Contents','MacOS'),'directory'],[accessorExecutable,'file'],[path.join(accessorBundle,'Contents','Info.plist'),'file']] as const){

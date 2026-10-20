@@ -26,7 +26,7 @@ import {memoryIdentityStore, memoryStorage, portPair} from '../../browser-extens
 import {modelSealVerifier, workerBundle} from '../../browser-extension/test/fixtures/worker-bundle.js';
 import type {ConnectorHello} from '../../browser-extension/src/hotel/connector/transport/wire.js';
 import {bounds} from '../../browser-extension/src/hotel/connector/contract.js';
-import {hiltonState} from '../../hotel-state/src/hilton.js';
+import {hotelBridgeState} from '../../hotel-state/src/bridge.js';
 import {LocalHotelOperation} from '../src/connector/operation.js';
 import {LocalHotelState} from '../src/connector/state.js';
 import {Sessions} from '../src/session.js';
@@ -54,7 +54,7 @@ async function commandFixture(t: TestContext, realWorker = false) {
     const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'n9a-4-')));
     fs.chmodSync(home, 0o700);
     const profilesRoot = path.join(home, 'profiles'), profile = 'dev-test';
-    const root = path.join(profilesRoot, 'hilton', profile, '.hotel-browser-bridge'), extension = path.join(root, 'extension');
+    const root = path.join(profilesRoot, 'hotels', profile, '.hotel-browser-bridge'), extension = path.join(root, 'extension');
     // The real worker entry pairs under this process's (isolated) HOME, as the installer's child inherits it.
     const workerHome = realWorker ? os.homedir() : path.join(home, 'worker-home'), workerDirectory = path.join(workerHome, 'Library/Application Support/Personal Assistant/hotel-credential-worker');
     fs.mkdirSync(workerDirectory, {recursive: true, mode: 0o700});
@@ -189,8 +189,8 @@ test('B5-2: after a deliberate upgrade completes, the first ordinary operation i
     assert.match(f.out.at(-1)!, /^Upgraded to release 1\.0\.1 for profile dev-test\.$/);
     const completed = Date.now();
     // An ordinary bound Hilton profile on the upgraded root, with the real profile locks.
-    const sessions = new Sessions(f.profilesRoot), directory = sessions.directory('hilton', f.profile);
-    hiltonState.writeHotelBrowserSettings(directory, {version: 2, source: 'hilton', profile: f.profile});
+    const sessions = new Sessions(f.profilesRoot);
+    hotelBridgeState.writeHotelBridgeSettings(f.profilesRoot, f.profile);
     const admissions: number[] = [];
     const op = await LocalHotelOperation.open({state: new LocalHotelState('hilton', f.profile, sessions), logicVersion: '1.0.0', purpose: 'search', requiredMethods: ['tab.create'],
         connect: async options => {

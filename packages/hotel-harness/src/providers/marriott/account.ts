@@ -1,21 +1,15 @@
 import type { Method } from '../../../../browser-extension/src/hotel/connector/contract.js';
-import { HotelError } from '../../errors.js';
 import { validate } from '../../session.js';
 import { commandSignal,verifyAccount,withSessions } from '../connector-run.js';
-import type { AccountOptions,ConnectionOptions } from '../provider.js';
+import type { AccountOptions } from '../provider.js';
 import { MarriottAccountDriver } from './connector-account.js';
 import { labelMarriottAccountError } from './errors.js';
 import { marriottAccountMethods,marriottSearchMethods } from './connector-browser.js';
-import { setupMarriottPublicRoute } from './state.js';
 
 /** Engine method lists: public search plus the session proof and explicit login's human sign-in. */
 export const marriottMethods = [...new Set([...marriottSearchMethods,...marriottAccountMethods])] as readonly Method[];
 
 export const marriottAccount = {
- async setupConnection(profile:string,options:ConnectionOptions):Promise<string>{
-  if(options.browserDirectory!==undefined)throw new HotelError('INVALID_INPUT');
-  return setupMarriottPublicRoute(profile,options.transportSource,options.transportProfile,options.sessions);
- },
  async connect(profile:string,action:'check'|'login',options:AccountOptions):Promise<string>{
   validate('marriott',profile);
   const {signal,dispose}=commandSignal(options.signal);

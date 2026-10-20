@@ -10,8 +10,7 @@ import {transportConfigurationFile} from '../../browser-extension/src/hotel/conn
 import {randomHex} from '../../browser-extension/src/hotel/connector/transport/wire.js';
 import {bundledPrimitiveInjections} from '../../browser-extension/test/fixtures/hotel-primitives.js';
 import {chromeMock, connectionRoot} from '../../browser-extension/test/fixtures/hotel-connector-runtime.js';
-import {hiltonState} from '../../hotel-state/src/hilton.js';
-import {hotelConnectionRoot} from '../src/browser-connection.js';
+import {hotelBridgeState} from '../../hotel-state/src/bridge.js';
 import {connectorSidecarName} from '../src/connector/client-discovery.js';
 import {Sessions} from '../src/session.js';
 import type {ConnectorSeams} from '../src/providers/connector-run.js';
@@ -134,10 +133,11 @@ test('the stop step is built only from its closed grammar; tampered locations an
 test('composed runtime: a cancellation during the rooms configuration keeps the stop class and rooms step, and the owned tabs close', async t => {
     // The real N1 client, the composed 1.0 worker runtime with packaged injections, and synthetic Chrome pages.
     const root = await connectionRoot('c'.repeat(64), randomHex(32));
-    const sessions = new Sessions(fs.mkdtempSync(path.join(isolatedHome, 'profiles-'))), hilton = sessions.ensure('hilton', 'transport'), bridge = hotelConnectionRoot(hilton);
+    const sessions = new Sessions(fs.mkdtempSync(path.join(isolatedHome, 'profiles-'))); sessions.ensure('hotels', 'transport');
+    const bridge = sessions.bridgeRoot('transport');
     fs.mkdirSync(path.join(bridge, 'extension'), {recursive: true, mode: 0o700});
     for (const name of ['connection.json', connectorSidecarName]) { fs.copyFileSync(path.join(root.root, name), path.join(bridge, name)); fs.chmodSync(path.join(bridge, name), 0o600); }
-    hiltonState.writeHotelBrowserSettings(hilton, {version: 2, source: 'hilton', profile: 'transport'});
+    hotelBridgeState.writeHotelBridgeSettings(sessions.root, 'transport');
     const log: {requests: SentRequest[]; guest: SentRequest[]; catalogs: SentRequest[]} = {requests: [], guest: [], catalogs: []};
     const controller = new AbortController();
     let rooms = 0;

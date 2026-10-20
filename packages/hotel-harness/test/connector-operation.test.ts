@@ -4,7 +4,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {LocalHotelOperation} from '../src/connector/operation.js';
 import {LocalHotelState} from '../src/connector/state.js';
-import {sharedLock} from '../src/connector/credential-lane.js';
 import {connectorSidecarName} from '../src/connector/client-discovery.js';
 import {localFixture, TrackedSessions} from './fixtures/connector-operation.js';
 import {fixture as transportFixture} from '../../browser-extension/test/fixtures/hotel-connector-transport.js';
@@ -44,16 +43,16 @@ for (const source of ['hilton', 'ihg', 'marriott'] as const) test(`2.8.1 G4/G6 $
         await op.outsideLocks(async () => {f.unlocked(); f.events.push('accessor');});
         const locks = (f.sessions as TrackedSessions).acquisitions;
         assert.ok(locks.length > 0);
-        // Hilton's target is its transport; IHG/Marriott read the transport without its lock.
+        // Every provider reads the shared hotels connection without its lock.
         assert.deepEqual(new Set(locks), new Set([`${source}/${f.profile}`]));
         assert.ok(f.events.includes('admission')); assert.ok(f.events.includes('human.wait')); assert.ok(f.events.includes('accessor'));
     } finally {await op.close();}
 });
-for (const source of ['ihg', 'marriott'] as const) {
-    test(`2.8.1 a bare Hilton transport-lock holder no longer blocks ${source} ordinary transactions`, async t => {
+for (const source of ['hilton', 'ihg', 'marriott'] as const) {
+    test(`2.8.1 a shared hotels lock holder never blocks ${source} ordinary transactions`, async t => {
         const f = await localFixture(t, source, {realLocks: true}), op = await f.open();
         try {
-            await f.sessions.locked('hilton', 'transport', async () => {
+            await f.sessions.locked('hotels', f.profile, async () => {
                 await op.call('operation.state', {});
                 await op.waitForHuman({kind: 'tab', id: 'a'.repeat(32)});
                 await f.state.snapshot();
@@ -63,7 +62,7 @@ for (const source of ['ihg', 'marriott'] as const) {
     test(`2.8.1 a real ${source} target-lock holder still fails its transactions at once with PROFILE_BUSY`, async t => {
         const f = await localFixture(t, source, {realLocks: true}), op = await f.open();
         try {
-            await f.sessions.locked(source, 'personal', async () => {
+            await f.sessions.locked(source, f.profile, async () => {
                 const started = Date.now();
                 await assert.rejects(f.state.snapshot(), {code: 'PROFILE_BUSY'});
                 assert.ok(Date.now() - started < 5000);
@@ -71,25 +70,21 @@ for (const source of ['ihg', 'marriott'] as const) {
         } finally {await op.close(true);}
     });
 }
-test('2.8.1 a Hilton transaction meets an in-process IHG native delivery (real transport lock held) by waiting, never PROFILE_BUSY, while IHG ordinary work continues', async t => {
+test('2.8.1 a Hilton transaction proceeds at once while an in-process IHG native delivery holds the shared hotels lock, and IHG ordinary work continues', async t => {
     const f = await localFixture(t, 'ihg', {realLocks: true}), ihg = await f.open(), id = randomHex();
     try {
         await ihg.admitCredential();
         await ihg.reserveAttempt({ticket: {kind: 'credential-ticket', id}} as never);
         let release!: () => void, locked!: () => void;
         const nativeLocks = new Promise<void>(resolve => {release = resolve;}), nativeHeld = new Promise<void>(resolve => {locked = resolve;});
-        // The stand-in native accessor: the real Hilton transport lock for the delivery's lifetime.
-        const native = ihg.nativeDelivery(id, () => f.sessions.locked('hilton', 'transport', async () => {locked(); await nativeLocks;}));
+        // The stand-in native accessor: the real target lock, then the shared hotels lock, for the delivery's lifetime.
+        const native = ihg.nativeDelivery(id, () => f.sessions.locked('ihg', 'personal', () => f.sessions.locked('hotels', 'personal', async () => {locked(); await nativeLocks;})));
         await nativeHeld;
-        let done = false;
-        const hilton = new LocalHotelState('hilton', 'transport', f.sessions).snapshot({deadline: Date.now() + 10000}).finally(() => {done = true;});
-        // The other source keeps working during the delivery; releasing the lane waits for the accessor.
+        // The same-name Hilton profile reads the same connection under its own lock only.
+        assert.equal((await new LocalHotelState('hilton', 'personal', f.sessions).snapshot()).connectionRoot, f.bridge);
         await ihg.call('operation.state', {});
         ihg.releaseCredential();
-        await new Promise(resolve => setTimeout(resolve, 100));
-        assert.equal(done, false);
         release(); await native;
-        assert.equal((await hilton).source, 'hilton');
     } finally {await ihg.close(true);}
 });
 test('2.8.1 reservation and native delivery require this operation\'s own admission', async t => {
@@ -107,43 +102,27 @@ test('2.8.1 reservation and native delivery require this operation\'s own admiss
 test('G4 real profile locks are available to another transaction during browser admission and human waits', async t => {
     const f = await localFixture(t, 'marriott', {realLocks: true});
     f.hooks.event = async event => {
-        if (['connect', 'admission', 'human.wait'].includes(event)) await f.sessions.locked('marriott', 'personal', async () => f.sessions.locked('hilton', 'transport', async () => {}));
+        if (['connect', 'admission', 'human.wait'].includes(event)) await f.sessions.locked('marriott', 'personal', async () => f.sessions.locked('hotels', 'personal', async () => {}));
     };
     const op = await f.open();
     try {
         await op.waitForHuman({kind: 'tab', id: 'a'.repeat(32)});
-        await op.outsideLocks(async () => f.sessions.locked('marriott', 'personal', async () => f.sessions.locked('hilton', 'transport', async () => {})));
+        await op.outsideLocks(async () => f.sessions.locked('marriott', 'personal', async () => f.sessions.locked('hotels', 'personal', async () => {})));
     } finally {await op.close();}
 });
-// Live round 3 (2026-10-18): three hotels searched in three separate processes; another source's
-// native delivery (Marriott's accessor: target, then the shared Hilton transport lock) held the Hilton
-// lock while Hilton reserved its attempt, and the in-process lane cannot see another process. That
-// cross-source contention is waited for, never PROFILE_BUSY.
-test('live 3: a Hilton transaction waits for the shared Hilton lock another process holds, then proceeds', async t => {
+// Live round 3 (2026-10-18): three hotels searched in three separate processes while another
+// source's native delivery held the shared lock. With one neutral connection no provider's
+// transaction takes that lock, so the contention cannot arise.
+test('live 3: a Hilton transaction proceeds while another process holds the shared hotels lock', async t => {
     const f = await localFixture(t, 'hilton', {realLocks: true}), op = await f.open();
     try {
-        let acquired!: () => void;
-        const ready = new Promise<void>(resolve => {acquired = resolve;});
-        // The other process: a real flock holder (its own helper child) for ~800 ms.
-        const holder = f.sessions.locked('hilton', 'transport', async () => {acquired(); await new Promise(resolve => setTimeout(resolve, 800));});
+        let acquired!: () => void, finish!: () => void;
+        const ready = new Promise<void>(resolve => {acquired = resolve;}), finished = new Promise<void>(resolve => {finish = resolve;});
+        // The other process: a real flock holder (its own helper child), released only after the snapshot.
+        const holder = f.sessions.locked('hotels', 'transport', async () => {acquired(); await finished;});
         await ready;
-        const started = Date.now();
-        assert.equal((await f.state.snapshot({deadline: Date.now() + 10000})).source, 'hilton');
-        assert.ok(Date.now() - started >= 300, 'it waited for the holder');
-        await holder;
-    } finally {await op.close(true);}
-});
-test('B5-1 a real Hilton lock still held after the bounded wait fails a Hilton transaction with PROFILE_BUSY', async t => {
-    const saved = {...sharedLock}; Object.assign(sharedLock, {waitMs: 400, pollMs: 50}); t.after(() => {Object.assign(sharedLock, saved);});
-    const f = await localFixture(t, 'hilton', {realLocks: true}), op = await f.open();
-    try {
-        let started = 0, ended = 0;
-        await f.sessions.locked('hilton', 'transport', async () => {
-            started = Date.now();
-            await assert.rejects(f.state.snapshot(), {code: 'PROFILE_BUSY'});
-            ended = Date.now();
-        });
-        assert.ok(ended - started < 5000);
+        assert.equal((await f.state.snapshot()).source, 'hilton');
+        finish(); await holder;
     } finally {await op.close(true);}
 });
 test('G4 shorter admitted deadline bounds accessor work, signals cancellation and never publishes a late result', async t => {
@@ -188,10 +167,10 @@ test('G4 human progress shares one absolute fifteen-minute window', async t => {
 test('G1/G4 N4 uses the real N1 typed client', async () => {
     const f = await transportFixture();
     const sessions = new TrackedSessions(path.join(f.root, 'profiles'));
-    const directory = sessions.ensure('hilton', 'transport'), root = path.join(directory, '.hotel-browser-bridge');
+    sessions.ensure('hotels', 'transport'); const root = sessions.bridgeRoot('transport');
     fs.mkdirSync(root, {mode: 0o700}); fs.mkdirSync(path.join(root, 'extension'), {mode: 0o700});
     for (const file of ['connection.json', connectorSidecarName]) fs.copyFileSync(path.join(f.root, file), path.join(root, file));
-    writePrivateJSON(path.join(root, 'hotel.json'), {version: 2, source: 'hilton', profile: 'transport'});
+    writePrivateJSON(path.join(root, 'hotel.json'), {version: 2, source: 'hotels', profile: 'transport'});
     const original = fs.readFileSync(path.join(root, 'connection.json'), 'utf8');
     try {
         f.transport.wake();

@@ -7,7 +7,7 @@ export function coverageFixture():PaymentCoverage {return {cash:{status:'unverif
 // constructors remain in session operations; this helper performs no authentication.
 export function authenticatedFixture(evidence:HotelPriceEvidence):HotelResult {
  const {source,profile}=evidence.query;
- const accountProvenance=source==='marriott'?{method:'same-source-session-proof' as const,source,profile,transport:{source:'hilton' as const,profile:'transport'},provedBefore:evidence.capturedAt,provedAfter:evidence.capturedAt}:
+ const accountProvenance=source==='marriott'?{method:'same-source-session-proof' as const,source,profile,provedBefore:evidence.capturedAt,provedAfter:evidence.capturedAt}:
   {method:evidence.cached?'profile-historical-capture' as const:'in-operation-session-proof' as const,source,profile,capturedAt:evidence.capturedAt};
  return {...evidence,version:9,accountContext:'session-verified',accountProvenance};
 }

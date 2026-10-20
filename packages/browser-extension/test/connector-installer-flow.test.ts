@@ -20,10 +20,11 @@ import {ReleaseError} from '../src/hotel/connector/release/errors.js';
 import {selectOrdinaryPorts} from '../src/hotel/connector/release/sidecar.js';
 import {readTransition, transitionMarkerName, type InstallMode} from '../src/hotel/connector/release/transition.js';
 import {nativeConnectionCheck} from '../src/hotel/connector/release/native.js';
-import {hotelConnectionRoot, readHotelConnection, writeHotelBrowserSettings} from '../../hotel-harness/src/browser-connection.js';
+import {readHotelConnection} from '../../hotel-harness/src/browser-connection.js';
+import {hotelBridgeState} from '../../hotel-state/src/bridge.js';
 import {connectorSidecarName, readConnectorDiscovery} from '../../hotel-harness/src/connector/client-discovery.js';
 import {Sessions} from '../../hotel-harness/src/session.js';
-import {inventoryNames, legacyFixture, profile, sha256, snapshot, source, unprotect, writeBundle, type Snapshot} from './fixtures/legacy-install/tree.js';
+import {inventoryNames, legacyFixture, namespace, profile, sha256, snapshot, unprotect, writeBundle, type Snapshot} from './fixtures/legacy-install/tree.js';
 
 const testOptions = {timeout: 600000};
 const configName = 'connector-config.js';
@@ -94,8 +95,8 @@ function tree(t: test.TestContext, from?: string): Tree {
     t.after(() => { unprotect(root); fs.rmSync(root, {recursive: true, force: true}); });
     if (from) fs.cpSync(from, root, {recursive: true, preserveTimestamps: false});
     const sessions = new Sessions(path.join(root, 'browser-profiles'));
-    const directory = from ? path.join(root, 'browser-profiles', source, profile) : sessions.ensure(source, profile);
-    const bridge = hotelConnectionRoot(directory);
+    const directory = from ? path.join(root, 'browser-profiles', namespace, profile) : sessions.ensure(namespace, profile);
+    const bridge = sessions.bridgeRoot(profile);
     return {root, sessions, directory, bridge, extension: path.join(bridge, 'extension'), bundle: path.join(root, 'bundles', '0.3.17')};
 }
 /** Everything outside the installer's own namespaces: extension contents, sidecar, marker, locks and bundles. */
@@ -178,7 +179,7 @@ test('Q7 readers succeed on the installed 0500/0400 tree; legacy file readers ke
     const release = artifact(), publish = publication(release, await selectOrdinaryPorts(connection.port));
     await drive(await ConnectorInstaller.begin(options(f, 'upgrade', lock), release), release, publish);
     assert.deepEqual(readDeviceConnection(f.bridge), connection);
-    assert.deepEqual(readHotelConnection(f.directory, source, profile), connection);
+    assert.deepEqual(readHotelConnection(f.sessions, profile), connection);
     assert.equal((await readConnectorDiscovery(f.bridge)).discovery.installationId, publish.installationId);
     for (const name of fs.readdirSync(f.extension)) assert.throws(() => privateRead(path.join(f.extension, name), 2 * 1024 * 1024), {code: 'BRIDGE_STATE_INVALID'}, name);
     const before = snapshot(f.root);
@@ -202,7 +203,9 @@ test('upgrade mode never creates an identity: absent, partial or malformed state
         ['legacy swap names', f => { fs.mkdirSync(path.join(f.bridge, '.extension-backup-0123456789abcdef'), {mode: 0o700}); fs.mkdirSync(path.join(f.bridge, '.extension-staging-fedcba9876543210'), {mode: 0o700}); }, 'state-invalid'],
         ['malformed marker', f => fs.writeFileSync(path.join(f.bridge, transitionMarkerName), '{"version":1}', {mode: 0o600}), 'transition-invalid'],
         ['marker 0644', f => { fs.writeFileSync(path.join(f.bridge, transitionMarkerName), '{}', {mode: 0o644}); fs.chmodSync(path.join(f.bridge, transitionMarkerName), 0o644); }, 'transition-invalid'],
-        ['hotel.json not native-decodable', f => fs.writeFileSync(path.join(f.bridge, 'hotel.json'), '{"version":2,"source":"hilton","profile":"personal","x":1}'), 'state-invalid'],
+        ['hotel.json not native-decodable', f => fs.writeFileSync(path.join(f.bridge, 'hotel.json'), '{"version":2,"source":"hotels","profile":"personal","x":1}'), 'state-invalid'],
+        // A hand-moved bridge keeps its provider-owned settings until `browser setup` rewrites them.
+        ['provider-owned hotel.json', f => fs.writeFileSync(path.join(f.bridge, 'hotel.json'), '{"version":2,"source":"hilton","profile":"personal"}'), 'state-invalid'],
     ];
     for (const [label, mutate, code] of cases) {
         const f = tree(t, await legacyTemplate()); mutate(f);
@@ -244,12 +247,12 @@ test('explicit first-install creates the private v2 record only for an absent ro
     assert.deepEqual(fs.readdirSync(f.bridge).filter(name => name.includes('first-install')), []);
     assert.equal(installer.transition.mode, 'first-install');
     // The deliberate entrypoint (N9a-4) writes settings with the existing helper; the core does not.
-    writeHotelBrowserSettings(f.directory, {version: 2, source, profile});
+    hotelBridgeState.writeHotelBridgeSettings(f.sessions.root, profile);
     const publish = publication(release, await selectOrdinaryPorts(connection.port));
     await drive(installer, release, publish);
     await assertFinal(f, connection, release, publish);
-    assert.deepEqual(readHotelConnection(f.directory, source, profile), connection);
-    assert.deepEqual(nativeConnectionCheck(f.bridge, {source, profile}), {ok: true});
+    assert.deepEqual(readHotelConnection(f.sessions, profile), connection);
+    assert.deepEqual(nativeConnectionCheck(f.bridge, profile), {ok: true});
     await assert.rejects(ConnectorInstaller.begin(options(f, 'first-install', lock), artifact('1.0.1')), {code: 'installation-present'});
 });
 
@@ -428,7 +431,7 @@ test('real SIGKILL between atomic temp open and rename permits transition resume
 
 test('mutations hold the real profile lock and the install lock; both are free between steps; a concurrent 0.3 install is refused mid-step', testOptions, async t => {
     const f = tree(t, await legacyTemplate()), release = artifact(), connection = readDeviceConnection(f.bridge);
-    const lock: ProfileLock = work => f.sessions.locked(source, profile, async () => work());
+    const lock: ProfileLock = work => f.sessions.locked(namespace, profile, async () => work());
     const refused: Array<Promise<unknown>> = [];
     let probed = false;
     const installer = await ConnectorInstaller.begin(options(f, 'upgrade', lock, name => {
@@ -443,7 +446,7 @@ test('mutations hold the real profile lock and the install lock; both are free b
     }), release);
     const between = async () => {
         assert.equal(fs.existsSync(path.join(f.bridge, '.extension-install-lock')), false);
-        assert.equal(await f.sessions.locked(source, profile, async () => 'free'), 'free');
+        assert.equal(await f.sessions.locked(namespace, profile, async () => 'free'), 'free');
     };
     await between();
     await installer.writeRelease(release); await between();
@@ -793,7 +796,7 @@ test('fix 2 / finding 4: interrupted at first-install:connection-published, ever
     assert.throws(() => readDeviceConnection(f.bridge), {code: 'BRIDGE_STATE_INVALID'});
     const {readConnection} = await import('../src/install.js');
     assert.throws(() => readConnection(f.bridge, 'delta', 'any'), {code: 'BRIDGE_STATE_INVALID'});
-    assert.throws(() => readHotelConnection(f.directory, source, profile));
+    assert.throws(() => readHotelConnection(f.sessions, profile));
     await assert.rejects(readConnectorDiscovery(f.bridge), {code: 'update-required'});
     const legacyBundle = writeBundle(path.join(f.root, 'legacy-bundle'), '0.3.16');
     await assert.rejects(install(f.bridge, undefined, undefined, legacyBundle), {code: 'BRIDGE_STATE_INVALID'});
@@ -804,11 +807,11 @@ test('fix 2 / finding 4: interrupted at first-install:connection-published, ever
     const resumed = await ConnectorInstaller.begin(options(f, 'first-install', recordingLock().lock), release);
     assert.equal(resumed.phase, 'prepared');
     // The deliberate entrypoint writes settings once the identity is prepared (N9a-4).
-    writeHotelBrowserSettings(f.directory, {version: 2, source, profile});
+    hotelBridgeState.writeHotelBridgeSettings(f.sessions.root, profile);
     const connection = readDeviceConnection(f.bridge), publish = publication(release, await selectOrdinaryPorts(connection.port));
     await drive(resumed, release, publish);
     await assertFinal(f, connection, release, publish);
-    assert.deepEqual(readHotelConnection(f.directory, source, profile), connection);
+    assert.deepEqual(readHotelConnection(f.sessions, profile), connection);
 });
 
 test('round 3: install() cannot publish identity after first-install:extension-created; deliberate resume completes', testOptions, async t => {
@@ -825,7 +828,7 @@ test('round 3: install() cannot publish identity after first-install:extension-c
     assert.deepEqual(snapshot(f.root), before, 'shared install refuses before lock, identity or connection mutation');
     const resumed = await ConnectorInstaller.begin(options(f, 'first-install', recordingLock().lock), release);
     assert.equal(resumed.phase, 'prepared');
-    writeHotelBrowserSettings(f.directory, {version: 2, source, profile});
+    hotelBridgeState.writeHotelBridgeSettings(f.sessions.root, profile);
     const connection = readDeviceConnection(f.bridge), publish = publication(release, await selectOrdinaryPorts(connection.port));
     await drive(resumed, release, publish);
     await assertFinal(f, connection, release, publish);

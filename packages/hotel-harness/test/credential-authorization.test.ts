@@ -24,7 +24,7 @@ function fixture(t:TestContext,replies:Reply[]){
  const script=path.join(home,'synthetic-helper.cjs'),log=path.join(home,'helper-calls.jsonl');
  fs.mkdirSync(path.dirname(executable),{recursive:true});
  fs.writeFileSync(path.join(support,'PersonalAssistantKeychainAccessor.app','Contents','Info.plist'),`<?xml version="1.0" encoding="UTF-8"?>
-<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.personal-assistant.keychain-accessor</string><key>PAAccessorProtocolVersion</key><integer>3</integer></dict></plist>`);
+<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.personal-assistant.keychain-accessor</string><key>PAAccessorProtocolVersion</key><integer>4</integer></dict></plist>`);
  fs.writeFileSync(script,`const fs=require('node:fs');
 const log=${JSON.stringify(log)},home=${JSON.stringify(home)},replies=${JSON.stringify(replies)};
 const index=fs.existsSync(log)?fs.readFileSync(log,'utf8').trim().split('\\n').length:0;
