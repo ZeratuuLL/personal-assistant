@@ -1,15 +1,10 @@
 import type {IhgOffersPageResult, IhgOffersPageStatus, IhgPropertyProjection} from './search-page.js';
 import {ihgDefinitionListLimit, ihgMixedOptionLimit, ihgOfferListLimit, ihgPriceHotelLimit, type ihgOffersPagePhases, type IhgPriceQuery, type IhgPricedHotel} from './protocol.js';
 import {own} from '../connector-observation.js';
+import {clean} from './connector-catalog.js';
 
 type IhgOffersPagePhase = typeof ihgOffersPagePhases[number];
 const object = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
-const privateText = /[\x00-\x1f\x7f<>]|https?:\/\/|[\w.+-]+@[\w.-]+\.[a-z]{2,}|bearer\s|(?:api[_-]?key|access[_-]?token|refresh[_-]?token|secret|authorization|password|passcode|credential|username)\s*[:=]/i;
-const clean = (value: unknown, max: number, empty = false): string | null => {
-    if (typeof value !== 'string') return null;
-    const text = value.normalize('NFKC').replace(/\s+/g, ' ').trim();
-    return (empty || text.length > 0) && text.length <= max && !privateText.test(text) ? text : null;
-};
 const data = own;
 const list = (value: unknown, max: number): unknown[] | null => Array.isArray(value) && value.length <= max ? value : null;
 const numeric = (value: unknown): number | null => {

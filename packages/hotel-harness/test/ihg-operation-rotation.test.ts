@@ -9,11 +9,11 @@ import {verifyAccount} from '../src/providers/connector-run.js';
 import {searchIhg} from '../src/providers/ihg/adapter.js';
 import {IhgAccountDriver, ihgAccountMethods} from '../src/providers/ihg/connector-account.js';
 import {IhgAnchorStore} from '../src/providers/ihg/connector-anchor.js';
-import {ihgFetchBodyBytes, ihgOffersPerOperation, searchIhgPrices} from '../src/providers/ihg/connector-search.js';
+import {ihgFetchBodyBytes} from '../src/providers/ihg/connector-search.js';
 import {ihgOffersBodyLimit} from '../src/providers/ihg/protocol.js';
 import type {HotelQuery} from '../src/types.js';
 import {localFixture} from './fixtures/connector-operation.js';
-import {IhgFixtureOperation, offersPayload, resultsHref, type Scenario} from './fixtures/ihg-connector.js';
+import {IhgFixtureOperation, offersPayload, type Scenario} from './fixtures/ihg-connector.js';
 
 const query: HotelQuery = {source: 'ihg', profile: 'personal', destination: 'Miami', checkIn: '2026-11-23', checkOut: '2026-11-25', occupancy: [{adults: 2, childAges: []}], currency: 'USD', payments: ['cash']};
 const hotels = (count: number) => Array.from({length: count}, (_, i) => ({code: 'H' + String(i).padStart(4, '0'), km: 1 + i / 100}));
@@ -77,20 +77,6 @@ test('offers fetches use the 4 MiB projection limit; one sequential reservation 
     assert.equal(ihgOffersBodyLimit, 4 * 1024 * 1024);
     assert.ok(reservation < bounds.operationBufferedBytes);
     assert.ok(2 * reservation > bounds.operationBufferedBytes, 'offers reads must remain sequential');
-    assert.equal(ihgOffersPerOperation, 120);
-});
-
-test('without rotation, settled-command refunds let 31 large offers reads price in one operation; each result is released before the next read', async () => {
-    const pages = new IhgFixtureOperation(large(31));
-    try {
-        const raw = await searchIhgPrices(pages, {source: 'ihg', profile: 'synthetic', action: 'search-prices-v2', query: {destination: 'Miami', checkIn: '2026-11-23', checkOut: '2026-11-25', adults: 2, currency: 'USD', payments: ['cash']}, maxDistanceKm: 48.28032, name: null, brand: null}, {pause: async () => {}, configWaitMs: 50, budgetMs: 500000});
-        assert.equal(raw.hotels.length, 31);
-        assert.equal(pages.log.offers.length, 31);
-        assert.ok(pages.budget.peakBytes <= bounds.operationBufferedBytes);
-        const calls = pages.calls.map(call => call.method);
-        const reads = pages.calls.map((call, index) => ({call, index})).filter(({call}) => call.method === 'fetch.read' && call.params.endpoint === 'ihg.offers');
-        for (let i = 0; i < reads.length - 1; i++) assert.ok(calls.slice(reads[i]!.index + 1, reads[i + 1]!.index).includes('private.release'), 'each received offers result is released before the next read');
-    } finally { pages.close(); }
 });
 
 test('31 hotels with 1.5 MiB offers bodies are all priced in one operation without exhaustion or rotation', async t => {
@@ -103,6 +89,9 @@ test('31 hotels with 1.5 MiB offers bodies are all priced in one operation witho
     assert.deepEqual(pages.offersByOperation.slice(1), [31]);
     assert.deepEqual(providerRequests(pages), [2, 1, 1, 31], 'no destination, redirect or catalog request repeats');
     assert.ok(pages.budget.peakBytes <= bounds.operationBufferedBytes);
+    const calls = pages.calls.map(call => call.method);
+    const reads = pages.calls.map((call, index) => ({call, index})).filter(({call}) => call.method === 'fetch.read' && call.params.endpoint === 'ihg.offers');
+    for (let i = 0; i < reads.length - 1; i++) assert.ok(calls.slice(reads[i]!.index + 1, reads[i + 1]!.index).includes('private.release'), 'each received offers result is released before the next read');
     assert.deepEqual(stats.calls.filter(c => c.method === 'tab.create').map(c => c.params.route), ['ihg.home']);
     assert.equal(stats.calls.filter(c => c.method === 'tab.retain').length, 1, 'only the initial proof retains its anchor before lend');
     assert.deepEqual(stats.events.slice(-1), ['operation.close:1']);

@@ -38,7 +38,7 @@ function mixedError(room: RoomSelection, step: string): void {
     room.mixedFailures++;
     room.mixedCoverage = { status: room.mixedAvailable ? 'available' : 'error', detail: `IHG Points & Cash could not be verified (${step}). Valid independently returned splits remain usable; refresh if the provider updates its offers.` };
 }
-export function normalizeIhgHotel(query: HotelQuery, result: IhgPriceResult, criteria: SearchCriteria = {}, hotelIndex = 0): HotelOption {
+export function normalizeIhgHotel(query: HotelQuery, result: IhgPriceResult, hotelIndex = 0): HotelOption {
     if (!result.hotels.length || !result.resolvedDestination || !result.hotels[hotelIndex]) throw new HotelError('SITE_CHANGED', 'ihg-price-empty');
     const native = result.hotels[hotelIndex]!, capturedAt = new Date(result.observedAt).toISOString();
     const nights = (Date.parse(query.checkOut) - Date.parse(query.checkIn)) / 86400000;
@@ -72,10 +72,8 @@ export function normalizeIhgHotel(query: HotelQuery, result: IhgPriceResult, cri
                 if (mixedRequested) { mixedError(room, 'pure-points-prerequisite'); grouped.set(room.code, room); }
                 continue;
             }
-            const offer: HotelOffer = { ...common(room, reward), id: `${native.code}:${room.code}:points:${reward.rateCode}`, payment: 'points', productLabel: reward.rateName,
+            const offer: HotelOffer = { ...common(room, reward), id: JSON.stringify([native.code, 'points', reward.sourceOfferIndex]), payment: 'points', productLabel: reward.rateType,
                 points: { program: loyaltyPrograms.ihg, amount: points.totalPoints }, cash: rewardCash() };
-            offer.id = JSON.stringify([native.code, 'points', reward.sourceOfferIndex]);
-            offer.productLabel = reward.rateType;
             if (query.payments.includes('points')) offers.push(offer);
         }
         if (!points && !mixedRequested) continue;
@@ -141,7 +139,7 @@ export function projectIhgPriceResult(query: HotelQuery, result: IhgPriceResult,
     if (!result.scanCoverage) throw new HotelError('SITE_CHANGED', 'ihg-scan-coverage');
     const normalizationFailures: string[] = [], normalized: HotelOption[] = [];
     for (let index = 0; index < result.hotels.length; index++) {
-        try { normalized.push(normalizeIhgHotel(query, result, criteria, index)); }
+        try { normalized.push(normalizeIhgHotel(query, result, index)); }
         catch (error) {
             if (!(error instanceof HotelError)) throw error;
             normalizationFailures.push(error.step ?? 'normalized-hotel');
@@ -179,7 +177,7 @@ export function ihgSessionEndedResult(result: HotelResult): HotelResult | undefi
     return { ...result, cached: false, notes: [...result.notes, { code: 'ihg-session-ended', detail }],
         accountProvenance: { method: 'session-proof-before-loss', source: 'ihg', profile: result.query.profile, capturedAt: result.capturedAt } };
 }
-export function validateIhgEvidence(evidence: HotelPriceEvidence, query: HotelQuery): void {
+export function validateIhgEvidence(evidence: HotelPriceEvidence): void {
     if (evidence.cached || 'captures' in evidence.scan && evidence.scan.captures !== undefined)
         throw new HotelError('SITE_CHANGED', 'hotel-capture-counts');
     for (const hotel of evidence.hotels)

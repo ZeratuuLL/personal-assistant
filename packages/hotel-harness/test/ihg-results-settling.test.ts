@@ -12,7 +12,7 @@ import {HotelError} from '../src/errors.js';
 import {searchIhgConnector, searchIhgPrices} from '../src/providers/ihg/connector-search.js';
 import {ihgErrorDisplay} from '../src/providers/ihg/errors.js';
 import type {HotelQuery} from '../src/types.js';
-import {IhgFixtureOperation, salt, type Scenario} from './fixtures/ihg-connector.js';
+import {IhgFixtureOperation, type Scenario} from './fixtures/ihg-connector.js';
 
 const request = (): IhgPriceRequest =>
     ({source: 'ihg', profile: 'synthetic', action: 'search-prices-v2', query: {destination: 'Miami', checkIn: '2026-11-23', checkOut: '2026-11-25', adults: 2, currency: 'USD', payments: ['cash']}, maxDistanceKm: 48.28032, name: null, brand: null});

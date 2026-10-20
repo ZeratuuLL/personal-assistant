@@ -8,8 +8,8 @@ import {searchIhgPrices} from '../src/providers/ihg/connector-search.js';
 import {normalizeIhgHotel} from '../src/providers/ihg/normalize.js';
 import {parsePayments} from '../src/request.js';
 import {hotelJSON, renderHotels} from '../src/search.js';
-import type {HotelOption, HotelQuery, SearchCriteria} from '../src/types.js';
-import {IhgFixtureOperation, offersPayload, rewardSource as observed, salt} from './fixtures/ihg-connector.js';
+import type {HotelOption, HotelQuery} from '../src/types.js';
+import {IhgFixtureOperation, offersPayload, rewardSource as observed} from './fixtures/ihg-connector.js';
 import {resultFixture} from './fixtures/result.js';
 
 // The ihg-mixed expectations, reproduced through the engine: the observed provider response goes
@@ -22,12 +22,12 @@ const norm = (text: string) => text.normalize('NFKC').replace(/\s+/g, ' ').trim(
 const reward = (payload: any, index = 0) => payload.hotels[0].rateDetails.offers.filter((offer: any) => offer.ratePlanCode !== 'FLEX')[index];
 const requestOf = (q: HotelQuery): IhgPriceRequest => ({source: 'ihg', profile: q.profile, action: 'search-prices-v2', query: {destination: q.destination, checkIn: q.checkIn, checkOut: q.checkOut, adults: 2, currency: 'USD', payments: [...q.payments]}, maxDistanceKm: 48.28032, name: null, brand: null});
 /** The engine run for one hotel whose offers response is `payload`, normalized as the CLI does. */
-async function property(payload: any, q: HotelQuery = query, criteria: SearchCriteria = {}): Promise<HotelOption> {
+async function property(payload: any, q: HotelQuery = query): Promise<HotelOption> {
     const op = new IhgFixtureOperation({hotels: [{code: 'MIABC', km: 1.2}], offers: () => payload});
     try {
         const raw = await searchIhgPrices(op, requestOf(q), {pause: async () => {}, configWaitMs: 50});
         assert.ok(raw.hotels.length === 1, 'the engine returned the hotel: ' + raw.status + ' ' + raw.phase);
-        return normalizeIhgHotel(q, raw, criteria);
+        return normalizeIhgHotel(q, raw);
     } finally { op.close(); }
 }
 const fresh = (payments: HotelQuery['payments'] = all) => offersPayload({stay, code: 'MIABC', rewards: payments.some(p => p !== 'cash'), cash: payments.includes('cash')});
@@ -146,11 +146,11 @@ test('cash-only ignores malformed unrequested mixed fields, and mixed-only IHG r
 });
 test('mixed cash budgets remain unverified while exact program points budgets select actual splits', async () => {
     const only = {...query, payments: ['cash_points'] as HotelQuery['payments']};
-    const cashCriteria = {budgets: {cash: {max: 1000}}}, cashBound = (await property(fresh(['cash_points']), only, cashCriteria)).offers;
+    const cashCriteria = {budgets: {cash: {max: 1000}}}, cashBound = (await property(fresh(['cash_points']), only)).offers;
     assert.ok(cashBound.every(offer => offerEligibility(offer, cashCriteria) === 'budget-unverified'));
-    const pointsCriteria = {budgets: {points: {program: 'IHG One Rewards', max: 25000}}}, pointsBound = (await property(fresh(['cash_points']), only, pointsCriteria)).offers;
+    const pointsCriteria = {budgets: {points: {program: 'IHG One Rewards', max: 25000}}}, pointsBound = (await property(fresh(['cash_points']), only)).offers;
     assert.deepEqual(pointsBound.filter(offer => offerEligibility(offer, pointsCriteria) === 'eligible').map(offer => offer.points?.amount), [25000, 21000, 11000]);
-    const wrongCriteria = {budgets: {points: {program: 'Hilton Honors', max: 999999}}}, wrongProgram = (await property(fresh(['cash_points']), only, wrongCriteria)).offers;
+    const wrongCriteria = {budgets: {points: {program: 'Hilton Honors', max: 999999}}}, wrongProgram = (await property(fresh(['cash_points']), only)).offers;
     assert.ok(wrongProgram.every(offer => offerEligibility(offer, wrongCriteria) === 'budget-unverified'));
 });
 test('mixed coverage retains partial room failures at hotel and aggregate levels', async () => {

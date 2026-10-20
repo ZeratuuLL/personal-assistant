@@ -9,13 +9,12 @@
 // releases are routed here, to the page that captured the result).
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {createHash} from 'node:crypto';
 import {bounds} from '../../browser-extension/src/hotel/connector/contract.js';
 import {ConnectorError} from '../../browser-extension/src/hotel/connector/transport/wire.js';
 import type {IhgProfilePriceRequest as IhgPriceRequest} from '../src/providers/ihg/protocol.js';
 import {IhgAccountDriver, ihgAccountMethods} from '../src/providers/ihg/connector-account.js';
 import {ihgFetchBodyBytes, ihgSearchMethods, searchIhgPrices} from '../src/providers/ihg/connector-search.js';
-import {IhgFixtureOperation, offersPayload, resolvedLabel, salt, uid, type Scenario} from './fixtures/ihg-connector.js';
+import {IhgFixtureOperation, offersPayload, resolvedLabel, salt, type Scenario} from './fixtures/ihg-connector.js';
 
 const request = (change: Partial<IhgPriceRequest> = {}): IhgPriceRequest =>
     ({source: 'ihg', profile: 'synthetic', action: 'search-prices-v2', query: {destination: 'Miami', checkIn: '2026-11-23', checkOut: '2026-11-25', adults: 2, currency: 'USD', payments: ['cash']}, maxDistanceKm: 48.28032, name: null, brand: null, ...change});
