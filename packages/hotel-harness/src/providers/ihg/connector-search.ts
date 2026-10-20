@@ -28,7 +28,7 @@ export interface IhgSearchOptions {
     /** Bounded wait for the results page after the redirect navigation (0.3: 30 s). */
     navigationWaitMs?: number;
     /** Receives the value-free step suffix of a failure: the connector code, and the method in flight. */
-    diagnostic?: {step?: string};
+    diagnostic?: {step?: string; suggestions?: string[]};
     /** Operation rotation: the account driver lends its proved tab and the command reopens its
      * operation. Without it (or without a proved tab) the search keeps one operation and its own tab. */
     rotation?: IhgRotation;
@@ -228,7 +228,7 @@ export async function searchIhgPrices(operation: IhgOperation, request: IhgPrice
         // The window ended: before any results document, before its first observation, or between samples.
         return {exit: (!seen ? 'no-results-document-' : !candidate ? 'unobserved-' : 'unsettled-') + last};
     };
-    const fail = (failure: IhgFailure) => { if (failure.phase !== phase) suffix = ''; phase = failure.phase; result = failed(failure.status === 'destination-ambiguous' ? 'query-unverified' : failure.status as IhgPriceResult['status'], failure.phase); };
+    const fail = (failure: IhgFailure) => { if (failure.phase !== phase) suffix = ''; phase = failure.phase; if(failure.suggestions?.length&&options.diagnostic)options.diagnostic.suggestions=[...failure.suggestions]; result = failed(failure.status === 'destination-ambiguous' ? 'query-unverified' : failure.status as IhgPriceResult['status'], failure.phase); };
     try {
         if (lent) await tabNavigate(op, tab = lent, 'ihg.public-root', 'https://www.ihg.com/');
         else tab = (await tabCreate(op, 'ihg.public-root', 'https://www.ihg.com/')).tab;
@@ -549,13 +549,15 @@ const destinationPhases: readonly string[] = ['destination-clarify', 'destinatio
 export async function searchIhgConnector(op: IhgSearchOperation, query: HotelQuery, criteria: SearchCriteria = {}, options: IhgSearchOptions = {}): Promise<HotelResult> {
     validateIhgOrdinarySearch(query, criteria);
     const request: IhgPriceRequest = {source: 'ihg', profile: query.profile, action: 'search-prices-v2', query: {destination: query.destination, checkIn: query.checkIn, checkOut: query.checkOut, adults: query.occupancy[0]!.adults, currency: 'USD', payments: [...query.payments]}, maxDistanceKm: criteria.maxDistanceKm ?? defaultIhgMaxDistanceKm, name: criteria.name ?? null, brand: criteria.brand ?? null};
-    const diagnostic: {step?: string} = {};
+    const diagnostic: {step?: string; suggestions?: string[]} = {};
     const raw = await searchIhgPrices(op, request, {...options, diagnostic});
     if (!['complete', 'partial'].includes(raw.status)) {
         const destinationFailure = raw.status === 'query-unverified' && destinationPhases.includes(raw.phase);
         const code = raw.status === 'query-unverified' ? (destinationFailure ? 'DESTINATION_AMBIGUOUS' : 'SITE_CHANGED') : statusCodes[raw.status as keyof typeof statusCodes] ?? 'SITE_CHANGED';
         const step = 'ihg-' + raw.phase + (raw.accountStage ? '-' + raw.accountStage : '') + (diagnostic.step ?? '');
-        throw new (raw.status === 'signed-out' && raw.phase !== 'initial-account' ? IhgRetrievalError : HotelError)(code, step);
+        const error=new (raw.status === 'signed-out' && raw.phase !== 'initial-account' ? IhgRetrievalError : HotelError)(code, step);
+        if(destinationFailure&&diagnostic.suggestions?.length)error.message+=' Offered choices: '+diagnostic.suggestions.join(' | ')+'.';
+        throw error;
     }
     const evidence = projectIhgPriceResult(query, raw, criteria);
     validatePriceEvidence(evidence, query);

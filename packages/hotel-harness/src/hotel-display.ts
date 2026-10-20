@@ -40,7 +40,10 @@ const stayAmount=(offer:HotelOffers[number]):number=>offer.scope.unit!=='all_roo
  * keeps that many room types (roomless headlines always follow). */
 function allRateOffers(eligible:HotelOffers,query:HotelQuery,roomLimit?:number):HotelOffers {
  const sorted=[...eligible].sort((a,b)=>query.payments.indexOf(a.payment)-query.payments.indexOf(b.payment)||stayAmount(a)-stayAmount(b));
- const cheapestFirst=[...eligible].sort((a,b)=>stayAmount(a)-stayAmount(b));
+ // Payment kinds have different units. Follow the requested payment order, then
+ // compare room amounts only within that kind; cash, points and mixed cash parts
+ // are never one shared scalar objective.
+ const cheapestFirst=[...eligible].sort((a,b)=>query.payments.indexOf(a.payment)-query.payments.indexOf(b.payment)||stayAmount(a)-stayAmount(b));
  const types=[...new Set(cheapestFirst.filter(offer=>offer.rooms.length).map(roomSelectionLabel))].slice(0,roomLimit);
  return [...types.flatMap(type=>sorted.filter(offer=>offer.rooms.length&&roomSelectionLabel(offer)===type)),...sorted.filter(offer=>!offer.rooms.length)];
 }

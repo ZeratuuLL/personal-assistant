@@ -438,7 +438,11 @@ export async function searchHiltonConnector(op: HiltonSearchOperation, query: Ho
     const diagnostic = deps.diagnostic ?? {};
     const listings: HiltonListings = {};
     const raw = await searchHiltonPrices(op, request, {...deps, diagnostic, listings});
-    if (!['complete', 'partial'].includes(raw.status)) throw new HotelError(statusCodes[raw.status as keyof typeof statusCodes] ?? 'SITE_CHANGED', hiltonPriceFailureStep(raw) + (raw.phase === 'booking' || raw.phase === 'pricing' ? diagnostic.step ?? '' : ''));
+    if (!['complete', 'partial'].includes(raw.status)) {
+        const error=new HotelError(statusCodes[raw.status as keyof typeof statusCodes] ?? 'SITE_CHANGED', hiltonPriceFailureStep(raw) + (raw.phase === 'booking' || raw.phase === 'pricing' ? diagnostic.step ?? '' : ''));
+        if(raw.status==='destination-unverified'&&raw.resolvedDestination)error.message+=' Matched location: '+raw.resolvedDestination+'.';
+        throw error;
+    }
     const result = authenticatedHiltonResult(query, raw, criteria, false, listings);
     // A session lost mid-search was transient live; its partial result is never reused.
     if (deps.cacheDirectory && raw.scan.attempts.stopReason !== 'session-lost') writeHiltonCache(deps.cacheDirectory, key, {raw, listings});

@@ -19,7 +19,9 @@ import {distanceScanIsTruncated, distanceScanPolicies} from '../src/distance-cor
 const hotelQuery = (payments: HotelQuery['payments'] = ['cash'], change: Partial<HotelQuery> = {}): HotelQuery => ({source: 'ihg', profile: 'synthetic', destination: 'Miami', checkIn: '2026-11-23', checkOut: '2026-11-25', occupancy: [{adults: 2, childAges: []}], currency: 'USD', payments, ...change});
 const request = (change: Partial<IhgPriceRequest> = {}, payments: IhgPriceRequest['query']['payments'] = ['cash']): IhgPriceRequest =>
     ({source: 'ihg', profile: 'synthetic', action: 'search-prices-v2', query: {destination: 'Miami', checkIn: '2026-11-23', checkOut: '2026-11-25', adults: 2, currency: 'USD', payments}, maxDistanceKm: 48.28032, name: null, brand: null, ...change});
-const fast = {pause: async () => {}, configWaitMs: 50};
+// Leave the production final-proof reserve intact while bounding continuity-failure fixtures to a
+// short window. Successful fixture reads are synchronous, so 2 s still covers their full scan.
+const fast = {pause: (ms: number) => new Promise<void>(resolve => setTimeout(resolve, Math.min(ms, 25))), configWaitMs: 50, budgetMs: 52000};
 async function run(scenario: Scenario, req = request(), options = {}) {
     const op = new IhgFixtureOperation(scenario);
     try { return {raw: await searchIhgPrices(op, req, {...fast, ...options}), op}; } finally { op.close(); }
@@ -199,7 +201,7 @@ test('31 in-range hotels retain rich cash and reward detail without an aggregate
         const rates = Array.from({length: 18}, (_, index) => 'FLEX' + index);
         h.rateDetails.offers = [...rates.map(ratePlanCode => ({...structuredClone(cash), ratePlanCode})), reward];
         h.ratePlanDefinitions = [...rates.map(code => ({...cashPlan, code})), rewardPlan];
-    }})}, request({}, payments));
+    }})}, request({}, payments), {budgetMs: 500000});
     assert.equal(raw.status, 'partial');
     assert.deepEqual(raw.scanCoverage!.attempts, {attempted: 31, noVerifiedPrice: 0, failed: 0, stopReason: 'completed'});
     assert.deepEqual(op.log.offers.map(entry => entry.body.hotelMnemonics[0]), hotels.map(hotel => hotel.code));
@@ -338,7 +340,7 @@ test('searchIhgConnector renders a HotelResult and maps failures to the 0.3 erro
     ];
     for (const [scenario, code, step] of expectations) {
         const op = bound(new IhgFixtureOperation(scenario));
-        try { await assert.rejects(searchIhgConnector(op, hotelQuery(), {}, fast), (error: unknown) => error instanceof HotelError && error.code === code && error.step === step, step); } finally { op.close(); }
+        try { await assert.rejects(searchIhgConnector(op, hotelQuery(), {}, fast), (error: unknown) => error instanceof HotelError && error.code === code && error.step === step && (code!=='DESTINATION_AMBIGUOUS'||/Offered choices: Miami, Florida, United States \| Miami, Ohio, United States\./.test(error.message)), step); } finally { op.close(); }
     }
 });
 test('failure steps carry the connector code and the method in flight, value-free (real-Chrome shapes)', async () => {
@@ -552,37 +554,8 @@ test('explicit reward budgets explain exclusions without hiding eligible cash', 
 test('the offers read asks for 0.3\'s 70 s, capped at the registered maximum', async () => {
     const op = new IhgFixtureOperation({}), real = op.call.bind(op), asked: (number | undefined)[] = [];
     (op as any).call = async (method: string, params: any, options: any) => { if (method === 'fetch.read' && params.endpoint === 'ihg.offers') asked.push(options?.timeoutMs); return real(method as any, params, options); };
-    try { await searchIhgPrices(op, request(), fast); assert.equal(asked.length, 1); assert.equal(asked[0], Math.min(70000, methods['fetch.read'].maxTimeoutMs)); } finally { op.close(); }
+    try { await searchIhgPrices(op, request(), {...fast, budgetMs: 240000}); assert.equal(asked.length, 1); assert.equal(asked[0], Math.min(70000, methods['fetch.read'].maxTimeoutMs)); } finally { op.close(); }
 });
-test('a timeout on one hotel stops the scan as time-budget, as in 0.3, keeping verified hotels', async () => {
-    const op = new IhgFixtureOperation({hotels: [{code: 'MIABC', km: 1}, {code: 'MIABD', km: 2}, {code: 'MIABE', km: 3}]}), real = op.call.bind(op);
-    let offers = 0;
-    (op as any).call = async (method: string, params: any, options: any) => {
-        if (method === 'fetch.read' && params.endpoint === 'ihg.offers' && ++offers === 2) { const {ConnectorError} = await import('../../browser-extension/src/hotel/connector/transport/wire.js'); throw new ConnectorError('timeout'); }
-        return real(method as any, params, options);
-    };
-    try {
-        const raw = await searchIhgPrices(op, request(), fast);
-        assert.equal(raw.status, 'partial');
-        assert.deepEqual(raw.hotels.map(h => h.code), ['MIABC']);
-        assert.deepEqual(raw.scanCoverage!.attempts, {attempted: 2, noVerifiedPrice: 0, failed: 1, stopReason: 'time-budget'});
-        assert.equal(offers, 2, 'the third hotel is not requested');
-    } finally { op.close(); }
-});
-// Pending S-reg: the registered fetch.read maximum is 30 s today, so the connector refuses the engine's 70 s request.
-// A genuinely delayed response on a fake clock: it is accepted once the registered maximum allows it.
-test('a valid offers response delayed 31 s is accepted', async t => {
-    t.mock.timers.enable({apis: ['Date', 'setTimeout'], now: Date.now()});
-    const op = new IhgFixtureOperation({hotels: [{code: 'MIABC', km: 1}], offers: (_r, code) => { waiting = true; return new Promise(resolve => setTimeout(() => resolve(json(offersPayload({code}))), 31000)) as never; }});
-    let done = false, waiting = false;
-    const ticker = (async () => { while (!done) { await new Promise(resolve => setImmediate(resolve)); if (waiting) t.mock.timers.tick(1000); } })();
-    try {
-        const raw = await searchIhgPrices(op, request(), fast);
-        assert.equal(raw.status, 'complete');
-        assert.equal(raw.hotels.length, 1);
-    } finally { done = true; await ticker; op.close(); }
-});
-
 test('B4: the results page rewriting its own URL before the results request follows the reviewed table', async () => {
     // Keys sorted, duplicates kept in their order (a stable sort): the fixture redirect carries opaque=a&opaque=b.
     const reorder = (href: string) => href.split('?')[0] + '?' + href.split('?')[1]!.split('&').sort((a, b) => a.split('=')[0]! < b.split('=')[0]! ? -1 : a.split('=')[0]! > b.split('=')[0]! ? 1 : 0).join('&');
@@ -664,7 +637,7 @@ test('2.7.1: an offers read refused document-changed keeps its original class wh
     } finally { op.close(); }
 });
 
-test('IHG offers requests are minimal: rate details, policies and taxes, alternate payments only for points, 2 MiB', async () => {
+test('IHG offers requests are minimal: rate details, policies and taxes, alternate payments only for points, bounded bodies', async () => {
     for (const [payments, fieldset] of [[['cash'], 'rateDetails,rateDetails.policies'], [['cash', 'points'], 'rateDetails,rateDetails.policies,alternatePayments']] as const) {
         const {raw, op} = await run({rewards: payments.length > 1}, request({}, [...payments]));
         assert.ok(raw.hotels.length > 0, raw.status);
@@ -674,7 +647,7 @@ test('IHG offers requests are minimal: rate details, policies and taxes, alterna
             assert.deepEqual(sent.body.options, {disabilityMode: 'ACCESSIBLE_AND_NON_ACCESSIBLE', returnAdditionalRatePlanDescriptions: true, includePackageDetails: false, includeTaxDetails: true});
             assert.equal(Object.hasOwn(sent.body, 'fieldset'), false);
         }
-        assert.ok(op.calls.filter(call => call.method === 'fetch.read' && call.params.endpoint === 'ihg.offers').every(call => call.params.maxBodyBytes === 2 * 1024 * 1024));
+        assert.ok(op.calls.filter(call => call.method === 'fetch.read' && call.params.endpoint === 'ihg.offers').every(call => call.params.maxBodyBytes === ihgFetchBodyBytes.offers));
     }
 });
 

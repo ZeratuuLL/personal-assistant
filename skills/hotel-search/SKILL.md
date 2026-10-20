@@ -60,7 +60,9 @@ time; do not start parallel searches or recovery loops yourself.
 - `--max-distance NUMBER --distance-unit mi|km` sets each provider's
   provider-reported straight-line boundary from the resolved destination. Both
   flags are required together. Each provider defaults to exactly 30 provider miles
-  (48.28032 km). In a comparison the boundary applies independently to every target.
+  (48.28032 km). IHG and Hilton allow at most 100 mi (160.9344 km); Marriott
+  allows at most 50 mi (80.4672 km). In a comparison the boundary applies
+  independently to every target.
 - IHG, Hilton and Marriott reserve the end of their bounded live operation for the mandatory final
   account proof and owned-tab cleanup. If that reserve is reached, remaining
   distance-selected hotels are reported as unattempted, the closed scan-stop
@@ -97,8 +99,11 @@ time; do not start parallel searches or recovery loops yourself.
   that cap is not a tool selection limit. It also states whether the provider
   catalog request used the requested radius or an opaque provider-defined extent;
   the latter is postfiltered by distance but may omit other in-boundary properties.
-  Hilton may reuse matching account-bound quotes for 15 minutes; IHG and
-  Marriott read live. Report the returned freshness and cache status.
+  Hilton may reuse matching profile-bound quotes for 15 minutes; IHG and
+  Marriott read live. Switching Hilton accounts in the same Chrome profile
+  during that window can reuse the previous account's quotes; use `--refresh`
+  after an account switch when a live account-specific quote is required. Report
+  the returned freshness and cache status.
 
 ## Providers
 
@@ -166,11 +171,14 @@ in chat or pass them as shell arguments.
 - `HOTEL_BROWSER_SETUP_REQUIRED`, `HOTEL_BROWSER_UPDATE_REQUIRED` or a missing
   connector: the user deliberately runs
   `npm run hotel-connector -- install|upgrade --root ROOT --profile NAME --build SHA256 --worker <PersonalAssistantWorker.app> --worker-sha256 <sha256 of its Contents/Resources/worker/entry.js>`
-  (the signed credential worker). It never opens Chrome; follow its
-  printed Chrome steps. There is one installation per device; install a dev version
-  with `upgrade`. `restore-backup --from DIR` reinstalls a saved extension backup; restoring a 1.0
-  backup asks you to reload the extension and checks the connection before reporting
-  success; a 0.3 backup only prints the Reload instructions.
+  (the signed credential worker). On macOS it opens its reload and installation
+  pages in Chrome when possible, and prints or prompts for the manual Chrome step
+  when opening fails or the first unpacked load is required. There is one
+  installation per device; install a dev version with `upgrade`.
+  `restore-backup --from DIR` reinstalls a saved extension backup; restoring a 1.0
+  backup opens its reload page when possible, falls back to asking for a manual
+  reload, and checks the connection before reporting success. A 0.3 backup only
+  prints the Reload instructions.
   `npm run hotel -- browser setup --source hilton --profile NAME` is a read-only
   installation diagnostic that also records the Hilton settings; it installs and
   updates nothing, and tool runs never pair.
@@ -192,7 +200,7 @@ in chat or pass them as shell arguments.
   `npm run setup:credentials`. Routine setup updates the worker and preserves an
   existing native accessor. It does not reload Chrome, sign in or enroll
   new credentials. `KEYCHAIN_ACCESSOR_UPDATE_REQUIRED` requires deliberate native
-  upgrade maintenance; see [accessor packaging](../../packages/credential-accessor/README.md#packaging).
+  upgrade maintenance; see [accessor packaging](../../packages/credential-accessor/README.md#packaging-and-installation).
 - `auth status` reports credential enrollment; `auth enroll` changes it only when
   the user asks; `auth migrate` moves legacy records into the shared credential
   service.

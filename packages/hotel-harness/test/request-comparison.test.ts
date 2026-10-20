@@ -33,10 +33,18 @@ test('payment, budget and source/profile validation is explicit',()=>{
  for(const criteria of [{limit:null},{roomLimit:null},{budgets:null},{budgets:{cash:null}},{budgets:{cash:{max:10,extra:true}}},{budgets:{points:{program:'IHG One Rewards',max:1.5}}}] as any[])assert.throws(()=>validateCriteria(criteria),HotelError);
  assert.doesNotThrow(()=>validateCriteria({name:'Airport',brand:'Holiday Inn',maxDistanceKm:10,limit:2,roomLimit:1,budgets:{cash:{min:0,max:200},points:{program:'IHG One Rewards',min:1000,max:20000}}}));
  assert.equal(parseMaxDistance('30','mi'),48.28032);assert.equal(parseMaxDistance('12.5','km'),12.5);assert.equal(parseMaxDistance(undefined,undefined),undefined);
- for(const pair of [[undefined,'mi'],['30',undefined],['0','km'],['-1','km'],['Infinity','km'],['NaN','km'],['1','miles'],['','km']] as const)assert.throws(()=>parseMaxDistance(pair[0],pair[1]),error=>error instanceof HotelError&&error.step==='max-distance');
+ for(const pair of [[undefined,'mi'],['30',undefined],['0','km'],['-1','km'],['Infinity','km'],['NaN','km'],['1','miles'],['','km']] as const)assert.throws(()=>parseMaxDistance(pair[0],pair[1]),error=>error instanceof HotelError&&error.step==='max-distance'&&/maximum is 100 mi .*IHG and Hilton.*50 mi .*Marriott/.test(error.message)&&!/check-in|checkout|calendar/.test(error.message));
+ assert.throws(()=>validateIhgOrdinarySearch(query,{maxDistanceKm:160.9345}),error=>error instanceof HotelError&&error.step==='max-distance'&&/160\.9344 km/.test(error.message));
  assert.deepEqual(comparisonTargets(['ihg','hilton'],['selected']),[{source:'ihg',profile:'selected'},{source:'hilton',profile:'selected'}]);
  assert.deepEqual(comparisonTargets(['ihg','hilton'],['first','second']),[{source:'ihg',profile:'first'},{source:'hilton',profile:'second'}]);
  for(const [sources,profiles] of [[['ihg'],[]],[['ihg','hilton'],['a','b','c']],[['ihg','ihg'],['a']]])assert.throws(()=>comparisonTargets(sources!,profiles!),{code:'INVALID_COMPARISON'});
+});
+test('connector setup and upgrade errors include every installer-required artifact flag',()=>{
+ for(const code of ['HOTEL_BROWSER_SETUP_REQUIRED','HOTEL_BROWSER_BUILD_REQUIRED','HOTEL_BROWSER_UPDATE_REQUIRED'] as const){
+  const message=new HotelError(code).message;
+  for(const flag of ['--build SHA256','--worker <PersonalAssistantWorker.app>','--worker-sha256 <sha256 of its Contents/Resources/worker/entry.js>'])assert.ok(message.includes(flag),`${code} ${flag}`);
+  assert.doesNotMatch(message,/install\|upgrade/);
+ }
 });
 test('comparison projects payment capabilities and reports skipped products',async()=>{
  assert.deepEqual(comparisonPaymentPlan('hilton',['cash','points','cash_points']),{requested:['cash','points','cash_points'],attempted:['cash','points','cash_points'],unsupported:[]});
@@ -118,6 +126,8 @@ test('comparison renders only a closed Hilton failure phase',async()=>{
  assert.doesNotMatch(renderComparison(unknownLanding),/Catalog failure:|Catalog landing:|landing-private/);
  const arbitrary=await compareHotels(request,{},async()=>{throw new HotelError('NETWORK_ERROR','private provider detail');});
  assert.doesNotMatch(renderComparison(arbitrary),/Stage:|private provider detail/);
+ const named=await compareHotels(request,{},async()=>{const error=new HotelError('DESTINATION_AMBIGUOUS','hilton-catalog');error.message+=' Matched location: Miami, Australia.';throw error;});
+ assert.match(renderComparison(named),/DESTINATION_AMBIGUOUS:.*Matched location: Miami, Australia\.\nStage: catalog/);
  const pricing=await compareHotels(request,{},async()=>{throw new HotelError('SITE_CHANGED','hilton-pricing-site-changed-shop-availability-hotel-3-reads-27-at-fetch-availability-code-buffer-exhausted');});
  assert.match(renderComparison(pricing),/Stage: pricing\nStep: hilton-pricing-site-changed-shop-availability-hotel-3-reads-27-at-fetch-availability-code-buffer-exhausted/);
  const bare=await compareHotels(request,{},async()=>{throw new HotelError('SITE_CHANGED','hilton-pricing-hotel-1-reads-9-at-document-absent-after-loading-route');});

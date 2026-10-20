@@ -6,6 +6,7 @@ import {normalizeIhgHotel} from '../src/providers/ihg/normalize.js';
 import {ihgOffersBodyLimit, ihgPriceHotelLimit, ihgProfilePriceResultMatchesRequest, type IhgProfilePriceRequest} from '../src/providers/ihg/protocol.js';
 import type {IhgPropertyProjection} from '../src/providers/ihg/search-page.js';
 import {hotelJSON, renderHotels} from '../src/search.js';
+import {renderOffer} from '../src/offers.js';
 import type {HotelQuery} from '../src/types.js';
 import {offersPayload} from './fixtures/ihg-connector.js';
 import {resultFixture} from './fixtures/result.js';
@@ -78,6 +79,9 @@ test('all source-shaped room/rate rows survive without package rejection or iden
  assert.equal(normalized.offers.find(offer=>offer.rateCode==='RATE05')?.rateName,'Non-Refundable [Public non-refundable]');
  assert.equal(normalized.offers.find(offer=>offer.rateCode==='RATE03'&&offer.rooms[0]?.code==='KING')?.cash?.total,318,'package preserves the provider after-tax stay total');
  assert.equal(normalized.offers.find(offer=>offer.rateCode==='RATE02'&&offer.rooms[0]?.code==='KING')?.cash?.total,292,'advance purchase preserves the provider after-tax stay total');
+ const nonrefundable=normalized.offers.find(offer=>offer.rateCode==='RATE02'&&offer.rooms[0]?.code==='KING')!;
+ assert.equal(nonrefundable.cancellation.deadline,undefined,'a non-refundable IHG rate does not publish the provider search-time deadline as a cancellation cutoff');
+ assert.doesNotMatch(renderOffer(nonrefundable),/cancel by|cancel before/);
  const result=resultFixture(query,[normalized]);
  const json=hotelJSON(result);
  assert.equal(json.hotels[0]?.offers.length,437,'JSON retains every eligible quote in the displayed hotel');
