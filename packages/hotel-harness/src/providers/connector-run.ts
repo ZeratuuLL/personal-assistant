@@ -1,6 +1,6 @@
 import { bounds,tabUnregisteredObservation,type Handle,type Method } from '../../../browser-extension/src/hotel/connector/contract.js';
 import { mapConnectorError } from '../browser-connection.js';
-import { marked } from '../connector/diagnostics.js';
+import { markBoundary,marked } from '../connector/diagnostics.js';
 import { ConnectorError } from '../connector/client.js';
 import { LocalHotelOperation,type LocalOperationOptions } from '../connector/operation.js';
 import { HotelRecoveryPolicy,InitialRecovery,InvocationAuth,type AccountDriver,type CredentialRecovery } from '../connector/recovery.js';
@@ -42,10 +42,10 @@ export interface ConnectorRun {
 }
 export interface RunParts {
  directory: string; driver: AccountDriver; credentials?: CredentialRecovery; invocation: InvocationAuth;
- /** IHG operation rotation: finishes the current operation with confirmed cleanup (a failure is
-  * terminal), then opens the next one with the same purpose and methods under the command's
-  * original absolute deadline. Retained resources are the only thing that crosses it. */
- reopen?: () => Promise<LocalHotelOperation>;
+ /** IHG operation rotation: ends the current operation after its retained-resource handoff,
+  * opens the next one under the command's original absolute deadline, and runs exactly one
+  * adoption. A provisionally unconfirmed close is accepted only when that adoption succeeds. */
+ reopen?<T>(adopt: (operation: LocalHotelOperation) => Promise<T | undefined>): Promise<{operation: LocalHotelOperation; adopted: T | undefined}>;
 }
 
 // An abortable signal that also reacts to Ctrl-C for the lifetime of one command.
@@ -119,15 +119,37 @@ async function execute<T>(run: ConnectorRun, body: (operation: LocalHotelOperati
  // The final prepared-document validation of credential preparation reads `document.probe`.
  const requiredMethods: readonly Method[] = purpose === 'authentication' ? [...new Set<Method>([...run.methods, 'document.probe'])] : run.methods;
  const open = (ms: number) => LocalHotelOperation.open({ state, logicVersion: hotelLogicVersion, purpose, requiredMethods, capabilities, durationMs: ms, signal: run.signal, connect: seams.connect });
- // The live operation; undefined only between a confirmed close and the next open.
+ // The live operation; undefined only between a retained-handoff close and the next open.
  let operation: LocalHotelOperation | undefined = await open(durationMs);
  const first = operation;
- const reopen = async () => {
+ const cleanupFailure = () => {
+  const error = new ConnectorError('cleanup-unconfirmed');
+  markBoundary(error, {at: 'cleanup'});
+  return error;
+ };
+ const reopen = async <T>(adopt: (next: LocalHotelOperation) => Promise<T | undefined>) => {
   const previous = operation!;
   operation = undefined;
-  await previous.close();
-  if (deadline - Date.now() <= 0) throw new ConnectorError('timeout');
-  return operation = await open(deadline - Date.now());
+  const cleanup = await previous.closeForRetainedHandoff();
+  if (deadline - Date.now() <= 0) throw cleanup === 'unconfirmed' ? cleanupFailure() : new ConnectorError('timeout');
+  let next: LocalHotelOperation | undefined;
+  try {
+   next = operation = await open(deadline - Date.now());
+   const adopted = await adopt(next);
+   // Admission retries the old operation's settlement, but only adoption proves that the
+   // intentionally retained tab—not some unrelated cleanup—crossed this boundary.
+   if (cleanup === 'unconfirmed' && adopted === undefined) throw cleanupFailure();
+   return { operation: next, adopted };
+  } catch (error) {
+   let closeError: unknown;
+   if (next) {
+    operation = undefined;
+    try { await next.close(true); } catch (failure) { closeError = failure; }
+   }
+   if (closeError) throw closeError;
+   if (cleanup === 'unconfirmed') throw cleanupFailure();
+   throw error;
+  }
  };
  let result: T;
  try {
@@ -188,7 +210,11 @@ export function runWork<T>(run: ConnectorRun, work: (operation: LocalHotelOperat
  return runConnector(run, (operation, parts) => {
   const policy = new HotelRecoveryPolicy(operation, parts.driver, parts.credentials, parts.invocation);
   // A rotated work's final proof runs in the operation that replaced the original.
-  const reopen = parts.reopen && (async () => { const next = await parts.reopen!(); policy.follow(next); return next; });
+  const reopen = parts.reopen && (async <T>(adopt: (operation: LocalHotelOperation) => Promise<T | undefined>) => {
+   const handoff = await parts.reopen!(adopt);
+   policy.follow(handoff.operation);
+   return handoff;
+  });
   return policy.run(op => work(op, { ...parts, reopen }), sessionLost);
  }, 'search');
 }

@@ -173,10 +173,14 @@ its operation after every 12 offers reads (`providers/ihg/connector-search.ts`),
 early for a hotel whose own offers read reported `buffer-exhausted` (retried once there).
 The search uses the proved account tab, because the ledger transfers the one anchor only as
 the ended operation's last open tab. At each boundary the driver retains that tab on the
-results document, `connector-run.ts` closes the operation with confirmed cleanup (a failure
-is terminal) and opens the next one under the original deadline, and the next operation
-adopts it and re-acquires its results document read-only. Only a definitive adoption
-refusal permits one `tab.create` at the registered results URL, under the rule above.
+results document, `connector-run.ts` ends the operation and opens the next one under the
+original deadline, and the next operation adopts it and re-acquires its results document
+read-only. An initially unconfirmed close remains provisional: same-site admission retries
+the extension's settlement, and only successful adoption of that retained resource confirms
+the handoff. If admission or adoption fails, the receiving operation is closed and cleanup is
+reported as failed; ordinary and non-retained cleanup failures remain terminal. After an already
+confirmed close, only a definitive adoption refusal permits one `tab.create` at the registered
+results URL, under the rule above.
 `HotelRecoveryPolicy.follow` makes the final proof run in the last operation, on its tab.
 
 Integration points:
