@@ -51,7 +51,8 @@ export const ihgFetchBodyBytes = {
     destinations: 128 * 1024,
     redirect: 128 * 1024,
     catalog: 2 * 1024 * 1024,
-    offers: 1024 * 1024,
+    // Live 2026-10-20: two Tampa offers responses exceeded 1 MiB (oversized); offers fetches run one at a time.
+    offers: 2 * 1024 * 1024,
 } as const;
 const connectorCode = (error: unknown): ErrorCode => error instanceof ConnectorError && (errorCodes as readonly string[]).includes(error.code) ? error.code as ErrorCode : 'internal-error';
 /** 2.7.1: the value-free class suffix of an original `document-changed` refusal, from that
