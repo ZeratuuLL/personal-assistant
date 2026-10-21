@@ -309,14 +309,15 @@ async function rooms(input: Parameters<LayerReader['rooms']>[0], context: LayerC
         const hotel = input.rooms[indexes[0]!]!.hotel, ref = hotel.ref as IhgHotelRef;
         const document = await roomsPage(op, tab, input.query, ref, ref.name);
         const listed = ihgRoomIndex(await indexRows(op, document));
-        const rows = (selector: string, limit = 200) => op.call('dom.read', {document, selector, fields: ['text', 'attributes', 'node'], attributeNames: ['data-testid'], limit, maxTextPerRow: 1500}).then(r => r.rows);
+        // Reads inside a page step go through that step's guard-bound operation.
+        const rows = (op: ConnectorOperation, selector: string, limit = 200) => op.call('dom.read', {document, selector, fields: ['text', 'attributes', 'node'], attributeNames: ['data-testid'], limit, maxTextPerRow: 1500}).then(r => r.rows);
         /** The named room's card, or undefined when the current mode does not list it. */
-        const card = async (name: string) => {
-            const names = (await rows('[data-testid="roomRateContainer"] app-room-rate-item [data-testid="roomNameTestId"]')).map(clean);
+        const card = async (op: ConnectorOperation, name: string) => {
+            const names = (await rows(op, '[data-testid="roomRateContainer"] app-room-rate-item [data-testid="roomNameTestId"]')).map(clean);
             const k = names.indexOf(name);
             if (k < 0) return undefined;
             const scope = `[data-testid="roomRateContainer"] app-room-rate-item:nth-of-type(${k + 1})`;
-            if ((await rows(`${scope} [data-testid="roomNameTestId"]`, 1)).map(clean)[0] !== name) throw new HotelError('SITE_CHANGED', 'ihg-layer-room-card');
+            if ((await rows(op, `${scope} [data-testid="roomNameTestId"]`, 1)).map(clean)[0] !== name) throw new HotelError('SITE_CHANGED', 'ihg-layer-room-card');
             return scope;
         };
         const cash = new Map<number, {rates: Rate[]; verified: string[]}>();
@@ -332,24 +333,24 @@ async function rooms(input: Parameters<LayerReader['rooms']>[0], context: LayerC
             if (stopped) { late.add(i); continue; }
             // The pair's card is found inside its own page step, so a timeout there is this pair's alone.
             const read = await unlessSlow(op, () => page(op, 'pricing', async (op, guard) => {
-                const scope = listed.some(room => room.name === pair.room.name) ? await card(pair.room.name) : undefined;
+                const scope = listed.some(room => room.name === pair.room.name) ? await card(op, pair.room.name) : undefined;
                 if (!scope) { guard.usable(); return undefined; }
-                const expand = (await rows(`${scope} [data-testid="show-and-hide-price"] button`, 1))[0]?.node;
+                const expand = (await rows(op, `${scope} [data-testid="show-and-hide-price"] button`, 1))[0]?.node;
                 if (!expand) throw new HotelError('SITE_CHANGED', 'ihg-layer-view-prices');
                 await op.call('dom.click', {document, node: expand, actionId: randomHex()});
                 await until(op, guard, async () => (await op.call('dom.read', {document, selector: `${scope} [data-testid="rateCard"]`, fields: ['count']})).total > 0);
                 await guard.pause(1000, delay, op.signal);
-                const rates = pair.listed ? [] : ihgCashRates([{text: pair.room.name, attributes: [{name: 'data-testid', value: 'roomNameTestId'}]}, ...await rows(`${scope} :is([data-testid="rateCard"], [data-testid="rateCard"] :is(${rateRows}))`)]).get(pair.room.name) ?? [];
+                const rates = pair.listed ? [] : ihgCashRates([{text: pair.room.name, attributes: [{name: 'data-testid', value: 'roomNameTestId'}]}, ...await rows(op, `${scope} :is([data-testid="rateCard"], [data-testid="rateCard"] :is(${rateRows}))`)]).get(pair.room.name) ?? [];
                 const verified: string[] = [];
                 for (const rate of pair.verify.filter(cashRate)) {
-                    const label = rate.label, button = ihgRateButton(await rows(`${scope} :is([data-testid="rateCard"], [data-testid="rateCard"] :is(${rateRows}))`), rate.ref as IhgRateRef);
+                    const label = rate.label, button = ihgRateButton(await rows(op, `${scope} :is([data-testid="rateCard"], [data-testid="rateCard"] :is(${rateRows}))`), rate.ref as IhgRateRef);
                     if (!button) { verified.push('this rate is no longer listed at its place on the room card.'); continue; }
                     await op.call('dom.click', {document, node: button, actionId: randomHex()});
                     await until(op, guard, async () => (await op.call('dom.read', {document, selector: '[role="dialog"] [data-testid="rateDetailsSID"]', fields: ['count']})).total > 0);
-                    const title = clean((await rows('[role="dialog"] .p-dialog-title', 1))[0] ?? {} as Row) || label;
-                    const price = clean((await rows('[role="dialog"] .price-details-container', 1))[0] ?? {} as Row);
-                    verified.push(ihgRateDetails(title, price, (await rows('[role="dialog"] [data-testid="rateDetailsBulletInfoSID"]')).map(clean)));
-                    const close = (await rows('[role="dialog"] .p-dialog-close-button', 1))[0]?.node;
+                    const title = clean((await rows(op, '[role="dialog"] .p-dialog-title', 1))[0] ?? {} as Row) || label;
+                    const price = clean((await rows(op, '[role="dialog"] .price-details-container', 1))[0] ?? {} as Row);
+                    verified.push(ihgRateDetails(title, price, (await rows(op, '[role="dialog"] [data-testid="rateDetailsBulletInfoSID"]')).map(clean)));
+                    const close = (await rows(op, '[role="dialog"] .p-dialog-close-button', 1))[0]?.node;
                     if (!close) throw new HotelError('SITE_CHANGED', 'ihg-layer-rate-details-close');
                     await op.call('dom.click', {document, node: close, actionId: randomHex()});
                     await until(op, guard, async () => (await op.call('dom.read', {document, selector: '[role="dialog"] [data-testid="rateDetailsSID"]', fields: ['count']})).total === 0);
@@ -363,7 +364,7 @@ async function rooms(input: Parameters<LayerReader['rooms']>[0], context: LayerC
         let noReward: string | undefined;
         const wantsPoints = fresh.length > 0 && input.payments.some(kind => kind !== 'cash');
         if (wantsPoints && !stopped) stopped = !!await unlessSlow(op, () => page(op, 'pricing', async (op, guard) => {
-            const mode = (await rows('[data-testid="roomRateContainer"] [data-testid="btnPoints"]', 1))[0]?.node;
+            const mode = (await rows(op, '[data-testid="roomRateContainer"] [data-testid="btnPoints"]', 1))[0]?.node;
             if (!mode) throw new HotelError('SITE_CHANGED', 'ihg-layer-points-mode');
             await op.call('dom.click', {document, node: mode, actionId: randomHex()});
             // A stay without Reward Nights (observed: Atwell Suites Miami Brickell) renders no room cards in
@@ -371,14 +372,14 @@ async function rooms(input: Parameters<LayerReader['rooms']>[0], context: LayerC
             await until(op, guard, async () => (await op.call('dom.read', {document, selector: '[data-testid="roomRateContainer"] :is([data-testid="rewardNightsContainer"], [data-testid="noRewardNightText"])', fields: ['count']})).total > 0);
             await guard.pause(1000, delay, op.signal);
             if (!(await op.call('dom.read', {document, selector: '[data-testid="roomRateContainer"] [data-testid="rewardNightsContainer"]', fields: ['count']})).total) {
-                noReward = unique(await rows('[data-testid="roomRateContainer"] [data-testid="noRewardNightText"]', 5)).join(' ').replace(/\s*Change Dates$/i, '') || 'no Reward Nights shown';
+                noReward = unique(await rows(op, '[data-testid="roomRateContainer"] [data-testid="noRewardNightText"]', 5)).join(' ').replace(/\s*Change Dates$/i, '') || 'no Reward Nights shown';
                 guard.usable();
                 return;
             }
             for (const i of fresh) {
-                const name = input.rooms[i]!.room.name, scope = await card(name);
+                const name = input.rooms[i]!.room.name, scope = await card(op, name);
                 if (!scope) continue;
-                const read = await rows(`${scope} :is([data-testid="roomNameTestId"], [data-testid="rewardNightRateName"], [data-testid="final_value"], [data-testid="tax-info"])`);
+                const read = await rows(op, `${scope} :is([data-testid="roomNameTestId"], [data-testid="rewardNightRateName"], [data-testid="final_value"], [data-testid="tax-info"])`);
                 points.set(i, ihgPointsRates(read, input.payments).get(name) ?? []);
             }
             guard.usable();

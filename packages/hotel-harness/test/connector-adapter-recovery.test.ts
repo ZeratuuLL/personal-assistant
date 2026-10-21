@@ -160,13 +160,19 @@ test('IHG open: a hotel page over its step leaves only that hotel not read; the 
 });
 /** Two rooms of one hotel; `slow` picks the read of Queen's card that times out: at the page end
  * ('wait') or at once, a raw connector timeout ('now'). */
-async function ihgTwoRooms(t: import('node:test').TestContext, slow: (selector: string) => 'wait' | 'now' | undefined) {
+async function ihgTwoRooms(t: import('node:test').TestContext, slow: (selector: string, scan: number) => 'wait' | 'now' | 'hold' | undefined) {
     shortPages(t, 3000);
-    const rooms = ['King', 'Queen'];
+    const rooms = ['King', 'Queen'], calls: {selector: string; timeoutMs?: number}[] = [];
+    let scans = 0;
     const connector = await ihgSynthetic(t, async (_code, params, options) => {
         const selector = String(params.selector), k = Number(/nth-of-type\((\d)\)/.exec(selector)?.[1] ?? 0);
-        const late = k === 2 ? slow(selector) : undefined;
-        if (late) return late === 'wait' ? runsIntoTimeout(options) : Promise.reject(new ConnectorError('timeout'));
+        // `scan`: the count of whole-list room-name reads (each pair's card lookup starts with one).
+        const scan = selector.endsWith('app-room-rate-item [data-testid="roomNameTestId"]') ? ++scans : 0;
+        calls.push({selector, timeoutMs: options?.timeoutMs});
+        const late = k === 2 || scan === 2 ? slow(selector, scan) : undefined;
+        // 'hold': the read answers only past the page step's end (at its own timeout when it has one).
+        if (late === 'hold') { await new Promise(resolve => setTimeout(resolve, options?.timeoutMs ?? 3100)); if (options?.timeoutMs) throw new ConnectorError('timeout'); }
+        else if (late) return late === 'wait' ? runsIntoTimeout(options) : Promise.reject(new ConnectorError('timeout'));
         if (selector.includes('hotelDetailsInfoHotelName')) return {rows: [synRow('Synthetic Alpha')]};
         if (selector.includes('show-and-hide-price')) return {rows: [{...synRow('View prices'), node: {kind: 'node', id: 'expand'}}]};
         if (selector.includes(':is([data-testid="rateCard"], ')) return {rows: [synRow('Best Flexible 300 USD', 'rateCard'), synRow('Best Flexible', 'rateNameOrPolicy'), synRow('300 USD', 'priceSID')]};
@@ -177,9 +183,17 @@ async function ihgTwoRooms(t: import('node:test').TestContext, slow: (selector: 
     const hotel = {status: 'read', hotel: 'Synthetic Alpha', amenities: [], information: {text: ''}, rooms: [], ref: synHotel('SYNAA', 'Synthetic Alpha').ref} as never;
     const read = await ihgLayers.rooms({profile: 'personal', query: synQuery, payments: ['cash'], rooms: rooms.map(name => ({hotel, room: {name}, verify: []}))}, {connector});
     assert.deepEqual(read.map(page => page.status === 'read' ? page.rates.map(rate => rate.label) : page), [['Best Flexible'], {status: 'not read', reason: 'timed out: a page took over 3 s (HOTEL_PAGE_TIMEOUT)', timedOut: true}]);
+    return calls;
 }
-test('IHG rooms: the second room of a hotel timing out keeps the first room\'s rates', t => ihgTwoRooms(t, selector => selector.includes('show-and-hide-price') ? 'wait' : undefined));
-test('IHG rooms: a raw connector timeout finding the second room\'s card times out only that room', t => ihgTwoRooms(t, selector => selector.includes('roomNameTestId') ? 'now' : undefined));
+test('IHG rooms: the second room of a hotel timing out keeps the first room\'s rates', async t => { await ihgTwoRooms(t, selector => selector.includes('show-and-hide-price') ? 'wait' : undefined); });
+test('IHG rooms: a raw connector timeout finding the second room\'s card times out only that room', async t => { await ihgTwoRooms(t, selector => selector.includes('roomNameTestId') ? 'now' : undefined); });
+test('IHG rooms: the card lookup reads inside the page step are bounded by it; nothing of that pair is dispatched after its end', async t => {
+    const calls = await ihgTwoRooms(t, (_selector, scan) => scan === 2 ? 'hold' : undefined);
+    await new Promise(resolve => setTimeout(resolve, 300));
+    const queen = calls.filter(call => call.selector.endsWith('app-room-rate-item [data-testid="roomNameTestId"]'))[1];
+    assert.ok(queen?.timeoutMs !== undefined && queen.timeoutMs <= 3000, 'the lookup carries the page step\'s bound');
+    assert.equal(calls.some(call => call.selector.includes('nth-of-type(2)')), false);
+});
 
 // ---- Marriott -------------------------------------------------------------------------------------
 const jw: Hotel = {name: 'JW Marriott Miami', code: 'MIAJW', amount: 401, miles: 1.5};
