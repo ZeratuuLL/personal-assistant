@@ -16,8 +16,8 @@ test('hotel-info returns the claude output with the capture time', async () => {
   assert.deepEqual(await extractHotelInfo(source, {env}), {status: 'ok', text: 'Parking: 45', capturedAt: source.capturedAt});
 });
 
-test('hotel-info reads the codex output file', async () => {
-  const env = fakeCli('codex', 'cat >/dev/null; while [ "$1" != -o ]; do shift; done; echo "Pool" > "$2"');
+test('hotel-info returns the codex output', async () => {
+  const env = fakeCli('codex', 'cat >/dev/null; echo progress >&2; echo Pool');
   const result = await extractHotelInfo(source, {env, cli: 'codex'});
   assert.equal(result.status === 'ok' && result.text, 'Pool');
 });

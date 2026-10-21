@@ -2,9 +2,6 @@
 // Reads a hotel's general-information page text and answers a question about it.
 // `method` selects the backend; a new backend is one more case in extractHotelInfo.
 import {spawn} from 'node:child_process';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
 
 export type HotelInfoMethod = 'cli-prompt';
 export type HotelInfoSource = {text?: string; capturedAt: string};
@@ -37,26 +34,21 @@ export async function extractHotelInfo(source: HotelInfoSource, options: HotelIn
 }
 
 async function runCli(cli: 'claude' | 'codex', prompt: string, env?: NodeJS.ProcessEnv): Promise<string> {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hotel-info-'));
-  const outFile = path.join(dir, 'answer.txt');
+  // Both CLIs print only their answer on stdout. Codex needs a model its ChatGPT sign-in supports.
   const args = cli === 'claude'
     ? ['-p', '--output-format', 'text', '--no-session-persistence']
-    : ['exec', '--ephemeral', '--skip-git-repo-check', '-o', outFile];
-  try {
-    const stdout = await new Promise<string>((resolve, reject) => {
-      const child = spawn(cli, args, {env: env ?? process.env, stdio: ['pipe', 'pipe', 'pipe']});
-      let out = '', err = '';
-      child.stdout.on('data', chunk => { out += chunk; });
-      child.stderr.on('data', chunk => { err += chunk; });
-      child.on('error', reject);
-      child.on('close', code => code === 0 ? resolve(out) : reject(new Error(`${cli} exited ${code}: ${err.trim().slice(0, 300)}`)));
-      child.stdin.on('error', () => {});
-      child.stdin.end(prompt);
-    });
-    const text = (cli === 'codex' ? fs.readFileSync(outFile, 'utf8') : stdout).trim();
-    if (!text) throw new Error(`${cli} returned no text`);
-    return text;
-  } finally {
-    fs.rmSync(dir, {recursive: true, force: true});
-  }
+    : ['exec', '--ephemeral', '--skip-git-repo-check', '--model', 'gpt-5.6-sol', '-'];
+  const stdout = await new Promise<string>((resolve, reject) => {
+    const child = spawn(cli, args, {env: env ?? process.env, stdio: ['pipe', 'pipe', 'pipe']});
+    let out = '', err = '';
+    child.stdout.on('data', chunk => { out += chunk; });
+    child.stderr.on('data', chunk => { err += chunk; });
+    child.on('error', reject);
+    child.on('close', code => code === 0 ? resolve(out) : reject(new Error(`${cli} exited ${code}: ${err.trim().slice(-300)}`)));
+    child.stdin.on('error', () => {});
+    child.stdin.end(prompt);
+  });
+  const text = stdout.trim();
+  if (!text) throw new Error(`${cli} returned no text`);
+  return text;
 }
