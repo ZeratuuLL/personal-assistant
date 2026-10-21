@@ -138,7 +138,7 @@ test('debug makes credential/private/account contexts shape-only while public ne
     const canary = 'NeverPrivatePayloadCanary', publicCanary = 'VisibleNetworkPayloadCanary';
     const cases: [Method, Record<string, unknown>][] = [
         ['credentials.submit', {}], ['human.wait', {}], ['private.prove', {}], ['operation.state', {}],
-        ['tab.create', {route: 'marriott.login'}], ['tab.create', {route: 'hilton.home'}],
+        ['tab.create', {route: 'marriott.login'}], ['tab.create', {route: 'hilton.home'}], ['tab.create', {route: 'ihg.home'}],
         ['fetch.read', {endpoint: 'marriott.identity'}], ['fetch.read', {endpoint: 'marriott.session'}], ['fetch.read', {endpoint: 'hilton.guest'}],
         ['sdk.read', {operation: 'hilton.session'}], ['sdk.read', {operation: 'ihg.account'}],
         ['document.extract', {authority: 'provider.login', selectors: ['.body']}],

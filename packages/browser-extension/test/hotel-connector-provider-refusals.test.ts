@@ -155,8 +155,6 @@ test('2.7.1 composed runtime: both comparison-rejection paths carry the original
     const seen = records(t);
     // New client <-> new connector: the client's hello opts in (minor-1 range; the connector still advertises 1.0).
     const {open} = await runtimeFixture(t, undefined, {...allCapabilitiesHello(), protocols: [{major: 1, minMinor: 0, maxMinor: refusalDiagnosticMinor}]});
-    const {ihgRefusalSuffix} = await import('../../hotel-harness/src/providers/ihg/connector-search.js');
-    const {ihgErrorDisplay} = await import('../../hotel-harness/src/providers/ihg/errors.js');
     const failure = (work: Promise<unknown>) => work.then(() => assert.fail('expected a refusal'), (error: any) => error);
     const config = `window.APIGEE_ENDPOINT='https://apis.ihg.com/'; window.APIGEE_APIKEY_VALUE='private-api-key'; window.IHG_Page={Data:{brand:'6c',language:'en',country:'us',locale:'en_US'}};`;
     // Every rebase refusal also carries the value-free channel facts (origin/path/route/fragment/key names).
@@ -179,11 +177,6 @@ test('2.7.1 composed runtime: both comparison-rejection paths carry the original
     assert.equal(second.code, 'document-changed');
     assert.deepEqual(second.diagnostic, addition);
     assert.equal(seen.at(-1)!.branch, 'capture-rebase');
-    for (const [error, suffix] of [[first, '-class-path-added-only-no-registered-not-established'], [second, '-class-path-added-only-no-registered-not-established']]) {
-        const step = 'ihg-catalog-destination-request-code-document-changed' + ihgRefusalSuffix(error);
-        assert.equal(step, 'ihg-catalog-destination-request-code-document-changed' + suffix);
-        assert.deepEqual(ihgErrorDisplay(step), ['Stage: catalog-destination-request', 'Step: ' + step]);
-    }
     // The same pair on a non-read method, and another provider's rejected pair, carry none.
     const probed = await open('ihg', 'ihg.search', results);
     probed.rewrite(resultsMoved, true);

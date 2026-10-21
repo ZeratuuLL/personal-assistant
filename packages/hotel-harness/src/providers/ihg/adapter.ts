@@ -1,31 +1,20 @@
-import type { HotelQuery,HotelResult,SearchCriteria } from '../../types.js';
-import { commandSignal,runWork,type ConnectorSeams } from '../connector-run.js';
+import { HotelError } from '../../errors.js';
+import type { HotelQuery } from '../../types.js';
 import type { HotelProviderAdapter } from '../provider.js';
-import { ihgAccount,ihgCapabilities,ihgMethods } from './account.js';
-import { IhgAccountDriver } from './connector-account.js';
-import { IhgAnchorStore } from './connector-anchor.js';
-import { searchIhgConnector } from './connector-search.js';
-import { ihgSessionEndedResult,validateIhgEvidence } from './normalize.js';
+import { ihgAccount } from './account.js';
+import { ihgLayers } from './layers.js';
 
-import { assertIhgQuerySupported,validateIhgOrdinarySearch } from './search.js';
-
-export async function searchIhg(query:HotelQuery,criteria:SearchCriteria&{signal?:AbortSignal;onHumanLogin?:(message:string)=>void;connector?:ConnectorSeams;invocation?:import('../../connector/recovery.js').InvocationAuth}={}):Promise<HotelResult> {
- validateIhgOrdinarySearch(query,criteria);
- query=structuredClone(query);criteria={...criteria,budgets:criteria.budgets?structuredClone(criteria.budgets):undefined};
- const {signal:external,onHumanLogin,connector,invocation,...search}=criteria;
- const {signal,dispose}=commandSignal(external);
- try{
-  return await runWork<HotelResult>({source:'ihg',profile:query.profile,action:'search',methods:ihgMethods,capabilities:ihgCapabilities,driver:directory=>new IhgAccountDriver({anchors:new IhgAnchorStore(directory)}),signal,onHumanLogin,seams:connector,invocation},
-   // Rotation: the proved account tab carries the search across operations (connector-search.ts).
-   (operation,parts)=>searchIhgConnector(operation,query,search,parts.reopen?{rotation:{driver:parts.driver as IhgAccountDriver,reopen:parts.reopen}}:{}),
-   // A signed-out final proof after an authenticated scan keeps the hotels priced in that session.
-   ihgSessionEndedResult);
- }finally{dispose();}
+function assertIhgQuerySupported(query: HotelQuery): void {
+ if(query.source!=='ihg')throw new HotelError('INVALID_INPUT');
+ if(query.occupancy.length!==1||query.occupancy.some(room=>room.adults<1||room.adults>3||room.childAges.length))throw new HotelError('OCCUPANCY_UNSUPPORTED');
+ if(query.currency!=='USD')throw new HotelError('CURRENCY_UNSUPPORTED');
 }
-
+/** IHG runs only the layered commands; the one-shot `search`/`compare` path is retired. */
+const retired = (): never => { throw new HotelError('LAYER_UNAVAILABLE'); };
 export const ihgProviderAdapter:HotelProviderAdapter={
  assertQuerySupported:assertIhgQuerySupported,
- search:(query,criteria,context)=>searchIhg(query,{...criteria,signal:context.signal,onHumanLogin:context.onHumanLogin,connector:context.connector,invocation:context.invocation}),
- validateEvidence: validateIhgEvidence,
+ search:async()=>retired(),
+ validateEvidence:retired,
  account:ihgAccount,
+ layers:ihgLayers,
 };

@@ -19,7 +19,7 @@ test('CLI debug logs preserve output and finish after diagnostics, including pat
         b.onLoad({filter: /.*/, namespace: 'fixture'}, () => ({contents: `
           import {HotelError} from ${JSON.stringify(path.join(src, 'errors.ts'))};
           export async function searchHotels() {
-            if (process.env.SYNTHETIC_FAILURE === '1') throw new HotelError('SITE_CHANGED', 'ihg-results-shape');
+            if (process.env.SYNTHETIC_FAILURE === '1') throw new HotelError('SITE_CHANGED', 'ihg-layer-results-cards');
             return {hotel: 'Harbor Test Hotel', price: 219};
           }
           export function hotelJSON(result) {return result;}
@@ -89,7 +89,7 @@ test('CLI debug logs preserve output and finish after diagnostics, including pat
       assert.equal(child.stdout, '');
       const lines = child.stderr.trimEnd().split('\n');
       assert.equal(lines.length, 2, child.stderr);
-      assert.match(lines[0]!, /^IHG SITE_CHANGED: .+ Stage: results-shape\.$/);
+      assert.match(lines[0]!, /^IHG SITE_CHANGED: .+ Stage: results-cards\.$/);
       assert.match(lines[1]!, /^Diagnostic: .+diagnostic\.json$/);
       const diagnostic = lines[1]!.slice('Diagnostic: '.length);
       assert.ok(diagnostic.startsWith(child.home + path.sep));
