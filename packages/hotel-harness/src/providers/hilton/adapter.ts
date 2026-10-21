@@ -13,6 +13,7 @@ import { hiltonAccount,hiltonMethods } from './account.js';
 import { HiltonAccountDriver } from './connector-account.js';
 import { hiltonCacheKey,readHiltonCache,writeHiltonCache } from './connector-cache.js';
 import { authenticatedHiltonResult,labelHiltonStop,searchHiltonConnector,type HiltonSearchDiagnostic } from './connector-search.js';
+import { hiltonLayers } from './layers.js';
 import { validateHiltonEvidence } from './normalize.js';
 import { assertHiltonQuerySupported } from './search.js';
 
@@ -56,4 +57,5 @@ export const hiltonProviderAdapter:HotelProviderAdapter={
  search:(query,criteria,context)=>searchHilton(query,{...criteria,signal:context.signal,refresh:context.refresh,onHumanLogin:context.onHumanLogin,connector:context.connector,invocation:context.invocation}),
  validateEvidence: validateHiltonEvidence,
  account:hiltonAccount,
+ layers:hiltonLayers,
 };
