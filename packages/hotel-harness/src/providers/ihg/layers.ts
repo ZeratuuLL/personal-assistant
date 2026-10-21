@@ -4,7 +4,7 @@ import {ConnectorError, randomHex} from '../../../../browser-extension/src/hotel
 import {inPage, type PageGuard, type PageKind} from '../../connector/page-budget.js';
 import {HotelError} from '../../errors.js';
 import {extractHotelInfo} from '../../layers/hotel-info.js';
-import type {HotelPageRead, LayerContext, LayerReader, SearchHotel, SearchPage} from '../../layers/reader.js';
+import type {HotelPageRead, LayerContext, LayerReader, Rate, RoomPageRead, RoomType, SearchHotel, SearchPage} from '../../layers/reader.js';
 import type {LayerQuery} from '../../layers/request.js';
 import {commandSignal, runWork} from '../connector-run.js';
 import type {ConnectorOperation} from '../connector-observation.js';
@@ -12,7 +12,7 @@ import {delay, tabReady} from '../connector-tab.js';
 import {ihgCapabilities} from './account.js';
 import {ihgAccountMethods, IhgAccountDriver} from './connector-account.js';
 import {IhgAnchorStore} from './connector-anchor.js';
-import {consumed, readConfiguration, resultsUrl, selectRootDestination} from './connector-catalog.js';
+import {consumed, readConfiguration, resultsUrl, roomUrl, selectRootDestination} from './connector-catalog.js';
 
 /** IHG's layered reads (plan step 3). Live samples (2026-10-21, Miami, 2 adults):
  * - the results page (`ihg.search`) and the rooms page (`ihg.rooms`) render their headers ("46 Hotels
@@ -101,20 +101,6 @@ async function hotelPage(op: ConnectorOperation, tab: Tab, url: string): Promise
     });
 }
 
-async function open(input: Parameters<LayerReader['open']>[0], context: LayerContext): Promise<HotelPageRead[]> {
-    const pages = await live(input.profile, context, async (op, tab) => {
-        const out: (IhgHotelInfo & {capturedAt: string; ref: IhgHotelRef})[] = [];
-        for (const hotel of input.hotels) { const ref = hotel.ref as IhgHotelRef; out.push({...await hotelPage(op, tab, ref.url), ref}); }
-        return out;
-    });
-    return Promise.all(pages.map(async (info): Promise<HotelPageRead> => {
-        const extracted = await extractHotelInfo({text: info.text, capturedAt: info.capturedAt});
-        return {status: 'read', ref: info.ref, ...info.address ? {address: info.address} : {}, amenities: info.amenities,
-            information: extracted.status === 'ok' ? {text: extracted.text} : {failure: extracted.status === 'failed' ? extracted.reason : 'the hotel page shows no text to read'},
-            rooms: info.rooms.map(name => ({name}))};
-    }));
-}
-
 const ihgStay = (query: LayerQuery) => ({destination: query.destination, checkIn: query.checkIn, checkOut: query.checkOut, adults: query.adults, currency: 'USD' as const, payments: query.payments});
 const cardList = '[data-testid="hotelCardListSID"]';
 const attribute = (row: Row, name: string) => row.attributes?.find(a => a.name === name)?.value;
@@ -164,4 +150,146 @@ async function search(input: Parameters<LayerReader['search']>[0], context: Laye
     });
 }
 
-export const ihgLayers: Partial<LayerReader> = {search, open};
+/** The rooms page (`select-roomrate`) of one hotel for the query's stay. It lists the room types in the
+ * selected payment mode; Money is the page's default. The landing must name the hotel and keep the
+ * requested stay keys before anything is kept. */
+const roomName = '[data-testid="roomNameTestId"]';
+const roomRows = (selector: string) => content(`[data-testid="roomRateContainer"] :is(${selector})`);
+async function roomsPage(op: ConnectorOperation, tab: Tab, query: LayerQuery, ref: IhgHotelRef, hotel: string): Promise<DocumentHandle> {
+    return page(op, 'rooms', async (op, guard) => {
+        const destination = new URL(ref.url).searchParams.get('qDest') ?? query.destination, href = roomUrl(destination, ihgStay(query), ref.code);
+        const document = await tab.open(op, href, 'ihg.rooms');
+        await until(op, guard, async () => (await op.call('dom.read', {document, selector: roomRows(`${roomName}, [data-testid="roomsCount"]`), fields: ['count']})).total > 1);
+        const name = (await read(op, document, content('[data-testid="hotelDetailsInfoHotelName"]'), 200))[0], state = await op.call('tab.state', {tab: tab.handle});
+        const shown = new URL(state.href ?? 'https://www.ihg.com/').searchParams, wanted = new URL(href).searchParams;
+        if (!name || clean(name).toLowerCase() !== hotel.toLowerCase() || ['qSlH', 'qCiD', 'qCiMy', 'qCoD', 'qCoMy', 'qAdlt', 'qRms', 'qChld'].some(key => shown.get(key) !== wanted.get(key)))
+            throw new HotelError('SITE_CHANGED', 'ihg-layer-rooms-stay-unverified');
+        guard.usable();
+        return document;
+    });
+}
+/** Room names in document order with their labelled attributes (e.g. "405 sqft"; bare icon counts left
+ * out). Each card repeats its title and attributes in a hidden block before the name: that block ends the
+ * previous room. */
+export function ihgRoomIndex(rows: Row[]): RoomType[] {
+    const rooms: RoomType[] = [];
+    let current: RoomType | undefined;
+    for (const row of rows) {
+        const id = attribute(row, 'data-testid'), text = clean(row);
+        if (id === 'hotelTitleSID') current = undefined;
+        else if (id === 'roomNameTestId') rooms.push(current = {name: text});
+        else if (current && /[a-z]/i.test(text)) current.description = [current.description, text].filter(Boolean).join(', ');
+    }
+    return rooms;
+}
+const indexRows = (op: ConnectorOperation, document: DocumentHandle) => op.call('dom.read', {document, selector: roomRows(`${roomName}, [data-testid="hotelTitleSID"], [data-testid="amenityTextID"]`), fields: ['text', 'attributes'], attributeNames: ['data-testid'], limit: 200, maxTextPerRow: 200}).then(r => r.rows);
+
+/** Level 2: per hotel, its own page (address, amenities, policies, the extractor's text) and its rooms
+ * page for the query's stay (the room-type index; no prices). */
+async function open(input: Parameters<LayerReader['open']>[0], context: LayerContext): Promise<HotelPageRead[]> {
+    const pages = await live(input.profile, context, async (op, tab) => {
+        const out: (IhgHotelInfo & {capturedAt: string; ref: IhgHotelRef; index: RoomType[]})[] = [];
+        for (const hotel of input.hotels) {
+            const ref = hotel.ref as IhgHotelRef, info = await hotelPage(op, tab, ref.url);
+            const document = await roomsPage(op, tab, input.query, ref, hotel.name);
+            out.push({...info, ref, index: ihgRoomIndex(await indexRows(op, document))});
+        }
+        return out;
+    });
+    return Promise.all(pages.map(async (info): Promise<HotelPageRead> => {
+        const extracted = await extractHotelInfo({text: info.text, capturedAt: info.capturedAt});
+        return {status: 'read', ref: info.ref, ...info.address ? {address: info.address} : {}, amenities: info.amenities,
+            information: extracted.status === 'ok' ? {text: extracted.text} : {failure: extracted.status === 'failed' ? extracted.reason : 'the hotel page shows no text to read'},
+            rooms: info.index};
+    }));
+}
+
+/** Cash rate cards after "View prices", in document order under each room name. */
+export function ihgCashRates(rows: Row[]): Map<string, Rate[]> {
+    const rooms = new Map<string, Rate[]>();
+    let room: Rate[] | undefined, rate: Partial<Rate> & {price?: string; fees?: string; unit?: string; member?: boolean; breakfast?: boolean; policies?: string[]} | undefined;
+    const close = () => {
+        if (room && rate?.label && rate.price) room.push({label: rate.label, ...rate.member ? {qualifier: 'Member'} : {}, amount: {amount: rate.price, unit: rate.unit ?? 'as listed', taxes: `includes taxes and fees${rate.fees ? ` (${rate.fees})` : ''}`, label: 'as listed'},
+            ...rate.policies?.length ? {cancellation: rate.policies.join('; ')} : {}, payment: ['cash', ...rate.breakfast ? ['includes breakfast'] : []].join('; ')});
+        rate = undefined;
+    };
+    for (const row of rows) {
+        const id = attribute(row, 'data-testid'), text = clean(row);
+        if (id === 'roomNameTestId') { close(); if (row.visible !== false) rooms.set(text, room = []); else room = undefined; }
+        else if (id === 'rateCard') { close(); rate = {member: /IHG One Rewards Discount/.test(text), breakfast: /Includes breakfast/i.test(text), policies: []}; }
+        else if (!rate) continue;
+        else if (id === 'rateNameOrPolicy') rate.label = text;
+        else if (id === 'priceSID') rate.price = text;
+        else if (id === 'transparent-fees-message') rate.fees = text;
+        else if (id === 'guest-count-info') rate.unit = text;
+        else if (['refundable', 'non-refundable', 'no-prepayment'].includes(id ?? '') || id === 'appRatePolicies' && !rate.policies!.length) rate.policies!.push(text);
+    }
+    close();
+    return rooms;
+}
+/** Reward Night options in Points mode, under each room name: points only and points + cash. */
+export function ihgPointsRates(rows: Row[], payments: string[]): Map<string, Rate[]> {
+    const rooms = new Map<string, Rate[]>();
+    let room: Rate[] | undefined, label = 'Reward Nights', taxes: string | undefined;
+    for (const row of rows) {
+        const id = attribute(row, 'data-testid'), text = clean(row);
+        if (id === 'roomNameTestId') { room = row.visible !== false ? [] : undefined; if (room) rooms.set(text, room); }
+        else if (id === 'rewardNightRateName') label = text;
+        else if (id === 'tax-info') { taxes = text.replace(/^\*/, ''); for (const rate of room ?? []) rate.amount.taxes ??= taxes; }
+        else if (id === 'final_value' && room) {
+            const value = text.replace(/\*$/, ''), mixed = /\+/.test(value);
+            if (!payments.includes(mixed ? 'cash_points' : 'points')) continue;
+            room.push({label, qualifier: value, amount: {amount: value, unit: 'per night (average)', label: 'cash taxes/fees unverified'}, payment: mixed ? 'points + cash' : 'points'});
+        }
+    }
+    return rooms;
+}
+
+/** Level 3: per hotel one rooms page; the named rooms' cash rates ("View prices"), then, when points are
+ * requested, the page's Points mode (Reward Nights, points only and points + cash) as its own step. */
+async function rooms(input: Parameters<LayerReader['rooms']>[0], context: LayerContext): Promise<RoomPageRead[]> {
+    const byHotel = new Map<string, number[]>();
+    input.rooms.forEach((pair, i) => byHotel.set(pair.hotel.hotel, [...byHotel.get(pair.hotel.hotel) ?? [], i]));
+    const out: RoomPageRead[] = [];
+    await live(input.profile, context, async (op, tab) => {
+        for (const indexes of byHotel.values()) {
+            const hotel = input.rooms[indexes[0]!]!.hotel, ref = hotel.ref as IhgHotelRef, wanted = indexes.map(i => input.rooms[i]!.room.name);
+            const document = await roomsPage(op, tab, input.query, ref, hotel.hotel);
+            const listed = ihgRoomIndex(await indexRows(op, document));
+            const cash = !input.payments.includes('cash') ? new Map<string, Rate[]>() : await page(op, 'pricing', async (op, guard) => {
+                const buttons = (await op.call('dom.read', {document, selector: roomRows(`${roomName}, [data-testid="show-and-hide-price"] button`), fields: ['text', 'attributes', 'node'], attributeNames: ['data-testid'], limit: 200, maxTextPerRow: 200})).rows;
+                let current: string | undefined;
+                for (const row of buttons) {
+                    if (attribute(row, 'data-testid') === 'roomNameTestId') { if (row.visible !== false) current = clean(row); continue; }
+                    if (current && wanted.includes(current) && row.node) { await op.call('dom.click', {document, node: row.node, actionId: randomHex()}); current = undefined; }
+                }
+                await until(op, guard, async () => (await op.call('dom.read', {document, selector: roomRows('[data-testid="rateCard"]'), fields: ['count']})).total > 0);
+                await guard.pause(1500, delay, op.signal);
+                const rates = ihgCashRates(await op.call('dom.read', {document, selector: roomRows(`${roomName}, [data-testid="rateCard"], [data-testid="rateCard"] [data-testid]`), fields: ['text', 'attributes'], attributeNames: ['data-testid'], limit: 200, maxTextPerRow: 300}).then(r => r.rows));
+                guard.usable();
+                return rates;
+            });
+            const points = !input.payments.some(kind => kind !== 'cash') ? new Map<string, Rate[]>() : await page(op, 'pricing', async (op, guard) => {
+                const mode = (await op.call('dom.read', {document, selector: roomRows('[data-testid="btnPoints"]'), fields: ['node'], limit: 1})).rows[0]?.node;
+                if (!mode) throw new HotelError('SITE_CHANGED', 'ihg-layer-points-mode');
+                await op.call('dom.click', {document, node: mode, actionId: randomHex()});
+                await until(op, guard, async () => (await op.call('dom.read', {document, selector: roomRows('[data-testid="rewardNightsContainer"], [data-testid="roomsCount"]'), fields: ['count']})).total > 1);
+                await guard.pause(1000, delay, op.signal);
+                const rates = ihgPointsRates(await op.call('dom.read', {document, selector: roomRows(`${roomName}, [data-testid="rewardNightRateName"], [data-testid="final_value"], [data-testid="tax-info"]`), fields: ['text', 'attributes'], attributeNames: ['data-testid'], limit: 200, maxTextPerRow: 300}).then(r => r.rows), input.payments);
+                guard.usable();
+                return rates;
+            });
+            for (const i of indexes) {
+                const name = input.rooms[i]!.room.name, room = listed.find(item => item.name === name);
+                if (!room) { out[i] = {status: 'no longer listed', listed: listed.map(item => item.name)}; continue; }
+                const rates = [...cash.get(name) ?? [], ...points.get(name) ?? []];
+                const from = rates.find(rate => rate.payment?.startsWith('cash'));
+                out[i] = {status: 'read', summary: `${rates.length} rate${rates.length === 1 ? '' : 's'} listed${from ? `; from ${from.amount.amount} ${from.amount.unit}` : ''}.`, ...room.description ? {description: room.description} : {}, features: [], rates,
+                    verified: input.rooms[i]!.verify.map(() => 'IHG shows each rate\'s terms on its card; there is no deeper read for it on this page.')};
+            }
+        }
+    });
+    return out;
+}
+
+export const ihgLayers: Partial<LayerReader> = {search, open, rooms};
