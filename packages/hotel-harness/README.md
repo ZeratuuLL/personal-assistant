@@ -67,8 +67,8 @@ The common seam lives in `src/layers/`:
 - `render.ts` prints each level for an agent reader, with `Next:` and `Retry:`
   command lines; ordinary JSON omits providers' private records (`ref`).
 - `hotel-info.ts` is the internal hotel-information reader that `open` runs on each
-  read hotel page's text through the locally signed-in Claude Code or Codex CLI.
-  It is not a command.
+  read hotel page's text through the locally signed-in Claude Code CLI, as a
+  text-only prompt with no tools, MCP servers or customizations. It is not a command.
 
 Amounts are printed exactly as the page shows them, each with one label
 (`complete total verified`, `stay amount verified; additional fees unverified`,

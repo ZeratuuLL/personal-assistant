@@ -12,12 +12,15 @@ export type HotelInfoResult =
 export type HotelInfoOptions = {
   question?: string;
   method?: HotelInfoMethod;
-  cli?: 'claude' | 'codex';
   env?: NodeJS.ProcessEnv;
 };
 
 export const defaultHotelInfoQuestion = 'What are the parking options and fees, and which amenities does this hotel offer (breakfast, pool, gym, pets, resort fee)?';
-export const hotelInfoCli: 'claude' | 'codex' = 'claude';
+
+// The page text is untrusted, so the prompt runs as text only: no tools, no MCP servers, and no
+// CLAUDE.md, skills, plugins or hooks. The CLI keeps its existing sign-in (not the API-key-only --bare).
+export const hotelInfoClaudeArgs = ['-p', '--model', 'sonnet', '--output-format', 'text', '--no-session-persistence',
+  '--tools', '', '--strict-mcp-config', '--safe-mode'];
 
 export async function extractHotelInfo(source: HotelInfoSource, options: HotelInfoOptions = {}): Promise<HotelInfoResult> {
   if (!source.text?.trim()) return {status: 'unknown'};
@@ -25,7 +28,7 @@ export async function extractHotelInfo(source: HotelInfoSource, options: HotelIn
     switch (options.method ?? 'cli-prompt') {
       case 'cli-prompt': {
         const prompt = `${options.question ?? defaultHotelInfoQuestion}\nAnswer only from the page text below; say what the page does not state.\n\n${source.text}`;
-        return {status: 'ok', text: await runCli(options.cli ?? hotelInfoCli, prompt, options.env), capturedAt: source.capturedAt};
+        return {status: 'ok', text: await runClaude(prompt, options.env), capturedAt: source.capturedAt};
       }
     }
   } catch (error) {
@@ -33,22 +36,18 @@ export async function extractHotelInfo(source: HotelInfoSource, options: HotelIn
   }
 }
 
-async function runCli(cli: 'claude' | 'codex', prompt: string, env?: NodeJS.ProcessEnv): Promise<string> {
-  // Both CLIs print only their answer on stdout. Codex needs a model its ChatGPT sign-in supports.
-  const args = cli === 'claude'
-    ? ['-p', '--output-format', 'text', '--no-session-persistence']
-    : ['exec', '--ephemeral', '--skip-git-repo-check', '--model', 'gpt-5.6-sol', '-'];
+async function runClaude(prompt: string, env?: NodeJS.ProcessEnv): Promise<string> {
   const stdout = await new Promise<string>((resolve, reject) => {
-    const child = spawn(cli, args, {env: env ?? process.env, stdio: ['pipe', 'pipe', 'pipe']});
+    const child = spawn('claude', hotelInfoClaudeArgs, {env: env ?? process.env, stdio: ['pipe', 'pipe', 'pipe']});
     let out = '', err = '';
     child.stdout.on('data', chunk => { out += chunk; });
     child.stderr.on('data', chunk => { err += chunk; });
     child.on('error', reject);
-    child.on('close', code => code === 0 ? resolve(out) : reject(new Error(`${cli} exited ${code}: ${err.trim().slice(-300)}`)));
+    child.on('close', code => code === 0 ? resolve(out) : reject(new Error(`claude exited ${code}: ${err.trim().slice(-300)}`)));
     child.stdin.on('error', () => {});
     child.stdin.end(prompt);
   });
   const text = stdout.trim();
-  if (!text) throw new Error(`${cli} returned no text`);
+  if (!text) throw new Error('claude returned no text');
   return text;
 }
