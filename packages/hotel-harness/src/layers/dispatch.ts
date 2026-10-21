@@ -1,0 +1,80 @@
+import { validatedAccountStep } from '../comparison.js';
+import { withConnectorStep } from '../connector/diagnostics.js';
+import { InvocationAuth } from '../connector/recovery.js';
+import { HotelError } from '../errors.js';
+import { hotelProvider } from '../providers/index.js';
+import { Sessions } from '../session.js';
+import { hotelSourceCatalog,type HotelSource } from '../sources.js';
+import { LayerCache,layerCacheFile } from './cache.js';
+import { hotelLabels,LayerError,normalName,rateLabels,resolve,roomLabels } from './names.js';
+import type { HotelPage,LayerContext,LayerReader,PointsBalance,RoomPage,SearchPage } from './reader.js';
+import { commandLine,providerPayments,type LayerArgs,type LayerQuery,type LayerRequest,type LayerTarget } from './request.js';
+
+export interface Part {query?:LayerQuery;observedAt:string;cached:boolean;result:SearchPage|HotelPage[]|RoomPage[]|PointsBalance}
+export interface Section extends LayerTarget {parts:Part[];failure?:{code:string;message:string;step?:string};notRun:LayerQuery[]}
+/** One live read of one provider; `request` (absent for `points`) is its cache key. */
+interface Call {query?:LayerQuery;request?:LayerRequest;read:(context:LayerContext)=>Promise<Part['result']>}
+export interface LayerOptions {sessions?:Sessions;readers?:(source:HotelSource)=>Partial<LayerReader>|undefined;context?:Omit<LayerContext,'invocation'>;now?:()=>number}
+
+/** Only complete results are saved: every selection read (and, at level 2, its information extracted). */
+const complete=(command:LayerArgs['command'],result:Part['result'])=>command==='search'?(result as SearchPage).hotels.every(hotel=>hotel.price!=='not read'):command==='open'?(result as HotelPage[]).every(page=>page.status==='read'&&'text' in page.information):(result as RoomPage[]).every(page=>page.status!=='not read');
+
+/** Every name of the command resolves against saved results before any provider loads a page. */
+function plan(args:LayerArgs,target:LayerTarget,reader:Partial<LayerReader>|undefined,cache:LayerCache):Call[] {
+ const {source,profile}=target,label=hotelSourceCatalog[source].label;
+ if(!reader?.[args.command])throw new HotelError('LAYER_UNAVAILABLE');
+ if(args.command==='points')return [{read:context=>reader.points!({profile},context)}];
+ const base=(query:LayerQuery)=>{const payments=providerPayments(source,query);if(!payments.length)throw new HotelError('PAYMENT_UNSUPPORTED');return {source,profile,query,payments};};
+ if(args.command==='search')return args.queries.map(query=>{const input=base(query);return {query,request:{command:'search',...input},read:context=>reader.search!(input,context)};});
+ const query=args.queries[0]!,input=base(query),key=JSON.stringify([query,input.payments]);
+ const sameQuery=(request:LayerRequest)=>JSON.stringify([request.query,request.payments])===key;
+ if(args.command==='open'){
+  const parent=cache.get({command:'search',...input});
+  if(!parent)throw new LayerError('SEARCH_FIRST',`Run: ${commandLine('search',[target],{query})}`);
+  const hotels=(parent.result as SearchPage).hotels,printed=hotelLabels(hotels);
+  const chosen=args.hotels!.filter(entry=>entry.source===source).map(entry=>resolve(hotels,printed,entry.hotel,'UNKNOWN_HOTEL',`the saved ${label} search for this query`));
+  return [{query,request:{command:'open',...input,hotels:chosen.map(hotel=>hotel.label)},read:async context=>(await reader.open!({...input,hotels:chosen.map(hotel=>hotel.item)},context)).map((page,i)=>({...page,hotel:chosen[i]!.label}))}];
+ }
+ const pairs=args.rooms!.filter(entry=>entry.source===source).map(entry=>{
+  const opened=cache.find(request=>request.command==='open'&&sameQuery(request)&&request.hotels!.some(hotel=>normalName(hotel)===normalName(entry.hotel)));
+  if(!opened)throw new LayerError('OPEN_FIRST',`Run: ${commandLine('open',[target],{query,hotels:[{source,hotel:entry.hotel}]})}`);
+  // Saved open results are complete: every hotel page in them was read.
+  const hotel=(opened.result as HotelPage[]).find(page=>normalName(page.hotel)===normalName(entry.hotel)) as HotelPage&{status:'read'};
+  const room=resolve(hotel.rooms,roomLabels(hotel.rooms),entry.room,'UNKNOWN_ROOM',`the saved ${label} room types of ${hotel.hotel}`);
+  if(!entry.verify)return {hotel,room,verify:[]};
+  const sameRoom=(page:{hotel:string;room:string})=>page.hotel===hotel.hotel&&page.room===room.label;
+  const seen=cache.find(request=>request.command==='rooms'&&sameQuery(request)&&request.rooms!.some(sameRoom));
+  if(!seen)throw new LayerError('ROOMS_FIRST',`Run: ${commandLine('rooms',[target],{query,rooms:[{source,hotel:hotel.hotel,room:room.label}]})}`);
+  const page=(seen.result as RoomPage[]).find(sameRoom)!,rates=page.status==='read'?page.rates:[];
+  return {hotel,room,verify:entry.verify.map(wanted=>resolve(rates,rateLabels(rates),wanted,'UNKNOWN_RATE',`the saved ${label} rates of ${hotel.hotel} | ${room.label}`))};
+ });
+ return [{query,request:{command:'rooms',...input,rooms:pairs.map(pair=>({hotel:pair.hotel.hotel,room:pair.room.label,verify:pair.verify.map(rate=>rate.label)}))},
+  read:async context=>(await reader.rooms!({...input,rooms:pairs.map(pair=>({hotel:pair.hotel,room:pair.room.item,verify:pair.verify.map(rate=>rate.item)}))},context)).map((page,i)=>({...page,hotel:pairs[i]!.hotel.hotel,room:pairs[i]!.room.label,verify:pairs[i]!.verify.map(rate=>rate.label)}))}];
+}
+const failure=(error:unknown)=>{const safe=withConnectorStep(error instanceof HotelError?error:new HotelError('BROWSER_ERROR'));return {code:safe.code,message:safe.message,step:validatedAccountStep(safe.step)};};
+
+/** Plan §1.5: one request per named provider, all providers in parallel, each provider's calls in
+ * order. A cache hit loads nothing; a live result is saved only once its read (final proof and
+ * cleanup included) resolved complete. A provider's failure stays in its own section. */
+export async function runLayer(args:LayerArgs,options:LayerOptions={}):Promise<Section[]> {
+ const sessions=options.sessions??new Sessions(),now=options.now??Date.now,readers=options.readers??(source=>hotelProvider(source).layers);
+ const planned=args.targets.map(target=>{
+  const cache=new LayerCache(layerCacheFile(sessions,target.source,target.profile),now);
+  try{return {target,cache,calls:plan(args,target,readers(target.source),cache)};}catch(error){return {target,cache,calls:[] as Call[],failed:failure(error)};}
+ });
+ return Promise.all(planned.map(async ({target,cache,calls,failed}):Promise<Section>=>{
+  const section:Section={...target,parts:[],failure:failed,notRun:[]};
+  const context={...options.context,invocation:new InvocationAuth()};
+  for(const [index,call] of calls.entries()){
+   const saved=call.request&&!args.refresh?cache.get(call.request):undefined;
+   if(saved){section.parts.push({query:call.query,observedAt:saved.observedAt,cached:true,result:saved.result as Part['result']});continue;}
+   const observedAt=new Date(now()).toISOString();
+   try{
+    const result=await call.read(context);
+    if(call.request&&complete(args.command,result))cache.put({request:call.request,observedAt,result});
+    section.parts.push({query:call.query,observedAt,cached:false,result});
+   }catch(error){section.failure=failure(error);section.notRun=calls.slice(index+1).flatMap(next=>next.query?[next.query]:[]);break;}
+  }
+  return section;
+ }));
+}

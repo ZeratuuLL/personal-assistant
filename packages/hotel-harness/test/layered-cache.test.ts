@@ -1,0 +1,68 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { test } from 'node:test';
+import { HotelError } from '../src/errors.js';
+import { layerCacheFile } from '../src/layers/cache.js';
+import { card,hotelPage,layerFixture,layerQuery } from './fixtures/layers.js';
+
+const live=(sections:Awaited<ReturnType<ReturnType<typeof layerFixture>['search']>>)=>sections[0]!.parts.map(part=>part.cached);
+
+test('an identical request is answered from the cache; another list, payment or verify is a miss',async t=>{
+ const f=layerFixture(t);
+ assert.deepEqual(live(await f.search()),[false]);
+ assert.deepEqual(live(await f.search()),[true]);
+ assert.deepEqual(live(await f.search({queries:[{...layerQuery,payments:['cash']}]})),[false]);
+ assert.deepEqual(live(await f.search({refresh:true})),[false]);
+ assert.deepEqual(live(await f.open(['Alpha'])),[false]);
+ assert.deepEqual(live(await f.open(['alpha'])),[true],'names are normalized in the key');
+ assert.deepEqual(live(await f.open(['Alpha','Beta'])),[false]);
+ assert.deepEqual(live(await f.open(['Beta','Alpha'])),[false]);
+ assert.deepEqual(live(await f.rooms([{hotel:'Alpha',room:'King'}])),[false]);
+ assert.deepEqual(live(await f.rooms([{hotel:'Alpha',room:'King'}])),[true]);
+ assert.deepEqual(live(await f.rooms([{hotel:'Alpha',room:'King',verify:['Flexible']}])),[false]);
+ assert.deepEqual(f.calls.map(call=>call.command),['search','search','search','open','open','open','rooms','rooms']);
+ const saved=JSON.parse(fs.readFileSync(layerCacheFile(f.sessions,'ihg','synthetic'),'utf8'));
+ assert.equal(fs.statSync(layerCacheFile(f.sessions,'ihg','synthetic')).mode&0o777,0o600);
+ assert.ok(saved.entries.some((entry:any)=>entry.result.hotels?.[0]?.ref),'private records stay in the cache for the next level');
+});
+
+test('the 60 minutes run from the oldest observation and a read never renews them',async t=>{
+ const f=layerFixture(t);
+ f.pages.readMinutes=10;await f.search();f.pages.readMinutes=0;
+ f.advance(40);assert.deepEqual(live(await f.search()),[true]);
+ f.advance(9);assert.deepEqual(live(await f.search()),[true],'59 minutes after the read began');
+ f.advance(2);assert.deepEqual(live(await f.search()),[false],'61 minutes after the read began, 51 after it ended');
+});
+
+test('nothing is written before the read (final proof and cleanup included) resolves, and a failed read writes nothing',async t=>{
+ const f=layerFixture(t),file=layerCacheFile(f.sessions,'ihg','synthetic');
+ await f.search();
+ f.pages.fail=new HotelError('SIGNED_OUT');
+ assert.equal((await f.open(['Alpha']))[0]!.failure?.code,'SIGNED_OUT');
+ f.pages.fail=undefined;
+ const original=f.pages.open;
+ f.pages.open=hotels=>{assert.equal(fs.readFileSync(file,'utf8').includes('"command":"open"'),false);return original(hotels);};
+ assert.deepEqual(live(await f.open(['Alpha'])),[false]);
+ assert.deepEqual(live(await f.open(['Alpha'])),[true]);
+});
+
+test('an incomplete result is shown but not cached',async t=>{
+ const f=layerFixture(t);
+ f.pages.search={hotels:[card('Alpha'),{...card('Beta'),price:'not read'}],coverage:'1 of 2 cards read.'};
+ await f.search();assert.deepEqual(live(await f.search()),[false]);
+ f.pages.search={hotels:[card('Alpha'),{...card('Beta'),price:'no price shown'}],coverage:'2 of 2 cards read.'};
+ await f.search();assert.deepEqual(live(await f.search()),[true]);
+ f.pages.open=()=>[hotelPage(['King']),{status:'not read',reason:'page timeout'}];
+ await f.open(['Alpha','Beta']);assert.deepEqual(live(await f.open(['Alpha','Beta'])),[false]);
+ f.pages.open=()=>[{...hotelPage(['King']),information:{failure:'CLI run failed'}}];
+ await f.open(['Alpha']);assert.deepEqual(live(await f.open(['Alpha'])),[false]);
+ f.pages.open=()=>[hotelPage(['King'])];await f.open(['Alpha']);
+ f.pages.rooms=()=>[{status:'not read',reason:'session ended'}];
+ await f.rooms([{hotel:'Alpha',room:'King'}]);assert.deepEqual(live(await f.rooms([{hotel:'Alpha',room:'King'}])),[false]);
+});
+
+test('each provider has its own section; an unimplemented provider fails loudly without stopping the others',async t=>{
+ const f=layerFixture(t);
+ const sections=await f.run({command:'search',targets:[{source:'hilton',profile:'synthetic'},{source:'ihg',profile:'synthetic'}]});
+ assert.deepEqual(sections.map(section=>[section.source,section.failure?.code,section.parts.length]),[['hilton','LAYER_UNAVAILABLE',0],['ihg',undefined,1]]);
+});

@@ -3,6 +3,7 @@ import type { ConnectorSeams } from './connector-run.js';
 import type { HotelCapabilities, HotelSource } from '../sources.js';
 import type { HotelPriceEvidence, HotelQuery, HotelResult, SearchCriteria } from '../types.js';
 import type { InvocationAuth } from '../connector/recovery.js';
+import type { LayerReader } from '../layers/reader.js';
 export interface AccountOptions {
     sessions?: Sessions;
     onHumanLogin?: (message: string) => void;
@@ -26,5 +27,7 @@ export interface HotelProvider {
     account: {
         connect(profile: string, action: 'check' | 'login', options: AccountOptions): Promise<string>;
     };
+    /** The layered `search`/`open`/`rooms`/`points` reads this provider implements (`layers/reader.ts`). */
+    layers?: Partial<LayerReader>;
 }
 export type HotelProviderAdapter = Omit<HotelProvider, 'source' | 'label' | 'capabilities'>;

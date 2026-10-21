@@ -16,6 +16,9 @@ import { marriottErrorDisplay } from './providers/marriott/errors.js';
 import { marriottTraceLines,marriottTraceRecords } from './providers/marriott/search-trace.js';
 import { boundedInteger,comparisonTargets,expandStays,parseMaxDistance,parseOccupancy,parsePayments,validateCriteria } from './request.js';
 import { hotelJSON,renderHotels,searchHotels } from './search.js';
+import { runLayer } from './layers/dispatch.js';
+import { layerJSON,renderLayer } from './layers/render.js';
+import { layerArgs } from './layers/request.js';
 import { HotelError,Sessions,validate } from './session.js';
 import { hotelSourceCatalog,isHotelSource,type HotelSource } from './sources.js';
 import type { SearchCriteria } from './types.js';
@@ -31,12 +34,13 @@ async function main(): Promise<void> {
     currency:{type:'string'},payments:{type:'string'},'max-distance':{type:'string'},'distance-unit':{type:'string'},'cash-min':{type:'string'},'cash-max':{type:'string'},'points-min':{type:'string'},'points-max':{type:'string'},'points-program':{type:'string'},'arrival-from':{type:'string'},'arrival-through':{type:'string'},nights:{type:'string'},'weekdays-only':{type:'boolean'},
     destination: {type:'string'}, 'check-in':{type:'string'}, 'check-out':{type:'string'}, adults:{type:'string'}, name:{type:'string'}, brand:{type:'string'}, limit:{type:'string'}, 'room-limit':{type:'string'}, refresh:{type:'boolean'}, json:{type:'boolean'}, 'all-rates':{type:'boolean'},
     source: {type: 'string',multiple:true}, profile: {type: 'string',multiple:true}, help: {type: 'boolean'}, 'verify-access':{type:'boolean'}, debug:{type:'boolean'}, 'debug-dir':{type:'string'},
+    query:{type:'string'},hotels:{type:'string'},rooms:{type:'string'},
   }});
   const values={...parsed,source:parsed.source?.[0],profile:parsed.profile?.[0]};
   if(isHotelSource(values.source))selectedSource=values.source;
   debugDir=values['debug-dir'];
   if (values.help || !positionals.length) {
-    console.log('hotel sources | profiles --source SOURCE | profile add --source SOURCE --profile NAME\nConnection: browser setup --profile NAME (one Hotels extension connection for the Hilton, IHG and Marriott profiles named NAME)\nAccount: auth login|check|status|enroll|migrate --source SOURCE --profile NAME\nSearch: search --source SOURCE --profile NAME --destination PLACE --check-in YYYY-MM-DD --check-out YYYY-MM-DD [--adults 1] [--payments cash,points] [--max-distance NUMBER --distance-unit mi|km] [--all-rates] [--room-limit N (room types with --all-rates; implies it)] [--json] [--debug [--debug-dir DIR]]\nCompare: compare --source ihg --source hilton --source marriott --profile NAME with the same search options. Distance applies independently to all targets.\nSources: ihg, hilton, marriott. One room, 1–3 adults, no children. Ordinary Chrome only. Every live call uses the current saved session, at most one Keychain password attempt on positive signed-out evidence, then one bounded human sign-in when needed. There is no hold or automatic retry.\nPrices retain observed fees and cancellation terms; unverified charges and incomplete coverage are labelled. No booking is performed.');
+    console.log('hotel sources | profiles --source SOURCE | profile add --source SOURCE --profile NAME\nConnection: browser setup --profile NAME (one Hotels extension connection for the Hilton, IHG and Marriott profiles named NAME)\nAccount: auth login|check|status|enroll|migrate --source SOURCE --profile NAME\nSearch: search --source SOURCE --profile NAME --destination PLACE --check-in YYYY-MM-DD --check-out YYYY-MM-DD [--adults 1] [--payments cash,points] [--max-distance NUMBER --distance-unit mi|km] [--all-rates] [--room-limit N (room types with --all-rates; implies it)] [--json] [--debug [--debug-dir DIR]]\nLayered (in development; --source/--profile repeated per provider): layered search --destination PLACE --check-in YYYY-MM-DD --check-out YYYY-MM-DD --adults N | layered open --query JSON --hotels JSON | layered rooms --query JSON --rooms JSON | layered points.\nCompare: compare --source ihg --source hilton --source marriott --profile NAME with the same search options. Distance applies independently to all targets.\nSources: ihg, hilton, marriott. One room, 1–3 adults, no children. Ordinary Chrome only. Every live call uses the current saved session, at most one Keychain password attempt on positive signed-out evidence, then one bounded human sign-in when needed. There is no hold or automatic retry.\nPrices retain observed fees and cancellation terms; unverified charges and incomplete coverage are labelled. No booking is performed.');
     return;
   }
   const sessions = new Sessions();
@@ -45,6 +49,16 @@ async function main(): Promise<void> {
   }
   if (positionals.join(' ') === 'profiles') {
     console.log(JSON.stringify(sessions.list(values.source ?? ''))); return;
+  }
+  if(positionals[0]==='layered'){
+    const command=positionals.slice(1).join(' '),args=layerArgs(command,parsed);
+    if(values.debug)startDebug({dir:values['debug-dir']??defaultDebugDir(),sources:parsed.source??[],command});
+    else if(values['debug-dir']!==undefined)throw new HotelError('INVALID_INPUT');
+    const sections=await runLayer(args);
+    console.log(values.json?JSON.stringify(layerJSON(args.command,sections),null,2):renderLayer(args.command,sections));
+    if(sections.every(section=>!section.parts.length))process.exitCode=1;
+    endDebug();
+    return;
   }
   const searchCommand=positionals.join(' ');
   if(searchCommand==='search'||searchCommand==='compare'){
