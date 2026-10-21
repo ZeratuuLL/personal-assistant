@@ -10,8 +10,7 @@ import {ConnectorError} from '../src/connector/client.js';
 import type {CredentialRecovery} from '../src/connector/recovery.js';
 import {HotelError} from '../src/errors.js';
 import {hiltonLayers} from '../src/providers/hilton/layers.js';
-import {searchIhg} from '../src/providers/ihg/adapter.js';
-import {renderHotels} from '../src/search.js';
+import {ihgLayers} from '../src/providers/ihg/layers.js';
 import {marriottLayers} from '../src/providers/marriott/layers.js';
 import {runWork, type ConnectorSeams} from '../src/providers/connector-run.js';
 import type {HotelQuery} from '../src/types.js';
@@ -23,7 +22,6 @@ import {consumer, directHref, expandable, fastTiming, marriottEngineFixture, mem
 import {observedRoomRows} from './marriott-room-rows.fixture.js';
 
 const noGate = () => undefined;
-const ihgQuery: HotelQuery = {source: 'ihg', profile: 'personal', destination: 'Miami', checkIn: '2026-11-23', checkOut: '2026-11-25', occupancy: [{adults: 2, childAges: []}], currency: 'USD', payments: ['cash']};
 const marriottLayer = {profile: 'personal', query: {destination: 'Miami, FL, USA', checkIn: '2026-11-23', checkOut: '2026-11-26', adults: 2, currency: 'USD', payments: ['cash' as const]}, payments: ['cash' as const]};
 
 /** A connect seam over any page model. Tab handles belong to the operation that created (or adopted) them. */
@@ -108,35 +106,19 @@ async function ihg(t: import('node:test').TestContext) {
     const client = ownedConnect((method, params, options) => pages.call(method, params, options), () => pages.beginOperation());
     return {f, pages, client};
 }
-test('IHG: a signed-out search escalates with a fresh driver and recovers with saved credentials', async t => {
+// Layered `points` stands for every layered IHG read: one operation with its proofs around the work.
+const ihgPoints = (connector: ConnectorSeams, onHumanLogin?: () => void) => ihgLayers.points!({profile: 'personal'}, {connector, onHumanLogin});
+test('IHG: a signed-out read escalates with a fresh driver and recovers with saved credentials', async t => {
     const h = await ihg(t), sent = submitting(() => h.pages.signInNow());
-    const result = await searchIhg(ihgQuery, {onHumanLogin: () => assert.fail('credentials, not the human'), connector: {assertWorker: noGate, sessions: h.f.sessions, connect: h.client.connect, credentials: sent.credentials}});
-    assert.equal(result.accountContext, 'session-verified'); assert.ok(result.hotels.length >= 1);
+    const result = await ihgPoints({assertWorker: noGate, sessions: h.f.sessions, connect: h.client.connect, credentials: sent.credentials}, () => assert.fail('credentials, not the human'));
+    assert.equal(result.balance, '1,000 points');
     assert.equal(h.client.stats.admissions, 2); assert.equal(sent.calls.invoked, 1); assert.equal(h.pages.humanShown, 0);
 });
 test('IHG: unavailable saved credentials enter the human fallback', async t => {
     const h = await ihg(t);
     h.pages.onHuman = async () => h.pages.signInNow();
-    await searchIhg(ihgQuery, {connector: {assertWorker: noGate, sessions: h.f.sessions, connect: h.client.connect, credentials: unavailable()}});
+    await ihgPoints({assertWorker: noGate, sessions: h.f.sessions, connect: h.client.connect, credentials: unavailable()});
     assert.equal(h.pages.humanShown, 1); assert.equal(h.client.stats.admissions, 2);
-});
-
-test('IHG: a session found signed out at the final proof keeps the hotels priced while signed in, with no sign-in retry', async t => {
-    // Live (2026-10-20): initial proof authenticated, a 128 s scan priced hotels, final proof signed-out (saved-eligible).
-    const f = await localFixture(t, 'ihg');
-    const pages = new IhgFixtureOperation({account: 'signed-in', offers: () => { pages.signOutNow(); return undefined; }});
-    t.after(() => pages.close());
-    const client = ownedConnect((method, params, options) => pages.call(method, params, options), () => pages.beginOperation());
-    const result = await searchIhg(ihgQuery, {onHumanLogin: () => assert.fail('no human sign-in inside the same search'), connector: {assertWorker: noGate, sessions: f.sessions, connect: client.connect, credentials: async () => assert.fail('no sign-in inside the same search')}});
-    assert.equal(client.stats.admissions, 1, 'no second execution');
-    assert.ok(pages.log.offers.length >= 1 && result.hotels.length >= 1, 'priced hotels are kept');
-    assert.ok(result.hotels.every(hotel => hotel.offers.some(offer => offer.payment === 'cash' && offer.cash?.amount !== undefined)));
-    assert.equal(result.cached, false);
-    assert.equal(result.accountContext, 'session-verified');
-    assert.equal(result.accountProvenance.method, 'session-proof-before-loss');
-    const note = result.notes.find(row => row.code === 'ihg-session-ended');
-    assert.ok(note && /after retrieval/.test(note.detail) && /eligibility at booking is unverified/.test(note.detail));
-    assert.match(renderHotels(result, {}), /session verified before retrieval; signed out at the final check/);
 });
 
 // ---- Marriott -------------------------------------------------------------------------------------

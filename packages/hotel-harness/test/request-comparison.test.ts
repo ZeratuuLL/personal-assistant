@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { compareHotels,comparisonJSON,comparisonPaymentPlan,renderComparison,type HotelComparisonRequest } from '../src/comparison.js';
 import { HotelError } from '../src/errors.js';
-import { validateIhgOrdinarySearch } from '../src/providers/ihg/search.js';
 import { comparisonTargets,expandStays,parseMaxDistance,parseOccupancy,parsePayments,validateCriteria } from '../src/request.js';
 import { searchHotels } from '../src/search.js';
 import type { HotelQuery } from '../src/types.js';
@@ -34,7 +33,6 @@ test('payment, budget and source/profile validation is explicit',()=>{
  assert.doesNotThrow(()=>validateCriteria({name:'Airport',brand:'Holiday Inn',maxDistanceKm:10,limit:2,roomLimit:1,budgets:{cash:{min:0,max:200},points:{program:'IHG One Rewards',min:1000,max:20000}}}));
  assert.equal(parseMaxDistance('30','mi'),48.28032);assert.equal(parseMaxDistance('12.5','km'),12.5);assert.equal(parseMaxDistance(undefined,undefined),undefined);
  for(const pair of [[undefined,'mi'],['30',undefined],['0','km'],['-1','km'],['Infinity','km'],['NaN','km'],['1','miles'],['','km']] as const)assert.throws(()=>parseMaxDistance(pair[0],pair[1]),error=>error instanceof HotelError&&error.step==='max-distance'&&/maximum is 100 mi .*IHG and Hilton.*50 mi .*Marriott/.test(error.message)&&!/check-in|checkout|calendar/.test(error.message));
- assert.throws(()=>validateIhgOrdinarySearch(query,{maxDistanceKm:160.9345}),error=>error instanceof HotelError&&error.step==='max-distance'&&/160\.9344 km/.test(error.message));
  assert.deepEqual(comparisonTargets(['ihg','hilton'],['selected']),[{source:'ihg',profile:'selected'},{source:'hilton',profile:'selected'}]);
  assert.deepEqual(comparisonTargets(['ihg','hilton'],['first','second']),[{source:'ihg',profile:'first'},{source:'hilton',profile:'second'}]);
  for(const [sources,profiles] of [[['ihg'],[]],[['ihg','hilton'],['a','b','c']],[['ihg','ihg'],['a']]])assert.throws(()=>comparisonTargets(sources!,profiles!),{code:'INVALID_COMPARISON'});
@@ -140,7 +138,6 @@ test('comparison applies provider distance to every provider while rejecting pro
  const request:HotelComparisonRequest={destination:'Miami',occupancy:query.occupancy,currency:'USD',payments:['cash'],targets:[{source:'ihg',profile:'synthetic'},{source:'marriott',profile:'synthetic'},{source:'hilton',profile:'synthetic'}],stays:{checkIn:query.checkIn,checkOut:query.checkOut},criteria:{maxDistanceKm:24.14016,name:'Airport',limit:2}};
  const calls:{source:string;maxDistanceKm:number|undefined;name:string|undefined}[]=[];
  const result=await compareHotels(request,{refresh:true},async(q,options={})=>{
-  if(q.source==='ihg')validateIhgOrdinarySearch(q,options);
   assert.equal(options.refresh,true);assert.equal(options.limit,2);
   calls.push({source:q.source,maxDistanceKm:options.maxDistanceKm,name:options.name});
   return resultFixture(q);
@@ -153,10 +150,10 @@ test('comparison applies provider distance to every provider while rejecting pro
 test('comparison displays finite IHG stages only for IHG',async()=>{
  const request:HotelComparisonRequest={destination:'Miami',occupancy:query.occupancy,currency:'USD',payments:['cash'],targets:[{source:'ihg',profile:'synthetic'}],stays:{checkIn:query.checkIn,checkOut:query.checkOut}};
  const run=async(source:'ihg'|'hilton',step:string)=>renderComparison(await compareHotels({...request,targets:[{source,profile:'synthetic'}]}, {},async()=>{throw new HotelError('HOTEL_SEARCH_TIMEOUT',step);}));
- assert.match(await run('ihg','ihg-offers-fetch'),/Stage: offers-fetch/);
+ assert.match(await run('ihg','ihg-layer-results-cards'),/Stage: results-cards/);
  assert.match(await run('ihg','ihg-host-timeout'),/Browser connection: request timed out; search stage unavailable/);
- assert.doesNotMatch(await run('hilton','ihg-offers-fetch'),/Stage: offers-fetch/);
- assert.doesNotMatch(await run('ihg','ihg-offers-fetch-private'),/Stage:|private/);
+ assert.doesNotMatch(await run('hilton','ihg-layer-results-cards'),/Stage: results-cards/);
+ assert.doesNotMatch(await run('ihg','ihg-layer-results-cards-private'),/Stage:|private/);
 });
 
 test('a failing or slow source does not block other sources and attempted stays follow planned order',async()=>{

@@ -1,5 +1,5 @@
 import {randomBytes} from 'node:crypto';
-import type {Handle, Method, Results} from '../../../../browser-extension/src/hotel/connector/contract.js';
+import type {Handle, Results} from '../../../../browser-extension/src/hotel/connector/contract.js';
 import {ConnectorError, randomHex} from '../../../../browser-extension/src/hotel/connector/transport/wire.js';
 import {inPage, type PageGuard, type PageKind} from '../../connector/page-budget.js';
 import {HotelError} from '../../errors.js';
@@ -8,10 +8,10 @@ import type {LayerQuery} from '../../layers/request.js';
 import {commandSignal, runWork} from '../connector-run.js';
 import type {ConnectorOperation} from '../connector-observation.js';
 import {delay, tabReady} from '../connector-tab.js';
-import {ihgCapabilities} from './account.js';
-import {ihgAccountMethods, IhgAccountDriver, ihgHomeURL} from './connector-account.js';
+import {ihgMethods} from './account.js';
+import {IhgAccountDriver, ihgHomeURL} from './connector-account.js';
 import {IhgAnchorStore} from './connector-anchor.js';
-import {consumed, readConfiguration, resultsUrl, roomUrl, selectRootDestination} from './connector-catalog.js';
+import {consumed, readConfiguration, resultsUrl, roomUrl, selectRootDestination, type IhgStay} from './home.js';
 
 /** IHG's layered reads (plan step 3). Live samples (2026-10-21, Miami, 2 adults):
  * - the results page (`ihg.search`) and the rooms page (`ihg.rooms`) render their headers ("46 Hotels
@@ -26,7 +26,6 @@ export interface IhgHotelRef {code: string; url: string}
 type TabHandle = Handle & {kind: 'tab'};
 type DocumentHandle = Handle & {kind: 'document'};
 type Row = Results<'dom.read'>['rows'][number];
-export const ihgLayerMethods = [...new Set<Method>([...ihgAccountMethods, 'fetch.read', 'url.observe', 'dom.read', 'dom.click', 'dom.scroll'])];
 /** Spacing between this command's page transitions (no bursts). */
 const transitionGapMs = 4000;
 const pollMs = 500;
@@ -37,7 +36,7 @@ const content = (selector: string) => selector.split(',').map(part => `${part.tr
 async function live<T>(profile: string, context: LayerContext, work: (op: ConnectorOperation, tab: Tab) => Promise<T>): Promise<T> {
     const {signal, dispose} = commandSignal(context.signal);
     try {
-        return await runWork({source: 'ihg', profile, action: 'search', methods: ihgLayerMethods, capabilities: ihgCapabilities, driver: directory => new IhgAccountDriver({anchors: new IhgAnchorStore(directory)}), signal, onHumanLogin: context.onHumanLogin, seams: context.connector, invocation: context.invocation},
+        return await runWork({source: 'ihg', profile, action: 'search', methods: ihgMethods, driver: directory => new IhgAccountDriver({anchors: new IhgAnchorStore(directory)}), signal, onHumanLogin: context.onHumanLogin, seams: context.connector, invocation: context.invocation},
             (op, parts) => { const tab = (parts.driver as IhgAccountDriver).lend(); if (!tab) throw new HotelError('SITE_CHANGED', 'ihg-layer-tab'); return work(op, new Tab(tab)); });
     } finally { dispose(); }
 }
@@ -72,11 +71,16 @@ export async function ihgDestination(op: ConnectorOperation, tab: Tab, query: La
     return page(op, 'search', async (op, guard) => {
         const root = await tab.open(op, 'https://www.ihg.com/', 'ihg.public-root');
         const salt = randomBytes(32).toString('hex');
-        const home = await readConfiguration(op, root, salt, 10000, ms => guard.pause(ms, delay, op.signal), {invalid: 'input-config', timeout: 'input-config', lexical: 'input-config'});
-        if ('status' in home) throw new HotelError('SITE_CHANGED', 'ihg-layer-input-config');
-        const rows = await op.call('fetch.read', {document: root, endpoint: 'ihg.destinations', input: {destination: query.destination, chainCode: home.config.brand}, salt, maxBodyBytes: 128 * 1024});
+        const home = await readConfiguration(op, root, salt, 10000, ms => guard.pause(ms, delay, op.signal));
+        if (!home) throw new HotelError('SITE_CHANGED', 'ihg-layer-home-configuration');
+        const rows = await op.call('fetch.read', {document: root, endpoint: 'ihg.destinations', input: {destination: query.destination, chainCode: home.brand}, salt, maxBodyBytes: 128 * 1024});
         const selected = await consumed(op, rows.result, () => selectRootDestination(rows, query.destination));
-        if ('status' in selected) { const error = new HotelError('DESTINATION_AMBIGUOUS', 'ihg-layer-destination'); if (selected.suggestions?.length) error.message += ' Offered choices: ' + selected.suggestions.join(' | ') + '.'; throw error; }
+        if ('failure' in selected) {
+            if (selected.failure !== 'ambiguous') throw new HotelError(selected.failure === 'access-denied' ? 'ACCESS_DENIED' : 'SITE_CHANGED', 'ihg-layer-destination');
+            const error = new HotelError('DESTINATION_AMBIGUOUS', 'ihg-layer-destination');
+            if (selected.suggestions?.length) error.message += ' Offered choices: ' + selected.suggestions.join(' | ') + '.';
+            throw error;
+        }
         return selected.label;
     });
 }
@@ -100,7 +104,7 @@ async function hotelPage(op: ConnectorOperation, tab: Tab, url: string): Promise
     });
 }
 
-const ihgStay = (query: LayerQuery) => ({destination: query.destination, checkIn: query.checkIn, checkOut: query.checkOut, adults: query.adults, currency: 'USD' as const, payments: query.payments});
+const ihgStay = (query: LayerQuery, destination: string): IhgStay => ({destination, checkIn: query.checkIn, checkOut: query.checkOut, adults: query.adults});
 const cardList = '[data-testid="hotelCardListSID"]';
 const attribute = (row: Row, name: string) => row.attributes?.find(a => a.name === name)?.value;
 /** One rendered results card's rows (document order) → its hotel, as the card shows it. */
@@ -120,7 +124,7 @@ async function search(input: Parameters<LayerReader['search']>[0], context: Laye
     return live(input.profile, context, async (op, tab) => {
         const resolved = await ihgDestination(op, tab, input.query);
         return page(op, 'search', async (op, guard) => {
-            const document = await tab.open(op, resultsUrl(resolved, ihgStay(input.query)), 'ihg.search');
+            const document = await tab.open(op, resultsUrl(ihgStay(input.query, resolved)), 'ihg.search');
             const count = async (selector: string) => (await op.call('dom.read', {document, selector, fields: ['count']})).total;
             const rendered = () => count(`${cardList} > :not(app-skeleton-hotel)`);
             await until(op, guard, async () => await rendered() > 0);
@@ -157,7 +161,7 @@ const roomName = '[data-testid="roomNameTestId"]';
 const roomRows = (selector: string) => `[data-testid="roomRateContainer"] :is(${selector})`;
 async function roomsPage(op: ConnectorOperation, tab: Tab, query: LayerQuery, ref: IhgHotelRef, hotel: string): Promise<DocumentHandle> {
     return page(op, 'rooms', async (op, guard) => {
-        const destination = new URL(ref.url).searchParams.get('qDest') ?? query.destination, href = roomUrl(destination, ihgStay(query), ref.code);
+        const destination = new URL(ref.url).searchParams.get('qDest') ?? query.destination, href = roomUrl(ihgStay(query, destination), ref.code);
         const document = await tab.open(op, href, 'ihg.rooms');
         await until(op, guard, async () => (await op.call('dom.read', {document, selector: roomRows(`${roomName}, [data-testid="roomsCount"]`), fields: ['count']})).total > 1);
         const name = (await read(op, document, content('[data-testid="hotelDetailsInfoHotelName"]'), 200))[0], state = await op.call('tab.state', {tab: tab.handle});

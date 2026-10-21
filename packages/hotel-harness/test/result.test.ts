@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {validatePriceEvidence} from '../src/result.js';
-import {renderHotels,validateHotelResult} from '../src/search.js';
 import type {HotelAccountProvenance,HotelPriceEvidence,HotelQuery} from '../src/types.js';
 import {coverageFixture,resultFixture} from './fixtures/result.js';
 
@@ -20,32 +19,4 @@ test('hotels with offers require a canonical capture while empty offer rows do n
   const noncanonical=structuredClone(good);noncanonical.hotels[0]!.roomsCapturedAt='2026-10-02T18:00:15Z';
   assert.throws(()=>validatePriceEvidence(noncanonical,q));
  }
- const q={...query,source:'ihg' as const,profile:'synthetic'},empty=resultFixture(q,[{code:'EMPTY',name:'Unverified Hotel',brand:'',address:'',currency:'USD',paymentCoverage:coverageFixture(),offers:[]}],capturedAt);
- empty.scan.attempts.noVerifiedPrice=1;
- delete empty.hotels[0]!.roomsCapturedAt;
- assert.doesNotThrow(()=>validateHotelResult(empty,q));
- const rendered=renderHotels(empty,{});
- assert.match(rendered,/No verified offers meet the requested criteria within this scan; this is not proof of no hotel availability/);
- assert.doesNotMatch(rendered,/quotes undefined/);
-});
-test('retained criteria reject nulls, extra keys and malformed nested budgets',()=>{
- const q={...query,source:'ihg' as const},good=resultFixture(q);
- const invalid=[
-  {limit:null},
-  {roomLimit:null},
-  {budgets:null},
-  {budgets:{cash:null}},
-  {budgets:{cash:{max:100,privateAmount:1}}},
-  {budgets:{points:{program:'IHG One Rewards',max:1.5}}},
-  {budgets:{points:{program:null,max:1000}}},
-  {budgets:{points:{program:'IHG One Rewards'}}}
- ];
- for(const criteria of invalid)assert.throws(()=>validateHotelResult({...good,criteria} as any,q),{step:'hotel-criteria'});
- assert.doesNotThrow(()=>validateHotelResult({...good,criteria:{name:'Airport',brand:'Holiday Inn',maxDistanceKm:48.28032,limit:2,roomLimit:1,budgets:{cash:{min:0,max:200},points:{program:'IHG One Rewards',min:1000,max:20000}}}},q));
-});
-test('scan algebra and hotel distances are validated while derived presentation remains available',()=>{
- const q={...query,source:'ihg' as const,profile:'synthetic'},good=resultFixture(q);assert.match(renderHotels(good,{}),/selected 0; attempted 0/);
- const bad=structuredClone(good);bad.scan.catalog.withinDistance=1;assert.throws(()=>validateHotelResult(bad,q),{step:'hotel-capture-counts'});
- const hotel=resultFixture(q,[{code:'SYNTH',name:'Synthetic',brand:'',address:'',currency:'USD',distanceKm:1,paymentCoverage:coverageFixture(),offers:[]}]);assert.doesNotThrow(()=>validateHotelResult(hotel,q));
- const far=structuredClone(hotel);far.hotels[0]!.distanceKm=99;assert.throws(()=>validateHotelResult(far,q),{step:'hotel-capture-counts'});
 });

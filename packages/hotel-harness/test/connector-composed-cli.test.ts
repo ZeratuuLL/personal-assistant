@@ -100,7 +100,6 @@ function cli(args: string[]): Promise<{code: number | null; stdout: string; stde
         child.on('close', code => resolve({code, stdout, stderr}));
     });
 }
-const searchArgs = (source: string, profile: string, destination: string, extra: string[] = []) => ['search', '--source', source, '--profile', profile, '--destination', destination, '--check-in', '2026-11-23', '--check-out', source === 'ihg' ? '2026-11-25' : '2026-11-26', '--adults', '2', '--payments', 'cash', '--json', ...extra];
 
 for (const [source, profile] of [['hilton', 'personal'], ['ihg', 'personal'], ['marriott', 'personal']] as const)
     test(`${source}: auth check runs end to end through the CLI and the composed worker`, async () => {
@@ -113,11 +112,10 @@ test('hilton: layered points runs end to end through the CLI and the composed wo
     assert.equal(result.code, 0, result.stderr);
     assert.deepEqual(JSON.parse(result.stdout).sections[0].parts[0].result, {program: 'Hilton Honors', balance: '1,000 points'});
 });
-test('ihg: a search runs end to end through the CLI and the composed worker', async () => {
-    const result = await cli(searchArgs('ihg', 'personal', 'Miami'));
+test('ihg: layered points runs end to end through the CLI and the composed worker', async () => {
+    const result = await cli(['layered', 'points', '--source', 'ihg', '--profile', 'personal', '--json']);
     assert.equal(result.code, 0, result.stderr);
-    const found = JSON.parse(result.stdout);
-    assert.equal(found.accountContext, 'session-verified'); assert.ok(found.hotels.length >= 1); assert.ok(found.hotels[0].offers.length >= 1);
+    assert.equal(JSON.parse(result.stdout).sections[0].parts[0].result.balance, '1,000 points');
 });
 test('marriott: a layered search runs end to end through the CLI and the composed worker', async () => {
     const result = await cli(['layered', 'search', '--source', 'marriott', '--profile', 'personal', '--destination', 'Miami, FL, USA', '--check-in', '2026-11-23', '--check-out', '2026-11-26', '--adults', '2', '--payments', 'cash', '--json']);
