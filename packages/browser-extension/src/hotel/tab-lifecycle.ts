@@ -119,6 +119,21 @@ export class HotelTabLifecycle {
         if (anchor) state.anchor = null;
         await save();
     }
+    /** A current-epoch anchor whose operation ended and whose root Chrome positively reports
+     * absent (closed by the human) is forgotten at the next IHG creation. A root that still
+     * exists keeps the slot blocked; an open sibling intent is still refused below. */
+    private async retireAbsentIhgAnchor(state: TabLedgerState, deadline: LifecycleDeadline, save: () => Promise<void>): Promise<void> {
+        const anchor = state.anchor;
+        if (!anchor) return;
+        const previous = state.operations.find(o => sameTabOwner(o.owner, anchor.owner));
+        const old = previous?.intents.find(i => i.intentId === anchor.intentId);
+        if (!previous?.ended || !old || old.tabId === null) return;
+        const id = old.tabId;
+        const gone = this.removed.has(id) || await deadline.call(() => this.api.tabs.get(id)).then(() => false, error => absentTab(error, id));
+        if (!gone) return;
+        old.closed = true; state.anchor = null;
+        await save();
+    }
     /** Provenance probe: the packaged ISOLATED pin probe (never a worker-defined function).
      * It returns only whether the top frame shows `expected`; Chrome reports which document
      * ran it. No page data is read. */
@@ -221,13 +236,14 @@ export class HotelTabLifecycle {
             // Intent IDs are single use, even after confirmed close. Never recreate on reconnect.
             if (prior) throw new TabLifecycleError('effect-unknown');
             if (op.provider === 'ihg') await this.retireExpiredIhg(state, save);
+            if (op.provider === 'ihg') await this.retireAbsentIhgAnchor(state, deadline, save);
             if (op.provider === 'ihg' && state.anchor && (!sameTabOwner(state.anchor.owner, owner) || state.anchor.state === 'quarantined' || state.anchor.state === 'close-unconfirmed')) throw new TabLifecycleError('retained-resource-unresolved');
             if (op.provider === 'ihg' && state.operations.some(o => o.provider === 'ihg' && !sameTabOwner(o.owner, owner) && o.ended && o.intents.some(i => !i.closed))) throw new TabLifecycleError('retained-resource-unresolved');
             if (op.provider === 'ihg') await this.legacyAnchorAbsent(deadline);
             const permitted = await deadline.call(() => this.api.permissions.contains({permissions: ['scripting'], origins: [origins[op.provider] + '/*']}));
             if (!permitted) throw new TabLifecycleError('permission-required');
-            const window = (await deadline.call(() => this.api.windows.getAll({windowTypes: ['normal']}))).find(w => w.type === 'normal' && Number.isSafeInteger(w.id));
-            if (!window) throw new TabLifecycleError('internal-error');
+            const window = op.provider === 'marriott' ? undefined : (await deadline.call(() => this.api.windows.getAll({windowTypes: ['normal']}))).find(w => w.type === 'normal' && Number.isSafeInteger(w.id));
+            if (op.provider !== 'marriott' && !window) throw new TabLifecycleError('internal-error');
             const item: DurableTabIntent = {intentId: params.intentId, owner: {...owner}, provider: op.provider, route: params.route ?? null,
                 stage: 'intent-recorded', tab: null, tabId: null, stagingToken: lifecycleId(), quarantined: false, closed: false, closing: false, humanUntil: null, openerIntentId: null, providerNavigation: false};
             op.intents.push(item);
@@ -237,7 +253,11 @@ export class HotelTabLifecycle {
                 if (this.closeClaims.has(this.ownerKey(owner))) throw new TabLifecycleError('cleanup-unconfirmed');
                 const createKey = this.ownerKey(owner) + ':' + item.intentId;
                 const tab = await deadline.call(() => {
-                    const created = this.api.tabs.create({windowId: window.id!, url: this.staging(item), active: false});
+                    // Marriott renders lazy content (IntersectionObserver) only in an active tab, so its
+                    // tab is the initial tab of its own unfocused window; closing the tab closes the window.
+                    const created = op.provider === 'marriott'
+                        ? this.api.windows.create({type: 'normal', focused: false, url: this.staging(item)}).then(w => w.tabs![0]!)
+                        : this.api.tabs.create({windowId: window!.id!, url: this.staging(item), active: false});
                     created.catch(() => {});
                     this.creates.set(createKey, created);
                     return created;
