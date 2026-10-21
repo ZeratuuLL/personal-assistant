@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {cardsFrom} from '../src/providers/marriott/results-dom.js';
-import {marriottSearchPage} from '../src/providers/marriott/layers.js';
+import {marriottDatedLink, marriottSearchPage, overviewOf} from '../src/providers/marriott/layers.js';
 import type {MarriottPublicPricePage} from '../src/providers/marriott/protocol.js';
 
 // Live 2026-10-21 (M-1): Miami, FL, USA, 2026-11-23 → 11-26, 2 adults. Card rows as dom.read gave them.
@@ -31,4 +31,20 @@ test('Marriott level 1 prints each card as shown: price with its unit and fee, d
         {name: 'Hotel Beaux Arts, Autograph Collection', distance: '0.7 mi from destination', price: 'no price shown', ref: {code: 'MIAAK', hotel: 'https://www.marriott.com/hotels/travel/miaak-hotel-beaux-arts-autograph-collection'}},
     ]);
     assert.equal(result.coverage, '3 hotels shown of 96 Marriott results; every result within 48.3 km read.');
+});
+
+// Live 2026-10-21 (M-2): JW Marriott Miami overview page, the rows dom.read gave for each block.
+test('Marriott level 2 reads the overview: address from Getting Here, amenities and the hotel information block', () => {
+    const overview = overviewOf(['Restaurant On-Site 3 Restaurants', 'Outdoor Pool Complimentary', 'Fitness Center Complimentary', 'Outdoor Pool Complimentary'],
+        ['HOTEL INFORMATION Check-in: 4:00 pm Check-out: 11:00 am Pet Policy Pets Not Allowed Parking Valet Daily: $76.29'],
+        ['JW Marriott Miami', '1109 Brickell Avenue, Miami, Florida, USA, 33131', 'Nearby', 'Bus Station'],
+        ['WELCOME TO JW MARRIOTT MIAMI The JW Marriott Miami is located in the heart of Brickell', 'OUR LOCATION GETTING HERE JW Marriott Miami 1109 Brickell Avenue, Miami, Florida, USA, 33131']);
+    assert.deepEqual(overview, {address: '1109 Brickell Avenue, Miami, Florida, USA, 33131',
+        amenities: ['Restaurant On-Site 3 Restaurants', 'Outdoor Pool Complimentary', 'Fitness Center Complimentary', 'Hotel information: Check-in: 4:00 pm Check-out: 11:00 am Pet Policy Pets Not Allowed Parking Valet Daily: $76.29'],
+        text: 'WELCOME TO JW MARRIOTT MIAMI The JW Marriott Miami is located in the heart of Brickell\nOUR LOCATION GETTING HERE JW Marriott Miami 1109 Brickell Avenue, Miami, Florida, USA, 33131'});
+});
+
+test('Marriott level 2 room page link carries the full stay, one room and the adults (M-2b)', () => {
+    assert.equal(marriottDatedLink('MIAJW', {destination: 'Miami, FL, USA', checkIn: '2026-11-23', checkOut: '2026-11-26', adults: 2, currency: 'USD', payments: ['cash']}),
+        'https://www.marriott.com/search/availabilityCalendar.mi?propertyCode=MIAJW&fromDate=11%2F23%2F2026&toDate=11%2F26%2F2026&roomCount=1&numAdultsPerRoom=2&childrenCount=0');
 });

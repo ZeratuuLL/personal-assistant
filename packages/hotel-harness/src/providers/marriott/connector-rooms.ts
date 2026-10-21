@@ -553,6 +553,15 @@ async function renderLazy(b: MarriottBrowser, document: DocumentHandle, end: num
     debugEvent('rates-cards', {source: 'marriott', stage: 'lazy', shells: lazy.length} as never);
     return true;
 }
+/** The room page's room types as their collapsed cards name them (layered `open`), lazy shells
+ * scrolled into view first; only uniquely named cards with one rates button. */
+export async function marriottRoomNames(b: MarriottBrowser, document: DocumentHandle, end: number): Promise<string[]> {
+    const progress = newProgress(), key = (cards: V2Card[]) => namedCards(cards).length ? JSON.stringify(cards.map(card => [card.name, card.button])) : null;
+    let ready = await settled(b, document, Math.min(end - 1500, Date.now() + 6000), key);
+    while (ready && ready.some(card => !card.name) && await renderLazy(b, document, end - 4000, progress))
+        ready = await settled(b, document, Math.min(end - 1500, Date.now() + 4000), key) ?? ready;
+    return namedCards(ready ?? []).map(card => card.name!);
+}
 /** Polls (about 1 s apart) until each of `names` shows its rates read identically twice (recorded as
  * changed), or `until`; a card never stable keeps its latest read (collapsed: `unchanged`). Returns the
  * names shown collapsed again (another card's click closed them) and whether the row bound cut the read. */
