@@ -1,5 +1,5 @@
 import {ConnectorError} from '../../connector/client.js';
-import {pageStepMs} from '../../connector/page-budget.js';
+import {pageSeams} from '../../connector/page-budget.js';
 import {HotelError} from '../../errors.js';
 
 /** Value-free records of where one Marriott search spent its time (failure diagnostics only). Every
@@ -43,7 +43,7 @@ export function traceMarriott(input: Input): void {
         if (channelText(input.channel)) record.channel = input.channel;
         if (shapeText(input.shape)) record.shape = input.shape;
         if (input.step === 'page-view' && viewText(input.view)) record.view = input.view;
-        if ((record.ms ?? 0) > pageStepMs) record.over = true;
+        if ((record.ms ?? 0) > pageSeams.stepMs) record.over = true;
         records.push(record);
         if (records.length > maxMarriottTraceRecords) records.shift();
     } catch { /* diagnostics only */ }

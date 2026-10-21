@@ -197,12 +197,12 @@ async function renderLazy(b: MarriottBrowser, document: DocumentHandle, end: num
 }
 /** Layered `rooms`: only the named cards (normalized names) expanded and read on this room page in
  * this mode, each with its rate slides; `listed` names every card the page showed. */
-export async function marriottNamedCards(b: MarriottBrowser, document: DocumentHandle, names: string[], end: number, mode: 'cash' | 'points'): Promise<{listed: string[]; cards: Map<string, {card: V2Card; slides: V2Slide[]}>}> {
+export async function marriottNamedCards(b: MarriottBrowser, document: DocumentHandle, names: string[], end: number, mode: 'cash' | 'points'): Promise<{listed: string[]; cards: Map<string, {card: V2Card; slides: V2Slide[]}>; late: boolean}> {
     const progress = newProgress(new Set(names.map(normalizeText)));
-    await readCardsInStep(b, document, end, progress, mode);
+    const late = await readCardsInStep(b, document, end, progress, mode);
     const cards = new Map<string, {card: V2Card; slides: V2Slide[]}>();
     for (const [name, read] of progress.reads) if (read.change === 'changed') cards.set(normalizeText(name), {card: read.card, slides: ownSlides(read.card)});
-    return {listed: progress.listed, cards};
+    return {listed: progress.listed, cards, late};
 }
 /** The room page's room types as their collapsed cards name them (layered `open`), lazy shells
  * scrolled into view first; only uniquely named cards with one rates button. */
@@ -318,11 +318,12 @@ async function readEveryCard(b: MarriottBrowser, document: DocumentHandle, end: 
 }
 /** The card reads of one mode within the page's own step, which is never renewed for the same page:
  * a step that runs out of time keeps the cards it read, and the others stay unread. */
-async function readCardsInStep(b: MarriottBrowser, document: DocumentHandle, end: number, progress: CardProgress, mode: 'cash' | 'points'): Promise<void> {
-    let complete = false;
+async function readCardsInStep(b: MarriottBrowser, document: DocumentHandle, end: number, progress: CardProgress, mode: 'cash' | 'points'): Promise<boolean> {
+    let complete = false, late = false;
     try { complete = await readEveryCard(b, document, end, progress); }
-    catch (error) { quiet(error); if (!(error instanceof ConnectorError && error.code === 'timeout')) throw error; }
+    catch (error) { quiet(error); if (!(error instanceof ConnectorError && error.code === 'timeout')) throw error; late = true; }
     debugEvent('rates-cards', {source: 'marriott', mode, cards: progress.order.length, read: [...progress.reads.values()].filter(read => read.change === 'changed').length, unnamed: progress.unnamed, complete} as never);
+    return late;
 }
 /** A rate's own text after its title, badge, description, cancellation line and fee label (live
  * 2026-10-20 points slides: "30 USD daily Destination Fee", a hotel fee, not a cash part of the reward),

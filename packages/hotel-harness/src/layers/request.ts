@@ -12,7 +12,8 @@ export interface RoomEntry {source:HotelSource;hotel:string;room:string;verify?:
 /** One provider's part of a command: the complete normalized request, which is also its cache key. */
 export interface LayerRequest {command:Exclude<LayerCommand,'points'>;source:HotelSource;profile:string;query:LayerQuery;payments:PaymentKind[];hotels?:string[];rooms?:{hotel:string;room:string;verify:string[]}[]}
 /** Everything a command names, validated; names are resolved later against saved results. */
-export interface LayerArgs {command:LayerCommand;targets:LayerTarget[];queries:LayerQuery[];hotels?:HotelEntry[];rooms?:RoomEntry[];refresh?:boolean}
+/** `pageTimeout`: the command's page step in seconds (`--page-timeout`, default 20); never part of a cache key. */
+export interface LayerArgs {command:LayerCommand;targets:LayerTarget[];queries:LayerQuery[];hotels?:HotelEntry[];rooms?:RoomEntry[];refresh?:boolean;pageTimeout?:number}
 
 const queryKeys=['destination','checkIn','checkOut','adults','currency','payments','maxDistance','distanceUnit','name','brand'];
 const record=(value:unknown):value is Record<string,any>=>!!value&&typeof value==='object'&&!Array.isArray(value);
@@ -58,7 +59,7 @@ export const roomEntries=(text:string|undefined,targets:LayerTarget[])=>entries<
 /** The query's payments this provider supports (`cash_points` is IHG/Hilton only). */
 export const providerPayments=(source:HotelSource,query:LayerQuery):PaymentKind[]=>query.payments.filter(kind=>hotelCapabilities[source].payments.includes(kind));
 
-const commonFlags=['source','profile','json','debug','debug-dir','refresh'];
+const commonFlags=['source','profile','json','debug','debug-dir','refresh','page-timeout'];
 const commandFlags:Record<LayerCommand,string[]>={search:['destination','check-in','check-out','arrival-from','arrival-through','nights','weekdays-only','adults','currency','payments','max-distance','distance-unit','name','brand'],open:['query','hotels'],rooms:['query','rooms'],points:[]};
 /** `search|open|rooms|points` flags (parsed, `--source`/`--profile` repeated) → validated arguments. */
 export function layerArgs(command:string,flags:Record<string,any>):LayerArgs {
@@ -66,14 +67,14 @@ export function layerArgs(command:string,flags:Record<string,any>):LayerArgs {
  const level=command as LayerCommand,targets=comparisonTargets(flags.source??[],flags.profile??[]);
  const queries=level==='search'?searchQueries({destination:flags.destination,adults:flags.adults,currency:flags.currency,payments:flags.payments,maxDistance:flags['max-distance'],distanceUnit:flags['distance-unit'],name:flags.name,brand:flags.brand,
   checkIn:flags['check-in'],checkOut:flags['check-out'],arrivalFrom:flags['arrival-from'],arrivalThrough:flags['arrival-through'],nights:flags.nights===undefined?undefined:boundedInteger(flags.nights,1,365),weekdaysOnly:flags['weekdays-only']}):level==='points'?[]:[parseQuery(flags.query)];
- return {command:level,targets,queries,hotels:level==='open'?hotelEntries(flags.hotels,targets):undefined,rooms:level==='rooms'?roomEntries(flags.rooms,targets):undefined,refresh:flags.refresh};
+ return {command:level,targets,queries,hotels:level==='open'?hotelEntries(flags.hotels,targets):undefined,rooms:level==='rooms'?roomEntries(flags.rooms,targets):undefined,refresh:flags.refresh,...flags['page-timeout']===undefined?{}:{pageTimeout:boundedInteger(flags['page-timeout'],1,120,'INVALID_INPUT')}};
 }
 
 const shell=(text:string)=>`'${text.replaceAll("'",`'\\''`)}'`;
 const targetFlags=(targets:LayerTarget[])=>targets.map(target=>`--source ${target.source} --profile ${target.profile}`).join(' ');
 /** The exact command line for a level, as `Next:` lines and `*_FIRST` errors print it. */
-export function commandLine(command:LayerCommand,targets:LayerTarget[],rest:{query?:LayerQuery;hotels?:HotelEntry[];rooms?:RoomEntry[]}={}):string {
- const parts=[`npm run hotel -- ${command}`,targetFlags(targets)];
+export function commandLine(command:LayerCommand,targets:LayerTarget[],rest:{query?:LayerQuery;hotels?:HotelEntry[];rooms?:RoomEntry[];pageTimeout?:number}={}):string {
+ const parts=[`npm run hotel -- ${command}`,targetFlags(targets),...rest.pageTimeout?[`--page-timeout ${rest.pageTimeout}`]:[]];
  const query=rest.query;
  if(command==='search'&&query){
   parts.push(`--destination ${shell(query.destination)} --check-in ${query.checkIn} --check-out ${query.checkOut} --adults ${query.adults} --currency ${query.currency} --payments ${query.payments.join(',')}`);

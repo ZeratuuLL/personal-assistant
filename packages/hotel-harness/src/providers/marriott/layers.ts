@@ -3,7 +3,7 @@ import {ConnectorError} from '../../connector/client.js';
 import {HotelError} from '../../errors.js';
 import type {HotelPageRead, LayerContext, LayerReader, Rate, RoomPageRead, RoomType, SearchHotel, SearchPage, ShownAmount} from '../../layers/reader.js';
 import {normalName} from '../../layers/names.js';
-import {pageStepMs} from '../../connector/page-budget.js';
+import {pageSeams, timedOutReason} from '../../connector/page-budget.js';
 import type {LayerQuery} from '../../layers/request.js';
 import {distanceScanPolicies} from '../../distance-core.js';
 import {commandSignal, runWork} from '../connector-run.js';
@@ -60,14 +60,13 @@ async function run<T>(profile: string, context: LayerContext, work: (b: Marriott
 /** Live 2026-10-21: one hotel's page over the 20 s page step failed a whole 4- and 9-hotel list. Such a
  * timeout leaves only that hotel (or its pairs) not read while the operation is live; access,
  * account and every other error still stop the run. */
-export const slowPageReason = 'a page of this hotel took over the 20 s page limit (HOTEL_PAGE_TIMEOUT)';
-export async function unlessSlow<T>(b: Pick<MarriottBrowser, 'op'>, work: () => Promise<T>): Promise<T | typeof slowPageReason> {
+export async function unlessSlow<T>(b: Pick<MarriottBrowser, 'op'>, work: () => Promise<T>): Promise<T | string> {
     try { return await work(); }
     catch (error) {
         let live = false;
         try { b.op.check(); live = true; } catch { /* stopped or past the operation's end */ }
         if (!(error instanceof ConnectorError && error.code === 'timeout') || !live) throw error;
-        return slowPageReason;
+        return timedOutReason();
     }
 }
 
@@ -111,7 +110,7 @@ const titleOf = async (b: MarriottBrowser, document: DocumentHandle) => clean((a
 /** One new paced tab on `href`, within one page step; the complete document read twice identically. */
 async function openPage(b: MarriottBrowser, tabs: Tabs, href: string, accept: (state: TabState) => boolean): Promise<{tab: TabHandle; state: TabState}> {
     await b.load();
-    b.stepEnd = Date.now() + pageStepMs;
+    b.stepEnd = Date.now() + pageSeams.stepMs;
     const created = await b.call('tab.create', {href, intentId: randomHex()}), tab = created.tab as TabHandle;
     tabs.own(tab);
     let candidate: string | null = null, titled: string | null = null, state: TabState;
@@ -250,11 +249,11 @@ type Pair = Parameters<LayerReader['rooms']>[0]['rooms'][number];
  * mode without rates (live 2026-10-21 Element/Aloft Miami: cash+points printed only "N rates (cash)").
  * A mode not read: its switch or stay (`skipped`), never reached, or its card did not open its rates
  * (`opened`); a mode read without a rate of it: "no <mode> rates listed". */
-export function modeNotes(payments: string[], modes: readonly ('cash' | 'points')[], skipped: ReadonlyMap<'cash' | 'points', string>, opened: ReadonlySet<'cash' | 'points'>, found: readonly Rate[]): string[] {
+export function modeNotes(payments: string[], modes: readonly ('cash' | 'points')[], skipped: ReadonlyMap<'cash' | 'points', string>, opened: ReadonlySet<'cash' | 'points'>, found: readonly Rate[], late: ReadonlySet<'cash' | 'points'> = new Set()): string[] {
     return (['cash', 'points'] as const).filter(mode => payments.includes(mode)).flatMap(mode => {
         if (skipped.has(mode)) return [`${mode} not read: ${skipped.get(mode)}`];
         if (!modes.includes(mode) || [...skipped.keys()].some(other => modes.indexOf(other) < modes.indexOf(mode))) return [`${mode} not read: an earlier mode switch on the room page failed`];
-        if (!opened.has(mode)) return [`${mode} not read: the room card did not open its rates in ${mode} mode`];
+        if (!opened.has(mode)) return [`${mode} not read: ${late.has(mode) ? timedOutReason() : `the room card did not open its rates in ${mode} mode`}`];
         return found.some(rate => rate.payment === mode) ? [] : [`no ${mode} rates listed`];
     });
 }
@@ -269,7 +268,7 @@ async function readHotelRooms(b: MarriottBrowser, tabs: Tabs, pairs: Pair[], que
     // Each verify rate's Rate Details outcome; `done` once it reached an explicit one.
     const rates = new Map<string, Rate[]>(names.map(name => [normalName(name), []])), verified = new Map<string, {text: string; done: boolean}>();
     // Per requested mode, why it was not read (whole page), and per room the modes whose card opened its rates.
-    const skipped = new Map<'cash' | 'points', string>(), opened = new Map<string, Set<'cash' | 'points'>>(names.map(name => [normalName(name), new Set()]));
+    const skipped = new Map<'cash' | 'points', string>(), late = new Set<'cash' | 'points'>(), opened = new Map<string, Set<'cash' | 'points'>>(names.map(name => [normalName(name), new Set()]));
     let listed: string[] = [], links = new Map<string, string>(), taxes = false, modes: ('cash' | 'points')[] = [];
     try {
         await roomsRendered(b, document, b.stepEnd! - 8000);
@@ -282,7 +281,7 @@ async function readHotelRooms(b: MarriottBrowser, tabs: Tabs, pairs: Pair[], que
         for (const [i, mode] of modes.entries()) {
             if (mode !== current || i > 0) {
                 await b.paceReady();
-                b.stepEnd = Date.now() + pageStepMs;
+                b.stepEnd = Date.now() + pageSeams.stepMs;
                 // A mode the page did not switch to is not read; the modes already read keep their rates.
                 const switched = await switchRoomMode(b, tab, document, mode, b.stepEnd - 8000, seen);
                 if ('reason' in switched) { skipped.set(mode, `the room page did not switch to ${mode} (${switched.reason})`); break; }
@@ -291,23 +290,25 @@ async function readHotelRooms(b: MarriottBrowser, tabs: Tabs, pairs: Pair[], que
             }
             if (mode === 'cash' && fresh) {
                 await b.paceReady();
-                b.stepEnd = Date.now() + pageStepMs;
+                b.stepEnd = Date.now() + pageSeams.stepMs;
                 const shown = await showTaxes(b, tab, document, b.stepEnd - 8000);
                 document = shown.document; taxes = shown.checked;
             }
             // The View Rates clicks are paced loads: one page step, never renewed for this page.
             await b.paceReady();
-            b.stepEnd = Date.now() + pageStepMs;
+            b.stepEnd = Date.now() + pageSeams.stepMs;
             const read = await marriottNamedCards(b, document, names, b.stepEnd, mode);
+            if (read.late) late.add(mode);
             for (const name of read.listed) if (!listed.includes(name)) listed.push(name);
             for (const [name, {slides}] of read.cards) { rates.get(name)?.push(...slides.flatMap(slide => slideRate(slide, mode, taxes) ?? [])); opened.get(name)?.add(mode); }
             // Rate Details for the rates to verify that were read in this mode, within the cards' page step;
             // a dialog not reached in it stays unread.
             const wanted = pairs.flatMap(pair => pair.verify.map(rate => ({pair, rate, ref: rate.ref as MarriottRateRef}))).filter(entry => entry.ref.mode === mode);
-            if (wanted.length && Date.now() + 3000 < b.stepEnd) {
+            if (wanted.length && Date.now() + 3000 >= b.stepEnd) late.add(mode);
+            else if (wanted.length) {
                 const positions = await modalLinks(b, document);
                 for (const {pair, rate, ref: rateRef} of wanted) {
-                    if (Date.now() + 3000 > b.stepEnd) break;
+                    if (Date.now() + 3000 > b.stepEnd) { late.add(mode); break; }
                     const slide = read.cards.get(normalName(pair.room.name))?.slides.find(slide => slide.title === rateRef.title && slide.audience === rateRef.audience);
                     const index = slide ? positions.get(slide.text) : undefined;
                     const key = normalName(pair.room.name) + '\n' + rate.label;
@@ -322,10 +323,10 @@ async function readHotelRooms(b: MarriottBrowser, tabs: Tabs, pairs: Pair[], que
     const pages: RoomPageRead[] = [];
     for (const pair of pairs) {
         const name = normalName(pair.room.name), found = rates.get(name)!;
-        const details = pair.verify.map(rate => verified.get(name + '\n' + rate.label) ?? {text: 'Rate Details was not reached for this rate.', done: false});
+        const details = pair.verify.map(rate => verified.get(name + '\n' + rate.label) ?? {text: late.has((rate.ref as MarriottRateRef).mode) ? `Rate Details not read: ${timedOutReason()}.` : 'Rate Details was not reached for this rate.', done: false});
         if (pair.listed) { pages.push({...pair.listed, verified: details.map(detail => detail.text), ...details.every(detail => detail.done) ? {} : {complete: false}}); continue; }
         if (!listed.some(value => normalName(value) === name)) { pages.push({status: 'no longer listed', listed}); continue; }
-        const notes = modeNotes(payments, modes, skipped, opened.get(name)!, found);
+        const notes = modeNotes(payments, modes, skipped, opened.get(name)!, found, late);
         if (!found.length) { pages.push({status: 'not read', reason: ['the room card showed no rates', ...notes].join('; ')}); continue; }
         const room = links.get(name) ? await readDetails(b, tabs, links.get(name)!) : {features: []};
         // A requested mode not read leaves the pair incomplete: printed, not saved, and in Retry.

@@ -41,6 +41,10 @@ export const isPageTimeout = (error: unknown): boolean => error instanceof Hotel
 export interface PageClock {wall(): number; mono(): number}
 /** Test seams only; production never changes them. */
 export const pageSeams: {clock: PageClock; stepMs: number} = {clock: {wall: () => Date.now(), mono: () => performance.now()}, stepMs: pageStepMs};
+/** The command's page step (`--page-timeout`, default 20 s) is `pageSeams.stepMs`. An item over it
+ * says so; a longer value for a repeat is suggested (at most the flag's 120 s). */
+export const timedOutReason = (): string => `timed out: a page took over ${pageSeams.stepMs / 1000} s (HOTEL_PAGE_TIMEOUT)`;
+export const longerPageTimeout = (): number => Math.min(120, Math.ceil(pageSeams.stepMs / 500));
 
 /** Mandatory cleanup keeps its own existing bound: never cut, refused or retried by a page end. Its
  * failure is recorded on the guard at the seam (it blocks publication whatever the provider does

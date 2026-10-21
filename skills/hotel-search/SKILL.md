@@ -127,9 +127,13 @@ yourself; the tool never compares across providers.
   read) differs from "no price shown" (the page showed no price); neither means
   unavailable. IHG and Marriott read only the results their pages render first; the
   coverage line says so.
-- A hotel or pair printed `not read` (for example a page over the 20 s limit,
-  `HOTEL_PAGE_TIMEOUT`) did not stop the others. If the user still needs it, run the
-  printed `Retry:` command once; it names only what was not read.
+- A hotel or pair printed `not read` did not stop the others. If the user still
+  needs it, run the printed `Retry:` command once; it names only what was not read.
+- One page may take 20 s by default. An item (a hotel, a pair, a flexible-date stay)
+  whose page took longer prints `timed out: a page took over N s`; the other items
+  stand, and its `Retry:` line adds a longer `--page-timeout SECONDS` (1-120). A
+  provider that timed out as a whole says the same in its section. Decide whether
+  the longer wait is worth it; otherwise keep the default.
 - `Next:` lines are example follow-ups filled with the first names; replace the
   lists with the user's choices.
 

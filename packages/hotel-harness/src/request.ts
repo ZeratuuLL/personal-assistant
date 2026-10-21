@@ -10,7 +10,7 @@ export function parseMaxDistance(value:string|undefined,unit:string|undefined):n
  const distance=Number(value);if(!value.trim()||!Number.isFinite(distance)||distance<=0)throw new HotelError('INVALID_SEARCH','max-distance');
  return unit==='mi'?distance*1.609344:distance;
 }
-export function boundedInteger(value:string,min:number,max:number,code:'INVALID_OCCUPANCY'|'INVALID_SEARCH'='INVALID_SEARCH'):number {
+export function boundedInteger(value:string,min:number,max:number,code:'INVALID_OCCUPANCY'|'INVALID_SEARCH'|'INVALID_INPUT'='INVALID_SEARCH'):number {
  if(!/^\d+$/.test(value)||!Number.isSafeInteger(Number(value))||Number(value)<min||Number(value)>max)throw new HotelError(code);return Number(value);
 }
 export function parsePayments(value?:string):PaymentKind[]{

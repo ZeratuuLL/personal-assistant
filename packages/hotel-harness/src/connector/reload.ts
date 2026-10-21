@@ -1,6 +1,6 @@
 import {ConnectorError} from './client.js';
 import {refusalDiagnostic} from '../../../browser-extension/src/hotel/connector/contract.js';
-import {pageStepMs} from './page-budget.js';
+import {pageSeams} from './page-budget.js';
 
 /** Live (IHG catalog read, Marriott shell wait): the connector refused `document-changed` on a
  * pinned results document whose URL the site rewrote in place. The worker keeps that binding's
@@ -17,7 +17,7 @@ import {pageStepMs} from './page-budget.js';
 export async function reloadResultsOnce<T>(navigate: () => Promise<unknown>, acquire: (windowMs: number) => Promise<T | null>, remainingMs: number): Promise<T | null> {
     if (remainingMs <= 0) return null;
     await navigate();
-    return acquire(Math.max(1, Math.min(pageStepMs, remainingMs)));
+    return acquire(Math.max(1, Math.min(pageSeams.stepMs, remainingMs)));
 }
 /** The refusal shape this rule answers: a context change of the pinned document. */
 export const inPlaceRefusal = (error: unknown): error is ConnectorError => error instanceof ConnectorError && error.code === 'document-changed';

@@ -6,7 +6,7 @@ import {cardSelector, parseCard, readReadiness, readResultsView, type DomCard} f
 import {errorClass, traceMarriott} from './search-trace.js';
 import {inPlaceRefusal, refusalChannelText, reloadResultsOnce} from '../../connector/reload.js';
 import {refusalDiagnostic} from '../../../../browser-extension/src/hotel/connector/contract.js';
-import {pageStepMs} from '../../connector/page-budget.js';
+import {pageSeams} from '../../connector/page-budget.js';
 import {tracePageShape} from './page-shape.js';
 import {pageViewWindowMs, tracePageView} from './page-view.js';
 
@@ -150,7 +150,7 @@ async function readResults(b: MarriottBrowser, tab: TabHandle, document: Documen
 }
 async function readPageOne(b: MarriottBrowser, tab: TabHandle, document: DocumentHandle, q: MarriottPublicQuery, o: ReadOptions, deadline: number, progress: {paging: boolean}): Promise<ResultsRead> {
     // Page 1 is one page step: every call in it gets the time left in its 20 s budget (MarriottBrowser.stepEnd).
-    const began = Date.now(), pageEnd = Math.min(deadline, began + pageStepMs);
+    const began = Date.now(), pageEnd = Math.min(deadline, began + pageSeams.stepMs);
     // The readiness window: the page step (production) less the snapshot's reserve.
     const waitEnd = Math.min(pageEnd - snapshotReserveMs, began + (o.short ? b.timing.shortShellMs : b.timing.ordinaryShellMs));
     b.stepEnd = pageEnd;

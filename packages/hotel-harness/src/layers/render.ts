@@ -1,3 +1,4 @@
+import { longerPageTimeout,pageSeams,timedOutReason } from '../connector/page-budget.js';
 import { stepLines } from '../failure-steps.js';
 import { hotelSourceCatalog } from '../sources.js';
 import { unread,type Part,type Section } from './dispatch.js';
@@ -60,17 +61,21 @@ export function nextLines(command:LayerCommand,sections:Section[]):string[] {
 /** Per query, the command that repeats only the hotels (or pairs) this run did not read; the read
  * ones are saved, so the next level can use them without repeating them. */
 export function retryLines(command:LayerCommand,sections:Section[]):string[] {
+ // A timed-out item is retried with a longer page step.
+ const longer=longerPageTimeout();
+ if(command==='search')return sections.flatMap(section=>(section.timedOut??[]).map(query=>commandLine('search',[section],{query,pageTimeout:longer})));
  if(command!=='open'&&command!=='rooms')return [];
- const byQuery=new Map<string,{query:LayerQuery;targets:{source:Section['source'];profile:string}[];entries:(HotelEntry|RoomEntry)[]}>();
+ const byQuery=new Map<string,{query:LayerQuery;targets:{source:Section['source'];profile:string}[];entries:(HotelEntry|RoomEntry)[];late:boolean}>();
  for(const section of sections)for(const part of section.parts){
   const missed=(part.result as (HotelPage|RoomPage)[]).filter(unread);
   if(!missed.length)continue;
-  const key=JSON.stringify(part.query),entry=byQuery.get(key)??{query:part.query!,targets:[],entries:[]};
+  const key=JSON.stringify(part.query),entry=byQuery.get(key)??{query:part.query!,targets:[],entries:[],late:false};
+  entry.late||=missed.some(page=>JSON.stringify(page).includes('timed out: '));
   entry.targets.push({source:section.source,profile:section.profile});
   entry.entries.push(...missed.map(page=>'room' in page?{source:section.source,hotel:page.hotel,room:page.room,...page.verify.length?{verify:page.verify}:{}}:{source:section.source,hotel:page.hotel}));
   byQuery.set(key,entry);
  }
- return [...byQuery.values()].map(({query,targets,entries})=>commandLine(command,targets,command==='open'?{query,hotels:entries as HotelEntry[]}:{query,rooms:entries as RoomEntry[]}));
+ return [...byQuery.values()].map(({query,targets,entries,late})=>commandLine(command,targets,{query,...command==='open'?{hotels:entries as HotelEntry[]}:{rooms:entries as RoomEntry[]},...late?{pageTimeout:longer}:{}}));
 }
 export function renderLayer(command:LayerCommand,sections:Section[]):string {
  const lines:string[]=[];
@@ -82,7 +87,9 @@ export function renderLayer(command:LayerCommand,sections:Section[]):string {
    else if(command==='points'){const points=part.result as PointsBalance;lines.push(when(part),`${points.program} balance: ${points.balance}`);}
    else lines.push(when(part),...command==='open'?openLines(part.result as HotelPage[]):roomsLines(part.result as RoomPage[]));
   }
+  for(const query of section.timedOut??[])lines.push(`Stay ${query.checkIn} → ${query.checkOut}: ${timedOutReason()}.`);
   if(section.failure)lines.push(`${section.failure.code}: ${section.failure.message}`,...stepLines(section.source,section.failure.step));
+  if(section.failure?.code==='HOTEL_PAGE_TIMEOUT')lines.push(`Timed out: a page took over ${pageSeams.stepMs/1000} s. To allow longer pages, repeat this command with --page-timeout ${longerPageTimeout()}.`);
   if(section.notRun.length)lines.push(`Not run after that failure: ${section.notRun.map(query=>`${query.checkIn} → ${query.checkOut}`).join('; ')}`);
   lines.push('');
  }

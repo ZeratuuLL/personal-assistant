@@ -4,6 +4,8 @@ import { test } from 'node:test';
 import { HotelError } from '../src/errors.js';
 import { layerCacheFile } from '../src/layers/cache.js';
 import type { HotelPage,RoomPage } from '../src/layers/reader.js';
+import { pageSeams,timedOutReason } from '../src/connector/page-budget.js';
+import { layerArgs } from '../src/layers/request.js';
 import { renderLayer } from '../src/layers/render.js';
 import { card,hotelPage,layerFixture,layerQuery } from './fixtures/layers.js';
 
@@ -87,9 +89,9 @@ test('one slow hotel among three: it alone is not read, the retry names only it,
  const f=layerFixture(t);
  f.pages.search={hotels:[card('Alpha'),card('Beta'),card('Gamma')],coverage:'3 of 3 cards read.'};
  await f.search();
- f.pages.open=hotels=>hotels.map(hotel=>hotel.name==='Beta'?{status:'not read',reason:'a page of this hotel took over the 20 s page limit (HOTEL_PAGE_TIMEOUT)'}:hotelPage(['King']));
+ f.pages.open=hotels=>hotels.map(hotel=>hotel.name==='Beta'?{status:'not read',reason:'timed out: a page took over 20 s (HOTEL_PAGE_TIMEOUT)'}:hotelPage(['King']));
  const text=renderLayer('open',await f.open(['Alpha','Beta','Gamma']));
- assert.match(text,/Beta: not read \(a page of this hotel took over the 20 s page limit/);
+ assert.match(text,/Beta: not read \(timed out: a page took over 20 s/);
  assert.deepEqual(text.split('\n').filter(line=>line.startsWith('Retry: ')).map(line=>/--hotels '(.*)'$/.exec(line)?.[1]),['[{"source":"ihg","hotel":"Beta"}]']);
  assert.equal((await f.rooms([{hotel:'Gamma',room:'King'}]))[0]!.failure,undefined);
 });
@@ -117,4 +119,23 @@ test('a pair whose requested mode was not read prints its rates but is not saved
  assert.match(text,/- Flexible \| \$300 total/);
  assert.match(text,/Retry: .*"hotel":"Alpha","room":"King"/);
  assert.deepEqual(live(await f.rooms([{hotel:'Alpha',room:'King'}])),[false]);
+});
+
+test('--page-timeout sets the page step; a timed-out item says so and its Retry asks for a longer one; other stays continue',async t=>{
+ const step=pageSeams.stepMs;t.after(()=>{pageSeams.stepMs=step;});
+ assert.equal(layerArgs('points',{source:['ihg'],profile:['synthetic'],'page-timeout':'30'}).pageTimeout,30);
+ assert.throws(()=>layerArgs('points',{source:['ihg'],profile:['synthetic'],'page-timeout':'121'}),{code:'INVALID_INPUT'});
+ const f=layerFixture(t);
+ await f.search();
+ f.pages.open=hotels=>hotels.map(hotel=>hotel.name==='Beta'?{status:'not read',reason:timedOutReason()}:hotelPage(['King']));
+ const text=renderLayer('open',await f.open(['Alpha','Beta'],{pageTimeout:30}));
+ assert.equal(pageSeams.stepMs,30000);
+ assert.match(text,/Beta: not read \(timed out: a page took over 30 s/);
+ assert.match(text,/Retry: npm run hotel -- open --source ihg --profile synthetic --page-timeout 60 .*"hotel":"Beta"/);
+ // Flexible dates: the first stay times out, the second is still read.
+ const later={...layerQuery,checkIn:'2099-11-24',checkOut:'2099-11-27'};
+ Object.defineProperty(f.pages,'fail',{get:()=>f.calls.at(-1)!.input.query.checkIn==='2099-11-23'?new HotelError('HOTEL_PAGE_TIMEOUT'):undefined});
+ const sections=await f.search({queries:[layerQuery,later],refresh:true});
+ assert.deepEqual([sections[0]!.parts.length,sections[0]!.notRun,sections[0]!.timedOut],[1,[],[layerQuery]]);
+ assert.match(renderLayer('search',sections),/Stay 2099-11-23 → 2099-11-26: timed out: a page took over 30 s[^]*Retry: npm run hotel -- search --source ihg --profile synthetic --page-timeout 60 --destination/);
 });

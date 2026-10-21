@@ -6,15 +6,14 @@ import { LocalHotelOperation,type LocalOperationOptions } from '../connector/ope
 import { HotelRecoveryPolicy,InitialRecovery,InvocationAuth,type AccountDriver,type CredentialRecovery } from '../connector/recovery.js';
 import type { ConsumedReceipt,ReceiptConsumer } from '../connector/receipts.js';
 import { LocalHotelState } from '../connector/state.js';
-import { currentPage,isPageTimeout } from '../connector/page-budget.js';
+import { currentPage,isPageTimeout,timedOutReason } from '../connector/page-budget.js';
 import { connectorCredentials,requireSealedHotelWorker } from '../credentials.js';
 import { HotelError } from '../errors.js';
 import { Sessions } from '../session.js';
 import { hotelSourceCatalog,type HotelSource } from '../sources.js';
 
-/** A page over its 20 s step (HOTEL_PAGE_TIMEOUT) leaves only this hotel (or pair) not read while the
- * operation is still live; access, account and every other error stop the run. */
-const slowPageReason = 'a page of this hotel took over the 20 s page limit (HOTEL_PAGE_TIMEOUT)';
+/** A page over its step (HOTEL_PAGE_TIMEOUT) leaves only this hotel (or pair) not read, as timed out, while
+ * the operation is still live; access, account and every other error stop the run. */
 export async function unlessSlow<T>(op: { remaining(): number },work: () => Promise<T>): Promise<T | { status: 'not read'; reason: string }> {
  try { return await work(); }
  catch (error) {
@@ -22,7 +21,7 @@ export async function unlessSlow<T>(op: { remaining(): number },work: () => Prom
   let live = false;
   try { live = op.remaining() > 0; } catch { /* stopped */ }
   if (!isPageTimeout(error) || !live) throw error;
-  return { status: 'not read',reason: slowPageReason };
+  return { status: 'not read',reason: timedOutReason() };
  }
 }
 

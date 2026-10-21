@@ -1,4 +1,5 @@
 import { withConnectorStep } from '../connector/diagnostics.js';
+import { pageSeams } from '../connector/page-budget.js';
 import { InvocationAuth } from '../connector/recovery.js';
 import { HotelError } from '../errors.js';
 import { validatedStep } from '../failure-steps.js';
@@ -12,7 +13,8 @@ import type { HotelPage,HotelPageRead,LayerContext,LayerReader,ListedRoom,Points
 import { commandLine,providerPayments,type LayerArgs,type LayerQuery,type LayerRequest,type LayerTarget } from './request.js';
 
 export interface Part {query?:LayerQuery;observedAt:string;cached:boolean;result:SearchPage|HotelPage[]|RoomPage[]|PointsBalance}
-export interface Section extends LayerTarget {parts:Part[];failure?:{code:string;message:string;step?:string};notRun:LayerQuery[]}
+/** `timedOut`: the stays of a search whose page went over the page step; the other stays continue. */
+export interface Section extends LayerTarget {parts:Part[];failure?:{code:string;message:string;step?:string};notRun:LayerQuery[];timedOut?:LayerQuery[]}
 /** One live read of one provider; `request` (absent for `points`) is its cache key; `since`, the oldest
  * saved observation a verify read builds on. */
 interface Call {query?:LayerQuery;request?:LayerRequest;since?:string;read:(context:LayerContext)=>Promise<Part['result']>}
@@ -87,6 +89,7 @@ const failure=(error:unknown)=>{const safe=withConnectorStep(error instanceof Ho
  * cleanup included) resolved complete. A provider's failure stays in its own section. */
 export async function runLayer(args:LayerArgs,options:LayerOptions={}):Promise<Section[]> {
  const sessions=options.sessions??new Sessions(),now=options.now??Date.now,readers=options.readers??(source=>hotelProvider(source).layers);
+ if(args.pageTimeout)pageSeams.stepMs=args.pageTimeout*1000;
  const planned=args.targets.map(target=>{
   const cache=new LayerCache(layerCacheFile(sessions,target.source,target.profile),now);
   try{return {target,cache,calls:plan(args,target,readers(target.source),cache,options.extract??extractHotelInfo)};}catch(error){return {target,cache,calls:[] as Call[],failed:failure(error)};}
@@ -103,7 +106,10 @@ export async function runLayer(args:LayerArgs,options:LayerOptions={}):Promise<S
     const saved=call.request&&savable(call.request,result);
     if(saved)cache.put({...saved,observedAt:call.since&&call.since<observedAt?call.since:observedAt});
     section.parts.push({query:call.query,observedAt,cached:false,result});
-   }catch(error){section.failure=failure(error);section.notRun=calls.slice(index+1).flatMap(next=>next.query?[next.query]:[]);break;}
+   }catch(error){
+    const failed=failure(error);
+    if(args.command==='search'&&failed.code==='HOTEL_PAGE_TIMEOUT'){(section.timedOut??=[]).push(call.query!);continue;}
+    section.failure=failed;section.notRun=calls.slice(index+1).flatMap(next=>next.query?[next.query]:[]);break;}
   }
   return section;
  }));

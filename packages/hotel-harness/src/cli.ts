@@ -38,7 +38,10 @@ lines show the exact commands.
   points
          Prints each named account's points balance, read live.
 
-Options for these: --json, --refresh (read live even when a saved result exists), --debug [--debug-dir DIR].
+Options for these: --json, --refresh (read live even when a saved result exists), --debug [--debug-dir DIR],
+--page-timeout SECONDS (1-120, default 20: how long one page may take). An item whose page took longer
+prints "timed out", the others stand, and its Retry: line suggests a longer --page-timeout; decide
+whether a longer wait is worth it.
 Exactly the same command within 60 minutes is answered from the saved result and loads no page; a new
 place or new dates start again at search. One room, 1-3 adults, no children. Nothing is booked.
 
@@ -57,7 +60,7 @@ async function main(): Promise<void> {
     currency:{type:'string'},payments:{type:'string'},'max-distance':{type:'string'},'distance-unit':{type:'string'},'arrival-from':{type:'string'},'arrival-through':{type:'string'},nights:{type:'string'},'weekdays-only':{type:'boolean'},
     destination: {type:'string'}, 'check-in':{type:'string'}, 'check-out':{type:'string'}, adults:{type:'string'}, name:{type:'string'}, brand:{type:'string'}, refresh:{type:'boolean'}, json:{type:'boolean'},
     source: {type: 'string',multiple:true}, profile: {type: 'string',multiple:true}, help: {type: 'boolean'}, 'verify-access':{type:'boolean'}, debug:{type:'boolean'}, 'debug-dir':{type:'string'},
-    query:{type:'string'},hotels:{type:'string'},rooms:{type:'string'},
+    query:{type:'string'},hotels:{type:'string'},rooms:{type:'string'},'page-timeout':{type:'string'},
   }});
   const values={...parsed,source:parsed.source?.[0],profile:parsed.profile?.[0]};
   if(isHotelSource(values.source))selectedSource=values.source;

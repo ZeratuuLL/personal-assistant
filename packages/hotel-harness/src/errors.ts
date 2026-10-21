@@ -1,6 +1,6 @@
 const explanations = {
   HOTEL_SEARCH_TIMEOUT:'The hotel search timed out. No prices are claimed.',
-  HOTEL_PAGE_TIMEOUT:'A provider page did not finish becoming usable and completing its required checks within the 20-second page limit (the target is about 10 seconds). No password attempt or automatic retry follows; a new command may try again. No prices or sign-in are claimed.',
+  HOTEL_PAGE_TIMEOUT:'A provider page did not finish becoming usable and completing its required checks within the page limit (20 seconds unless --page-timeout sets another). No password attempt or automatic retry follows; a new command may try again. No prices or sign-in are claimed.',
   INVALID_OCCUPANCY:'Use exactly one room with 1–3 adults and no children.',
   CURRENCY_UNSUPPORTED:'This provider shows prices in USD only; use --currency USD for it. Nothing was loaded.',
   INVALID_PAYMENT:'Use cash, points, or cash_points as a comma-separated payment selection.',
