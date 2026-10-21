@@ -252,7 +252,7 @@ test('current route: another registered route of the provider is reported with i
     const opted = await f.state();
     assert.deepEqual([opted.route, opted.pageDisposition, opted.document?.id], ['marriott.search', undefined, state.document!.id], 'a registered route is never an unregistered disposition');
     await assert.rejects(f.client.call(f.reference, 'human.wait', {tab: f.tab, purpose: 'sign-in', durationMs: 2000}), {code: 'unauthorized-action'}, 'not presented off its intent route');
-    assert.equal(f.chrome.tabs.get(f.id)!.active, false);
+    assert.deepEqual(f.chrome.focused, [], 'no window was focused');
     assert.deepEqual(await f.client.finish(f.reference), {closed: true, cleanup: 'complete'});
 });
 

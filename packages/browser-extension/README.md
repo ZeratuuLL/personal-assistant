@@ -305,8 +305,11 @@ identity, navigation actions and permitted reacquisition. N5 uses the persisted
 end returned by `presentSignIn` for the entire human wait. These modules are the
 1.0 integration surface; the existing 0.3 worker is not rewired here.
 
-Each creation persists its intent before opening an inactive extension staging
-page, then records its handle and numeric ID before provider navigation. No page
+Each creation persists its intent before opening an extension staging page, then
+records its handle and numeric ID before provider navigation. Hilton and IHG pages
+open inactive in an existing window; Marriott pages open as the active tab of the
+extension's own unfocused window (created once, reused while it exists), because
+Marriott's lazy content renders only in an active tab. No page
 marker is required. Only a matching `storage.session` epoch proves continuity
 across worker suspension. Missing session evidence quarantines old records without
 probing or deleting their tabs, regardless of startup-event timing. Recovery of an
@@ -321,7 +324,8 @@ cannot be cancelled; a late mutation cannot trigger additional calls, and an
 uncertain storage write disables that worker's lifecycle. IHG has one retained
 anchor slot per installation. Within a proven epoch, adoption requires a fully
 ended prior lease and issues a new operation-owned handle; unresolved, quarantined
-or legacy anchors in the current epoch prohibit a replacement.
+or legacy anchors in the current epoch prohibit a replacement, except that the next
+IHG creation forgets an ended anchor whose root Chrome reports closed.
 
 Across a ledger epoch change (every extension self-reload or upgrade, and a browser
 restart) the IHG anchor follows one agreed rule. At retention the lifecycle records

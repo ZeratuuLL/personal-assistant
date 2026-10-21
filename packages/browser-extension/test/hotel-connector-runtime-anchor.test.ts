@@ -117,15 +117,20 @@ test('an expired anchor reaching tab.create without a usable reference is abando
     assert.equal(f.tabs.size, 2, 'the unproven old tab may coexist with its replacement');
 });
 
-test('an anchor quarantined within the current epoch (absent root at adoption) still refuses adoption and creation', async () => {
+test('a current-epoch anchor whose root was closed refuses adoption, and the next creation retires it', async () => {
     const f = lifecycleFixture(), owner = await f.operation(1, 'ihg');
     const first = await f.lifecycle.create(owner, createParams(1, 'ihg'), within());
     const {resource} = await f.lifecycle.retain(owner, first.tab, within());
     await f.lifecycle.end(owner, within());
-    await f.api.tabs.remove([...f.tabs.keys()][0]!);
     const other = await f.operation(2, 'ihg');
-    await assert.rejects(f.lifecycle.adopt(other, resource, within()), {code: 'retained-resource-unresolved'});
+    // A root that still exists keeps the slot blocked.
     await assert.rejects(f.lifecycle.create(other, createParams(2, 'ihg'), within()), {code: 'retained-resource-unresolved'});
+    await f.api.tabs.remove([...f.tabs.keys()][0]!);
+    const next = await f.operation(3, 'ihg');
+    await assert.rejects(f.lifecycle.adopt(next, resource, within()), {code: 'retained-resource-unresolved'});
+    assert.equal((await f.lifecycle.create(next, createParams(3, 'ihg'), within())).owned, true);
+    assert.equal(f.saved.anchor, null);
+    await assert.rejects(f.lifecycle.adopt(next, resource, within()), {code: 'ownership-mismatch'});
 });
 
 test('repeated epoch changes neither manufacture eligibility nor erase a candidate, and the ledger stays bounded', async () => {

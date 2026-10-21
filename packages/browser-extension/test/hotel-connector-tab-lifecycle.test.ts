@@ -66,10 +66,29 @@ test('N2 staging, intent and ledger precede provider navigation without page mar
     assert.ok(outputSchemas['tab.create'].check(result));
     assert.deepEqual(stages, ['intent-recorded', 'staging-created', 'ledger-recorded', 'navigated']);
     assert.match(f.calls.find(c => c.name === 'create')!.url!, /^chrome-extension:\/\/synthetic\/staging.html#[a-f0-9]{32}$/);
-    assert.equal(f.tabs.get(10)!.active, false);
     assert.equal(result.document, null);
     assert.equal(await f.lifecycle.end(owner, within()), true);
     assert.equal(f.tabs.size, 0);
+});
+
+test('Marriott tabs open active in one unfocused extension window, reused while it exists; others stay inactive in the user window', async () => {
+    const f = lifecycleFixture(), first = await f.operation(1, 'marriott');
+    await f.lifecycle.create(first, createParams(1), within());
+    assert.deepEqual([f.tabs.get(10)!.windowId, f.tabs.get(10)!.active], [2, true]);
+    assert.equal(await f.lifecycle.end(first, within()), true);
+    await f.reload(); // a worker restart still finds the window
+    const owner = await f.operation(2, 'marriott');
+    await f.lifecycle.create(owner, createParams(2), within());
+    assert.deepEqual([f.tabs.get(11)!.windowId, f.tabs.get(11)!.active], [2, true]);
+    assert.deepEqual(f.windows.slice(1), [{id: 2, type: 'normal', focused: false}]);
+    assert.ok(!f.calls.some(c => c.name === 'focus'));
+    f.windows.splice(1);
+    await f.lifecycle.create(owner, createParams(3), within());
+    assert.equal(f.tabs.get(12)!.windowId, 3, 'a closed window is replaced on the next create');
+    assert.equal(f.calls.filter(c => c.name === 'window').length, 2);
+    const hilton = await f.operation(3, 'hilton');
+    await f.lifecycle.create(hilton, createParams(4, 'hilton'), within());
+    assert.deepEqual([f.tabs.get(13)!.windowId, f.tabs.get(13)!.active], [1, false]);
 });
 
 test('N2 staging asset is packaged, inert and not web-accessible', async () => {
@@ -287,12 +306,11 @@ test('N2 retained IHG anchor transfers only after lease end with fresh owned han
 });
 
 test('N2 stale IHG anchor absence, foreign navigation and close ambiguity never authorize a second anchor', async () => {
-    for (const situation of ['absent', 'foreign', 'close-error']) {
+    for (const situation of ['foreign', 'close-error']) {
         const f = lifecycleFixture(), owner = await f.operation(1, 'ihg');
         const tab = await f.lifecycle.create(owner, createParams(1, 'ihg'), within());
         const {resource} = await f.lifecycle.retain(owner, tab.tab, within());
         await f.lifecycle.end(owner, within());
-        if (situation === 'absent') f.tabs.delete(10);
         if (situation === 'foreign') f.tabs.get(10)!.pendingUrl = 'https://example.org/';
         if (situation === 'close-error') {
             f.setHook(point => { if (point === 'remove.before') throw Error('ambiguous'); });
@@ -344,14 +362,14 @@ test('N2 Hilton sign-in presentation alone accepts its observed page-owned query
     const otherTabId = [...other.tabs.keys()][0]!;
     await other.api.tabs.update(otherTabId, {url: 'https://www.marriott.com/sign-in.mi?opaque=PRIVATE'});
     await assert.rejects(other.lifecycle.presentSignIn(otherOwner, {tab: otherCreated.tab, purpose: 'sign-in'}, within()), {code: 'unauthorized-action'});
-    assert.notEqual(other.tabs.get(otherTabId)!.active, true);
+    assert.ok(!other.calls.some(c => c.name === 'focus'));
 });
 
 test('N2 price pages cannot be presented as a human sign-in wait', async () => {
     const f = lifecycleFixture(), owner = await f.operation();
     const tab = await f.lifecycle.create(owner, createParams(), within());
     await assert.rejects(f.lifecycle.presentSignIn(owner, {tab: tab.tab, purpose: 'sign-in'}, within()), {code: 'unauthorized-action'});
-    assert.equal(f.tabs.get(10)!.active, false);
+    assert.ok(!f.calls.some(c => c.name === 'focus'));
 });
 
 test('N2 cancellation after staging preserves cleanup and prevents late provider navigation', async () => {
@@ -685,7 +703,7 @@ test('N3 a Marriott sign-in tab already on the account landing is refused before
     const tabId = [...f.tabs.keys()][0]!;
     await f.api.tabs.update(tabId, {url: 'https://www.marriott.com/loyalty/myAccount/default.mi'});
     await assert.rejects(f.lifecycle.humanWait(owner, {tab: created.tab, purpose: 'sign-in'}, within()), {code: 'unauthorized-action'});
-    assert.notEqual(f.tabs.get(tabId)!.active, true);
+    assert.ok(!f.calls.some(c => c.name === 'focus'));
 });
 test('N3 review 2: a Marriott sign-in tab that redirects while being presented completes the wait (the CLI must prove)', async () => {
     const f = lifecycleFixture(), owner = await f.operation(1, 'marriott');

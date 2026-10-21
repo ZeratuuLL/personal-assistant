@@ -15,7 +15,7 @@ const nullableString = s.optional(s.nullable(publicString));
 const routes = {
     'hilton.home': {provider: 'hilton', path: '^/en/hilton-honors/guest/my-account/$', query: []},
     'hilton.login': {provider: 'hilton', path: '^/en/hilton-honors/login/$', query: []},
-    'hilton.search': {provider: 'hilton', path: '^/en/search/$', query: ['query']},
+    'hilton.search': {provider: 'hilton', path: '^/en/search/$', query: ['query', 'arrivalDate', 'departureDate', 'flexibleDates', 'numRooms', 'numAdults', 'numChildren', 'placeId', 'room1ChildAges', 'room1AdultAges', 'specialRateTokens', 'sortBy']},
     'hilton.rooms': {provider: 'hilton', path: '^/en/book/reservation/rooms/$', query: ['ctyhocn', 'arrivalDate', 'departureDate', 'room1NumAdults', 'displayCurrency']},
 } as const;
 const identityPaths = {
