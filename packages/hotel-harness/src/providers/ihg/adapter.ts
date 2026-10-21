@@ -5,6 +5,7 @@ import { ihgAccount,ihgCapabilities,ihgMethods } from './account.js';
 import { IhgAccountDriver } from './connector-account.js';
 import { IhgAnchorStore } from './connector-anchor.js';
 import { searchIhgConnector } from './connector-search.js';
+import { ihgLayers } from './layers.js';
 import { ihgSessionEndedResult,validateIhgEvidence } from './normalize.js';
 
 import { assertIhgQuerySupported,validateIhgOrdinarySearch } from './search.js';
@@ -28,4 +29,5 @@ export const ihgProviderAdapter:HotelProviderAdapter={
  search:(query,criteria,context)=>searchIhg(query,{...criteria,signal:context.signal,onHumanLogin:context.onHumanLogin,connector:context.connector,invocation:context.invocation}),
  validateEvidence: validateIhgEvidence,
  account:ihgAccount,
+ layers:ihgLayers,
 };
