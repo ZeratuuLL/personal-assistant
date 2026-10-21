@@ -14,7 +14,7 @@ type Row = Results<'dom.read'>['rows'][number];
 export const cardSelector = '[data-testid="cardContainer-testid"]';
 const cashTestId = 'propertycard-testid-cash';
 const cardRowsSelector = `${cardSelector}, ${cardSelector} button[class*="title-container"], ${cardSelector} a[href*="propertyCode="], ${cardSelector} a[data-testid="reviews"]`;
-const summarySelector = '[class*="result" i], [data-testid*="result" i]';
+const summarySelector = '[class*="result" i]:not(:has(header)), [data-testid*="result" i]:not(:has(header))';
 const range = /^(\d+)\s*[-–]\s*(\d+)\s+of\s+(\d+)\s+Results\b/i;
 
 export interface ResultsRange {from: number; to: number; total: number}

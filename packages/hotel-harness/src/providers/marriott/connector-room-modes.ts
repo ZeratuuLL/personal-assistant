@@ -65,9 +65,9 @@ export async function roomStepSample(b: MarriottBrowser, document: DocumentHandl
         catch (error) { if (unwinds(error)) throw error; sample[key] = 'error-' + errorClass(error); }
     };
     try {
-        await read('controls', 'button, a[role="button"], a[role="link"], [role="button"], input, select, label', ['id', 'name', 'type', 'class', 'data-testid', 'aria-label', 'role', 'checked', 'aria-checked', 'for', 'disabled', 'value'], 100, 200, true);
-        await read('dialogs', '[role="dialog"], [aria-modal="true"], [data-testid="book-CustomModal"], [data-testid="book-CustomModal"] *, [class*="modal" i]', ['class', 'role', 'aria-modal', 'data-testid', 'aria-label'], 1500, 120, false);
-        await read('prices', `${cardV2} .price, ${cardV2} .taxes-label, ${cardV2} li.rate__slide, [class*="point" i]`, ['class', 'data-testid'], 300, 40, true);
+        await read('controls', 'button:not(header *), a[role="button"]:not(header *), a[role="link"]:not(header *), [role="button"]:not(header *), input:not(header *), select:not(header *), label:not(header *)', ['id', 'name', 'type', 'class', 'data-testid', 'aria-label', 'role', 'checked', 'aria-checked', 'for', 'disabled', 'value'], 100, 200, true);
+        await read('dialogs', `${dialogs}, [data-testid="book-CustomModal"] *`, ['class', 'role', 'aria-modal', 'data-testid', 'aria-label'], 1500, 120, false);
+        await read('prices', `${cardV2} .price, ${cardV2} .taxes-label, ${cardV2} li.rate__slide, [class*="point" i]:not(header *)`, ['class', 'data-testid'], 300, 40, true);
     } catch (error) { if (unwinds(error)) throw error; }
     debugEvent('room-step', {source: 'marriott', sample} as never);
 }
@@ -138,8 +138,12 @@ export const rateModalLinks = `${cardV2} li a[data-testid="rate-modal"]`;
  * the whole room page, cards included) and the page keeps a "Room selected!" flyout (role=dialog) open,
  * so a rate's dialog is only a visible candidate that appeared after the click and holds no room-card
  * text (`cardText`). Card or page text is never a policy. */
-const dialogs = '[role="dialog"], [aria-modal="true"], [data-testid="book-CustomModal"], [class*="modal" i]';
-const dialogCloses = '[role="dialog"] button, [role="dialog"] [role="button"], [aria-modal="true"] button, [aria-modal="true"] [role="button"], [class*="modal" i] button, [class*="modal" i] [role="button"]';
+// Never read: a page-wide wrapper whose class contains "modal" (it holds the signed-in header) and the
+// header's member panel (live 2026-10-21 #member-panel-dialog, a hidden dialog with the member's name and balance).
+const notMember = ':not(#member-panel-dialog):not(#member-panel-dialog *)';
+const dialogs = [`[role="dialog"]${notMember}`, `[aria-modal="true"]${notMember}`, '[data-testid="book-CustomModal"]', `[class*="modal" i]${notMember}:not(:has(header))`].join(', ');
+// Close controls carry no member data; only the site header's are left out.
+const dialogCloses = ['[role="dialog"]', '[aria-modal="true"]', '[class*="modal" i]'].flatMap(dialog => [`${dialog} button:not(header *)`, `${dialog} [role="button"]:not(header *)`]).join(', ');
 const terms = /no charge|free of charge|free cancellation|without (?:a |any )?(?:charge|penalty|fee)|non-?refundable|no refund/i;
 /** Room-card or page text: never a rate's own dialog. */
 export const cardText = (text: string) => /Total Per Room|Avg \/ Night|Points \/ Stay|Hide Rates|View Rates|Select a Room and Rate|Show with taxes and fees/i.test(text);
@@ -204,6 +208,8 @@ export async function roomMode(b: MarriottBrowser, document: DocumentHandle): Pr
     if (prices.some(text => /points/i.test(text)) && !prices.some(text => /USD|\$/.test(text))) return 'points';
     return prices.some(text => /USD|\$/.test(text)) ? 'cash' : 'unknown';
 }
+/** The mode switch's controls, outside the signed-in site header (its account menu names the member). */
+const switchButtons = 'button:not(header *), [role="button"]:not(header *), [role="link"]:not(header *), input[type="submit"]:not(header *)';
 /** Visible button labels that submit the header search form (Edit itself and room buttons excluded). */
 const submitLabel = /^(?:update|update search|search|find hotels|find|search hotels|update rates|show rates|check availability)$/i;
 export type ModeSwitch = {document: DocumentHandle} | {reason: 'points-control-unverified' | 'points-actuation-unverified' | 'points-mode-unverified' | 'foreign-landing'; stage: string; document: DocumentHandle | null; expired: boolean};
@@ -217,7 +223,7 @@ export async function switchRoomMode(b: MarriottBrowser, tab: TabHandle, start: 
         if (!expired) await roomStepSample(b, document, `mode-${wanted}-${stage}`, seen).catch(error => { if (unwinds(error)) throw error; });
         return {reason, stage, document, expired};
     };
-    const visibleButtons = async () => (await b.call('dom.read', {document, selector: 'button, [role="button"], [role="link"], input[type="submit"]', fields: ['text', 'tag', 'attributes'], attributeNames: ['class', 'role', 'value', 'type'], limit: 200, maxTextPerRow: 60})).rows;
+    const visibleButtons = async () => (await b.call('dom.read', {document, selector: switchButtons, fields: ['text', 'tag', 'attributes'], attributeNames: ['class', 'role', 'value', 'type'], limit: 200, maxTextPerRow: 60})).rows;
     const buttonsKey = (rows: Row[]) => JSON.stringify(rows.filter(row => row.visible !== false).map(row => clean(row.text) || attr(row, 'value') || ''));
     // Edit opens the header form (or it is already the form's own button).
     const before = await visibleButtons();
@@ -226,7 +232,7 @@ export async function switchRoomMode(b: MarriottBrowser, tab: TabHandle, start: 
     // first action and counted again from its submit.
     await b.load();
     if (edit >= 0) {
-        const node = await nodeOf(b, document, 'button, [role="button"], [role="link"], input[type="submit"]', edit, row => clean(row.text) === 'Edit', ['class']);
+        const node = await nodeOf(b, document, switchButtons, edit, row => clean(row.text) === 'Edit', ['class']);
         if (!node || !await press(b, document, node)) return fail('points-actuation-unverified', 'edit-click');
         const opened = Math.min(until, Date.now() + 3000), was = buttonsKey(before);
         while (Date.now() < opened) {
@@ -258,7 +264,7 @@ export async function switchRoomMode(b: MarriottBrowser, tab: TabHandle, start: 
         await roomStepSample(b, document, `mode-${wanted}-checkbox`, seen);
         if (index >= 0) {
             const label = clean(rows[index]!.text) || attr(rows[index]!, 'value') || '';
-            const node = await nodeOf(b, document, 'button, [role="button"], [role="link"], input[type="submit"]', index, row => (clean(row.text) || attr(row, 'value') || '') === label, ['value']);
+            const node = await nodeOf(b, document, switchButtons, index, row => (clean(row.text) || attr(row, 'value') || '') === label, ['value']);
             if (!node || !await press(b, document, node)) return fail('points-actuation-unverified', 'submit-click');
             b.stamp();
             submitted = true;
