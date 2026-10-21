@@ -23,7 +23,7 @@ const live = [
 test('Marriott level 1 prints each card as shown: price with its unit and fee, distance, no address', () => {
     const cards = new Map(cardsFrom(live as never).map(card => [card.code!, card]));
     const property = (name: string, code: string, km: number) => ({name, amount: null, reference: null, propertyCode: code, distanceKm: km, sourcePage: 1});
-    const page = {properties: [property('JW Marriott Miami', 'MIAJW', 0.16), property('Brickell Arch, a Luxury Collection Hotel, Miami', 'MIALD', 0.16), property('Hotel Beaux Arts, Autograph Collection', 'MIAAK', 1.1)],
+    const page = {pagination: {from: 1, to: 40, total: 96}, candidateCount: 40, properties: [property('JW Marriott Miami', 'MIAJW', 0.16), property('Brickell Arch, a Luxury Collection Hotel, Miami', 'MIALD', 0.16), property('Hotel Beaux Arts, Autograph Collection', 'MIAAK', 1.1)],
         coverage: {catalog: {hotels: 96, matching: 3, withinDistance: 3, distanceUnknown: 0, extent: 'provider-pagination', stopReason: 'completed'}, catalogPrices: {priced: 2}, maxDistanceKm: 48.28032}} as unknown as MarriottPublicPricePage;
     const result = marriottSearchPage(page, cards);
     assert.deepEqual(result.hotels, [

@@ -1,8 +1,8 @@
 import {validMarriottPublicPricePage, type MarriottDestinationProof, type MarriottPriceReadiness, type MarriottPublicPricePage, type MarriottPublicProperty} from './protocol.js';
 import {marriottManagedValues, normalizeMarriottPlace, type MarriottPublicQuery} from '../../../../browser-extension/src/hotel/providers/marriott/query.js';
 import {ConnectorError} from '../../connector/client.js';
-import {actionId, normalizeText, type DocumentHandle, type MarriottBrowser, type TabHandle} from './connector-browser.js';
-import {parseCard, readReadiness, readResultsView, type DomCard} from './results-dom.js';
+import {actionId, normalizeText, type DocumentHandle, type MarriottBrowser, type NodeHandle, type TabHandle} from './connector-browser.js';
+import {cardSelector, parseCard, readReadiness, readResultsView, type DomCard} from './results-dom.js';
 import {errorClass, traceMarriott} from './search-trace.js';
 import {inPlaceRefusal, refusalChannelText, reloadResultsOnce} from '../../connector/reload.js';
 import {refusalDiagnostic} from '../../../../browser-extension/src/hotel/connector/contract.js';
@@ -29,6 +29,24 @@ function empty(status: MarriottPublicPricePage['status'], maxDistanceKm: number,
         coverage: {catalog: {hotels: 0, matching: 0, withinDistance: 0, distanceUnknown: 0, extent: 'provider-pagination', stopReason}, catalogPrices: {priced: 0}, maxDistanceKm}, observedAt: Date.now()};
 }
 const stay = (q: MarriottPublicQuery, label: string) => ({destination: label, checkIn: q.checkIn, checkOut: q.checkOut, adults: q.adults});
+/** Lazy cards: the last rendered card scrolled into view while the count grows (about 1 s apart),
+ * until every card of the range rendered, two scrolls added none, or `until`. The work tab is the
+ * visible tab of its own window (extension build of 2026-10-21); before it, no scroll rendered a card. */
+async function renderCards(b: MarriottBrowser, document: DocumentHandle, until: number): Promise<void> {
+    const began = Date.now();
+    let stalls = 0, last = -1, scrolls = 0, view = await readReadiness(b, document);
+    while (view.expected !== null && view.cards < view.expected && stalls < 2 && Date.now() + b.timing.hintPollMs < until) {
+        stalls = view.cards > last ? 0 : stalls + 1;
+        last = view.cards;
+        const node = (await b.call('dom.read', {document, selector: cardSelector, fields: ['node'], limit: 200})).rows.at(-1)?.node;
+        if (!node) break;
+        try { await b.call('dom.scroll', {document, node: node as NodeHandle, actionId: actionId(), block: 'end'}); scrolls++; }
+        catch (error) { if (!(error instanceof ConnectorError)) throw error; break; }
+        await b.pause(b.timing.hintPollMs);
+        view = await readReadiness(b, document);
+    }
+    traceMarriott({step: 'prepare', cards: view.cards, expected: view.expected ?? 0, scrolls, ms: Date.now() - began});
+}
 /** One strict snapshot of the current results document. */
 export async function snapshotMarriottResults(b: MarriottBrowser, document: DocumentHandle, q: MarriottPublicQuery, o: ResultsReadOptions): Promise<MarriottPublicPricePage> {
     const began = Date.now(), why = {unmet: 'none'};
@@ -185,6 +203,7 @@ async function readPageOne(b: MarriottBrowser, tab: TabHandle, document: Documen
     // The URL is final once the results are ready: the stay is verified first, so a slow lazy-card
     // render can never starve its proof (live 2026-10-19: url.observe timed out after prepare).
     const proof = ready ? await requestedStay(b, document, q, o.label) ? 'verified' as const : 'mismatch' as const : undefined;
+    if (proof === 'verified') await renderCards(b, document, pageEnd - snapshotReserveMs - 1000);
     let page = await snapshotMarriottResults(b, document, q, {...o, responseStatus: true, page: 1, proof});
     const waitMs = Math.min(120000, Date.now() - began);
     page = replaced ? {...page, documentRead: 'replacement'}

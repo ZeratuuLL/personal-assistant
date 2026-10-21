@@ -69,10 +69,8 @@ export function cardPrice(card: DomCard): ShownAmount | 'no price shown' {
     return {amount: shown[1]!, unit: shown[2]!.replace(/\s*\/\s*/, ' / '), ...fee ? {taxes: fee} : {}, label: 'as listed'};
 }
 /** Level 1 from the results page (M-1): the cards show name, distance and a nightly from-price, but
- * no address (a short description instead), so no location is printed here. Only page 1's rendered
- * cards are read: live 2026-10-21 the page renders 10 of its 40 cards and, in the connector's
- * background tab, no scroll renders more (each further page alike), so later pages would list
- * hotels out of distance order. */
+ * no address (a short description instead), so no location is printed here. Only page 1 is read
+ * (the nearest results); its cards render lazily. */
 export function marriottSearchPage(page: MarriottPublicPricePage, cards: ReadonlyMap<string, DomCard>): SearchPage {
     const hotels = page.properties.map((property): SearchHotel => {
         const card = cards.get(property.propertyCode)!;
@@ -81,7 +79,10 @@ export function marriottSearchPage(page: MarriottPublicPricePage, cards: Readonl
     });
     const {catalog, maxDistanceKm} = page.coverage;
     const km = Math.round(maxDistanceKm * 10) / 10;
-    const extent = catalog.stopReason === 'completed' ? `every result within ${km} km read` : `the nearest ${page.candidateCount} results as the page rendered them; the others are not read (Marriott renders them only in a visible, scrolled tab)`;
+    const size = page.pagination.to - page.pagination.from + 1;
+    const extent = catalog.stopReason === 'completed' ? `every result within ${km} km read`
+        : page.candidateCount < size ? `the nearest ${page.candidateCount} results as the page rendered them; the other ${catalog.hotels - page.candidateCount} are not read`
+        : `the first results page (the nearest ${size}) read; later pages are not read`;
     return {hotels, coverage: `${hotels.length} hotels shown of ${catalog.hotels} Marriott results; ${extent}.`};
 }
 

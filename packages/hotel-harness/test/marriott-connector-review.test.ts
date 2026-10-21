@@ -154,13 +154,18 @@ async function lazyRead(t: import('node:test').TestContext, renders: (el: Elemen
         return {...read, f, ms: Date.now() - began};
     } finally { await op.close(); }
 }
-test('live: cards that never render are not scrolled for; the rendered priced cards are returned', async t => {
+test('live 2026-10-21: in its own visible window one scroll of the last card renders the rest of the page', async t => {
+    const {page, f} = await lazyRead(t, el => el.matches('[data-testid="cardContainer-testid"], .property-card'));
+    assert.equal(page.status, 'ready');
+    assert.deepEqual(page.properties.map(p => p.propertyCode), four.map(h => h.code));
+    assert.ok(f.site.calls.filter(c => c.method === 'dom.scroll').length >= 1);
+});
+test('cards that never render stop when two more scrolls add none; the rendered priced cards are returned', async t => {
     const {page, f, ms} = await lazyRead(t, () => false);
     assert.equal(page.status, 'ready');
     assert.deepEqual(page.properties.map(p => [p.propertyCode, p.amount]), [['MIAA', 401]]);
     assert.notEqual(page.coverage.catalog.stopReason, 'completed');
-    // Live 2026-10-21: no scroll renders a further card in the connector's background tab.
-    assert.equal(f.site.calls.filter(c => c.method === 'dom.scroll').length, 0);
+    assert.equal(f.site.calls.filter(c => c.method === 'dom.scroll').length, 3);
     assert.ok(ms < 20000, 'within the page step');
 });
 test('live: a url.observe refused document-changed (pageCheck same-probe) on the ready document is retried once', async t => {
