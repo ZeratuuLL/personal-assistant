@@ -68,7 +68,7 @@ export async function roomStay(b: MarriottBrowser, document: DocumentHandle, q: 
     if (observed.route !== 'marriott.rooms' || propertyCode !== undefined && propertyCode.toUpperCase() !== code.toUpperCase() || rooms !== undefined && rooms !== '1' || children !== undefined && children !== '0') return {stay: false, points};
     if (one('fromDate') !== undefined || one('toDate') !== undefined)
         return {stay: propertyCode !== undefined && isoDate(one('fromDate')) === q.checkIn && isoDate(one('toDate')) === q.checkOut && one('numAdultsPerRoom') === String(q.adults), points};
-    const read = await b.call('dom.read', {document, selector: 'button, header span', fields: ['text'], limit: 200, maxTextPerRow: 240});
+    const read = await b.call('dom.read', {document, selector: 'button:not(header *)', fields: ['text'], limit: 200, maxTextPerRow: 240});
     const texts = read.rows.map(row => normalizeText(row.text ?? '').replace(/‌/g, '').trim());
     const headers = texts.flatMap(text => { const m = stayDates.exec(text); return m ? [m] : []; });
     const dates = headers.length > 0 && headers.every(m => Number(m[1]) === nightsOf(q) && sameDay(q.checkIn, m[2]!, m[3]!, m[4]!) && sameDay(q.checkOut, m[5]!, m[6]!, m[7]!));
