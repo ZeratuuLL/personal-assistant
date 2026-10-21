@@ -4,11 +4,11 @@ import test from 'node:test';
 
 const skill=fs.readFileSync('skills/hotel-search/SKILL.md','utf8');
 
-test('hotel skill documents the layered commands, the one cache and no retired one-shot path',()=>{
- for(const command of ['search','open','rooms','points'])assert.match(skill,new RegExp(`npm run hotel -- layered ${command} --source`));
+test('hotel skill documents the commands, every provider, the one cache and no retired path',()=>{
+ for(const command of ['search','open','rooms','points'])assert.match(skill,new RegExp(`npm run hotel -- ${command} --source`));
+ assert.match(skill,/Providers: `ihg`, `hilton` and `marriott`\./);
  assert.match(skill,/identical command within 60 minutes is answered from the cache/);
- assert.match(skill,/IHG is temporarily unavailable/);
- assert.doesNotMatch(skill,/npm run hotel -- (?:search|compare) |profile-bound quotes|--all-rates/);
+ assert.doesNotMatch(skill,/layered (?:search|open|rooms|points)|LAYER_UNAVAILABLE|temporarily unavailable|npm run hotel -- compare|--all-rates/);
 });
 
 test('hotel connector setup and restore documentation matches automatic Chrome opening with manual fallback',()=>{

@@ -9,32 +9,29 @@ Audience: an agent driving the hotel tools for the user. Run `npm run hotel --`
 from this repository's root. Use it to find hotels for a place and stay, look into
 the ones the user cares about and read their room rates. It never books.
 
-Providers: `hilton` and `marriott`. **IHG is temporarily unavailable**: every
-`layered` command answers `LAYER_UNAVAILABLE` for `ihg`; tell the user and continue
-with the other providers. The old one-shot `search` and `compare` commands are
-retired; do not use them.
+Providers: `ihg`, `hilton` and `marriott`.
 
 Scope: one room, 1–3 adults (`--adults` is required), no children. Hilton prices in
-the requested `--currency` (default USD); Marriott only in USD. `--payments` takes
-`cash`, `points`, `cash_points` (default `cash,points`; `cash_points` is Hilton only
-and is dropped for Marriott).
+the requested `--currency` (default USD); IHG and Marriott only in USD. `--payments`
+takes `cash`, `points`, `cash_points` (default `cash,points`; `cash_points` is IHG and
+Hilton only and is dropped for Marriott).
 
 ## Workflow
 
 Browse the way a person uses the site, one level at a time; each level prints what
 that decision needs and nothing is fetched ahead.
 
-1. `layered search`: which hotels are in the area. Name, distance and starting
-   price exactly as the results page shows them, plus a coverage line. Neither
-   provider's results page shows an address, so the line says `location not shown`.
-2. `layered open`: the chosen hotels. Address, amenities and policies (parking,
+1. `search`: which hotels are in the area. Name, location, distance and starting
+   price exactly as the results page shows them, plus a coverage line. IHG's cards
+   show an address; Hilton's and Marriott's show none (`location not shown`).
+2. `open`: the chosen hotels. Address, amenities and policies (parking,
    breakfast, pool, fees as the hotel page states them), a parking and amenities
    summary, and the room-type names. No prices.
-3. `layered rooms`: chosen hotel + room pairs, across hotels and providers. A
+3. `rooms`: chosen hotel + room pairs, across hotels and providers. A
    summary line, room features and every rate with label, amount, unit, tax
    wording, cancellation and payment options. Add `verify` to a pair for the
    site's deeper read of chosen rates.
-4. `layered points`: each named account's points balance, read live.
+4. `points`: each named account's points balance, read live.
 
 Every command names its providers with `--source S --profile P`, repeated per
 provider in order, or several `--source` with one `--profile` for all; up to three
@@ -46,11 +43,10 @@ section and the others stand. Add `--json` only when a program consumes the outp
 
 Hotel, room and rate names below are illustrative; always copy what the tool prints.
 
-Search all three providers (the IHG section currently reports `LAYER_UNAVAILABLE`,
-so later commands leave `ihg` out):
+Search all three providers:
 
 ```bash
-npm run hotel -- layered search --source ihg --source hilton --source marriott --profile lifeng \
+npm run hotel -- search --source ihg --source hilton --source marriott --profile lifeng \
   --destination 'Miami, FL, USA' --check-in 2026-11-23 --check-out 2026-11-26 --adults 2
 ```
 
@@ -60,34 +56,35 @@ every later command for this stay; below, `Q` stands for
 Report names, distances and starting prices with their wording; pick hotels by the
 user's criteria and ask when nothing narrows the list.
 
-Open three hotels, two providers in one command:
+Open the shortlist, three providers in one command:
 
 ```bash
-npm run hotel -- layered open --source hilton --source marriott --profile lifeng --query Q \
-  --hotels '[{"source":"hilton","hotel":"Hilton Miami Downtown"},{"source":"hilton","hotel":"Conrad Miami"},{"source":"marriott","hotel":"JW Marriott Marquis Miami"}]'
+npm run hotel -- open --source ihg --source hilton --source marriott --profile lifeng --query Q \
+  --hotels '[{"source":"ihg","hotel":"InterContinental Miami"},{"source":"hilton","hotel":"Hilton Miami Downtown"},{"source":"hilton","hotel":"Conrad Miami"},{"source":"marriott","hotel":"JW Marriott Marquis Miami"}]'
 ```
 
 Rooms for hotel A room X and hotel B room Y:
 
 ```bash
-npm run hotel -- layered rooms --source hilton --source marriott --profile lifeng --query Q \
-  --rooms '[{"source":"hilton","hotel":"Hilton Miami Downtown","room":"1 King Bed"},{"source":"marriott","hotel":"JW Marriott Marquis Miami","room":"Deluxe Room, 1 King"}]'
+npm run hotel -- rooms --source ihg --source hilton --profile lifeng --query Q \
+  --rooms '[{"source":"ihg","hotel":"InterContinental Miami","room":"1 King Classic"},{"source":"hilton","hotel":"Hilton Miami Downtown","room":"1 King Bed"}]'
 ```
 
 Verify a rate before recommending it: send the pair again with the rate label
-exactly as `rooms` printed it. The pair is read again and each `Verify LABEL:` line
-gives the deeper evidence (Hilton: payment totals; Marriott: Rate Details) or says
-why there is none:
+exactly as `rooms` printed it. The rates saved by that `rooms` command stand (`Rates
+as listed at …`); only the site's deeper read runs, and each `Verify LABEL:` line
+gives its evidence (Hilton: payment totals; IHG: the rate's details dialog, for cash
+rates; Marriott: Rate Details) or says why there is none:
 
 ```bash
-npm run hotel -- layered rooms --source hilton --profile lifeng --query Q \
+npm run hotel -- rooms --source hilton --profile lifeng --query Q \
   --rooms '[{"source":"hilton","hotel":"Hilton Miami Downtown","room":"1 King Bed","verify":["Flexible Rate"]}]'
 ```
 
 Points:
 
 ```bash
-npm run hotel -- layered points --source hilton --source marriott --profile lifeng
+npm run hotel -- points --source ihg --source hilton --source marriott --profile lifeng
 ```
 
 Recommend with provider, hotel, address (from `open`), room, rate label, dates,
@@ -106,7 +103,7 @@ yourself; the tool never compares across providers.
   name their `source`; every provider in the command needs at least one entry. A
   room always names its hotel.
 - One search is one place, one stay and one guest count. A new place, dates or
-  guests means a new `layered search`. Flexible dates
+  guests means a new `search`. Flexible dates
   (`--arrival-from D --arrival-through D --nights N [--weekdays-only]` instead of
   `--check-in/--check-out`, at most 31 arrivals) print one query per arrival date;
   continue with that date's query.
@@ -115,19 +112,21 @@ yourself; the tool never compares across providers.
 - Repeating an identical command within 60 minutes is answered from the cache
   (`Saved at …: … no page was loaded.`). That is also how to recover a lost output:
   repeat exactly the same command. Only complete results are saved: from an `open`
-  or `rooms` list, the hotels or pairs that were read. `points` is always live. `open` and `rooms` need their parent level saved within the last 60
-  minutes.
+  or `rooms` list, the hotels or pairs that were read. `points` is always live.
+  `open` and `rooms` need their parent level saved within the last 60 minutes, and
+  `verify` needs the pair's `rooms` result; a verify result expires with the rates
+  it builds on.
 - Use `--refresh` only when the user asks for fresh prices.
 - Never run two commands naming the same provider at once; wait for it to return.
   Different providers may run in parallel, preferably in one command.
-- Open the shortlisted hotels in one `layered open` with all of them in `--hotels`,
+- Open the shortlisted hotels in one `open` with all of them in `--hotels`,
   not one command per hotel: each command repeats the provider's sign-in checks and
   adds page loads. It takes about 20 seconds per hotel, so give the command a
   timeout of several minutes and let it finish.
 - Read the coverage lines. "Not read" (a hotel, a room, or results beyond what was
   read) differs from "no price shown" (the page showed no price); neither means
-  unavailable. Marriott reads only the results its page renders first; its coverage
-  line says so.
+  unavailable. IHG and Marriott read only the results their pages render first; the
+  coverage line says so.
 - A hotel or pair printed `not read` (for example a page over the 20 s limit,
   `HOTEL_PAGE_TIMEOUT`) did not stop the others. If the user still needs it, run the
   printed `Retry:` command once; it names only what was not read.
@@ -137,11 +136,11 @@ yourself; the tool never compares across providers.
 ## Prices
 
 - Wording, units and tax text are the site's own. Hilton result cards show no unit;
-  Marriott's are per night. Never compare a nightly or "from" figure with a stay
+  IHG's and Marriott's state theirs (for example per night). Never compare a nightly or "from" figure with a stay
   total, and never multiply one into a total.
 - Each amount carries one label; state it in the answer:
   - `complete total verified`: taxes and mandatory fees included (Marriott with
-    "Show with taxes and fees" on);
+    "Show with taxes and fees" on; an IHG details dialog whose parts add up);
   - `stay amount verified; additional fees unverified` (Hilton `verify`);
   - `cash taxes/fees unverified`: points or points-and-cash amounts; never take
     those fees from cash rates or assume zero;
@@ -154,8 +153,8 @@ yourself; the tool never compares across providers.
 
 ## Errors
 
-Layered errors print in the provider's section; the command exits non-zero only
-when every provider failed.
+Errors of `search`, `open`, `rooms` and `points` print in the provider's section;
+the command exits non-zero only when every provider failed.
 
 - `SEARCH_FIRST`, `OPEN_FIRST`, `ROOMS_FIRST`: the parent level is not saved for
   this query (never run, older than 60 minutes, or incomplete). Run the printed
@@ -164,10 +163,9 @@ when every provider failed.
   parent output; copy it from there.
 - `NAME_AMBIGUOUS`: the page gives nothing to tell those entries apart (printed
   `cannot be told apart; not selectable`); tell the user and choose another.
-- `LAYER_UNAVAILABLE`: that provider has no layered reader yet (IHG today). Nothing
-  was loaded; continue without it.
 - `INVALID_INPUT`, `INVALID_SEARCH`, `INVALID_OCCUPANCY`, `INVALID_PAYMENT`,
-  `INVALID_COMPARISON`, `PAYMENT_UNSUPPORTED`: fix the arguments.
+  `INVALID_COMPARISON`, `PAYMENT_UNSUPPORTED`, `CURRENCY_UNSUPPORTED`: fix the
+  arguments.
 - A room printed `no longer listed`, or a verify saying a rate is no longer listed:
   the site changed; use the names it lists now.
 - `ACCESS_DENIED` is a real provider refusal. At the first one, send no further

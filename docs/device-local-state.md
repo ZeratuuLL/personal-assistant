@@ -160,7 +160,14 @@ worker reinstall. A corrupt record is a state error, never treated as absent. Th
 signed worker only reads it and requires its `attemptId` to equal the dispatched
 ticket.
 
-Retired files are left in place and inert: Hilton `account.json` and
+Each provider profile directory may hold `.hotel-cache/requests.json` (0600, written
+by temp file and rename): the `search`, `open` and `rooms` results of the last 60
+minutes, keyed by the complete request, including the providers' private records
+(property codes, page links) that the next level uses. Entries older than 60 minutes
+are dropped on the next write; `points` is never saved.
+
+Retired files are left in place and inert: Hilton `.hotel-cache/hilton-native/`,
+Hilton `account.json` and
 `recovery-suppression.json`, IHG `.ihg-ordinary-account.json` and
 `.ihg-recovery-suppression.json`, Marriott `.marriott-account-binding.json`,
 `.marriott-recovery-suppression.json` and `.marriott-bootstrap-suppression.json`

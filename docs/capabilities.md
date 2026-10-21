@@ -13,8 +13,8 @@ Supported airlines:
 
 ## Hotel search
 
-Compare hotel cash and points offers for your destination, dates and guests,
-reusing saved accounts and reporting available fees and cancellation terms.
+Find hotels for your destination and dates, compare their amenities, rooms and
+cash or points rates, and check fees and cancellation terms.
 
 - IHG
 - Hilton
