@@ -63,7 +63,9 @@ The common seam lives in `src/layers/`:
   (`.hotel-cache/requests.json`), keyed by the complete normalized request; a saved
   result answers exactly that request for 60 minutes from its oldest observation,
   is written only for complete results after the run's final proof, and is never
-  renewed on read.
+  renewed on read. From a partly read `open` or `rooms` list only the complete items
+  are saved, keyed by a request naming just them: the original list is then a miss,
+  and `Retry:` names only the items not read.
 - `render.ts` prints each level for an agent reader, with `Next:` and `Retry:`
   command lines; ordinary JSON omits providers' private records (`ref`).
 - `hotel-info.ts` is the internal hotel-information reader that `open` runs on each

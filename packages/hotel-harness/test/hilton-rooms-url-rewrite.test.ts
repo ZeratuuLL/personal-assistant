@@ -49,7 +49,7 @@ async function priced(between?: Rewrite, during?: Rewrite) {
         const document = (await op.call('tab.wait', {tab, ready: 'interactive'})).document!;
         const room = (await hiltonRoomRates(op, document, salt, stay, 'K1', false))!;
         const rate = room.roomOnlyRates[0];
-        const selection: HiltonSelection = {payment: 'cash', roomTypeCode: 'K1', ratePlanCode: rate.ratePlanCode, rateAmount: rate.rateAmount, candidateRefundable: null, redemptionType: null, awardPoints: null, retailCodes: [], retailOverflow: false};
+        const selection: HiltonSelection = {payment: 'cash', roomTypeCode: 'K1', ratePlanCode: rate.ratePlanCode, rateAmount: rate.rateAmount, redemptionType: null, awardPoints: null};
         const quote = hiltonQuote(await hiltonPayment(op, document, salt, stay, selection, false), selection, 'cash', stay);
         return {room, quote, op};
     } finally { op.close(); }

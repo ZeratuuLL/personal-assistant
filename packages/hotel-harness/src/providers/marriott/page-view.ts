@@ -51,4 +51,3 @@ export async function tracePageView(b: MarriottBrowser, document: DocumentHandle
         return line;
     } catch { return undefined; /* diagnostics only */ } finally { b.stepEnd = outer; }
 }
-

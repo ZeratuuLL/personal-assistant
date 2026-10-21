@@ -1,5 +1,4 @@
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { TestContext } from 'node:test';
@@ -20,7 +19,8 @@ export const roomPage=(rates:{label:string;qualifier?:string}[]):RoomPageRead=>(
 
 /** A synthetic provider: each read records its input and returns what the test set. */
 export function layerFixture(t:TestContext){
- const root=path.join(os.homedir(),`layered-test-${randomUUID()}`);t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ // Synthetic state in the checkout's ignored .dev folder.
+ const root=path.resolve(import.meta.dirname,'../../../../.dev',`layered-test-${randomUUID()}`);fs.mkdirSync(root,{recursive:true});t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
  let clock=Date.parse('2099-01-01T00:00:00.000Z');
  const sessions=new Sessions(root),calls:{command:string;input:any}[]=[];
  const pages={search:{hotels:[card('Alpha'),card('Beta')],coverage:'2 of 2 cards read.'} as SearchPage,open:(hotels:SearchHotel[])=>hotels.map(()=>hotelPage(['King'])),rooms:(count:number)=>Array.from({length:count},()=>roomPage([{label:'Flexible'}])),readMinutes:0,fail:undefined as Error|undefined,

@@ -13,7 +13,7 @@ import {labelHiltonAccountError} from './account-errors.js';
 import {hiltonMethods} from './account.js';
 import {hiltonHomeURL, HiltonAccountDriver} from './connector-account.js';
 import {releaseResult} from './connector-pricing.js';
-import {hiltonCode, hiltonPayment, hiltonPrepare, hiltonQuote, hiltonRoomRates, publicText, refundable, retailProvenance, type HiltonQuote, type HiltonSelection, type HiltonStay} from './rate-reads.js';
+import {hiltonCode, hiltonPayment, hiltonPrepare, hiltonQuote, hiltonRoomRates, publicText, refundable, type HiltonQuote, type HiltonSelection, type HiltonStay} from './rate-reads.js';
 import {hiltonBookingURL, hiltonSearchURL} from './requests.js';
 
 /** Hilton's layered reads (plan step 4). Live samples H-2/H-3/HA (2026-10-21):
@@ -212,7 +212,7 @@ function listedRates(cash: Record<string, any> | undefined, award: Record<string
         const plan = rate?.ratePlan, label = publicText(plan?.ratePlanName, 180);
         if (!rate || !plan || plan.confidentialRates !== false || !hiltonCode(rate.ratePlanCode) || !label || typeof rate.rateAmount !== 'number' || rate.rateAmount <= 0) continue;
         const terms = refundable(rate.guarantee);
-        const ref: HiltonSelection = {payment: 'cash', roomTypeCode: rate.roomTypeCode, ratePlanCode: rate.ratePlanCode, rateAmount: rate.rateAmount, candidateRefundable: terms, redemptionType: null, awardPoints: null, retailCodes: [], retailOverflow: false};
+        const ref: HiltonSelection = {payment: 'cash', roomTypeCode: rate.roomTypeCode, ratePlanCode: rate.ratePlanCode, rateAmount: rate.rateAmount, redemptionType: null, awardPoints: null};
         rates.push({label, qualifier: `cash; ${terms === false ? 'non-refundable' : terms ? 'refundable' : 'refundability not shown'}`, ref,
             amount: {amount: `${stay.currency} ${rate.rateAmount.toFixed(2)}`, unit: perNight ? 'per night (average), before taxes' : 'as listed', label: 'as listed'},
             ...publicText(plan.ratePlanDesc) ? {cancellation: publicText(plan.ratePlanDesc)!} : {}, payment: 'cash'});
@@ -221,7 +221,7 @@ function listedRates(cash: Record<string, any> | undefined, award: Record<string
         const label = publicText(rate?.ratePlan?.ratePlanName, 180);
         if (!label || !hiltonCode(rate.ratePlanCode) || !Number.isSafeInteger(rate.totalCostPoints) || rate.totalCostPoints <= 0) continue;
         const terms = refundable(rate.guarantee);
-        const ref: HiltonSelection = {payment: 'points', roomTypeCode: rate.roomTypeCode, ratePlanCode: rate.ratePlanCode, rateAmount: null, candidateRefundable: terms, redemptionType: publicText(rate.ratePlan?.redemptionType, 96), awardPoints: rate.totalCostPoints, ...retailProvenance(cash, rate.roomTypeCode)};
+        const ref: HiltonSelection = {payment: 'points', roomTypeCode: rate.roomTypeCode, ratePlanCode: rate.ratePlanCode, rateAmount: null, redemptionType: publicText(rate.ratePlan?.redemptionType, 96), awardPoints: rate.totalCostPoints};
         rates.push({label, qualifier: 'points', ref, amount: {amount: `${rate.totalCostPoints.toLocaleString('en-US')} points`, unit: 'for the stay', label: 'cash taxes/fees unverified'},
             cancellation: terms === false ? 'non-refundable' : terms ? 'refundable' : 'refundability not shown', payment: rate.pamEligibleRoomRate ? 'Hilton Honors points; Points & Money offered' : 'Hilton Honors points'});
     }
@@ -276,9 +276,10 @@ async function rooms(input: Parameters<LayerReader['rooms']>[0], context: LayerC
                 const award = wantsAward && !pair.listed ? await hiltonRoomRates(op, document, salt, stay, roomCode, true) : undefined;
                 const rates = pair.listed?.rates ?? listedRates(cash, award, stay, landing.page.perNight);
                 const verified: string[] = [];
+                // A verify rate is one of the saved rates (dispatch passes them together).
                 for (const wanted of pair.verify) {
-                    const saved = wanted.ref as HiltonSelection, now = rates.find(rate => (rate.ref as HiltonSelection).payment === saved.payment && (rate.ref as HiltonSelection).ratePlanCode === saved.ratePlanCode);
-                    verified.push(now ? await verify(op, document, salt, stay, now.ref as HiltonSelection, mixed && saved.payment === 'points') : `No longer listed as "${wanted.label}" for this room now.`);
+                    const saved = wanted.ref as HiltonSelection;
+                    verified.push(await verify(op, document, salt, stay, saved, mixed && saved.payment === 'points'));
                 }
                 guard.usable();
                 if (pair.listed) return {...pair.listed, verified};

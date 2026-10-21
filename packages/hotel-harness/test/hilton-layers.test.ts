@@ -11,8 +11,8 @@ function payment(row: Record<string, unknown>, totals: {after: number; points: n
     return {ctyhocn: stay.code, shopPaymentOptions: {bookGuarantee: {...guarantee, nonRefundable: false, isAfterCxlDeadline: false}, totals: {currencyCode: 'USD', totalAddOnsAmount: 0, totalAmountAfterTax: totals.after, totalAmountAfterTaxInMinorUnits: Math.round(totals.after * 100), totalCostPoints: totals.points, totalServiceCharges: 0, totalTaxes: totals.taxes,
         roomRates: [{roomTypeCode: 'K1', roomType: {roomTypeCode: 'K1', roomOccupancy: 2}, guarantee, ...row}]}}};
 }
-const cash: HiltonSelection = {payment: 'cash', roomTypeCode: 'K1', ratePlanCode: 'LV0', rateAmount: 199, candidateRefundable: true, redemptionType: null, awardPoints: null, retailCodes: [], retailOverflow: false};
-const reward: HiltonSelection = {payment: 'points', roomTypeCode: 'K1', ratePlanCode: 'HHNSRR', rateAmount: null, candidateRefundable: true, redemptionType: 'standard', awardPoints: 156000, retailCodes: ['HPPRP1', 'LV0'], retailOverflow: false};
+const cash: HiltonSelection = {payment: 'cash', roomTypeCode: 'K1', ratePlanCode: 'LV0', rateAmount: 199, redemptionType: null, awardPoints: null};
+const reward: HiltonSelection = {payment: 'points', roomTypeCode: 'K1', ratePlanCode: 'HHNSRR', rateAmount: null, redemptionType: 'standard', awardPoints: 156000};
 const awardRow = (points: number, increments: {amountBeforeTax: number; totalCostPoints: number}[]) => ({ratePlanCode: 'HHNSRR', totalCostPoints: points, ratePlan: {ratePlanCode: 'HHNSRR', confidentialRates: false, redemptionType: 'standard'},
     pamEligibleRoomRate: {ratePlanCode: 'HHNSRR', ratePlan: {redemptionType: 'standard'}, pamIncrements: increments}});
 

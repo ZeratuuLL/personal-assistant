@@ -44,7 +44,9 @@ Options for these: --json, --refresh (read live even when a saved result exists)
 prints "timed out", the others stand, and its Retry: line suggests a longer --page-timeout; decide
 whether a longer wait is worth it.
 Exactly the same command within 60 minutes is answered from the saved result and loads no page; a new
-place or new dates start again at search. One room, 1-3 adults, no children. Nothing is booked.
+place or new dates start again at search. When an open or rooms list is read only in part, just the
+items read are saved, under a request for those items alone: repeating the original list reads it live
+again, while the printed Retry: line names only the items not read. One room, 1-3 adults, no children. Nothing is booked.
 
 Setup and accounts: sources | profiles --source SOURCE | profile add --source SOURCE --profile NAME |
 browser setup --profile NAME | auth login|check|status|enroll|migrate --source SOURCE --profile NAME

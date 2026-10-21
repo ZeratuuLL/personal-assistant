@@ -23,7 +23,6 @@ export const distanceScanPolicies = {
     marriott: { label: 'Marriott', defaultMaxDistanceKm: 48.28032, maxDistanceKm: 80.4672, scope: 'marriott-only', extents: ['provider-pagination'], catalogCap: null, catalogPrices: 'required', catalogStopReasons: ['completed', 'time-budget', 'access-denied', 'rate-limited', 'site-changed'], attemptStopReasons: ['completed', 'time-budget', 'result-budget', 'not-requested', 'site-changed', 'access-denied'] },
 } as const satisfies Record<string, DistanceScanPolicy>;
 
-export type DistanceScanSource = keyof typeof distanceScanPolicies;
 
 export interface CatalogCoverage { hotels:number; matching:number; withinDistance:number; distanceUnknown:number; extent:DistanceCatalogExtent; stopReason:DistanceStopReason }
 export interface AttemptCoverage { attempted:number; noVerifiedPrice:number; failed:number; stopReason:DistanceStopReason }

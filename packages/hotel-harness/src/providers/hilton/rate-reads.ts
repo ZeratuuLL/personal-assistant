@@ -17,8 +17,7 @@ type Tree = Record<string, any>;
  * and `expectedPoints` are never stored: `prepare` derives them from this invocation's payment response. */
 export interface HiltonSelection {
     payment: 'cash' | 'points'; roomTypeCode: string; ratePlanCode: string;
-    rateAmount: number | null; candidateRefundable: boolean | null; redemptionType: string | null; awardPoints: number | null;
-    retailCodes: string[]; retailOverflow: boolean;
+    rateAmount: number | null; redemptionType: string | null; awardPoints: number | null;
 }
 type Prepared = HiltonSelection & {pamIncrementIndex: number | null; expectedPoints: number | null};
 /** A payment read that passed every identity, amount, currency and occupancy check. */
@@ -87,17 +86,6 @@ export async function hiltonRoomRates(op: ConnectorOperation, document: Document
     if (avail.roomTypes.length !== 1 || room?.roomTypeCode !== roomTypeCode || !Array.isArray(award ? room.redemptionRoomRates : room.roomOnlyRates)) return fail('SITE_CHANGED', 'hilton-rooms-shape');
     return room!;
 }
-/** The rate plans of every retail cash rate of a read room (award preparation needs them for Points & Money). */
-export function retailProvenance(room: Tree | undefined, roomTypeCode: string): {retailCodes: string[]; retailOverflow: boolean} {
-    const codes = new Set<string>();
-    for (const value of room?.roomOnlyRates ?? []) for (const r of [obj(value), obj(obj(value)?.hhonorsDiscountRate)]) {
-        const plan = obj(r?.ratePlan);
-        if (!r || !plan || !hiltonCode(r.ratePlanCode) || plan.ratePlanCode !== r.ratePlanCode || r.roomTypeCode !== roomTypeCode || plan.confidentialRates !== false || ![null, undefined, ''].includes(plan.specialRateType)) continue;
-        if (!codes.has(r.ratePlanCode) && codes.size === 128) return {retailCodes: [], retailOverflow: true};
-        codes.add(r.ratePlanCode);
-    }
-    return {retailCodes: [...codes].sort(), retailOverflow: false};
-}
 /** One selected rate's payment-totals read. */
 export const hiltonPayment = (op: ConnectorOperation, document: Document, salt: string, stay: HiltonStay, selection: HiltonSelection & Partial<Prepared>, award: boolean): Promise<Tree> =>
     read(op, document, salt, stay, 'payment', {arrivalDate: stay.checkIn, departureDate: stay.checkOut, ctyhocn: stay.code, language: 'en', specialRates: {hhonors: award},
@@ -142,7 +130,7 @@ export function hiltonPrepare(hotel: Tree, selection: HiltonSelection, strategy:
     // A row that is not linked to the selection (the 1.0 engine also matched known retail cash rows
     // here) has no redemption counterpart, so it never yields an award selection.
     const linked = row.ratePlanCode === selection.ratePlanCode || noRedemption(plan.redemptionType) && counterpart?.ratePlanCode === selection.ratePlanCode;
-    if (!linked || strategy === 'cash_points' && selection.retailOverflow) return undefined;
+    if (!linked) return undefined;
     const isPAM = !noRedemption(plan.redemptionType), cash = isPAM ? counterpart : row, pam = isPAM ? row : counterpart;
     if (!selection.redemptionType || !pam || !hiltonCode(pam.ratePlanCode) || pam.ratePlanCode !== selection.ratePlanCode || publicText(obj(pam.ratePlan)?.redemptionType, 96) !== selection.redemptionType || cash && (!hiltonCode(cash.ratePlanCode) || cash.ratePlanCode === pam.ratePlanCode)) return undefined;
     if (!int(row.totalCostPoints) || row.totalCostPoints !== obj(obj(hotel.shopPaymentOptions)!.totals)!.totalCostPoints) return undefined;

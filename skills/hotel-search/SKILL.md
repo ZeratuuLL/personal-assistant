@@ -112,7 +112,10 @@ yourself; the tool never compares across providers.
 - Repeating an identical command within 60 minutes is answered from the cache
   (`Saved at …: … no page was loaded.`). That is also how to recover a lost output:
   repeat exactly the same command. Only complete results are saved: from an `open`
-  or `rooms` list, the hotels or pairs that were read. `points` is always live.
+  or `rooms` list, only the hotels or pairs that were read completely, saved as a
+  request for just those. Repeating the original list then reads it live again; run
+  the printed `Retry:` line instead, which names only what was not read. `points` is
+  always live.
   `open` and `rooms` need their parent level saved within the last 60 minutes, and
   `verify` needs the pair's `rooms` result; a verify result expires with the rates
   it builds on.

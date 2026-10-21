@@ -57,5 +57,5 @@ const explanations = {
   BROWSER_ERROR: 'The browser operation failed. Check that Google Chrome is installed and the profile is not open elsewhere.',
 } as const;
 export class HotelError extends Error {
-  constructor(readonly code: keyof typeof explanations,readonly step?:string) { super(code==='INVALID_SEARCH'&&step==='max-distance'?'Use --max-distance NUMBER together with --distance-unit mi|km. The maximum is 100 mi (160.9344 km) for IHG and Hilton, and 50 mi (80.4672 km) for Marriott.':explanations[code]); }
+  constructor(readonly code: keyof typeof explanations,readonly step?:string) { super(code==='INVALID_SEARCH'&&step==='max-distance'?'Use --max-distance NUMBER together with --distance-unit mi|km.':explanations[code]); }
 }
