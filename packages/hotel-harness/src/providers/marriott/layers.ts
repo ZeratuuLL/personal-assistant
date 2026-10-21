@@ -1,7 +1,6 @@
 import {buildMarriottDirectResultsUrl, type MarriottPublicQuery} from '../../../../browser-extension/src/hotel/providers/marriott/query.js';
 import {ConnectorError} from '../../connector/client.js';
 import {HotelError} from '../../errors.js';
-import {extractHotelInfo} from '../../layers/hotel-info.js';
 import type {HotelPage, HotelPageRead, LayerContext, LayerReader, Rate, RoomPageRead, RoomType, SearchHotel, SearchPage, ShownAmount} from '../../layers/reader.js';
 import {normalName} from '../../layers/names.js';
 import {pageStepMs} from '../../connector/page-budget.js';
@@ -312,29 +311,21 @@ export async function readMarriottSearch(b: MarriottBrowser, tabs: Tabs, query: 
 
 export const marriottLayers: Partial<LayerReader> = {
     search: (input, context) => run(input.profile, context, (b, tabs) => readMarriottSearch(b, tabs, input.query)),
-    /** Level 2 per hotel: its overview page (address, amenities, the extractor's text), then its room
-     * page by the dated link for the room-type index (names only, no prices). */
-    open: async (input, context) => {
-        const pages = await run(input.profile, context, async (b, tabs) => {
-            const read: (HotelPageRead | {status: 'read'; overview: Overview; rooms: RoomType[]; coverage?: string; capturedAt: string; ref: MarriottHotelRef})[] = [];
-            for (const hotel of input.hotels) {
-                const ref = hotel.ref as MarriottHotelRef;
-                if (!ref.hotel) { read.push({status: 'not read', reason: 'the results card gave no hotel page link'}); continue; }
-                const capturedAt = new Date().toISOString(), overview = await readOverview(b, tabs, ref.hotel);
-                if (typeof overview === 'string') { read.push({status: 'not read', reason: overview}); continue; }
-                const rooms = await readRoomTypes(b, tabs, hotel, input.query);
-                read.push(typeof rooms === 'string' ? {status: 'not read', reason: rooms} : {status: 'read', overview, ...rooms, capturedAt, ref});
-            }
-            return read;
-        });
-        // The extraction runs after the provider run, on the public page text only.
-        return Promise.all(pages.map(async (page): Promise<HotelPageRead> => {
-            if (!('overview' in page)) return page;
-            const info = await extractHotelInfo({text: page.overview.text, capturedAt: page.capturedAt});
-            const {address, amenities} = page.overview;
-            return {status: 'read', ...address ? {address} : {}, amenities, information: info.status === 'ok' ? {text: info.text} : {failure: info.status === 'failed' ? info.reason : 'the hotel page has no text to read'}, rooms: page.rooms, ...page.coverage ? {coverage: page.coverage} : {}, ref: page.ref};
-        }));
-    },    /** Level 3: the named rooms, one room page per hotel (in first-named order); every rate of each
+    /** Level 2 per hotel: its overview page (address, amenities, its text for the extractor), then its
+     * room page by the dated link for the room-type index (names only, no prices). */
+    open: (input, context) => run(input.profile, context, async (b, tabs) => {
+        const read: HotelPageRead[] = [];
+        for (const hotel of input.hotels) {
+            const ref = hotel.ref as MarriottHotelRef;
+            if (!ref.hotel) { read.push({status: 'not read', reason: 'the results card gave no hotel page link'}); continue; }
+            const capturedAt = new Date().toISOString(), overview = await readOverview(b, tabs, ref.hotel);
+            if (typeof overview === 'string') { read.push({status: 'not read', reason: overview}); continue; }
+            const rooms = await readRoomTypes(b, tabs, hotel, input.query), {address, amenities, text} = overview;
+            read.push(typeof rooms === 'string' ? {status: 'not read', reason: rooms} : {status: 'read', ...address ? {address} : {}, amenities, information: {text, capturedAt}, ...rooms, ref});
+        }
+        return read;
+    }),
+    /** Level 3: the named rooms, one room page per hotel (in first-named order); every rate of each
      * named card, by mode; `verify` opens the rate's Rate Details. */
     rooms: (input, context) => run(input.profile, context, async (b, tabs) => {
         const groups = new Map<string, Pair[]>();

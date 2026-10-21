@@ -23,20 +23,20 @@ export async function tracePageView(b: MarriottBrowser, document: DocumentHandle
     const texts = (rows: Row[], filter: (row: Row) => boolean = () => true) => [...new Set(rows.filter(row => row.text && filter(row)).map(row => row.text!))];
     try {
         await read('title', {selector: 'title', fields: ['text'], limit: 1, maxTextPerRow: 160}, r => { const title = r.rows[0]?.text ?? ''; view.title = title; parts.push(`title="${title}"`); });
-        await read('headings', {selector: 'h1,h2,h3', fields: ['text', 'tag'], limit: 30, maxTextPerRow: 120}, r => {
+        await read('headings', {selector: 'h1:not(header *),h2:not(header *),h3:not(header *)', fields: ['text', 'tag'], limit: 30, maxTextPerRow: 120}, r => {
             const list = texts(r.rows, row => row.visible !== false).slice(0, 12); view.headings = list; view.headingCount = r.total;
             parts.push(`h(${r.total})=[${list.join(' | ')}]`);
         });
         await read('cards', {selector: '[data-testid*="property-card" i],[class*="property-card" i]', fields: ['count']}, r => { view.cards = r.total; parts.push(`cards=${r.total}`); });
-        await read('results', {selector: '[class*="result" i],[data-testid*="result" i],[aria-live]', fields: ['text'], limit: 60, maxTextPerRow: 160}, r => {
+        await read('results', {selector: '[class*="result" i]:not(:has(header)),[data-testid*="result" i]:not(:has(header)),[aria-live]:not(header *)', fields: ['text'], limit: 60, maxTextPerRow: 160}, r => {
             const list = texts(r.rows, row => /\bresults?\b/i.test(row.text!) && row.text!.length < 160).slice(0, 4); view.results = list;
             parts.push(`results=[${list.join(' | ')}]`);
         });
-        await read('alerts', {selector: '[role="alert"],[role="status"],[class*="error" i],[class*="alert" i],[class*="no-result" i]', fields: ['text', 'tag'], limit: 40, maxTextPerRow: 200}, r => {
+        await read('alerts', {selector: '[role="alert"]:not(header *),[role="status"]:not(header *),[class*="error" i]:not(header *),[class*="alert" i]:not(header *),[class*="no-result" i]:not(header *)', fields: ['text', 'tag'], limit: 40, maxTextPerRow: 200}, r => {
             const list = texts(r.rows, row => row.visible !== false).slice(0, 6); view.alerts = list;
             parts.push(`alerts=[${list.join(' | ')}]`);
         });
-        await read('testids', {selector: '[data-testid]', fields: ['attributes'], attributeNames: ['data-testid'], limit: 200}, r => {
+        await read('testids', {selector: '[data-testid]:not(header *)', fields: ['attributes'], attributeNames: ['data-testid'], limit: 200}, r => {
             const names = [...new Set(r.rows.map(row => row.attributes?.[0]?.value).filter((v): v is string => !!v))].slice(0, 40); view.testids = names; view.testidCount = r.total;
             parts.push(`testids(${r.total})=[${names.join(',')}]`);
         });

@@ -370,3 +370,21 @@ test('a buffer-exhausted refusal logs its value-free budget stage and KiB counts
     assert.equal(new ConnectorError('document-changed', {budgetStage: 'reply'}).diagnostic, undefined);
     assert.equal(new ConnectorError('buffer-exhausted', {budgetStage: 'reply'}).diagnostic, undefined);
 });
+
+// Live 2026-10-21: Marriott's account page opened through the any-page channel (route null) logged
+// its signed-in header text on a later dom.read. Its href classifies the document as private.
+test('a route-null account page is classified by its href: later dom.read rows on it are value-free', async t => {
+    const f = fixture(t);
+    const accountHref = 'https://www.marriott.com/loyalty/myAccount/default.mi', publicHref = 'https://www.marriott.com/en-us/hotels/miajw-jw-marriott-miami/overview/';
+    let href = accountHref;
+    const client = debugClient(clientWith(method => method === 'tab.state' ? {tab, document, route: null, href, ready: 'complete'}
+        : {document, rows: [{text: 'Marriott Bonvoy Trips Canaryname 3,090 Points'}], total: 1, visitedNodes: 10, complete: true, limit: null}), 'marriott');
+    await call(client, 'tab.state', {tab});
+    await call(client, 'dom.read', {document, selector: 'header', fields: ['text']});
+    assert.doesNotMatch(f.text(), /Canaryname|3,090/);
+    // The same tab on a public hotel page reads in full again.
+    href = publicHref;
+    await call(client, 'tab.state', {tab});
+    await call(client, 'dom.read', {document, selector: 'main', fields: ['text']});
+    assert.match(f.text(), /Canaryname/);
+});

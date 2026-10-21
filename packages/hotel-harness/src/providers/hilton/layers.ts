@@ -3,7 +3,6 @@ import type {Handle, Method, Results} from '../../../../browser-extension/src/ho
 import {randomHex} from '../../../../browser-extension/src/hotel/connector/transport/wire.js';
 import {inPage, type PageGuard, type PageKind} from '../../connector/page-budget.js';
 import {HotelError} from '../../errors.js';
-import {extractHotelInfo} from '../../layers/hotel-info.js';
 import {normalName} from '../../layers/names.js';
 import type {HotelPageRead, LayerContext, LayerReader, Rate, RoomPageRead, RoomType, SearchHotel, SearchPage} from '../../layers/reader.js';
 import type {LayerQuery} from '../../layers/request.js';
@@ -182,7 +181,7 @@ async function search(input: Parameters<LayerReader['search']>[0], context: Laye
 /** Level 2: per hotel, its own page (address, amenities, policies, text for the extractor) and its
  * rooms page for the query's stay (the room-type index; no prices). */
 async function open(input: Parameters<LayerReader['open']>[0], context: LayerContext): Promise<HotelPageRead[]> {
-    const read2 = await run(input.profile, context, (op, tabs) => sequential(input.hotels, async hotel => {
+    return run(input.profile, context, (op, tabs) => sequential(input.hotels, async (hotel): Promise<HotelPageRead> => {
         const ref = hotel.ref as HiltonHotelRef, stay = stayOf(ref.code, input.query);
         const info = await page(op, 'search', async (op, guard) => {
             const document = await tabs.open(op, ref.url);
@@ -195,12 +194,7 @@ async function open(input: Parameters<LayerReader['open']>[0], context: LayerCon
             return {address: address && text(address).replace(/\s*,\s*Opens new tab$/i, ''), amenities: [...new Set(grid.map(text).filter(Boolean))], text: [...new Set(lines)].join('\n').slice(0, 20000), capturedAt: new Date().toISOString()};
         });
         const rooms = (await roomsPage(op, tabs, stay, ref.name)).page;
-        return {info, rooms, ref};
-    }));
-    return Promise.all(read2.map(async ({info, rooms, ref}): Promise<HotelPageRead> => {
-        const extracted = await extractHotelInfo({text: info.text, capturedAt: info.capturedAt});
-        return {status: 'read', ref, ...info.address ? {address: info.address} : {}, amenities: info.amenities,
-            information: extracted.status === 'ok' ? {text: extracted.text} : {failure: extracted.status === 'failed' ? extracted.reason : 'the hotel page shows no text to read'},
+        return {status: 'read', ref, ...info.address ? {address: info.address} : {}, amenities: info.amenities, information: {text: info.text, capturedAt: info.capturedAt},
             rooms: rooms.cards.map((card): RoomType => ({name: card.name, ...card.features.length ? {description: card.features.join(', ')} : {}, ref: {code: card.code}}))};
     }));
 }
