@@ -1,15 +1,15 @@
-import { hotelProviderDefinitions, mapHotelProviderDefinitions, type HotelSource } from '../provider-definitions.js';
-import { hiltonProviderAdapter } from './hilton/adapter.js';
-import { ihgProviderAdapter } from './ihg/adapter.js';
-import { marriottProviderAdapter } from './marriott/search.js';
+import type { HotelSource } from '../sources.js';
+import { hiltonAccount } from './hilton/account.js';
+import { hiltonLayers } from './hilton/layers.js';
+import { ihgAccount } from './ihg/account.js';
+import { ihgLayers } from './ihg/layers.js';
+import { marriottAccount } from './marriott/account.js';
+import { marriottLayers } from './marriott/layers.js';
 import type { HotelProvider } from './provider.js';
-const adapters = { ihg: ihgProviderAdapter, hilton: hiltonProviderAdapter, marriott: marriottProviderAdapter };
-const providers: Record<HotelSource, HotelProvider> = mapHotelProviderDefinitions((definition, source) => ({
-    source,
-    label: definition.label,
-    capabilities: definition.capabilities,
-    ...adapters[source],
-}));
 
-export { hotelProviderDefinitions };
+const providers: Record<HotelSource, HotelProvider> = {
+    ihg: {account: ihgAccount, layers: ihgLayers},
+    hilton: {account: hiltonAccount, layers: hiltonLayers},
+    marriott: {account: marriottAccount, layers: marriottLayers},
+};
 export function hotelProvider(source: HotelSource): HotelProvider { return providers[source]; }

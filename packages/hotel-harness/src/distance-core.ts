@@ -47,9 +47,8 @@ export function validAttemptCoverage(attempts:AttemptCoverage,selected:number,po
         ((attempts.attempted===selected)===(attempts.stopReason==='completed'));
 }
 
-/** Validate only provider-neutral scan algebra against an explicit policy. This is
- * intentionally dependency-free so protocols, harnesses and future providers can
- * share it without importing browser/session code. */
+/** Provider-neutral scan algebra against an explicit policy (the extension's Hilton and the harness's
+ * Marriott results protocols validate their coverage with it). Dependency-free. */
 export function validDistanceScanFacts(facts: DistanceScanFacts, policy: DistanceScanPolicy): boolean {
     if(!facts||!exactKeys(facts,['catalog','attempts','maxDistanceKm',...(facts.catalogPrices===undefined?[]:['catalogPrices'])])||facts.catalogPrices!==undefined&&(!facts.catalogPrices||!exactKeys(facts.catalogPrices,['priced'])))return false;
     const {catalog,attempts}=facts;
@@ -59,22 +58,4 @@ export function validDistanceScanFacts(facts: DistanceScanFacts, policy: Distanc
         facts.catalogPrices !== undefined && facts.catalogPrices.priced > catalog.withinDistance)
         return false;
     return true;
-}
-
-export const unattemptedHotels=(facts:DistanceScanFacts)=>facts.catalog.withinDistance-facts.attempts.attempted;
-export const detailedPricedHotels=(facts:DistanceScanFacts)=>facts.attempts.attempted-facts.attempts.noVerifiedPrice-facts.attempts.failed;
-export function distanceScanIsTruncated(facts: DistanceScanFacts, policy: DistanceScanPolicy): boolean {
-    return facts.catalog.stopReason !== 'completed' || facts.attempts.stopReason !== 'completed' || unattemptedHotels(facts)>0 || facts.catalog.extent === 'provider-defined' || policy.catalogCap !== null && facts.catalog.hotels === policy.catalogCap;
-}
-
-export class ScanLedger {
-    attempted=0; noVerifiedPrice=0; failed=0;
-    record(outcome:'priced'|'no-verified-price'|'failed'):void { this.attempted++; if(outcome==='no-verified-price')this.noVerifiedPrice++; else if(outcome==='failed')this.failed++; }
-    coverage(stopReason:DistanceStopReason):AttemptCoverage{return {attempted:this.attempted,noVerifiedPrice:this.noVerifiedPrice,failed:this.failed,stopReason};}
-}
-
-export function distanceCatalogDescription(extent: DistanceCatalogExtent): string {
-    if (extent === 'requested-radius') return 'Catalog request used the requested radius.';
-    if (extent === 'provider-pagination') return 'Provider Distance order and contiguous pagination were validated; scanning stopped only after the boundary was crossed on a complete page or terminal pagination was proven.';
-    return 'Provider supplied an opaque destination extent; returned rows were postfiltered, but other in-boundary properties may be omitted.';
 }

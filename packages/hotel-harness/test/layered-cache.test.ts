@@ -75,10 +75,12 @@ test('an incomplete result is shown but not cached',async t=>{
  await f.rooms([{hotel:'Alpha',room:'King'}]);assert.deepEqual(live(await f.rooms([{hotel:'Alpha',room:'King'}])),[false]);
 });
 
-test('each provider has its own section; an unimplemented provider fails loudly without stopping the others',async t=>{
+test('each provider has its own section; a failing provider does not stop the others',async t=>{
  const f=layerFixture(t);
  const sections=await f.run({command:'search',targets:[{source:'hilton',profile:'synthetic'},{source:'ihg',profile:'synthetic'}]});
- assert.deepEqual(sections.map(section=>[section.source,section.failure?.code,section.parts.length]),[['hilton','LAYER_UNAVAILABLE',0],['ihg',undefined,1]]);
+ assert.deepEqual(sections.map(section=>[section.source,section.failure?.code,section.parts.length]),[['hilton','ACCESS_DENIED',0],['ihg',undefined,1]]);
+ const usd=await f.run({command:'search',targets:[{source:'marriott',profile:'synthetic'},{source:'ihg',profile:'synthetic'}],queries:[{...layerQuery,currency:'EUR'}]});
+ assert.deepEqual(usd.map(section=>section.failure?.code),['CURRENCY_UNSUPPORTED','CURRENCY_UNSUPPORTED'],'USD-only providers load nothing for another currency');
 });
 
 test('one slow hotel among three: it alone is not read, the retry names only it, and the next level uses the other two',async t=>{

@@ -13,7 +13,6 @@ import {hiltonLayers} from '../src/providers/hilton/layers.js';
 import {ihgLayers} from '../src/providers/ihg/layers.js';
 import {marriottLayers} from '../src/providers/marriott/layers.js';
 import {runWork, type ConnectorSeams} from '../src/providers/connector-run.js';
-import type {HotelQuery} from '../src/types.js';
 import type {Router as MarriottRouter} from './fixtures/marriott-connector.js';
 import {localFixture} from './fixtures/connector-operation.js';
 import {FixtureOperation, type Scenario} from './fixtures/hilton-connector.js';

@@ -1,5 +1,5 @@
 import { HotelError } from '../errors.js';
-import { boundedInteger,comparisonTargets,expandStays,parseMaxDistance,parsePayments,validateCriteria } from '../request.js';
+import { boundedInteger,comparisonTargets,expandStays,parseMaxDistance,parsePayments,validateNames } from '../request.js';
 import { hotelCapabilities,type HotelSource } from '../sources.js';
 import type { PaymentKind,StaySelection } from '../types.js';
 
@@ -11,7 +11,7 @@ export interface HotelEntry {source:HotelSource;hotel:string}
 export interface RoomEntry {source:HotelSource;hotel:string;room:string;verify?:string[]}
 /** One provider's part of a command: the complete normalized request, which is also its cache key. */
 export interface LayerRequest {command:Exclude<LayerCommand,'points'>;source:HotelSource;profile:string;query:LayerQuery;payments:PaymentKind[];hotels?:string[];rooms?:{hotel:string;room:string;verify:string[]}[]}
-/** Everything a layered command names, validated; names are resolved later against saved results. */
+/** Everything a command names, validated; names are resolved later against saved results. */
 export interface LayerArgs {command:LayerCommand;targets:LayerTarget[];queries:LayerQuery[];hotels?:HotelEntry[];rooms?:RoomEntry[];refresh?:boolean}
 
 const queryKeys=['destination','checkIn','checkOut','adults','currency','payments','maxDistance','distanceUnit','name','brand'];
@@ -24,7 +24,7 @@ function concreteQuery(value:Record<string,any>):LayerQuery {
  if(checkIn<new Date().toISOString().slice(0,10))throw new HotelError('INVALID_SEARCH');
  if(adults===undefined)throw new HotelError('INVALID_OCCUPANCY');
  parseMaxDistance(maxDistance===undefined?undefined:String(maxDistance),distanceUnit);
- validateCriteria({name,brand});
+ validateNames({name,brand});
  if(!Array.isArray(payments))throw new HotelError('INVALID_PAYMENT');
  const query:LayerQuery={destination,checkIn,checkOut,adults:boundedInteger(String(adults),1,3,'INVALID_OCCUPANCY'),currency,payments:parsePayments(payments.join(','))};
  if(maxDistance!==undefined)Object.assign(query,{maxDistance:Number(maxDistance),distanceUnit});
@@ -60,7 +60,7 @@ export const providerPayments=(source:HotelSource,query:LayerQuery):PaymentKind[
 
 const commonFlags=['source','profile','json','debug','debug-dir','refresh'];
 const commandFlags:Record<LayerCommand,string[]>={search:['destination','check-in','check-out','arrival-from','arrival-through','nights','weekdays-only','adults','currency','payments','max-distance','distance-unit','name','brand'],open:['query','hotels'],rooms:['query','rooms'],points:[]};
-/** `layered COMMAND` flags (parsed, `--source`/`--profile` repeated) → validated arguments. */
+/** `search|open|rooms|points` flags (parsed, `--source`/`--profile` repeated) → validated arguments. */
 export function layerArgs(command:string,flags:Record<string,any>):LayerArgs {
  if(!Object.hasOwn(commandFlags,command)||Object.keys(flags).some(flag=>!commonFlags.includes(flag)&&!commandFlags[command as LayerCommand].includes(flag)))throw new HotelError('INVALID_INPUT');
  const level=command as LayerCommand,targets=comparisonTargets(flags.source??[],flags.profile??[]);
@@ -73,7 +73,7 @@ const shell=(text:string)=>`'${text.replaceAll("'",`'\\''`)}'`;
 const targetFlags=(targets:LayerTarget[])=>targets.map(target=>`--source ${target.source} --profile ${target.profile}`).join(' ');
 /** The exact command line for a level, as `Next:` lines and `*_FIRST` errors print it. */
 export function commandLine(command:LayerCommand,targets:LayerTarget[],rest:{query?:LayerQuery;hotels?:HotelEntry[];rooms?:RoomEntry[]}={}):string {
- const parts=[`npm run hotel -- layered ${command}`,targetFlags(targets)];
+ const parts=[`npm run hotel -- ${command}`,targetFlags(targets)];
  const query=rest.query;
  if(command==='search'&&query){
   parts.push(`--destination ${shell(query.destination)} --check-in ${query.checkIn} --check-out ${query.checkOut} --adults ${query.adults} --currency ${query.currency} --payments ${query.payments.join(',')}`);

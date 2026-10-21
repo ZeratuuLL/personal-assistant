@@ -1,14 +1,10 @@
 const explanations = {
   HOTEL_SEARCH_TIMEOUT:'The hotel search timed out. No prices are claimed.',
-  HOTEL_SEARCH_CANCELLED:'The hotel search was cancelled. No prices are claimed.',
   HOTEL_PAGE_TIMEOUT:'A provider page did not finish becoming usable and completing its required checks within the 20-second page limit (the target is about 10 seconds). No password attempt or automatic retry follows; a new command may try again. No prices or sign-in are claimed.',
-  MARRIOTT_PUBLIC_PERMISSION_REQUIRED:'Allow the Hotels extension access to www.marriott.com in the selected ordinary Chrome profile, then repeat the search. No account recovery was attempted.',
   INVALID_OCCUPANCY:'Use exactly one room with 1–3 adults and no children.',
-  OCCUPANCY_UNSUPPORTED:'The selected provider has no verified search contract for this occupancy. No browser search was started. Hotel searches support one room, 1–3 adults and no children.',
-  CURRENCY_UNSUPPORTED:'The provider cannot yet select and verify this currency. No browser search was started; the existing IHG path supports USD only.',
+  CURRENCY_UNSUPPORTED:'This provider shows prices in USD only; use --currency USD for it. Nothing was loaded.',
   INVALID_PAYMENT:'Use cash, points, or cash_points as a comma-separated payment selection.',
   PAYMENT_UNSUPPORTED:'This payment product is not supported by the current adapter. Reward-night certificates are deferred.',
-  INVALID_BUDGET:'Use nonnegative cash bounds in the query currency and integer points bounds with an explicit loyalty program; minimum must not exceed maximum.',
   SEARCH_FIRST:'This provider has no saved search of this exact query from the last 60 minutes. Run the search command that follows, then repeat this command with hotel names exactly as it prints them.',
   OPEN_FIRST:'This hotel has no saved open result for this query from the last 60 minutes. Run the open command that follows, then repeat this command with room names exactly as it prints them.',
   ROOMS_FIRST:'This room has no saved rooms result for this query from the last 60 minutes, so its rate labels are unknown. Run the rooms command that follows, then repeat with rate labels exactly as it prints them.',
@@ -16,7 +12,6 @@ const explanations = {
   UNKNOWN_ROOM:'Use a room type name exactly as open printed it under that hotel; no partial names, numbers or codes.',
   UNKNOWN_RATE:'Use a rate label exactly as rooms printed it for that room; no partial labels, numbers or codes.',
   NAME_AMBIGUOUS:'The page gives nothing that tells these entries apart, so none of them can be selected.',
-  LAYER_UNAVAILABLE:'This provider does not implement this layered command yet. Nothing was loaded.',
   INVALID_COMPARISON:'Supply up to three distinct sources, with a matching profile for each source or one explicitly supplied profile for all sources.',
 
   HOTEL_LOCAL_ACCESS_DENIED:'The assistant lacks local permission to access the saved hotel profile or browser connection. Allow this command through your assistant’s normal permission prompt, or run the same command in your local terminal. No provider or Keychain denial is implied.',

@@ -5,7 +5,7 @@ import type {HotelPage, HotelPageRead, LayerContext, LayerReader, Rate, RoomPage
 import {normalName} from '../../layers/names.js';
 import {pageStepMs} from '../../connector/page-budget.js';
 import type {LayerQuery} from '../../layers/request.js';
-import {defaultMarriottMaxDistanceKm} from '../../request.js';
+import {distanceScanPolicies} from '../../distance-core.js';
 import {commandSignal, runWork} from '../connector-run.js';
 import {marriottMethods} from './account.js';
 import {MarriottAccountDriver} from './connector-account.js';
@@ -25,7 +25,7 @@ import type {DomCard} from './results-dom.js';
 export interface MarriottHotelRef {code: string; hotel: string | null}
 
 const publicQuery = (query: LayerQuery): MarriottPublicQuery => ({destination: query.destination, checkIn: query.checkIn, checkOut: query.checkOut, adults: query.adults});
-const maxDistanceKm = (query: LayerQuery) => query.maxDistance === undefined ? defaultMarriottMaxDistanceKm : query.distanceUnit === 'mi' ? query.maxDistance * 1.609344 : query.maxDistance;
+const maxDistanceKm = (query: LayerQuery) => query.maxDistance === undefined ? distanceScanPolicies.marriott.defaultMaxDistanceKm : query.distanceUnit === 'mi' ? query.maxDistance * 1.609344 : query.maxDistance;
 const clean = (text: string) => text.replace(/‌/g, '').replace(/\s+/g, ' ').trim();
 
 /** One session-checked run with owned tabs, all closed before the final proof. */
@@ -323,7 +323,7 @@ export async function readMarriottSearch(b: MarriottBrowser, tabs: Tabs, query: 
     return marriottSearchPage(read.page, cards);
 }
 
-export const marriottLayers: Partial<LayerReader> = {
+export const marriottLayers: LayerReader = {
     search: (input, context) => run(input.profile, context, (b, tabs) => readMarriottSearch(b, tabs, input.query)),
     /** Level 2 per hotel: its overview page (address, amenities, its text for the extractor), then its
      * room page by the dated link for the room-type index (names only, no prices). */

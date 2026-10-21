@@ -7,7 +7,10 @@ import { runLayer } from '../../src/layers/dispatch.js';
 import type { HotelInfoResult,HotelInfoSource } from '../../src/layers/hotel-info.js';
 import type { HotelPageRead,LayerReader,RoomPageRead,SearchHotel,SearchPage } from '../../src/layers/reader.js';
 import type { HotelEntry,LayerArgs,LayerQuery,RoomEntry } from '../../src/layers/request.js';
+import { HotelError } from '../../src/errors.js';
 import { Sessions } from '../../src/session.js';
+
+const denied=async():Promise<never>=>{throw new HotelError('ACCESS_DENIED');};
 
 export const layerQuery:LayerQuery={destination:'Synthetic City',checkIn:'2099-11-23',checkOut:'2099-11-26',adults:2,currency:'USD',payments:['cash','points']};
 const listed={amount:'$100',unit:'per night',taxes:'excluding taxes',label:'as listed' as const};
@@ -29,8 +32,10 @@ export function layerFixture(t:TestContext){
   rooms:(input)=>read('rooms',input,()=>pages.rooms(input.rooms.length)),
   points:(input)=>read('points',input,()=>({program:'Synthetic Rewards',balance:'1,000 points'})),
  };
+ // Every other provider is refused by its site.
+ const refused:LayerReader={search:denied,open:denied,rooms:denied,points:denied};
  const targets=[{source:'ihg' as const,profile:'synthetic'}];
- const run=(args:Partial<LayerArgs>&{command:LayerArgs['command']})=>runLayer({targets,queries:[layerQuery],...args},{sessions,readers:source=>source==='ihg'?reader:undefined,now:()=>clock,extract:source=>pages.extract(source)});
+ const run=(args:Partial<LayerArgs>&{command:LayerArgs['command']})=>runLayer({targets,queries:[layerQuery],...args},{sessions,readers:source=>source==='ihg'?reader:refused,now:()=>clock,extract:source=>pages.extract(source)});
  return {sessions,calls,pages,run,
   advance:(minutes:number)=>{clock+=minutes*60000;},
   search:(extra:Partial<LayerArgs>={})=>run({command:'search',...extra}),

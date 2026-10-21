@@ -13,7 +13,7 @@ test('identical names select by their page-given qualifier, or not at all',async
  assert.match(text,/- Holiday Inn — 1 Bay St \| 1 Bay St/);
  assert.match(text,/- Twin — 2 Elm St \(cannot be told apart; not selectable\)/);
  assert.doesNotMatch(JSON.stringify(layerJSON('search',searched)),/"ref"/,'private records are not in ordinary JSON');
- assert.match(text,/Next: npm run hotel -- layered open --source ihg --profile synthetic --query '\{.*\}' --hotels '\[\{"source":"ihg","hotel":"Holiday Inn — 1 Bay St"\}\]'/);
+ assert.match(text,/Next: npm run hotel -- open --source ihg --profile synthetic --query '\{.*\}' --hotels '\[\{"source":"ihg","hotel":"Holiday Inn — 1 Bay St"\}\]'/);
  const opened=await f.open(['  holiday   INN — 9 Port Rd ']);
  assert.equal(f.calls.at(-1)!.input.hotels[0].location,'9 Port Rd');
  assert.equal((opened[0]!.parts[0]!.result as any)[0].hotel,'Holiday Inn — 9 Port Rd');
@@ -43,7 +43,7 @@ test('a missing or expired parent names the command to repeat',async t=>{
  const f=layerFixture(t);
  const first=failure(await f.open(['Alpha']));
  assert.equal(first?.code,'SEARCH_FIRST');
- assert.match(first!.message,/Run: npm run hotel -- layered search --source ihg --profile synthetic --destination 'Synthetic City' --check-in 2099-11-23 --check-out 2099-11-26 --adults 2 --currency USD --payments cash,points$/);
+ assert.match(first!.message,/Run: npm run hotel -- search --source ihg --profile synthetic --destination 'Synthetic City' --check-in 2099-11-23 --check-out 2099-11-26 --adults 2 --currency USD --payments cash,points$/);
  await f.search();
  assert.equal(failure(await f.rooms([{hotel:'Alpha',room:'King'}]))?.code,'OPEN_FIRST');
  await f.open(['Alpha']);

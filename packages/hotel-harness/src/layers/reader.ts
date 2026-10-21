@@ -1,4 +1,5 @@
-import type { SearchContext } from '../providers/provider.js';
+import type { InvocationAuth } from '../connector/recovery.js';
+import type { ConnectorSeams } from '../providers/connector-run.js';
 import type { PaymentKind } from '../types.js';
 import type { LayerQuery } from './request.js';
 
@@ -29,7 +30,8 @@ export interface PointsBalance {program:string;balance:string}
 export type HotelPage=HotelRead<{text:string}|{failure:string}>&{hotel:string};
 export type RoomPage=RoomPageRead&{hotel:string;room:string;verify:string[]};
 
-export type LayerContext=Omit<SearchContext,'refresh'>;
+/** What one live provider run receives from its command. */
+export interface LayerContext {signal?:AbortSignal;onHumanLogin?:(message:string)=>void;connector?:ConnectorSeams;invocation?:InvocationAuth}
 interface Input {profile:string;query:LayerQuery;payments:PaymentKind[]}
 /** One provider's layered reads. Each call is one live provider run (session proof, work, proof) and
  * resolves only after its final proof and cleanup; it returns one page per selection, in order.

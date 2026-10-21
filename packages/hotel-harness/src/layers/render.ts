@@ -1,7 +1,4 @@
-import { accountStepLines } from '../comparison.js';
-import { connectorStepLines } from '../connector/diagnostics.js';
-import { pageStepLines } from '../connector/page-budget.js';
-import { ihgErrorDisplay } from '../providers/ihg/errors.js';
+import { stepLines } from '../failure-steps.js';
 import { hotelSourceCatalog } from '../sources.js';
 import type { Part,Section } from './dispatch.js';
 import { hotelLabels,rateLabels,roomLabels,type Label } from './names.js';
@@ -38,7 +35,6 @@ function roomsLines(pages:RoomPage[]):string[] {
    ...page.verify.map((label,i)=>`  Verify ${label}: ${page.verified[i]}`)];
  });
 }
-const stepLines=(section:Section)=>{const step=section.failure?.step;return [...section.source==='ihg'?ihgErrorDisplay(step):accountStepLines(step),...connectorStepLines(step),...pageStepLines(step)];};
 
 /** The exact next commands, filled in with the first selectable names of each provider. */
 export function nextLines(command:LayerCommand,sections:Section[]):string[] {
@@ -85,7 +81,7 @@ export function renderLayer(command:LayerCommand,sections:Section[]):string {
    else if(command==='points'){const points=part.result as PointsBalance;lines.push(when(part),`${points.program} balance: ${points.balance}`);}
    else lines.push(when(part),...command==='open'?openLines(part.result as HotelPage[]):roomsLines(part.result as RoomPage[]));
   }
-  if(section.failure)lines.push(`${section.failure.code}: ${section.failure.message}`,...stepLines(section));
+  if(section.failure)lines.push(`${section.failure.code}: ${section.failure.message}`,...stepLines(section.source,section.failure.step));
   if(section.notRun.length)lines.push(`Not run after that failure: ${section.notRun.map(query=>`${query.checkIn} → ${query.checkOut}`).join('; ')}`);
   lines.push('');
  }

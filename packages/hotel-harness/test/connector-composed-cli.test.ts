@@ -107,18 +107,18 @@ for (const [source, profile] of [['hilton', 'personal'], ['ihg', 'personal'], ['
         assert.equal(result.code, 0, result.stderr);
         assert.match(result.stdout, new RegExp(`${source === 'ihg' ? 'IHG' : source === 'hilton' ? 'Hilton' : 'Marriott'} profile ${profile}: session verified`));
     });
-test('hilton: layered points runs end to end through the CLI and the composed worker', async () => {
-    const result = await cli(['layered', 'points', '--source', 'hilton', '--profile', 'personal', '--json']);
+test('hilton: points runs end to end through the CLI and the composed worker', async () => {
+    const result = await cli(['points', '--source', 'hilton', '--profile', 'personal', '--json']);
     assert.equal(result.code, 0, result.stderr);
     assert.deepEqual(JSON.parse(result.stdout).sections[0].parts[0].result, {program: 'Hilton Honors', balance: '1,000 points'});
 });
-test('ihg: layered points runs end to end through the CLI and the composed worker', async () => {
-    const result = await cli(['layered', 'points', '--source', 'ihg', '--profile', 'personal', '--json']);
+test('ihg: points runs end to end through the CLI and the composed worker', async () => {
+    const result = await cli(['points', '--source', 'ihg', '--profile', 'personal', '--json']);
     assert.equal(result.code, 0, result.stderr);
     assert.equal(JSON.parse(result.stdout).sections[0].parts[0].result.balance, '1,000 points');
 });
-test('marriott: a layered search runs end to end through the CLI and the composed worker', async () => {
-    const result = await cli(['layered', 'search', '--source', 'marriott', '--profile', 'personal', '--destination', 'Miami, FL, USA', '--check-in', '2026-11-23', '--check-out', '2026-11-26', '--adults', '2', '--payments', 'cash', '--json']);
+test('marriott: a search runs end to end through the CLI and the composed worker', async () => {
+    const result = await cli(['search', '--source', 'marriott', '--profile', 'personal', '--destination', 'Miami, FL, USA', '--check-in', '2026-11-23', '--check-out', '2026-11-26', '--adults', '2', '--payments', 'cash', '--json']);
     assert.equal(result.code, 0, result.stderr);
     const found = JSON.parse(result.stdout);
     assert.equal(found.sections[0].parts[0].result.hotels[0].name, jw.name);
