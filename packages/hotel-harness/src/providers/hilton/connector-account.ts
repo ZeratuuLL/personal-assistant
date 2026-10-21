@@ -15,6 +15,7 @@ export {delay} from '../connector-tab.js';
  * `--debug` run shows what the refusal check matched. It reuses the inspection's document and runs
  * outside the page-call seam, only when its short window plus a reserve still fits the page. */
 const refusalViewWindowMs = 1000, refusalViewReserveMs = 250;
+const refusalWording = /^(access denied|forbidden|something went wrong)$/i;
 async function refusalView(op: HiltonOperation, document: Handle & {kind: 'document'} | undefined, page: PageGuard): Promise<void> {
     if (!debugEnabled() || !document || page.left() <= refusalViewWindowMs + refusalViewReserveMs) return;
     try {
@@ -22,7 +23,12 @@ async function refusalView(op: HiltonOperation, document: Handle & {kind: 'docum
         // operation-wide timer, whose expiry ends the whole operation as a timeout.
         const read = await op.call('dom.read', {document, selector: 'title, h1, h2, [role="alert"]', fields: ['text', 'tag'], limit: 20, maxTextPerRow: 300},
             {timeoutMs: refusalViewWindowMs});
-        debugEvent('refusal-view', {source: 'hilton', total: read.total, rows: read.rows} as never);
+        // An account page: only the refusal wording itself is kept; other text is reduced to its length.
+        const rows = read.rows.map(row => {
+            const text = String(row.text ?? '').trim();
+            return refusalWording.test(text) ? {tag: row.tag, text} : {tag: row.tag, length: text.length};
+        });
+        debugEvent('refusal-view', {source: 'hilton', total: read.total, rows});
     } catch { /* diagnostics only */ }
 }
 
