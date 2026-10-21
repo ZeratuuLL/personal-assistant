@@ -23,7 +23,7 @@ function openLines(pages:HotelPage[]):string[] {
   const printed=roomLabels(page.rooms);
   return [page.hotel,`  Address: ${page.address??'not shown on the hotel page'}`,`  Amenities and policies: ${page.amenities.join('; ')||'none listed'}`,
    'text' in page.information?`  Parking and amenities: ${page.information.text}`:`  Parking and amenities not extracted: ${page.information.failure}`,
-   page.rooms.length?'  Room types (name for --rooms | description):':'  No room types listed.',...page.rooms.map((room,i)=>`  - ${name(printed[i]!)} | ${room.description??'no description shown'}`)];
+   page.rooms.length?'  Room types (name for --rooms | description):':'  No room types listed.',...page.coverage?[`  Coverage: ${page.coverage}`]:[],...page.rooms.map((room,i)=>`  - ${name(printed[i]!)} | ${room.description??'no description shown'}`)];
  });
 }
 function roomsLines(pages:RoomPage[]):string[] {
