@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import { test } from 'node:test';
 import { HotelError } from '../src/errors.js';
 import { layerCacheFile } from '../src/layers/cache.js';
-import type { HotelPage } from '../src/layers/reader.js';
+import type { HotelPage,RoomPage } from '../src/layers/reader.js';
 import { renderLayer } from '../src/layers/render.js';
 import { card,hotelPage,layerFixture,layerQuery } from './fixtures/layers.js';
 
@@ -92,4 +92,19 @@ test('one slow hotel among three: it alone is not read, the retry names only it,
  assert.match(text,/Beta: not read \(a page of this hotel took over the 20 s page limit/);
  assert.deepEqual(text.split('\n').filter(line=>line.startsWith('Retry: ')).map(line=>/--hotels '(.*)'$/.exec(line)?.[1]),['[{"source":"ihg","hotel":"Beta"}]']);
  assert.equal((await f.rooms([{hotel:'Gamma',room:'King'}]))[0]!.failure,undefined);
+});
+
+test('a verify keeps the saved rates, passes them to the deeper read, and expires with that listing',async t=>{
+ const f=layerFixture(t);
+ await f.search();await f.open(['Alpha']);await f.rooms([{hotel:'Alpha',room:'King'}]);
+ f.advance(30);
+ f.pages.rooms=()=>[{...f.calls.at(-1)!.input.rooms[0].listed,verified:['Deeper detail.']}];
+ const verified=await f.rooms([{hotel:'Alpha',room:'King',verify:['Flexible']}]);
+ const listed=f.calls.at(-1)!.input.rooms[0].listed;
+ assert.deepEqual(listed.rates.map((rate:any)=>rate.label),['Flexible'],'the saved listing reaches the provider');
+ const page=(verified[0]!.parts[0]!.result as RoomPage[])[0]!;
+ assert.equal(page.listedAt,'2099-01-01T00:00:00.000Z');
+ assert.match(renderLayer('rooms',verified),/Rates as listed at 2099-01-01T00:00:00\.000Z; the verify details below were read after that\.\n  Verify Flexible: Deeper detail\./);
+ f.advance(29);assert.deepEqual(live(await f.rooms([{hotel:'Alpha',room:'King',verify:['Flexible']}])),[true]);
+ f.advance(2);assert.deepEqual(live(await f.rooms([{hotel:'Alpha',room:'King',verify:['Flexible']}])),[],'61 minutes after the listing nothing is saved any more');
 });

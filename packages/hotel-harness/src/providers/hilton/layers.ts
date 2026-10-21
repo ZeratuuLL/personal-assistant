@@ -269,7 +269,7 @@ async function verify(op: ConnectorOperation, document: Document, salt: string, 
 }
 
 /** Level 3: per hotel its rooms page (proved again for the stay), then per named room its rates
- * read and each named rate's payment read. */
+ * read; a verify pair keeps its saved rates and runs only each named rate's payment read. */
 async function rooms(input: Parameters<LayerReader['rooms']>[0], context: LayerContext): Promise<RoomPageRead[]> {
     const wantsCash = input.payments.includes('cash'), wantsAward = input.payments.some(p => p === 'points' || p === 'cash_points'), mixed = input.payments.includes('cash_points');
     return run(input.profile, context, async (op, tabs) => {
@@ -284,15 +284,17 @@ async function rooms(input: Parameters<LayerReader['rooms']>[0], context: LayerC
                 const roomCode = (pair.room.ref as {code: string}).code, card = landing.page.cards.find(c => c.code === roomCode);
                 if (!card) return {status: 'no longer listed', listed: landing.page.cards.map(c => c.name)} as RoomPageRead;
                 await configured(op, guard, document, salt);
-                const cash = wantsCash ? await hiltonRoomRates(op, document, salt, stay, roomCode, false) : undefined;
-                const award = wantsAward ? await hiltonRoomRates(op, document, salt, stay, roomCode, true) : undefined;
-                const rates = listedRates(cash, award, stay, landing.page.perNight);
+                // A verify builds on the saved listing: only the payment reads of the named rates run.
+                const cash = wantsCash && !pair.listed ? await hiltonRoomRates(op, document, salt, stay, roomCode, false) : undefined;
+                const award = wantsAward && !pair.listed ? await hiltonRoomRates(op, document, salt, stay, roomCode, true) : undefined;
+                const rates = pair.listed?.rates ?? listedRates(cash, award, stay, landing.page.perNight);
                 const verified: string[] = [];
                 for (const wanted of pair.verify) {
                     const saved = wanted.ref as HiltonSelection, now = rates.find(rate => (rate.ref as HiltonSelection).payment === saved.payment && (rate.ref as HiltonSelection).ratePlanCode === saved.ratePlanCode);
                     verified.push(now ? await verify(op, document, salt, stay, now.ref as HiltonSelection, mixed && saved.payment === 'points') : `No longer listed as "${wanted.label}" for this room now.`);
                 }
                 guard.usable();
+                if (pair.listed) return {...pair.listed, verified};
                 const listed = (rate: Rate) => (rate.ref as HiltonSelection).rateAmount ?? (rate.ref as HiltonSelection).awardPoints!;
                 const parts = (['cash', 'points'] as const).flatMap(payment => {
                     const from = rates.filter(rate => (rate.ref as HiltonSelection).payment === payment).sort((a, b) => listed(a) - listed(b))[0];

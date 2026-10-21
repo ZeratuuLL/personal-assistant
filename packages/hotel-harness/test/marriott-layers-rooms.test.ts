@@ -15,7 +15,9 @@ const query = {destination: 'Miami, FL, USA', checkIn: '2026-11-23', checkOut: '
 const hotel = {status: 'read', hotel: jw.name, amenities: [], information: {text: ''}, rooms: [], ref: {code: jw.code, hotel: null}} as HotelPage & {status: 'read'};
 async function rooms(t: TestContext, router: Router, names: string[], payments: ('cash' | 'points')[] = ['cash'], verify: Rate[] = []): Promise<RoomPageRead[]> {
     const f = await marriottEngineFixture(t, router);
-    return marriottLayers.rooms!({profile: 'personal', query, payments, rooms: names.map((name, i) => ({hotel, room: {name}, verify: i === 0 ? verify : []}))},
+    // A verify pair carries its saved listing (dispatch passes the saved rooms result).
+    const listed = {status: 'read' as const, summary: 'Saved listing.', features: [], rates: verify, verified: []};
+    return marriottLayers.rooms({profile: 'personal', query, payments, rooms: names.map((name, i) => ({hotel, room: {name}, verify: i === 0 ? verify : [], ...i === 0 && verify.length ? {listed} : {}}))},
         {connector: {assertWorker: noGate, sessions: f.sessions, connect: f.siteConnect, marriottTiming: fastTiming}});
 }
 const read = (page: RoomPageRead | undefined) => { assert.equal(page?.status, 'read', JSON.stringify(page)); return page as RoomPageRead & {status: 'read'}; };
@@ -150,11 +152,12 @@ test('rooms: a page left in points mode reads its points first, then switches to
     assert.equal(state.updates, 1); assert.equal(state.points, false);
     assert.deepEqual([...new Set(shown.rates.map(rate => rate.payment))], ['points', 'cash']);
 });
-test('rooms verify: the rate\'s own Rate Details dialog gives its cancellation terms and is closed again', async t => {
+test('rooms verify: the saved rates stand; only the rate\'s own Rate Details dialog is read and closed again', async t => {
     const {router, state} = modeSite({taxes: 'react', wrap: true});
     const flexible = {label: 'Flexible Rate', qualifier: 'Member Rate; cash', amount: {amount: '0', unit: '', label: 'as listed'}, ref: {mode: 'cash', title: 'Flexible Rate', audience: 'Member Rate'}} as Rate;
-    const shown = read((await rooms(t, router, [room0], ['cash'], [flexible]))[0]);
-    assert.equal(state.dialogs, 1);
+    const shown = read((await rooms(t, router, [room0], ['cash', 'points'], [flexible]))[0]);
+    assert.equal(state.dialogs, 1); assert.equal(state.taxClicks, 0); assert.equal(state.points, false, 'no points mode for a cash rate');
+    assert.equal(shown.summary, 'Saved listing.'); assert.deepEqual(shown.rates, [flexible]);
     assert.deepEqual(shown.verified, [`Rate Details: ${policies['Flexible Rate']}`]);
 });
 test('rooms: another header stay or a different hotel named on the page is not read', async t => {

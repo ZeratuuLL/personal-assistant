@@ -32,6 +32,7 @@ function roomsLines(pages:RoomPage[]):string[] {
   return [title,`  ${page.summary}`,...page.description?[`  Room: ${page.description}`]:[],...page.features.length?[`  Features: ${page.features.join('; ')}`]:[],
    page.rates.length?'  Rates (label for verify | amount | cancellation | payment options):':'  No rates listed.',
    ...page.rates.map((rate,i)=>`  - ${name(printed[i]!)} | ${amount(rate.amount)} | ${rate.cancellation??'cancellation not shown'} | ${rate.payment??'payment options not shown'}`),
+   ...page.listedAt?[`  Rates as listed at ${page.listedAt}; the verify details below were read after that.`]:[],
    ...page.verify.map((label,i)=>`  Verify ${label}: ${page.verified[i]}`)];
  });
 }

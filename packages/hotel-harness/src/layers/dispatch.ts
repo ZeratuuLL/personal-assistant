@@ -8,13 +8,14 @@ import { hotelCapabilities,hotelSourceCatalog,type HotelSource } from '../source
 import { LayerCache,layerCacheFile } from './cache.js';
 import { extractHotelInfo } from './hotel-info.js';
 import { hotelLabels,LayerError,normalName,rateLabels,resolve,roomLabels } from './names.js';
-import type { HotelPage,HotelPageRead,LayerContext,LayerReader,PointsBalance,RoomPage,SearchPage } from './reader.js';
+import type { HotelPage,HotelPageRead,LayerContext,LayerReader,ListedRoom,PointsBalance,RoomPage,SearchPage } from './reader.js';
 import { commandLine,providerPayments,type LayerArgs,type LayerQuery,type LayerRequest,type LayerTarget } from './request.js';
 
 export interface Part {query?:LayerQuery;observedAt:string;cached:boolean;result:SearchPage|HotelPage[]|RoomPage[]|PointsBalance}
 export interface Section extends LayerTarget {parts:Part[];failure?:{code:string;message:string;step?:string};notRun:LayerQuery[]}
-/** One live read of one provider; `request` (absent for `points`) is its cache key. */
-interface Call {query?:LayerQuery;request?:LayerRequest;read:(context:LayerContext)=>Promise<Part['result']>}
+/** One live read of one provider; `request` (absent for `points`) is its cache key; `since`, the oldest
+ * saved observation a verify read builds on. */
+interface Call {query?:LayerQuery;request?:LayerRequest;since?:string;read:(context:LayerContext)=>Promise<Part['result']>}
 export interface LayerOptions {sessions?:Sessions;readers?:(source:HotelSource)=>LayerReader;context?:Omit<LayerContext,'invocation'>;now?:()=>number;extract?:typeof extractHotelInfo}
 
 /** Only complete results are saved: every selection read (and, at level 2, its information extracted).
@@ -66,11 +67,16 @@ function plan(args:LayerArgs,target:LayerTarget,reader:LayerReader,cache:LayerCa
   const sameRoom=(page:{hotel:string;room:string})=>page.hotel===hotel.hotel&&page.room===room.label;
   const seen=cache.find(request=>request.command==='rooms'&&sameQuery(request)&&request.rooms!.some(sameRoom));
   if(!seen)throw new LayerError('ROOMS_FIRST',`Run: ${commandLine('rooms',[target],{query,rooms:[{source,hotel:hotel.hotel,room:room.label}]})}`);
+  // The saved rates stand; the provider performs only the deeper read for the named ones.
   const page=(seen.result as RoomPage[]).find(sameRoom)!,rates=page.status==='read'?page.rates:[];
-  return {hotel,room,verify:entry.verify.map(wanted=>resolve(rates,rateLabels(rates),wanted,'UNKNOWN_RATE',`the saved ${label} rates of ${hotel.hotel} | ${room.label}`))};
+  return {hotel,room,verify:entry.verify.map(wanted=>resolve(rates,rateLabels(rates),wanted,'UNKNOWN_RATE',`the saved ${label} rates of ${hotel.hotel} | ${room.label}`)),listed:page as RoomPage&ListedRoom,since:seen.observedAt};
  });
- return [{query,request:{command:'rooms',...input,rooms:pairs.map(pair=>({hotel:pair.hotel.hotel,room:pair.room.label,verify:pair.verify.map(rate=>rate.label)}))},
-  read:async context=>(await reader.rooms({...input,rooms:pairs.map(pair=>({hotel:pair.hotel,room:pair.room.item,verify:pair.verify.map(rate=>rate.item)}))},context)).map((page,i)=>({...page,hotel:pairs[i]!.hotel.hotel,room:pairs[i]!.room.label,verify:pairs[i]!.verify.map(rate=>rate.label)}))}];
+ const since=pairs.flatMap(pair=>pair.since??[]).sort()[0];
+ return [{query,since,request:{command:'rooms',...input,rooms:pairs.map(pair=>({hotel:pair.hotel.hotel,room:pair.room.label,verify:pair.verify.map(rate=>rate.label)}))},
+  read:async context=>(await reader.rooms({...input,rooms:pairs.map(pair=>({hotel:pair.hotel,room:pair.room.item,verify:pair.verify.map(rate=>rate.item),...pair.listed?{listed:pair.listed}:{}}))},context)).map((page,i)=>{
+   const pair=pairs[i]!;
+   return {...page,hotel:pair.hotel.hotel,room:pair.room.label,verify:pair.verify.map(rate=>rate.label),...pair.since&&page.status==='read'?{listedAt:pair.since}:{}};
+  })}];
 }
 const failure=(error:unknown)=>{const safe=withConnectorStep(error instanceof HotelError?error:new HotelError('BROWSER_ERROR'));return {code:safe.code,message:safe.message,step:validatedStep(safe.step)};};
 
@@ -93,7 +99,7 @@ export async function runLayer(args:LayerArgs,options:LayerOptions={}):Promise<S
    try{
     const result=await call.read(context);
     const saved=call.request&&savable(call.request,result);
-    if(saved)cache.put({...saved,observedAt});
+    if(saved)cache.put({...saved,observedAt:call.since&&call.since<observedAt?call.since:observedAt});
     section.parts.push({query:call.query,observedAt,cached:false,result});
    }catch(error){section.failure=failure(error);section.notRun=calls.slice(index+1).flatMap(next=>next.query?[next.query]:[]);break;}
   }

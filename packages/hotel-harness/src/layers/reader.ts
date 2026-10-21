@@ -23,12 +23,15 @@ export type HotelPageRead=HotelRead<{text:string;capturedAt:string}>;
  * the deeper read's evidence, or that this site has none for it. */
 export interface Rate extends Private {label:string;qualifier?:string;amount:ShownAmount;cancellation?:string;payment?:string}
 export type RoomPageRead=Private&({status:'read';summary:string;description?:string;features:string[];rates:Rate[];verified:string[]}|{status:'no longer listed';listed:string[]}|{status:'not read';reason:string});
+/** A room's rates as an earlier `rooms` read listed them. */
+export type ListedRoom=RoomPageRead&{status:'read'};
 export interface PointsBalance {program:string;balance:string}
 
 /** What dispatch saves and renders: the reader's pages with the names they were selected by; at level 2
- * `information` is then the extraction from that text (step 1.6) or why it failed. */
+ * `information` is then the extraction from that text (step 1.6) or why it failed; at level 3
+ * `listedAt` marks rates kept from the saved rooms result a verify read built on. */
 export type HotelPage=HotelRead<{text:string}|{failure:string}>&{hotel:string};
-export type RoomPage=RoomPageRead&{hotel:string;room:string;verify:string[]};
+export type RoomPage=RoomPageRead&{hotel:string;room:string;verify:string[];listedAt?:string};
 
 /** What one live provider run receives from its command. */
 export interface LayerContext {signal?:AbortSignal;onHumanLogin?:(message:string)=>void;connector?:ConnectorSeams;invocation?:InvocationAuth}
@@ -36,10 +39,12 @@ interface Input {profile:string;query:LayerQuery;payments:PaymentKind[]}
 /** One provider's layered reads. Each call is one live provider run (session proof, work, proof) and
  * resolves only after its final proof and cleanup; it returns one page per selection, in order.
  * `open` returns each hotel's information page text: dispatch extracts from it after the read resolved.
- * `payments` are the query's payments this provider supports. */
+ * `payments` are the query's payments this provider supports. A `rooms` pair with `verify` carries
+ * `listed`, the saved fresh rooms result of that pair: the reader then performs only the site's deeper
+ * read for those rates and returns that listing with their details as `verified`. */
 export interface LayerReader {
  search(input:Input,context:LayerContext):Promise<SearchPage>;
  open(input:Input&{hotels:SearchHotel[]},context:LayerContext):Promise<HotelPageRead[]>;
- rooms(input:Input&{rooms:{hotel:HotelPage&{status:'read'};room:RoomType;verify:Rate[]}[]},context:LayerContext):Promise<RoomPageRead[]>;
+ rooms(input:Input&{rooms:{hotel:HotelPage&{status:'read'};room:RoomType;verify:Rate[];listed?:ListedRoom}[]},context:LayerContext):Promise<RoomPageRead[]>;
  points(input:{profile:string},context:LayerContext):Promise<PointsBalance>;
 }

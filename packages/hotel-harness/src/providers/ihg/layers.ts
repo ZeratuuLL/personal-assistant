@@ -257,9 +257,10 @@ export function ihgRateDetails(title: string, price: string, bullets: string[]):
 }
 const rateRows = ['rateNameOrPolicy', 'appRatePolicies', 'priceSID', 'transparent-fees-message', 'guest-count-info'].map(id => `[data-testid="${id}"]`).join(', ');
 /** Level 3: per hotel one rooms page. Each named room's own card (`app-room-rate-item`, found by its
- * position among the listed names and checked by name): its cash rates after "View prices" and, for each
- * verify label, the rate's details dialog; then, when points are requested, the page's Points mode
- * (Reward Nights: points only and points + cash) as its own step. */
+ * position among the listed names and checked by name): its cash rates after "View prices"; then, when
+ * points are requested, the page's Points mode (Reward Nights: points only and points + cash) as its own
+ * step. A verify pair keeps its saved rates: only its card's "View prices" and each named cash rate's
+ * details dialog are opened. */
 async function rooms(input: Parameters<LayerReader['rooms']>[0], context: LayerContext): Promise<RoomPageRead[]> {
     const byHotel = new Map<string, number[]>();
     input.rooms.forEach((pair, i) => byHotel.set(pair.hotel.hotel, [...byHotel.get(pair.hotel.hotel) ?? [], i]));
@@ -280,8 +281,12 @@ async function rooms(input: Parameters<LayerReader['rooms']>[0], context: LayerC
                 return scope;
             };
             const cash = new Map<number, {rates: Rate[]; verified: string[]}>();
+            const cashRate = (rate: Rate) => !!rate.payment?.startsWith('cash');
             if (input.payments.includes('cash')) for (const i of indexes) {
-                const pair = input.rooms[i]!, scope = listed.some(room => room.name === pair.room.name) ? await card(pair.room.name) : undefined;
+                const pair = input.rooms[i]!;
+                // A verify builds on the saved listing: its room's card is opened only for a cash rate's dialog.
+                if (pair.listed && !pair.verify.some(cashRate)) continue;
+                const scope = listed.some(room => room.name === pair.room.name) ? await card(pair.room.name) : undefined;
                 if (!scope) continue;
                 cash.set(i, await page(op, 'pricing', async (op, guard) => {
                     const expand = (await rows(`${scope} [data-testid="show-and-hide-price"] button`, 1))[0]?.node;
@@ -289,9 +294,9 @@ async function rooms(input: Parameters<LayerReader['rooms']>[0], context: LayerC
                     await op.call('dom.click', {document, node: expand, actionId: randomHex()});
                     await until(op, guard, async () => (await op.call('dom.read', {document, selector: `${scope} [data-testid="rateCard"]`, fields: ['count']})).total > 0);
                     await guard.pause(1000, delay, op.signal);
-                    const rates = ihgCashRates([{text: pair.room.name, attributes: [{name: 'data-testid', value: 'roomNameTestId'}]}, ...await rows(`${scope} :is([data-testid="rateCard"], [data-testid="rateCard"] :is(${rateRows}))`)]).get(pair.room.name) ?? [];
+                    const rates = pair.listed ? [] : ihgCashRates([{text: pair.room.name, attributes: [{name: 'data-testid', value: 'roomNameTestId'}]}, ...await rows(`${scope} :is([data-testid="rateCard"], [data-testid="rateCard"] :is(${rateRows}))`)]).get(pair.room.name) ?? [];
                     const verified: string[] = [];
-                    for (const label of pair.verify.filter(rate => rate.payment?.startsWith('cash')).map(rate => rate.label)) {
+                    for (const label of pair.verify.filter(cashRate).map(rate => rate.label)) {
                         const button = (await rows(`${scope} [data-testid="rateNameOrPolicy"]`)).find(row => clean(row) === label)?.node;
                         if (!button) { verified.push('this rate is no longer listed on the room card.'); continue; }
                         await op.call('dom.click', {document, node: button, actionId: randomHex()});
@@ -308,14 +313,14 @@ async function rooms(input: Parameters<LayerReader['rooms']>[0], context: LayerC
                     return {rates, verified};
                 }));
             }
-            const points = new Map<number, Rate[]>();
-            if (input.payments.some(kind => kind !== 'cash')) await page(op, 'pricing', async (op, guard) => {
+            const points = new Map<number, Rate[]>(), fresh = indexes.filter(i => !input.rooms[i]!.listed);
+            if (fresh.length && input.payments.some(kind => kind !== 'cash')) await page(op, 'pricing', async (op, guard) => {
                 const mode = (await rows('[data-testid="roomRateContainer"] [data-testid="btnPoints"]', 1))[0]?.node;
                 if (!mode) throw new HotelError('SITE_CHANGED', 'ihg-layer-points-mode');
                 await op.call('dom.click', {document, node: mode, actionId: randomHex()});
                 await until(op, guard, async () => (await op.call('dom.read', {document, selector: '[data-testid="roomRateContainer"] [data-testid="rewardNightsContainer"]', fields: ['count']})).total > 0);
                 await guard.pause(1000, delay, op.signal);
-                for (const i of indexes) {
+                for (const i of fresh) {
                     const name = input.rooms[i]!.room.name, scope = await card(name);
                     if (!scope) continue;
                     const read = await rows(`${scope} :is([data-testid="roomNameTestId"], [data-testid="rewardNightRateName"], [data-testid="final_value"], [data-testid="tax-info"])`);
@@ -327,8 +332,8 @@ async function rooms(input: Parameters<LayerReader['rooms']>[0], context: LayerC
                 const pair = input.rooms[i]!, room = listed.find(item => item.name === pair.room.name);
                 if (!room) { out[i] = {status: 'no longer listed', listed: listed.map(item => item.name)}; continue; }
                 const rates = [...cash.get(i)?.rates ?? [], ...points.get(i) ?? []], from = cash.get(i)?.rates[0], details = [...cash.get(i)?.verified ?? []];
-                out[i] = {status: 'read', summary: `${rates.length} rate${rates.length === 1 ? '' : 's'} listed${from ? `; from ${from.amount.amount} ${from.amount.unit}` : ''}.`, ...room.description ? {description: room.description} : {}, features: [], rates,
-                    verified: pair.verify.map(rate => rate.payment?.startsWith('cash') ? details.shift() ?? 'not read' : 'IHG shows no details dialog for Reward Nights options; the amount is as listed.')};
+                const verified = pair.verify.map(rate => cashRate(rate) ? details.shift() ?? 'not read' : 'IHG shows no details dialog for Reward Nights options; the amount is as listed.');
+                out[i] = pair.listed ? {...pair.listed, verified} : {status: 'read', summary: `${rates.length} rate${rates.length === 1 ? '' : 's'} listed${from ? `; from ${from.amount.amount} ${from.amount.unit}` : ''}.`, ...room.description ? {description: room.description} : {}, features: [], rates, verified};
             }
         }
     });
