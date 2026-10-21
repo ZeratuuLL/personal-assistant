@@ -1,13 +1,13 @@
 import {randomBytes} from 'node:crypto';
 import type {Handle, Method, Results} from '../../../../browser-extension/src/hotel/connector/contract.js';
 import {randomHex} from '../../../../browser-extension/src/hotel/connector/transport/wire.js';
-import {inPage, isPageTimeout, type PageGuard, type PageKind} from '../../connector/page-budget.js';
+import {inPage, type PageGuard, type PageKind} from '../../connector/page-budget.js';
 import {HotelError} from '../../errors.js';
 import {normalName} from '../../layers/names.js';
 import type {HotelPageRead, LayerContext, LayerReader, Rate, RoomPageRead, RoomType, SearchHotel, SearchPage} from '../../layers/reader.js';
 import type {LayerQuery} from '../../layers/request.js';
 import type {ConnectorOperation} from '../connector-observation.js';
-import {commandSignal, runWork} from '../connector-run.js';
+import {commandSignal, runWork, unlessSlow} from '../connector-run.js';
 import {delay} from '../connector-tab.js';
 import {labelHiltonAccountError} from './account-errors.js';
 import {hiltonMethods} from './account.js';
@@ -70,19 +70,6 @@ class Tabs {
         return state.document;
     }
     async close(): Promise<void> { if (this.tab) await this.op.call('tab.close', {tab: this.tab}); }
-}
-/** A page over its 20 s step (HOTEL_PAGE_TIMEOUT) leaves only this hotel (or pair) not read while the
- * operation is still live; access, account and every other error stop the run. */
-const slowPageReason = 'a page of this hotel took over the 20 s page limit (HOTEL_PAGE_TIMEOUT)';
-async function unlessSlow<T>(op: ConnectorOperation, work: () => Promise<T>): Promise<T | {status: 'not read'; reason: string}> {
-    try { return await work(); }
-    catch (error) {
-        // A call in flight at the step's end can leave the operation stopped: the run then ends here.
-        let live = false;
-        try { live = op.remaining() > 0; } catch { /* stopped */ }
-        if (!isPageTimeout(error) || !live) throw error;
-        return {status: 'not read', reason: slowPageReason};
-    }
 }
 /** One page step (contract 4b: one fixed 20 s end); `work` completes it. */
 const page = <T>(op: ConnectorOperation, kind: PageKind, work: (op: ConnectorOperation, guard: PageGuard) => Promise<T>): Promise<T> =>

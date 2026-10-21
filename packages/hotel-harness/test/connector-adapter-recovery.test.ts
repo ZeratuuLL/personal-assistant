@@ -15,6 +15,7 @@ import {marriottLayers} from '../src/providers/marriott/layers.js';
 import {runWork, type ConnectorSeams} from '../src/providers/connector-run.js';
 import type {Router as MarriottRouter} from './fixtures/marriott-connector.js';
 import {localFixture} from './fixtures/connector-operation.js';
+import {shortPages} from './fixtures/page-guard.js';
 import {FixtureOperation, type Scenario} from './fixtures/hilton-connector.js';
 import {IhgFixtureOperation} from './fixtures/ihg-connector.js';
 import {consumer, directHref, expandable, fastTiming, marriottEngineFixture, member as marriottMember, paginate, pointsForm, resultsPage, roomsPage, signedIn, userDetails, type Hotel, type Page, type RoomCard, type Router} from './fixtures/marriott-connector.js';
@@ -118,6 +119,33 @@ test('IHG: unavailable saved credentials enter the human fallback', async t => {
     h.pages.onHuman = async () => h.pages.signInNow();
     await ihgPoints({assertWorker: noGate, sessions: h.f.sessions, connect: h.client.connect, credentials: unavailable()});
     assert.equal(h.pages.humanShown, 1); assert.equal(h.client.stats.admissions, 2);
+});
+
+test('IHG open: a hotel page over its step leaves only that hotel not read; the hotels before and after it are read', async t => {
+    // Page steps longer than the 4 s spacing between page transitions, which falls inside each step.
+    shortPages(t, 5000);
+    const f = await localFixture(t, 'ihg'), pages = new IhgFixtureOperation();
+    t.after(() => pages.close());
+    // The hotel and rooms pages of three synthetic hotels; every read of the slow one runs into its timeout.
+    const names: Record<string, string> = {SYNAA: 'Synthetic Alpha', SYNBB: 'Synthetic Beta', SYNCC: 'Synthetic Gamma'};
+    const shown = new Map<string, {href: string; code: string}>();
+    const client = ownedConnect(async (method, params, options) => {
+        const synthetic = method === 'tab.navigate' && /\/(hoteldetail|select-roomrate)\b/.test(params.href);
+        if (synthetic) shown.set(params.tab.id, {href: params.href, code: /(SYN[A-Z]{2})/.exec(params.href)![1]!});
+        else if (method === 'tab.navigate') shown.delete(params.tab.id);
+        const tab = shown.get(params.tab?.id);
+        if (tab) return {tab: params.tab, document: {kind: 'document', id: params.tab.id + tab.code}, href: tab.href, route: null, ready: 'complete', owned: true};
+        const code = [...shown.values()].find(value => params.document?.id?.endsWith(value.code))?.code;
+        if (!code) return pages.call(method, params, options);
+        if (code === 'SYNBB') { await new Promise(resolve => setTimeout(resolve, options?.timeoutMs ?? 60000)); throw new ConnectorError('timeout'); }
+        const row = (text: string, id?: string) => ({text, ...id ? {attributes: [{name: 'data-testid', value: id}]} : {}});
+        const rows = params.selector.includes('hotelDetailsInfoHotelName') ? [row(names[code]!)] : params.selector.includes('roomNameTestId') ? [row('King', 'roomNameTestId'), row('1 room found', 'roomsCount')] : [row('Pool')];
+        return {rows, total: rows.length};
+    }, () => pages.beginOperation());
+    const query = {destination: 'Synthetic City', checkIn: '2099-11-23', checkOut: '2099-11-26', adults: 2, currency: 'USD', payments: ['cash' as const]};
+    const hotels = Object.entries(names).map(([code, name]) => ({name, price: 'no price shown' as const, ref: {code, url: `https://www.ihg.com/x/hotels/us/en/synthetic/${code.toLowerCase()}/hoteldetail?qDest=Synthetic+City&qSlH=${code}`}}));
+    const read = await ihgLayers.open({profile: 'personal', query, payments: ['cash'], hotels}, {connector: {assertWorker: noGate, sessions: f.sessions, connect: client.connect}});
+    assert.deepEqual(read.map(page => page.status === 'read' ? page.rooms.map(room => room.name) : page.reason), [['King'], 'a page of this hotel took over the 20 s page limit (HOTEL_PAGE_TIMEOUT)', ['King']]);
 });
 
 // ---- Marriott -------------------------------------------------------------------------------------

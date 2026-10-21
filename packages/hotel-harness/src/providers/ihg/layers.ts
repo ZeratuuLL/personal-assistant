@@ -5,7 +5,7 @@ import {inPage, type PageGuard, type PageKind} from '../../connector/page-budget
 import {HotelError} from '../../errors.js';
 import type {HotelPageRead, LayerContext, LayerReader, PointsBalance, Rate, RoomPageRead, RoomType, SearchHotel, SearchPage} from '../../layers/reader.js';
 import type {LayerQuery} from '../../layers/request.js';
-import {commandSignal, runWork} from '../connector-run.js';
+import {commandSignal, runWork, unlessSlow} from '../connector-run.js';
 import type {ConnectorOperation} from '../connector-observation.js';
 import {delay, tabReady} from '../connector-tab.js';
 import {ihgMethods} from './account.js';
@@ -195,18 +195,17 @@ export function ihgRoomIndex(rows: Row[]): RoomType[] {
 const indexRows = (op: ConnectorOperation, document: DocumentHandle) => op.call('dom.read', {document, selector: roomRows(`${roomName}, [data-testid="hotelTitleSID"], [data-testid="amenityTextID"]`), fields: ['text', 'attributes'], attributeNames: ['data-testid'], limit: 200, maxTextPerRow: 200}).then(r => r.rows);
 
 /** Level 2: per hotel, its own page (address, amenities, policies, the extractor's text) and its rooms
- * page for the query's stay (the room-type index; no prices). */
+ * page for the query's stay (the room-type index; no prices). A page over its step leaves only that hotel not read. */
 async function open(input: Parameters<LayerReader['open']>[0], context: LayerContext): Promise<HotelPageRead[]> {
-    const pages = await live(input.profile, context, async (op, tab) => {
-        const out: (IhgHotelInfo & {capturedAt: string; ref: IhgHotelRef; index: RoomType[]})[] = [];
-        for (const hotel of input.hotels) {
+    return live(input.profile, context, async (op, tab) => {
+        const out: HotelPageRead[] = [];
+        for (const hotel of input.hotels) out.push(await unlessSlow(op, async (): Promise<HotelPageRead> => {
             const ref = hotel.ref as IhgHotelRef, info = await hotelPage(op, tab, ref.url);
             const document = await roomsPage(op, tab, input.query, ref, hotel.name);
-            out.push({...info, ref, index: ihgRoomIndex(await indexRows(op, document))});
-        }
+            return {status: 'read', ref, ...info.address ? {address: info.address} : {}, amenities: info.amenities, information: {text: info.text, capturedAt: info.capturedAt}, rooms: ihgRoomIndex(await indexRows(op, document))};
+        }));
         return out;
     });
-    return pages.map((info): HotelPageRead => ({status: 'read', ref: info.ref, ...info.address ? {address: info.address} : {}, amenities: info.amenities, information: {text: info.text, capturedAt: info.capturedAt}, rooms: info.index}));
 }
 
 /** Cash rate cards after "View prices", in document order under each room name. */
@@ -272,86 +271,92 @@ async function rooms(input: Parameters<LayerReader['rooms']>[0], context: LayerC
     input.rooms.forEach((pair, i) => byHotel.set(pair.hotel.hotel, [...byHotel.get(pair.hotel.hotel) ?? [], i]));
     const out: RoomPageRead[] = [];
     await live(input.profile, context, async (op, tab) => {
+        // A page over its step leaves only that hotel's pairs not read.
         for (const indexes of byHotel.values()) {
-            const hotel = input.rooms[indexes[0]!]!.hotel, ref = hotel.ref as IhgHotelRef;
-            const document = await roomsPage(op, tab, input.query, ref, hotel.hotel);
-            const listed = ihgRoomIndex(await indexRows(op, document));
-            const rows = (selector: string, limit = 200) => op.call('dom.read', {document, selector, fields: ['text', 'attributes', 'node'], attributeNames: ['data-testid'], limit, maxTextPerRow: 1500}).then(r => r.rows);
-            /** The named room's card, or undefined when the current mode does not list it. */
-            const card = async (name: string) => {
-                const names = (await rows('[data-testid="roomRateContainer"] app-room-rate-item [data-testid="roomNameTestId"]')).map(clean);
-                const k = names.indexOf(name);
-                if (k < 0) return undefined;
-                const scope = `[data-testid="roomRateContainer"] app-room-rate-item:nth-of-type(${k + 1})`;
-                if ((await rows(`${scope} [data-testid="roomNameTestId"]`, 1)).map(clean)[0] !== name) throw new HotelError('SITE_CHANGED', 'ihg-layer-room-card');
-                return scope;
-            };
-            const cash = new Map<number, {rates: Rate[]; verified: string[]}>();
-            const cashRate = (rate: Rate) => !!rate.payment?.startsWith('cash');
-            if (input.payments.includes('cash')) for (const i of indexes) {
-                const pair = input.rooms[i]!;
-                // A verify builds on the saved listing: its room's card is opened only for a cash rate's dialog.
-                if (pair.listed && !pair.verify.some(cashRate)) continue;
-                const scope = listed.some(room => room.name === pair.room.name) ? await card(pair.room.name) : undefined;
-                if (!scope) continue;
-                cash.set(i, await page(op, 'pricing', async (op, guard) => {
-                    const expand = (await rows(`${scope} [data-testid="show-and-hide-price"] button`, 1))[0]?.node;
-                    if (!expand) throw new HotelError('SITE_CHANGED', 'ihg-layer-view-prices');
-                    await op.call('dom.click', {document, node: expand, actionId: randomHex()});
-                    await until(op, guard, async () => (await op.call('dom.read', {document, selector: `${scope} [data-testid="rateCard"]`, fields: ['count']})).total > 0);
-                    await guard.pause(1000, delay, op.signal);
-                    const rates = pair.listed ? [] : ihgCashRates([{text: pair.room.name, attributes: [{name: 'data-testid', value: 'roomNameTestId'}]}, ...await rows(`${scope} :is([data-testid="rateCard"], [data-testid="rateCard"] :is(${rateRows}))`)]).get(pair.room.name) ?? [];
-                    const verified: string[] = [];
-                    for (const label of pair.verify.filter(cashRate).map(rate => rate.label)) {
-                        const button = (await rows(`${scope} [data-testid="rateNameOrPolicy"]`)).find(row => clean(row) === label)?.node;
-                        if (!button) { verified.push('this rate is no longer listed on the room card.'); continue; }
-                        await op.call('dom.click', {document, node: button, actionId: randomHex()});
-                        await until(op, guard, async () => (await op.call('dom.read', {document, selector: '[role="dialog"] [data-testid="rateDetailsSID"]', fields: ['count']})).total > 0);
-                        const title = clean((await rows('[role="dialog"] .p-dialog-title', 1))[0] ?? {} as Row) || label;
-                        const price = clean((await rows('[role="dialog"] .price-details-container', 1))[0] ?? {} as Row);
-                        verified.push(ihgRateDetails(title, price, (await rows('[role="dialog"] [data-testid="rateDetailsBulletInfoSID"]')).map(clean)));
-                        const close = (await rows('[role="dialog"] .p-dialog-close-button', 1))[0]?.node;
-                        if (!close) throw new HotelError('SITE_CHANGED', 'ihg-layer-rate-details-close');
-                        await op.call('dom.click', {document, node: close, actionId: randomHex()});
-                        await until(op, guard, async () => (await op.call('dom.read', {document, selector: '[role="dialog"] [data-testid="rateDetailsSID"]', fields: ['count']})).total === 0);
-                    }
-                    guard.usable();
-                    return {rates, verified};
-                }));
-            }
-            const points = new Map<number, Rate[]>(), fresh = indexes.filter(i => !input.rooms[i]!.listed);
-            let noReward: string | undefined;
-            if (fresh.length && input.payments.some(kind => kind !== 'cash')) await page(op, 'pricing', async (op, guard) => {
-                const mode = (await rows('[data-testid="roomRateContainer"] [data-testid="btnPoints"]', 1))[0]?.node;
-                if (!mode) throw new HotelError('SITE_CHANGED', 'ihg-layer-points-mode');
-                await op.call('dom.click', {document, node: mode, actionId: randomHex()});
-                // A stay without Reward Nights (observed: Atwell Suites Miami Brickell) renders no room cards in
-                // Points mode, only its "no reward night" text.
-                await until(op, guard, async () => (await op.call('dom.read', {document, selector: '[data-testid="roomRateContainer"] :is([data-testid="rewardNightsContainer"], [data-testid="noRewardNightText"])', fields: ['count']})).total > 0);
-                await guard.pause(1000, delay, op.signal);
-                if (!(await op.call('dom.read', {document, selector: '[data-testid="roomRateContainer"] [data-testid="rewardNightsContainer"]', fields: ['count']})).total) {
-                    noReward = unique(await rows('[data-testid="roomRateContainer"] [data-testid="noRewardNightText"]', 5)).join(' ').replace(/\s*Change Dates$/i, '') || 'no Reward Nights shown';
-                    guard.usable();
-                    return;
-                }
-                for (const i of fresh) {
-                    const name = input.rooms[i]!.room.name, scope = await card(name);
-                    if (!scope) continue;
-                    const read = await rows(`${scope} :is([data-testid="roomNameTestId"], [data-testid="rewardNightRateName"], [data-testid="final_value"], [data-testid="tax-info"])`);
-                    points.set(i, ihgPointsRates(read, input.payments).get(name) ?? []);
-                }
-                guard.usable();
-            });
-            for (const i of indexes) {
-                const pair = input.rooms[i]!, room = listed.find(item => item.name === pair.room.name);
-                if (!room) { out[i] = {status: 'no longer listed', listed: listed.map(item => item.name)}; continue; }
-                const rates = [...cash.get(i)?.rates ?? [], ...points.get(i) ?? []], from = cash.get(i)?.rates[0], details = [...cash.get(i)?.verified ?? []];
-                const verified = pair.verify.map(rate => cashRate(rate) ? details.shift() ?? 'not read' : 'IHG shows no details dialog for Reward Nights options; the amount is as listed.');
-                out[i] = pair.listed ? {...pair.listed, verified} : {status: 'read', summary: `${rates.length} rate${rates.length === 1 ? '' : 's'} listed${from ? `; from ${from.amount.amount} ${from.amount.unit}` : ''}.${noReward ? ` Points: ${noReward}` : ''}`, ...room.description ? {description: room.description} : {}, features: [], rates, verified};
-            }
+            const slow = await unlessSlow(op, () => hotelRooms(op, tab, indexes));
+            if (slow) for (const i of indexes) out[i] = slow;
         }
     });
     return out;
+
+    async function hotelRooms(op: ConnectorOperation, tab: Tab, indexes: number[]): Promise<void> {
+        const hotel = input.rooms[indexes[0]!]!.hotel, ref = hotel.ref as IhgHotelRef;
+        const document = await roomsPage(op, tab, input.query, ref, hotel.hotel);
+        const listed = ihgRoomIndex(await indexRows(op, document));
+        const rows = (selector: string, limit = 200) => op.call('dom.read', {document, selector, fields: ['text', 'attributes', 'node'], attributeNames: ['data-testid'], limit, maxTextPerRow: 1500}).then(r => r.rows);
+        /** The named room's card, or undefined when the current mode does not list it. */
+        const card = async (name: string) => {
+            const names = (await rows('[data-testid="roomRateContainer"] app-room-rate-item [data-testid="roomNameTestId"]')).map(clean);
+            const k = names.indexOf(name);
+            if (k < 0) return undefined;
+            const scope = `[data-testid="roomRateContainer"] app-room-rate-item:nth-of-type(${k + 1})`;
+            if ((await rows(`${scope} [data-testid="roomNameTestId"]`, 1)).map(clean)[0] !== name) throw new HotelError('SITE_CHANGED', 'ihg-layer-room-card');
+            return scope;
+        };
+        const cash = new Map<number, {rates: Rate[]; verified: string[]}>();
+        const cashRate = (rate: Rate) => !!rate.payment?.startsWith('cash');
+        if (input.payments.includes('cash')) for (const i of indexes) {
+            const pair = input.rooms[i]!;
+            // A verify builds on the saved listing: its room's card is opened only for a cash rate's dialog.
+            if (pair.listed && !pair.verify.some(cashRate)) continue;
+            const scope = listed.some(room => room.name === pair.room.name) ? await card(pair.room.name) : undefined;
+            if (!scope) continue;
+            cash.set(i, await page(op, 'pricing', async (op, guard) => {
+                const expand = (await rows(`${scope} [data-testid="show-and-hide-price"] button`, 1))[0]?.node;
+                if (!expand) throw new HotelError('SITE_CHANGED', 'ihg-layer-view-prices');
+                await op.call('dom.click', {document, node: expand, actionId: randomHex()});
+                await until(op, guard, async () => (await op.call('dom.read', {document, selector: `${scope} [data-testid="rateCard"]`, fields: ['count']})).total > 0);
+                await guard.pause(1000, delay, op.signal);
+                const rates = pair.listed ? [] : ihgCashRates([{text: pair.room.name, attributes: [{name: 'data-testid', value: 'roomNameTestId'}]}, ...await rows(`${scope} :is([data-testid="rateCard"], [data-testid="rateCard"] :is(${rateRows}))`)]).get(pair.room.name) ?? [];
+                const verified: string[] = [];
+                for (const label of pair.verify.filter(cashRate).map(rate => rate.label)) {
+                    const button = (await rows(`${scope} [data-testid="rateNameOrPolicy"]`)).find(row => clean(row) === label)?.node;
+                    if (!button) { verified.push('this rate is no longer listed on the room card.'); continue; }
+                    await op.call('dom.click', {document, node: button, actionId: randomHex()});
+                    await until(op, guard, async () => (await op.call('dom.read', {document, selector: '[role="dialog"] [data-testid="rateDetailsSID"]', fields: ['count']})).total > 0);
+                    const title = clean((await rows('[role="dialog"] .p-dialog-title', 1))[0] ?? {} as Row) || label;
+                    const price = clean((await rows('[role="dialog"] .price-details-container', 1))[0] ?? {} as Row);
+                    verified.push(ihgRateDetails(title, price, (await rows('[role="dialog"] [data-testid="rateDetailsBulletInfoSID"]')).map(clean)));
+                    const close = (await rows('[role="dialog"] .p-dialog-close-button', 1))[0]?.node;
+                    if (!close) throw new HotelError('SITE_CHANGED', 'ihg-layer-rate-details-close');
+                    await op.call('dom.click', {document, node: close, actionId: randomHex()});
+                    await until(op, guard, async () => (await op.call('dom.read', {document, selector: '[role="dialog"] [data-testid="rateDetailsSID"]', fields: ['count']})).total === 0);
+                }
+                guard.usable();
+                return {rates, verified};
+            }));
+        }
+        const points = new Map<number, Rate[]>(), fresh = indexes.filter(i => !input.rooms[i]!.listed);
+        let noReward: string | undefined;
+        if (fresh.length && input.payments.some(kind => kind !== 'cash')) await page(op, 'pricing', async (op, guard) => {
+            const mode = (await rows('[data-testid="roomRateContainer"] [data-testid="btnPoints"]', 1))[0]?.node;
+            if (!mode) throw new HotelError('SITE_CHANGED', 'ihg-layer-points-mode');
+            await op.call('dom.click', {document, node: mode, actionId: randomHex()});
+            // A stay without Reward Nights (observed: Atwell Suites Miami Brickell) renders no room cards in
+            // Points mode, only its "no reward night" text.
+            await until(op, guard, async () => (await op.call('dom.read', {document, selector: '[data-testid="roomRateContainer"] :is([data-testid="rewardNightsContainer"], [data-testid="noRewardNightText"])', fields: ['count']})).total > 0);
+            await guard.pause(1000, delay, op.signal);
+            if (!(await op.call('dom.read', {document, selector: '[data-testid="roomRateContainer"] [data-testid="rewardNightsContainer"]', fields: ['count']})).total) {
+                noReward = unique(await rows('[data-testid="roomRateContainer"] [data-testid="noRewardNightText"]', 5)).join(' ').replace(/\s*Change Dates$/i, '') || 'no Reward Nights shown';
+                guard.usable();
+                return;
+            }
+            for (const i of fresh) {
+                const name = input.rooms[i]!.room.name, scope = await card(name);
+                if (!scope) continue;
+                const read = await rows(`${scope} :is([data-testid="roomNameTestId"], [data-testid="rewardNightRateName"], [data-testid="final_value"], [data-testid="tax-info"])`);
+                points.set(i, ihgPointsRates(read, input.payments).get(name) ?? []);
+            }
+            guard.usable();
+        });
+        for (const i of indexes) {
+            const pair = input.rooms[i]!, room = listed.find(item => item.name === pair.room.name);
+            if (!room) { out[i] = {status: 'no longer listed', listed: listed.map(item => item.name)}; continue; }
+            const rates = [...cash.get(i)?.rates ?? [], ...points.get(i) ?? []], from = cash.get(i)?.rates[0], details = [...cash.get(i)?.verified ?? []];
+            const verified = pair.verify.map(rate => cashRate(rate) ? details.shift() ?? 'not read' : 'IHG shows no details dialog for Reward Nights options; the amount is as listed.');
+            out[i] = pair.listed ? {...pair.listed, verified} : {status: 'read', summary: `${rates.length} rate${rates.length === 1 ? '' : 's'} listed${from ? `; from ${from.amount.amount} ${from.amount.unit}` : ''}.${noReward ? ` Points: ${noReward}` : ''}`, ...room.description ? {description: room.description} : {}, features: [], rates, verified};
+        }
+    }
 }
 
 /** The points balance from the signed-in header of the account home (`ihg.home`): "… · 189,143 pts".
