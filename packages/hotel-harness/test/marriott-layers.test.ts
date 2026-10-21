@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {cardsFrom} from '../src/providers/marriott/results-dom.js';
-import {marriottDatedLink, marriottSearchPage, headerPoints, overviewOf, roomDetails, slideRate, stayPoints} from '../src/providers/marriott/layers.js';
+import {marriottDatedLink, marriottSearchPage, accountPoints, overviewOf, roomDetails, slideRate, stayPoints} from '../src/providers/marriott/layers.js';
 import {cancellationSentence, cardText} from '../src/providers/marriott/connector-room-modes.js';
 import type {MarriottPublicPricePage} from '../src/providers/marriott/protocol.js';
 
@@ -23,7 +23,7 @@ const live = [
 test('Marriott level 1 prints each card as shown: price with its unit and fee, distance, no address', () => {
     const cards = new Map(cardsFrom(live as never).map(card => [card.code!, card]));
     const property = (name: string, code: string, km: number) => ({name, amount: null, reference: null, propertyCode: code, distanceKm: km, sourcePage: 1});
-    const page = {properties: [property('JW Marriott Miami', 'MIAJW', 0.16), property('Brickell Arch, a Luxury Collection Hotel, Miami', 'MIALD', 0.16), property('Hotel Beaux Arts, Autograph Collection', 'MIAAK', 1.1)],
+    const page = {pagination: {from: 1, to: 40, total: 96}, candidateCount: 40, properties: [property('JW Marriott Miami', 'MIAJW', 0.16), property('Brickell Arch, a Luxury Collection Hotel, Miami', 'MIALD', 0.16), property('Hotel Beaux Arts, Autograph Collection', 'MIAAK', 1.1)],
         coverage: {catalog: {hotels: 96, matching: 3, withinDistance: 3, distanceUnknown: 0, extent: 'provider-pagination', stopReason: 'completed'}, catalogPrices: {priced: 2}, maxDistanceKm: 48.28032}} as unknown as MarriottPublicPricePage;
     const result = marriottSearchPage(page, cards);
     assert.deepEqual(result.hotels, [
@@ -70,9 +70,11 @@ test('Marriott level 3 rates: cash totals with taxes shown; in points mode only 
         cancellation: 'Free cancellation before or on Nov 21, 2026', payment: 'points', ref: {mode: 'points', title: 'Redemption', audience: 'Member Rate'}});
 });
 
-test('Marriott points: the balance figure of the signed-in header', () => {
-    assert.equal(headerPoints(['Marriott Bonvoy Help My Trips 3,090 Points, 1 Night Hello, Member']), '3,090');
-    assert.equal(headerPoints(['Sign In']), null);
+// Live 2026-10-21 account page rows (figures replaced).
+test('Marriott points: the one balance figure of the "Points Balance" wallet block', () => {
+    assert.equal(accountPoints(['Points Balance Expires Aug 31, 2028 3,090'], ['3,090']), '3,090');
+    assert.equal(accountPoints([], []), null);
+    assert.equal(accountPoints(['Points Balance 3,090'], ['3,090', '120']), null);
 });
 
 // Kept from the retired room-offers suite (live 2026-10-20 points slides).

@@ -69,10 +69,8 @@ export function cardPrice(card: DomCard): ShownAmount | 'no price shown' {
     return {amount: shown[1]!, unit: shown[2]!.replace(/\s*\/\s*/, ' / '), ...fee ? {taxes: fee} : {}, label: 'as listed'};
 }
 /** Level 1 from the results page (M-1): the cards show name, distance and a nightly from-price, but
- * no address (a short description instead), so no location is printed here. Only page 1's rendered
- * cards are read: live 2026-10-21 the page renders 10 of its 40 cards and, in the connector's
- * background tab, no scroll renders more (each further page alike), so later pages would list
- * hotels out of distance order. */
+ * no address (a short description instead), so no location is printed here. Only page 1 is read
+ * (the nearest results); its cards render lazily. */
 export function marriottSearchPage(page: MarriottPublicPricePage, cards: ReadonlyMap<string, DomCard>): SearchPage {
     const hotels = page.properties.map((property): SearchHotel => {
         const card = cards.get(property.propertyCode)!;
@@ -81,7 +79,10 @@ export function marriottSearchPage(page: MarriottPublicPricePage, cards: Readonl
     });
     const {catalog, maxDistanceKm} = page.coverage;
     const km = Math.round(maxDistanceKm * 10) / 10;
-    const extent = catalog.stopReason === 'completed' ? `every result within ${km} km read` : `the nearest ${page.candidateCount} results as the page rendered them; the others are not read (Marriott renders them only in a visible, scrolled tab)`;
+    const size = page.pagination.to - page.pagination.from + 1;
+    const extent = catalog.stopReason === 'completed' ? `every result within ${km} km read`
+        : page.candidateCount < size ? `the nearest ${page.candidateCount} results as the page rendered them; the other ${catalog.hotels - page.candidateCount} are not read`
+        : `the first results page (the nearest ${size}) read; later pages are not read`;
     return {hotels, coverage: `${hotels.length} hotels shown of ${catalog.hotels} Marriott results; ${extent}.`};
 }
 
@@ -117,7 +118,10 @@ async function openPage(b: MarriottBrowser, tabs: Tabs, href: string, accept: (s
     }
     return {tab, state};
 }
-const rows = async (b: MarriottBrowser, document: DocumentHandle, selector: string, limit = 200) => (await b.call('dom.read', {document, selector, fields: ['text'], limit, maxTextPerRow: 2000})).rows.map(row => clean(row.text ?? '')).filter(Boolean);
+/** Live 2026-10-21: rendered in a visible window, the overview page passes the default 12,000-node read
+ * bound before its amenities; its reads walk up to the channel's maximum. */
+const maxNodes = 24000;
+const rows = async (b: MarriottBrowser, document: DocumentHandle, selector: string, limit = 200) => (await b.call('dom.read', {document, selector, fields: ['text'], limit, maxTextPerRow: 2000, maxNodes})).rows.map(row => clean(row.text ?? '')).filter(Boolean);
 /** M-2 (live 2026-10-21, JW Marriott Miami overview): amenities are
  * `li.hotel-experiences__property-amenities-list-item` ("Outdoor Pool Complimentary"), the hotel
  * information block (check-in, pets, parking with its fees) is `div.hotel-details.amenities-list`, the
@@ -218,13 +222,16 @@ async function detailLinks(b: MarriottBrowser, document: DocumentHandle): Promis
 async function readDetails(b: MarriottBrowser, tabs: Tabs, link: string): Promise<{description?: string; features: string[]}> {
     const {tab, state} = await openPage(b, tabs, link, () => true);
     try {
-        const read = await b.call('dom.read', {document: state.document as DocumentHandle, selector: 'p.m-message-info, .tile-room-details-features h2, .tile-room-details-features li', fields: ['text', 'tag'], limit: 200, maxTextPerRow: 400});
+        const read = await b.call('dom.read', {document: state.document as DocumentHandle, selector: 'p.m-message-info, .tile-room-details-features h2, .tile-room-details-features li', fields: ['text', 'tag'], limit: 200, maxTextPerRow: 400, maxNodes});
         return roomDetails(read.rows.map(row => ({tag: row.tag, text: clean(row.text ?? '')})).filter(row => row.text));
     } finally { b.stepEnd = undefined; await tabs.close(tab); }
 }
-/** The signed-in header's balance (live 2026-10-21 on the room page: header.m-header "Marriott Bonvoy
- * Help My Trips 3,090 Points, 1 Night Hello, …"); only the points figure is taken. */
-export const headerPoints = (texts: string[]): string | null => texts.map(text => /(?:^|\s)(\d[\d,]*) Points\b/.exec(text)?.[1]).find(Boolean) ?? null;
+/** The account page's wallet balance (live 2026-10-21, /loyalty/myAccount/default.mi): the
+ * `.points_wrapper` block labelled "Points Balance" and its one `points-balance-value` figure. */
+export function accountPoints(wrappers: string[], values: string[]): string | null {
+    const figures = values.filter(value => /^\d[\d,]*$/.test(value));
+    return wrappers.length === 1 && /^Points Balance\b/.test(wrappers[0]!) && figures.length === 1 ? figures[0]! : null;
+}
 type Pair = {hotel: HotelPage & {status: 'read'}; room: RoomType; verify: Rate[]};
 /** Level 3 for one hotel's named rooms on its room page: cash (taxes shown) and points as the query
  * asks, each mode one read of the named cards only, then Rate Details for the rates to verify and
@@ -338,12 +345,18 @@ export const marriottLayers: Partial<LayerReader> = {
             pairs.forEach((pair, i) => pages.set(pair, read[i]!));
         }
         return input.rooms.map(pair => pages.get(pair)!);
-    }),    /** The balance from the site header of the member's account page, read live. */
+    }),    /** The balance on the member's account page, read live (never cached). */
     points: (input, context) => run(input.profile, context, async (b, tabs) => {
         const {tab, state} = await openPage(b, tabs, 'https://www.marriott.com/loyalty/myAccount/default.mi', () => true);
         try {
-            const balance = headerPoints(await rows(b, state.document as DocumentHandle, 'header', 10));
-            if (!balance) throw new HotelError('SITE_CHANGED');
+            // The account page renders its balance after the document completes: polled within the page step.
+            let balance: string | null = null;
+            while (!balance && Date.now() + 2000 < b.stepEnd!) {
+                const document = state.document as DocumentHandle;
+                balance = accountPoints(await rows(b, document, '.points_wrapper', 4), await rows(b, document, '.points_wrapper [class*="points-balance-value"]', 4));
+                if (!balance) await b.pause(1000);
+            }
+            if (!balance) throw new HotelError('SITE_CHANGED', 'marriott-public-points-missing');
             return {program: 'Marriott Bonvoy', balance: `${balance} points`};
         } finally { b.stepEnd = undefined; await tabs.close(tab); }
     }),
