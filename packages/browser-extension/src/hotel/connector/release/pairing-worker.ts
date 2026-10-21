@@ -42,7 +42,6 @@ export type PairingWorkerOptions = Installation & {
     signal?: AbortSignal;
 };
 const signatureSchema = s.object({signature: s.text(128, 128, /^[a-f0-9]{128}$/)});
-const workerRefusalSchema = s.object({type: s.literal('worker-refused'), code: s.literal('identity-mismatch')});
 const lineLimit = 8192, outputLimit = 24576;
 
 /** The worker exchange is bound to the listener which authenticated its intent.
@@ -121,8 +120,7 @@ async function pairWithSignedWorker(exchange: IngressExchange, options: PairingW
         child.on('error', () => fail('worker-exited'));
         child.stdin.on('error', () => fail('worker-exited'));
         child.stdout.on('error', () => fail('worker-exited'));
-        // `close` follows drained stdio, so a fixed terminal refusal is parsed
-        // before a nonzero process exit can classify it as `worker-exited`.
+        child.on('exit', (code, signal) => { if (code !== 0 || signal !== null || !finalResponse) fail('worker-exited'); });
         child.on('close', (code, signal) => {
             closed = true; cleanExit = code === 0 && signal === null;
             if (!cleanExit || !finalResponse) fail('worker-exited');
@@ -142,7 +140,6 @@ async function pairWithSignedWorker(exchange: IngressExchange, options: PairingW
             catch { fail('worker-protocol'); return; }
             buffer = Buffer.alloc(0);
             const waiter = pending; pending = undefined; finalResponse = waiter.final;
-            if (workerRefusalSchema.check(value)) { fail(value.code); return; }
             waiter.resolve(value);
         });
         child.stdout.on('end', () => { if (buffer.length || !finalResponse) fail('worker-protocol'); });
@@ -151,8 +148,7 @@ async function pairWithSignedWorker(exchange: IngressExchange, options: PairingW
             pending = {resolve, final};
             child!.stdin.write(JSON.stringify(body) + '\n');
         }));
-        const worker = await request({action: 'begin', installation: options.installation,
-            authorization: {mode: 'trusted-deliberate-installation', installationId: connector.endpoint.installationId}, bootstrapId: connector.bootstrapId});
+        const worker = await request({action: 'begin', installation: options.installation, authorization: {mode: 'trusted-deliberate-installation', installationId: connector.endpoint.installationId}, bootstrapId: connector.bootstrapId});
         if (!pairingOfferSchema.check(worker)) throw new PairingWorkerError('worker-protocol');
         if (worker.endpoint.role !== 'signed-worker' || worker.endpoint.installationId !== connector.endpoint.installationId ||
             worker.bootstrapId !== connector.bootstrapId || !await guarded(() => validIdentity(worker.endpoint)) || worker.expiresAt <= Date.now()) throw new PairingWorkerError('identity-mismatch');

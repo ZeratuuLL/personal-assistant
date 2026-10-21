@@ -221,7 +221,7 @@ const guidance: Record<string, string> = {
     'worker-verification': 'The worker bundle failed verification just before launch; rerun the same command.',
     'worker-exited': 'The signed worker stopped during pairing; rerun the same command.',
     'worker-protocol': 'The signed worker answered unexpectedly during pairing; rerun the same command.',
-    'identity-mismatch': 'The signed worker or extension is bound to a different installation ID; nothing was published.',
+    'identity-mismatch': 'The extension reports a different installation ID than expected; nothing was published.',
     'pins-disagree': 'The worker and connector pins disagree; rerun upgrade with --re-pair.',
     'access-denied': 'The extension refused the pairing request; rerun the same command.',
     'concurrent-attempt': 'Another pairing attempt is active; close other installation pages and rerun.',

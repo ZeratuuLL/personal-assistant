@@ -137,7 +137,6 @@ for (const [name, mutation, code] of [
     ['malformed output with secrets', "if (replies === 1) chunk = 'sentinel-password\\n'; process.stderr.write('sentinel-password');", 'worker-protocol'],
     ['oversized line', "if (replies === 1) chunk = 'x'.repeat(8193);", 'worker-protocol'],
     ['unsolicited second line', "if (replies === 1) chunk += '{}\\n';", 'worker-protocol'],
-    ['structured worker refusal', "if (replies === 1) chunk = JSON.stringify({type: 'worker-refused', code: 'identity-mismatch'}) + '\\n';", 'identity-mismatch'],
     ['identity mismatch', "if (replies === 1) { const v = JSON.parse(chunk); v.endpoint.installationId = 'a'.repeat(64); chunk = JSON.stringify(v) + '\\n'; }", 'identity-mismatch'],
     ['acceptance mismatch', "if (replies === 3) { const v = JSON.parse(chunk); v.transcriptDigest = 'a'.repeat(64); chunk = JSON.stringify(v) + '\\n'; }", 'pins-disagree'],
 ] as const) test(name + ' fails closed with fixed errors and cleanup', testOptions, async t => {
@@ -150,11 +149,6 @@ test('partial connector pin write publishes no discovery and preserves the worke
     const f = await driverFixture(t); f.connector.failPin = true;
     await assert.rejects(f.run(), {code: 'refused', connectorCode: 'internal-error'});
     assert.equal(f.connector.pin, undefined); assert.ok(fs.existsSync(path.join(f.workerDirectory, 'pin.json'))); assertClean(f);
-    const identity = fs.readFileSync(path.join(f.workerDirectory, 'identity.json'));
-    f.connector.failPin = false;
-    await f.run();
-    assert.deepEqual(fs.readFileSync(path.join(f.workerDirectory, 'identity.json')), identity);
-    assertClean(f, true);
 });
 
 test('expired capability and durably consumed replay refuse before worker effects', testOptions, async t => {
@@ -308,16 +302,15 @@ test('absolute expiry after asynchronous worker bundle verification refuses even
     assert.equal(fs.existsSync(f.invocations), false); assertClean(f);
 });
 
-test('partial worker pin write refuses before connector pin or discovery publication', testOptions, async t => {
+test('first install removes a stale worker pin link without touching its target', testOptions, async t => {
     const f = await driverFixture(t);
     const protectedTarget = path.join(f.home, 'foreign-pin');
     fs.writeFileSync(protectedTarget, 'unchanged', {mode: 0o600});
     fs.symlinkSync(protectedTarget, path.join(f.workerDirectory, 'pin.json'));
-    await assert.rejects(f.run(), error => {
-        assert.ok(['worker-protocol', 'worker-exited'].includes((error as {code: string}).code)); return true;
-    });
+    await f.run();
     assert.equal(fs.readFileSync(protectedTarget, 'utf8'), 'unchanged');
-    assert.equal(f.connector.pin, undefined); assertClean(f);
+    assert.equal(fs.lstatSync(path.join(f.workerDirectory, 'pin.json')).isSymbolicLink(), false);
+    assertClean(f, true);
 });
 
 test('a signed worker dying after its acceptance is partial state, never permission to publish', testOptions, async t => {

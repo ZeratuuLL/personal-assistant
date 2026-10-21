@@ -9,7 +9,7 @@ not install or activate an extension.
 `Personal Assistant/hotel-credential-worker/` directory deliberately (0700), then
 invoke the verified signed worker directly with `--hotel-pairing`. Do not invoke
 the native accessor for pairing. The bounded line protocol accepts `begin`
-(authenticated installation mode, installation authorization and bootstrap ID), `sign` (connector public offer),
+(installation authorization and bootstrap ID), `sign` (connector public offer),
 and `finish` (both signatures and explicit `replacePin`). Each process handles
 one 60-second exchange. The installer authenticates which endpoints it is pairing;
 self-signed offers alone do not establish trust. No ordinary wire method or
@@ -22,19 +22,6 @@ records persist separately from discovery and the unchanged v2 connection.
 both are atomic owner-only files. The CLI reads only the public pin. Recovery
 never generates keys, writes pins or falls back to the legacy plaintext channel.
 The suite requires WebCrypto Ed25519 and X25519; unavailable crypto fails closed.
-An authenticated first install deletes a valid different-installation worker
-identity and its pin, fsyncs the private directory, and then generates the new
-identity. It creates no backup. Before deleting either file, the worker validates
-the public identity digest, both private-key correspondences, and every present
-pin's roles, installation IDs, public digests and local identity. Malformed or
-inconsistent state is left byte-for-byte untouched. A valid identity for the
-same installation is kept so an interrupted first install can resume. A
-crash-released OS advisory lock on the private worker directory serializes the
-whole pairing process across all profile roots. The worker holds that Darwin
-kernel lock directly on its directory descriptor; it creates no lock file and
-requires no external lock helper or runtime.
-Upgrade never replaces the worker identity; a mismatch is returned as the fixed
-`identity-mismatch` code.
 
 N10 composes `HotelCredentialChannel` into its `PrimitiveExecutor`, supplies
 `HotelFixedSubmission(api, primitives)`, and passes
