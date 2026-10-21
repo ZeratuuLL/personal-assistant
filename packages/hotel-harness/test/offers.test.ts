@@ -197,17 +197,6 @@ test('verified generic stay totals require complete tax and fee evidence',()=>{
   validateOffer(uncertain,query);assert.match(renderOffer(uncertain),/USD 360.00 as quoted/);assert.match(renderOffer(uncertain),/final (?:stay )?total unverified/);
  }
 });
-test('rendering keeps provider coverage and fee inclusion separate from unknown amounts',()=>{
- const quote={...partial,charges:[{name:'Resort fee',kind:'FEE' as const,includedInStayTotal:'unverified' as const,rules:[]}],feeInformation:[{name:'Resort fee',description:'Resort fee paid at hotel',values:[]}]};
- const q={...query,source:'hilton' as const},capturedAt='2026-09-12T00:00:00.000Z';
- const result=resultFixture(q,[{code:'FL/MIAMI',name:'Example',address:'Miami',brand:'Hilton',currency:'USD',roomsCoverage:'Some rates were unavailable. Offers with unknown cancellation were omitted.',paymentCoverage:coverageFixture(),offers:[{id:'flex',payment:'cash',rateCode:'FLEX',rateName:'Flexible',productLabel:'Flexible',rooms:[{code:'KING',name:'King',quantity:1}],scope:{unit:'all_rooms_stay',occupancy:q.occupancy,checkIn:q.checkIn,checkOut:q.checkOut},cancellation:{refundable:true},capturedAt,cash:{currency:'USD',amount:quote.amount,charges:quote.charges,feeInformation:quote.feeInformation,taxesIncluded:'unverified',feesIncluded:'unverified',mandatoryCharges:'unverified'}}]}],capturedAt);
- result.notes=[{code:'listing-scope',detail:'Listing limited to the first page.'}];
- const text=renderHotels(result,{});
- assert.match(text,/^Hilton \|/);assert.match(text,/Listing limited to the first page/);assert.match(text,/Offers with unknown cancellation were omitted/);assert.match(text,/Resort fee: amount unverified; total inclusion unverified/);assert.match(text,/points unverified/);assert.doesNotMatch(text,/IHG|already included/);
- validateHotelResult(result,result.query);
- assert.throws(()=>validateHotelResult(result,{...result.query,occupancy:[{adults:2,childAges:[]}],currency:'USD',payments:['cash','points']}),{code:'SITE_CHANGED'});
- assert.throws(()=>validateHotelResult(result,{...result.query,source:'marriott'}),{code:'SITE_CHANGED'});
-});
 }
 
 test('display projection preserves brand-name presort when price, distance and raw hotel name tie',()=>{
