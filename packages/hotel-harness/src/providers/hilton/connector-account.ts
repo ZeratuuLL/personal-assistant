@@ -13,21 +13,17 @@ export {delay} from '../connector-tab.js';
 
 /** Debug-log-only: the visible headings and alerts of a page refused as "Access Denied", so a live
  * `--debug` run shows what the refusal check matched. It reuses the inspection's document and runs
- * outside the page-call seam, in its own short window with time reserved for the refusal itself. */
+ * outside the page-call seam, only when its short window plus a reserve still fits the page. */
 const refusalViewWindowMs = 1000, refusalViewReserveMs = 250;
 async function refusalView(op: HiltonOperation, document: Handle & {kind: 'document'} | undefined, page: PageGuard): Promise<void> {
     if (!debugEnabled() || !document || page.left() <= refusalViewWindowMs + refusalViewReserveMs) return;
-    let cancelTimer = () => {};
     try {
-        const timedOut = new Promise<undefined>(resolve => { const timer = setTimeout(resolve, refusalViewWindowMs); cancelTimer = () => clearTimeout(timer); });
-        const read = await Promise.race([
-            op.call('dom.read', {document, selector: 'title, h1, h2, [role="alert"]', fields: ['text', 'tag'], limit: 20, maxTextPerRow: 300},
-                {timeoutMs: refusalViewWindowMs, end: Math.min(op.deadline, Date.now() + refusalViewWindowMs)}),
-            timedOut,
-        ]);
-        if (!read) return;
+        // Only the connector retires this call at `timeoutMs`; a local `end` would arm the
+        // operation-wide timer, whose expiry ends the whole operation as a timeout.
+        const read = await op.call('dom.read', {document, selector: 'title, h1, h2, [role="alert"]', fields: ['text', 'tag'], limit: 20, maxTextPerRow: 300},
+            {timeoutMs: refusalViewWindowMs});
         debugEvent('refusal-view', {source: 'hilton', total: read.total, rows: read.rows} as never);
-    } catch { /* diagnostics only */ } finally { cancelTimer(); }
+    } catch { /* diagnostics only */ }
 }
 
 export const hiltonHomeURL = 'https://www.hilton.com/en/hilton-honors/guest/my-account/';
