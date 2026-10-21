@@ -26,7 +26,9 @@ import {consumed, readConfiguration, resultsUrl, roomUrl, selectRootDestination,
  *   per night", and a rate's details dialog shows that nightly figure × nights as the room subtotal with
  *   the taxes added on top (Indigo Best Flexible: 183 × 3 = 549.99 + 71.49 taxes = 621.48): the amounts
  *   carry the card's own wording, never the header's. */
-export interface IhgHotelRef {code: string; url: string}
+/** A results card's private record: its code, hotel page link and the hotel's own name (the printed
+ * label may carry a location qualifier). */
+export interface IhgHotelRef {code: string; url: string; name: string}
 type TabHandle = Handle & {kind: 'tab'};
 type DocumentHandle = Handle & {kind: 'document'};
 type Row = Results<'dom.read'>['rows'][number];
@@ -119,7 +121,7 @@ export function ihgCard(rows: Row[]): SearchHotel | undefined {
     const name = of('brandHotelNameSID'), code = rows.map(row => attribute(row, 'data-testid')?.match(/^selectHotelSID_([A-Z0-9]{5})$/)?.[1]).find(Boolean), url = rows.map(row => attribute(row, 'href')).find(href => href?.includes('/hoteldetail'));
     if (!name || !code || !url) return undefined;
     const address = rows.find(row => attribute(row, 'class') === 'address'), distance = of('fromDestinationPrimarySID'), price = of('hotelPriceSID'), fees = of('transparent-fees-message'), unit = of('guest-count-info');
-    const ref: IhgHotelRef = {code, url};
+    const ref: IhgHotelRef = {code, url, name: clean(name)};
     return {name: clean(name), ...address ? {location: clean(address)} : {}, ...distance ? {distance: `${clean(distance)} from destination`} : {}, ref,
         price: price ? {amount: clean(price), unit: unit ? clean(unit) : 'as listed', taxes: ihgCardTaxes(fees && clean(fees)), label: 'as listed'} : 'no price shown'};
 }
@@ -201,7 +203,7 @@ async function open(input: Parameters<LayerReader['open']>[0], context: LayerCon
         const out: HotelPageRead[] = [];
         for (const hotel of input.hotels) out.push(await unlessSlow(op, async (): Promise<HotelPageRead> => {
             const ref = hotel.ref as IhgHotelRef, info = await hotelPage(op, tab, ref.url);
-            const document = await roomsPage(op, tab, input.query, ref, hotel.name);
+            const document = await roomsPage(op, tab, input.query, ref, ref.name);
             return {status: 'read', ref, ...info.address ? {address: info.address} : {}, amenities: info.amenities, information: {text: info.text, capturedAt: info.capturedAt}, rooms: ihgRoomIndex(await indexRows(op, document))};
         }));
         return out;
@@ -281,7 +283,7 @@ async function rooms(input: Parameters<LayerReader['rooms']>[0], context: LayerC
 
     async function hotelRooms(op: ConnectorOperation, tab: Tab, indexes: number[]): Promise<void> {
         const hotel = input.rooms[indexes[0]!]!.hotel, ref = hotel.ref as IhgHotelRef;
-        const document = await roomsPage(op, tab, input.query, ref, hotel.hotel);
+        const document = await roomsPage(op, tab, input.query, ref, ref.name);
         const listed = ihgRoomIndex(await indexRows(op, document));
         const rows = (selector: string, limit = 200) => op.call('dom.read', {document, selector, fields: ['text', 'attributes', 'node'], attributeNames: ['data-testid'], limit, maxTextPerRow: 1500}).then(r => r.rows);
         /** The named room's card, or undefined when the current mode does not list it. */

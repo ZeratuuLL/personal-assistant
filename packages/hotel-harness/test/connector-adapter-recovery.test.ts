@@ -143,7 +143,7 @@ test('IHG open: a hotel page over its step leaves only that hotel not read; the 
         return {rows, total: rows.length};
     }, () => pages.beginOperation());
     const query = {destination: 'Synthetic City', checkIn: '2099-11-23', checkOut: '2099-11-26', adults: 2, currency: 'USD', payments: ['cash' as const]};
-    const hotels = Object.entries(names).map(([code, name]) => ({name, price: 'no price shown' as const, ref: {code, url: `https://www.ihg.com/x/hotels/us/en/synthetic/${code.toLowerCase()}/hoteldetail?qDest=Synthetic+City&qSlH=${code}`}}));
+    const hotels = Object.entries(names).map(([code, name]) => ({name, price: 'no price shown' as const, ref: {code, name, url: `https://www.ihg.com/x/hotels/us/en/synthetic/${code.toLowerCase()}/hoteldetail?qDest=Synthetic+City&qSlH=${code}`}}));
     const read = await ihgLayers.open({profile: 'personal', query, payments: ['cash'], hotels}, {connector: {assertWorker: noGate, sessions: f.sessions, connect: client.connect}});
     assert.deepEqual(read.map(page => page.status === 'read' ? page.rooms.map(room => room.name) : page.reason), [['King'], 'timed out: a page took over 5 s (HOTEL_PAGE_TIMEOUT)', ['King']]);
 });

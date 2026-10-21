@@ -24,7 +24,7 @@ test('a results card: name, address without the phone, the shown distance, the f
  const href='https://www.ihg.com/kimptonhotels/hotels/us/en/epic-hotel-miami-fl/miaep/hoteldetail?qDest=Miami%2C+FL%2C+United+States&qCiD=23&qCoD=26&qCiMy=102026&qCoMy=102026&qAdlt=2&qRms=1&qChld=0&qRtP=6CBARC&qRad=30&qRdU=mi';
  const hotel=ihgCard([row('brandHotelNameSID','Kimpton EPIC Hotel'),row('hotelAddress','270 Biscayne Boulevard Way, Miami, Florida 33131 United States1 800 546 7866'),row(undefined,'270 Biscayne Boulevard Way, Miami, Florida 33131 United States',{class:'address'}),
   row('fromDestinationPrimarySID','0.31 mi (0.51km)'),row('fromDestinationPrimarySID','0.31 mi',{visible:false}),row(undefined,'Hotel website',{href}),row('hotelPriceSID','297 USD'),row('transparent-fees-message','257 room + 40 fees'),row('guest-count-info','per night'),row('selectHotelSID_MIAEP','Select Hotel')]);
- assert.deepEqual(hotel,{name:'Kimpton EPIC Hotel',location:'270 Biscayne Boulevard Way, Miami, Florida 33131 United States',distance:'0.31 mi (0.51km) from destination',ref:{code:'MIAEP',url:href},
+ assert.deepEqual(hotel,{name:'Kimpton EPIC Hotel',location:'270 Biscayne Boulevard Way, Miami, Florida 33131 United States',distance:'0.31 mi (0.51km) from destination',ref:{code:'MIAEP',url:href,name:'Kimpton EPIC Hotel'},
   price:{amount:'297 USD',unit:'per night',taxes:'257 room + 40 fees; taxes not shown',label:'as listed'}});
  // Hotel Indigo Miami Brickell shows no fee split.
  assert.equal((ihgCard([row('brandHotelNameSID','Hotel Indigo Miami Brickell'),row(undefined,'x',{href}),row('hotelPriceSID','162 USD'),row('guest-count-info','per night'),row('selectHotelSID_MIABK','Select Hotel')])!.price as {taxes:string}).taxes,'taxes not shown');
