@@ -21,7 +21,11 @@ import {consumed, readConfiguration, resultsUrl, roomUrl, selectRootDestination,
  *   channel) is server-rendered: the name (h1), the amenities list (`.hotel-amenities .amenity-title`),
  *   the room classes (`.cmp-dynamic-room-class-tiles__name`, repeated by the carousel), a contact tile
  *   with the address and the check-in policy, and FAQs that answer parking, pets and pool;
- * - the header carries the member's name and points balance: never read outside the content regions. */
+ * - the header carries the member's name and points balance: never read outside the content regions;
+ * - the results header says "Includes taxes and fees", but a card states only "N USD [R room + F fees]
+ *   per night", and a rate's details dialog shows that nightly figure × nights as the room subtotal with
+ *   the taxes added on top (Indigo Best Flexible: 183 × 3 = 549.99 + 71.49 taxes = 621.48): the amounts
+ *   carry the card's own wording, never the header's. */
 export interface IhgHotelRef {code: string; url: string}
 type TabHandle = Handle & {kind: 'tab'};
 type DocumentHandle = Handle & {kind: 'document'};
@@ -30,6 +34,8 @@ type Row = Results<'dom.read'>['rows'][number];
 const transitionGapMs = 4000;
 const pollMs = 500;
 /** Header, navigation and footer carry account text: never read there. */
+/** A card's tax wording: its fee split when shown; the card itself states no taxes. */
+export const ihgCardTaxes = (fees?: string) => `${fees ? `${fees}; ` : ''}taxes not shown`;
 const content = (selector: string) => selector.split(',').map(part => `${part.trim()}:not(header *):not(nav *):not(footer *)`).join(', ');
 
 /** One live IHG run (proof, work, proof) with the proved account tab lent to the work. */
@@ -115,7 +121,7 @@ export function ihgCard(rows: Row[]): SearchHotel | undefined {
     const address = rows.find(row => attribute(row, 'class') === 'address'), distance = of('fromDestinationPrimarySID'), price = of('hotelPriceSID'), fees = of('transparent-fees-message'), unit = of('guest-count-info');
     const ref: IhgHotelRef = {code, url};
     return {name: clean(name), ...address ? {location: clean(address)} : {}, ...distance ? {distance: `${clean(distance)} from destination`} : {}, ref,
-        price: price ? {amount: clean(price), unit: unit ? clean(unit) : 'as listed', taxes: `includes taxes and fees${fees ? ` (${clean(fees)})` : ''}`, label: 'as listed'} : 'no price shown'};
+        price: price ? {amount: clean(price), unit: unit ? clean(unit) : 'as listed', taxes: ihgCardTaxes(fees && clean(fees)), label: 'as listed'} : 'no price shown'};
 }
 /** Level 1: the results page for the query's stay. The list renders a few cards at a time, each batch
  * after its own prices arrive (observed: 2 cards after about 8 s, 2 more about 8 s after a scroll), so
@@ -208,7 +214,7 @@ export function ihgCashRates(rows: Row[]): Map<string, Rate[]> {
     const rooms = new Map<string, Rate[]>();
     let room: Rate[] | undefined, rate: Partial<Rate> & {price?: string; fees?: string; unit?: string; member?: boolean; breakfast?: boolean; policies?: string[]} | undefined;
     const close = () => {
-        if (room && rate?.label && rate.price) room.push({label: rate.label, ...rate.member ? {qualifier: 'Member'} : {}, amount: {amount: rate.price, unit: rate.unit ?? 'as listed', taxes: `includes taxes and fees${rate.fees ? ` (${rate.fees})` : ''}`, label: 'as listed'},
+        if (room && rate?.label && rate.price) room.push({label: rate.label, ...rate.member ? {qualifier: 'Member'} : {}, amount: {amount: rate.price, unit: rate.unit ?? 'as listed', taxes: ihgCardTaxes(rate.fees), label: 'as listed'},
             ...rate.policies?.length ? {cancellation: rate.policies.join('; ')} : {}, payment: ['cash', ...rate.breakfast ? ['includes breakfast'] : []].join('; ')});
         rate = undefined;
     };
@@ -314,12 +320,20 @@ async function rooms(input: Parameters<LayerReader['rooms']>[0], context: LayerC
                 }));
             }
             const points = new Map<number, Rate[]>(), fresh = indexes.filter(i => !input.rooms[i]!.listed);
+            let noReward: string | undefined;
             if (fresh.length && input.payments.some(kind => kind !== 'cash')) await page(op, 'pricing', async (op, guard) => {
                 const mode = (await rows('[data-testid="roomRateContainer"] [data-testid="btnPoints"]', 1))[0]?.node;
                 if (!mode) throw new HotelError('SITE_CHANGED', 'ihg-layer-points-mode');
                 await op.call('dom.click', {document, node: mode, actionId: randomHex()});
-                await until(op, guard, async () => (await op.call('dom.read', {document, selector: '[data-testid="roomRateContainer"] [data-testid="rewardNightsContainer"]', fields: ['count']})).total > 0);
+                // A stay without Reward Nights (observed: Atwell Suites Miami Brickell) renders no room cards in
+                // Points mode, only its "no reward night" text.
+                await until(op, guard, async () => (await op.call('dom.read', {document, selector: '[data-testid="roomRateContainer"] :is([data-testid="rewardNightsContainer"], [data-testid="noRewardNightText"])', fields: ['count']})).total > 0);
                 await guard.pause(1000, delay, op.signal);
+                if (!(await op.call('dom.read', {document, selector: '[data-testid="roomRateContainer"] [data-testid="rewardNightsContainer"]', fields: ['count']})).total) {
+                    noReward = unique(await rows('[data-testid="roomRateContainer"] [data-testid="noRewardNightText"]', 5)).join(' ').replace(/\s*Change Dates$/i, '') || 'no Reward Nights shown';
+                    guard.usable();
+                    return;
+                }
                 for (const i of fresh) {
                     const name = input.rooms[i]!.room.name, scope = await card(name);
                     if (!scope) continue;
@@ -333,7 +347,7 @@ async function rooms(input: Parameters<LayerReader['rooms']>[0], context: LayerC
                 if (!room) { out[i] = {status: 'no longer listed', listed: listed.map(item => item.name)}; continue; }
                 const rates = [...cash.get(i)?.rates ?? [], ...points.get(i) ?? []], from = cash.get(i)?.rates[0], details = [...cash.get(i)?.verified ?? []];
                 const verified = pair.verify.map(rate => cashRate(rate) ? details.shift() ?? 'not read' : 'IHG shows no details dialog for Reward Nights options; the amount is as listed.');
-                out[i] = pair.listed ? {...pair.listed, verified} : {status: 'read', summary: `${rates.length} rate${rates.length === 1 ? '' : 's'} listed${from ? `; from ${from.amount.amount} ${from.amount.unit}` : ''}.`, ...room.description ? {description: room.description} : {}, features: [], rates, verified};
+                out[i] = pair.listed ? {...pair.listed, verified} : {status: 'read', summary: `${rates.length} rate${rates.length === 1 ? '' : 's'} listed${from ? `; from ${from.amount.amount} ${from.amount.unit}` : ''}.${noReward ? ` Points: ${noReward}` : ''}`, ...room.description ? {description: room.description} : {}, features: [], rates, verified};
             }
         }
     });
