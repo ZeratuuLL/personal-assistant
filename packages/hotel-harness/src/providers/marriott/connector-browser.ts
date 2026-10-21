@@ -54,8 +54,8 @@ export type ReadyRequirement = 'complete' | {read: NonNullable<TabState['route']
 export interface CallObserver { call?: (method: Method) => void; fail?: (error: unknown) => void }
 type Operation = Pick<LocalHotelOperation, 'call' | 'check'> & Partial<Pick<LocalHotelOperation, 'commands'>>;
 
-/** Thin typed access to one local operation. Tabs stay inactive (the connector
- * lifecycle creates them in the background); nothing here is presentation. */
+/** Thin typed access to one local operation. Each tab is the active tab of its own unfocused
+ * window (the connector lifecycle creates it), so lazy content renders; nothing here is presentation. */
 export class MarriottBrowser {
     /** A search collection browser records its failed and slow calls (value-free, search-trace.ts). */
     traced = false;

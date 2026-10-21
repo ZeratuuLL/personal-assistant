@@ -242,8 +242,8 @@ export class HotelTabLifecycle {
             if (op.provider === 'ihg') await this.legacyAnchorAbsent(deadline);
             const permitted = await deadline.call(() => this.api.permissions.contains({permissions: ['scripting'], origins: [origins[op.provider] + '/*']}));
             if (!permitted) throw new TabLifecycleError('permission-required');
-            const window = (await deadline.call(() => this.api.windows.getAll({windowTypes: ['normal']}))).find(w => w.type === 'normal' && Number.isSafeInteger(w.id));
-            if (!window) throw new TabLifecycleError('internal-error');
+            const window = op.provider === 'marriott' ? undefined : (await deadline.call(() => this.api.windows.getAll({windowTypes: ['normal']}))).find(w => w.type === 'normal' && Number.isSafeInteger(w.id));
+            if (op.provider !== 'marriott' && !window) throw new TabLifecycleError('internal-error');
             const item: DurableTabIntent = {intentId: params.intentId, owner: {...owner}, provider: op.provider, route: params.route ?? null,
                 stage: 'intent-recorded', tab: null, tabId: null, stagingToken: lifecycleId(), quarantined: false, closed: false, closing: false, humanUntil: null, openerIntentId: null, providerNavigation: false};
             op.intents.push(item);
@@ -257,7 +257,7 @@ export class HotelTabLifecycle {
                     // tab is the initial tab of its own unfocused window; closing the tab closes the window.
                     const created = op.provider === 'marriott'
                         ? this.api.windows.create({type: 'normal', focused: false, url: this.staging(item)}).then(w => w.tabs![0]!)
-                        : this.api.tabs.create({windowId: window.id!, url: this.staging(item), active: false});
+                        : this.api.tabs.create({windowId: window!.id!, url: this.staging(item), active: false});
                     created.catch(() => {});
                     this.creates.set(createKey, created);
                     return created;
