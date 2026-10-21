@@ -185,14 +185,20 @@ export function stayPoints(offer: string): string | null {
     const figures = new Set([...text.matchAll(/(\d[\d,]*)\s?Points\s?\/\s?Stay/gi)].map(match => match[1]!));
     return figures.size === 1 ? [...figures][0]! : null;
 }
-/** A rate's private record: the mode it was read in and its slide's own title and audience. */
-interface MarriottRateRef {mode: 'cash' | 'points'; title: string; audience: string | null}
+/** A rate's private record: the mode it was read in, its slide's position in its room card and the
+ * slide's own title, audience and description. */
+interface MarriottRateRef {mode: 'cash' | 'points'; slide: number; title: string; audience: string | null; description: string | null}
+/** The slide a saved rate was listed as: the same position showing the same rate, else none. */
+export function listedSlide(slides: readonly V2Slide[], ref: MarriottRateRef): V2Slide | undefined {
+    const slide = slides[ref.slide];
+    return slide && slide.title === ref.title && slide.audience === ref.audience && slide.description === ref.description ? slide : undefined;
+}
 /** One rate slide as shown (live 2026-10-20 RateCardV2: title, audience such as "Member Rate", an
  * optional description, "237USD Avg / Night", "712 Total Per Room", its own cancellation line). */
-export function slideRate(slide: V2Slide, mode: 'cash' | 'points', taxes: boolean): Rate | null {
+export function slideRate(slide: V2Slide, mode: 'cash' | 'points', taxes: boolean, position = 0): Rate | null {
     if (!slide.title) return null;
     const label = slide.description ? `${slide.title} (${slide.description})` : slide.title, qualifier = [slide.audience, mode].filter(Boolean).join('; ');
-    const ref: MarriottRateRef = {mode, title: slide.title, audience: slide.audience};
+    const ref: MarriottRateRef = {mode, slide: position, title: slide.title, audience: slide.audience, description: slide.description};
     let amount: ShownAmount;
     if (mode === 'cash') {
         const total = totalOf(slide.text);
@@ -265,8 +271,8 @@ async function readHotelRooms(b: MarriottBrowser, tabs: Tabs, pairs: Pair[], que
     const {tab, state} = await openPage(b, tabs, marriottDatedLink(ref.code, query), state => state.route === 'marriott.rooms');
     let document = state.document as DocumentHandle;
     const notRead = (reason: string): RoomPageRead[] => pairs.map(() => ({status: 'not read', reason}));
-    // Each verify rate's Rate Details outcome; `done` once it reached an explicit one.
-    const rates = new Map<string, Rate[]>(names.map(name => [normalName(name), []])), verified = new Map<string, {text: string; done: boolean}>();
+    // Each verify rate's (the requested selection's) Rate Details outcome; `done` once it reached an explicit one.
+    const rates = new Map<string, Rate[]>(names.map(name => [normalName(name), []])), verified = new Map<Rate, {text: string; done: boolean}>();
     // Per requested mode, why it was not read (whole page), and per room the modes whose card opened its rates.
     const skipped = new Map<'cash' | 'points', string>(), late = new Set<'cash' | 'points'>(), opened = new Map<string, Set<'cash' | 'points'>>(names.map(name => [normalName(name), new Set()]));
     let listed: string[] = [], links = new Map<string, string>(), taxes = false, modes: ('cash' | 'points')[] = [];
@@ -300,7 +306,7 @@ async function readHotelRooms(b: MarriottBrowser, tabs: Tabs, pairs: Pair[], que
             const read = await marriottNamedCards(b, document, names, b.stepEnd, mode);
             if (read.late) late.add(mode);
             for (const name of read.listed) if (!listed.includes(name)) listed.push(name);
-            for (const [name, {slides}] of read.cards) { rates.get(name)?.push(...slides.flatMap(slide => slideRate(slide, mode, taxes) ?? [])); opened.get(name)?.add(mode); }
+            for (const [name, {slides}] of read.cards) { rates.get(name)?.push(...slides.flatMap((slide, i) => slideRate(slide, mode, taxes, i) ?? [])); opened.get(name)?.add(mode); }
             // Rate Details for the rates to verify that were read in this mode, within the cards' page step;
             // a dialog not reached in it stays unread.
             const wanted = pairs.flatMap(pair => pair.verify.map(rate => ({pair, rate, ref: rate.ref as MarriottRateRef}))).filter(entry => entry.ref.mode === mode);
@@ -309,13 +315,12 @@ async function readHotelRooms(b: MarriottBrowser, tabs: Tabs, pairs: Pair[], que
                 const positions = await modalLinks(b, document);
                 for (const {pair, rate, ref: rateRef} of wanted) {
                     if (Date.now() + 3000 > b.stepEnd) { late.add(mode); break; }
-                    const slide = read.cards.get(normalName(pair.room.name))?.slides.find(slide => slide.title === rateRef.title && slide.audience === rateRef.audience);
+                    const slides = read.cards.get(normalName(pair.room.name))?.slides, slide = slides && listedSlide(slides, rateRef);
                     const index = slide ? positions.get(slide.text) : undefined;
-                    const key = normalName(pair.room.name) + '\n' + rate.label;
-                    if (index === undefined) { verified.set(key, {text: 'Rate Details: this rate is no longer listed on the room page.', done: true}); continue; }
+                    if (index === undefined) { verified.set(rate, {text: 'Rate Details: this rate is no longer listed on the room page.', done: true}); continue; }
                     const detail = await rateCancellation(b, document, index, Math.min(b.stepEnd - 1000, Date.now() + 6000));
                     const opened = detail.stage !== 'link-missing' && detail.stage !== 'dialog-missing';
-                    verified.set(key, {text: detail.policy ? `Rate Details: ${detail.policy}` : opened ? `Rate Details opened; it shows no cancellation terms (${detail.stage}).` : `Rate Details did not open (${detail.stage}).`, done: opened});
+                    verified.set(rate, {text: detail.policy ? `Rate Details: ${detail.policy}` : opened ? `Rate Details opened; it shows no cancellation terms (${detail.stage}).` : `Rate Details did not open (${detail.stage}).`, done: opened});
                 }
             }
         }
@@ -323,7 +328,7 @@ async function readHotelRooms(b: MarriottBrowser, tabs: Tabs, pairs: Pair[], que
     const pages: RoomPageRead[] = [];
     for (const pair of pairs) {
         const name = normalName(pair.room.name), found = rates.get(name)!;
-        const details = pair.verify.map(rate => verified.get(name + '\n' + rate.label) ?? {text: late.has((rate.ref as MarriottRateRef).mode) ? `Rate Details not read: ${timedOutReason()}.` : 'Rate Details was not reached for this rate.', done: false});
+        const details = pair.verify.map(rate => verified.get(rate) ?? {text: late.has((rate.ref as MarriottRateRef).mode) ? `Rate Details not read: ${timedOutReason()}.` : 'Rate Details was not reached for this rate.', done: false});
         if (pair.listed) { pages.push({...pair.listed, verified: details.map(detail => detail.text), ...details.every(detail => detail.done) ? {} : {complete: false}}); continue; }
         if (!listed.some(value => normalName(value) === name)) { pages.push({status: 'no longer listed', listed}); continue; }
         const notes = modeNotes(payments, modes, skipped, opened.get(name)!, found, late);

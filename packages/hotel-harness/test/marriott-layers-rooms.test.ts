@@ -170,7 +170,7 @@ test('rooms: a page left in points mode reads its points first, then switches to
 });
 test('rooms verify: the saved rates stand; only the rate\'s own Rate Details dialog is read and closed again', async t => {
     const {router, state} = modeSite({taxes: 'react', wrap: true});
-    const flexible = {label: 'Flexible Rate', qualifier: 'Member Rate; cash', amount: {amount: '0', unit: '', label: 'as listed'}, ref: {mode: 'cash', title: 'Flexible Rate', audience: 'Member Rate'}} as Rate;
+    const flexible = {label: 'Flexible Rate', qualifier: 'Member Rate; cash', amount: {amount: '0', unit: '', label: 'as listed'}, ref: {mode: 'cash', slide: 0, title: 'Flexible Rate', audience: 'Member Rate', description: null}} as Rate;
     const shown = read((await rooms(t, router, [room0], ['cash', 'points'], [flexible]))[0]);
     assert.equal(state.dialogs, 1); assert.equal(state.taxClicks, 0); assert.equal(state.points, false, 'no points mode for a cash rate');
     assert.equal(shown.summary, 'Saved listing.'); assert.deepEqual(shown.rates, [flexible]);

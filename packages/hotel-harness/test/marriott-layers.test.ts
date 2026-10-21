@@ -3,7 +3,7 @@ import test from 'node:test';
 import {cardsFrom} from '../src/providers/marriott/results-dom.js';
 import {ConnectorError} from '../src/connector/client.js';
 import {HotelError} from '../src/errors.js';
-import {marriottDatedLink, marriottSearchPage, accountPoints, modeNotes, overviewOf, roomDetails, slideRate, stayPoints, unlessSlow} from '../src/providers/marriott/layers.js';
+import {listedSlide, marriottDatedLink, marriottSearchPage, accountPoints, modeNotes, overviewOf, roomDetails, slideRate, stayPoints, unlessSlow} from '../src/providers/marriott/layers.js';
 import {cancellationSentence, cardText} from '../src/providers/marriott/connector-room-modes.js';
 import {timedOutReason} from '../src/connector/page-budget.js';
 import {marriottNamedCards} from '../src/providers/marriott/connector-rooms.js';
@@ -69,10 +69,19 @@ test('Marriott level 3 rates: cash totals with taxes shown; in points mode only 
     const flexible = slide('Flexible Rate', 'Flexible Rate Member Rate Free cancellation before or on Nov 21, 2026 Taxes and all fees included 316USD Avg / Night 948 Total Per Room Select', '316USD Avg / Night');
     const redemption = slide('Redemption', 'Redemption Member Rate Free cancellation before or on Nov 21, 2026 141,000 Points / Stay Select', null);
     assert.deepEqual(slideRate(flexible, 'cash', true), {label: 'Flexible Rate', qualifier: 'Member Rate; cash', amount: {amount: '948', unit: 'Total Per Room (316USD Avg / Night)', taxes: 'taxes and fees included ("Show with taxes and fees" on)', label: 'complete total verified'},
-        cancellation: 'Free cancellation before or on Nov 21, 2026', payment: 'cash', ref: {mode: 'cash', title: 'Flexible Rate', audience: 'Member Rate'}});
+        cancellation: 'Free cancellation before or on Nov 21, 2026', payment: 'cash', ref: {mode: 'cash', slide: 0, title: 'Flexible Rate', audience: 'Member Rate', description: null}});
     assert.equal(slideRate(flexible, 'points', true), null);
-    assert.deepEqual(slideRate(redemption, 'points', true), {label: 'Redemption', qualifier: 'Member Rate; points', amount: {amount: '141,000', unit: 'Points / Stay', label: 'cash taxes/fees unverified'},
-        cancellation: 'Free cancellation before or on Nov 21, 2026', payment: 'points', ref: {mode: 'points', title: 'Redemption', audience: 'Member Rate'}});
+    assert.deepEqual(slideRate(redemption, 'points', true, 1), {label: 'Redemption', qualifier: 'Member Rate; points', amount: {amount: '141,000', unit: 'Points / Stay', label: 'cash taxes/fees unverified'},
+        cancellation: 'Free cancellation before or on Nov 21, 2026', payment: 'points', ref: {mode: 'points', slide: 1, title: 'Redemption', audience: 'Member Rate', description: null}});
+});
+
+test('Marriott verify finds a rate by its listed slide: two packages with one title stay apart, a changed slide is no longer listed', () => {
+    const slide = (description: string, total: number) => ({clone: false, text: `Package Member Rate ${description} ${total} Total Per Room Select`, title: 'Package', popular: false, description, fee: null, audience: 'Member Rate', price: '100USD Avg / Night', modal: null, policy: null});
+    const slides = [slide('Includes parking', 300), slide('Includes breakfast', 330)];
+    const [parking, breakfast] = slides.map((value, i) => slideRate(value, 'cash', true, i)!.ref as Parameters<typeof listedSlide>[1]);
+    assert.equal(listedSlide(slides, breakfast!), slides[1]);
+    assert.equal(listedSlide(slides, parking!), slides[0]);
+    assert.equal(listedSlide([slides[1]!, slides[0]!], breakfast!), undefined);
 });
 
 // Live 2026-10-21 account page rows (figures replaced).

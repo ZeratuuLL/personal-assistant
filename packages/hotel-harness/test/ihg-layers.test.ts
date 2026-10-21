@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ihgBalance,ihgCard,ihgCashRates,ihgHotelInfo,ihgPointsRates,ihgRateDetails,ihgRoomIndex } from '../src/providers/ihg/layers.js';
+import { ihgBalance,ihgCard,ihgCashRates,ihgHotelInfo,ihgPointsRates,ihgRateButton,ihgRateDetails,ihgRoomIndex } from '../src/providers/ihg/layers.js';
 
 const rows=(...texts:string[])=>texts.map(text=>({text}));
 
@@ -39,10 +39,18 @@ test('the rooms page: room names with their labelled size, the hidden repeat blo
 test('cash rate cards: label, member badge, policies, shown price with its fee split; Reward Nights options by requested payment',()=>{
  const cash=ihgCashRates([row('roomNameTestId','1 King Classic Skyline View'),row('rateCard','IHG One Rewards Discount Early Saver With Breakfast 1 night non-refundable deposit Pay in advance Includes breakfast From 413 402 USD 362 room + 40 fees per night Select'),
   row('rateNameOrPolicy','Early Saver With Breakfast'),row('appRatePolicies','1 night non-refundable deposit Pay in advance'),row('priceSID','402 USD'),row('transparent-fees-message','362 room + 40 fees'),row('guest-count-info','per night')]);
- assert.deepEqual(cash.get('1 King Classic Skyline View'),[{label:'Early Saver With Breakfast',qualifier:'Member',amount:{amount:'402 USD',unit:'per night',taxes:'362 room + 40 fees; taxes not shown',label:'as listed'},cancellation:'1 night non-refundable deposit Pay in advance',payment:'cash; includes breakfast'}]);
+ assert.deepEqual(cash.get('1 King Classic Skyline View'),[{label:'Early Saver With Breakfast',qualifier:'Member',amount:{amount:'402 USD',unit:'per night',taxes:'362 room + 40 fees; taxes not shown',label:'as listed'},cancellation:'1 night non-refundable deposit Pay in advance',payment:'cash; includes breakfast',ref:{card:0,label:'Early Saver With Breakfast',member:true,cancellation:'1 night non-refundable deposit Pay in advance'}}]);
  const reward=[row('roomNameTestId','1 King Classic Partial Bay View'),row('rewardNightRateName','Reward Nights'),row('tax-info','*Average price per night. Excludes 40 USD Amenity Fee per night.',{visible:false}),row('final_value','57,333 points*'),row('final_value','47,333 points + 89 USD*')];
  assert.deepEqual(ihgPointsRates(reward,['cash','points']).get('1 King Classic Partial Bay View')!.map(rate=>[rate.label,rate.amount.amount,rate.amount.taxes,rate.payment]),[['Reward Nights','57,333 points','Average price per night. Excludes 40 USD Amenity Fee per night.','points']]);
  assert.deepEqual(ihgPointsRates(reward,['cash_points']).get('1 King Classic Partial Bay View')!.map(rate=>rate.amount.amount),['47,333 points + 89 USD']);
+});
+test('verify opens the dialog of the card a rate was listed as: two cards with one title stay apart, a changed card is no longer listed',()=>{
+ const card=(member:boolean,price:string,node:string)=>[row('rateCard',(member?'IHG One Rewards Discount ':'')+'Best Flexible '+price),{...row('rateNameOrPolicy','Best Flexible'),node:{kind:'node',id:node}},row('priceSID',price)];
+ const rows=[...card(false,'300 USD','public'),...card(true,'280 USD','member')] as any[];
+ const [open,member]=ihgCashRates([row('roomNameTestId','King'),...rows]).get('King')!.map(rate=>rate.ref as any);
+ assert.deepEqual(ihgRateButton(rows,member),{kind:'node',id:'member'});
+ assert.deepEqual(ihgRateButton(rows,open),{kind:'node',id:'public'});
+ assert.equal(ihgRateButton([...card(true,'280 USD','member'),...card(false,'300 USD','public')] as any[],member),undefined);
 });
 test('rate details: the stay price parts, complete only when they add up',()=>{
  const price='PRICE FOR 1 ROOM, 3 NIGHTS Room subtotal Display rates for each night 970.97 USD Additional charges 120.00 USD Taxes 141.83 USD Estimated Total Price 1,232.80 USD';
