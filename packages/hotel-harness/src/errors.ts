@@ -15,7 +15,7 @@ const explanations = {
   INVALID_COMPARISON:'Supply up to three distinct sources, with a matching profile for each source or one explicitly supplied profile for all sources.',
 
   HOTEL_LOCAL_ACCESS_DENIED:'The assistant lacks local permission to access the saved hotel profile or browser connection. Allow this command through your assistant’s normal permission prompt, or run the same command in your local terminal. No provider or Keychain denial is implied.',
-  HOTEL_BROWSER_SETUP_REQUIRED:'Install the Hotels connector once with npm run hotel-connector -- install --root ROOT --profile NAME --build SHA256 --worker <PersonalAssistantWorker.app> --worker-sha256 <sha256 of its Contents/Resources/worker/entry.js>, then run hotel browser setup --profile NAME. That one connection serves the Hilton, IHG and Marriott profiles named NAME. Then run auth check for the requested source/profile.',
+  HOTEL_BROWSER_SETUP_REQUIRED:'Install the Hotels connector once with npm run hotel-connector -- install --root ROOT --profile NAME --build SHA256 --worker <PersonalAssistantWorker.app> --worker-sha256 <sha256 of its Contents/Resources/worker/entry.js>, then run hotel browser setup --profile NAME. That one connection serves the Hilton, IHG and Marriott profiles named NAME. Then repeat the command.',
   HOTEL_BROWSER_BUILD_REQUIRED:'Install the Hotels connector with npm run hotel-connector -- install --root ROOT --profile NAME --build SHA256 --worker <PersonalAssistantWorker.app> --worker-sha256 <sha256 of its Contents/Resources/worker/entry.js>, or upgrade an existing installation by replacing install with upgrade; hotel browser setup does not build or install anything.',
   HOTEL_BROWSER_STATE_INVALID:'The selected hotel browser connection or sign-in attempt record is invalid. Saved browser data was preserved; inspect setup before retrying.',
   HOTEL_BROWSER_CONNECTION_REQUIRED:'The Hotels extension did not connect to this command. Make sure Chrome is running and Personal Assistant — Hotels is On; if it is, open chrome://extensions and click Reload on Personal Assistant — Hotels, then repeat this command. Do not Remove it because removal resets its installation identity.',
@@ -53,7 +53,6 @@ const explanations = {
   NETWORK_ERROR: 'The hotel provider page could not be reached.',
   SIGNED_OUT:'The hotel session for this profile was signed out during verification. No results are claimed. You may choose to repeat the command as a new request.',
   SESSION_UNKNOWN:'The provider session state could not be read reliably. No results are claimed. Inspect the diagnostic; you may choose to repeat the command as a new request.',
-  LOGIN_TIMEOUT: 'Login was not verified within the requested timeout. Browser state was preserved.',
   BROWSER_ERROR: 'The browser operation failed. Check that Google Chrome is installed and the profile is not open elsewhere.',
 } as const;
 export class HotelError extends Error {

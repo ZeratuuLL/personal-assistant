@@ -48,7 +48,7 @@ function harness(f: Fixture, proof: Proof, options: {modify?: (receipt: Submissi
     f.hooks.event = async event => { if (event === 'human.wait' && options.humanSignsIn !== false) session.signedIn = true; await options.event?.(event, stay); };
     const reader = {search: async (input: {profile: string}, context: {invocation?: import('../src/connector/recovery.js').InvocationAuth}) => {
         ++stay;
-        return runWork({source: f.source, profile: input.profile, action: 'search', methods: ['human.wait'], driver: () => ({...f.driver}), signal: options.signal, onHumanLogin: message => notices.push(message),
+        return runWork({source: f.source, profile: input.profile, methods: ['human.wait'], driver: () => ({...f.driver}), signal: options.signal, onHumanLogin: message => notices.push(message),
             seams: {assertWorker: () => undefined, sessions: f.sessions, connect: f.connect, credentials: s.credentials}, invocation: context.invocation},
         async () => ({hotels: [], coverage: 'synthetic'}));
     }} as unknown as LayerReader;

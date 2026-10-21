@@ -9,7 +9,6 @@ import { pageRecords } from './connector/page-budget.js';
 import { pathLines,pathRecords } from './connector/path-records.js';
 import { hotelCredentials } from './credentials.js';
 import { stepLines,validatedStep } from './failure-steps.js';
-import { hotelProvider } from './providers/index.js';
 import { marriottTraceLines,marriottTraceRecords } from './providers/marriott/search-trace.js';
 import { runLayer } from './layers/dispatch.js';
 import { layerJSON,renderLayer } from './layers/render.js';
@@ -48,9 +47,10 @@ place or new dates start again at search. When an open or rooms list is read onl
 items read are saved, under a request for those items alone: repeating the original list reads it live
 again, while the printed Retry: line names only the items not read. One room, 1-3 adults, no children. Nothing is booked.
 
-Setup and accounts: sources | profiles --source SOURCE | profile add --source SOURCE --profile NAME |
-browser setup --profile NAME | auth login|check|status|enroll|migrate --source SOURCE --profile NAME
-(auth status also takes --verify-access).`;
+Each command signs in by itself. If its result says the user must sign in in the tab it opened, tell the
+user and wait; the command carries on once the sign-in is done.
+
+Setup: sources | profiles --source SOURCE | profile add --source SOURCE --profile NAME | browser setup --profile NAME`;
 
 let selectedSource:HotelSource|undefined;
 let debugDir:string|undefined;
@@ -98,10 +98,6 @@ async function main(): Promise<void> {
   if(!isHotelSource(values.source))throw new HotelError('INVALID_INPUT');
   const source=values.source,label=hotelSourceCatalog[source].label;
   if(values['verify-access']&&command!=='auth status')throw new HotelError('INVALID_INPUT');
-  const provider=hotelProvider(source);
-  if(command==='auth login'||command==='auth check'){
-    console.log(await provider.account.connect(values.profile,command==='auth login'?'login':'check',{sessions,onHumanLogin:message=>console.error(message)}));return;
-  }
   if(['auth status','auth enroll','auth migrate'].includes(command)){
     console.log(await hotelCredentials(command.split(' ')[1] as 'status'|'enroll'|'migrate',source,values.profile,{verifyAccess:values['verify-access']}));return;
   }

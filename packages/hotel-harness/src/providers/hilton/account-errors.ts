@@ -95,7 +95,7 @@ export function labelHiltonAccountError(error: unknown, trace: HiltonAccountTrac
             return new HotelError(error.code, trace.step(undefined, driver.stage) ?? step);
         }
         if (step !== undefined && !inList(errorCodes, step)) return error;
-        const code = step ?? (['LOGIN_TIMEOUT', 'HOTEL_SEARCH_TIMEOUT'].includes(error.code) ? 'timeout' : undefined);
+        const code = step ?? (error.code === 'HOTEL_SEARCH_TIMEOUT' ? 'timeout' : undefined);
         const labelled = trace.step(code);
         return labelled ? new HotelError(error.code, labelled) : error;
     } catch { return error; }

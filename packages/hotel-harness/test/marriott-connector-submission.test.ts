@@ -3,11 +3,12 @@ import assert from 'node:assert/strict';
 import {ConnectorError} from '../src/connector/client.js';
 import type {CredentialRecovery} from '../src/connector/recovery.js';
 import type {ConsumedReceipt, ReceiptConsumer} from '../src/connector/receipts.js';
-import {verifyAccount, type ConnectorSeams} from '../src/providers/connector-run.js';
+import {type ConnectorSeams} from '../src/providers/connector-run.js';
+import {runSignIn} from './fixtures/sign-in.js';
 import {HotelError} from '../src/errors.js';
 import {shortPages} from './fixtures/page-guard.js';
 import {MarriottAccountDriver} from '../src/providers/marriott/connector-account.js';
-import {marriottMethods} from '../src/providers/marriott/account.js';
+import {marriottMethods} from '../src/providers/marriott/layers.js';
 import {fastTiming, marriottEngineFixture, member, userDetails, type Page, type Router} from './fixtures/marriott-connector.js';
 
 // N4: a saved-credential submission into the owned sign-in document, its signed receipt,
@@ -62,7 +63,7 @@ async function run(f: Site, effect: Effect, receipt?: ConsumedReceipt) {
     f.site.identity = () => ({status: 200, body: {status: 'FAILURE'}});
     f.site.session = () => ({status: 500, body: {}});
     const driver = new MarriottAccountDriver(fastTiming), summaries: string[] = [], s = sealed(f, effect, receipt);
-    const result = verifyAccount({source: 'marriott', profile: 'personal', action: 'check', methods: marriottMethods, driver: () => driver,
+    const result = runSignIn({source: 'marriott', profile: 'personal', methods: marriottMethods, driver: () => driver,
         onHumanLogin: () => undefined, onSubmission: line => summaries.push(line),
         seams: {sessions: f.sessions, assertWorker: () => undefined, connect: f.siteConnect, marriottTiming: fastTiming, credentials: s.credentials}});
     return {result, driver, summaries, seen: s.seen};
@@ -326,7 +327,7 @@ test('N4 readiness waits for the single sign-in form on one document before hand
     f.site.identity = () => ({status: 200, body: {status: 'FAILURE'}});
     f.site.session = () => ({status: 401, body: {}});
     const driver = new MarriottAccountDriver(fastTiming), s = sealed(f, (page, site) => { void site.site.load(page.tab, accountLanding); signedIn(site); });
-    await verifyAccount({source: 'marriott', profile: 'personal', action: 'check', methods: marriottMethods, driver: () => driver, onHumanLogin: () => undefined, onSubmission: () => undefined,
+    await runSignIn({source: 'marriott', profile: 'personal', methods: marriottMethods, driver: () => driver, onHumanLogin: () => undefined, onSubmission: () => undefined,
         seams: {sessions: f.sessions, assertWorker: () => undefined, connect: f.siteConnect, marriottTiming: fastTiming, credentials: s.credentials}});
     assert.equal(s.seen.invokes, 1);
     const probes = f.site.calls.filter(call => call.method === 'document.probe' && (call.params as {facts: string[]}).facts.includes('marriott.login-event.recorder'));
@@ -342,7 +343,7 @@ test('N4 a form that never becomes ready fails before the reservation and before
     const driver = new MarriottAccountDriver(fastTiming);
     let effects = 0;
     const s = sealed(f, () => { effects++; });
-    await assert.rejects(verifyAccount({source: 'marriott', profile: 'personal', action: 'check', methods: marriottMethods, driver: () => driver, onHumanLogin: () => undefined, onSubmission: () => undefined,
+    await assert.rejects(runSignIn({source: 'marriott', profile: 'personal', methods: marriottMethods, driver: () => driver, onHumanLogin: () => undefined, onSubmission: () => undefined,
         seams: {sessions: f.sessions, assertWorker: () => undefined, connect: f.siteConnect, marriottTiming: fastTiming, credentials: s.credentials}}),
         // A restrictive (account-locked) notice is a terminal stop of credential preparation, never a form.
         (error: unknown) => error instanceof HotelError && error.code === 'ACCESS_DENIED');
@@ -359,7 +360,7 @@ test('N4 cancellation during the settlement ends the run without a proof', async
     const driver = new MarriottAccountDriver(fastTiming);
     let clicked = 0;
     const s = sealed(f, () => { clicked = f.site.calls.length; setTimeout(() => controller.abort(), 50); });
-    await assert.rejects(verifyAccount({source: 'marriott', profile: 'personal', action: 'check', methods: marriottMethods, driver: () => driver, signal: controller.signal, onHumanLogin: () => undefined, onSubmission: () => undefined,
+    await assert.rejects(runSignIn({source: 'marriott', profile: 'personal', methods: marriottMethods, driver: () => driver, signal: controller.signal, onHumanLogin: () => undefined, onSubmission: () => undefined,
         seams: {sessions: f.sessions, assertWorker: () => undefined, connect: f.siteConnect, marriottTiming: fastTiming, credentials: s.credentials}}),
         (error: unknown) => error instanceof ConnectorError || error instanceof HotelError);
     assert.equal(s.seen.invokes, 1);

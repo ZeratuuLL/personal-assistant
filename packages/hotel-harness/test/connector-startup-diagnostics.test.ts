@@ -13,7 +13,7 @@ import {LocalHotelState} from '../src/connector/state.js';
 import {configureExtensionWake, defaultExtensionWake, wakeNote} from '../src/connector/wake.js';
 
 /** What leaves the process for a local failure: mapped, then the output projection. */
-const surfaced = (error: unknown, kind: 'search' | 'account' = 'search') => withConnectorStep(mapConnectorError(error, kind));
+const surfaced = (error: unknown) => withConnectorStep(mapConnectorError(error));
 const failure = async (work: Promise<unknown>): Promise<unknown> => work.then(() => assert.fail('expected a failure'), (error: unknown) => error);
 /** Another holder of the real lock (its own helper process), until `release`. */
 async function holdLock(sessions: {locked: (source: string, profile: string, work: (directory: string) => Promise<unknown>) => Promise<unknown>}) {
@@ -39,7 +39,7 @@ test('B5-2 review: the ordinary search entry reports a held external lock at its
     const f = await localFixture(t, 'hilton', {realLocks: true});
     const release = await holdLock(f.sessions);
     try {
-        const raw = await failure(runWork({source: 'hilton', profile: f.profile, action: 'search', methods: [], driver: f.driver,
+        const raw = await failure(runWork({source: 'hilton', profile: f.profile, methods: [], driver: f.driver,
             seams: {sessions: f.sessions, assertWorker: () => undefined, connect: f.connect}}, async () => assert.fail('browser work must not run')));
         assert.ok(raw instanceof HotelError);
         const error = withConnectorStep(raw);
@@ -102,7 +102,7 @@ test('wake: other connect failures, and admission timeouts, never wake', async t
     assert.equal(wakes, 0);
 });
 
-test('B5-2 an account-phase remote timeout keeps HOTEL_SEARCH_TIMEOUT / LOGIN_TIMEOUT and names the method', async t => {
+test('B5-2 an account-phase remote timeout keeps HOTEL_SEARCH_TIMEOUT and names the method', async t => {
     const f = await localFixture(t, 'ihg');
     let late: Promise<void> | undefined;
     // The connector's timer answers `timeout`; the browser's work is still pending after the caller gave up.
@@ -114,10 +114,8 @@ test('B5-2 an account-phase remote timeout keeps HOTEL_SEARCH_TIMEOUT / LOGIN_TI
         for (const [method, step] of [['tab.create', 'connector-call-tab-create-timeout'], ['sdk.read', 'connector-call-sdk-read-timeout']] as const) {
             const raw = await failure(method === 'tab.create' ? op.call('tab.create', {route: 'ihg.home', href: 'https://www.ihg.com/hotels/us/en/reservation', intentId: 'a'.repeat(32)}) :
                 op.call('sdk.read', {document: {kind: 'document', id: 'a'.repeat(32)}, operation: 'ihg.account', salt: 'b'.repeat(64)}));
-            for (const [kind, code] of [['search', 'HOTEL_SEARCH_TIMEOUT'], ['account', 'LOGIN_TIMEOUT']] as const) {
-                const error = surfaced(raw, kind);
-                assert.deepEqual([error.code, error.step], [code, step]);
-            }
+            const error = surfaced(raw);
+            assert.deepEqual([error.code, error.step], ['HOTEL_SEARCH_TIMEOUT', step]);
             await late;
         }
     } finally { await op.close(true); }

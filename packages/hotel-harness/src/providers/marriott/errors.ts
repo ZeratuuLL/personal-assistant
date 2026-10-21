@@ -67,7 +67,7 @@ export function labelMarriottAccountError(error: unknown, trace: MarriottAccount
         // A malformed Marriott account step collapses to no step; only a complete step of the closed grammar is retained.
         if (error.step?.startsWith(prefix)) return marriottErrorDisplay(error.step).length ? error : new HotelError(error.code);
         if (error.step !== undefined && !inList(errorCodes, error.step)) return error;
-        const code = error.step ?? (error.code === 'LOGIN_TIMEOUT' || error.code === 'HOTEL_SEARCH_TIMEOUT' ? 'timeout' : undefined);
+        const code = error.step ?? (error.code === 'HOTEL_SEARCH_TIMEOUT' ? 'timeout' : undefined);
         const step = trace.step(code);
         return step ? new HotelError(error.code, step) : error;
     // Labelling is diagnostics only: a failing trace keeps the original error.

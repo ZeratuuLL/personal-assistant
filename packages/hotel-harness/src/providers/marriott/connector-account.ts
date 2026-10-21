@@ -473,7 +473,7 @@ function summarize(trace: MarriottSubmissionTrace): string {
     return `Marriott saved sign-in: ${receipt}; ${after}; next proof ${trace.proof ?? 'none'}.`;
 }
 
-/** `auth check/setup/attach/login`: the session proof and any sign-in are the policy's;
+/** The policy run with no page work (tests): the session proof and any sign-in are the policy's;
  * this supplies the Marriott driver only. */
 export async function verifyMarriottAccount(operation: LocalHotelOperation, options: {timing?: MarriottTiming; driver?: MarriottAccountDriver; credentials?: CredentialRecovery; invocation?: InvocationAuth} = {}): Promise<void> {
     const driver = options.driver ?? new MarriottAccountDriver(options.timing ?? marriottTiming);
