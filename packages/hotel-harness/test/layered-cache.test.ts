@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { HotelError } from '../src/errors.js';
 import { layerCacheFile } from '../src/layers/cache.js';
 import type { HotelPage } from '../src/layers/reader.js';
+import { renderLayer } from '../src/layers/render.js';
 import { card,hotelPage,layerFixture,layerQuery } from './fixtures/layers.js';
 
 const live=(sections:Awaited<ReturnType<ReturnType<typeof layerFixture>['search']>>)=>sections[0]!.parts.map(part=>part.cached);
@@ -65,10 +66,11 @@ test('an incomplete result is shown but not cached',async t=>{
  await f.search();assert.deepEqual(live(await f.search()),[true]);
  f.pages.open=()=>[hotelPage(['King']),{status:'not read',reason:'page timeout'}];
  await f.open(['Alpha','Beta']);assert.deepEqual(live(await f.open(['Alpha','Beta'])),[false]);
+ assert.deepEqual(live(await f.open(['Alpha'])),[true],'the read hotel is saved on its own');
  f.pages.open=()=>[hotelPage(['King'])];
  const extract=f.pages.extract;f.pages.extract=async()=>({status:'failed',reason:'CLI run failed'});
- await f.open(['Alpha']);assert.deepEqual(live(await f.open(['Alpha'])),[false]);
- f.pages.extract=extract;await f.open(['Alpha']);
+ await f.open(['Beta']);assert.deepEqual(live(await f.open(['Beta'])),[false]);
+ f.pages.extract=extract;
  f.pages.rooms=()=>[{status:'not read',reason:'session ended'}];
  await f.rooms([{hotel:'Alpha',room:'King'}]);assert.deepEqual(live(await f.rooms([{hotel:'Alpha',room:'King'}])),[false]);
 });
@@ -77,4 +79,15 @@ test('each provider has its own section; an unimplemented provider fails loudly 
  const f=layerFixture(t);
  const sections=await f.run({command:'search',targets:[{source:'hilton',profile:'synthetic'},{source:'ihg',profile:'synthetic'}]});
  assert.deepEqual(sections.map(section=>[section.source,section.failure?.code,section.parts.length]),[['hilton','LAYER_UNAVAILABLE',0],['ihg',undefined,1]]);
+});
+
+test('one slow hotel among three: it alone is not read, the retry names only it, and the next level uses the other two',async t=>{
+ const f=layerFixture(t);
+ f.pages.search={hotels:[card('Alpha'),card('Beta'),card('Gamma')],coverage:'3 of 3 cards read.'};
+ await f.search();
+ f.pages.open=hotels=>hotels.map(hotel=>hotel.name==='Beta'?{status:'not read',reason:'a page of this hotel took over the 20 s page limit (HOTEL_PAGE_TIMEOUT)'}:hotelPage(['King']));
+ const text=renderLayer('open',await f.open(['Alpha','Beta','Gamma']));
+ assert.match(text,/Beta: not read \(a page of this hotel took over the 20 s page limit/);
+ assert.deepEqual(text.split('\n').filter(line=>line.startsWith('Retry: ')).map(line=>/--hotels '(.*)'$/.exec(line)?.[1]),['[{"source":"ihg","hotel":"Beta"}]']);
+ assert.equal((await f.rooms([{hotel:'Gamma',room:'King'}]))[0]!.failure,undefined);
 });
