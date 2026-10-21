@@ -4,10 +4,9 @@ import { commandSignal,verifyAccount,withSessions } from '../connector-run.js';
 import type { AccountOptions } from '../provider.js';
 import { labelHiltonAccountError } from './account-errors.js';
 import { hiltonAccountMethods,HiltonAccountDriver } from './connector-account.js';
-import { hiltonSearchMethods } from './connector-search.js';
 
-/** Engine method lists plus the human sign-in step explicit login may use. */
-export const hiltonMethods = [...new Set([...hiltonAccountMethods,...hiltonSearchMethods,'human.wait'])] as readonly Method[];
+/** The account driver's methods plus the human sign-in step explicit login may use. */
+export const hiltonMethods = [...hiltonAccountMethods,'human.wait'] as readonly Method[];
 
 export const hiltonAccount = {
  async connect(profile:string,action:'check'|'login',options:AccountOptions):Promise<string>{

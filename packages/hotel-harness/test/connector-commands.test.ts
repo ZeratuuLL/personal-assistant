@@ -10,10 +10,9 @@ import {HotelError} from '../src/errors.js';
 import {hotelConnectorSetup} from '../src/browser-connection.js';
 import {authAttemptState} from '../../hotel-state/src/auth-attempt.js';
 import {hiltonAccount} from '../src/providers/hilton/account.js';
-import {searchHilton} from '../src/providers/hilton/adapter.js';
+import {hiltonLayers} from '../src/providers/hilton/layers.js';
 import {marriottAccount} from '../src/providers/marriott/account.js';
 import {runWork} from '../src/providers/connector-run.js';
-import type {HotelQuery} from '../src/types.js';
 import {hotelConnectionFixture} from './fixtures/host.js';
 import {localFixture} from './fixtures/connector-operation.js';
 import {FixtureOperation} from './fixtures/hilton-connector.js';
@@ -149,10 +148,9 @@ test('auth login may make one saved attempt inside the interval; no human step w
     assert.equal(s.calls.invoked, 1); assert.equal(f.events.includes('human.wait'), false);
 });
 
-// ---- the Hilton 15-minute cache -----------------------------------------------------------------
+// ---- Hilton layered reads (the 1.0 15-minute cache is retired) ---------------------------------
 
-const query: HotelQuery = {source: 'hilton', profile: 'transport', destination: 'Miami, FL, United States', checkIn: '2026-11-23', checkOut: '2026-11-26', occupancy: [{adults: 1, childAges: []}], currency: 'USD', payments: ['cash']};
-test('the profile cache serves only after current-session authentication; refresh goes live', async t => {
+test('a Hilton layered read authenticates in its own operation every time; points are never cached', async t => {
     const f = await localFixture(t, 'hilton');
     const pages = new FixtureOperation({});
     t.after(() => pages.close());
@@ -164,40 +162,12 @@ test('the profile cache serves only after current-session authentication; refres
             async cancel() { return {cancelled: true, effects: 'none', cleanup: 'complete'}; }, async finish() { return {closed: true, cleanup: 'complete'}; }, async close() {}} as any;
     };
     const connector = {assertWorker: noGate, sessions: f.sessions, connect};
-    const live = await searchHilton(query, {connector});
-    assert.equal(live.cached, false); assert.equal(admissions, 1);
-    const again = await searchHilton(query, {connector});
-    assert.equal(again.cached, true); assert.equal(admissions, 2, 'the repeat authenticated before reading the cache');
-    assert.equal(again.accountProvenance.method, 'profile-historical-capture');
-    // The attempt record is evidence only; a hit never changes it.
+    assert.equal((await hiltonLayers.points!({profile: 'transport'}, {connector})).balance, '1,000 points'); assert.equal(admissions, 1);
+    // The attempt record is evidence only; an authenticated read never changes it.
     await f.suppress();
     const attempt = authAttemptState.readAuthAttempt(f.directory, 'hilton', 'transport');
-    assert.equal((await searchHilton(query, {connector})).cached, true); assert.equal(admissions, 3);
+    assert.equal((await hiltonLayers.points!({profile: 'transport'}, {connector})).balance, '1,000 points'); assert.equal(admissions, 2);
     assert.deepEqual(authAttemptState.readAuthAttempt(f.directory, 'hilton', 'transport'), attempt);
-    const refreshed = await searchHilton(query, {connector, refresh: true});
-    assert.equal(refreshed.cached, false); assert.equal(admissions, 4);
-});
-test('a changed request never reuses another request\'s cache entry', async t => {
-    const f = await localFixture(t, 'hilton');
-    const all: FixtureOperation[] = [];
-    let pages = new FixtureOperation({});
-    t.after(() => { for (const p of all) p.close(); });
-    let admissions = 0;
-    const connect = async (options: {hello: {clientId: string}}) => {
-        const reference = {owner: {clientId: options.hello.clientId, operationId: randomHex(), epoch: randomHex()}, resumeProof: 'f'.repeat(64), deadline: 0};
-        return {async open(params: {durationMs?: number}) { admissions++; pages = new FixtureOperation({}); all.push(pages); reference.deadline = Date.now() + (params.durationMs ?? 60000); return reference; },
-            call: async (_reference: unknown, method: any, params: any, options: any) => pages.call(method, params, options),
-            async cancel() { return {cancelled: true, effects: 'none', cleanup: 'complete'}; }, async finish() { return {closed: true, cleanup: 'complete'}; }, async close() {}} as any;
-    };
-    const connector = {assertWorker: noGate, sessions: f.sessions, connect};
-    await searchHilton(query, {connector}); assert.equal(admissions, 1);
-    assert.equal((await searchHilton(query, {connector})).cached, true); assert.equal(admissions, 2);
-    for (const [label, change] of [['destination', {destination: 'Miami, FL, USA'}], ['dates', {checkOut: '2026-11-27'}], ['payments', {payments: ['cash', 'points']}]] as const) {
-        const seen: number = admissions;
-        assert.equal((await searchHilton({...query, ...change} as HotelQuery, {connector})).cached, false, label); assert.equal(admissions, seen + 1, label);
-    }
-    const distant: number = admissions;
-    assert.equal((await searchHilton(query, {connector, maxDistanceKm: 20})).cached, false, 'distance'); assert.equal(admissions, distant + 1);
 });
 
 // Review cea6f21 [P2]: the escalation keeps the original absolute deadline; once confirmed cleanup

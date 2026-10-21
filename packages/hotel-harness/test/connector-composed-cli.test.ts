@@ -108,11 +108,10 @@ for (const [source, profile] of [['hilton', 'personal'], ['ihg', 'personal'], ['
         assert.equal(result.code, 0, result.stderr);
         assert.match(result.stdout, new RegExp(`${source === 'ihg' ? 'IHG' : source === 'hilton' ? 'Hilton' : 'Marriott'} profile ${profile}: session verified`));
     });
-test('hilton: a search runs end to end through the CLI and the composed worker', async () => {
-    const result = await cli(searchArgs('hilton', 'personal', 'Miami, FL, United States'));
+test('hilton: layered points runs end to end through the CLI and the composed worker', async () => {
+    const result = await cli(['layered', 'points', '--source', 'hilton', '--profile', 'personal', '--json']);
     assert.equal(result.code, 0, result.stderr);
-    const found = JSON.parse(result.stdout);
-    assert.equal(found.accountContext, 'session-verified'); assert.ok(found.hotels.length >= 1); assert.ok(found.hotels[0].offers.length >= 1);
+    assert.deepEqual(JSON.parse(result.stdout).sections[0].parts[0].result, {program: 'Hilton Honors', balance: '1,000 points'});
 });
 test('ihg: a search runs end to end through the CLI and the composed worker', async () => {
     const result = await cli(searchArgs('ihg', 'personal', 'Miami'));
@@ -127,12 +126,6 @@ test('marriott: a layered search runs end to end through the CLI and the compose
     assert.equal(found.sections[0].parts[0].result.hotels[0].name, jw.name);
 });
 
-test('compare runs end to end through the CLI and the composed worker for two providers', async () => {
-    const result = await cli(['compare', '--source', 'hilton', '--source', 'ihg', '--profile', 'personal', '--destination', 'Miami, FL, USA', '--check-in', '2026-11-23', '--check-out', '2026-11-25', '--adults', '2', '--payments', 'cash', '--json']);
-    assert.equal(result.code, 0, result.stderr);
-    const found = JSON.parse(result.stdout);
-    assert.deepEqual(found.outcomes.map((outcome: {query: {source: string}; status: string}) => [outcome.query.source, outcome.status]), [['hilton', 'success'], ['ihg', 'success']]);
-});
 test('one browser setup serves every provider profile of the same name through the CLI, without routes', async () => {
     const settings = path.join(profilesRoot, 'hotels', 'personal', '.hotel-browser-bridge', 'hotel.json');
     fs.rmSync(settings);

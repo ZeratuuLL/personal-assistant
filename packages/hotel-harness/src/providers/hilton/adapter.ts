@@ -1,61 +1,19 @@
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
-import { defaultHiltonMaxDistanceKm,type HiltonProfilePriceRequest } from '../../../../browser-extension/src/hotel/providers/hilton/protocol.js';
 import { HotelError } from '../../errors.js';
-import { validateCriteria,validateQuery } from '../../request.js';
-import { distanceScanPolicies } from '../../sources.js';
-import type { HotelQuery,HotelResult,SearchCriteria } from '../../types.js';
-import { commandSignal,runWork,type ConnectorSeams } from '../connector-run.js';
+import type { HotelQuery } from '../../types.js';
 import type { HotelProviderAdapter } from '../provider.js';
-import { labelHiltonAccountError } from './account-errors.js';
-import { hiltonAccount,hiltonMethods } from './account.js';
-import { HiltonAccountDriver } from './connector-account.js';
-import { hiltonCacheKey,readHiltonCache,writeHiltonCache } from './connector-cache.js';
-import { authenticatedHiltonResult,labelHiltonStop,searchHiltonConnector,type HiltonSearchDiagnostic } from './connector-search.js';
+import { hiltonAccount } from './account.js';
 import { hiltonLayers } from './layers.js';
-import { validateHiltonEvidence } from './normalize.js';
-import { assertHiltonQuerySupported } from './search.js';
 
-function priceRequest(query:HotelQuery,criteria:SearchCriteria):HiltonProfilePriceRequest{
- const {source:_source,profile,...q}=query;
- return {source:'hilton',profile,action:'search-prices-v2',query:q,maxDistanceKm:criteria.maxDistanceKm??defaultHiltonMaxDistanceKm,name:criteria.name??null,brand:criteria.brand??null};
+function assertHiltonQuerySupported(query: HotelQuery): void {
+ if(query.source!=='hilton')throw new HotelError('INVALID_SEARCH');
+ if(query.occupancy.length!==1||query.occupancy.some(room=>room.adults<1||room.adults>3||room.childAges.length))throw new HotelError('OCCUPANCY_UNSUPPORTED');
 }
-export async function searchHilton(query:HotelQuery,criteria:SearchCriteria&{refresh?:boolean;signal?:AbortSignal;onHumanLogin?:(message:string)=>void;connector?:ConnectorSeams;invocation?:import('../../connector/recovery.js').InvocationAuth}={}):Promise<HotelResult>{
- validateQuery(query);validateCriteria(criteria);
- query=structuredClone(query);
- criteria={...criteria,budgets:criteria.budgets?structuredClone(criteria.budgets):undefined};
- assertHiltonQuerySupported(query);
- if(criteria.maxDistanceKm!==undefined&&criteria.maxDistanceKm>distanceScanPolicies.hilton.maxDistanceKm)throw new HotelError('INVALID_SEARCH','max-distance');
- const {signal:external,onHumanLogin,connector,refresh,invocation,...search}=criteria;
- const {signal,dispose}=commandSignal(external);
- // The engine writes its raw capture into a private staging directory. It reaches the reusable cache only
- // after the whole attested operation (final proof and cleanup included) has succeeded.
- const staging=fs.mkdtempSync(path.join(os.tmpdir(),'hilton-stage-'));
- let published:(()=>void)|undefined;
- // One fresh driver per operation (the search operation, then any authentication operation);
- // an account failure is labelled from the latest driver's trace.
- let driver:HiltonAccountDriver|undefined;
- // B2-C: where the work stood if the operation stopped during it (a stop that wins the race keeps that rooms step).
- let work:HiltonSearchDiagnostic|undefined;
- try{
-  const result=await runWork<HotelResult>({source:'hilton',profile:query.profile,action:'search',methods:hiltonMethods,driver:()=>driver=new HiltonAccountDriver(),signal,onHumanLogin,seams:connector,invocation},
-   async (operation,parts)=>{
-    const request=priceRequest(query,search),key=hiltonCacheKey(operation.snapshot.connection.extensionId,request);
-    if(!refresh){const cached=readHiltonCache(parts.directory,key,request);if(cached)return authenticatedHiltonResult(query,cached.raw,search,true,cached.listings);}
-    const value=await searchHiltonConnector(operation,query,search,{cacheDirectory:staging,diagnostic:work={}});
-    published=()=>{const entry=readHiltonCache(staging,key,request);if(entry)writeHiltonCache(parts.directory,key,entry);};
-    return value;
-   },value=>value.scan.attempts.stopReason==='session-lost'?value:undefined);
-  published?.();
-  return result;
- }catch(error){throw labelHiltonAccountError(labelHiltonStop(error,work?.stopped),driver?.trace);}
- finally{dispose();fs.rmSync(staging,{recursive:true,force:true});}
-}
+/** Hilton runs only the layered commands; the one-shot `search`/`compare` path is retired. */
+const retired = (): never => { throw new HotelError('LAYER_UNAVAILABLE'); };
 export const hiltonProviderAdapter:HotelProviderAdapter={
  assertQuerySupported:assertHiltonQuerySupported,
- search:(query,criteria,context)=>searchHilton(query,{...criteria,signal:context.signal,refresh:context.refresh,onHumanLogin:context.onHumanLogin,connector:context.connector,invocation:context.invocation}),
- validateEvidence: validateHiltonEvidence,
+ search:async()=>retired(),
+ validateEvidence:retired,
  account:hiltonAccount,
  layers:hiltonLayers,
 };

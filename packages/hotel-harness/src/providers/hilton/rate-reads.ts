@@ -59,7 +59,8 @@ async function read(op: ConnectorOperation, document: Document, salt: string, st
         if (error instanceof ConnectorError && ['cancelled', 'timeout'].includes(error.code)) throw error;
         await refused(op, document, salt);
         if (error instanceof ConnectorError && ['access-denied', 'rate-limited'].includes(error.code)) fail('ACCESS_DENIED', `hilton-${kind}-${error.code}`);
-        return fail('NETWORK_ERROR', `hilton-${kind}-${error instanceof ConnectorError ? error.code : 'internal-error'}`);
+        const code = error instanceof ConnectorError ? error.code : 'internal-error';
+        return fail(code === 'network-error' ? 'NETWORK_ERROR' : 'SITE_CHANGED', `hilton-${kind}-${code}`);
     }
     try {
         const status = factOf(observation, 'http.status');

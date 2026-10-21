@@ -5,7 +5,7 @@ import {inPage, type PageGuard, type PageKind} from '../../connector/page-budget
 import {HotelError} from '../../errors.js';
 import {extractHotelInfo} from '../../layers/hotel-info.js';
 import {normalName} from '../../layers/names.js';
-import type {HotelPageRead, LayerContext, LayerReader, Rate, RoomPageRead, RoomType} from '../../layers/reader.js';
+import type {HotelPageRead, LayerContext, LayerReader, Rate, RoomPageRead, RoomType, SearchHotel, SearchPage} from '../../layers/reader.js';
 import type {LayerQuery} from '../../layers/request.js';
 import type {ConnectorOperation} from '../connector-observation.js';
 import {commandSignal, runWork} from '../connector-run.js';
@@ -15,7 +15,7 @@ import {hiltonMethods} from './account.js';
 import {hiltonHomeURL, HiltonAccountDriver} from './connector-account.js';
 import {releaseResult} from './connector-pricing.js';
 import {hiltonCode, hiltonPayment, hiltonPrepare, hiltonQuote, hiltonRoomRates, publicText, refundable, retailProvenance, type HiltonQuote, type HiltonSelection, type HiltonStay} from './rate-reads.js';
-import {hiltonBookingURL} from './requests.js';
+import {hiltonBookingURL, hiltonSearchURL} from './requests.js';
 
 /** Hilton's layered reads (plan step 4). Live samples H-2/H-3/HA (2026-10-21):
  * - a hotel's own page (`/en/hotels/<slug>/`, unregistered: any-page channel) shows the address as a
@@ -33,7 +33,7 @@ export interface HiltonHotelRef {code: string; url: string; name: string}
 type Document = Handle & {kind: 'document'};
 type Tab = Handle & {kind: 'tab'};
 type Row = Results<'dom.read'>['rows'][number];
-const methods = [...new Set([...hiltonMethods, 'dom.read'])] as readonly Method[];
+const methods = [...new Set([...hiltonMethods, 'dom.read', 'dom.click'])] as readonly Method[];
 /** Spacing between this command's page transitions (no bursts). */
 const transitionGapMs = 4000;
 /** Page-local poll pause while a page renders. */
@@ -56,10 +56,14 @@ class Tabs {
     private tab?: Tab;
     private last = 0;
     constructor(private readonly op: ConnectorOperation) {}
-    async open(op: ConnectorOperation, href: string, route?: 'hilton.rooms' | 'hilton.home'): Promise<Document> {
+    /** Spaces this transition from the previous one. */
+    async pace(op: ConnectorOperation): Promise<void> {
         const wait = this.last + transitionGapMs - Date.now();
         if (this.last && wait > 0) await delay(wait, op.signal);
         this.last = Date.now();
+    }
+    async open(op: ConnectorOperation, href: string, route?: 'hilton.search' | 'hilton.rooms' | 'hilton.home'): Promise<Document> {
+        await this.pace(op);
         if (this.tab) await op.call('tab.navigate', {tab: this.tab, ...route ? {route} : {}, href, actionId: randomHex()});
         else this.tab = (await op.call('tab.create', {...route ? {route} : {}, href, intentId: randomHex()})).tab;
         const state = await op.call('tab.wait', {tab: this.tab, ready: 'interactive'});
@@ -81,7 +85,6 @@ async function until(op: ConnectorOperation, guard: PageGuard, ready: () => Prom
     while (!await ready()) await guard.pause(pollMs, delay, op.signal);
 }
 const stayOf = (code: string, query: LayerQuery): HiltonStay => ({code, checkIn: query.checkIn, checkOut: query.checkOut, adults: query.adults, currency: query.currency});
-const bookingURL = (stay: HiltonStay) => hiltonBookingURL(stay.code, {checkIn: stay.checkIn, checkOut: stay.checkOut, occupancy: [{adults: stay.adults, childAges: []}], currency: stay.currency} as never);
 const longDate = (date: string) => new Date(date + 'T12:00:00Z').toLocaleDateString('en-US', {weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC'});
 
 interface RoomCard {name: string; code: string; features: string[]}
@@ -90,7 +93,7 @@ interface RoomsPage {cards: RoomCard[]; perNight: boolean}
  * (year included) and the adults before anything is kept; the currency is the rates reads' own echo. */
 async function roomsPage(op: ConnectorOperation, tabs: Tabs, stay: HiltonStay, hotel: string): Promise<{document: Document; page: RoomsPage}> {
     return page(op, 'rooms', async (op, guard) => {
-        const document = await tabs.open(op, bookingURL(stay), 'hilton.rooms');
+        const document = await tabs.open(op, hiltonBookingURL(stay), 'hilton.rooms');
         const count = (selector: string) => op.call('dom.read', {document, selector, fields: ['count']}).then(r => r.total);
         await until(op, guard, async () => await count('[data-testid="search-summary"]') > 0 && (await count('[data-testid="roomTypeLink"]') > 0 || await count('[data-testid="noOfRoomsFoundText"]') > 0));
         const summary = visible(await read(op, document, '[data-testid="search-summary"], [data-testid="hotelName"], [data-testid="noOfRoomsFoundText"]', {attributes: ['data-testid'], text: 400}));
@@ -112,6 +115,67 @@ async function roomsPage(op: ConnectorOperation, tabs: Tabs, stay: HiltonStay, h
         }
         guard.usable();
         return {document, page: {cards, perNight: /average price per night/i.test(text(of('noOfRoomsFoundText') ?? {} as Row))}};
+    });
+}
+
+const shortDate = (date: string) => new Date(date + 'T12:00:00Z').toLocaleDateString('en-US', {year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC'});
+/** One results card, as the live page shows it (2026-10-21): name, hotel link, distance marker and
+ * the price block ("$151 Includes fees Yotel Launch Discount View Rates", "From $153 …"), or no
+ * price ("Sold Out …", "Coming Soon …"). The card shows no address and no price unit. */
+export function hiltonCard(rows: {testid?: string; href?: string; text: string}[]): SearchHotel | undefined {
+    const code = rows[0]?.testid?.replace(/^hotel-card-/, ''), name = rows.find(row => row.testid === 'listViewPropertyName')?.text, url = rows.find(row => row.href?.startsWith('https://www.hilton.com/en/hotels/'))?.href;
+    if (!hiltonCode(code) || !name || !url) return undefined;
+    const distance = rows.find(row => row.testid === 'distanceMarker')?.text, price = rows.find(row => row.testid === 'priceInfo')?.text.replace(/\s*View Rates$/, '');
+    const shown = price && /^(?:From )?\S*\d/.exec(price) ? /^((?:From )?\S*\d[\d,.]*)\s*(.*)$/.exec(price)! : undefined;
+    return {name, ...distance ? {distance} : {}, price: shown ? {amount: shown[1]!, unit: 'no unit shown on the card', ...shown[2] ? {taxes: shown[2]} : {}, label: 'as listed'} : 'no price shown', ref: {code, url, name} satisfies HiltonHotelRef};
+}
+const cardSelector = ['', ' [data-testid="listViewPropertyName"]', ' a[href^="https://www.hilton.com/en/hotels/"]', ' [data-testid="distanceMarker"]', ' [data-testid="priceInfo"]'].map(part => `li[data-testid^="hotel-card-"]:not([data-testid="hotel-card-skeleton"])${part}`).join(', ');
+/** Level 1: the dated results page, every page of it. The dates and guests controls must show the
+ * query's stay; a page is read once every card shows its price block or its no-price notice. */
+async function search(input: Parameters<LayerReader['search']>[0], context: LayerContext): Promise<SearchPage> {
+    const query = input.query;
+    return run(input.profile, context, async (op, tabs) => {
+        const hotels: SearchHotel[] = [];
+        let document: Document | undefined, showing = '', heading = '';
+        for (let pageNumber = 1; ; pageNumber++) {
+            const more = await page(op, 'search', async (op, guard) => {
+                if (!document) document = await tabs.open(op, hiltonSearchURL(query), 'hilton.search');
+                const doc = document;
+                let rows: Row[] = [];
+                await until(op, guard, async () => {
+                    const shown = (await read(op, doc, '[data-testid="numberOfHotelsShowing"]', {text: 120}))[0];
+                    if (!shown || text(shown) === showing || !/^Showing \d+ - \d+ of \d+ hotels?$/.test(text(shown))) return false;
+                    rows = visible(await read(op, doc, cardSelector, {attributes: ['data-testid', 'href'], text: 900}));
+                    const cards = rows.filter(row => attribute(row, 'data-testid')?.startsWith('hotel-card-'));
+                    if (!cards.length || !cards.every(card => /View Rates|Select Dates/.test(text(card)))) return false;
+                    showing = text(shown);
+                    return true;
+                });
+                const controls = await read(op, doc, '[data-testid="search-dates-button"], [data-testid="search-rooms-button"], h1, #pagination-right', {attributes: ['data-testid', 'aria-label', 'id', 'disabled']});
+                const label = (id: string) => attribute(controls.find(row => attribute(row, 'data-testid') === id) ?? {} as Row, 'aria-label') ?? '';
+                if (label('search-dates-button') !== `Check-in ${shortDate(query.checkIn)}, Check-out ${shortDate(query.checkOut)}` || !label('search-rooms-button').startsWith(`1 room, ${query.adults} guest${query.adults > 1 ? 's' : ''}.`))
+                    throw new HotelError('SITE_CHANGED', 'hilton-search-stay-unverified');
+                heading ||= text(controls.find(row => row.tag === 'h1' || /search results$/.test(text(row))) ?? {} as Row);
+                const groups: Row[][] = [];
+                for (const row of rows) if (attribute(row, 'data-testid')?.startsWith('hotel-card-')) groups.push([row]); else groups.at(-1)?.push(row);
+                for (const group of groups) {
+                    const card = hiltonCard(group.map(row => ({testid: attribute(row, 'data-testid'), href: attribute(row, 'href'), text: text(row)})));
+                    if (!card) throw new HotelError('SITE_CHANGED', 'hilton-search-card');
+                    hotels.push(card);
+                }
+                guard.usable();
+                const next = controls.find(row => attribute(row, 'id') === 'pagination-right');
+                return next && attribute(next, 'disabled') === undefined ? (await read(op, doc, '#pagination-right', {node: true}))[0] : undefined;
+            });
+            if (!more?.node) break;
+            await tabs.pace(op);
+            await op.call('dom.click', {document: document!, node: more.node, actionId: randomHex()});
+        }
+        const total = /of (\d+) hotels?$/.exec(showing)?.[1];
+        const km = (distance?: string) => { const m = /^([\d.]+) (miles|km)$/.exec(distance ?? ''); return m ? Number(m[1]) * (m[2] === 'miles' ? 1.609344 : 1) : undefined; };
+        const limit = query.maxDistance === undefined ? undefined : query.maxDistance * (query.distanceUnit === 'mi' ? 1.609344 : 1);
+        const kept = hotels.filter(hotel => (!query.name || hotel.name.toLowerCase().includes(query.name.toLowerCase())) && (!query.brand || hotel.name.toLowerCase().includes(query.brand.toLowerCase())) && (limit === undefined || (km(hotel.distance) ?? Infinity) <= limit));
+        return {hotels: kept, coverage: `${hotels.length} of ${total ?? hotels.length} hotels read on Hilton's results for "${heading.replace(/ search results$/, '') || query.destination}"${kept.length < hotels.length ? `; ${kept.length} match the filters` : ''}. Cards show no address.`};
     });
 }
 
@@ -255,4 +319,4 @@ async function points(input: {profile: string}, context: LayerContext) {
     return {program: 'Hilton Honors', balance: `${balance} points`};
 }
 
-export const hiltonLayers: Partial<LayerReader> = {open, rooms, points};
+export const hiltonLayers: LayerReader = {search, open, rooms, points};

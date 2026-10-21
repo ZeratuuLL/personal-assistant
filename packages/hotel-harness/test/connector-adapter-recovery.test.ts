@@ -9,7 +9,7 @@ import {randomHex} from '../../browser-extension/src/hotel/connector/transport/w
 import {ConnectorError} from '../src/connector/client.js';
 import type {CredentialRecovery} from '../src/connector/recovery.js';
 import {HotelError} from '../src/errors.js';
-import {searchHilton} from '../src/providers/hilton/adapter.js';
+import {hiltonLayers} from '../src/providers/hilton/layers.js';
 import {searchIhg} from '../src/providers/ihg/adapter.js';
 import {renderHotels} from '../src/search.js';
 import {marriottLayers} from '../src/providers/marriott/layers.js';
@@ -23,7 +23,6 @@ import {consumer, directHref, expandable, fastTiming, marriottEngineFixture, mem
 import {observedRoomRows} from './marriott-room-rows.fixture.js';
 
 const noGate = () => undefined;
-const hiltonQuery: HotelQuery = {source: 'hilton', profile: 'transport', destination: 'Miami, FL, United States', checkIn: '2026-11-23', checkOut: '2026-11-26', occupancy: [{adults: 1, childAges: []}], currency: 'USD', payments: ['cash']};
 const ihgQuery: HotelQuery = {source: 'ihg', profile: 'personal', destination: 'Miami', checkIn: '2026-11-23', checkOut: '2026-11-25', occupancy: [{adults: 2, childAges: []}], currency: 'USD', payments: ['cash']};
 const marriottLayer = {profile: 'personal', query: {destination: 'Miami, FL, USA', checkIn: '2026-11-23', checkOut: '2026-11-26', adults: 2, currency: 'USD', payments: ['cash' as const]}, payments: ['cash' as const]};
 
@@ -69,51 +68,36 @@ async function hilton(t: import('node:test').TestContext, scenario: Scenario) {
     };
     return {f, pages, client, goHome};
 }
-test('Hilton: a signed-out search escalates with a fresh driver and recovers with saved credentials', async t => {
+// Layered `points` stands for every layered Hilton read: one operation with its proofs around the work.
+const points = (connector: ConnectorSeams, onHumanLogin?: () => void) => hiltonLayers.points!({profile: 'transport'}, {connector, onHumanLogin});
+test('Hilton: a signed-out read escalates with a fresh driver and recovers with saved credentials', async t => {
     const scenario: Scenario = {signedIn: false}, h = await hilton(t, scenario);
     const sent = submitting(async () => { scenario.signedIn = true; await h.goHome(); });
-    const result = await searchHilton(hiltonQuery, {onHumanLogin: () => assert.fail('credentials, not the human'), connector: {assertWorker: noGate, sessions: h.f.sessions, connect: h.client.connect, credentials: sent.credentials}});
-    assert.equal(result.accountContext, 'session-verified'); assert.ok(result.hotels.length >= 1);
+    const result = await points({assertWorker: noGate, sessions: h.f.sessions, connect: h.client.connect, credentials: sent.credentials}, () => assert.fail('credentials, not the human'));
+    assert.equal(result.balance, '1,000 points');
     assert.equal(h.client.stats.admissions, 2, 'search operation, then the authentication operation'); assert.equal(sent.calls.invoked, 1);
     assert.equal(h.pages.calls.some(call => call.method === 'human.wait'), false);
 });
 test('Hilton: unavailable saved credentials enter the human fallback', async t => {
     const scenario: Scenario = {signedIn: false}, h = await hilton(t, scenario);
     h.pages.onHuman = async () => { scenario.signedIn = true; await h.goHome(); };
-    await searchHilton(hiltonQuery, {connector: {assertWorker: noGate, sessions: h.f.sessions, connect: h.client.connect, credentials: unavailable()}});
+    await points({assertWorker: noGate, sessions: h.f.sessions, connect: h.client.connect, credentials: unavailable()});
     assert.equal(h.pages.calls.filter(call => call.method === 'human.wait').length, 1);
     assert.equal(h.client.stats.admissions, 2);
 });
-test('Hilton: a final-proof failure leaves no cache entry and the next search goes live', async t => {
+test('Hilton: a final-proof failure never recovers and the next read goes live', async t => {
     const scenario: Scenario = {}, h = await hilton(t, scenario);
     let homes = 0;
     const client = ownedConnect(async (method, params, options) => {
-        if (method === 'tab.create' && params.route === 'hilton.home' && ++homes === 2) scenario.signedIn = false; // the final proof finds the session gone
+        // Homes: the initial proof, the points page, then the final proof, which finds the session gone.
+        if (method === 'tab.create' && params.route === 'hilton.home' && ++homes === 3) scenario.signedIn = false;
         return h.pages.call(method, params, options);
     });
     const connector: ConnectorSeams = {assertWorker: noGate, sessions: h.f.sessions, connect: client.connect, credentials: async () => assert.fail('a final-proof failure never recovers')};
-    await assert.rejects(searchHilton(hiltonQuery, {connector}), (error: unknown) => error instanceof HotelError && error.code === 'SIGNED_OUT');
+    await assert.rejects(points(connector), (error: unknown) => error instanceof HotelError && error.code === 'SIGNED_OUT');
     assert.equal(client.stats.admissions, 1, 'no second execution');
-    const cacheDirectory = path.join(h.f.directory, '.hotel-cache');
-    assert.equal(fs.existsSync(cacheDirectory) && fs.readdirSync(cacheDirectory, {recursive: true}).some(entry => String(entry).endsWith('.json')), false, 'nothing was published');
     scenario.signedIn = true; homes = 0;
-    const again = await searchHilton(hiltonQuery, {connector: {...connector, connect: ownedConnect((method, params, options) => h.pages.call(method, params, options)).connect}});
-    assert.equal(again.cached, false);
-    assert.ok(fs.readdirSync(path.join(cacheDirectory, 'hilton-native')).some(entry => entry.endsWith('.json')), 'a complete attested search publishes');
-});
-test('Hilton: a session lost mid-search returns the hotels priced before it; the signed-out final proof confirms it', async t => {
-    const scenario: Scenario = {rows: [{ctyhocn: 'MIABVHX', miles: 2.5}, {ctyhocn: 'MIAUNKX', miles: 3}, {ctyhocn: 'MIAFOUX', miles: 4}], pricing: r => { if (r.url.searchParams.get('ctyhocn') === 'MIAUNKX' && r.url.searchParams.get('originalOpName') === 'getShopPaymentOptions') { scenario.signedIn = false; return new Response('', {status: 401}); } return undefined; }};
-    const h = await hilton(t, scenario);
-    const connector: ConnectorSeams = {assertWorker: noGate, sessions: h.f.sessions, connect: h.client.connect, credentials: async () => assert.fail('no sign-in inside the same search')};
-    const result = await searchHilton(hiltonQuery, {connector, onHumanLogin: () => assert.fail('no human sign-in inside the same search')});
-    assert.equal(h.client.stats.admissions, 1, 'no second execution');
-    assert.equal(result.scan.attempts.stopReason, 'session-lost');
-    assert.deepEqual(result.hotels.map(hotel => hotel.code), ['MIABVHX']);
-    assert.deepEqual(result.scan.attempts, {attempted: 1, noVerifiedPrice: 0, failed: 0, stopReason: 'session-lost'});
-    assert.ok(result.notes.some(note => note.code === 'hilton-session-lost'));
-    assert.equal(scenario.signedIn, false, 'the final proof saw the session gone');
-    const cacheDirectory = path.join(h.f.directory, '.hotel-cache');
-    assert.equal(fs.existsSync(cacheDirectory) && fs.readdirSync(cacheDirectory, {recursive: true}).some(entry => String(entry).endsWith('.json')), false, 'nothing was published');
+    assert.equal((await points({...connector, connect: ownedConnect((method, params, options) => h.pages.call(method, params, options)).connect})).balance, '1,000 points');
 });
 
 // ---- IHG ------------------------------------------------------------------------------------------
