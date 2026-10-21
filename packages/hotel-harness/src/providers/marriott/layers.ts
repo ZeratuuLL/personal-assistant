@@ -246,6 +246,18 @@ export function accountPoints(wrappers: string[], values: string[]): string | nu
     return wrappers.length === 1 && /^Points Balance\b/.test(wrappers[0]!) && figures.length === 1 ? figures[0]! : null;
 }
 type Pair = Parameters<LayerReader['rooms']>[0]['rooms'][number];
+/** Each requested mode's outcome for one room beyond its rates, so a mode not read never looks like a
+ * mode without rates (live 2026-10-21 Element/Aloft Miami: cash+points printed only "N rates (cash)").
+ * A mode not read: its switch or stay (`skipped`), never reached, or its card did not open its rates
+ * (`opened`); a mode read without a rate of it: "no <mode> rates listed". */
+export function modeNotes(payments: string[], modes: readonly ('cash' | 'points')[], skipped: ReadonlyMap<'cash' | 'points', string>, opened: ReadonlySet<'cash' | 'points'>, found: readonly Rate[]): string[] {
+    return (['cash', 'points'] as const).filter(mode => payments.includes(mode)).flatMap(mode => {
+        if (skipped.has(mode)) return [`${mode} not read: ${skipped.get(mode)}`];
+        if (!modes.includes(mode) || [...skipped.keys()].some(other => modes.indexOf(other) < modes.indexOf(mode))) return [`${mode} not read: an earlier mode switch on the room page failed`];
+        if (!opened.has(mode)) return [`${mode} not read: the room card did not open its rates in ${mode} mode`];
+        return found.some(rate => rate.payment === mode) ? [] : [`no ${mode} rates listed`];
+    });
+}
 /** Level 3 for one hotel's named rooms on its room page: cash (taxes shown) and points as the query
  * asks, each mode one read of the named cards only, then each room's own details page. A verify pair
  * keeps its saved rates: only its rates' modes are read, to open their Rate Details. */
@@ -255,7 +267,9 @@ async function readHotelRooms(b: MarriottBrowser, tabs: Tabs, pairs: Pair[], que
     let document = state.document as DocumentHandle;
     const notRead = (reason: string): RoomPageRead[] => pairs.map(() => ({status: 'not read', reason}));
     const rates = new Map<string, Rate[]>(names.map(name => [normalName(name), []])), verified = new Map<string, string>();
-    let listed: string[] = [], links = new Map<string, string>(), taxes = false;
+    // Per requested mode, why it was not read (whole page), and per room the modes whose card opened its rates.
+    const skipped = new Map<'cash' | 'points', string>(), opened = new Map<string, Set<'cash' | 'points'>>(names.map(name => [normalName(name), new Set()]));
+    let listed: string[] = [], links = new Map<string, string>(), taxes = false, modes: ('cash' | 'points')[] = [];
     try {
         await roomsRendered(b, document, b.stepEnd! - 8000);
         if (!(await roomStay(b, document, publicQuery(query), ref.code, hotel.hotel)).stay) return notRead('the room page did not show the requested stay');
@@ -263,15 +277,16 @@ async function readHotelRooms(b: MarriottBrowser, tabs: Tabs, pairs: Pair[], que
         const current = await roomMode(b, document) === 'points' ? 'points' : 'cash';
         // A verify pair keeps its saved rates: its modes are those of the rates to verify.
         const wanted = (['cash', 'points'] as const).filter(mode => fresh && payments.includes(mode) || pairs.some(pair => pair.verify.some(rate => (rate.ref as MarriottRateRef).mode === mode)));
-        const modes = [...wanted.filter(mode => mode === current), ...wanted.filter(mode => mode !== current)];
+        modes = [...wanted.filter(mode => mode === current), ...wanted.filter(mode => mode !== current)];
         for (const [i, mode] of modes.entries()) {
             if (mode !== current || i > 0) {
                 await b.paceReady();
                 b.stepEnd = Date.now() + pageStepMs;
+                // A mode the page did not switch to is not read; the modes already read keep their rates.
                 const switched = await switchRoomMode(b, tab, document, mode, b.stepEnd - 8000, seen);
-                if ('reason' in switched) return notRead(`the room page did not switch to ${mode} (${switched.reason})`);
+                if ('reason' in switched) { skipped.set(mode, `the room page did not switch to ${mode} (${switched.reason})`); break; }
                 document = switched.document;
-                if (!(await roomStay(b, document, publicQuery(query), ref.code, hotel.hotel)).stay) return notRead('the room page did not show the requested stay');
+                if (!(await roomStay(b, document, publicQuery(query), ref.code, hotel.hotel)).stay) { skipped.set(mode, `the room page in ${mode} mode did not show the requested stay`); break; }
             }
             if (mode === 'cash' && fresh) {
                 await b.paceReady();
@@ -282,8 +297,8 @@ async function readHotelRooms(b: MarriottBrowser, tabs: Tabs, pairs: Pair[], que
             await b.paceReady();
             b.stepEnd = Date.now() + pageStepMs;
             const read = await marriottNamedCards(b, document, names, b.stepEnd, Date.now() + 3 * pageStepMs, mode);
-            listed = read.listed.length ? read.listed : listed;
-            for (const [name, {slides}] of read.cards) rates.get(name)?.push(...slides.flatMap(slide => slideRate(slide, mode, taxes) ?? []));
+            for (const name of read.listed) if (!listed.includes(name)) listed.push(name);
+            for (const [name, {slides}] of read.cards) { rates.get(name)?.push(...slides.flatMap(slide => slideRate(slide, mode, taxes) ?? [])); opened.get(name)?.add(mode); }
             // Rate Details for the rates to verify that were read in this mode.
             const wanted = pairs.flatMap(pair => pair.verify.map(rate => ({pair, rate, ref: rate.ref as MarriottRateRef}))).filter(entry => entry.ref.mode === mode);
             if (wanted.length) {
@@ -306,9 +321,10 @@ async function readHotelRooms(b: MarriottBrowser, tabs: Tabs, pairs: Pair[], que
         const details = pair.verify.map(rate => verified.get(name + '\n' + rate.label) ?? 'Rate Details was not reached for this rate.');
         if (pair.listed) { pages.push({...pair.listed, verified: details}); continue; }
         if (!listed.some(value => normalName(value) === name)) { pages.push({status: 'no longer listed', listed}); continue; }
-        if (!found.length) { pages.push({status: 'not read', reason: 'the room card showed no rates'}); continue; }
+        const notes = modeNotes(payments, modes, skipped, opened.get(name)!, found);
+        if (!found.length) { pages.push({status: 'not read', reason: ['the room card showed no rates', ...notes].join('; ')}); continue; }
         const room = links.get(name) ? await readDetails(b, tabs, links.get(name)!) : {features: []};
-        pages.push({status: 'read', summary: `${found.length} rates (${[...new Set(found.map(rate => rate.payment))].join(' and ')}); ${taxes ? 'cash totals include taxes and fees' : 'cash totals without verified taxes and fees'}.`, ...room, rates: found,
+        pages.push({status: 'read', summary: `${[`${found.length} rates (${[...new Set(found.map(rate => rate.payment))].join(' and ')})`, ...found.some(rate => rate.payment === 'cash') ? [taxes ? 'cash totals include taxes and fees' : 'cash totals without verified taxes and fees'] : [], ...notes].join('; ')}.`, ...room, rates: found,
             verified: details});
     }
     return pages;

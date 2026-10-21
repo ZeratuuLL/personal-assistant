@@ -58,14 +58,14 @@ const observedPointsSlides = [
     '<li class="rate__slide glide__slide--active"><div class="rate-card-content card-container rate-card-border"><div class="pt-3 px-3"><div class="d-flex align-items-center mb-2"><h4 class="title-name mb-0">Redemption</h4></div><p class="rate-description"></p><div class="taxes-fees-label mb-1"><span class="icon-check mr-1"></span>Free cancellation before or on Nov 20, 2026</div><div class="taxes-label mb-1 mb-3">30 USD daily Destination Fee</div></div><div class="d-flex flex-column-reverse"><div class="p-3 rate-details dark-bg"><div class="rate-details-wrapper"><div class="rate-name-wrapper"><span class="rate-name">Member Rate</span>' + modalLink + '</div> <span class="d-flex flex-wrap"><span class="points d-flex align-items-baseline"><span>109,000</span> <div class="avg-per-night pl-1"><span class="t-capitalize">Points / Stay</span></div></span></span></div></div> <div class="d-flex"><button type="button">Select</button></div></div></div></li>',
     '<li class="rate__slide"><div class="rate-card-content"><div class="pt-3 px-3"><h4 class="title-name mb-0">Flexible Rate</h4> <p class="rate-description shorten-description"></p><div class="taxes-label mb-1 mb-3">Includes 30 USD Destination Fee</div></div><div class="p-3 rate-details dark-bg"><div class="rate-details-wrapper"><span class="rate-name">Member Rate</span>' + modalLink + ' <div class="price">318USD Avg / Night</div> <div class="avg-per-night">636 Total Per Room</div></div> <button type="button">Select</button></div></div></li>',
 ];
-const pointsCard = (name: string, open: boolean, observed = false) => `<div class="mb-4" data-testid="RateCardV2"><div class="room-desc"><h3 class="standard room-name">${name}</h3> <div data-testid="ratedetails"><span class="rate-from">Rates from</span> <div class="price">45,000 Points / Night</div> <button type="button" data-testid="rate-button">${open ? 'Hide Rates' : 'View Rates'}</button></div></div><div class="rate-card collapsed">${open ? `<ul>${observed ? observedPointsSlides.join('') : pointsSlides.map(slide => `<li class="rate__slide"><div class="rate-card-content"><h4 class="title-name">${slide.title}</h4> <div class="rate-details">${slide.offer} ${modalLink}</div> <button type="button">Select</button></div></li>`).join('')}</ul>` : ''}</div></div>`;
+const pointsCard = (name: string, open: boolean, observed: boolean | 'cash-only' = false) => `<div class="mb-4" data-testid="RateCardV2"><div class="room-desc"><h3 class="standard room-name">${name}</h3> <div data-testid="ratedetails"><span class="rate-from">Rates from</span> <div class="price">45,000 Points / Night</div> <button type="button" data-testid="rate-button">${open ? 'Hide Rates' : 'View Rates'}</button></div></div><div class="rate-card collapsed">${open ? `<ul>${observed === 'cash-only' ? observedPointsSlides[1] : observed ? observedPointsSlides.join('') : pointsSlides.map(slide => `<li class="rate__slide"><div class="rate-card-content"><h4 class="title-name">${slide.title}</h4> <div class="rate-details">${slide.offer} ${modalLink}</div> <button type="button">Select</button></div></li>`).join('')}</ul>` : ''}</div></div>`;
 interface ModeSite {points: boolean; taxClicks: number; dialogs: number; updates: number}
 /** `slides`: the cash card's rates; `observedPoints`: the live points slides; `wrap`: live page chrome — a page-wide
  * wrapper whose class contains "modal" and the "Room selected!" flyout (role=dialog), both open all the time. */
-const modeSite = (o: {taxes?: 'react' | 'inert'; points?: boolean; slides?: Slide[]; observedPoints?: boolean; wrap?: boolean} = {}) => {
+const modeSite = (o: {taxes?: 'react' | 'inert'; points?: boolean; slides?: Slide[]; observedPoints?: boolean | 'cash-only'; wrap?: boolean; noPointsBox?: boolean} = {}) => {
     const state: ModeSite = {points: o.points ?? false, taxClicks: 0, dialogs: 0, updates: 0};
     const router = site([jw], href => href.includes('/search/availabilityCalendar.mi') ? {redirect: bareRooms}
-        : href === bareRooms ? {html: state.points ? v2Page().replace('role="checkbox">', 'role="checkbox" checked>').replace(/<section data-testid="ratelist">.*<\/section>/, `<section data-testid="ratelist">${v2Rooms.map(room => pointsCard(room.name, false)).join('')}</section>`) : v2Page(), setup: (page: Page, s) => {
+        : href === bareRooms ? {html: o.noPointsBox ? v2Page().replace(/<input id="b6733e53"[^>]*>/, '') : state.points ? v2Page().replace('role="checkbox">', 'role="checkbox" checked>').replace(/<section data-testid="ratelist">.*<\/section>/, `<section data-testid="ratelist">${v2Rooms.map(room => pointsCard(room.name, false)).join('')}</section>`) : v2Page(), setup: (page: Page, s) => {
             const doc = page.win.document, points = state.points;
             let taxes = false;
             if (o.wrap) doc.body.innerHTML = `<div class="brand-css aem-modal-root">${doc.body.innerHTML}<div role="dialog" aria-label="showNRPRlmFlyoutModal" class="flyout-scroll-showNRPRlmFlyoutModal">Room selected! Your Room Image Coming Soon</div></div>`;
@@ -145,6 +145,22 @@ test('rooms: points through the site\'s own Use Points/Awards switch after cash;
     const points = shown.rates.filter(rate => rate.payment === 'points');
     // The daily destination-fee label is no cash part of the reward (live 2026-10-20); the cash slide in points mode is left out.
     assert.deepEqual(points.map(rate => [rate.label, rate.amount.amount, rate.amount.unit, rate.amount.label, rate.cancellation]), [['Redemption', '109,000', 'Points / Stay', 'cash taxes/fees unverified', 'Free cancellation before or on Nov 20, 2026']]);
+});
+// Live 2026-10-21 19:29 (Element and Aloft Miami Brickell, cash+points): only "N rates (cash)" was printed,
+// nothing about points. The points page listed the named card with cash slides only (the reader drops each).
+test('rooms: a points page whose named card lists no points-priced slide says "no points rates listed"', async t => {
+    const {router, state} = modeSite({taxes: 'react', observedPoints: 'cash-only'});
+    const shown = read((await rooms(t, router, [room0], ['cash', 'points']))[0]);
+    assert.equal(state.updates, 1); assert.equal(state.points, true);
+    assert.deepEqual([...new Set(shown.rates.map(rate => rate.payment))], ['cash']);
+    assert.equal(shown.summary, '4 rates (cash); cash totals include taxes and fees; no points rates listed.');
+});
+test('rooms: a points switch that does not run keeps the cash rates and says points were not read', async t => {
+    const {router, state} = modeSite({taxes: 'react', noPointsBox: true});
+    const shown = read((await rooms(t, router, [room0], ['cash', 'points']))[0]);
+    assert.equal(state.updates, 0);
+    assert.equal(shown.rates.length, observedSlides.length);
+    assert.equal(shown.summary, '4 rates (cash); cash totals include taxes and fees; points not read: the room page did not switch to points (points-control-unverified).');
 });
 test('rooms: a page left in points mode reads its points first, then switches to cash once', async t => {
     const {router, state} = modeSite({taxes: 'react', points: true, observedPoints: true});

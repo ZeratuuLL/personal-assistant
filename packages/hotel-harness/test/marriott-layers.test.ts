@@ -3,7 +3,7 @@ import test from 'node:test';
 import {cardsFrom} from '../src/providers/marriott/results-dom.js';
 import {ConnectorError} from '../src/connector/client.js';
 import {HotelError} from '../src/errors.js';
-import {marriottDatedLink, marriottSearchPage, accountPoints, overviewOf, roomDetails, slideRate, slowPageReason, stayPoints, unlessSlow} from '../src/providers/marriott/layers.js';
+import {marriottDatedLink, marriottSearchPage, accountPoints, modeNotes, overviewOf, roomDetails, slideRate, slowPageReason, stayPoints, unlessSlow} from '../src/providers/marriott/layers.js';
 import {cancellationSentence, cardText} from '../src/providers/marriott/connector-room-modes.js';
 import type {MarriottPublicPricePage} from '../src/providers/marriott/protocol.js';
 
@@ -104,4 +104,14 @@ test('a hotel page over the 20 s step leaves that hotel not read and the others 
     assert.deepEqual(read, ['read', slowPageReason, 'read']);
     await assert.rejects(unlessSlow(stopped, hotel(true)), (error: unknown) => error instanceof ConnectorError && error.code === 'timeout');
     await assert.rejects(unlessSlow(live, () => Promise.reject(new HotelError('ACCESS_DENIED'))), {code: 'ACCESS_DENIED'});
+});
+
+// Live 2026-10-21 19:29: a requested mode not read must never look like a mode without rates.
+test('Marriott level 3 mode notes: a mode not read says why; a mode read without its rates says so', () => {
+    const cash = [{payment: 'cash'}] as never[], both = ['cash', 'points'] as const;
+    assert.deepEqual(modeNotes([...both], both, new Map(), new Set(both), cash), ['no points rates listed']);
+    assert.deepEqual(modeNotes([...both], both, new Map(), new Set(['cash'] as const), cash), ['points not read: the room card did not open its rates in points mode']);
+    assert.deepEqual(modeNotes([...both], ['points', 'cash'], new Map([['points', 'the room page did not switch to points (points-mode-unverified)']] as const), new Set(), []),
+        ['cash not read: an earlier mode switch on the room page failed', 'points not read: the room page did not switch to points (points-mode-unverified)']);
+    assert.deepEqual(modeNotes(['cash'], ['cash'], new Map(), new Set(['cash'] as const), cash), []);
 });
