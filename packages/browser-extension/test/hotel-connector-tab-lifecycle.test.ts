@@ -71,10 +71,10 @@ test('N2 staging, intent and ledger precede provider navigation without page mar
     assert.equal(f.tabs.size, 0);
 });
 
-test('a Marriott tab is the active initial tab of its own unfocused window, which closes with it; others stay inactive in the user window', async () => {
-    const f = lifecycleFixture(), owner = await f.operation(1, 'marriott');
-    await f.lifecycle.create(owner, createParams(1), within());
-    await f.lifecycle.create(owner, createParams(2), within());
+for (const provider of ['marriott', 'ihg'] as const) test(`a ${provider} tab is the active initial tab of its own unfocused window, which closes with it; Hilton stays inactive in the user window`, async () => {
+    const f = lifecycleFixture(), owner = await f.operation(1, provider);
+    await f.lifecycle.create(owner, createParams(1, provider), within());
+    await f.lifecycle.create(owner, createParams(2, provider), within());
     assert.deepEqual(f.windows.slice(1), [{id: 2, type: 'normal', focused: false}, {id: 3, type: 'normal', focused: false}]);
     assert.deepEqual([...f.tabs.values()].map(t => [t.windowId, t.active]), [[2, true], [3, true]]);
     assert.equal(await f.lifecycle.end(owner, within()), true);
