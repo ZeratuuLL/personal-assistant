@@ -2,7 +2,7 @@ const explanations = {
   HOTEL_SEARCH_TIMEOUT:'The hotel search timed out. No prices are claimed.',
   HOTEL_PAGE_TIMEOUT:'A provider page did not finish becoming usable and completing its required checks within the page limit (20 seconds unless --page-timeout sets another). No password attempt or automatic retry follows; a new command may try again. No prices or sign-in are claimed.',
   INVALID_OCCUPANCY:'Use exactly one room with 1–3 adults and no children.',
-  CURRENCY_UNSUPPORTED:'This provider shows prices in USD only; use --currency USD for it. Nothing was loaded.',
+  CURRENCY_UNSUPPORTED:'Prices are read in USD only; use --currency USD. Nothing was loaded.',
   INVALID_PAYMENT:'Use cash, points, or cash_points as a comma-separated payment selection.',
   PAYMENT_UNSUPPORTED:'This payment product is not supported by the current adapter. Reward-night certificates are deferred.',
   SEARCH_FIRST:'This provider has no saved search of this exact query from the last 60 minutes. Run the search command that follows, then repeat this command with hotel names exactly as it prints them.',

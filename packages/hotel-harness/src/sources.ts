@@ -10,7 +10,6 @@ export const hotelSourceCatalog = {
 export type HotelSource = keyof typeof hotelSourceCatalog;
 export interface HotelCapabilities {
     payments: readonly PaymentKind[];
-    currency: 'USD' | 'requested';
 }
 export function isHotelSource(value: unknown): value is HotelSource {
     return typeof value === 'string' && Object.hasOwn(hotelSourceCatalog, value);
@@ -20,7 +19,7 @@ export function validateHotelProfile(source: string | undefined, profile: string
         throw new HotelError('INVALID_INPUT');
 }
 export const hotelCapabilities: Record<HotelSource, HotelCapabilities> = {
-    ihg: { payments: ['cash', 'points', 'cash_points'], currency: 'USD' },
-    hilton: { payments: ['cash', 'points', 'cash_points'], currency: 'requested' },
-    marriott: { payments: ['cash', 'points'], currency: 'USD' },
+    ihg: { payments: ['cash', 'points', 'cash_points'] },
+    hilton: { payments: ['cash', 'points', 'cash_points'] },
+    marriott: { payments: ['cash', 'points'] },
 };

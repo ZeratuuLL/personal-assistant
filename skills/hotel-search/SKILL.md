@@ -11,8 +11,8 @@ the ones the user cares about and read their room rates. It never books.
 
 Providers: `ihg`, `hilton` and `marriott`.
 
-Scope: one room, 1–3 adults (`--adults` is required), no children. Hilton prices in
-the requested `--currency` (default USD); IHG and Marriott only in USD. `--payments`
+Scope: one room, 1–3 adults (`--adults` is required), no children. Prices in USD
+only (`--currency` other than USD is refused). `--payments`
 takes `cash`, `points`, `cash_points` (default `cash,points`; `cash_points` is IHG and
 Hilton only and is dropped for Marriott).
 

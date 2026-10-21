@@ -29,6 +29,7 @@ lines show the exact commands.
          Flexible dates instead of --check-in/--check-out: --arrival-from DATE --arrival-through DATE
          --nights N [--weekdays-only] (one search per arrival date).
          Prints the hotels in the area (name, location, distance, starting price) and the query JSON.
+         Prices are read in USD only; another --currency is refused.
   open --query JSON --hotels '[{"source":"ihg","hotel":"NAME"}, ...]'
          Prints each hotel's address, amenities and policies (parking, breakfast, fees) and its room types.
   rooms --query JSON --rooms '[{"source":"ihg","hotel":"NAME","room":"ROOM"}, ...]'
@@ -68,7 +69,7 @@ async function main(): Promise<void> {
   if (values.help || !positionals.length) { console.log(help); return; }
   const sessions = new Sessions();
   if (positionals.join(' ') === 'sources') {
-    for(const source of Object.keys(hotelSourceCatalog) as HotelSource[])console.log(`${source} — ${hotelSourceCatalog[source].name}; ${hotelCapabilities[source].currency==='requested'?'requested currency':'USD'}, ${hotelCapabilities[source].payments.join('/')}; ordinary Chrome, one room, 1–3 adults, no children.`); return;
+    for(const source of Object.keys(hotelSourceCatalog) as HotelSource[])console.log(`${source} — ${hotelSourceCatalog[source].name}; USD, ${hotelCapabilities[source].payments.join('/')}; ordinary Chrome, one room, 1–3 adults, no children.`); return;
   }
   if (positionals.join(' ') === 'profiles') {
     console.log(JSON.stringify(sessions.list(values.source ?? ''))); return;

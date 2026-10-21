@@ -81,8 +81,8 @@ test('each provider has its own section; a failing provider does not stop the ot
  const f=layerFixture(t);
  const sections=await f.run({command:'search',targets:[{source:'hilton',profile:'synthetic'},{source:'ihg',profile:'synthetic'}]});
  assert.deepEqual(sections.map(section=>[section.source,section.failure?.code,section.parts.length]),[['hilton','ACCESS_DENIED',0],['ihg',undefined,1]]);
- const usd=await f.run({command:'search',targets:[{source:'marriott',profile:'synthetic'},{source:'ihg',profile:'synthetic'}],queries:[{...layerQuery,currency:'EUR'}]});
- assert.deepEqual(usd.map(section=>section.failure?.code),['CURRENCY_UNSUPPORTED','CURRENCY_UNSUPPORTED'],'USD-only providers load nothing for another currency');
+ const usd=await f.run({command:'search',targets:[{source:'marriott',profile:'synthetic'},{source:'hilton',profile:'synthetic'},{source:'ihg',profile:'synthetic'}],queries:[{...layerQuery,currency:'EUR'}]});
+ assert.deepEqual(usd.map(section=>section.failure?.code),['CURRENCY_UNSUPPORTED','CURRENCY_UNSUPPORTED','CURRENCY_UNSUPPORTED'],'no provider loads anything for another currency');
 });
 
 test('one slow hotel among three: it alone is not read, the retry names only it, and the next level uses the other two',async t=>{

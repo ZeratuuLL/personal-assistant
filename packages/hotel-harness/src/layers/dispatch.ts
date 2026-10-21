@@ -5,7 +5,7 @@ import { HotelError } from '../errors.js';
 import { validatedStep } from '../failure-steps.js';
 import { hotelProvider } from '../providers/index.js';
 import { Sessions } from '../session.js';
-import { hotelCapabilities,hotelSourceCatalog,type HotelSource } from '../sources.js';
+import { hotelSourceCatalog,type HotelSource } from '../sources.js';
 import { LayerCache,layerCacheFile } from './cache.js';
 import { extractHotelInfo } from './hotel-info.js';
 import { hotelLabels,LayerError,normalName,rateLabels,resolve,roomLabels } from './names.js';
@@ -46,7 +46,8 @@ function plan(args:LayerArgs,target:LayerTarget,reader:LayerReader,cache:LayerCa
  const base=(query:LayerQuery)=>{
   const payments=providerPayments(source,query);
   if(!payments.length)throw new HotelError('PAYMENT_UNSUPPORTED');
-  if(hotelCapabilities[source].currency==='USD'&&query.currency!=='USD')throw new HotelError('CURRENCY_UNSUPPORTED');
+  // Every provider's pages are read in USD: none applies a requested currency.
+  if(query.currency!=='USD')throw new HotelError('CURRENCY_UNSUPPORTED');
   return {source,profile,query,payments};
  };
  if(args.command==='search')return args.queries.map(query=>{const input=base(query);return {query,request:{command:'search',...input},read:context=>reader.search(input,context)};});
