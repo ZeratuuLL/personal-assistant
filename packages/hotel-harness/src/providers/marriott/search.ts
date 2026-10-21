@@ -11,6 +11,7 @@ import { labelMarriottAccountError } from './errors.js';
 import { searchMarriottThroughConnector } from './connector-search.js';
 import { validateMarriottEvidence } from './evidence.js';
 import { assertMarriottPublicQuery } from './normalize.js';
+import { marriottLayers } from './layers.js';
 
 /** The engine owns the recovery policy for Marriott; this supplies its driver, credentials and invocation budget. */
 export async function searchMarriott(query: HotelQuery, criteria: SearchCriteria & { signal?: AbortSignal; onHumanLogin?: (message: string) => void; connector?: ConnectorSeams; invocation?: import('../../connector/recovery.js').InvocationAuth } = {}): Promise<HotelResult> {
@@ -38,4 +39,5 @@ export const marriottProviderAdapter: HotelProviderAdapter = {
     search: (query, criteria, context) => searchMarriott(query, { ...criteria, signal: context.signal, onHumanLogin: context.onHumanLogin, connector: context.connector, invocation: context.invocation }),
     validateEvidence: validateMarriottEvidence,
     account: marriottAccount,
+    layers: marriottLayers,
 };

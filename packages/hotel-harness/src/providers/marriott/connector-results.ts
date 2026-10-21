@@ -2,7 +2,7 @@ import {safeMarriottPropertyName, safeMarriottText, validMarriottPublicPricePage
 import {marriottManagedValues, normalizeMarriottPlace, type MarriottPublicQuery} from '../../../../browser-extension/src/hotel/providers/marriott/query.js';
 import {ConnectorError} from '../../connector/client.js';
 import {actionId, normalizeText, type DocumentHandle, type MarriottBrowser, type NodeHandle, type TabHandle} from './connector-browser.js';
-import {cardSelector, parseCard, readReadiness, readResultsView} from './results-dom.js';
+import {cardSelector, parseCard, readReadiness, readResultsView, type DomCard} from './results-dom.js';
 import {errorClass, traceMarriott} from './search-trace.js';
 import {inPlaceRefusal, refusalChannelText, reloadResultsOnce} from '../../connector/reload.js';
 import {refusalDiagnostic} from '../../../../browser-extension/src/hotel/connector/contract.js';
@@ -21,7 +21,7 @@ const snapshotReserveMs = 2000;
  * 2026-10-19: prepare ran to 2 s before the step's end and the snapshot's url.observe timed out. */
 const prepareReserveMs = 5000;
 /** `proof`: the requested stay already verified on this document before prepare (no second url.observe). */
-export interface ResultsReadOptions {label: string; maxDistanceKm: number; name: string | null; brand: string | null; responseStatus: boolean; page: number; proof?: MarriottDestinationProof; links?: Map<string, string>}
+export interface ResultsReadOptions {label: string; maxDistanceKm: number; name: string | null; brand: string | null; responseStatus: boolean; page: number; proof?: MarriottDestinationProof; links?: Map<string, string>; cards?: Map<string, DomCard>}
 type Readiness = MarriottPriceReadiness;
 const readiness = (): Readiness => ({destination: 'not-evaluated', destinationHint: null, rateHint: null, wait: 'not-needed', waitMs: 0, passes: 1});
 
@@ -144,6 +144,8 @@ async function snapshot(b: MarriottBrowser, document: DocumentHandle, q: Marriot
         properties.push({name: parsed.name, amount: parsed.amount, reference: parsed.amount === null ? null : reference, propertyCode: parsed.propertyCode, distanceKm, sourcePage: pageNumber});
         // The card's own rates link (search flow): the property detail opens it, never a direct room URL.
         if (parsed.link) o.links?.set(parsed.propertyCode, parsed.link);
+        // The card as shown (layered search: its price, fee and distance wording and hotel link).
+        o.cards?.set(parsed.propertyCode, card);
     }
     properties.sort((a, b) => a.distanceKm - b.distanceKm || a.propertyCode.localeCompare(b.propertyCode));
     why.unmet = 'page-size';
@@ -294,12 +296,12 @@ export async function requestedStay(b: MarriottBrowser, document: DocumentHandle
 }
 /** `reload`: the registered direct results URL of the requested stay, for the one reload after an
  * in-place rewrite of the shell (direct searches only). */
-type ReadOptions = Omit<ResultsReadOptions, 'responseStatus' | 'page'> & {short: boolean; reload?: string};
+type ReadOptions = Omit<ResultsReadOptions, 'responseStatus' | 'page'> & {short: boolean; reload?: string; firstPage?: boolean};
 /** Click-only pagination. A stop is reported as what it was: the time budget
  * only when time ran out; an unreadable Next control or a next page that never
  * arrived is `site-changed`. */
 async function paginate(b: MarriottBrowser, tab: TabHandle, document: DocumentHandle, page: MarriottPublicPricePage, q: MarriottPublicQuery, o: ReadOptions, deadline: number, staticShell: boolean): Promise<ResultsRead> {
-    if (page.status !== 'ready' || page.coverage.catalog.stopReason === 'completed') return {page, document, staticShell};
+    if (page.status !== 'ready' || page.coverage.catalog.stopReason === 'completed' || o.firstPage) return {page, document, staticShell};
     const pages = [page];
     let current = document, stop: 'time-budget' | 'site-changed' = 'time-budget';
     while (pages.at(-1)!.coverage.catalog.stopReason !== 'completed') {
