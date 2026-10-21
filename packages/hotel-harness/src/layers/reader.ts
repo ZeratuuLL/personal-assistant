@@ -15,7 +15,7 @@ export interface SearchHotel extends Private {name:string;location?:string;dista
 export interface SearchPage {hotels:SearchHotel[];coverage:string}
 /** Level 2: one hotel's page. `information` is the hotel-information extraction (step 1.6). */
 export interface RoomType extends Private {name:string;description?:string}
-export type HotelPageRead=Private&({status:'read';address?:string;amenities:string[];information:{text:string}|{failure:string};rooms:RoomType[]}|{status:'not read';reason:string});
+export type HotelPageRead=Private&({status:'read';address?:string;amenities:string[];information:{text:string}|{failure:string};rooms:RoomType[];coverage?:string}|{status:'not read';reason:string});
 /** Level 3: one room of one hotel. `verified` holds one detail per requested verify rate, in order:
  * the deeper read's evidence, or that this site has none for it. */
 export interface Rate extends Private {label:string;qualifier?:string;amount:ShownAmount;cancellation?:string;payment?:string}
