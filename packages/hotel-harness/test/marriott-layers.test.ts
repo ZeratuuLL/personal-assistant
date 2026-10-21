@@ -5,6 +5,8 @@ import {ConnectorError} from '../src/connector/client.js';
 import {HotelError} from '../src/errors.js';
 import {marriottDatedLink, marriottSearchPage, accountPoints, modeNotes, overviewOf, roomDetails, slideRate, slowPageReason, stayPoints, unlessSlow} from '../src/providers/marriott/layers.js';
 import {cancellationSentence, cardText} from '../src/providers/marriott/connector-room-modes.js';
+import {marriottNamedCards} from '../src/providers/marriott/connector-rooms.js';
+import type {MarriottBrowser} from '../src/providers/marriott/connector-browser.js';
 import type {MarriottPublicPricePage} from '../src/providers/marriott/protocol.js';
 
 // Live 2026-10-21 (M-1): Miami, FL, USA, 2026-11-23 → 11-26, 2 adults. Card rows as dom.read gave them.
@@ -114,4 +116,14 @@ test('Marriott level 3 mode notes: a mode not read says why; a mode read without
     assert.deepEqual(modeNotes([...both], ['points', 'cash'], new Map([['points', 'the room page did not switch to points (points-mode-unverified)']] as const), new Set(), []),
         ['cash not read: an earlier mode switch on the room page failed', 'points not read: the room page did not switch to points (points-mode-unverified)']);
     assert.deepEqual(modeNotes(['cash'], ['cash'], new Map(), new Set(['cash'] as const), cash), []);
+});
+
+test('an expired card step on the room page is not renewed: the cards stay unread and no read follows', async t => {
+    t.mock.timers.enable({apis: ['Date'], now: 0});
+    let reads = 0;
+    // Each read takes the whole 20 s page step and then times out.
+    const b = {timing: {hintPollMs: 500}, paceLeft: () => 0, pause: async () => {}, call: async () => { reads++; t.mock.timers.tick(20000); throw new ConnectorError('timeout'); }} as unknown as MarriottBrowser;
+    const read = await marriottNamedCards(b, {id: 'room-page'} as never, ['King'], 20000, 'cash');
+    assert.equal(reads, 1);
+    assert.equal(read.cards.size, 0);
 });

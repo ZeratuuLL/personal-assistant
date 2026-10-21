@@ -4,7 +4,6 @@ import {ConnectorError} from '../../connector/client.js';
 import {debugEvent} from '../../connector/debug-log.js';
 import {actionId, normalizeText, type DocumentHandle, type MarriottBrowser, type NodeHandle} from './connector-browser.js';
 import {cardText, rateModalLinks} from './connector-room-modes.js';
-import {pageStepMs} from '../../connector/page-budget.js';
 
 /** The room-rates page (/reservation/rateListMenu.mi) over the generic `dom.read` / `dom.click`
  * channel: its rendering, the requested stay it shows, and its RateCardV2 room cards (layered `open`
@@ -198,9 +197,9 @@ async function renderLazy(b: MarriottBrowser, document: DocumentHandle, end: num
 }
 /** Layered `rooms`: only the named cards (normalized names) expanded and read on this room page in
  * this mode, each with its rate slides; `listed` names every card the page showed. */
-export async function marriottNamedCards(b: MarriottBrowser, document: DocumentHandle, names: string[], end: number, deadline: number, mode: 'cash' | 'points'): Promise<{listed: string[]; cards: Map<string, {card: V2Card; slides: V2Slide[]}>}> {
+export async function marriottNamedCards(b: MarriottBrowser, document: DocumentHandle, names: string[], end: number, mode: 'cash' | 'points'): Promise<{listed: string[]; cards: Map<string, {card: V2Card; slides: V2Slide[]}>}> {
     const progress = newProgress(new Set(names.map(normalizeText)));
-    await readCardsInSteps(b, document, end, deadline, progress, mode);
+    await readCardsInStep(b, document, end, progress, mode);
     const cards = new Map<string, {card: V2Card; slides: V2Slide[]}>();
     for (const [name, read] of progress.reads) if (read.change === 'changed') cards.set(normalizeText(name), {card: read.card, slides: ownSlides(read.card)});
     return {listed: progress.listed, cards};
@@ -317,19 +316,13 @@ async function readEveryCard(b: MarriottBrowser, document: DocumentHandle, end: 
     }
     return done();
 }
-/** The card reads of one mode in page steps: the first until `end`, then — while cards remain and the
- * detail's `deadline` leaves a step — further 20 s page steps on the same page. */
-async function readCardsInSteps(b: MarriottBrowser, document: DocumentHandle, end: number, deadline: number | undefined, progress: CardProgress, mode: 'cash' | 'points'): Promise<{steps: number; complete: boolean}> {
-    // A step that runs out of time keeps the cards it read; the next step goes on from them.
-    const step = async (until: number) => { try { return await readEveryCard(b, document, until, progress); } catch (error) { quiet(error); if (error instanceof ConnectorError && error.code === 'timeout') return false; throw error; } };
-    let steps = 1, complete = await step(end);
-    while (!complete && deadline !== undefined && Date.now() + 8000 < deadline && progress.order.length) {
-        steps++;
-        b.stepEnd = Math.min(deadline, Date.now() + pageStepMs);
-        complete = await step(b.stepEnd);
-    }
-    debugEvent('rates-cards', {source: 'marriott', mode, steps, cards: progress.order.length, read: [...progress.reads.values()].filter(read => read.change === 'changed').length, unnamed: progress.unnamed, complete} as never);
-    return {steps, complete};
+/** The card reads of one mode within the page's own step, which is never renewed for the same page:
+ * a step that runs out of time keeps the cards it read, and the others stay unread. */
+async function readCardsInStep(b: MarriottBrowser, document: DocumentHandle, end: number, progress: CardProgress, mode: 'cash' | 'points'): Promise<void> {
+    let complete = false;
+    try { complete = await readEveryCard(b, document, end, progress); }
+    catch (error) { quiet(error); if (!(error instanceof ConnectorError && error.code === 'timeout')) throw error; }
+    debugEvent('rates-cards', {source: 'marriott', mode, cards: progress.order.length, read: [...progress.reads.values()].filter(read => read.change === 'changed').length, unnamed: progress.unnamed, complete} as never);
 }
 /** A rate's own text after its title, badge, description, cancellation line and fee label (live
  * 2026-10-20 points slides: "30 USD daily Destination Fee", a hotel fee, not a cash part of the reward),

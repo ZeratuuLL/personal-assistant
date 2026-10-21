@@ -295,17 +295,19 @@ async function readHotelRooms(b: MarriottBrowser, tabs: Tabs, pairs: Pair[], que
                 const shown = await showTaxes(b, tab, document, b.stepEnd - 8000);
                 document = shown.document; taxes = shown.checked;
             }
+            // The View Rates clicks are paced loads: one page step, never renewed for this page.
             await b.paceReady();
             b.stepEnd = Date.now() + pageStepMs;
-            const read = await marriottNamedCards(b, document, names, b.stepEnd, Date.now() + 3 * pageStepMs, mode);
+            const read = await marriottNamedCards(b, document, names, b.stepEnd, mode);
             for (const name of read.listed) if (!listed.includes(name)) listed.push(name);
             for (const [name, {slides}] of read.cards) { rates.get(name)?.push(...slides.flatMap(slide => slideRate(slide, mode, taxes) ?? [])); opened.get(name)?.add(mode); }
-            // Rate Details for the rates to verify that were read in this mode.
+            // Rate Details for the rates to verify that were read in this mode, within the cards' page step;
+            // a dialog not reached in it stays unread.
             const wanted = pairs.flatMap(pair => pair.verify.map(rate => ({pair, rate, ref: rate.ref as MarriottRateRef}))).filter(entry => entry.ref.mode === mode);
-            if (wanted.length) {
-                b.stepEnd = Date.now() + pageStepMs;
+            if (wanted.length && Date.now() + 3000 < b.stepEnd) {
                 const positions = await modalLinks(b, document);
                 for (const {pair, rate, ref: rateRef} of wanted) {
+                    if (Date.now() + 3000 > b.stepEnd) break;
                     const slide = read.cards.get(normalName(pair.room.name))?.slides.find(slide => slide.title === rateRef.title && slide.audience === rateRef.audience);
                     const index = slide ? positions.get(slide.text) : undefined;
                     const key = normalName(pair.room.name) + '\n' + rate.label;
