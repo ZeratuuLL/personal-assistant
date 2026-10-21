@@ -27,6 +27,8 @@ export interface PageEnvironment {
     openSocket(url: string): PageSocket;
     topLevel: boolean;
     status(text: 'Installing…' | 'Installation step ended. Return to the installer.' | 'Installation step failed. Return to the installer.'): void;
+    /** Closes this page's own tab; a failed step stays open so the human sees it. */
+    close(): void;
 }
 const bounded = (value: unknown): value is string => typeof value === 'string' && new TextEncoder().encode(value).byteLength <= installationFrameBytes;
 export async function runInstallationPage(env: PageEnvironment): Promise<'relaying' | 'refused'> {
@@ -53,7 +55,9 @@ export async function runInstallationPage(env: PageEnvironment): Promise<'relayi
         ended = true;
         try { socket.close(); } catch { /* closed */ }
         try { worker.disconnect(); } catch { /* closed */ }
-        if (ok) env.status('Installation step ended. Return to the installer.'); else fail();
+        if (!ok) { fail(); return; }
+        env.status('Installation step ended. Return to the installer.');
+        env.close();
     };
     let completed = false;
     worker.onMessage.addListener(message => {
@@ -73,12 +77,14 @@ export async function runInstallationPage(env: PageEnvironment): Promise<'relayi
     socket.addEventListener('close', () => end(completed));
     return 'relaying';
 }
-declare const chrome: {runtime?: {id?: string; getURL(path: string): string; connect(info: {name: string}): PagePort}} | undefined;
+declare const chrome: {runtime?: {id?: string; getURL(path: string): string; connect(info: {name: string}): PagePort};
+    tabs?: {getCurrent(callback: (tab?: {id?: number}) => void): void; remove(tabId: number): Promise<void>}} | undefined;
 if (typeof chrome !== 'undefined' && chrome?.runtime?.id && typeof document !== 'undefined') {
     const output = document.getElementById('status');
     void runInstallationPage({
         runtime: chrome.runtime, topLevel: window.top === window,
         fetch: (url, init) => fetch(url, init), openSocket: url => new WebSocket(url) as unknown as PageSocket,
         status: text => { if (output) output.textContent = text; },
+        close: () => chrome.tabs?.getCurrent(tab => { if (tab?.id !== undefined) chrome.tabs!.remove(tab.id).catch(() => {}); }),
     });
 }

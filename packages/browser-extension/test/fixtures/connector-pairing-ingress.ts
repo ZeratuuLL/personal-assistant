@@ -88,7 +88,7 @@ export async function harness(options: Partial<PairingIngressOptions> = {}, ingr
                 (ws as unknown as {send(d: string): void}).send = (d: string) => { wire.push('C>L ' + d); send(d); };
                 return ws as unknown as PageSocket;
             },
-            topLevel: true, status: () => {},
+            topLevel: true, status: () => {}, close: () => {},
         });
         return pair;
     };

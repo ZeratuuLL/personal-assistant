@@ -109,7 +109,7 @@ await runHotelPairingMode();`});
                     if (name === installationCapabilityFile) throw new Error('page accessed capability');
                     return {ok: true, text: async () => fs.readFileSync(path.join(extension, name), 'utf8')};
                 }, openSocket: socketUrl => new WebSocket(socketUrl, {origin: `chrome-extension://${id}`}) as unknown as PageSocket,
-                topLevel: true, status: () => {}});
+                topLevel: true, status: () => {}, close: () => {}});
         }
     }
     // Rule 11: the opener is injected; nothing here can open Chrome. Both URLs go through it, with no stdin Enter.
