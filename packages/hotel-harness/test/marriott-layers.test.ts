@@ -77,9 +77,9 @@ test('Marriott level 3 rates: cash totals with taxes shown; in points mode only 
 
 // Live 2026-10-21 account page rows (figures replaced).
 test('Marriott points: the one balance figure of the "Points Balance" wallet block', () => {
-    assert.equal(accountPoints(['Points Balance Expires Aug 31, 2028 3,090'], ['3,090']), '3,090');
+    assert.equal(accountPoints(['Points Balance Expires Dec 31, 2099 12,345'], ['12,345']), '12,345');
     assert.equal(accountPoints([], []), null);
-    assert.equal(accountPoints(['Points Balance 3,090'], ['3,090', '120']), null);
+    assert.equal(accountPoints(['Points Balance 12,345'], ['12,345', '120']), null);
 });
 
 // Kept from the retired room-offers suite (live 2026-10-20 points slides).

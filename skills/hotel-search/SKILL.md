@@ -46,7 +46,7 @@ Hotel, room and rate names below are illustrative; always copy what the tool pri
 Search all three providers:
 
 ```bash
-npm run hotel -- search --source ihg --source hilton --source marriott --profile lifeng \
+npm run hotel -- search --source ihg --source hilton --source marriott --profile personal \
   --destination 'Miami, FL, USA' --check-in 2026-11-23 --check-out 2026-11-26 --adults 2
 ```
 
@@ -59,14 +59,14 @@ user's criteria and ask when nothing narrows the list.
 Open the shortlist, three providers in one command:
 
 ```bash
-npm run hotel -- open --source ihg --source hilton --source marriott --profile lifeng --query Q \
+npm run hotel -- open --source ihg --source hilton --source marriott --profile personal --query Q \
   --hotels '[{"source":"ihg","hotel":"InterContinental Miami"},{"source":"hilton","hotel":"Hilton Miami Downtown"},{"source":"hilton","hotel":"Conrad Miami"},{"source":"marriott","hotel":"JW Marriott Marquis Miami"}]'
 ```
 
 Rooms for hotel A room X and hotel B room Y:
 
 ```bash
-npm run hotel -- rooms --source ihg --source hilton --profile lifeng --query Q \
+npm run hotel -- rooms --source ihg --source hilton --profile personal --query Q \
   --rooms '[{"source":"ihg","hotel":"InterContinental Miami","room":"1 King Classic"},{"source":"hilton","hotel":"Hilton Miami Downtown","room":"1 King Bed"}]'
 ```
 
@@ -77,14 +77,14 @@ gives its evidence (Hilton: payment totals; IHG: the rate's details dialog, for 
 rates; Marriott: Rate Details) or says why there is none:
 
 ```bash
-npm run hotel -- rooms --source hilton --profile lifeng --query Q \
+npm run hotel -- rooms --source hilton --profile personal --query Q \
   --rooms '[{"source":"hilton","hotel":"Hilton Miami Downtown","room":"1 King Bed","verify":["Flexible Rate"]}]'
 ```
 
 Points:
 
 ```bash
-npm run hotel -- points --source ihg --source hilton --source marriott --profile lifeng
+npm run hotel -- points --source ihg --source hilton --source marriott --profile personal
 ```
 
 Recommend with provider, hotel, address (from `open`), room, rate label, dates,

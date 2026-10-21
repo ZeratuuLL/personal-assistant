@@ -27,7 +27,7 @@ import {hiltonBookingURL, hiltonSearchURL} from './requests.js';
  * - "More Rates" moves the app to `/en/book/reservation/rates/` inside the route-bound document, which
  *   the channel refuses; a room's rates come from the per-room `hilton.rooms` read on the rooms
  *   document (about 1.2 s each), its verify from the payment read (about 0.9 s);
- * - the account header shows the balance as "306,819 Points total". */
+ * - the account header shows the balance as "12,345 Points total". */
 export interface HiltonHotelRef {code: string; url: string; name: string}
 type Document = Handle & {kind: 'document'};
 type Tab = Handle & {kind: 'tab'};
@@ -302,7 +302,7 @@ async function configured(op: ConnectorOperation, guard: PageGuard, document: Do
     });
 }
 
-/** The labelled balance in the account page's header ("306,819 Points total"). */
+/** The labelled balance in the account page's header ("12,345 Points total"). */
 async function points(input: {profile: string}, context: LayerContext) {
     const balance = await run(input.profile, context, (op, tabs) => page(op, 'search', async (op, guard) => {
         const document = await tabs.open(op, hiltonHomeURL, 'hilton.home');

@@ -378,10 +378,10 @@ test('a route-null account page is classified by its href: later dom.read rows o
     const accountHref = 'https://www.marriott.com/loyalty/myAccount/default.mi', publicHref = 'https://www.marriott.com/en-us/hotels/miajw-jw-marriott-miami/overview/';
     let href = accountHref;
     const client = debugClient(clientWith(method => method === 'tab.state' ? {tab, document, route: null, href, ready: 'complete'}
-        : {document, rows: [{text: 'Marriott Bonvoy Trips Canaryname 3,090 Points'}], total: 1, visitedNodes: 10, complete: true, limit: null}), 'marriott');
+        : {document, rows: [{text: 'Marriott Bonvoy Trips Canaryname 12,345 Points'}], total: 1, visitedNodes: 10, complete: true, limit: null}), 'marriott');
     await call(client, 'tab.state', {tab});
     await call(client, 'dom.read', {document, selector: 'header', fields: ['text']});
-    assert.doesNotMatch(f.text(), /Canaryname|3,090/);
+    assert.doesNotMatch(f.text(), /Canaryname|12,345/);
     // The same tab on a public hotel page reads in full again.
     href = publicHref;
     await call(client, 'tab.state', {tab});

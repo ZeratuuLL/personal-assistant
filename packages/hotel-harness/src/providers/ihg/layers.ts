@@ -359,7 +359,7 @@ async function rooms(input: Parameters<LayerReader['rooms']>[0], context: LayerC
     }
 }
 
-/** The points balance from the signed-in header of the account home (`ihg.home`): "… · 189,143 pts".
+/** The points balance from the signed-in header of the account home (`ihg.home`): "… · 12,345 pts".
  * Only the number is kept; `ihg.home` reads are value-free under --debug. */
 export const ihgBalance = (texts: string[]) => texts.map(text => /(?:^|·\s*)([\d,]+)\s*pts\b/.exec(text)?.[1]).find(Boolean);
 async function points(input: {profile: string}, context: LayerContext): Promise<PointsBalance> {

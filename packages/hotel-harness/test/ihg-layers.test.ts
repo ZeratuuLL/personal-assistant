@@ -51,6 +51,6 @@ test('rate details: the stay price parts, complete only when they add up',()=>{
 });
 
 test('the points balance is the number before "pts" in the signed-in header, never the name',()=>{
- assert.equal(ihgBalance(['My stays','Sign out','Member · 189,143 pts','Destinations']),'189,143');
+ assert.equal(ihgBalance(['My stays','Sign out','Member · 12,345 pts','Destinations']),'12,345');
  assert.equal(ihgBalance(['Sign In']),undefined);
 });
