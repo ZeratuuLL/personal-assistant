@@ -7,7 +7,7 @@ import {HotelRecoveryPolicy, InitialRecovery} from '../src/connector/recovery.js
 import {HotelError} from '../src/errors.js';
 import {IhgAccountDriver, ihgAccountMethods} from '../src/providers/ihg/connector-account.js';
 import {IhgAnchorStore, ihgAnchorReferenceName} from '../src/providers/ihg/connector-anchor.js';
-import {ihgMethods} from '../src/providers/ihg/account.js';
+import {ihgMethods} from '../src/providers/ihg/layers.js';
 import {localFixture} from './fixtures/connector-operation.js';
 import {IhgFixtureOperation, type Scenario} from './fixtures/ihg-connector.js';
 import type {TestContext} from 'node:test';
@@ -170,7 +170,7 @@ test('a signed-out search without credentials never presents a human tab', async
         assert.equal(pages.calls.some(c => c.method === 'human.wait'), false);
     } finally { await op.close(); }
 });
-test('an explicit login opens Sign In, waits for the human and proves the fresh page', async t => {
+test('a human sign-in opens Sign In, waits for the human and proves the fresh page', async t => {
     const {pages, open, anchors} = await harness(t, {account: 'signed-out'}, {purpose: 'authentication'});
     pages.onHuman = async () => { pages.signInNow(); };
     const op = await open();
@@ -182,9 +182,9 @@ test('an explicit login opens Sign In, waits for the human and proves the fresh 
         assert.equal(pages.calls.filter(c => c.method === 'tab.create').length, 1, 'one owned tab throughout');
     } finally { await op.close(); }
 });
-test('review cea6f21 [P1]: an IHG challenge in explicit login enters the bounded human sign-in, never a saved attempt', async t => {
+test('review cea6f21 [P1]: an IHG challenge in a command enters the bounded human sign-in, never a saved attempt', async t => {
     const {f, pages} = await harness(t, {account: 'challenge'}, {purpose: 'authentication'});
-    const {ihgAccount} = await import('../src/providers/ihg/account.js');
+    const {ihgSignIn} = await import('./fixtures/sign-in.js');
     let notices = 0, sent = 0;
     // The human completes the verification and signs in; only the fresh proof after it decides.
     pages.onHuman = async () => { (pages.scenario as {account?: string}).account = 'signed-in'; pages.signInNow(); };
@@ -194,7 +194,7 @@ test('review cea6f21 [P1]: an IHG challenge in explicit login enters the bounded
             call: async (_: unknown, method: any, params: any, options: any) => pages.call(method, params, options),
             async cancel() { return {cancelled: true, effects: 'none', cleanup: 'complete'}; }, async finish() { return {closed: true, cleanup: 'complete'}; }, async close() {}} as any;
     };
-    await ihgAccount.connect('personal', 'login', {sessions: f.sessions, onHumanLogin: () => notices++, connector: {connect, assertWorker: () => {}, credentials: async () => { sent++; throw Error('unexpected saved attempt'); }}});
+    await ihgSignIn('personal', {sessions: f.sessions, onHumanLogin: () => notices++, connector: {connect, assertWorker: () => {}, credentials: async () => { sent++; throw Error('unexpected saved attempt'); }}});
     assert.equal(pages.humanShown, 1); assert.equal(notices, 1); assert.equal(sent, 0);
 });
 test('refusals stay terminal while a shared challenge requests exclusive recovery', async t => {

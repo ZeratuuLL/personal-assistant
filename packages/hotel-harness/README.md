@@ -19,7 +19,9 @@ logic locally and drives ordinary Chrome through the extension, a pass-through. 
 surrounds retrieval: any session signed in to the profile's Chrome state is usable, and no provider member
 is named, remembered or compared. Every live call uses the same policy: the current session first, then at
 most one saved-password attempt on fresh positive signed-out evidence, then one bounded owned-tab human
-fallback when needed. There is no elapsed-time hold, privileged login mode or automatic command retry.
+fallback when needed. There is no separate sign-in or session-check command: agents never check
+sign-in, and the human fallback reaches them only as the command's request that the user sign in in the
+tab it opened. There is no elapsed-time hold, privileged login mode or automatic command retry.
 A disconnected browser or access denial is terminal, not proof that a password is needed.
 
 The Hotels extension runs in the user's existing Chrome profile. It creates and
@@ -34,8 +36,9 @@ identifiers or page captures in ordinary results.
 
 ## Harness provider and command boundaries
 
-`src/providers/provider.ts` defines the provider contract: its account entry and its
-`LayerReader` (`src/layers/reader.ts`: `search`, `open`, `rooms`, `points`);
+`src/providers/provider.ts` defines the provider contract: its `LayerReader`
+(`src/layers/reader.ts`: `search`, `open`, `rooms`, `points`), each read signing in by itself
+through `runWork` (`src/providers/connector-run.ts`);
 `providers/index.ts` resolves IHG, Hilton and Marriott. Each provider owns its
 session proof, page reads and what each level shows (`providers/<source>/layers.ts`).
 Connection installation lives in `connector-install.ts` and explicit browser
@@ -93,8 +96,7 @@ artifacts. `hotel browser setup --profile NAME` is a read-only installation
 diagnostic that also records the neutral settings. Installing and
 updating is the deliberate `npm run hotel-connector -- install|upgrade` command (flags,
 including the signed credential worker, are in the [hotel skill](../../skills/hotel-search/SKILL.md#connector-setup));
-`restore-backup` rolls back. There is one installation per device, and tool runs never pair. A session check
-is a separate operation.
+`restore-backup` rolls back. There is one installation per device, and tool runs never pair.
 One connection, `<profiles-root>/hotels/NAME/.hotel-browser-bridge`, serves the
 Hilton, IHG and Marriott profiles named NAME directly; there are no routes.
 
@@ -144,10 +146,24 @@ Nothing detects or moves an installation from an earlier location; a one-time
 manual relocation is described in [device-local state](../../docs/device-local-state.md).
 Never silently rewrite or choose between conflicting connections.
 
-Use the [hotel skill](../../skills/hotel-search/SKILL.md#accounts-and-sign-in)
-for setup, session checks and credential enrollment commands. Each provider owns
-its session proof and login entry. Saved sessions are tried first, one saved
+Each provider owns its session proof. Saved sessions are tried first, one saved
 credential attempt second, and bounded human interaction third on every live call.
+
+## Owner credential setup
+
+Audience: the device owner setting up saved passwords; agents do not run these, and
+they are not in the agent `--help` text or the skill. Each takes
+`--source ihg|hilton|marriott --profile NAME` and goes through the
+[shared accessor](../credential-accessor/README.md):
+
+- `npm run hotel -- auth status` reports whether a credential is enrolled for that
+  source/profile (`--verify-access` also checks that the accessor may read it);
+- `npm run hotel -- auth enroll` enrolls or replaces it;
+- `npm run hotel -- auth migrate` moves a record still under the previous Keychain
+  name and finishes an incomplete migration.
+
+`npm run setup:credentials` installs the shared Keychain support and signed worker
+first. None of these signs in; the next command does that by itself.
 
 ## Maintained boundaries
 

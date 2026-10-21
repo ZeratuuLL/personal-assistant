@@ -1,6 +1,6 @@
 ---
 name: hotel-search
-description: Browse supported hotels in layers (hotels in an area, chosen hotels' amenities and room types, chosen rooms' rates and fees) and read points balances; connect or recover hotel accounts. Does not book rooms.
+description: Browse supported hotels in layers (hotels in an area, chosen hotels' amenities and room types, chosen rooms' rates and fees) and read points balances. Does not book rooms.
 ---
 
 # Hotels
@@ -123,9 +123,9 @@ yourself; the tool never compares across providers.
 - Never run two commands naming the same provider at once; wait for it to return.
   Different providers may run in parallel, preferably in one command.
 - Open the shortlisted hotels in one `open` with all of them in `--hotels`,
-  not one command per hotel: each command repeats the provider's sign-in checks and
-  adds page loads. It takes about 20 seconds per hotel, so give the command a
-  timeout of several minutes and let it finish.
+  not one command per hotel: each command signs in again and adds page loads. It
+  takes about 20 seconds per hotel, so give the command a timeout of several minutes
+  and let it finish.
 - Read the coverage lines. "Not read" (a hotel, a room, or results beyond what was
   read) differs from "no price shown" (the page showed no price); neither means
   unavailable. IHG and Marriott read only the results their pages render first; the
@@ -182,35 +182,21 @@ the command exits non-zero only when every provider failed.
   read. Continue only with the other providers.
 - `PRICING_UNAVAILABLE` is not proof of no availability. `SITE_CHANGED`,
   `SESSION_UNKNOWN`, `HOTEL_PAGE_TIMEOUT` and `HOTEL_SEARCH_TIMEOUT` mean an
-  unexpected or slow page. None justifies another login, password attempt or mode
-  switch.
+  unexpected or slow page. None justifies a password attempt or mode switch.
 - Sign-in and setup codes: see the next two sections.
 
-## Accounts and sign-in
+## Sign-in
 
-Every command that loads a page owns account access: it reuses the profile's saved
-session, tries saved Keychain credentials at most once on positive signed-out
-evidence, then opens one owned sign-in tab for the user when needed. Keep the
-command running during that human wait. Do not run a separate check before each
-command; anonymous prices never stand in for a failed account proof. A cache hit
-loads nothing and needs no sign-in.
+Every command signs in by itself; there is no separate sign-in step or check. When
+a command reports that the user needs to sign in in the Chrome tab it opened, tell
+the user and wait: keep the command running, and it continues once the sign-in is
+done. Never ask for passwords in chat or pass them as arguments.
 
-- `LOGIN_UNCONFIRMED`: the saved sign-in did not produce a verified session.
-  `VERIFICATION_REQUIRED`: the site asks for verification. Neither means the
-  password was wrong. `SIGNED_OUT`, `LOGIN_TIMEOUT`, `LOGIN_CANCELLED`: no result is
-  claimed.
+- `LOGIN_UNCONFIRMED`, `VERIFICATION_REQUIRED`, `SIGNED_OUT`, `LOGIN_CANCELLED`:
+  that provider's part has no result. Tell the user; repeating the command is their
+  choice, never reissue it automatically.
 - `CREDENTIAL_REJECTED`, `CREDENTIAL_SETUP_REQUIRED`, `CREDENTIAL_LOCKED`,
-  `CREDENTIAL_ACCESS_DENIED`: tell the user the printed step (enroll, unlock
-  Keychain, migrate).
-- Repeating a command after a sign-in failure is the user's choice; never reissue it
-  automatically to get another password attempt.
-- `auth check --source S --profile P` verifies that the Chrome session is signed in;
-  `auth login` uses the same policy. `auth status` reports credential enrollment;
-  `auth enroll` changes it only when the user asks; `auth migrate` moves legacy
-  records. A profile selects saved credentials and a Chrome state, not an account.
-  Never ask for passwords in chat or pass them as arguments.
-
-A login on its own is not a price result.
+  `CREDENTIAL_ACCESS_DENIED`: tell the user the printed step; it is theirs to take.
 
 ## Connector setup
 

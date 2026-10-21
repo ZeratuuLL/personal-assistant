@@ -1,5 +1,5 @@
 // N10a end to end: the real CLI process, the real composed 1.0 worker runtime (R-compose
-// fixture) and synthetic Chrome pages. One search per provider plus `auth check`. The CLI
+// fixture) and synthetic Chrome pages. Points or a search per provider, each signing in itself. The CLI
 // runs with a temporary HOME (state root, sealed-worker manifest); nothing real is touched.
 import {isolatedHome} from '../../browser-extension/test/fixtures/legacy-install/isolated-home.js';
 import assert from 'node:assert/strict';
@@ -101,12 +101,6 @@ function cli(args: string[]): Promise<{code: number | null; stdout: string; stde
     });
 }
 
-for (const [source, profile] of [['hilton', 'personal'], ['ihg', 'personal'], ['marriott', 'personal']] as const)
-    test(`${source}: auth check runs end to end through the CLI and the composed worker`, async () => {
-        const result = await cli(['auth', 'check', '--source', source, '--profile', profile]);
-        assert.equal(result.code, 0, result.stderr);
-        assert.match(result.stdout, new RegExp(`${source === 'ihg' ? 'IHG' : source === 'hilton' ? 'Hilton' : 'Marriott'} profile ${profile}: session verified`));
-    });
 test('hilton: points runs end to end through the CLI and the composed worker', async () => {
     const result = await cli(['points', '--source', 'hilton', '--profile', 'personal', '--json']);
     assert.equal(result.code, 0, result.stderr);
@@ -138,6 +132,6 @@ test('one browser setup serves every provider profile of the same name through t
     }
     for (const source of ['hilton', 'ihg', 'marriott'])
         assert.deepEqual(fs.readdirSync(path.join(profilesRoot, source, 'personal')).filter(name => /route|bridge/.test(name)), [], source);
-    const check = await cli(['auth', 'check', '--source', 'ihg', '--profile', 'personal']);
-    assert.equal(check.code, 0, check.stderr);
+    const points = await cli(['points', '--source', 'ihg', '--profile', 'personal']);
+    assert.equal(points.code, 0, points.stderr);
 });

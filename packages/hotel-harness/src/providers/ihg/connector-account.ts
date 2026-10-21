@@ -12,7 +12,7 @@ import {factOf, identityOf, truncated, type ConnectorOperation as IhgOperation, 
 import {delay, tabCreate, tabNavigate, tabReady} from '../connector-tab.js';
 
 export const ihgHomeURL = 'https://www.ihg.com/hotels/us/en/reservation';
-/** Everything a session proof and explicit login (human wait) need, on their own. */
+/** Everything a session proof and the human sign-in (human wait) need, on their own. */
 export const ihgAccountMethods = ['tab.create', 'tab.navigate', 'tab.state', 'tab.wait', 'tab.close', 'tab.retain', 'tab.adopt', 'sdk.read', 'document.probe', 'document.extract', 'public.click', 'human.wait', 'private.release'] as const satisfies readonly Method[];
 
 type Pending = {state: 'pending'; stage: HotelAccountStage};

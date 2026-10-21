@@ -1,5 +1,5 @@
 import {randomBytes} from 'node:crypto';
-import type {Handle, Params, Results} from '../../../../browser-extension/src/hotel/connector/contract.js';
+import type {Handle, Method, Params, Results} from '../../../../browser-extension/src/hotel/connector/contract.js';
 import {ConnectorError, randomHex} from '../../../../browser-extension/src/hotel/connector/transport/wire.js';
 import {inPage, timedOutReason, type PageGuard, type PageKind} from '../../connector/page-budget.js';
 import {HotelError} from '../../errors.js';
@@ -8,10 +8,12 @@ import type {LayerQuery} from '../../layers/request.js';
 import {commandSignal, runWork, unlessSlow} from '../connector-run.js';
 import type {ConnectorOperation} from '../connector-observation.js';
 import {delay, tabReady} from '../connector-tab.js';
-import {ihgMethods} from './account.js';
-import {IhgAccountDriver, ihgHomeURL} from './connector-account.js';
+import {ihgAccountMethods, IhgAccountDriver, ihgHomeURL} from './connector-account.js';
 import {IhgAnchorStore} from './connector-anchor.js';
 import {consumed, readConfiguration, resultsUrl, roomUrl, selectRootDestination, type IhgStay} from './home.js';
+
+/** The account methods plus what the layered reads use: the home page's destination lookup and the page reads and clicks. */
+export const ihgMethods = [...new Set<Method>([...ihgAccountMethods, 'fetch.read', 'dom.read', 'dom.click', 'dom.scroll'])] as readonly Method[];
 
 /** IHG's layered reads (plan step 3). Live samples (2026-10-21, Miami, 2 adults):
  * - the results page (`ihg.search`) and the rooms page (`ihg.rooms`) render their headers ("46 Hotels
@@ -44,7 +46,7 @@ const content = (selector: string) => selector.split(',').map(part => `${part.tr
 async function live<T>(profile: string, context: LayerContext, work: (op: ConnectorOperation, tab: Tab) => Promise<T>): Promise<T> {
     const {signal, dispose} = commandSignal(context.signal);
     try {
-        return await runWork({source: 'ihg', profile, action: 'search', methods: ihgMethods, driver: directory => new IhgAccountDriver({anchors: new IhgAnchorStore(directory)}), signal, onHumanLogin: context.onHumanLogin, seams: context.connector, invocation: context.invocation},
+        return await runWork({source: 'ihg', profile, methods: ihgMethods, driver: directory => new IhgAccountDriver({anchors: new IhgAnchorStore(directory)}), signal, onHumanLogin: context.onHumanLogin, seams: context.connector, invocation: context.invocation},
             (op, parts) => { const tab = (parts.driver as IhgAccountDriver).lend(); if (!tab) throw new HotelError('SITE_CHANGED', 'ihg-layer-tab'); return work(op, new Tab(tab)); });
     } finally { dispose(); }
 }

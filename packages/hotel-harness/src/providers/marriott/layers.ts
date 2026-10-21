@@ -7,9 +7,8 @@ import {pageSeams, timedOutReason} from '../../connector/page-budget.js';
 import type {LayerQuery} from '../../layers/request.js';
 import {distanceScanPolicies} from '../../distance-core.js';
 import {commandSignal, runWork} from '../connector-run.js';
-import {marriottMethods} from './account.js';
 import {MarriottAccountDriver} from './connector-account.js';
-import {MarriottBrowser, MarriottPacer, marriottTiming, type DocumentHandle, type TabHandle, type TabState} from './connector-browser.js';
+import {marriottAccountMethods, marriottSearchMethods, MarriottBrowser, MarriottPacer, marriottTiming, type DocumentHandle, type TabHandle, type TabState} from './connector-browser.js';
 import {marriottNamedCards, marriottRoomNames, modalLinks, pointsOffer, roomsRendered, roomStay, sessionExpired, totalOf, type V2Slide} from './connector-rooms.js';
 import {rateCancellation, roomMode, showTaxes, switchRoomMode} from './connector-room-modes.js';
 import {randomHex} from '../../../../browser-extension/src/hotel/connector/transport/wire.js';
@@ -17,6 +16,10 @@ import {readMarriottResults, resultsRead, settledRequestedStay} from './connecto
 import {labelMarriottAccountError} from './errors.js';
 import type {MarriottPublicPricePage} from './protocol.js';
 import type {DomCard} from './results-dom.js';
+import type {Method} from '../../../../browser-extension/src/hotel/connector/contract.js';
+
+/** Engine method lists: public search plus the session proof and the human sign-in. */
+export const marriottMethods = [...new Set([...marriottSearchMethods, ...marriottAccountMethods])] as readonly Method[];
 
 /** Marriott's layered reads (plan step 2). Each call is one live provider run: session proof, the
  * paced page work in owned tabs (closed before the final proof), session proof. */
@@ -44,7 +47,7 @@ async function run<T>(profile: string, context: LayerContext, work: (b: Marriott
     const {signal, dispose} = commandSignal(context.signal);
     let driver: MarriottAccountDriver | undefined;
     try {
-        return await runWork({source: 'marriott', profile, action: 'search', methods: marriottMethods, driver: () => driver = new MarriottAccountDriver(context.connector?.marriottTiming), signal, onHumanLogin: context.onHumanLogin, seams: context.connector, invocation: context.invocation}, async op => {
+        return await runWork({source: 'marriott', profile, methods: marriottMethods, driver: () => driver = new MarriottAccountDriver(context.connector?.marriottTiming), signal, onHumanLogin: context.onHumanLogin, seams: context.connector, invocation: context.invocation}, async op => {
             const timing = context.connector?.marriottTiming ?? marriottTiming, b = new MarriottBrowser(op, timing);
             if (timing.pageGapMs) b.pacer = new MarriottPacer(timing.pageGapMs);
             const owned = new Set<TabHandle>();

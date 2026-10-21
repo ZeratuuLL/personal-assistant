@@ -10,8 +10,7 @@ import type {ConnectorOperation} from '../connector-observation.js';
 import {commandSignal, runWork, unlessSlow} from '../connector-run.js';
 import {delay} from '../connector-tab.js';
 import {labelHiltonAccountError} from './account-errors.js';
-import {hiltonMethods} from './account.js';
-import {hiltonHomeURL, HiltonAccountDriver} from './connector-account.js';
+import {hiltonAccountMethods, hiltonHomeURL, HiltonAccountDriver} from './connector-account.js';
 import {releaseResult} from './connector-pricing.js';
 import {hiltonCode, hiltonPayment, hiltonPrepare, hiltonQuote, hiltonRoomRates, publicText, refundable, type HiltonQuote, type HiltonSelection, type HiltonStay} from './rate-reads.js';
 import {hiltonBookingURL, hiltonSearchURL} from './requests.js';
@@ -32,6 +31,8 @@ export interface HiltonHotelRef {code: string; url: string; name: string}
 type Document = Handle & {kind: 'document'};
 type Tab = Handle & {kind: 'tab'};
 type Row = Results<'dom.read'>['rows'][number];
+/** The account driver's methods plus the human sign-in step. */
+export const hiltonMethods = [...hiltonAccountMethods, 'human.wait'] as readonly Method[];
 const methods = [...new Set([...hiltonMethods, 'dom.read', 'dom.click'])] as readonly Method[];
 /** Spacing between this command's page transitions (no bursts). */
 const transitionGapMs = 4000;
@@ -45,7 +46,7 @@ async function run<T>(profile: string, context: LayerContext, work: (op: Connect
     const {signal, dispose} = commandSignal(context.signal);
     let driver: HiltonAccountDriver | undefined;
     try {
-        return await runWork({source: 'hilton', profile, action: 'search', methods, driver: () => driver = new HiltonAccountDriver(), signal, onHumanLogin: context.onHumanLogin, seams: context.connector, invocation: context.invocation},
+        return await runWork({source: 'hilton', profile, methods, driver: () => driver = new HiltonAccountDriver(), signal, onHumanLogin: context.onHumanLogin, seams: context.connector, invocation: context.invocation},
             async op => { const tabs = new Tabs(op); try { return await work(op, tabs); } finally { await tabs.close(); } });
     } catch (error) { throw labelHiltonAccountError(error, driver?.trace); }
     finally { dispose(); }

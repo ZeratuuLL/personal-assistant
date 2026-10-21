@@ -346,9 +346,9 @@ test('A1 (Marriott): a clean signed-out main path on interactive documents that 
             return 'dispatched';
         },
         receipts: {consume: async () => 'submitted'} as never});
-    const {verifyAccount} = await import('../src/providers/connector-run.js');
-    const {marriottMethods} = await import('../src/providers/marriott/account.js');
-    await verifyAccount({source: 'marriott', profile: 'personal', action: 'check', methods: marriottMethods, driver: () => new MarriottAccountDriver({...fastTiming, accountGapMs: 5}), onHumanLogin: () => assert.fail('no human'), onSubmission: () => undefined,
+    const {runSignIn} = await import('./fixtures/sign-in.js');
+    const {marriottMethods} = await import('../src/providers/marriott/layers.js');
+    await runSignIn({source: 'marriott', profile: 'personal', methods: marriottMethods, driver: () => new MarriottAccountDriver({...fastTiming, accountGapMs: 5}), onHumanLogin: () => assert.fail('no human'), onSubmission: () => undefined,
         seams: {sessions: f.sessions, assertWorker: () => undefined, connect: f.siteConnect, marriottTiming: fastTiming, credentials: credentials as never}});
     assert.equal(invokes, 1, 'exactly one saved delivery');
     assert.equal((f.site.calls as {method: string; params: any}[]).some(c => c.method === "tab.wait" && c.params.ready === "complete"), false, "no Chrome complete was requested");
@@ -364,12 +364,12 @@ test('A1 (Hilton): a clean SDK-false main path on documents Chrome never complet
     const local = await hiltonEntry(t, {}), before = await local.attempt();
     let invokes = 0;
     const credentials = async (_op: unknown, _directory: unknown, document: () => Promise<unknown>): Promise<CredentialRecovery> => ({
-        invoke: async () => { invokes++; await document(); signedIn = true; const id = h.tabId(); await h.chrome.api.tabs.update(id, {url: h.home}); return 'dispatched'; },
+        invoke: async () => { invokes++; await document(); signedIn = true; const id = [...h.chrome.tabs.values()].filter(tab => tab.url?.startsWith('https://www.hilton.com/')).at(-1)!.id!; await h.chrome.api.tabs.update(id, {url: h.home}); return 'dispatched'; },
         receipts: {consume: async () => 'submitted'} as never});
-    const {verifyAccount} = await import('../src/providers/connector-run.js');
-    const {hiltonMethods} = await import('../src/providers/hilton/account.js');
+    const {runSignIn} = await import('./fixtures/sign-in.js');
+    const {hiltonMethods} = await import('../src/providers/hilton/layers.js');
     const connect = ownedConnect(async (method, params, options) => (h.op.call as (...args: unknown[]) => Promise<unknown>)(method, params, options)).connect;
-    await verifyAccount({source: 'hilton', profile: 'transport', action: 'check', methods: hiltonMethods, driver: () => new HiltonAccountDriver({pause: ms => sleep(Math.min(ms, 50))}), onHumanLogin: () => assert.fail('no human'),
+    await runSignIn({source: 'hilton', profile: 'transport', methods: hiltonMethods, driver: () => new HiltonAccountDriver({pause: ms => sleep(Math.min(ms, 50))}), onHumanLogin: () => assert.fail('no human'),
         seams: {...local.connector, connect: connect as never, sessions: local.f.sessions, credentials: credentials as never}, signal: new AbortController().signal});
     assert.equal(invokes, 1, 'exactly one saved delivery');
     assert.notDeepEqual(await local.attempt(), before, 'the exact ticket was durably reserved');

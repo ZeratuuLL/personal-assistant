@@ -240,14 +240,14 @@ test('only initial signed-out evidence escalates: a final-proof unauthorized-act
     let proofs = 0, work = 0;
     f.hooks.proof = async (operation, salt) => { if (++proofs === 2) throw new ConnectorError('unauthorized-action'); return f.authenticated(operation, salt); };
     const credentials = async () => assert.fail('terminal: no recovery') as never;
-    await assert.rejects(runWork({source: 'hilton', profile: 'transport', action: 'search', methods: ['human.wait'], driver: () => f.driver, seams: {assertWorker: noGate, sessions: f.sessions, connect: f.connect, credentials}}, async () => ++work),
+    await assert.rejects(runWork({source: 'hilton', profile: 'transport', methods: ['human.wait'], driver: () => f.driver, seams: {assertWorker: noGate, sessions: f.sessions, connect: f.connect, credentials}}, async () => ++work),
         (error: unknown) => error instanceof HotelError && error.code === 'UNEXPECTED_RESPONSE');
     assert.equal(work, 1); assert.equal(f.events.filter(event => event === 'admission').length, 1);
 });
 test('unauthorized-action raised by the original work is terminal too', async t => {
     const f = await localFixture(t, 'hilton');
     let work = 0;
-    await assert.rejects(runWork({source: 'hilton', profile: 'transport', action: 'search', methods: ['human.wait'], driver: () => f.driver, seams: {assertWorker: noGate, sessions: f.sessions, connect: f.connect}}, async () => { work++; throw new ConnectorError('unauthorized-action'); }));
+    await assert.rejects(runWork({source: 'hilton', profile: 'transport', methods: ['human.wait'], driver: () => f.driver, seams: {assertWorker: noGate, sessions: f.sessions, connect: f.connect}}, async () => { work++; throw new ConnectorError('unauthorized-action'); }));
     assert.equal(work, 1); assert.equal(f.events.filter(event => event === 'admission').length, 1);
 });
 
