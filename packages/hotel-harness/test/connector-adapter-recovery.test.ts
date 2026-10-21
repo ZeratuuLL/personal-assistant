@@ -158,13 +158,17 @@ test('IHG open: a hotel page over its step leaves only that hotel not read; the 
     const read = await ihgLayers.open({profile: 'personal', query: synQuery, payments: ['cash'], hotels}, {connector});
     assert.deepEqual(read.map(page => page.status === 'read' ? page.rooms.map(room => room.name) : page.reason), [['King'], 'timed out: a page took over 5 s (HOTEL_PAGE_TIMEOUT)', ['King']]);
 });
-test('IHG rooms: the second room of a hotel timing out keeps the first room\'s rates', async t => {
+/** Two rooms of one hotel; `slow` picks the read of Queen's card that times out: at the page end
+ * ('wait') or at once, a raw connector timeout ('now'). */
+async function ihgTwoRooms(t: import('node:test').TestContext, slow: (selector: string) => 'wait' | 'now' | undefined) {
     shortPages(t, 3000);
     const rooms = ['King', 'Queen'];
     const connector = await ihgSynthetic(t, async (_code, params, options) => {
         const selector = String(params.selector), k = Number(/nth-of-type\((\d)\)/.exec(selector)?.[1] ?? 0);
+        const late = k === 2 ? slow(selector) : undefined;
+        if (late) return late === 'wait' ? runsIntoTimeout(options) : Promise.reject(new ConnectorError('timeout'));
         if (selector.includes('hotelDetailsInfoHotelName')) return {rows: [synRow('Synthetic Alpha')]};
-        if (selector.includes('show-and-hide-price')) return k === 2 ? runsIntoTimeout(options) : {rows: [{...synRow('View prices'), node: {kind: 'node', id: 'expand'}}]};
+        if (selector.includes('show-and-hide-price')) return {rows: [{...synRow('View prices'), node: {kind: 'node', id: 'expand'}}]};
         if (selector.includes(':is([data-testid="rateCard"], ')) return {rows: [synRow('Best Flexible 300 USD', 'rateCard'), synRow('Best Flexible', 'rateNameOrPolicy'), synRow('300 USD', 'priceSID')]};
         if (selector.includes('[data-testid="rateCard"]')) return {rows: [synRow('card')]};
         if (k) return {rows: [synRow(rooms[k - 1]!, 'roomNameTestId')]};
@@ -173,7 +177,9 @@ test('IHG rooms: the second room of a hotel timing out keeps the first room\'s r
     const hotel = {status: 'read', hotel: 'Synthetic Alpha', amenities: [], information: {text: ''}, rooms: [], ref: synHotel('SYNAA', 'Synthetic Alpha').ref} as never;
     const read = await ihgLayers.rooms({profile: 'personal', query: synQuery, payments: ['cash'], rooms: rooms.map(name => ({hotel, room: {name}, verify: []}))}, {connector});
     assert.deepEqual(read.map(page => page.status === 'read' ? page.rates.map(rate => rate.label) : page), [['Best Flexible'], {status: 'not read', reason: 'timed out: a page took over 3 s (HOTEL_PAGE_TIMEOUT)', timedOut: true}]);
-});
+}
+test('IHG rooms: the second room of a hotel timing out keeps the first room\'s rates', t => ihgTwoRooms(t, selector => selector.includes('show-and-hide-price') ? 'wait' : undefined));
+test('IHG rooms: a raw connector timeout finding the second room\'s card times out only that room', t => ihgTwoRooms(t, selector => selector.includes('roomNameTestId') ? 'now' : undefined));
 
 // ---- Marriott -------------------------------------------------------------------------------------
 const jw: Hotel = {name: 'JW Marriott Miami', code: 'MIAJW', amount: 401, miles: 1.5};

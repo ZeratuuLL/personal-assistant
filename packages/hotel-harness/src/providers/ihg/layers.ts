@@ -63,9 +63,17 @@ class Tab {
         return document;
     }
 }
-/** One page step inside the shared 20 s guard; it completes on return. */
+/** One page step inside the shared page guard; it completes on return. A connector call timing out
+ * inside it while the operation is live is this page's timeout (HOTEL_PAGE_TIMEOUT). */
 const page = <T>(op: ConnectorOperation, kind: PageKind, work: (op: ConnectorOperation, guard: PageGuard) => Promise<T>) =>
-    inPage({kind, provider: 'ihg', operationEnd: op.deadline}, async guard => { const value = await work(guard.bind(op), guard); guard.complete(); return value; });
+    inPage({kind, provider: 'ihg', operationEnd: op.deadline}, async guard => {
+        try { const value = await work(guard.bind(op), guard); guard.complete(); return value; }
+        catch (error) {
+            let live = false;
+            try { live = op.remaining() > 0; } catch { /* stopped */ }
+            throw error instanceof ConnectorError && error.code === 'timeout' && live ? new HotelError('HOTEL_PAGE_TIMEOUT', `page-${kind}-${guard.phase()}-timeout`) : error;
+        }
+    });
 const read = (op: ConnectorOperation, document: DocumentHandle, selector: string, text = 600) =>
     op.call('dom.read', {document, selector, fields: ['text'], limit: 200, maxTextPerRow: text}).then(r => r.rows);
 const clean = (row: Row) => (row.text ?? '').replace(/\s+/g, ' ').trim();
@@ -322,9 +330,10 @@ async function rooms(input: Parameters<LayerReader['rooms']>[0], context: LayerC
             // A verify builds on the saved listing: its room's card is opened only for a cash rate's dialog.
             if (pair.listed && !pair.verify.some(cashRate)) continue;
             if (stopped) { late.add(i); continue; }
-            const scope = listed.some(room => room.name === pair.room.name) ? await card(pair.room.name) : undefined;
-            if (!scope) continue;
+            // The pair's card is found inside its own page step, so a timeout there is this pair's alone.
             const read = await unlessSlow(op, () => page(op, 'pricing', async (op, guard) => {
+                const scope = listed.some(room => room.name === pair.room.name) ? await card(pair.room.name) : undefined;
+                if (!scope) { guard.usable(); return undefined; }
                 const expand = (await rows(`${scope} [data-testid="show-and-hide-price"] button`, 1))[0]?.node;
                 if (!expand) throw new HotelError('SITE_CHANGED', 'ihg-layer-view-prices');
                 await op.call('dom.click', {document, node: expand, actionId: randomHex()});
@@ -348,7 +357,7 @@ async function rooms(input: Parameters<LayerReader['rooms']>[0], context: LayerC
                 guard.usable();
                 return {rates, verified};
             }));
-            if ('status' in read) { stopped = true; late.add(i); } else cash.set(i, read);
+            if (read && 'status' in read) { stopped = true; late.add(i); } else if (read) cash.set(i, read);
         }
         const points = new Map<number, Rate[]>(), fresh = indexes.filter(i => !input.rooms[i]!.listed);
         let noReward: string | undefined;
