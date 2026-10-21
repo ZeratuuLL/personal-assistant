@@ -182,7 +182,7 @@ function accountContext(value: unknown): boolean {
     const object = value as Shape;
     if (authPage(object.page)) return true;
     for (const [key, item] of Object.entries(object)) {
-        if (contextNames.has(key) && typeof item === 'string' && (item === 'hilton.home' || contextPart(item, accountPart))) return true;
+        if (contextNames.has(key) && typeof item === 'string' && (item === 'hilton.home' || item === 'ihg.home' || contextPart(item, accountPart))) return true;
         if (key === 'href' && typeof item === 'string' && /\/(?:my-account|myaccount|sign-in\.mi)(?:[/?#]|$)/i.test(item)) return true;
         if (['document', 'node', 'root', 'tab', 'observer'].includes(key) && isHandle(item) && run?.privateHandles.has(handleKey(item))) return true;
         if (key === 'selectors' && Array.isArray(item) && item.some(selector => typeof selector === 'string' && passwordSelector.test(selector))) return true;

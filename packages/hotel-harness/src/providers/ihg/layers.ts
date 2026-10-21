@@ -3,13 +3,13 @@ import type {Handle, Method, Results} from '../../../../browser-extension/src/ho
 import {ConnectorError, randomHex} from '../../../../browser-extension/src/hotel/connector/transport/wire.js';
 import {inPage, type PageGuard, type PageKind} from '../../connector/page-budget.js';
 import {HotelError} from '../../errors.js';
-import type {HotelPageRead, LayerContext, LayerReader, Rate, RoomPageRead, RoomType, SearchHotel, SearchPage} from '../../layers/reader.js';
+import type {HotelPageRead, LayerContext, LayerReader, PointsBalance, Rate, RoomPageRead, RoomType, SearchHotel, SearchPage} from '../../layers/reader.js';
 import type {LayerQuery} from '../../layers/request.js';
 import {commandSignal, runWork} from '../connector-run.js';
 import type {ConnectorOperation} from '../connector-observation.js';
 import {delay, tabReady} from '../connector-tab.js';
 import {ihgCapabilities} from './account.js';
-import {ihgAccountMethods, IhgAccountDriver} from './connector-account.js';
+import {ihgAccountMethods, IhgAccountDriver, ihgHomeURL} from './connector-account.js';
 import {IhgAnchorStore} from './connector-anchor.js';
 import {consumed, readConfiguration, resultsUrl, roomUrl, selectRootDestination} from './connector-catalog.js';
 
@@ -46,7 +46,7 @@ async function live<T>(profile: string, context: LayerContext, work: (op: Connec
 class Tab {
     private last = 0;
     constructor(readonly handle: TabHandle) {}
-    async open(op: ConnectorOperation, href: string, route?: 'ihg.public-root' | 'ihg.search' | 'ihg.rooms'): Promise<DocumentHandle> {
+    async open(op: ConnectorOperation, href: string, route?: 'ihg.public-root' | 'ihg.search' | 'ihg.rooms' | 'ihg.home'): Promise<DocumentHandle> {
         const wait = this.last + transitionGapMs - Date.now();
         if (this.last && wait > 0) await delay(wait, op.signal);
         this.last = Date.now();
@@ -331,4 +331,18 @@ async function rooms(input: Parameters<LayerReader['rooms']>[0], context: LayerC
     return out;
 }
 
-export const ihgLayers: Partial<LayerReader> = {search, open, rooms};
+/** The points balance from the signed-in header of the account home (`ihg.home`): "… · 189,143 pts".
+ * Only the number is kept; `ihg.home` reads are value-free under --debug. */
+export const ihgBalance = (texts: string[]) => texts.map(text => /(?:^|·\s*)([\d,]+)\s*pts\b/.exec(text)?.[1]).find(Boolean);
+async function points(input: {profile: string}, context: LayerContext): Promise<PointsBalance> {
+    const balance = await live(input.profile, context, (op, tab) => page(op, 'search', async (op, guard) => {
+        const document = await tab.open(op, ihgHomeURL, 'ihg.home');
+        let found: string | undefined;
+        await until(op, guard, async () => !!(found = ihgBalance((await read(op, document, 'header a, header span', 160)).map(clean))));
+        guard.usable();
+        return found!;
+    }));
+    return {program: 'IHG One Rewards', balance: `${balance} points`};
+}
+
+export const ihgLayers: LayerReader = {search, open, rooms, points};

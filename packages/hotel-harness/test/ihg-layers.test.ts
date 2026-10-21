@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ihgCard,ihgCashRates,ihgHotelInfo,ihgPointsRates,ihgRateDetails,ihgRoomIndex } from '../src/providers/ihg/layers.js';
+import { ihgBalance,ihgCard,ihgCashRates,ihgHotelInfo,ihgPointsRates,ihgRateDetails,ihgRoomIndex } from '../src/providers/ihg/layers.js';
 
 const rows=(...texts:string[])=>texts.map(text=>({text}));
 
@@ -48,4 +48,9 @@ test('rate details: the stay price parts, complete only when they add up',()=>{
  const price='PRICE FOR 1 ROOM, 3 NIGHTS Room subtotal Display rates for each night 970.97 USD Additional charges 120.00 USD Taxes 141.83 USD Estimated Total Price 1,232.80 USD';
  assert.equal(ihgRateDetails('Early Saver Member Exclusive',price,['1 Night Non Refundable Deposit Required']),'Early Saver Member Exclusive: price for 1 room, 3 nights: room subtotal 970.97 USD, additional charges 120.00 USD, taxes 141.83 USD, estimated total 1,232.80 USD (complete total verified). 1 Night Non Refundable Deposit Required.');
  assert.match(ihgRateDetails('X',price.replace('1,232.80','1,240.00'),[]),/stay amount verified; additional fees unverified/);
+});
+
+test('the points balance is the number before "pts" in the signed-in header, never the name',()=>{
+ assert.equal(ihgBalance(['My stays','Sign out','Member · 189,143 pts','Destinations']),'189,143');
+ assert.equal(ihgBalance(['Sign In']),undefined);
 });
