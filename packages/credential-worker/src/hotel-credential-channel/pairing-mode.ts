@@ -2,10 +2,10 @@ import readline from 'node:readline';
 import {beginPairing, finishPairing, pairingSignature, type PairingSession} from '../../../browser-extension/src/hotel/connector/credentials/bootstrap.js';
 import {identitySchema} from '../../../browser-extension/src/hotel/connector/credentials/crypto.js';
 import * as s from '../../../browser-extension/src/hotel/connector/schema.js';
-import {fileIdentityStore, workerIdentityDirectory} from './store.js';
+import {fileIdentityStore, forgetWorkerIdentity, workerIdentityDirectory} from './store.js';
 const authorization = s.object({mode: s.literal('trusted-deliberate-installation'), installationId: s.installationId});
 const offer = s.object({mode: s.literal('credential-free-pairing'), version: s.literal(1), bootstrapId: s.id, endpoint: identitySchema, challenge: s.digest, expiresAt: s.timestamp});
-const start = s.object({action: s.literal('begin'), authorization, bootstrapId: s.id});
+const start = s.object({action: s.literal('begin'), installation: s.enumeration(['first-install', 'upgrade']), authorization, bootstrapId: s.id});
 const peer = s.object({action: s.literal('sign'), offer});
 const finish = s.object({action: s.literal('finish'), connectorSignature: s.text(128, 128, /^[a-f0-9]+$/), workerSignature: s.text(128, 128, /^[a-f0-9]+$/), replacePin: s.boolean});
 /** Invoked directly by the trusted deliberate installer against the verified
@@ -17,7 +17,7 @@ export async function runHotelPairingMode(): Promise<void> {
     process.stdin.on('data', cap);
     const lines = readline.createInterface({input: process.stdin, crlfDelay: Infinity});
     const timer = setTimeout(() => { lines.close(); process.stdin.destroy(); }, 60000);
-    const store = fileIdentityStore(workerIdentityDirectory());
+    const directory = workerIdentityDirectory(), store = fileIdentityStore(directory);
     let session: PairingSession | undefined, other: s.Infer<typeof offer> | undefined, auth: s.Infer<typeof authorization> | undefined;
     try {
         for await (const line of lines) {
@@ -25,6 +25,8 @@ export async function runHotelPairingMode(): Promise<void> {
             const value: unknown = JSON.parse(line);
             if (!session && start.check(value)) {
                 auth = value.authorization;
+                // A fresh install has a new installation ID, so the previous worker pairing is obsolete.
+                if (value.installation === 'first-install') forgetWorkerIdentity(directory);
                 session = await beginPairing(store, 'signed-worker', auth, value.bootstrapId);
                 process.stdout.write(JSON.stringify(session.offer) + '\n');
             } else if (session && !other && peer.check(value)) {

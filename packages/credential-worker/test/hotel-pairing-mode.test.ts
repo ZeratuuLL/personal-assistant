@@ -64,7 +64,7 @@ test('G3 signed-worker pairing mode is credential-free and absent from ordinary 
     const send = (value: unknown) => child.stdin.write(JSON.stringify(value) + '\n');
     const connector = identityStore(), authorization = {mode: 'trusted-deliberate-installation' as const, installationId: randomHex(32)}, bootstrapId = randomHex();
     const local = await beginPairing(connector, 'connector', authorization, bootstrapId);
-    send({action: 'begin', authorization, bootstrapId}); const offer = await read() as PairingOffer;
+    send({action: 'begin', installation: 'first-install', authorization, bootstrapId}); const offer = await read() as PairingOffer;
     assert.equal(offer.endpoint.role, 'signed-worker'); assert.ok(!JSON.stringify(offer).includes('PrivateKey'));
     send({action: 'sign', offer: local.offer}); const {signature: workerSignature} = await read();
     const connectorSignature = await pairingSignature(local, offer);
@@ -80,7 +80,7 @@ test('G3 signed-worker pairing mode is credential-free and absent from ordinary 
         assert.equal(fs.readFileSync(path.join(directory, 'pin.json'), 'utf8'), before);
     }
     const invalid = start(['--hotel-pairing']); let output = ''; invalid.stdout.on('data', part => {output += part;});
-    invalid.stdin.end(JSON.stringify({action: 'begin', authorization, bootstrapId: randomHex(), credential: {username: 'sentinel-user', password: 'sentinel-password'}}) + '\n');
+    invalid.stdin.end(JSON.stringify({action: 'begin', installation: 'first-install', authorization, bootstrapId: randomHex(), credential: {username: 'sentinel-user', password: 'sentinel-password'}}) + '\n');
     await once(invalid, 'exit'); assert.equal(output, 'failed\n'); assert.equal(fs.readFileSync(path.join(directory, 'pin.json'), 'utf8'), before);
     assertBrowserUntouched();
 });
@@ -101,7 +101,7 @@ test('Ruling 6 pairing mode refuses 32-hex, uppercase and padded installation ID
     for (const installationId of [id.slice(0, 32), id.toUpperCase(), id + '0', id.slice(1), 7]) {
         const child = start(['--hotel-pairing']);
         let output = ''; child.stdout!.on('data', part => {output += part;});
-        child.stdin!.end(JSON.stringify({action: 'begin', authorization: {mode: 'trusted-deliberate-installation', installationId}, bootstrapId: randomHex()}) + '\n');
+        child.stdin!.end(JSON.stringify({action: 'begin', installation: 'first-install', authorization: {mode: 'trusted-deliberate-installation', installationId}, bootstrapId: randomHex()}) + '\n');
         await once(child, 'exit');
         assert.equal(output, 'failed\n'); assert.deepEqual(fs.readdirSync(directory), []);
         assertBrowserUntouched();

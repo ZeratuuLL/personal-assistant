@@ -45,6 +45,11 @@ export function fileIdentityStore(directory: string): IdentityStore {
     return {readIdentity: async () => readJson(directory, 'identity.json'), readPin: async () => readJson(directory, 'pin.json'),
         writeIdentity: async value => atomicJson(directory, 'identity.json', value, true), writePin: async value => atomicJson(directory, 'pin.json', value)};
 }
+export function forgetWorkerIdentity(directory: string): void {
+    privateDirectory(directory);
+    for (const name of ['pin.json', 'identity.json']) fs.rmSync(path.join(directory, name), {force: true});
+    syncDirectory(directory);
+}
 async function readWorkerPin(directory: string): Promise<EndpointPin> {
     const pin = readJson(directory, 'pin.json');
     if (pin === undefined) throw new ConnectorError('pairing-required');

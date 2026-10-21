@@ -148,7 +148,7 @@ async function pairWithSignedWorker(exchange: IngressExchange, options: PairingW
             pending = {resolve, final};
             child!.stdin.write(JSON.stringify(body) + '\n');
         }));
-        const worker = await request({action: 'begin', authorization: {mode: 'trusted-deliberate-installation', installationId: connector.endpoint.installationId}, bootstrapId: connector.bootstrapId});
+        const worker = await request({action: 'begin', installation: options.installation, authorization: {mode: 'trusted-deliberate-installation', installationId: connector.endpoint.installationId}, bootstrapId: connector.bootstrapId});
         if (!pairingOfferSchema.check(worker)) throw new PairingWorkerError('worker-protocol');
         if (worker.endpoint.role !== 'signed-worker' || worker.endpoint.installationId !== connector.endpoint.installationId ||
             worker.bootstrapId !== connector.bootstrapId || !await guarded(() => validIdentity(worker.endpoint)) || worker.expiresAt <= Date.now()) throw new PairingWorkerError('identity-mismatch');

@@ -7,12 +7,14 @@ import {spawn} from 'node:child_process';
 import {once} from 'node:events';
 import {createInterface} from 'node:readline';
 import {driverFixture, modeOf, target} from './fixtures/connector-pairing-driver.js';
+import {memoryIdentityStore} from './fixtures/connector-pairing-ingress.js';
 import {installationCapabilityFile, installationListenerFile} from '../src/hotel/connector/credentials/installation-constants.js';
 import {installationStorageKey} from '../src/hotel/installation.js';
 import {consumedStorageKey} from '../src/hotel/connector/credentials/installation-ingress.js';
 import {readTransition} from '../src/hotel/connector/release/transition.js';
 import {fileIdentityStore} from '../../credential-worker/src/hotel-credential-channel/store.js';
 import {digest, generateIdentity, loadPinned} from '../src/hotel/connector/credentials/crypto.js';
+import {beginPairing, finishPairing, pairingSignature} from '../src/hotel/connector/credentials/bootstrap.js';
 import {openPairingIngress} from '../src/hotel/connector/release/pairing-ingress.js';
 import {workerLaunch} from '../src/hotel/connector/release/pairing-worker.js';
 import {randomHex} from '../src/hotel/connector/transport/wire.js';
@@ -25,6 +27,37 @@ function assertClean(f: Awaited<ReturnType<typeof driverFixture>>, published = f
 }
 const corruptOutput = (expression: string) => `const originalWrite = process.stdout.write.bind(process.stdout); let replies = 0;
 process.stdout.write = function(chunk, ...args) { replies++; ${expression}; return originalWrite(chunk, ...args); };`;
+
+async function seedWorkerPairing(directory: string, installationId: string) {
+    const connector = memoryIdentityStore(), worker = fileIdentityStore(directory);
+    const authorization = {mode: 'trusted-deliberate-installation' as const, installationId}, bootstrapId = randomHex();
+    const c = await beginPairing(connector, 'connector', authorization, bootstrapId);
+    const w = await beginPairing(worker, 'signed-worker', authorization, bootstrapId);
+    const connectorSignature = await pairingSignature(c, w.offer), workerSignature = await pairingSignature(w, c.offer);
+    await finishPairing(worker, w, c.offer, connectorSignature, workerSignature, authorization);
+    await finishPairing(connector, c, w.offer, connectorSignature, workerSignature, authorization);
+    return loadPinned(worker, 'signed-worker');
+}
+
+test('fresh install replaces a prior installation worker identity and pin without backups', testOptions, async t => {
+    const f = await driverFixture(t), installationA = 'a'.repeat(64);
+    const previous = await seedWorkerPairing(f.workerDirectory, installationA);
+    const identityBefore = fs.readFileSync(path.join(f.workerDirectory, 'identity.json'));
+    const pinBefore = fs.readFileSync(path.join(f.workerDirectory, 'pin.json'));
+    const discovery = await f.run();
+    assert.notEqual(discovery.installationId, installationA);
+    const current = await loadPinned(fileIdentityStore(f.workerDirectory), 'signed-worker');
+    assert.equal(current.local.identity.installationId, discovery.installationId);
+    assert.equal(current.pin.peer.installationId, discovery.installationId);
+    assert.notEqual(current.local.identity.keyId, previous.local.identity.keyId);
+    assert.notDeepEqual(fs.readFileSync(path.join(f.workerDirectory, 'identity.json')), identityBefore);
+    assert.notDeepEqual(fs.readFileSync(path.join(f.workerDirectory, 'pin.json')), pinBefore);
+    assert.deepEqual(fs.readdirSync(f.workerDirectory).sort(), ['identity.json', 'pin.json']);
+    assert.equal(modeOf(f.workerDirectory), 0o700);
+    assert.equal(modeOf(path.join(f.workerDirectory, 'identity.json')), 0o600);
+    assert.equal(modeOf(path.join(f.workerDirectory, 'pin.json')), 0o600);
+    assertClean(f, true);
+});
 
 test('first-install and upgrade pair through real ingress/worker before publication, preserve identity, and keep all waits unlocked', testOptions, async t => {
     const f = await driverFixture(t);
@@ -227,7 +260,7 @@ test('re-pair converges retained worker-first pins from a failed earlier re-pair
             child!.stdin!.write(JSON.stringify(value) + '\n');
             const line = await lines.next(); assert.equal(line.done, false); return JSON.parse(line.value!);
         };
-        const worker = await request({action: 'begin', authorization: {mode: 'trusted-deliberate-installation', installationId: first.installationId}, bootstrapId: connector.bootstrapId});
+        const worker = await request({action: 'begin', installation: 'upgrade', authorization: {mode: 'trusted-deliberate-installation', installationId: first.installationId}, bootstrapId: connector.bootstrapId});
         const signed = await request({action: 'sign', offer: connector}), connectorSignature = await exchange.sign(worker);
         await request({action: 'finish', connectorSignature, workerSignature: signed.signature, replacePin: true});
         await closure;
@@ -269,16 +302,15 @@ test('absolute expiry after asynchronous worker bundle verification refuses even
     assert.equal(fs.existsSync(f.invocations), false); assertClean(f);
 });
 
-test('partial worker pin write refuses before connector pin or discovery publication', testOptions, async t => {
+test('first install removes a stale worker pin link without touching its target', testOptions, async t => {
     const f = await driverFixture(t);
     const protectedTarget = path.join(f.home, 'foreign-pin');
     fs.writeFileSync(protectedTarget, 'unchanged', {mode: 0o600});
     fs.symlinkSync(protectedTarget, path.join(f.workerDirectory, 'pin.json'));
-    await assert.rejects(f.run(), error => {
-        assert.ok(['worker-protocol', 'worker-exited'].includes((error as {code: string}).code)); return true;
-    });
+    await f.run();
     assert.equal(fs.readFileSync(protectedTarget, 'utf8'), 'unchanged');
-    assert.equal(f.connector.pin, undefined); assertClean(f);
+    assert.equal(fs.lstatSync(path.join(f.workerDirectory, 'pin.json')).isSymbolicLink(), false);
+    assertClean(f, true);
 });
 
 test('a signed worker dying after its acceptance is partial state, never permission to publish', testOptions, async t => {
