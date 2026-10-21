@@ -15,7 +15,7 @@ import {hiltonMethods} from './account.js';
 import {hiltonHomeURL, HiltonAccountDriver} from './connector-account.js';
 import {releaseResult} from './connector-pricing.js';
 import {hiltonCode, hiltonPayment, hiltonPrepare, hiltonQuote, hiltonRoomRates, publicText, refundable, retailProvenance, type HiltonQuote, type HiltonSelection, type HiltonStay} from './rate-reads.js';
-import {hiltonBookingURL} from './requests.js';
+import {hiltonBookingURL, hiltonSearchURL} from './requests.js';
 
 /** Hilton's layered reads (plan step 4). Live samples H-2/H-3/HA (2026-10-21):
  * - a hotel's own page (`/en/hotels/<slug>/`, unregistered: any-page channel) shows the address as a
@@ -85,7 +85,6 @@ async function until(op: ConnectorOperation, guard: PageGuard, ready: () => Prom
     while (!await ready()) await guard.pause(pollMs, delay, op.signal);
 }
 const stayOf = (code: string, query: LayerQuery): HiltonStay => ({code, checkIn: query.checkIn, checkOut: query.checkOut, adults: query.adults, currency: query.currency});
-const bookingURL = (stay: HiltonStay) => hiltonBookingURL(stay.code, {checkIn: stay.checkIn, checkOut: stay.checkOut, occupancy: [{adults: stay.adults, childAges: []}], currency: stay.currency} as never);
 const longDate = (date: string) => new Date(date + 'T12:00:00Z').toLocaleDateString('en-US', {weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC'});
 
 interface RoomCard {name: string; code: string; features: string[]}
@@ -94,7 +93,7 @@ interface RoomsPage {cards: RoomCard[]; perNight: boolean}
  * (year included) and the adults before anything is kept; the currency is the rates reads' own echo. */
 async function roomsPage(op: ConnectorOperation, tabs: Tabs, stay: HiltonStay, hotel: string): Promise<{document: Document; page: RoomsPage}> {
     return page(op, 'rooms', async (op, guard) => {
-        const document = await tabs.open(op, bookingURL(stay), 'hilton.rooms');
+        const document = await tabs.open(op, hiltonBookingURL(stay), 'hilton.rooms');
         const count = (selector: string) => op.call('dom.read', {document, selector, fields: ['count']}).then(r => r.total);
         await until(op, guard, async () => await count('[data-testid="search-summary"]') > 0 && (await count('[data-testid="roomTypeLink"]') > 0 || await count('[data-testid="noOfRoomsFoundText"]') > 0));
         const summary = visible(await read(op, document, '[data-testid="search-summary"], [data-testid="hotelName"], [data-testid="noOfRoomsFoundText"]', {attributes: ['data-testid'], text: 400}));
@@ -119,12 +118,6 @@ async function roomsPage(op: ConnectorOperation, tabs: Tabs, stay: HiltonStay, h
     });
 }
 
-/** The dated results page (route `hilton.search` with Hilton's own stay keys, extension b125…). */
-export function hiltonSearchURL(query: LayerQuery): string {
-    const url = new URL('https://www.hilton.com/en/search/');
-    for (const [key, value] of Object.entries({query: query.destination, arrivalDate: query.checkIn, departureDate: query.checkOut, flexibleDates: 'false', numRooms: '1', numAdults: String(query.adults), numChildren: '0'})) url.searchParams.set(key, value);
-    return url.href.replace(/\+/g, '%20');
-}
 const shortDate = (date: string) => new Date(date + 'T12:00:00Z').toLocaleDateString('en-US', {year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC'});
 /** One results card, as the live page shows it (2026-10-21): name, hotel link, distance marker and
  * the price block ("$151 Includes fees Yotel Launch Discount View Rates", "From $153 …"), or no

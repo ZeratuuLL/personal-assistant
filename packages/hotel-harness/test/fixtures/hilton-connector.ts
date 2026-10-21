@@ -82,6 +82,8 @@ export function configure(f: Pick<Fixture, 'win' | 'dom'>, href: string, s: Scen
         const member_ = s.signedIn === false ? undefined : member;
         if (route === 'hilton.home' && !s.native) {
             if (member_) win.eval(`window.authClient={getIsLoggedIn:()=>true,guestInfoPromise:Promise.resolve({guest:{hhonors:{hhonorsNumber:'${member_}'}}})}`);
+            // The signed-in header's labelled balance (live 2026-10-21).
+            if (member_) f.dom.window.document.body.innerHTML += '<header><div data-testid="popup-content"><p>1,000 Points total</p></div></header>';
             else { win.eval('window.authClient={getIsLoggedIn:()=>false}'); f.dom.window.document.body.innerHTML += '<input type="password" aria-label="Password">'; }
         }
     }
