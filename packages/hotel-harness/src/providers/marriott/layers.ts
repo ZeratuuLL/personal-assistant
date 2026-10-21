@@ -321,6 +321,10 @@ async function readHotelRooms(b: MarriottBrowser, tabs: Tabs, pairs: Pair[], que
                 for (const {pair, rate, ref: rateRef} of wanted) {
                     if (Date.now() + 3000 > b.stepEnd) { late.add(mode); break; }
                     const slides = read.cards.get(normalName(pair.room.name))?.slides, slide = slides && listedSlide(slides, rateRef);
+                    // A card not read is no evidence of absence: a late read leaves the rate timed out,
+                    // a card that did not open leaves it unread.
+                    if (!slides && read.late) continue;
+                    if (!slides && read.listed.some(value => normalName(value) === normalName(pair.room.name))) { verified.set(rate, {text: 'Rate Details not read: the room card did not open its rates.', done: false}); continue; }
                     const index = slide ? positions.get(normalName(pair.room.name) + '\n' + slide.text) : undefined;
                     if (index === undefined) { verified.set(rate, {text: 'Rate Details: this rate is no longer listed on the room page.', done: true}); continue; }
                     const detail = await rateCancellation(b, document, index, Math.min(b.stepEnd - 1000, Date.now() + 6000));

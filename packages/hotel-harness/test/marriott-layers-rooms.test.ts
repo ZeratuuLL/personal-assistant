@@ -70,7 +70,7 @@ const pointsCard = (name: string, open: boolean, observed: boolean | 'cash-only'
 interface ModeSite {points: boolean; taxClicks: number; dialogs: number; updates: number; dialogRooms: string[]}
 /** `slides`: the cash card's rates; `observedPoints`: the live points slides; `wrap`: live page chrome — a page-wide
  * wrapper whose class contains "modal" and the "Room selected!" flyout (role=dialog), both open all the time. */
-const modeSite = (o: {taxes?: 'react' | 'inert'; points?: boolean; slides?: Slide[]; observedPoints?: boolean | 'cash-only'; wrap?: boolean; noPointsBox?: boolean} = {}) => {
+const modeSite = (o: {taxes?: 'react' | 'inert'; points?: boolean; slides?: Slide[]; observedPoints?: boolean | 'cash-only'; wrap?: boolean; noPointsBox?: boolean; unsettled?: boolean} = {}) => {
     const state: ModeSite = {points: o.points ?? false, taxClicks: 0, dialogs: 0, updates: 0, dialogRooms: []};
     const router = site([jw], href => href.includes('/search/availabilityCalendar.mi') ? {redirect: bareRooms}
         : href === bareRooms ? {html: o.noPointsBox ? v2Page().replace(/<input id="b6733e53"[^>]*>/, '') : state.points ? v2Page().replace('role="checkbox">', 'role="checkbox" checked>').replace(/<section data-testid="ratelist">.*<\/section>/, `<section data-testid="ratelist">${v2Rooms.map(room => pointsCard(room.name, false)).join('')}</section>`) : v2Page(), setup: (page: Page, s) => {
@@ -81,7 +81,13 @@ const modeSite = (o: {taxes?: 'react' | 'inert'; points?: boolean; slides?: Slid
             doc.addEventListener('click', event => {
                 const target = event.target as HTMLElement, cards = [...doc.querySelectorAll('[data-testid="RateCardV2"]')];
                 const rateButton = target.closest('[data-testid="rate-button"]'), modal = target.closest('[data-testid="rate-modal"]');
-                if (rateButton) { const card = rateButton.closest('[data-testid="RateCardV2"]')!; setTimeout(() => render(card, cards.indexOf(card), true), 30); }
+                if (rateButton) {
+                    const card = rateButton.closest('[data-testid="RateCardV2"]')!;
+                    setTimeout(() => render(card, cards.indexOf(card), true), 30);
+                    // `unsettled`: the expanded card's rates keep changing, so no two reads agree.
+                    let tick = 0;
+                    if (o.unsettled) page.win.setInterval(() => { const price = doc.querySelector('li.rate__slide .price'); if (price) price.textContent = `${200 + ++tick}USD Avg / Night`; }, 5);
+                }
                 else if (modal) {
                     const title = modal.closest('li')!.querySelector('h4')!.textContent!;
                     state.dialogs++; state.dialogRooms.push(modal.closest('[data-testid="RateCardV2"]')!.querySelector('h3')!.textContent!);
@@ -247,4 +253,26 @@ test('search: the results readiness wait follows the page timeout; past it the s
     await assert.rejects(search(), (error: any) => error.code === 'HOTEL_PAGE_TIMEOUT' && error.step === 'marriott-public-timeout');
     pageSeams.stepMs = 9000;
     assert.deepEqual((await search()).hotels.map(hotel => hotel.name), [jw.name]);
+});
+
+test('rooms verify: a saved rate after a timed-out card read stays timed out and incomplete, never "no longer listed"', async t => {
+    const {router, state} = modeSite({taxes: 'react'});
+    let reads = 0;
+    const [page] = await rooms(t, router, [room0], ['cash'], [flexibleOf()], timeoutOnce((method, params) => method === 'dom.read' && String(params.selector).includes('li.rate__slide') && ++reads === 1));
+    assert.equal(state.dialogs, 0);
+    const shown = read(page);
+    assert.deepEqual([shown.verified, shown.complete, shown.timedOut], [[`Rate Details not read: ${timedOutReason()}.`], false, true]);
+    const f = layerFixture(t);
+    await f.search();await f.open(['Alpha']);
+    f.pages.rooms = () => [page!];
+    assert.match(renderLayer('rooms', await f.rooms([{hotel: 'Alpha', room: 'King'}])), /Retry: .* --page-timeout /);
+    assert.equal((await f.rooms([{hotel: 'Alpha', room: 'King'}]))[0]!.parts[0]!.cached, false);
+});
+test('rooms: an expanded card that cannot settle before the page step ends is timed out', async t => {
+    // A 5.5 s page step: room for the View Rates click (4 s), but the 5 s settle allowance is cut by the step's end.
+    shortPages(t, 5500);
+    const {router} = modeSite({taxes: 'inert', unsettled: true});
+    const [page] = await rooms(t, router, [room0]);
+    assert.equal(page!.status, 'not read');
+    assert.deepEqual(page!.status === 'not read' && [page!.timedOut, page!.reason.includes(`cash not read: ${timedOutReason()}`)], [true, true]);
 });

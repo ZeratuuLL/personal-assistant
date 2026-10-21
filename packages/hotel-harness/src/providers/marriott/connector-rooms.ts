@@ -219,7 +219,10 @@ export async function marriottRoomNames(b: MarriottBrowser, document: DocumentHa
 /** Polls (about 1 s apart) until each of `names` shows its rates read identically twice (recorded as
  * changed), or `until`; a card never stable keeps its latest read (collapsed: `unchanged`). Returns the
  * names shown collapsed again (another card's click closed them) and whether the row bound cut the read. */
-async function settleOpened(b: MarriottBrowser, document: DocumentHandle, names: Set<string>, clicked: Set<string>, progress: CardProgress, until: number): Promise<{collapsed: string[]; cut: boolean}> {
+async function settleOpened(b: MarriottBrowser, document: DocumentHandle, names: Set<string>, clicked: Set<string>, progress: CardProgress, end: number, allowanceMs: number): Promise<{collapsed: string[]; cut: boolean}> {
+    // Up to the allowance, but never past the page step's own end (less its last second): reaching
+    // that end with a card still unsettled is a time-limited read (`late`).
+    const until = Math.min(end - 1000, Date.now() + allowanceMs), stepBound = until === end - 1000;
     const previous = new Map<string, string>();
     let last: V2Card[] = [], cut = false;
     await b.pause(Math.min(b.timing.hintPollMs / 2, Math.max(1, until - Date.now())));
@@ -234,7 +237,8 @@ async function settleOpened(b: MarriottBrowser, document: DocumentHandle, names:
         }
         const pending = [...names].filter(name => progress.reads.get(name)?.change !== 'changed');
         const reachable = pending.filter(name => last.some(card => card.name === name) || !cut);
-        if (!reachable.length || Date.now() + b.timing.hintPollMs >= until) break;
+        if (!reachable.length) break;
+        if (Date.now() + b.timing.hintPollMs >= until) { if (stepBound) progress.late = true; break; }
         await b.pause(b.timing.hintPollMs);
     }
     const collapsed: string[] = [];
@@ -301,12 +305,12 @@ async function readEveryCard(b: MarriottBrowser, document: DocumentHandle, end: 
     }
     const watch = new Set([...open, ...clicked]);
     if (!watch.size) return done();
-    let settledRead = await settleOpened(b, document, watch, clicked, progress, Math.min(end - 1000, Date.now() + 5000));
+    let settledRead = await settleOpened(b, document, watch, clicked, progress, end, 5000);
     // The expanded cards outgrew one read: the read ones collapsed, the others read again.
     const unread = () => [...watch].filter(name => progress.reads.get(name)?.change !== 'changed');
     if (settledRead.cut && unread().length && Date.now() + 5000 < end) {
         await collapseRead(b, document, end, progress);
-        settledRead = await settleOpened(b, document, new Set(unread()), clicked, progress, Math.min(end - 1000, Date.now() + 4000));
+        settledRead = await settleOpened(b, document, new Set(unread()), clicked, progress, end, 4000);
     }
     // One card open at a time: each collapsed card opened again on its own and read.
     for (const name of settledRead.collapsed) {
@@ -316,7 +320,7 @@ async function readEveryCard(b: MarriottBrowser, document: DocumentHandle, end: 
         if (!card || card.button !== 'View Rates') continue;
         const node = await nodeAt(b, document, cardButtons, card.firstButton, row => clean(row.text) === 'View Rates');
         if (!node || await click(b, document, node, true) === 'replaced') continue;
-        await settleOpened(b, document, new Set([name]), new Set([name]), progress, Math.min(end - 1000, Date.now() + 5000));
+        await settleOpened(b, document, new Set([name]), new Set([name]), progress, end, 5000);
     }
     return done();
 }
