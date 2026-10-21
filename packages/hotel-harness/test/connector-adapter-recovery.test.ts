@@ -121,13 +121,11 @@ test('IHG: unavailable saved credentials enter the human fallback', async t => {
     assert.equal(h.pages.humanShown, 1); assert.equal(h.client.stats.admissions, 2);
 });
 
-test('IHG open: a hotel page over its step leaves only that hotel not read; the hotels before and after it are read', async t => {
-    // Page steps longer than the 4 s spacing between page transitions, which falls inside each step.
-    shortPages(t, 5000);
+/** The IHG run over the fixture's account pages, with the synthetic hotel and rooms pages of the
+ * hotels `SYN..` answered by `respond` (a hotel's code and the read's selector). */
+async function ihgSynthetic(t: import('node:test').TestContext, respond: (code: string, params: any, options: any) => Promise<{rows: any[]; total?: number}>): Promise<ConnectorSeams> {
     const f = await localFixture(t, 'ihg'), pages = new IhgFixtureOperation();
     t.after(() => pages.close());
-    // The hotel and rooms pages of three synthetic hotels; every read of the slow one runs into its timeout.
-    const names: Record<string, string> = {SYNAA: 'Synthetic Alpha', SYNBB: 'Synthetic Beta', SYNCC: 'Synthetic Gamma'};
     const shown = new Map<string, {href: string; code: string}>();
     const client = ownedConnect(async (method, params, options) => {
         const synthetic = method === 'tab.navigate' && /\/(hoteldetail|select-roomrate)\b/.test(params.href);
@@ -137,15 +135,44 @@ test('IHG open: a hotel page over its step leaves only that hotel not read; the 
         if (tab) return {tab: params.tab, document: {kind: 'document', id: params.tab.id + tab.code}, href: tab.href, route: null, ready: 'complete', owned: true};
         const code = [...shown.values()].find(value => params.document?.id?.endsWith(value.code))?.code;
         if (!code) return pages.call(method, params, options);
-        if (code === 'SYNBB') { await new Promise(resolve => setTimeout(resolve, options?.timeoutMs ?? 60000)); throw new ConnectorError('timeout'); }
-        const row = (text: string, id?: string) => ({text, ...id ? {attributes: [{name: 'data-testid', value: id}]} : {}});
-        const rows = params.selector.includes('hotelDetailsInfoHotelName') ? [row(names[code]!)] : params.selector.includes('roomNameTestId') ? [row('King', 'roomNameTestId'), row('1 room found', 'roomsCount')] : [row('Pool')];
-        return {rows, total: rows.length};
+        if (method === 'dom.click') return {};
+        const read = await respond(code, params, options);
+        return {total: read.rows.length, ...read};
     }, () => pages.beginOperation());
-    const query = {destination: 'Synthetic City', checkIn: '2099-11-23', checkOut: '2099-11-26', adults: 2, currency: 'USD', payments: ['cash' as const]};
-    const hotels = Object.entries(names).map(([code, name]) => ({name, price: 'no price shown' as const, ref: {code, name, url: `https://www.ihg.com/x/hotels/us/en/synthetic/${code.toLowerCase()}/hoteldetail?qDest=Synthetic+City&qSlH=${code}`}}));
-    const read = await ihgLayers.open({profile: 'personal', query, payments: ['cash'], hotels}, {connector: {assertWorker: noGate, sessions: f.sessions, connect: client.connect}});
+    return {assertWorker: noGate, sessions: f.sessions, connect: client.connect};
+}
+const synRow = (text: string, id?: string) => ({text, ...id ? {attributes: [{name: 'data-testid', value: id}]} : {}});
+const runsIntoTimeout = async (options: any): Promise<never> => { await new Promise(resolve => setTimeout(resolve, options?.timeoutMs ?? 60000)); throw new ConnectorError('timeout'); };
+const synQuery = {destination: 'Synthetic City', checkIn: '2099-11-23', checkOut: '2099-11-26', adults: 2, currency: 'USD', payments: ['cash' as const]};
+const synHotel = (code: string, name: string) => ({name, price: 'no price shown' as const, ref: {code, name, url: `https://www.ihg.com/x/hotels/us/en/synthetic/${code.toLowerCase()}/hoteldetail?qDest=Synthetic+City&qSlH=${code}`}});
+test('IHG open: a hotel page over its step leaves only that hotel not read; the hotels before and after it are read', async t => {
+    // Page steps longer than the 4 s spacing between page transitions, which falls inside each step.
+    shortPages(t, 5000);
+    // The hotel and rooms pages of three synthetic hotels; every read of the slow one runs into its timeout.
+    const names: Record<string, string> = {SYNAA: 'Synthetic Alpha', SYNBB: 'Synthetic Beta', SYNCC: 'Synthetic Gamma'};
+    const connector = await ihgSynthetic(t, async (code, params, options) => {
+        if (code === 'SYNBB') return runsIntoTimeout(options);
+        return {rows: params.selector.includes('hotelDetailsInfoHotelName') ? [synRow(names[code]!)] : params.selector.includes('roomNameTestId') ? [synRow('King', 'roomNameTestId'), synRow('1 room found', 'roomsCount')] : [synRow('Pool')]};
+    });
+    const hotels = Object.entries(names).map(([code, name]) => synHotel(code, name));
+    const read = await ihgLayers.open({profile: 'personal', query: synQuery, payments: ['cash'], hotels}, {connector});
     assert.deepEqual(read.map(page => page.status === 'read' ? page.rooms.map(room => room.name) : page.reason), [['King'], 'timed out: a page took over 5 s (HOTEL_PAGE_TIMEOUT)', ['King']]);
+});
+test('IHG rooms: the second room of a hotel timing out keeps the first room\'s rates', async t => {
+    shortPages(t, 3000);
+    const rooms = ['King', 'Queen'];
+    const connector = await ihgSynthetic(t, async (_code, params, options) => {
+        const selector = String(params.selector), k = Number(/nth-of-type\((\d)\)/.exec(selector)?.[1] ?? 0);
+        if (selector.includes('hotelDetailsInfoHotelName')) return {rows: [synRow('Synthetic Alpha')]};
+        if (selector.includes('show-and-hide-price')) return k === 2 ? runsIntoTimeout(options) : {rows: [{...synRow('View prices'), node: {kind: 'node', id: 'expand'}}]};
+        if (selector.includes(':is([data-testid="rateCard"], ')) return {rows: [synRow('Best Flexible 300 USD', 'rateCard'), synRow('Best Flexible', 'rateNameOrPolicy'), synRow('300 USD', 'priceSID')]};
+        if (selector.includes('[data-testid="rateCard"]')) return {rows: [synRow('card')]};
+        if (k) return {rows: [synRow(rooms[k - 1]!, 'roomNameTestId')]};
+        return {rows: [...rooms.map(room => synRow(room, 'roomNameTestId')), ...selector.includes('roomsCount') ? [synRow('2 rooms found', 'roomsCount')] : []]};
+    });
+    const hotel = {status: 'read', hotel: 'Synthetic Alpha', amenities: [], information: {text: ''}, rooms: [], ref: synHotel('SYNAA', 'Synthetic Alpha').ref} as never;
+    const read = await ihgLayers.rooms({profile: 'personal', query: synQuery, payments: ['cash'], rooms: rooms.map(name => ({hotel, room: {name}, verify: []}))}, {connector});
+    assert.deepEqual(read.map(page => page.status === 'read' ? page.rates.map(rate => rate.label) : page), [['Best Flexible'], {status: 'not read', reason: 'timed out: a page took over 3 s (HOTEL_PAGE_TIMEOUT)', timedOut: true}]);
 });
 
 // ---- Marriott -------------------------------------------------------------------------------------

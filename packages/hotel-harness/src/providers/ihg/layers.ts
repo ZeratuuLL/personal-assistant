@@ -1,7 +1,7 @@
 import {randomBytes} from 'node:crypto';
 import type {Handle, Results} from '../../../../browser-extension/src/hotel/connector/contract.js';
 import {ConnectorError, randomHex} from '../../../../browser-extension/src/hotel/connector/transport/wire.js';
-import {inPage, type PageGuard, type PageKind} from '../../connector/page-budget.js';
+import {inPage, timedOutReason, type PageGuard, type PageKind} from '../../connector/page-budget.js';
 import {HotelError} from '../../errors.js';
 import type {HotelPageRead, LayerContext, LayerReader, PointsBalance, Rate, RoomPageRead, RoomType, SearchHotel, SearchPage} from '../../layers/reader.js';
 import type {LayerQuery} from '../../layers/request.js';
@@ -313,13 +313,18 @@ async function rooms(input: Parameters<LayerReader['rooms']>[0], context: LayerC
         };
         const cash = new Map<number, {rates: Rate[]; verified: string[]}>();
         const cashRate = (rate: Rate) => !!rate.payment?.startsWith('cash');
+        // A step over its time ends the work on this page: the pairs read before it stand, the pairs it
+        // and the later steps would have read are timed out.
+        const late = new Set<number>();
+        let stopped = false;
         if (input.payments.includes('cash')) for (const i of indexes) {
             const pair = input.rooms[i]!;
             // A verify builds on the saved listing: its room's card is opened only for a cash rate's dialog.
             if (pair.listed && !pair.verify.some(cashRate)) continue;
+            if (stopped) { late.add(i); continue; }
             const scope = listed.some(room => room.name === pair.room.name) ? await card(pair.room.name) : undefined;
             if (!scope) continue;
-            cash.set(i, await page(op, 'pricing', async (op, guard) => {
+            const read = await unlessSlow(op, () => page(op, 'pricing', async (op, guard) => {
                 const expand = (await rows(`${scope} [data-testid="show-and-hide-price"] button`, 1))[0]?.node;
                 if (!expand) throw new HotelError('SITE_CHANGED', 'ihg-layer-view-prices');
                 await op.call('dom.click', {document, node: expand, actionId: randomHex()});
@@ -343,10 +348,12 @@ async function rooms(input: Parameters<LayerReader['rooms']>[0], context: LayerC
                 guard.usable();
                 return {rates, verified};
             }));
+            if ('status' in read) { stopped = true; late.add(i); } else cash.set(i, read);
         }
         const points = new Map<number, Rate[]>(), fresh = indexes.filter(i => !input.rooms[i]!.listed);
         let noReward: string | undefined;
-        if (fresh.length && input.payments.some(kind => kind !== 'cash')) await page(op, 'pricing', async (op, guard) => {
+        const wantsPoints = fresh.length > 0 && input.payments.some(kind => kind !== 'cash');
+        if (wantsPoints && !stopped) stopped = !!await unlessSlow(op, () => page(op, 'pricing', async (op, guard) => {
             const mode = (await rows('[data-testid="roomRateContainer"] [data-testid="btnPoints"]', 1))[0]?.node;
             if (!mode) throw new HotelError('SITE_CHANGED', 'ihg-layer-points-mode');
             await op.call('dom.click', {document, node: mode, actionId: randomHex()});
@@ -366,13 +373,19 @@ async function rooms(input: Parameters<LayerReader['rooms']>[0], context: LayerC
                 points.set(i, ihgPointsRates(read, input.payments).get(name) ?? []);
             }
             guard.usable();
-        });
+        }));
+        if (wantsPoints && stopped) for (const i of fresh) if (!points.has(i)) late.add(i);
         for (const i of indexes) {
             const pair = input.rooms[i]!, room = listed.find(item => item.name === pair.room.name);
             if (!room) { out[i] = {status: 'no longer listed', listed: listed.map(item => item.name)}; continue; }
             const rates = [...cash.get(i)?.rates ?? [], ...points.get(i) ?? []], from = cash.get(i)?.rates[0], details = [...cash.get(i)?.verified ?? []];
-            const verified = pair.verify.map(rate => cashRate(rate) ? details.shift() ?? 'not read' : 'IHG shows no details dialog for Reward Nights options; the amount is as listed.');
-            out[i] = pair.listed ? {...pair.listed, verified} : {status: 'read', summary: `${rates.length} rate${rates.length === 1 ? '' : 's'} listed${from ? `; from ${from.amount.amount} ${from.amount.unit}` : ''}.${noReward ? ` Points: ${noReward}` : ''}`, ...room.description ? {description: room.description} : {}, features: [], rates, verified};
+            const unread = late.has(i) ? `not read: ${timedOutReason()}` : 'not read';
+            const verified = pair.verify.map(rate => cashRate(rate) ? details.shift() ?? unread : 'IHG shows no details dialog for Reward Nights options; the amount is as listed.');
+            // A pair left without a requested read is printed but incomplete: not saved, and in Retry.
+            const incomplete = late.has(i) ? {complete: false as const, timedOut: true as const} : verified.includes(unread) ? {complete: false as const} : {};
+            if (pair.listed) { out[i] = {...pair.listed, verified, ...incomplete}; continue; }
+            if (late.has(i) && !rates.length) { out[i] = {status: 'not read', reason: timedOutReason(), timedOut: true}; continue; }
+            out[i] = {status: 'read', summary: `${rates.length} rate${rates.length === 1 ? '' : 's'} listed${from ? `; from ${from.amount.amount} ${from.amount.unit}` : ''}.${noReward ? ` Points: ${noReward}` : ''}${late.has(i) ? ` Not all read: ${timedOutReason()}.` : ''}`, ...room.description ? {description: room.description} : {}, features: [], rates, verified, ...incomplete};
         }
     }
 }
