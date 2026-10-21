@@ -5,6 +5,8 @@
 // cost cases run through the real connector session (hiltonTransport), which enforces each call's
 // timeout. Synthetic pages only (Rule 11).
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import test, {type TestContext} from 'node:test';
 import {ConnectorError} from '../src/connector/client.js';
 import {HotelRecoveryPolicy, type CredentialRecovery} from '../src/connector/recovery.js';
@@ -17,6 +19,7 @@ import {hiltonEntry, hiltonTransport, ownedConnect, signedInSdk, signedOutSdk} f
 import {FixtureOperation, salt} from './fixtures/hilton-connector.js';
 import {shortPages} from './fixtures/page-guard.js';
 import {HotelError} from '../src/errors.js';
+import {finishDebug, startDebug} from '../src/connector/debug-log.js';
 
 const pageTimedOut = (value: unknown) => value instanceof HotelError && value.code === 'HOTEL_PAGE_TIMEOUT';
 
@@ -767,3 +770,30 @@ async function refusalThenFinalReplacement(t: TestContext, policyRun: boolean) {
 }
 test('defect return: a refusal survives a successful final snapshot replacement', t => refusalThenFinalReplacement(t, false));
 test('defect return policy: final replacement after refusal makes zero saved reservations and releases every capture', t => refusalThenFinalReplacement(t, true));
+
+test('review: a debug refusal view with about 100 ms left cannot replace ACCESS_DENIED with the page timeout', async t => {
+    fs.mkdirSync(path.join(process.cwd(), '.dev'), {recursive: true});
+    const directory = fs.mkdtempSync(path.join(process.cwd(), '.dev', 'hilton-refusal-view-'));
+    startDebug({dir: directory, sources: ['hilton'], command: 'account', stderr: false});
+    t.after(() => { finishDebug({}); fs.rmSync(directory, {recursive: true, force: true}); });
+    const advance = skew(t);
+    shortPages(t, 2000);
+    const fixture = new FixtureOperation({signedIn: false});
+    t.after(() => fixture.close());
+    let refused = false, advanced = false, diagnosticReads = 0;
+    const op = wrap(fixture, {
+        before: async method => {
+            if (method === 'dom.read') { diagnosticReads++; await new Promise<never>(() => {}); }
+        },
+        after: (method, params, value) => {
+            if (!refused && method === 'sdk.read' && params.operation === 'hilton.session') {
+                refused = true;
+                setFact(value.facts, 'page.refusal', 'true');
+            }
+            if (refused && !advanced && method === 'private.release') { advanced = true; advance(1900); }
+        },
+    });
+    const result = await outcome(new HiltonAccountDriver({pause: async () => {}}), op);
+    assert.ok(result instanceof HotelError && result.code === 'ACCESS_DENIED', String(result));
+    assert.equal(diagnosticReads, 0, 'the diagnostic is skipped instead of starting inside the final ~100 ms');
+});

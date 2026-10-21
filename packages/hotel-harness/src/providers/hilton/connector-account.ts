@@ -5,15 +5,37 @@ import {HotelError} from '../../errors.js';
 import type {AccountDriver, AccountObservation} from '../../connector/recovery.js';
 import {inPage, isPageTimeout, operationLive, type PageGuard, type PageKind} from '../../connector/page-budget.js';
 import {HiltonAccountTrace} from './account-errors.js';
+import {debugEnabled, debugEvent} from '../../connector/debug-log.js';
 import {factOf, identityOf, truncated, type ConnectorOperation as HiltonOperation, type Observation} from '../connector-observation.js';
 import {delay, tabCreate, tabNavigate, tabReady} from '../connector-tab.js';
 
 export {delay} from '../connector-tab.js';
 
+/** Debug-log-only: the visible headings and alerts of a page refused as "Access Denied", so a live
+ * `--debug` run shows what the refusal check matched. It reuses the inspection's document and runs
+ * outside the page-call seam, only when its short window plus a reserve still fits the page. */
+const refusalViewWindowMs = 1000, refusalViewReserveMs = 250;
+const refusalWording = /^(access denied|forbidden|something went wrong)$/i;
+async function refusalView(op: HiltonOperation, document: Handle & {kind: 'document'} | undefined, page: PageGuard): Promise<void> {
+    if (!debugEnabled() || !document || page.left() <= refusalViewWindowMs + refusalViewReserveMs) return;
+    try {
+        // Only the connector retires this call at `timeoutMs`; a local `end` would arm the
+        // operation-wide timer, whose expiry ends the whole operation as a timeout.
+        const read = await op.call('dom.read', {document, selector: 'title, h1, h2, [role="alert"]', fields: ['text', 'tag'], limit: 20, maxTextPerRow: 300},
+            {timeoutMs: refusalViewWindowMs});
+        // An account page: only the refusal wording itself is kept; other text is reduced to its length.
+        const rows = read.rows.map(row => {
+            const text = String(row.text ?? '').trim();
+            return refusalWording.test(text) ? {tag: row.tag, text} : {tag: row.tag, length: text.length};
+        });
+        debugEvent('refusal-view', {source: 'hilton', total: read.total, rows});
+    } catch { /* diagnostics only */ }
+}
+
 export const hiltonHomeURL = 'https://www.hilton.com/en/hilton-honors/guest/my-account/';
 export const hiltonLoginURL = 'https://www.hilton.com/en/hilton-honors/login/';
 /** Methods the account driver needs beyond the HotelRecoveryPolicy ones. */
-export const hiltonAccountMethods = ['tab.create', 'tab.navigate', 'tab.state', 'tab.wait', 'tab.close', 'sdk.read', 'fetch.read', 'document.probe', 'private.release'] as const satisfies readonly Method[];
+export const hiltonAccountMethods = ['tab.create', 'tab.navigate', 'tab.state', 'tab.wait', 'tab.close', 'sdk.read', 'fetch.read', 'document.probe', 'dom.read', 'private.release'] as const satisfies readonly Method[];
 
 type Pending = {state: 'pending'; stage: HotelAccountStage};
 type Terminal = {state: 'signed-out' | 'access-denied' | 'challenge' | 'site-changed' | 'network-error'; stage?: HotelAccountStage};
@@ -344,7 +366,7 @@ export class HiltonAccountDriver implements AccountDriver {
                 // A document that already gave a proof is never read again: later proofs start on a fresh account document.
                 else if (!this.human || this.proven) { this.note(trace => trace.enter('tab-navigate')); this.loginIntent = false; await tabNavigate(op, this.tab, 'hilton.home', hiltonHomeURL); }
                 for (;;) {
-                    const state = await this.inspection(operation, op, salt);
+                    const {inspection: state, document} = await this.inspection(operation, op, salt);
                     this.note(trace => trace.poll());
                     if (state.state === 'authenticated') { this.proven = true; return {status: 'authenticated', owner: op.reference.owner, capturedAt: state.observation.capturedAt}; }
                     this.note(trace => trace.inspected(state.stage));
@@ -353,6 +375,7 @@ export class HiltonAccountDriver implements AccountDriver {
                         return {status: 'signed-out'};
                     }
                     if (state.state !== 'pending') {
+                        if (state.state === 'access-denied') await refusalView(operation, document, op.page);
                         const step = 'hilton-account' + (state.stage ? '-' + state.stage : '');
                         throw new HotelError(state.state === 'access-denied' ? 'ACCESS_DENIED' : state.state === 'challenge' ? 'VERIFICATION_REQUIRED' : state.state === 'network-error' ? 'NETWORK_ERROR' : 'SITE_CHANGED', step);
                     }
@@ -374,11 +397,12 @@ export class HiltonAccountDriver implements AccountDriver {
      * may select an outcome early or reinterpret an already classified stop. A final classification
      * completes the page step before the mandatory release of this inspection's captures; a release
      * failure then supersedes it. */
-    private async inspection(raw: HiltonOperation, op: Phased, salt: string): Promise<HiltonInspection> {
+    private async inspection(raw: HiltonOperation, op: Phased, salt: string): Promise<{inspection: HiltonInspection; document?: DocumentHandle}> {
         const delivered: PrivateResult[] = this.delivered = [];
         const outcomes = new InspectionOutcomes(this.human);
+        const view: {document?: DocumentHandle} = {};
         try {
-            const state = await this.inspect(op, salt, outcomes);
+            const state = await this.inspect(op, salt, outcomes, view);
             if (state.state === 'pending') outcomes.interrupt(state);
         }
         catch (error) { outcomes.failure(error); }
@@ -391,9 +415,9 @@ export class HiltonAccountDriver implements AccountDriver {
             try { op.page.complete(); } catch (error) { decided = {error}; }
         }
         await this.release(raw, op.page, delivered, outcomes);
-        if (outcomes.cleanupFailed()) return outcomes.finish();
+        if (outcomes.cleanupFailed()) return {inspection: outcomes.finish(), ...view};
         if ('error' in decided) throw decided.error;
-        return decided.inspection;
+        return {inspection: decided.inspection, ...view};
     }
     private async release(op: HiltonOperation, page: PageGuard, results: PrivateResult[], outcomes: InspectionOutcomes): Promise<void> {
         for (const result of results.splice(0)) {
@@ -430,7 +454,7 @@ export class HiltonAccountDriver implements AccountDriver {
         if (!state.document || state.ready === 'loading' || state.ready === 'unavailable') return 'unsettled';
         return 'same';
     }
-    private async inspect(op: Phased, salt: string, outcomes: InspectionOutcomes): Promise<HiltonInspection> {
+    private async inspect(op: Phased, salt: string, outcomes: InspectionOutcomes, view: {document?: DocumentHandle}): Promise<HiltonInspection> {
         let inspection: HiltonInspection = pending('document-changing');
         this.note(trace => trace.enter('tab-ready'));
         let first: TabState;
@@ -439,6 +463,7 @@ export class HiltonAccountDriver implements AccountDriver {
         this.live(op);
         if (!first.document || first.ready === 'loading' || first.ready === 'unavailable') return pending('document-changing');
         const document = first.document;
+        view.document = document;
         this.note(trace => trace.enter('session-read'));
         inspection = this.accept(op, outcomes, interpretSession(await this.read(op, document, salt, 'hilton.session')));
         if (inspection.state === 'pending' && ['sdk-missing', 'sdk-missing-login-app', 'sdk-missing-login-page', 'sdk-missing-app-shell'].includes(inspection.stage)) {
