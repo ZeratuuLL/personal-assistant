@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import { test } from 'node:test';
 import { HotelError } from '../src/errors.js';
 import { layerCacheFile } from '../src/layers/cache.js';
+import type { HotelPage } from '../src/layers/reader.js';
 import { card,hotelPage,layerFixture,layerQuery } from './fixtures/layers.js';
 
 const live=(sections:Awaited<ReturnType<ReturnType<typeof layerFixture>['search']>>)=>sections[0]!.parts.map(part=>part.cached);
@@ -46,6 +47,16 @@ test('nothing is written before the read (final proof and cleanup included) reso
  assert.deepEqual(live(await f.open(['Alpha'])),[true]);
 });
 
+test('the hotel information is extracted only after the provider read resolved, for every read hotel',async t=>{
+ const f=layerFixture(t),order:string[]=[];
+ await f.search();
+ f.pages.open=hotels=>{order.push('read resolved');return hotels.map(()=>hotelPage(['King']));};
+ f.pages.extract=async source=>{order.push('extract');return {status:'ok',text:'Valet $60',capturedAt:source.capturedAt};};
+ const [section]=await f.open(['Alpha','Beta']);
+ assert.deepEqual(order,['read resolved','extract','extract']);
+ assert.deepEqual((section!.parts[0]!.result as HotelPage[]).map(page=>page.status==='read'&&page.information),[{text:'Valet $60'},{text:'Valet $60'}]);
+});
+
 test('an incomplete result is shown but not cached',async t=>{
  const f=layerFixture(t);
  f.pages.search={hotels:[card('Alpha'),{...card('Beta'),price:'not read'}],coverage:'1 of 2 cards read.'};
@@ -54,9 +65,10 @@ test('an incomplete result is shown but not cached',async t=>{
  await f.search();assert.deepEqual(live(await f.search()),[true]);
  f.pages.open=()=>[hotelPage(['King']),{status:'not read',reason:'page timeout'}];
  await f.open(['Alpha','Beta']);assert.deepEqual(live(await f.open(['Alpha','Beta'])),[false]);
- f.pages.open=()=>[{...hotelPage(['King']),information:{failure:'CLI run failed'}}];
+ f.pages.open=()=>[hotelPage(['King'])];
+ const extract=f.pages.extract;f.pages.extract=async()=>({status:'failed',reason:'CLI run failed'});
  await f.open(['Alpha']);assert.deepEqual(live(await f.open(['Alpha'])),[false]);
- f.pages.open=()=>[hotelPage(['King'])];await f.open(['Alpha']);
+ f.pages.extract=extract;await f.open(['Alpha']);
  f.pages.rooms=()=>[{status:'not read',reason:'session ended'}];
  await f.rooms([{hotel:'Alpha',room:'King'}]);assert.deepEqual(live(await f.rooms([{hotel:'Alpha',room:'King'}])),[false]);
 });

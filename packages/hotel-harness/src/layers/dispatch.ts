@@ -6,21 +6,28 @@ import { hotelProvider } from '../providers/index.js';
 import { Sessions } from '../session.js';
 import { hotelSourceCatalog,type HotelSource } from '../sources.js';
 import { LayerCache,layerCacheFile } from './cache.js';
+import { extractHotelInfo } from './hotel-info.js';
 import { hotelLabels,LayerError,normalName,rateLabels,resolve,roomLabels } from './names.js';
-import type { HotelPage,LayerContext,LayerReader,PointsBalance,RoomPage,SearchPage } from './reader.js';
+import type { HotelPage,HotelPageRead,LayerContext,LayerReader,PointsBalance,RoomPage,SearchPage } from './reader.js';
 import { commandLine,providerPayments,type LayerArgs,type LayerQuery,type LayerRequest,type LayerTarget } from './request.js';
 
 export interface Part {query?:LayerQuery;observedAt:string;cached:boolean;result:SearchPage|HotelPage[]|RoomPage[]|PointsBalance}
 export interface Section extends LayerTarget {parts:Part[];failure?:{code:string;message:string;step?:string};notRun:LayerQuery[]}
 /** One live read of one provider; `request` (absent for `points`) is its cache key. */
 interface Call {query?:LayerQuery;request?:LayerRequest;read:(context:LayerContext)=>Promise<Part['result']>}
-export interface LayerOptions {sessions?:Sessions;readers?:(source:HotelSource)=>Partial<LayerReader>|undefined;context?:Omit<LayerContext,'invocation'>;now?:()=>number}
+export interface LayerOptions {sessions?:Sessions;readers?:(source:HotelSource)=>Partial<LayerReader>|undefined;context?:Omit<LayerContext,'invocation'>;now?:()=>number;extract?:typeof extractHotelInfo}
 
 /** Only complete results are saved: every selection read (and, at level 2, its information extracted). */
 const complete=(command:LayerArgs['command'],result:Part['result'])=>command==='search'?(result as SearchPage).hotels.every(hotel=>hotel.price!=='not read'):command==='open'?(result as HotelPage[]).every(page=>page.status==='read'&&'text' in page.information):(result as RoomPage[]).every(page=>page.status!=='not read');
 
+/** Step 1.6 on a read hotel page's text, outside any connector operation (it touches no site). */
+async function extracted(page:HotelPageRead,hotel:string,extract:typeof extractHotelInfo):Promise<HotelPage> {
+ if(page.status!=='read')return {...page,hotel};
+ const info=await extract(page.information);
+ return {...page,information:info.status==='ok'?{text:info.text}:{failure:info.status==='failed'?info.reason:'the hotel page has no text to read'},hotel};
+}
 /** Every name of the command resolves against saved results before any provider loads a page. */
-function plan(args:LayerArgs,target:LayerTarget,reader:Partial<LayerReader>|undefined,cache:LayerCache):Call[] {
+function plan(args:LayerArgs,target:LayerTarget,reader:Partial<LayerReader>|undefined,cache:LayerCache,extract:typeof extractHotelInfo):Call[] {
  const {source,profile}=target,label=hotelSourceCatalog[source].label;
  if(!reader?.[args.command])throw new HotelError('LAYER_UNAVAILABLE');
  if(args.command==='points')return [{read:context=>reader.points!({profile},context)}];
@@ -33,7 +40,9 @@ function plan(args:LayerArgs,target:LayerTarget,reader:Partial<LayerReader>|unde
   if(!parent)throw new LayerError('SEARCH_FIRST',`Run: ${commandLine('search',[target],{query})}`);
   const hotels=(parent.result as SearchPage).hotels,printed=hotelLabels(hotels);
   const chosen=args.hotels!.filter(entry=>entry.source===source).map(entry=>resolve(hotels,printed,entry.hotel,'UNKNOWN_HOTEL',`the saved ${label} search for this query`));
-  return [{query,request:{command:'open',...input,hotels:chosen.map(hotel=>hotel.label)},read:async context=>(await reader.open!({...input,hotels:chosen.map(hotel=>hotel.item)},context)).map((page,i)=>({...page,hotel:chosen[i]!.label}))}];
+  return [{query,request:{command:'open',...input,hotels:chosen.map(hotel=>hotel.label)},
+  // The provider's read has resolved (final proof and cleanup) before any extraction starts; all hotels in parallel.
+  read:async context=>Promise.all((await reader.open!({...input,hotels:chosen.map(hotel=>hotel.item)},context)).map((page,i)=>extracted(page,chosen[i]!.label,extract)))}];
  }
  const pairs=args.rooms!.filter(entry=>entry.source===source).map(entry=>{
   const opened=cache.find(request=>request.command==='open'&&sameQuery(request)&&request.hotels!.some(hotel=>normalName(hotel)===normalName(entry.hotel)));
@@ -60,7 +69,7 @@ export async function runLayer(args:LayerArgs,options:LayerOptions={}):Promise<S
  const sessions=options.sessions??new Sessions(),now=options.now??Date.now,readers=options.readers??(source=>hotelProvider(source).layers);
  const planned=args.targets.map(target=>{
   const cache=new LayerCache(layerCacheFile(sessions,target.source,target.profile),now);
-  try{return {target,cache,calls:plan(args,target,readers(target.source),cache)};}catch(error){return {target,cache,calls:[] as Call[],failed:failure(error)};}
+  try{return {target,cache,calls:plan(args,target,readers(target.source),cache,options.extract??extractHotelInfo)};}catch(error){return {target,cache,calls:[] as Call[],failed:failure(error)};}
  });
  return Promise.all(planned.map(async ({target,cache,calls,failed}):Promise<Section>=>{
   const section:Section={...target,parts:[],failure:failed,notRun:[]};
