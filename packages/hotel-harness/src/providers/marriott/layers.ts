@@ -1,7 +1,8 @@
 import {buildMarriottDirectResultsUrl, type MarriottPublicQuery} from '../../../../browser-extension/src/hotel/providers/marriott/query.js';
 import {HotelError} from '../../errors.js';
 import {extractHotelInfo} from '../../layers/hotel-info.js';
-import type {HotelPageRead, LayerContext, LayerReader, RoomType, SearchHotel, SearchPage, ShownAmount} from '../../layers/reader.js';
+import type {HotelPage, HotelPageRead, LayerContext, LayerReader, Rate, RoomPageRead, RoomType, SearchHotel, SearchPage, ShownAmount} from '../../layers/reader.js';
+import {normalName} from '../../layers/names.js';
 import {pageStepMs} from '../../connector/page-budget.js';
 import type {LayerQuery} from '../../layers/request.js';
 import {defaultMarriottMaxDistanceKm} from '../../request.js';
@@ -9,7 +10,9 @@ import {commandSignal, runWork} from '../connector-run.js';
 import {marriottMethods} from './account.js';
 import {MarriottAccountDriver} from './connector-account.js';
 import {MarriottBrowser, MarriottPacer, marriottTiming, type DocumentHandle, type TabHandle, type TabState} from './connector-browser.js';
-import {marriottRoomNames, roomsRendered, roomStay, sessionExpired} from './connector-rooms.js';
+import {marriottNamedCards, marriottRoomNames, modalLinks, pointsOffer, roomsRendered, roomStay, sessionExpired, totalOf, type V2Slide} from './connector-rooms.js';
+import {rateCancellation, roomMode, showTaxes, switchRoomMode} from './connector-room-modes.js';
+import {marriottOfferStayPoints} from './room-offers.js';
 import {randomHex} from '../../../../browser-extension/src/hotel/connector/transport/wire.js';
 import {readMarriottResults, resultsRead, settledRequestedStay} from './connector-results.js';
 import {labelMarriottAccountError} from './errors.js';
@@ -87,17 +90,21 @@ async function openPage(b: MarriottBrowser, tabs: Tabs, href: string, accept: (s
     b.stepEnd = Date.now() + pageStepMs;
     const created = await b.call('tab.create', {href, intentId: randomHex()}), tab = created.tab as TabHandle;
     tabs.own(tab);
-    let candidate: string | null = null, state: TabState;
+    let candidate: string | null = null, titled: string | null = null, state: TabState;
     for (;;) {
         state = await b.call('tab.state', {tab});
         if (sessionExpired(state.href)) throw new HotelError('SITE_CHANGED');
+        // Marriott's edge block page (title "Access Denied"; live 2026-10-20 on availabilityCalendar.mi,
+        // which then never redirects): the provider stops here. Each complete document's title once.
+        if (state.document && state.ready === 'complete' && titled !== state.document.id) {
+            titled = state.document.id;
+            if (/^access denied$/i.test(await titleOf(b, state.document as DocumentHandle))) throw new HotelError('ACCESS_DENIED');
+        }
         const key = state.document && state.ready === 'complete' && accept(state) ? state.document.id : null;
         if (key !== null && key === candidate) break;
         candidate = key;
         await b.pause(500);
     }
-    // Marriott's edge block page (title "Access Denied"): the provider stops here.
-    if (/^access denied$/i.test(await titleOf(b, state.document as DocumentHandle))) throw new HotelError('ACCESS_DENIED');
     return {tab, state};
 }
 const rows = async (b: MarriottBrowser, document: DocumentHandle, selector: string, limit = 200) => (await b.call('dom.read', {document, selector, fields: ['text'], limit, maxTextPerRow: 2000})).rows.map(row => clean(row.text ?? '')).filter(Boolean);
@@ -128,16 +135,141 @@ async function readOverview(b: MarriottBrowser, tabs: Tabs, link: string): Promi
         }
     } finally { b.stepEnd = undefined; await tabs.close(tab); }
 }
+/** Live 2026-10-21: the room page renders its first 2 room cards; the others stay empty shells in the
+ * connector's background tab, whatever is scrolled. */
+export const roomCoverage = (shown: number, cards: number) => `${shown} of the ${cards} room types on the room page are listed; Marriott renders the others only in a visible tab, so they were not read.`;
 /** The hotel's room page by its dated link: the stay proven by the page, then its room types. */
-async function readRoomTypes(b: MarriottBrowser, tabs: Tabs, hotel: SearchHotel, query: LayerQuery): Promise<RoomType[] | string> {
+async function readRoomTypes(b: MarriottBrowser, tabs: Tabs, hotel: SearchHotel, query: LayerQuery): Promise<{rooms: RoomType[]; coverage?: string} | string> {
     const ref = hotel.ref as MarriottHotelRef;
     const {tab, state} = await openPage(b, tabs, marriottDatedLink(ref.code, query), state => state.route === 'marriott.rooms');
     try {
         const document = state.document as DocumentHandle;
         await roomsRendered(b, document, b.stepEnd! - 8000);
         if (!(await roomStay(b, document, publicQuery(query), ref.code, hotel.name)).stay) return 'the room page did not show the requested stay';
-        return (await marriottRoomNames(b, document, b.stepEnd!)).map(name => ({name, ref: {name}}));
+        const {names, cards} = await marriottRoomNames(b, document, b.stepEnd!);
+        return {rooms: names.map(name => ({name, ref: {name}})), ...cards > names.length ? {coverage: roomCoverage(names.length, cards)} : {}};
     } finally { b.stepEnd = undefined; await tabs.close(tab); }
+}
+
+/** A rate's private record: the mode it was read in and its slide's own title and audience. */
+interface MarriottRateRef {mode: 'cash' | 'points'; title: string; audience: string | null}
+/** One rate slide as shown (live 2026-10-20 RateCardV2: title, audience such as "Member Rate", an
+ * optional description, "237USD Avg / Night", "712 Total Per Room", its own cancellation line). */
+export function slideRate(slide: V2Slide, mode: 'cash' | 'points', taxes: boolean): Rate | null {
+    if (!slide.title) return null;
+    const label = slide.description ? `${slide.title} (${slide.description})` : slide.title, qualifier = [slide.audience, mode].filter(Boolean).join('; ');
+    const ref: MarriottRateRef = {mode, title: slide.title, audience: slide.audience};
+    let amount: ShownAmount;
+    if (mode === 'cash') {
+        const total = totalOf(slide.text);
+        if (!total || !slide.price) return null;
+        amount = {amount: total.replace(/ Total Per Room$/, ''), unit: `Total Per Room (${slide.price})`, taxes: taxes ? 'taxes and fees included ("Show with taxes and fees" on)' : 'taxes and fees not shown', label: taxes ? 'complete total verified' : 'as listed'};
+    } else {
+        // Points mode also lists the cash rates; only a slide priced in points is a reward rate.
+        const offer = pointsOffer(slide)?.replace(slide.audience ?? '', ' ').trim(), points = offer ? /(\d[\d,]*)\s*(Points \/ Stay.*)$/.exec(offer) : null;
+        if (!offer || !points || !marriottOfferStayPoints(offer)) return null;
+        amount = {amount: points[1]!, unit: points[2]!.trim(), label: 'cash taxes/fees unverified'};
+    }
+    return {label, qualifier, amount, ...slide.policy ? {cancellation: slide.policy} : {}, payment: mode === 'cash' ? 'cash' : 'points', ref};
+}
+/** M-3 (live 2026-10-21): a card's "Room Details" link opens the room's own page: an overview line,
+ * then feature lists under headings (Room Overview, Beds and Bedding, Room Features, Bath, ...). */
+export function roomDetails(rows: {tag?: string; text: string}[]): {description?: string; features: string[]} {
+    const keep = new Set(['Room Overview', 'Beds and Bedding', 'Room Features', 'Bath and Bathroom Features']);
+    let heading = '', description: string | undefined;
+    const features: string[] = [];
+    for (const row of rows) {
+        if (row.tag === 'p') description ??= row.text;
+        else if (row.tag === 'h2') heading = row.text;
+        else if (row.tag === 'li' && keep.has(heading)) features.push(row.text);
+    }
+    return {...description ? {description} : {}, features};
+}
+const href = (row: {attributes?: {name: string; value: string}[]}) => row.attributes?.find(a => a.name === 'href')?.value;
+/** Each card's Room Details link, by card name (rows in document order: a card, then its link). */
+async function detailLinks(b: MarriottBrowser, document: DocumentHandle): Promise<Map<string, string>> {
+    const read = await b.call('dom.read', {document, selector: '[data-testid="RateCardV2"] h3.room-name, [data-testid="RateCardV2"] a.room-detail-link', fields: ['text', 'tag', 'attributes'], attributeNames: ['href'], limit: 200, maxTextPerRow: 200});
+    const links = new Map<string, string>();
+    let name: string | null = null;
+    for (const row of read.rows) {
+        if (row.tag === 'h3') name = clean(row.text ?? '');
+        else if (name && href(row) && !links.has(normalName(name))) links.set(normalName(name), new URL(href(row)!, 'https://www.marriott.com').href);
+    }
+    return links;
+}
+async function readDetails(b: MarriottBrowser, tabs: Tabs, link: string): Promise<{description?: string; features: string[]}> {
+    const {tab, state} = await openPage(b, tabs, link, () => true);
+    try {
+        const read = await b.call('dom.read', {document: state.document as DocumentHandle, selector: 'p.m-message-info, .tile-room-details-features h2, .tile-room-details-features li', fields: ['text', 'tag'], limit: 200, maxTextPerRow: 400});
+        return roomDetails(read.rows.map(row => ({tag: row.tag, text: clean(row.text ?? '')})).filter(row => row.text));
+    } finally { b.stepEnd = undefined; await tabs.close(tab); }
+}
+/** The signed-in header's balance (live 2026-10-21 on the room page: header.m-header "Marriott Bonvoy
+ * Help My Trips 3,090 Points, 1 Night Hello, …"); only the points figure is taken. */
+export const headerPoints = (texts: string[]): string | null => texts.map(text => /(?:^|\s)(\d[\d,]*) Points\b/.exec(text)?.[1]).find(Boolean) ?? null;
+type Pair = {hotel: HotelPage & {status: 'read'}; room: RoomType; verify: Rate[]};
+/** Level 3 for one hotel's named rooms on its room page: cash (taxes shown) and points as the query
+ * asks, each mode one read of the named cards only, then Rate Details for the rates to verify and
+ * each room's own details page. */
+async function readHotelRooms(b: MarriottBrowser, tabs: Tabs, pairs: Pair[], query: LayerQuery, payments: string[]): Promise<RoomPageRead[]> {
+    const hotel = pairs[0]!.hotel, ref = hotel.ref as MarriottHotelRef, names = pairs.map(pair => pair.room.name), seen = new Set<string>();
+    const {tab, state} = await openPage(b, tabs, marriottDatedLink(ref.code, query), state => state.route === 'marriott.rooms');
+    let document = state.document as DocumentHandle;
+    const notRead = (reason: string): RoomPageRead[] => pairs.map(() => ({status: 'not read', reason}));
+    const rates = new Map<string, Rate[]>(names.map(name => [normalName(name), []])), verified = new Map<string, string>();
+    let listed: string[] = [], links = new Map<string, string>(), taxes = false;
+    try {
+        await roomsRendered(b, document, b.stepEnd! - 8000);
+        if (!(await roomStay(b, document, publicQuery(query), ref.code, hotel.hotel)).stay) return notRead('the room page did not show the requested stay');
+        links = await detailLinks(b, document);
+        const current = await roomMode(b, document) === 'points' ? 'points' : 'cash';
+        const wanted = (['cash', 'points'] as const).filter(mode => payments.includes(mode)), modes = [...wanted.filter(mode => mode === current), ...wanted.filter(mode => mode !== current)];
+        for (const [i, mode] of modes.entries()) {
+            if (mode !== current || i > 0) {
+                await b.paceReady();
+                b.stepEnd = Date.now() + pageStepMs;
+                const switched = await switchRoomMode(b, tab, document, mode, b.stepEnd - 8000, seen);
+                if ('reason' in switched) return notRead(`the room page did not switch to ${mode} (${switched.reason})`);
+                document = switched.document;
+                if (!(await roomStay(b, document, publicQuery(query), ref.code, hotel.hotel)).stay) return notRead('the room page did not show the requested stay');
+            }
+            if (mode === 'cash') {
+                await b.paceReady();
+                b.stepEnd = Date.now() + pageStepMs;
+                const shown = await showTaxes(b, tab, document, b.stepEnd - 8000);
+                document = shown.document; taxes = shown.checked;
+            }
+            await b.paceReady();
+            b.stepEnd = Date.now() + pageStepMs;
+            const read = await marriottNamedCards(b, document, names, b.stepEnd, Date.now() + 3 * pageStepMs, mode);
+            listed = read.listed.length ? read.listed : listed;
+            for (const [name, {slides}] of read.cards) rates.get(name)?.push(...slides.flatMap(slide => slideRate(slide, mode, taxes) ?? []));
+            // Rate Details for the rates to verify that were read in this mode.
+            const wanted = pairs.flatMap(pair => pair.verify.map(rate => ({pair, rate, ref: rate.ref as MarriottRateRef}))).filter(entry => entry.ref.mode === mode);
+            if (wanted.length) {
+                b.stepEnd = Date.now() + pageStepMs;
+                const positions = await modalLinks(b, document);
+                for (const {pair, rate, ref: rateRef} of wanted) {
+                    const slide = read.cards.get(normalName(pair.room.name))?.slides.find(slide => slide.title === rateRef.title && slide.audience === rateRef.audience);
+                    const index = slide ? positions.get(slide.text) : undefined;
+                    const key = normalName(pair.room.name) + '\n' + rate.label;
+                    if (index === undefined) { verified.set(key, 'Rate Details: this rate is no longer listed on the room page.'); continue; }
+                    const detail = await rateCancellation(b, document, index, Math.min(b.stepEnd - 1000, Date.now() + 6000));
+                    verified.set(key, detail.policy ? `Rate Details: ${detail.policy}` : `Rate Details opened; it shows no cancellation terms (${detail.stage}).`);
+                }
+            }
+        }
+    } finally { b.stepEnd = undefined; await tabs.close(tab); }
+    const pages: RoomPageRead[] = [];
+    for (const pair of pairs) {
+        const name = normalName(pair.room.name), found = rates.get(name)!;
+        if (!listed.some(value => normalName(value) === name)) { pages.push({status: 'no longer listed', listed}); continue; }
+        if (!found.length) { pages.push({status: 'not read', reason: 'the room card showed no rates'}); continue; }
+        const details = links.get(name) ? await readDetails(b, tabs, links.get(name)!) : {features: []};
+        pages.push({status: 'read', summary: `${found.length} rates (${[...new Set(found.map(rate => rate.payment))].join(' and ')}); ${taxes ? 'cash totals include taxes and fees' : 'cash totals without verified taxes and fees'}.`, ...details, rates: found,
+            verified: pair.verify.map(rate => verified.get(name + '\n' + rate.label) ?? 'Rate Details was not reached for this rate.')});
+    }
+    return pages;
 }
 
 export const marriottLayers: Partial<LayerReader> = {
@@ -154,14 +286,14 @@ export const marriottLayers: Partial<LayerReader> = {
      * page by the dated link for the room-type index (names only, no prices). */
     open: async (input, context) => {
         const pages = await run(input.profile, context, async (b, tabs) => {
-            const read: (HotelPageRead | {status: 'read'; overview: Overview; rooms: RoomType[]; capturedAt: string})[] = [];
+            const read: (HotelPageRead | {status: 'read'; overview: Overview; rooms: RoomType[]; coverage?: string; capturedAt: string; ref: MarriottHotelRef})[] = [];
             for (const hotel of input.hotels) {
                 const ref = hotel.ref as MarriottHotelRef;
                 if (!ref.hotel) { read.push({status: 'not read', reason: 'the results card gave no hotel page link'}); continue; }
                 const capturedAt = new Date().toISOString(), overview = await readOverview(b, tabs, ref.hotel);
                 if (typeof overview === 'string') { read.push({status: 'not read', reason: overview}); continue; }
                 const rooms = await readRoomTypes(b, tabs, hotel, input.query);
-                read.push(typeof rooms === 'string' ? {status: 'not read', reason: rooms} : {status: 'read', overview, rooms, capturedAt});
+                read.push(typeof rooms === 'string' ? {status: 'not read', reason: rooms} : {status: 'read', overview, ...rooms, capturedAt, ref});
             }
             return read;
         });
@@ -170,7 +302,26 @@ export const marriottLayers: Partial<LayerReader> = {
             if (!('overview' in page)) return page;
             const info = await extractHotelInfo({text: page.overview.text, capturedAt: page.capturedAt});
             const {address, amenities} = page.overview;
-            return {status: 'read', ...address ? {address} : {}, amenities, information: info.status === 'ok' ? {text: info.text} : {failure: info.status === 'failed' ? info.reason : 'the hotel page has no text to read'}, rooms: page.rooms};
+            return {status: 'read', ...address ? {address} : {}, amenities, information: info.status === 'ok' ? {text: info.text} : {failure: info.status === 'failed' ? info.reason : 'the hotel page has no text to read'}, rooms: page.rooms, ...page.coverage ? {coverage: page.coverage} : {}, ref: page.ref};
         }));
-    },
+    },    /** Level 3: the named rooms, one room page per hotel (in first-named order); every rate of each
+     * named card, by mode; `verify` opens the rate's Rate Details. */
+    rooms: (input, context) => run(input.profile, context, async (b, tabs) => {
+        const groups = new Map<string, Pair[]>();
+        for (const pair of input.rooms) groups.set(pair.hotel.hotel, [...groups.get(pair.hotel.hotel) ?? [], pair]);
+        const pages = new Map<Pair, RoomPageRead>();
+        for (const pairs of groups.values()) {
+            const read = await readHotelRooms(b, tabs, pairs, input.query, input.payments);
+            pairs.forEach((pair, i) => pages.set(pair, read[i]!));
+        }
+        return input.rooms.map(pair => pages.get(pair)!);
+    }),    /** The balance from the site header of the member's account page, read live. */
+    points: (input, context) => run(input.profile, context, async (b, tabs) => {
+        const {tab, state} = await openPage(b, tabs, 'https://www.marriott.com/loyalty/myAccount/default.mi', () => true);
+        try {
+            const balance = headerPoints(await rows(b, state.document as DocumentHandle, 'header', 10));
+            if (!balance) throw new HotelError('SITE_CHANGED');
+            return {program: 'Marriott Bonvoy', balance: `${balance} points`};
+        } finally { b.stepEnd = undefined; await tabs.close(tab); }
+    }),
 };

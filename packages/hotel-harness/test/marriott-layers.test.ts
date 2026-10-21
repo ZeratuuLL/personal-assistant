@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {cardsFrom} from '../src/providers/marriott/results-dom.js';
-import {marriottDatedLink, marriottSearchPage, overviewOf} from '../src/providers/marriott/layers.js';
+import {marriottDatedLink, marriottSearchPage, headerPoints, overviewOf, roomDetails, slideRate} from '../src/providers/marriott/layers.js';
 import type {MarriottPublicPricePage} from '../src/providers/marriott/protocol.js';
 
 // Live 2026-10-21 (M-1): Miami, FL, USA, 2026-11-23 → 11-26, 2 adults. Card rows as dom.read gave them.
@@ -47,4 +47,29 @@ test('Marriott level 2 reads the overview: address from Getting Here, amenities 
 test('Marriott level 2 room page link carries the full stay, one room and the adults (M-2b)', () => {
     assert.equal(marriottDatedLink('MIAJW', {destination: 'Miami, FL, USA', checkIn: '2026-11-23', checkOut: '2026-11-26', adults: 2, currency: 'USD', payments: ['cash']}),
         'https://www.marriott.com/search/availabilityCalendar.mi?propertyCode=MIAJW&fromDate=11%2F23%2F2026&toDate=11%2F26%2F2026&roomCount=1&numAdultsPerRoom=2&childrenCount=0');
+});
+
+// Live 2026-10-21 (M-3): the JW Marriott Miami "Guest room, 2 Double" Room Details page, rows in order.
+test('Marriott level 3 room details keep the overview line and the room, bed and bath features', () => {
+    const rows = [{tag: 'p', text: 'Relax and unwind in spacious comfort in a double guest room.'}, {tag: 'h2', text: 'Room Overview'}, {tag: 'li', text: 'Deluxe Room - 2 Double Beds'},
+        {tag: 'h2', text: 'Beds and Bedding'}, {tag: 'li', text: 'Maximum occupancy: 4'}, {tag: 'li', text: '2 Double'}, {tag: 'h2', text: 'Room Features'}, {tag: 'li', text: '400sqft/36sqm'},
+        {tag: 'h2', text: 'Entertainment'}, {tag: 'li', text: 'Netflix'}];
+    assert.deepEqual(roomDetails(rows), {description: 'Relax and unwind in spacious comfort in a double guest room.', features: ['Deluxe Room - 2 Double Beds', 'Maximum occupancy: 4', '2 Double', '400sqft/36sqm']});
+});
+
+// Live 2026-10-21 (M-3): JW Marriott Miami "Guest room, 1 King" rate slides, cash and points mode.
+test('Marriott level 3 rates: cash totals with taxes shown; in points mode only the points-priced slides', () => {
+    const slide = (title: string, text: string, price: string | null) => ({clone: false, text, title, popular: false, description: null, fee: null, audience: 'Member Rate', price, modal: null, policy: 'Free cancellation before or on Nov 21, 2026'});
+    const flexible = slide('Flexible Rate', 'Flexible Rate Member Rate Free cancellation before or on Nov 21, 2026 Taxes and all fees included 316USD Avg / Night 948 Total Per Room Select', '316USD Avg / Night');
+    const redemption = slide('Redemption', 'Redemption Member Rate Free cancellation before or on Nov 21, 2026 141,000 Points / Stay Select', null);
+    assert.deepEqual(slideRate(flexible, 'cash', true), {label: 'Flexible Rate', qualifier: 'Member Rate; cash', amount: {amount: '948', unit: 'Total Per Room (316USD Avg / Night)', taxes: 'taxes and fees included ("Show with taxes and fees" on)', label: 'complete total verified'},
+        cancellation: 'Free cancellation before or on Nov 21, 2026', payment: 'cash', ref: {mode: 'cash', title: 'Flexible Rate', audience: 'Member Rate'}});
+    assert.equal(slideRate(flexible, 'points', true), null);
+    assert.deepEqual(slideRate(redemption, 'points', true), {label: 'Redemption', qualifier: 'Member Rate; points', amount: {amount: '141,000', unit: 'Points / Stay', label: 'cash taxes/fees unverified'},
+        cancellation: 'Free cancellation before or on Nov 21, 2026', payment: 'points', ref: {mode: 'points', title: 'Redemption', audience: 'Member Rate'}});
+});
+
+test('Marriott points: the balance figure of the signed-in header', () => {
+    assert.equal(headerPoints(['Marriott Bonvoy Help My Trips 3,090 Points, 1 Night Hello, Member']), '3,090');
+    assert.equal(headerPoints(['Sign In']), null);
 });
