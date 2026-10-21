@@ -39,12 +39,17 @@ export const isPageTimeout = (error: unknown): boolean => error instanceof Hotel
 
 /** Wall (absolute request ends) and monotonic (every limit check) clocks. */
 export interface PageClock {wall(): number; mono(): number}
-/** Test seams only; production never changes them. */
+/** The page clock (a test seam) and the page step: the command's `--page-timeout` (dispatch) or a test sets it. */
 export const pageSeams: {clock: PageClock; stepMs: number} = {clock: {wall: () => Date.now(), mono: () => performance.now()}, stepMs: pageStepMs};
 /** The command's page step (`--page-timeout`, default 20 s) is `pageSeams.stepMs`. An item over it
- * says so; a longer value for a repeat is suggested (at most the flag's 120 s). */
+ * says so; a repeat is suggested with twice the step, up to the flag's maximum. */
+export const maxPageTimeoutS = 120;
 export const timedOutReason = (): string => `timed out: a page took over ${pageSeams.stepMs / 1000} s (HOTEL_PAGE_TIMEOUT)`;
-export const longerPageTimeout = (): number => Math.min(120, Math.ceil(pageSeams.stepMs / 500));
+export const longerPageTimeout = (): number => Math.min(maxPageTimeoutS, Math.ceil(pageSeams.stepMs / 500));
+/** How a timed-out item may be repeated: with a longer step, or (at the maximum) with the same one. */
+export const longerPageHint = (): string => pageSeams.stepMs >= maxPageTimeoutS * 1000
+    ? `${maxPageTimeoutS} s is the maximum --page-timeout; a repeat can only use it again.`
+    : `To allow longer pages, repeat with --page-timeout ${longerPageTimeout()}.`;
 
 /** Mandatory cleanup keeps its own existing bound: never cut, refused or retried by a page end. Its
  * failure is recorded on the guard at the seam (it blocks publication whatever the provider does

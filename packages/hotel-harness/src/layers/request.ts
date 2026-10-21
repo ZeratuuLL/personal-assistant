@@ -1,3 +1,4 @@
+import { maxPageTimeoutS } from '../connector/page-budget.js';
 import { HotelError } from '../errors.js';
 import { boundedInteger,comparisonTargets,expandStays,parseMaxDistance,parsePayments,validateNames } from '../request.js';
 import { hotelCapabilities,type HotelSource } from '../sources.js';
@@ -67,7 +68,7 @@ export function layerArgs(command:string,flags:Record<string,any>):LayerArgs {
  const level=command as LayerCommand,targets=comparisonTargets(flags.source??[],flags.profile??[]);
  const queries=level==='search'?searchQueries({destination:flags.destination,adults:flags.adults,currency:flags.currency,payments:flags.payments,maxDistance:flags['max-distance'],distanceUnit:flags['distance-unit'],name:flags.name,brand:flags.brand,
   checkIn:flags['check-in'],checkOut:flags['check-out'],arrivalFrom:flags['arrival-from'],arrivalThrough:flags['arrival-through'],nights:flags.nights===undefined?undefined:boundedInteger(flags.nights,1,365),weekdaysOnly:flags['weekdays-only']}):level==='points'?[]:[parseQuery(flags.query)];
- return {command:level,targets,queries,hotels:level==='open'?hotelEntries(flags.hotels,targets):undefined,rooms:level==='rooms'?roomEntries(flags.rooms,targets):undefined,refresh:flags.refresh,...flags['page-timeout']===undefined?{}:{pageTimeout:boundedInteger(flags['page-timeout'],1,120,'INVALID_INPUT')}};
+ return {command:level,targets,queries,hotels:level==='open'?hotelEntries(flags.hotels,targets):undefined,rooms:level==='rooms'?roomEntries(flags.rooms,targets):undefined,refresh:flags.refresh,...flags['page-timeout']===undefined?{}:{pageTimeout:boundedInteger(flags['page-timeout'],1,maxPageTimeoutS,'INVALID_INPUT')}};
 }
 
 const shell=(text:string)=>`'${text.replaceAll("'",`'\\''`)}'`;

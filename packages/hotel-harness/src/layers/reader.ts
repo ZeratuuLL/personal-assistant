@@ -16,14 +16,15 @@ export interface SearchHotel extends Private {name:string;location?:string;dista
 export interface SearchPage {hotels:SearchHotel[];coverage:string}
 /** Level 2: one hotel's page. */
 export interface RoomType extends Private {name:string;description?:string}
-type HotelRead<Information>=Private&({status:'read';address?:string;amenities:string[];information:Information;rooms:RoomType[];coverage?:string}|{status:'not read';reason:string});
+/** `timedOut`: an item left unread (or incomplete) by a page over the command's page step. */
+type HotelRead<Information>=Private&({status:'read';address?:string;amenities:string[];information:Information;rooms:RoomType[];coverage?:string}|{status:'not read';reason:string;timedOut?:true});
 /** As the provider reads it: `information` is the hotel-information page's text and when it was captured. */
 export type HotelPageRead=HotelRead<{text:string;capturedAt:string}>;
 /** Level 3: one room of one hotel. `verified` holds one detail per requested verify rate, in order:
  * the deeper read's evidence, or that this site has none for it. `complete: false`: a requested mode
  * or deeper read reached no explicit outcome; the rates read are printed, the pair is not saved. */
 export interface Rate extends Private {label:string;qualifier?:string;amount:ShownAmount;cancellation?:string;payment?:string}
-export type RoomPageRead=Private&({status:'read';summary:string;description?:string;features:string[];rates:Rate[];verified:string[];complete?:false}|{status:'no longer listed';listed:string[]}|{status:'not read';reason:string});
+export type RoomPageRead=Private&({status:'read';summary:string;description?:string;features:string[];rates:Rate[];verified:string[];complete?:false;timedOut?:true}|{status:'no longer listed';listed:string[]}|{status:'not read';reason:string;timedOut?:true});
 /** A room's rates as an earlier `rooms` read listed them. */
 export type ListedRoom=RoomPageRead&{status:'read'};
 export interface PointsBalance {program:string;balance:string}

@@ -120,7 +120,8 @@ async function snapshot(b: MarriottBrowser, document: DocumentHandle, q: Marriot
     return page;
 }
 const shellCandidate = (page: MarriottPublicPricePage) => page.status === 'query-unverified' && page.destinationProof === 'missing' && page.readiness.destination === 'absent' && typeof page.initialResponseStatus === 'number' && page.initialResponseStatus >= 200 && page.initialResponseStatus < 300;
-export interface ResultsRead {page: MarriottPublicPricePage; document: DocumentHandle; staticShell: boolean}
+/** `expired`: the readiness wait ran out before the results were ready. */
+export interface ResultsRead {page: MarriottPublicPricePage; document: DocumentHandle; staticShell: boolean; expired?: boolean}
 /** Page 1: wait (within its 20 s page step) for a results range and a priced card, render the lazy
  * cards, snapshot, then click-only pagination. `#/N/` changes are observation only; every page is
  * reread from the tab's current document. */
@@ -152,7 +153,7 @@ async function readPageOne(b: MarriottBrowser, tab: TabHandle, document: Documen
     // Page 1 is one page step: every call in it gets the time left in its 20 s budget (MarriottBrowser.stepEnd).
     const began = Date.now(), pageEnd = Math.min(deadline, began + pageSeams.stepMs);
     // The readiness window: the page step (production) less the snapshot's reserve.
-    const waitEnd = Math.min(pageEnd - snapshotReserveMs, began + (o.short ? b.timing.shortShellMs : b.timing.ordinaryShellMs));
+    const waitEnd = Math.min(pageEnd - snapshotReserveMs, began + (o.short ? b.timing.shortShellMs ?? pageSeams.stepMs : b.timing.ordinaryShellMs));
     b.stepEnd = pageEnd;
     // Page 1 as one page step (readiness wait, render, snapshot): over 20 s is marked OVER-20s.
     const first = (outcome: string) => traceMarriott({step: 'page', page: 1, outcome, ms: Date.now() - began});
@@ -212,7 +213,7 @@ async function readPageOne(b: MarriottBrowser, tab: TabHandle, document: Documen
     const staticShell = o.short && !ready && !seen.range && !seen.cash && shellCandidate(page);
     first(staticShell ? 'static-shell' : page.status);
     await shape(document, page);
-    return {page, document, staticShell};
+    return {page, document, staticShell, expired: !ready};
 }
 /** The tab's current document when it is a different, ready results document
  * for the original requested stay: destination, dates, rooms and occupancy in

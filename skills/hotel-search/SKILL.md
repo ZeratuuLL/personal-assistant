@@ -134,7 +134,8 @@ yourself; the tool never compares across providers.
   needs it, run the printed `Retry:` command once; it names only what was not read.
 - One page may take 20 s by default. An item (a hotel, a pair, a flexible-date stay)
   whose page took longer prints `timed out: a page took over N s`; the other items
-  stand, and its `Retry:` line adds a longer `--page-timeout SECONDS` (1-120). A
+  stand, and its `Retry:` line adds a longer `--page-timeout SECONDS` (1-120; at
+  120, the maximum, the output says a repeat can only use 120 again). A
   provider that timed out as a whole says the same in its section. Decide whether
   the longer wait is worth it; otherwise keep the default.
 - `Next:` lines are example follow-ups filled with the first names; replace the

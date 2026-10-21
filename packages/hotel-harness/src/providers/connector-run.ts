@@ -14,14 +14,14 @@ import { hotelSourceCatalog,type HotelSource } from '../sources.js';
 
 /** A page over its step (HOTEL_PAGE_TIMEOUT) leaves only this hotel (or pair) not read, as timed out, while
  * the operation is still live; access, account and every other error stop the run. */
-export async function unlessSlow<T>(op: { remaining(): number },work: () => Promise<T>): Promise<T | { status: 'not read'; reason: string }> {
+export async function unlessSlow<T>(op: { remaining(): number },work: () => Promise<T>): Promise<T | { status: 'not read'; reason: string; timedOut: true }> {
  try { return await work(); }
  catch (error) {
   // A call in flight at the step's end can leave the operation stopped: the run then ends here.
   let live = false;
   try { live = op.remaining() > 0; } catch { /* stopped */ }
   if (!isPageTimeout(error) || !live) throw error;
-  return { status: 'not read',reason: timedOutReason() };
+  return { status: 'not read',reason: timedOutReason(),timedOut: true };
  }
 }
 

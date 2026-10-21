@@ -2,7 +2,7 @@ import {methods, type Handle, type Method, type Params, type Results} from '../.
 import {randomHex} from '../../../../browser-extension/src/hotel/connector/transport/wire.js';
 import {ConnectorError} from '../../connector/client.js';
 import type {LocalHotelOperation} from '../../connector/operation.js';
-import {currentPage, pageStepMs} from '../../connector/page-budget.js';
+import {currentPage} from '../../connector/page-budget.js';
 import {HotelError} from '../../errors.js';
 import {errorClass, slowCallMs, traceMarriott} from './search-trace.js';
 
@@ -13,10 +13,11 @@ export type TabState = Results<'tab.state'>;
 export type Rows = Results<'document.extract'>['rows'];
 
 /** Every fixed wait of the Marriott flows. Tests shrink these; `shortShellMs` is the direct shell's
- * window from the page step's start, the 20 s page budget (live, the shell needs more than 8 s). */
+ * window from the page step's start, absent in production: the command's page step at call time
+ * (live, the shell needs more than 8 s). */
 export interface MarriottTiming {
     pollMs: number; settleMs: number; accountGapMs: number;
-    hintPollMs: number; shortShellMs: number; ordinaryShellMs: number;
+    hintPollMs: number; shortShellMs?: number; ordinaryShellMs: number;
     navigationMs: number; cashBudgetMs: number;
     /** Page-load pacing (`MarriottPacer`); absent is unpaced (test timings). */
     pageGapMs?: number;
@@ -28,7 +29,7 @@ export interface MarriottTiming {
 const marriottPageGapMs = 4000;
 export const marriottTiming: MarriottTiming = {
     pollMs: 250, settleMs: 12000, accountGapMs: 3000,
-    hintPollMs: 1000, shortShellMs: pageStepMs, ordinaryShellMs: 30000,
+    hintPollMs: 1000, ordinaryShellMs: 30000,
     navigationMs: 8000, cashBudgetMs: 180000, pageGapMs: marriottPageGapMs,
 };
 /** One run's page-load clock. */

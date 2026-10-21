@@ -127,11 +127,15 @@ test('--page-timeout sets the page step; a timed-out item says so and its Retry 
  assert.throws(()=>layerArgs('points',{source:['ihg'],profile:['synthetic'],'page-timeout':'121'}),{code:'INVALID_INPUT'});
  const f=layerFixture(t);
  await f.search();
- f.pages.open=hotels=>hotels.map(hotel=>hotel.name==='Beta'?{status:'not read',reason:timedOutReason()}:hotelPage(['King']));
+ f.pages.open=hotels=>hotels.map(hotel=>hotel.name==='Beta'?{status:'not read',reason:timedOutReason(),timedOut:true}:hotelPage(['King']));
  const text=renderLayer('open',await f.open(['Alpha','Beta'],{pageTimeout:30}));
  assert.equal(pageSeams.stepMs,30000);
  assert.match(text,/Beta: not read \(timed out: a page took over 30 s/);
  assert.match(text,/Retry: npm run hotel -- open --source ihg --profile synthetic --page-timeout 60 .*"hotel":"Beta"/);
+ // At the maximum the repeat keeps 120 s and says it cannot be longer.
+ const most=renderLayer('open',await f.open(['Alpha','Beta'],{pageTimeout:120}));
+ assert.match(most,/--page-timeout 120 [^\n]*\n120 s is the maximum --page-timeout; a repeat can only use it again\./);
+ pageSeams.stepMs=30000;
  // Flexible dates: the first stay times out, the second is still read.
  const later={...layerQuery,checkIn:'2099-11-24',checkOut:'2099-11-27'};
  Object.defineProperty(f.pages,'fail',{get:()=>f.calls.at(-1)!.input.query.checkIn==='2099-11-23'?new HotelError('HOTEL_PAGE_TIMEOUT'):undefined});

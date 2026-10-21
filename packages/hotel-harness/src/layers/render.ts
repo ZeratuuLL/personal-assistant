@@ -1,4 +1,4 @@
-import { longerPageTimeout,pageSeams,timedOutReason } from '../connector/page-budget.js';
+import { longerPageHint,longerPageTimeout,pageSeams,timedOutReason } from '../connector/page-budget.js';
 import { stepLines } from '../failure-steps.js';
 import { hotelSourceCatalog } from '../sources.js';
 import { unread,type Part,type Section } from './dispatch.js';
@@ -70,7 +70,7 @@ export function retryLines(command:LayerCommand,sections:Section[]):string[] {
   const missed=(part.result as (HotelPage|RoomPage)[]).filter(unread);
   if(!missed.length)continue;
   const key=JSON.stringify(part.query),entry=byQuery.get(key)??{query:part.query!,targets:[],entries:[],late:false};
-  entry.late||=missed.some(page=>JSON.stringify(page).includes('timed out: '));
+  entry.late||=missed.some(page=>'timedOut' in page&&page.timedOut===true);
   entry.targets.push({source:section.source,profile:section.profile});
   entry.entries.push(...missed.map(page=>'room' in page?{source:section.source,hotel:page.hotel,room:page.room,...page.verify.length?{verify:page.verify}:{}}:{source:section.source,hotel:page.hotel}));
   byQuery.set(key,entry);
@@ -89,12 +89,14 @@ export function renderLayer(command:LayerCommand,sections:Section[]):string {
   }
   for(const query of section.timedOut??[])lines.push(`Stay ${query.checkIn} → ${query.checkOut}: ${timedOutReason()}.`);
   if(section.failure)lines.push(`${section.failure.code}: ${section.failure.message}`,...stepLines(section.source,section.failure.step));
-  if(section.failure?.code==='HOTEL_PAGE_TIMEOUT')lines.push(`Timed out: a page took over ${pageSeams.stepMs/1000} s. To allow longer pages, repeat this command with --page-timeout ${longerPageTimeout()}.`);
+  if(section.failure?.code==='HOTEL_PAGE_TIMEOUT')lines.push(`Timed out: a page took over ${pageSeams.stepMs/1000} s. ${longerPageHint()}`);
   if(section.notRun.length)lines.push(`Not run after that failure: ${section.notRun.map(query=>`${query.checkIn} → ${query.checkOut}`).join('; ')}`);
   lines.push('');
  }
  const retry=retryLines(command,sections);
  if(retry.length)lines.push('Not read above; the others are saved. To try again, repeat only these:',...retry.map(line=>`Retry: ${line}`));
+ // The Retry lines of timed-out items carry the page timeout; say whether it is longer.
+ if(retry.some(line=>line.includes(' --page-timeout ')))lines.push(longerPageHint());
  const next=nextLines(command,sections);
  if(next.length)lines.push('Next (examples with the first selectable names; list the names you choose, exactly as printed above):',...next.map(line=>`Next: ${line}`));
  return lines.join('\n').trimEnd();

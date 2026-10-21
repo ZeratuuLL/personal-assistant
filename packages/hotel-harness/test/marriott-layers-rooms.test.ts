@@ -3,7 +3,11 @@ import assert from 'node:assert/strict';
 import {marriottLayers} from '../src/providers/marriott/layers.js';
 import type {HotelPage, Rate, RoomPageRead} from '../src/layers/reader.js';
 import {noGate} from './fixtures/account-diagnostics.js';
-import {directHref, fastTiming, marriottEngineFixture, resultsPage, type Hotel, type Page, type RoomCard, type Router, type FakeMarriottSite} from './fixtures/marriott-connector.js';
+import {pageSeams, timedOutReason} from '../src/connector/page-budget.js';
+import {renderLayer} from '../src/layers/render.js';
+import {layerFixture} from './fixtures/layers.js';
+import {shortPages} from './fixtures/page-guard.js';
+import {directHref, fastTiming, header, marriottEngineFixture, resultsPage, type Hotel, type Page, type RoomCard, type Router, type FakeMarriottSite} from './fixtures/marriott-connector.js';
 
 // Layered level 3 (`rooms`) on the RateCardV2 room page: live 2026-10-19/20 samples, kept from the
 // retired one-shot search suite. The dated room link redirects to the bare room URL (M-2b).
@@ -13,11 +17,15 @@ function site(hotels: Hotel[], extra: (href: string, site: FakeMarriottSite) => 
 }
 const query = {destination: 'Miami, FL, USA', checkIn: '2026-11-23', checkOut: '2026-11-26', adults: 2, currency: 'USD', payments: ['cash' as const, 'points' as const]};
 const hotel = {status: 'read', hotel: jw.name, amenities: [], information: {text: ''}, rooms: [], ref: {code: jw.code, hotel: null}} as HotelPage & {status: 'read'};
-async function rooms(t: TestContext, router: Router, names: string[], payments: ('cash' | 'points')[] = ['cash'], verify: Rate[] = []): Promise<RoomPageRead[]> {
+/** `verify`: the first named room's rates to verify, or one list per named room; `wrap` may change the
+ * site's dispatch (an injected connector timeout). */
+async function rooms(t: TestContext, router: Router, names: string[], payments: ('cash' | 'points')[] = ['cash'], verify: Rate[] | Rate[][] = [], wrap?: (site: FakeMarriottSite) => void): Promise<RoomPageRead[]> {
     const f = await marriottEngineFixture(t, router);
+    wrap?.(f.site);
+    const lists = (verify.length && Array.isArray(verify[0]) ? verify : [verify]) as Rate[][];
     // A verify pair carries its saved listing (dispatch passes the saved rooms result).
-    const listed = {status: 'read' as const, summary: 'Saved listing.', features: [], rates: verify, verified: []};
-    return marriottLayers.rooms({profile: 'personal', query, payments, rooms: names.map((name, i) => ({hotel, room: {name}, verify: i === 0 ? verify : [], ...i === 0 && verify.length ? {listed} : {}}))},
+    const listed = (rates: Rate[]) => ({status: 'read' as const, summary: 'Saved listing.', features: [], rates, verified: []});
+    return marriottLayers.rooms({profile: 'personal', query, payments, rooms: names.map((name, i) => ({hotel, room: {name}, verify: lists[i] ?? [], ...lists[i]?.length ? {listed: listed(lists[i]!)} : {}}))},
         {connector: {assertWorker: noGate, sessions: f.sessions, connect: f.siteConnect, marriottTiming: fastTiming}});
 }
 const read = (page: RoomPageRead | undefined) => { assert.equal(page?.status, 'read', JSON.stringify(page)); return page as RoomPageRead & {status: 'read'}; };
@@ -59,11 +67,11 @@ const observedPointsSlides = [
     '<li class="rate__slide"><div class="rate-card-content"><div class="pt-3 px-3"><h4 class="title-name mb-0">Flexible Rate</h4> <p class="rate-description shorten-description"></p><div class="taxes-label mb-1 mb-3">Includes 30 USD Destination Fee</div></div><div class="p-3 rate-details dark-bg"><div class="rate-details-wrapper"><span class="rate-name">Member Rate</span>' + modalLink + ' <div class="price">318USD Avg / Night</div> <div class="avg-per-night">636 Total Per Room</div></div> <button type="button">Select</button></div></div></li>',
 ];
 const pointsCard = (name: string, open: boolean, observed: boolean | 'cash-only' = false) => `<div class="mb-4" data-testid="RateCardV2"><div class="room-desc"><h3 class="standard room-name">${name}</h3> <div data-testid="ratedetails"><span class="rate-from">Rates from</span> <div class="price">45,000 Points / Night</div> <button type="button" data-testid="rate-button">${open ? 'Hide Rates' : 'View Rates'}</button></div></div><div class="rate-card collapsed">${open ? `<ul>${observed === 'cash-only' ? observedPointsSlides[1] : observed ? observedPointsSlides.join('') : pointsSlides.map(slide => `<li class="rate__slide"><div class="rate-card-content"><h4 class="title-name">${slide.title}</h4> <div class="rate-details">${slide.offer} ${modalLink}</div> <button type="button">Select</button></div></li>`).join('')}</ul>` : ''}</div></div>`;
-interface ModeSite {points: boolean; taxClicks: number; dialogs: number; updates: number}
+interface ModeSite {points: boolean; taxClicks: number; dialogs: number; updates: number; dialogRooms: string[]}
 /** `slides`: the cash card's rates; `observedPoints`: the live points slides; `wrap`: live page chrome — a page-wide
  * wrapper whose class contains "modal" and the "Room selected!" flyout (role=dialog), both open all the time. */
 const modeSite = (o: {taxes?: 'react' | 'inert'; points?: boolean; slides?: Slide[]; observedPoints?: boolean | 'cash-only'; wrap?: boolean; noPointsBox?: boolean} = {}) => {
-    const state: ModeSite = {points: o.points ?? false, taxClicks: 0, dialogs: 0, updates: 0};
+    const state: ModeSite = {points: o.points ?? false, taxClicks: 0, dialogs: 0, updates: 0, dialogRooms: []};
     const router = site([jw], href => href.includes('/search/availabilityCalendar.mi') ? {redirect: bareRooms}
         : href === bareRooms ? {html: o.noPointsBox ? v2Page().replace(/<input id="b6733e53"[^>]*>/, '') : state.points ? v2Page().replace('role="checkbox">', 'role="checkbox" checked>').replace(/<section data-testid="ratelist">.*<\/section>/, `<section data-testid="ratelist">${v2Rooms.map(room => pointsCard(room.name, false)).join('')}</section>`) : v2Page(), setup: (page: Page, s) => {
             const doc = page.win.document, points = state.points;
@@ -76,7 +84,7 @@ const modeSite = (o: {taxes?: 'react' | 'inert'; points?: boolean; slides?: Slid
                 if (rateButton) { const card = rateButton.closest('[data-testid="RateCardV2"]')!; setTimeout(() => render(card, cards.indexOf(card), true), 30); }
                 else if (modal) {
                     const title = modal.closest('li')!.querySelector('h4')!.textContent!;
-                    state.dialogs++;
+                    state.dialogs++; state.dialogRooms.push(modal.closest('[data-testid="RateCardV2"]')!.querySelector('h3')!.textContent!);
                     setTimeout(() => doc.body.insertAdjacentHTML('beforeend', `<div role="dialog" aria-modal="true" class="rate-modal-dialog"><h2>Rate Details</h2><h3>Cancellation Policy</h3><p>${policies[title] ?? 'Please contact the hotel for cancellation details.'}</p><button type="button" aria-label="Close">x</button></div>`), 20);
                 } else if (target.closest('.rate-modal-dialog button')) setTimeout(() => doc.querySelector('.rate-modal-dialog')?.remove(), 20);
                 else if (target.matches('[data-testid="showFullPrice"]')) {
@@ -191,4 +199,52 @@ test('rooms: a lazy card is scrolled into view and read; a name the page no long
 test('rooms: a page that keeps one card open at a time still reads every named card', async t => {
     const {router, rooms: all} = allSite({rooms: 3, accordion: true});
     for (const page of await rooms(t, router, all.map(room => room.name))) assert.equal(read(page).rates.length, observedSlides.length);
+});
+
+/** Each verify rate of room `name`: the saved Flexible Rate as an earlier rooms read listed it. */
+const flexibleOf = () => ({label: 'Flexible Rate', qualifier: 'Member Rate; cash', amount: {amount: '0', unit: '', label: 'as listed'}, ref: {mode: 'cash', slide: 0, title: 'Flexible Rate', audience: 'Member Rate', description: null}} as Rate);
+/** One connector timeout (the site's dispatch refusing a call) on the first call `when` matches. */
+const timeoutOnce = (when: (method: string, params: any) => boolean) => (site: FakeMarriottSite) => {
+    const dispatch = site.dispatch.bind(site);
+    let done = false;
+    site.dispatch = (async (method: any, params: any) => { if (!done && when(method, params)) { done = true; throw {code: 'timeout'}; } return dispatch(method, params); }) as typeof site.dispatch;
+};
+test('rooms verify: two rooms showing the same rate each open their own Rate Details', async t => {
+    const {router, state} = modeSite({taxes: 'react'});
+    const shown = await rooms(t, router, [room0, room1], ['cash'], [[], [flexibleOf()]]);
+    assert.deepEqual(state.dialogRooms, [room1]);
+    assert.deepEqual(read(shown[1]).verified, [`Rate Details: ${policies['Flexible Rate']}`]);
+});
+test('rooms: a card read cut by its page step is timed out, never "no longer listed": not saved and retried with a longer step', async t => {
+    const {router} = modeSite({taxes: 'react'});
+    // The first read of the room cards after the taxes toggle runs into its timeout.
+    let reads = 0;
+    const shown = await rooms(t, router, [room0], ['cash'], [], timeoutOnce((method, params) => method === 'dom.read' && String(params.selector).includes('li.rate__slide') && ++reads === 1));
+    assert.deepEqual(shown, [{status: 'not read', reason: timedOutReason(), timedOut: true}]);
+    const f = layerFixture(t);
+    await f.search();await f.open(['Alpha']);
+    f.pages.rooms = () => shown;
+    const text = renderLayer('rooms', await f.rooms([{hotel: 'Alpha', room: 'King'}]));
+    assert.match(text, /Retry: npm run hotel -- rooms --source ihg --profile synthetic --page-timeout 40 /);
+    assert.equal((await f.rooms([{hotel: 'Alpha', room: 'King'}]))[0]!.parts[0]!.cached, false);
+});
+test('rooms verify: a later pair timing out keeps the finished Rate Details of the earlier pair', async t => {
+    const {router, state} = modeSite({taxes: 'react'});
+    const shown = await rooms(t, router, [room0, room1], ['cash'], [[flexibleOf()], [flexibleOf()]], timeoutOnce((method, params) => method === 'dom.read' && state.dialogs === 1 && String(params.selector).includes('rate-modal')));
+    assert.deepEqual(state.dialogRooms, [room0]);
+    const [first, second] = shown.map(read);
+    assert.deepEqual([first!.verified, first!.complete, first!.timedOut], [[`Rate Details: ${policies['Flexible Rate']}`], undefined, undefined]);
+    assert.deepEqual([second!.verified, second!.complete, second!.timedOut], [[`Rate Details not read: ${timedOutReason()}.`], false, true]);
+});
+test('search: the results readiness wait follows the page timeout; past it the stay is timed out, not a changed site', async t => {
+    // Scaled down: the results render 4 s after the page loads, past a 2.5 s default step, within a 9 s one (less the snapshot reserve).
+    const delayed = (href: string) => href.startsWith(directHref) ? {html: `<header>${header()}</header><main></main>`, setup: (page: Page) => { setTimeout(() => { try { page.win.document.body.innerHTML = resultsPage([jw]); } catch { /* closed */ } }, 4000); }} : {html: '<main></main>'};
+    const search = async () => {
+        const f = await marriottEngineFixture(t, delayed);
+        return marriottLayers.search({profile: 'personal', query, payments: ['cash']}, {connector: {assertWorker: noGate, sessions: f.sessions, connect: f.siteConnect, marriottTiming: {...fastTiming, shortShellMs: undefined}}});
+    };
+    shortPages(t, 2500);
+    await assert.rejects(search(), (error: any) => error.code === 'HOTEL_PAGE_TIMEOUT' && error.step === 'marriott-public-timeout');
+    pageSeams.stepMs = 9000;
+    assert.deepEqual((await search()).hotels.map(hotel => hotel.name), [jw.name]);
 });

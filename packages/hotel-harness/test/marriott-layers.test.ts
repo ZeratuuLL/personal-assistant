@@ -111,9 +111,9 @@ test('live 2026-10-20: the room page text a dialog read once captured is never a
 test('a hotel page over the 20 s step leaves that hotel not read and the others continue; a stopped operation or a refusal stops the run', async () => {
     const live = {op: {check: () => {}}} as never, stopped = {op: {check: () => { throw new ConnectorError('timeout'); }}} as never;
     const hotel = (slow: boolean) => () => slow ? Promise.reject(new ConnectorError('timeout')) : Promise.resolve('read');
-    const read: string[] = [];
+    const read: unknown[] = [];
     for (const slow of [false, true, false]) read.push(await unlessSlow(live, hotel(slow)));
-    assert.deepEqual(read, ['read', timedOutReason(), 'read']);
+    assert.deepEqual(read, ['read', {status: 'not read', reason: timedOutReason(), timedOut: true}, 'read']);
     await assert.rejects(unlessSlow(stopped, hotel(true)), (error: unknown) => error instanceof ConnectorError && error.code === 'timeout');
     await assert.rejects(unlessSlow(live, () => Promise.reject(new HotelError('ACCESS_DENIED'))), {code: 'ACCESS_DENIED'});
 });
