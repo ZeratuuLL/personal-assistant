@@ -52,7 +52,6 @@ export function traceMarriott(input: Input): void {
 export function errorClass(error: unknown): string {
     if (error instanceof ConnectorError && token(error.code)) return error.code;
     if (error instanceof HotelError && token(error.code)) return error.code;
-    if (error instanceof Error && error.name === 'MarriottBudgetStop') return 'result-budget';
     return 'other';
 }
 /** This process's records, oldest first. */

@@ -1,0 +1,93 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {cardsFrom} from '../src/providers/marriott/results-dom.js';
+import {marriottDatedLink, marriottSearchPage, headerPoints, overviewOf, roomDetails, slideRate, stayPoints} from '../src/providers/marriott/layers.js';
+import {cancellationSentence, cardText} from '../src/providers/marriott/connector-room-modes.js';
+import type {MarriottPublicPricePage} from '../src/providers/marriott/protocol.js';
+
+// Live 2026-10-21 (M-1): Miami, FL, USA, 2026-11-23 → 11-26, 2 adults. Card rows as dom.read gave them.
+const attrs = (o: Record<string, string>) => Object.entries(o).map(([name, value]) => ({name, value}));
+const rows = (name: string, code: string, slug: string, text: string, cash: string | null) => [
+    {text, attributes: attrs({'data-testid': 'cardContainer-testid'})},
+    {tag: 'button', text: name, attributes: attrs({'aria-label': name, class: 't-subtitle-xl card-title-xl-to-m title-container hqv-modal-opener'})},
+    {tag: 'a', text: '3.7 (1,717 reviews)', attributes: attrs({href: `/en-US/hotels/${slug}/reviews/`, 'data-testid': 'reviews'})},
+    ...cash ? [{tag: 'a', text: cash, attributes: attrs({href: `/search/availabilityCalendar.mi?propertyCode=${code}&isSearch=true&showFullPrice=false`, 'data-testid': 'propertycard-testid-cash'})}] : [],
+    {tag: 'a', text: 'View Rates', attributes: attrs({href: `/search/availabilityCalendar.mi?propertyCode=${code}&isSearch=true&currency=&showFullPrice=false`, 'aria-label': 'View Rates'})},
+];
+const live = [
+    ...rows('JW Marriott Miami', 'MIAJW', 'miajw-jw-marriott-miami', "JW Marriott Miami 3.7 (1,717 reviews) | 0.1 mi from destination Business hotel in Brickell, Miami, in the heart of the city's best restaurants, shops and nightlife. View Details 237USD / Night View Rates", '237USD / Night'),
+    ...rows('Brickell Arch, a Luxury Collection Hotel, Miami', 'MIALD', 'miald-brickell-arch-a-luxury-collection-hotel-miami', 'Brickell Arch, a Luxury Collection Hotel, Miami 4.2 (49 reviews) | 0.1 mi from destination Refined design. Panoramic views. Brickell, redefined. View Details 260USD / Night Includes 40 USD Destination Fee View Rates', '260USD / Night'),
+    ...rows('Hotel Beaux Arts, Autograph Collection', 'MIAAK', 'miaak-hotel-beaux-arts-autograph-collection', 'Hotel Beaux Arts, Autograph Collection 4 (289 reviews) | 0.7 mi from destination A cultural vanguard, this exclusive hotel offers dramatic views and personalized service. View Details Sold Out View Other Dates', null),
+];
+
+test('Marriott level 1 prints each card as shown: price with its unit and fee, distance, no address', () => {
+    const cards = new Map(cardsFrom(live as never).map(card => [card.code!, card]));
+    const property = (name: string, code: string, km: number) => ({name, amount: null, reference: null, propertyCode: code, distanceKm: km, sourcePage: 1});
+    const page = {properties: [property('JW Marriott Miami', 'MIAJW', 0.16), property('Brickell Arch, a Luxury Collection Hotel, Miami', 'MIALD', 0.16), property('Hotel Beaux Arts, Autograph Collection', 'MIAAK', 1.1)],
+        coverage: {catalog: {hotels: 96, matching: 3, withinDistance: 3, distanceUnknown: 0, extent: 'provider-pagination', stopReason: 'completed'}, catalogPrices: {priced: 2}, maxDistanceKm: 48.28032}} as unknown as MarriottPublicPricePage;
+    const result = marriottSearchPage(page, cards);
+    assert.deepEqual(result.hotels, [
+        {name: 'JW Marriott Miami', distance: '0.1 mi from destination', price: {amount: '237', unit: 'USD / Night', label: 'as listed'}, ref: {code: 'MIAJW', hotel: 'https://www.marriott.com/hotels/travel/miajw-jw-marriott-miami'}},
+        {name: 'Brickell Arch, a Luxury Collection Hotel, Miami', distance: '0.1 mi from destination', price: {amount: '260', unit: 'USD / Night', taxes: 'Includes 40 USD Destination Fee', label: 'as listed'}, ref: {code: 'MIALD', hotel: 'https://www.marriott.com/hotels/travel/miald-brickell-arch-a-luxury-collection-hotel-miami'}},
+        {name: 'Hotel Beaux Arts, Autograph Collection', distance: '0.7 mi from destination', price: 'no price shown', ref: {code: 'MIAAK', hotel: 'https://www.marriott.com/hotels/travel/miaak-hotel-beaux-arts-autograph-collection'}},
+    ]);
+    assert.equal(result.coverage, '3 hotels shown of 96 Marriott results; every result within 48.3 km read.');
+});
+
+// Live 2026-10-21 (M-2): JW Marriott Miami overview page, the rows dom.read gave for each block.
+test('Marriott level 2 reads the overview: address from Getting Here, amenities and the hotel information block', () => {
+    const overview = overviewOf(['Restaurant On-Site 3 Restaurants', 'Outdoor Pool Complimentary', 'Fitness Center Complimentary', 'Outdoor Pool Complimentary'],
+        ['HOTEL INFORMATION Check-in: 4:00 pm Check-out: 11:00 am Pet Policy Pets Not Allowed Parking Valet Daily: $76.29'],
+        ['JW Marriott Miami', '1109 Brickell Avenue, Miami, Florida, USA, 33131', 'Nearby', 'Bus Station'],
+        ['WELCOME TO JW MARRIOTT MIAMI The JW Marriott Miami is located in the heart of Brickell', 'OUR LOCATION GETTING HERE JW Marriott Miami 1109 Brickell Avenue, Miami, Florida, USA, 33131']);
+    assert.deepEqual(overview, {address: '1109 Brickell Avenue, Miami, Florida, USA, 33131',
+        amenities: ['Restaurant On-Site 3 Restaurants', 'Outdoor Pool Complimentary', 'Fitness Center Complimentary', 'Hotel information: Check-in: 4:00 pm Check-out: 11:00 am Pet Policy Pets Not Allowed Parking Valet Daily: $76.29'],
+        text: 'WELCOME TO JW MARRIOTT MIAMI The JW Marriott Miami is located in the heart of Brickell\nOUR LOCATION GETTING HERE JW Marriott Miami 1109 Brickell Avenue, Miami, Florida, USA, 33131'});
+});
+
+test('Marriott level 2 room page link carries the full stay, one room and the adults (M-2b)', () => {
+    assert.equal(marriottDatedLink('MIAJW', {destination: 'Miami, FL, USA', checkIn: '2026-11-23', checkOut: '2026-11-26', adults: 2, currency: 'USD', payments: ['cash']}),
+        'https://www.marriott.com/search/availabilityCalendar.mi?propertyCode=MIAJW&fromDate=11%2F23%2F2026&toDate=11%2F26%2F2026&roomCount=1&numAdultsPerRoom=2&childrenCount=0');
+});
+
+// Live 2026-10-21 (M-3): the JW Marriott Miami "Guest room, 2 Double" Room Details page, rows in order.
+test('Marriott level 3 room details keep the overview line and the room, bed and bath features', () => {
+    const rows = [{tag: 'p', text: 'Relax and unwind in spacious comfort in a double guest room.'}, {tag: 'h2', text: 'Room Overview'}, {tag: 'li', text: 'Deluxe Room - 2 Double Beds'},
+        {tag: 'h2', text: 'Beds and Bedding'}, {tag: 'li', text: 'Maximum occupancy: 4'}, {tag: 'li', text: '2 Double'}, {tag: 'h2', text: 'Room Features'}, {tag: 'li', text: '400sqft/36sqm'},
+        {tag: 'h2', text: 'Entertainment'}, {tag: 'li', text: 'Netflix'}];
+    assert.deepEqual(roomDetails(rows), {description: 'Relax and unwind in spacious comfort in a double guest room.', features: ['Deluxe Room - 2 Double Beds', 'Maximum occupancy: 4', '2 Double', '400sqft/36sqm']});
+});
+
+// Live 2026-10-21 (M-3): JW Marriott Miami "Guest room, 1 King" rate slides, cash and points mode.
+test('Marriott level 3 rates: cash totals with taxes shown; in points mode only the points-priced slides', () => {
+    const slide = (title: string, text: string, price: string | null) => ({clone: false, text, title, popular: false, description: null, fee: null, audience: 'Member Rate', price, modal: null, policy: 'Free cancellation before or on Nov 21, 2026'});
+    const flexible = slide('Flexible Rate', 'Flexible Rate Member Rate Free cancellation before or on Nov 21, 2026 Taxes and all fees included 316USD Avg / Night 948 Total Per Room Select', '316USD Avg / Night');
+    const redemption = slide('Redemption', 'Redemption Member Rate Free cancellation before or on Nov 21, 2026 141,000 Points / Stay Select', null);
+    assert.deepEqual(slideRate(flexible, 'cash', true), {label: 'Flexible Rate', qualifier: 'Member Rate; cash', amount: {amount: '948', unit: 'Total Per Room (316USD Avg / Night)', taxes: 'taxes and fees included ("Show with taxes and fees" on)', label: 'complete total verified'},
+        cancellation: 'Free cancellation before or on Nov 21, 2026', payment: 'cash', ref: {mode: 'cash', title: 'Flexible Rate', audience: 'Member Rate'}});
+    assert.equal(slideRate(flexible, 'points', true), null);
+    assert.deepEqual(slideRate(redemption, 'points', true), {label: 'Redemption', qualifier: 'Member Rate; points', amount: {amount: '141,000', unit: 'Points / Stay', label: 'cash taxes/fees unverified'},
+        cancellation: 'Free cancellation before or on Nov 21, 2026', payment: 'points', ref: {mode: 'points', title: 'Redemption', audience: 'Member Rate'}});
+});
+
+test('Marriott points: the balance figure of the signed-in header', () => {
+    assert.equal(headerPoints(['Marriott Bonvoy Help My Trips 3,090 Points, 1 Night Hello, Member']), '3,090');
+    assert.equal(headerPoints(['Sign In']), null);
+});
+
+// Kept from the retired room-offers suite (live 2026-10-20 points slides).
+test('a points-mode rate prices only one explicit stay figure in points; a daily destination-fee label is no cash part, points + cash is', () => {
+    assert.equal(stayPoints('30 USD daily Destination Fee Member Rate 109,000 Points / Stay'), '109,000');
+    assert.equal(stayPoints('Includes 30 USD Destination Fee Member Rate 100,000 Points / Stay'), '100,000');
+    assert.equal(stayPoints('Member Rate 45,000 Points / Night 90,000 Points / Stay'), '90,000');
+    assert.equal(stayPoints('Member Rate 30,000 Points + 120 USD / Night'), null);
+    assert.equal(stayPoints('Member Rate 45,000 Points / Night'), null);
+    assert.equal(stayPoints('90,000 Points / Stay 85,000 Points / Stay'), null);
+});
+test('live 2026-10-20: the room page text a dialog read once captured is never a cancellation dialog', () => {
+    const captured = 'Show with taxes and fees $ USD ALMOST SOLD OUT Executive King, Guest room, 1 King, Sofa bed Room Details Rates from 235USD Avg / Night 471 Total Per Room Taxes and all fees included Hide Rates Flexible Rate MOST POPULAR Free cancellation before or on Nov 02, 2026';
+    assert.equal(cardText(captured), true);
+    const dialog = 'Rate Details Cancellation Policy You may cancel your reservation for no charge until 11:59 PM hotel time on Monday, November 2, 2026.';
+    assert.equal(cardText(dialog), false);
+    assert.equal(cancellationSentence(dialog), dialog);
+});

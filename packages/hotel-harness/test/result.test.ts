@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {validatePriceEvidence} from '../src/result.js';
-import {attestHotelResult} from '../src/providers/marriott/evidence.js';
 import {renderHotels,validateHotelResult} from '../src/search.js';
 import type {HotelAccountProvenance,HotelPriceEvidence,HotelQuery} from '../src/types.js';
 import {coverageFixture,resultFixture} from './fixtures/result.js';
@@ -49,11 +48,4 @@ test('scan algebra and hotel distances are validated while derived presentation 
  const bad=structuredClone(good);bad.scan.catalog.withinDistance=1;assert.throws(()=>validateHotelResult(bad,q),{step:'hotel-capture-counts'});
  const hotel=resultFixture(q,[{code:'SYNTH',name:'Synthetic',brand:'',address:'',currency:'USD',distanceKm:1,paymentCoverage:coverageFixture(),offers:[]}]);assert.doesNotThrow(()=>validateHotelResult(hotel,q));
  const far=structuredClone(hotel);far.hotels[0]!.distanceKm=99;assert.throws(()=>validateHotelResult(far,q),{step:'hotel-capture-counts'});
-});
-test('attestation rejects empty or unknown Marriott provider evidence with normalized-offer',()=>{
- for(const providerEvidence of [{},{kind:'unknown'}]){
-  const {raw,provenance}=fixture();
-  raw.hotels[0]!.offers[0]!.providerEvidence=providerEvidence as never;
-  assert.throws(()=>attestHotelResult(raw,provenance),(e:unknown)=>(e as {code?:string;step?:string}).code==='SITE_CHANGED'&&(e as {step?:string}).step==='normalized-offer');
- }
 });

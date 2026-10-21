@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import {ConnectorError} from '../src/connector/client.js';
 import {HotelError} from '../src/errors.js';
 import {MarriottAccountDriver} from '../src/providers/marriott/connector-account.js';
-import {verifyMarriottAccount} from '../src/providers/marriott/connector-search.js';
+import {verifyMarriottAccount} from '../src/providers/marriott/connector-account.js';
 import {fastTiming, marriottEngineFixture, member, userDetails, type FakeMarriottSite} from './fixtures/marriott-connector.js';
 
 const salt = 'b'.repeat(64);

@@ -1,7 +1,7 @@
 import type {Results} from '../../../../browser-extension/src/hotel/connector/contract.js';
 import {ConnectorError} from '../../connector/client.js';
 import {debugEnabled, debugEvent} from '../../connector/debug-log.js';
-import {actionId, MarriottBudgetStop, type DocumentHandle, type MarriottBrowser, type NodeHandle, type TabHandle} from './connector-browser.js';
+import {actionId, type DocumentHandle, type MarriottBrowser, type NodeHandle, type TabHandle} from './connector-browser.js';
 import {roomsRendered, sessionExpired} from './connector-rooms.js';
 import {errorClass} from './search-trace.js';
 
@@ -23,7 +23,7 @@ import {errorClass} from './search-trace.js';
 type Row = Results<'dom.read'>['rows'][number];
 const attr = (row: Row, name: string) => row.attributes?.find(a => a.name === name)?.value;
 const clean = (text: string | undefined) => (text ?? '').replace(/‌/g, '').replace(/\s+/g, ' ').trim();
-const unwinds = (error: unknown) => error instanceof MarriottBudgetStop || error instanceof ConnectorError && error.code === 'cancelled';
+const unwinds = (error: unknown) => error instanceof ConnectorError && error.code === 'cancelled';
 const replaced = (error: unknown) => error instanceof ConnectorError && ['document-changed', 'stale-handle', 'node-replaced'].includes(error.code);
 const cardV2 = '[data-testid="RateCardV2"]';
 /** Polls of these page reactions are about 1 s apart live (fewer commands than the 250 ms poll). */

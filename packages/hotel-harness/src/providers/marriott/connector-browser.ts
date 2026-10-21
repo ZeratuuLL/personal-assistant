@@ -1,4 +1,4 @@
-import {bounds, methods, type Handle, type Method, type Params, type Results} from '../../../../browser-extension/src/hotel/connector/contract.js';
+import {methods, type Handle, type Method, type Params, type Results} from '../../../../browser-extension/src/hotel/connector/contract.js';
 import {randomHex} from '../../../../browser-extension/src/hotel/connector/transport/wire.js';
 import {ConnectorError} from '../../connector/client.js';
 import type {LocalHotelOperation} from '../../connector/operation.js';
@@ -12,45 +12,26 @@ export type NodeHandle = Handle & {kind: 'node'};
 export type TabState = Results<'tab.state'>;
 export type Rows = Results<'document.extract'>['rows'];
 
-/** Every fixed wait of the 0.3 Marriott flows. Tests shrink these; the
- * production values are the original ones, except `shortShellMs`: the direct shell's window from
- * the page step's start, the 20 s page budget (live, the shell needs more than 8 s). */
+/** Every fixed wait of the Marriott flows. Tests shrink these; `shortShellMs` is the direct shell's
+ * window from the page step's start, the 20 s page budget (live, the shell needs more than 8 s). */
 export interface MarriottTiming {
-    pollMs: number; settleMs: number; accountGapMs: number; prepareMs: number;
+    pollMs: number; settleMs: number; accountGapMs: number;
     hintPollMs: number; shortShellMs: number; ordinaryShellMs: number;
-    expandMs: number; suggestionMs: number; navigationMs: number;
-    cashBudgetMs: number; ratesBudgetMs: number; rewardBudgetMs: number;
-    /** Search pacing (`MarriottPacer`); absent is unpaced (test timings). */
-    pageGapMs?: number; hotelGapMs?: number;
+    navigationMs: number; cashBudgetMs: number;
+    /** Page-load pacing (`MarriottPacer`); absent is unpaced (test timings). */
+    pageGapMs?: number;
 }
-/** Live 2026-10-20 Marriott's edge answered "Access Denied" (title/h1, "Reference #…") on hotel 7–8,
- * after about 24 page loads in one run plus several runs before it. Search page loads are therefore
- * paced: at least `marriottPageGapMs` between the starts of two of them (a tab create or navigation,
- * Find Hotels, results Next, and the room page's View Rates, taxes toggle and points Edit/Update), and
- * `marriottHotelGapMs` between two hotels' details. Reads (dom.read, tab.state) are not paced. */
-export const marriottPageGapMs = 4000;
-export const marriottHotelGapMs = 8000;
-/** The detail phase's absolute ends from the search start: all 20 in-range hotels at the paced rate
- * (`marriottDetailEstimateMs`), inside the command's 30 min deadline (bounds.operationDefaultMs) with
- * the results read before and the final account proof after. */
-export const marriottRatesBudgetMs = 25.5 * 60000;
-export const marriottRewardBudgetMs = 26.5 * 60000;
+/** Live 2026-10-20 Marriott's edge answered "Access Denied" (title/h1, "Reference #…") after about 24
+ * page loads in one run plus several runs before it. Page loads are therefore paced: at least this
+ * long between the starts of two of them (a tab create or navigation, and the room page's View
+ * Rates, taxes toggle and points Edit/Update). Reads (dom.read, tab.state) are not paced. */
+const marriottPageGapMs = 4000;
 export const marriottTiming: MarriottTiming = {
-    pollMs: 250, settleMs: 12000, accountGapMs: 3000, prepareMs: 12000,
+    pollMs: 250, settleMs: 12000, accountGapMs: 3000,
     hintPollMs: 1000, shortShellMs: pageStepMs, ordinaryShellMs: 30000,
-    expandMs: 8000, suggestionMs: 10000, navigationMs: 8000,
-    cashBudgetMs: 180000, ratesBudgetMs: marriottRatesBudgetMs, rewardBudgetMs: marriottRewardBudgetMs,
-    pageGapMs: marriottPageGapMs, hotelGapMs: marriottHotelGapMs,
+    navigationMs: 8000, cashBudgetMs: 180000, pageGapMs: marriottPageGapMs,
 };
-/** Paced page loads per hotel, for the duration estimate only: the card link, taxes, one mode switch
- * and about five View Rates clicks per mode. */
-const loadsPerHotel = {cash: 7, points: 14} as const;
-/** The expected detail time of `hotels` hotels at `timing`'s pace (0 when unpaced). */
-export function marriottDetailEstimateMs(hotels: number, points: boolean, timing: MarriottTiming = marriottTiming): number {
-    const gap = timing.pageGapMs ?? 0;
-    return gap ? hotels * ((timing.hotelGapMs ?? 0) + loadsPerHotel[points ? 'points' : 'cash'] * gap) : 0;
-}
-/** One search's page-load clock, shared by its browser and every detail fork. */
+/** One run's page-load clock. */
 export class MarriottPacer {
     private last = -Infinity;
     constructor(readonly gapMs: number) {}
@@ -70,41 +51,12 @@ export const marriottAccountMethods = ['tab.create', 'tab.state', 'tab.wait', 't
  * default returns it, so a caller that classifies where a navigation landed still can. */
 export type ReadyRequirement = 'complete' | {read: NonNullable<TabState['route']>; verified?: DocumentHandle; other?: 'complete'};
 
-/** B3-F: one operation's connector command records (`bounds.handlesPerOperation`). Provider
- * collection, the initial account proof included, stops before `ceiling`; `reserve` stays for the
- * final account proof and owned-tab settlement (`marriottCompletionRecords`). */
-export const marriottCommandBudget = {records: bounds.handlesPerOperation, reserve: 512, ceiling: bounds.handlesPerOperation - 512} as const;
-/** A local collection stop at the ceiling, reported as `attempts.stopReason = 'result-budget'`. It is
- * never a connector refusal, a site change or a time budget. */
-export class MarriottBudgetStop extends Error { constructor() { super('result-budget'); this.name = 'MarriottBudgetStop'; } }
-/** The most records the completion uses under `timing`, from the account proof's finite schedule
- * (connector-account.ts). A ready wait polls at most ceil(window / poll) + 2 times. The final proof
- * creates its home tab (1) and waits for it (tab.state and the exact-document probe each poll),
- * reads the route (1) and userDetails twice (2); it may sample the sign-in tab (create 1, a
- * complete wait of one call a poll, a shape probe 1, then a second sample 2), prove the same
- * document (1), read the session (1) and release its three captures (3). Settlement closes the
- * two account tabs; the search run's cleanup closes the at most `1 + marriottDetailTabs` tabs it
- * owns (results and the concurrent property details). Search operations submit no credential and
- * observe no network. */
-export function marriottCompletionRecords(timing: MarriottTiming): number {
-    const polls = Math.ceil(timing.settleMs / timing.pollMs) + 2;
-    return 1 + 2 * polls + 1 + 2 + (1 + polls + 1) + 2 + 1 + 1 + 3 + 2 + 1 + marriottDetailTabs;
-}
-
-/** Property details run in waves of at most this many tabs (each its own room page). */
-// One at a time: the live room page URL carries no keys (server-side session state), so two
-// concurrent detail tabs could render each other's property.
-export const marriottDetailTabs = 1;
-
 export interface CallObserver { call?: (method: Method) => void; fail?: (error: unknown) => void }
 type Operation = Pick<LocalHotelOperation, 'call' | 'check'> & Partial<Pick<LocalHotelOperation, 'commands'>>;
 
 /** Thin typed access to one local operation. Tabs stay inactive (the connector
  * lifecycle creates them in the background); nothing here is presentation. */
 export class MarriottBrowser {
-    /** `ceiling`: a collection browser refuses, locally and before submission, every call but
-     * `tab.close` once the operation's command count reaches it (`MarriottBudgetStop`). Closing
-     * owned tabs is settlement and stays possible; no other exemption exists. */
     /** A search collection browser records its failed and slow calls (value-free, search-trace.ts). */
     traced = false;
     /** The end of the current results page step (connector-results.ts), which is not a PageGuard step:
@@ -112,10 +64,7 @@ export class MarriottBrowser {
     stepEnd: number | undefined;
     /** The search's page-load pacing (`load`); none for account proofs. */
     pacer: MarriottPacer | undefined;
-    /** `op` is replaced only by a search's operation rotation (connector-search.ts), between hotels. */
-    constructor(public op: Operation, readonly timing: MarriottTiming = marriottTiming, private readonly observer?: CallObserver, private readonly ceiling?: number) {}
-    /** The same operation, budget and tracing with its own `stepEnd`: one per concurrent property detail. */
-    fork(): MarriottBrowser { const fork = new MarriottBrowser(this.op, this.timing, this.observer, this.ceiling); fork.traced = this.traced; fork.pacer = this.pacer; return fork; }
+    constructor(public op: Operation, readonly timing: MarriottTiming = marriottTiming, private readonly observer?: CallObserver) {}
     /** Time until the next paced page load may start (0 unpaced). */
     paceLeft(): number { return this.pacer?.left() ?? 0; }
     /** Waits until a page load may start, without claiming it: a step's window then starts after the wait. */
@@ -130,7 +79,6 @@ export class MarriottBrowser {
     /** The observer only labels: it can neither suppress nor replace the call, its result or its error.
      * Inside a page step (contract 4b) every call passes that step's shared guard. */
     call<M extends Method>(method: M, params: Params<M>, pageOptions: {navigationProbe?: boolean} = {}): Promise<Results<M>> {
-        if (this.ceiling !== undefined && method !== 'tab.close' && (this.op.commands ?? 0) >= this.ceiling) return Promise.reject(new MarriottBudgetStop());
         try { this.observer?.call?.(method); } catch { /* observation never interferes */ }
         const page = currentPage();
         const left = !page && this.stepEnd !== undefined && method !== 'tab.close' ? this.stepEnd - Date.now() : undefined;

@@ -10,7 +10,7 @@ import type {ConnectorSeams} from '../src/providers/connector-run.js';
 import {HotelError} from '../src/errors.js';
 import {MarriottAccountDriver} from '../src/providers/marriott/connector-account.js';
 import {marriottAccount} from '../src/providers/marriott/account.js';
-import {verifyMarriottAccount} from '../src/providers/marriott/connector-search.js';
+import {verifyMarriottAccount} from '../src/providers/marriott/connector-account.js';
 import {consumer, fastTiming, marriottEngineFixture, member, signedIn, userDetails} from './fixtures/marriott-connector.js';
 
 const home = () => ({html: '<main><h1>Marriott Bonvoy</h1></main>'});
