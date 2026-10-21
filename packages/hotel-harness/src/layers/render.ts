@@ -1,6 +1,6 @@
 import { stepLines } from '../failure-steps.js';
 import { hotelSourceCatalog } from '../sources.js';
-import type { Part,Section } from './dispatch.js';
+import { unread,type Part,type Section } from './dispatch.js';
 import { hotelLabels,rateLabels,roomLabels,type Label } from './names.js';
 import type { HotelPage,PointsBalance,RoomPage,SearchPage,ShownAmount } from './reader.js';
 import { commandLine,type HotelEntry,type LayerCommand,type LayerQuery,type RoomEntry } from './request.js';
@@ -63,7 +63,7 @@ export function retryLines(command:LayerCommand,sections:Section[]):string[] {
  if(command!=='open'&&command!=='rooms')return [];
  const byQuery=new Map<string,{query:LayerQuery;targets:{source:Section['source'];profile:string}[];entries:(HotelEntry|RoomEntry)[]}>();
  for(const section of sections)for(const part of section.parts){
-  const missed=(part.result as (HotelPage|RoomPage)[]).filter(page=>page.status==='not read'||'information' in page&&!('text' in page.information));
+  const missed=(part.result as (HotelPage|RoomPage)[]).filter(unread);
   if(!missed.length)continue;
   const key=JSON.stringify(part.query),entry=byQuery.get(key)??{query:part.query!,targets:[],entries:[]};
   entry.targets.push({source:section.source,profile:section.profile});

@@ -20,9 +20,10 @@ type HotelRead<Information>=Private&({status:'read';address?:string;amenities:st
 /** As the provider reads it: `information` is the hotel-information page's text and when it was captured. */
 export type HotelPageRead=HotelRead<{text:string;capturedAt:string}>;
 /** Level 3: one room of one hotel. `verified` holds one detail per requested verify rate, in order:
- * the deeper read's evidence, or that this site has none for it. */
+ * the deeper read's evidence, or that this site has none for it. `complete: false`: a requested mode
+ * or deeper read reached no explicit outcome; the rates read are printed, the pair is not saved. */
 export interface Rate extends Private {label:string;qualifier?:string;amount:ShownAmount;cancellation?:string;payment?:string}
-export type RoomPageRead=Private&({status:'read';summary:string;description?:string;features:string[];rates:Rate[];verified:string[]}|{status:'no longer listed';listed:string[]}|{status:'not read';reason:string});
+export type RoomPageRead=Private&({status:'read';summary:string;description?:string;features:string[];rates:Rate[];verified:string[];complete?:false}|{status:'no longer listed';listed:string[]}|{status:'not read';reason:string});
 /** A room's rates as an earlier `rooms` read listed them. */
 export type ListedRoom=RoomPageRead&{status:'read'};
 export interface PointsBalance {program:string;balance:string}

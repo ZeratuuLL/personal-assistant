@@ -108,3 +108,13 @@ test('a verify keeps the saved rates, passes them to the deeper read, and expire
  f.advance(29);assert.deepEqual(live(await f.rooms([{hotel:'Alpha',room:'King',verify:['Flexible']}])),[true]);
  f.advance(2);assert.deepEqual(live(await f.rooms([{hotel:'Alpha',room:'King',verify:['Flexible']}])),[],'61 minutes after the listing nothing is saved any more');
 });
+
+test('a pair whose requested mode was not read prints its rates but is not saved and is retried',async t=>{
+ const f=layerFixture(t);
+ await f.search();await f.open(['Alpha']);
+ f.pages.rooms=()=>[{status:'read',summary:'1 rates (cash); points not read: the room page did not switch to points.',features:[],rates:[{label:'Flexible',amount:{amount:'$300',unit:'total',label:'as listed'}}],verified:[],complete:false}];
+ const text=renderLayer('rooms',await f.rooms([{hotel:'Alpha',room:'King'}]));
+ assert.match(text,/- Flexible \| \$300 total/);
+ assert.match(text,/Retry: .*"hotel":"Alpha","room":"King"/);
+ assert.deepEqual(live(await f.rooms([{hotel:'Alpha',room:'King'}])),[false]);
+});

@@ -266,7 +266,8 @@ async function readHotelRooms(b: MarriottBrowser, tabs: Tabs, pairs: Pair[], que
     const {tab, state} = await openPage(b, tabs, marriottDatedLink(ref.code, query), state => state.route === 'marriott.rooms');
     let document = state.document as DocumentHandle;
     const notRead = (reason: string): RoomPageRead[] => pairs.map(() => ({status: 'not read', reason}));
-    const rates = new Map<string, Rate[]>(names.map(name => [normalName(name), []])), verified = new Map<string, string>();
+    // Each verify rate's Rate Details outcome; `done` once it reached an explicit one.
+    const rates = new Map<string, Rate[]>(names.map(name => [normalName(name), []])), verified = new Map<string, {text: string; done: boolean}>();
     // Per requested mode, why it was not read (whole page), and per room the modes whose card opened its rates.
     const skipped = new Map<'cash' | 'points', string>(), opened = new Map<string, Set<'cash' | 'points'>>(names.map(name => [normalName(name), new Set()]));
     let listed: string[] = [], links = new Map<string, string>(), taxes = false, modes: ('cash' | 'points')[] = [];
@@ -308,9 +309,10 @@ async function readHotelRooms(b: MarriottBrowser, tabs: Tabs, pairs: Pair[], que
                     const slide = read.cards.get(normalName(pair.room.name))?.slides.find(slide => slide.title === rateRef.title && slide.audience === rateRef.audience);
                     const index = slide ? positions.get(slide.text) : undefined;
                     const key = normalName(pair.room.name) + '\n' + rate.label;
-                    if (index === undefined) { verified.set(key, 'Rate Details: this rate is no longer listed on the room page.'); continue; }
+                    if (index === undefined) { verified.set(key, {text: 'Rate Details: this rate is no longer listed on the room page.', done: true}); continue; }
                     const detail = await rateCancellation(b, document, index, Math.min(b.stepEnd - 1000, Date.now() + 6000));
-                    verified.set(key, detail.policy ? `Rate Details: ${detail.policy}` : `Rate Details opened; it shows no cancellation terms (${detail.stage}).`);
+                    const opened = detail.stage !== 'link-missing' && detail.stage !== 'dialog-missing';
+                    verified.set(key, {text: detail.policy ? `Rate Details: ${detail.policy}` : opened ? `Rate Details opened; it shows no cancellation terms (${detail.stage}).` : `Rate Details did not open (${detail.stage}).`, done: opened});
                 }
             }
         }
@@ -318,14 +320,15 @@ async function readHotelRooms(b: MarriottBrowser, tabs: Tabs, pairs: Pair[], que
     const pages: RoomPageRead[] = [];
     for (const pair of pairs) {
         const name = normalName(pair.room.name), found = rates.get(name)!;
-        const details = pair.verify.map(rate => verified.get(name + '\n' + rate.label) ?? 'Rate Details was not reached for this rate.');
-        if (pair.listed) { pages.push({...pair.listed, verified: details}); continue; }
+        const details = pair.verify.map(rate => verified.get(name + '\n' + rate.label) ?? {text: 'Rate Details was not reached for this rate.', done: false});
+        if (pair.listed) { pages.push({...pair.listed, verified: details.map(detail => detail.text), ...details.every(detail => detail.done) ? {} : {complete: false}}); continue; }
         if (!listed.some(value => normalName(value) === name)) { pages.push({status: 'no longer listed', listed}); continue; }
         const notes = modeNotes(payments, modes, skipped, opened.get(name)!, found);
         if (!found.length) { pages.push({status: 'not read', reason: ['the room card showed no rates', ...notes].join('; ')}); continue; }
         const room = links.get(name) ? await readDetails(b, tabs, links.get(name)!) : {features: []};
+        // A requested mode not read leaves the pair incomplete: printed, not saved, and in Retry.
         pages.push({status: 'read', summary: `${[`${found.length} rates (${[...new Set(found.map(rate => rate.payment))].join(' and ')})`, ...found.some(rate => rate.payment === 'cash') ? [taxes ? 'cash totals include taxes and fees' : 'cash totals without verified taxes and fees'] : [], ...notes].join('; ')}.`, ...room, rates: found,
-            verified: details});
+            verified: details.map(detail => detail.text), ...notes.some(note => / not read: /.test(note)) ? {complete: false} : {}});
     }
     return pages;
 }
@@ -373,7 +376,8 @@ export const marriottLayers: LayerReader = {
             pairs.forEach((pair, i) => pages.set(pair, typeof read === 'string' ? {status: 'not read', reason: read} : read[i]!));
         }
         return input.rooms.map(pair => pages.get(pair)!);
-    }),    /** The balance on the member's account page, read live (never cached). */
+    }),
+    /** The balance on the member's account page, read live (never cached). */
     points: (input, context) => run(input.profile, context, async (b, tabs) => {
         const {tab, state} = await openPage(b, tabs, 'https://www.marriott.com/loyalty/myAccount/default.mi', () => true);
         try {

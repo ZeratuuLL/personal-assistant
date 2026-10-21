@@ -18,13 +18,15 @@ export interface Section extends LayerTarget {parts:Part[];failure?:{code:string
 interface Call {query?:LayerQuery;request?:LayerRequest;since?:string;read:(context:LayerContext)=>Promise<Part['result']>}
 export interface LayerOptions {sessions?:Sessions;readers?:(source:HotelSource)=>LayerReader;context?:Omit<LayerContext,'invocation'>;now?:()=>number;extract?:typeof extractHotelInfo}
 
+/** A level 2 or 3 item this run did not read completely: never saved, and named in `Retry:`. */
+export const unread=(page:HotelPage|RoomPage)=>page.status==='not read'||'complete' in page&&page.complete===false||'information' in page&&!('text' in page.information);
 /** Only complete results are saved: every selection read (and, at level 2, its information extracted).
  * A level 2 or 3 list saves its complete items under a request for just those, so a repeat names only
  * the others and the next level finds the saved ones. */
 function savable(request:LayerRequest,result:Part['result']):{request:LayerRequest;result:Part['result']}|undefined {
  if(request.command==='search')return (result as SearchPage).hotels.every(hotel=>hotel.price!=='not read')?{request,result}:undefined;
  const pages=result as (HotelPage|RoomPage)[];
- const keep=pages.flatMap((page,i)=>page.status==='not read'||'information' in page&&!('text' in page.information)?[]:[i]);
+ const keep=pages.flatMap((page,i)=>unread(page)?[]:[i]);
  if(!keep.length)return undefined;
  return {request:request.command==='open'?{...request,hotels:keep.map(i=>request.hotels![i]!)}:{...request,rooms:keep.map(i=>request.rooms![i]!)},result:keep.map(i=>pages[i]!) as Part['result']};
 }
