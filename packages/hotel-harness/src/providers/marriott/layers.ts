@@ -118,7 +118,10 @@ async function openPage(b: MarriottBrowser, tabs: Tabs, href: string, accept: (s
     }
     return {tab, state};
 }
-const rows = async (b: MarriottBrowser, document: DocumentHandle, selector: string, limit = 200) => (await b.call('dom.read', {document, selector, fields: ['text'], limit, maxTextPerRow: 2000})).rows.map(row => clean(row.text ?? '')).filter(Boolean);
+/** Live 2026-10-21: rendered in a visible window, the overview page passes the default 12,000-node read
+ * bound before its amenities; its reads walk up to the channel's maximum. */
+const maxNodes = 24000;
+const rows = async (b: MarriottBrowser, document: DocumentHandle, selector: string, limit = 200) => (await b.call('dom.read', {document, selector, fields: ['text'], limit, maxTextPerRow: 2000, maxNodes})).rows.map(row => clean(row.text ?? '')).filter(Boolean);
 /** M-2 (live 2026-10-21, JW Marriott Miami overview): amenities are
  * `li.hotel-experiences__property-amenities-list-item` ("Outdoor Pool Complimentary"), the hotel
  * information block (check-in, pets, parking with its fees) is `div.hotel-details.amenities-list`, the
@@ -219,7 +222,7 @@ async function detailLinks(b: MarriottBrowser, document: DocumentHandle): Promis
 async function readDetails(b: MarriottBrowser, tabs: Tabs, link: string): Promise<{description?: string; features: string[]}> {
     const {tab, state} = await openPage(b, tabs, link, () => true);
     try {
-        const read = await b.call('dom.read', {document: state.document as DocumentHandle, selector: 'p.m-message-info, .tile-room-details-features h2, .tile-room-details-features li', fields: ['text', 'tag'], limit: 200, maxTextPerRow: 400});
+        const read = await b.call('dom.read', {document: state.document as DocumentHandle, selector: 'p.m-message-info, .tile-room-details-features h2, .tile-room-details-features li', fields: ['text', 'tag'], limit: 200, maxTextPerRow: 400, maxNodes});
         return roomDetails(read.rows.map(row => ({tag: row.tag, text: clean(row.text ?? '')})).filter(row => row.text));
     } finally { b.stepEnd = undefined; await tabs.close(tab); }
 }
