@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {cardsFrom} from '../src/providers/marriott/results-dom.js';
-import {marriottDatedLink, marriottSearchPage, headerPoints, overviewOf, roomDetails, slideRate, stayPoints} from '../src/providers/marriott/layers.js';
+import {marriottDatedLink, marriottSearchPage, accountPoints, overviewOf, roomDetails, slideRate, stayPoints} from '../src/providers/marriott/layers.js';
 import {cancellationSentence, cardText} from '../src/providers/marriott/connector-room-modes.js';
 import type {MarriottPublicPricePage} from '../src/providers/marriott/protocol.js';
 
@@ -70,9 +70,11 @@ test('Marriott level 3 rates: cash totals with taxes shown; in points mode only 
         cancellation: 'Free cancellation before or on Nov 21, 2026', payment: 'points', ref: {mode: 'points', title: 'Redemption', audience: 'Member Rate'}});
 });
 
-test('Marriott points: the balance figure of the signed-in header', () => {
-    assert.equal(headerPoints(['Marriott Bonvoy Help My Trips 3,090 Points, 1 Night Hello, Member']), '3,090');
-    assert.equal(headerPoints(['Sign In']), null);
+// Live 2026-10-21 account page rows (figures replaced).
+test('Marriott points: the one balance figure of the "Points Balance" wallet block', () => {
+    assert.equal(accountPoints(['Points Balance Expires Aug 31, 2028 3,090'], ['3,090']), '3,090');
+    assert.equal(accountPoints([], []), null);
+    assert.equal(accountPoints(['Points Balance 3,090'], ['3,090', '120']), null);
 });
 
 // Kept from the retired room-offers suite (live 2026-10-20 points slides).

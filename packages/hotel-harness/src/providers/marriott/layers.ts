@@ -226,9 +226,12 @@ async function readDetails(b: MarriottBrowser, tabs: Tabs, link: string): Promis
         return roomDetails(read.rows.map(row => ({tag: row.tag, text: clean(row.text ?? '')})).filter(row => row.text));
     } finally { b.stepEnd = undefined; await tabs.close(tab); }
 }
-/** The signed-in header's balance (live 2026-10-21 on the room page: header.m-header "Marriott Bonvoy
- * Help My Trips 3,090 Points, 1 Night Hello, …"); only the points figure is taken. */
-export const headerPoints = (texts: string[]): string | null => texts.map(text => /(?:^|\s)(\d[\d,]*) Points\b/.exec(text)?.[1]).find(Boolean) ?? null;
+/** The account page's wallet balance (live 2026-10-21, /loyalty/myAccount/default.mi): the
+ * `.points_wrapper` block labelled "Points Balance" and its one `points-balance-value` figure. */
+export function accountPoints(wrappers: string[], values: string[]): string | null {
+    const figures = values.filter(value => /^\d[\d,]*$/.test(value));
+    return wrappers.length === 1 && /^Points Balance\b/.test(wrappers[0]!) && figures.length === 1 ? figures[0]! : null;
+}
 type Pair = {hotel: HotelPage & {status: 'read'}; room: RoomType; verify: Rate[]};
 /** Level 3 for one hotel's named rooms on its room page: cash (taxes shown) and points as the query
  * asks, each mode one read of the named cards only, then Rate Details for the rates to verify and
@@ -342,12 +345,18 @@ export const marriottLayers: Partial<LayerReader> = {
             pairs.forEach((pair, i) => pages.set(pair, read[i]!));
         }
         return input.rooms.map(pair => pages.get(pair)!);
-    }),    /** The balance from the site header of the member's account page, read live. */
+    }),    /** The balance on the member's account page, read live (never cached). */
     points: (input, context) => run(input.profile, context, async (b, tabs) => {
         const {tab, state} = await openPage(b, tabs, 'https://www.marriott.com/loyalty/myAccount/default.mi', () => true);
         try {
-            const balance = headerPoints(await rows(b, state.document as DocumentHandle, 'header', 10));
-            if (!balance) throw new HotelError('SITE_CHANGED');
+            // The account page renders its balance after the document completes: polled within the page step.
+            let balance: string | null = null;
+            while (!balance && Date.now() + 2000 < b.stepEnd!) {
+                const document = state.document as DocumentHandle;
+                balance = accountPoints(await rows(b, document, '.points_wrapper', 4), await rows(b, document, '.points_wrapper [class*="points-balance-value"]', 4));
+                if (!balance) await b.pause(1000);
+            }
+            if (!balance) throw new HotelError('SITE_CHANGED', 'marriott-public-points-missing');
             return {program: 'Marriott Bonvoy', balance: `${balance} points`};
         } finally { b.stepEnd = undefined; await tabs.close(tab); }
     }),
