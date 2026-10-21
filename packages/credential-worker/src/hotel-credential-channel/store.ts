@@ -4,7 +4,7 @@ import os from 'node:os';
 import {randomBytes} from 'node:crypto';
 import {privateRead} from '../../../browser-extension/src/install.js';
 import {ConnectorError} from '../../../browser-extension/src/hotel/connector/transport/wire.js';
-import {canonical, documentSchema, pinSchema, receiptSchema, ticketSchema, validIdentity, type IdentityStore} from '../../../browser-extension/src/hotel/connector/credentials/crypto.js';
+import {canonical, documentSchema, localSchema, pinSchema, receiptSchema, ticketSchema, validIdentity, validLocalIdentity, type IdentityStore} from '../../../browser-extension/src/hotel/connector/credentials/crypto.js';
 import * as s from '../../../browser-extension/src/hotel/connector/schema.js';
 import type {CredentialTicket, EndpointPin, SubmissionReceipt} from '../../../browser-extension/src/hotel/connector/pairing.js';
 import type {ReceiptAccess} from '../../../hotel-harness/src/connector/receipts.js';
@@ -25,6 +25,35 @@ function privateDirectory(directory: string): void {
     for (let p = directory; p !== path.dirname(p); p = path.dirname(p)) if (fs.existsSync(path.join(p, '.git'))) throw new ConnectorError('access-denied');
 }
 function syncDirectory(directory: string): void { const fd = fs.openSync(directory, 'r'); try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); } }
+// Darwin fcntl.h: open(2) atomically acquires this advisory lock before it
+// returns. The descriptor owns the kernel lock, so close/exit/SIGKILL releases
+// it without a lock file, helper process, lease or stale-owner heuristic.
+const darwinExclusiveOpen = 0x00000020;
+export async function withWorkerIdentityLock<T>(directory: string, work: (assertHeld: () => void) => Promise<T>): Promise<T> {
+    privateDirectory(directory);
+    if (process.platform !== 'darwin') throw new ConnectorError('access-denied');
+    let descriptor: number | undefined;
+    try {
+        descriptor = fs.openSync(directory, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY |
+            fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK | darwinExclusiveOpen);
+        const opened = fs.fstatSync(descriptor);
+        if (!opened.isDirectory() || opened.uid !== process.getuid?.() || (opened.mode & 0o777) !== 0o700) throw new ConnectorError('access-denied');
+        const assertHeld = () => {
+            if (descriptor === undefined) throw new ConnectorError('access-denied');
+            try {
+                const held = fs.fstatSync(descriptor), current = fs.lstatSync(directory);
+                if (!held.isDirectory() || !current.isDirectory() || current.isSymbolicLink() || held.dev !== current.dev || held.ino !== current.ino ||
+                    held.uid !== process.getuid?.() || current.uid !== process.getuid?.() || (held.mode & 0o777) !== 0o700 || (current.mode & 0o777) !== 0o700) throw Error();
+            } catch { throw new ConnectorError('access-denied'); }
+        };
+        assertHeld(); const value = await work(assertHeld); assertHeld(); return value;
+    } catch (error) {
+        if (error instanceof ConnectorError) throw error;
+        throw new ConnectorError('access-denied');
+    } finally {
+        if (descriptor !== undefined) fs.closeSync(descriptor);
+    }
+}
 function readJson(directory: string, name: string): unknown {
     privateDirectory(directory);
     try { return JSON.parse(privateRead(path.join(directory, name), 65536)); }
@@ -44,6 +73,32 @@ function atomicJson(directory: string, name: string, value: unknown, once = fals
 export function fileIdentityStore(directory: string): IdentityStore {
     return {readIdentity: async () => readJson(directory, 'identity.json'), readPin: async () => readJson(directory, 'pin.json'),
         writeIdentity: async value => atomicJson(directory, 'identity.json', value, true), writePin: async value => atomicJson(directory, 'pin.json', value)};
+}
+/** A deliberate first install retires a different installation's worker state.
+ * A matching valid identity is retained so a partially completed installation
+ * can resume with the same key. Unsafe or malformed state is never repaired. */
+export async function prepareWorkerFirstInstall(directory: string, installationId: string, assertHeld: () => void): Promise<void> {
+    if (!s.installationId.check(installationId)) throw new ConnectorError('invalid-input');
+    assertHeld();
+    const existing = readJson(directory, 'identity.json'), pin = readJson(directory, 'pin.json');
+    if (existing !== undefined && (!localSchema.check(existing) || existing.identity.role !== 'signed-worker' || !await validLocalIdentity(existing))) throw new ConnectorError('pin-mismatch');
+    if (pin !== undefined && (!pinSchema.check(pin) || pin.local.role !== 'signed-worker' || pin.peer.role !== 'connector' ||
+        pin.local.installationId !== pin.peer.installationId || !await validIdentity(pin.local) || !await validIdentity(pin.peer) ||
+        (existing !== undefined && canonical(pin.local) !== canonical(existing.identity)))) throw new ConnectorError('pin-mismatch');
+    assertHeld();
+    if (existing !== undefined && existing.identity.installationId === installationId) return;
+    if (existing === undefined && pin !== undefined && pin.local.installationId === installationId) throw new ConnectorError('pin-mismatch');
+    privateDirectory(directory);
+    const names = ['pin.json', 'identity.json'] as const;
+    const present = names.filter(name => {
+        const stat = fs.lstatSync(path.join(directory, name), {throwIfNoEntry: false});
+        if (!stat) return false;
+        if (!stat.isFile() || stat.isSymbolicLink() || stat.uid !== process.getuid?.() || (stat.mode & 0o777) !== 0o600) throw new ConnectorError('access-denied');
+        return true;
+    });
+    assertHeld();
+    for (const name of present) fs.unlinkSync(path.join(directory, name));
+    if (present.length) syncDirectory(directory);
 }
 async function readWorkerPin(directory: string): Promise<EndpointPin> {
     const pin = readJson(directory, 'pin.json');

@@ -50,6 +50,18 @@ export async function validIdentity(value: unknown): Promise<boolean> {
     const {keyId, ...rest} = value;
     return keyId === await digest(rest);
 }
+/** Validate both public identity digest and private-key correspondence. */
+export async function validLocalIdentity(value: unknown): Promise<boolean> {
+    if (!localSchema.check(value) || !await validIdentity(value.identity)) return false;
+    try {
+        const probe = randomHex();
+        if (!await verify(value.identity, 'local-check', probe, await sign(value, 'local-check', probe))) return false;
+        const k = await crypto.subtle.importKey('pkcs8', unhex(value.sealingPrivateKey), 'X25519', true, ['deriveBits']);
+        const jwk = await crypto.subtle.exportKey('jwk', k);
+        const raw = Uint8Array.from(atob(jwk.x!.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+        return hex(raw) === value.identity.sealingPublicKey;
+    } catch { return false; }
+}
 export async function generateIdentity(role: EndpointRole, installationId: string): Promise<LocalIdentity> {
     if (!s.installationId.check(installationId)) throw new ConnectorError('invalid-input');
     const signing = await crypto.subtle.generateKey('Ed25519', true, ['sign', 'verify']) as CryptoKeyPair;
@@ -62,16 +74,7 @@ export async function loadPinned(store: IdentityStore, role: EndpointRole): Prom
     if (local === undefined || pin === undefined) throw new ConnectorError('pairing-required');
     if (!localSchema.check(local) || !pinSchema.check(pin) || local.identity.role !== role || pin.peer.role === role ||
         pin.peer.installationId !== local.identity.installationId || canonical(local.identity) !== canonical(pin.local) ||
-        !await validIdentity(pin.local) || !await validIdentity(pin.peer)) throw new ConnectorError('pin-mismatch');
-    try {
-        const probe = randomHex();
-        if (!await verify(pin.local, 'local-check', probe, await sign(local, 'local-check', probe))) throw Error();
-        // Import/export verifies the sealing private key corresponds to its pin.
-        const k = await crypto.subtle.importKey('pkcs8', unhex(local.sealingPrivateKey), 'X25519', true, ['deriveBits']);
-        const jwk = await crypto.subtle.exportKey('jwk', k);
-        const raw = Uint8Array.from(atob(jwk.x!.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
-        if (hex(raw) !== local.identity.sealingPublicKey) throw Error();
-    } catch { throw new ConnectorError('pin-mismatch'); }
+        !await validIdentity(pin.local) || !await validIdentity(pin.peer) || !await validLocalIdentity(local)) throw new ConnectorError('pin-mismatch');
     return structuredClone({local, pin});
 }
 export const helloSchema = s.object({type: s.literal('credential-hello'), ticket: ticketSchema, document: documentSchema,
