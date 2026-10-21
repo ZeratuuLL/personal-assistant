@@ -4,11 +4,11 @@ import test from 'node:test';
 
 const skill=fs.readFileSync('skills/hotel-search/SKILL.md','utf8');
 
-test('hotel skill documents distance caps and profile-bound Hilton cache reuse',()=>{
- assert.match(skill,/IHG and Hilton allow at most 100 mi \(160\.9344 km\); Marriott\s+allows at most 50 mi \(80\.4672 km\)/);
- assert.match(skill,/profile-bound quotes for 15 minutes/);
- assert.match(skill,/Switching Hilton accounts in the same Chrome profile\s+during that window can reuse the previous account's quotes/);
- assert.doesNotMatch(skill,/account-bound quotes/);
+test('hotel skill documents the layered commands, the one cache and no retired one-shot path',()=>{
+ for(const command of ['search','open','rooms','points'])assert.match(skill,new RegExp(`npm run hotel -- layered ${command} --source`));
+ assert.match(skill,/identical command within 60 minutes is answered from the cache/);
+ assert.match(skill,/IHG is temporarily unavailable/);
+ assert.doesNotMatch(skill,/npm run hotel -- (?:search|compare) |profile-bound quotes|--all-rates/);
 });
 
 test('hotel connector setup and restore documentation matches automatic Chrome opening with manual fallback',()=>{

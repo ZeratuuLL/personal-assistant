@@ -108,7 +108,7 @@ The flight manifest and protocol are independent. Building produces checkout-loc
 artifacts. `hotel browser setup --profile NAME` is a read-only installation
 diagnostic that also records the neutral settings. Installing and
 updating is the deliberate `npm run hotel-connector -- install|upgrade` command (flags,
-including the signed credential worker, are in the [hotel skill](../../skills/hotel-search/SKILL.md#setup-and-account-commands));
+including the signed credential worker, are in the [hotel skill](../../skills/hotel-search/SKILL.md#connector-setup));
 `restore-backup` rolls back. There is one installation per device, and tool runs never pair. A session check
 is a separate operation.
 One connection, `<profiles-root>/hotels/NAME/.hotel-browser-bridge`, serves the
@@ -167,7 +167,7 @@ Nothing detects or moves an installation from an earlier location; a one-time
 manual relocation is described in [device-local state](../../docs/device-local-state.md).
 Never silently rewrite or choose between conflicting connections.
 
-Use the [hotel skill](../../skills/hotel-search/SKILL.md#setup-and-account-commands)
+Use the [hotel skill](../../skills/hotel-search/SKILL.md#accounts-and-sign-in)
 for setup, session checks and credential enrollment commands. Each provider owns
 its session proof and login entry. Saved sessions are tried first, one saved
 credential attempt second, and bounded human interaction third on every live call.
