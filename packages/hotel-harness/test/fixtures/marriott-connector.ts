@@ -17,7 +17,8 @@ import {localFixture} from './connector-operation.js';
 type Fixture = ReturnType<typeof attachPrimitiveFixture>;
 /** `document` is null (despite the type) on an unregistered page, which the connector never pins. */
 export interface Page {fixture: Fixture; href: string; document: Handle & {kind: 'document'}; win: Fixture['win']; tab: FakeTab}
-export interface FakeTab {handle: Handle & {kind: 'tab'}; page: Page | null; history: string[]; closed: boolean}
+/** `loading`: a navigation in progress with no document yet (its departed document's reads refused). */
+export interface FakeTab {handle: Handle & {kind: 'tab'}; page: Page | null; history: string[]; closed: boolean; loading?: {reads: number}}
 export interface SitePage {html: string; setup?: (page: Page, site: FakeMarriottSite) => void}
 export type Router = (href: string, site: FakeMarriottSite) => SitePage | {redirect: string};
 export interface Json {status: number; body: unknown}
@@ -57,8 +58,16 @@ export class FakeMarriottSite {
         }
         throw new Error('redirect loop');
     }
-    /** A site-driven navigation of the owned tab (link, form or script). */
-    navigate(tab: FakeTab, href: string, delayMs = 5): void { setTimeout(() => { void this.load(tab, href); }, delayMs); }
+    /** A site-driven navigation of the owned tab (link, form or script). `loadingMs`: as live 2026-10-21
+     * after Marriott's points Update, the tab first shows ready=loading with no document for that long,
+     * and reads of the departed document are refused (document-changed, then internal-error). */
+    navigate(tab: FakeTab, href: string, delayMs = 5, loadingMs = 0): void {
+        setTimeout(() => {
+            if (!loadingMs) { void this.load(tab, href); return; }
+            tab.loading = {reads: 0};
+            setTimeout(() => { tab.loading = undefined; void this.load(tab, href); }, loadingMs);
+        }, delayMs);
+    }
     state(tab: FakeTab, observeUnregistered = false) {
         const page = tab.page!, route = observedRoute(page.win.location.href, 'marriott');
         // 4c: only an opted-in observation of an unregistered provider page carries the disposition.
@@ -77,6 +86,7 @@ export class FakeMarriottSite {
             // A removed tab answers as the lifecycle does: a stale handle.
             const tab = this.tabs.get(params.tab.id);
             if (!tab || tab.closed) throw Object.assign(new Error('stale tab'), {code: 'stale-handle'});
+            if (tab.loading) return {tab: tab.handle, ready: 'loading', owned: true};
             return this.state(tab, params.observeUnregistered === true);
         }
         if (method === 'tab.navigate') {
@@ -115,6 +125,7 @@ export class FakeMarriottSite {
         if (!page) throw Object.assign(new Error('unknown document'), {code: 'stale-handle'});
         // As the connector's exact-document check: a document its tab has left is refused.
         if (page.tab.page !== page) throw Object.assign(new Error('departed document'), {code: 'document-changed'});
+        if (page.tab.loading) throw Object.assign(new Error('departing document'), {code: page.tab.loading.reads++ ? 'internal-error' : 'document-changed'});
         return page.fixture.execute(method as never, (params.tab ? {...params, tab: page.fixture.tab} : params) as never);
     }
     open(): Page[] { return this.pages; }

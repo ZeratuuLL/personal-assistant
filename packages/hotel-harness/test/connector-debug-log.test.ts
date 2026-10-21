@@ -388,3 +388,25 @@ test('a route-null account page is classified by its href: later dom.read rows o
     await call(client, 'dom.read', {document, selector: 'main', fields: ['text']});
     assert.match(f.text(), /Canaryname/);
 });
+
+// Live 2026-10-21: the room-step sample's `[class*="point" i]` read matched the header's hidden member
+// panel (div.mp__member-points-section, span.mp__member-points) and logged the member's balance.
+test('Marriott room-step samples never read the member panel or its member-points elements', async t => {
+    const f = fixture(t);
+    const {JSDOM} = await import('jsdom');
+    const {roomStepSample} = await import('../src/providers/marriott/connector-room-modes.js');
+    const page = new JSDOM(`<header><button>Account</button></header><div id="member-panel-dialog" role="dialog" hidden><h3>Hello Canaryname</h3><button>Sign Out</button><div class="mp__member-points-section"><span class="mp__member-points">54,321 Points</span></div></div>
+        <div class="mp__member-points-section"><span class="mp__member-points">76,543 Points</span><label>Canarylabel</label></div>
+        <main><input name="useRewardsPoints" type="checkbox"><label>Use Points/Awards</label><div data-testid="RateCardV2"><div class="price">45,000 Points / Night</div></div><span class="points">90,000 Points / Stay</span></main>`).window.document;
+    const client = debugClient(clientWith((method, params) => {
+        const {selector, limit} = params as {selector: string; limit: number};
+        const rows = [...page.querySelectorAll(selector)].slice(0, limit).map(el => ({tag: el.tagName.toLowerCase(), text: el.textContent ?? '', attributes: [...el.attributes].map(a => ({name: a.name, value: a.value}))}));
+        return method === 'dom.read' ? {document, rows, total: rows.length, visitedNodes: 10, complete: true, limit: null} : {};
+    }), 'marriott');
+    await roomStepSample({call: (method: Method, params: unknown) => call(client, method, params)} as never, document as never, 'mode-points-checkbox', new Set());
+    finishDebug({});
+    assert.doesNotMatch(f.text(), /54,321|76,543|Canaryname|Canarylabel|Sign Out/);
+    // The sample itself still reads the room page's own points figures and controls.
+    assert.match(f.text(), /90,000 Points \/ Stay/);
+    assert.match(f.text(), /Use Points\/Awards/);
+});

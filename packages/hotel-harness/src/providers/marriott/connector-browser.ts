@@ -181,5 +181,10 @@ export class MarriottBrowser {
 }
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, Math.max(0, ms)));
 const never = new AbortController().signal;
+/** Never read on any Marriott page: the header's member panel (live 2026-10-21 #member-panel-dialog, a
+ * hidden dialog with the member's name and balance, and its div.mp__member-points-section /
+ * span.mp__member-points), the element itself and everything inside it. Appended to every selector
+ * that is not scoped to room cards. */
+export const notMember = ':not(#member-panel-dialog):not(#member-panel-dialog *):not([class*="member-points" i]):not([class*="member-points" i] *)';
 export const actionId = (): string => randomHex();
 export const normalizeText = (value: string): string => value.normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();

@@ -70,7 +70,7 @@ const pointsCard = (name: string, open: boolean, observed: boolean | 'cash-only'
 interface ModeSite {points: boolean; taxClicks: number; dialogs: number; updates: number; dialogRooms: string[]}
 /** `slides`: the cash card's rates; `observedPoints`: the live points slides; `wrap`: live page chrome — a page-wide
  * wrapper whose class contains "modal" and the "Room selected!" flyout (role=dialog), both open all the time. */
-const modeSite = (o: {taxes?: 'react' | 'inert'; points?: boolean; slides?: Slide[]; observedPoints?: boolean | 'cash-only'; wrap?: boolean; noPointsBox?: boolean; unsettled?: boolean} = {}) => {
+const modeSite = (o: {taxes?: 'react' | 'inert'; points?: boolean; slides?: Slide[]; observedPoints?: boolean | 'cash-only'; wrap?: boolean; noPointsBox?: boolean; unsettled?: boolean; loadingMs?: number} = {}) => {
     const state: ModeSite = {points: o.points ?? false, taxClicks: 0, dialogs: 0, updates: 0, dialogRooms: []};
     const router = site([jw], href => href.includes('/search/availabilityCalendar.mi') ? {redirect: bareRooms}
         : href === bareRooms ? {html: o.noPointsBox ? v2Page().replace(/<input id="b6733e53"[^>]*>/, '') : state.points ? v2Page().replace('role="checkbox">', 'role="checkbox" checked>').replace(/<section data-testid="ratelist">.*<\/section>/, `<section data-testid="ratelist">${v2Rooms.map(room => pointsCard(room.name, false)).join('')}</section>`) : v2Page(), setup: (page: Page, s) => {
@@ -98,7 +98,7 @@ const modeSite = (o: {taxes?: 'react' | 'inert'; points?: boolean; slides?: Slid
                     // React keeps `checked` as a property: the attribute never appears.
                     if (o.taxes !== 'inert') setTimeout(() => { taxes = true; [...doc.querySelectorAll('[data-testid="RateCardV2"]')].forEach((card, i) => render(card, i, card.querySelector('[data-testid="rate-button"]')!.textContent === 'Hide Rates')); }, 40);
                 } else if (target.matches('button.new-edit-button')) setTimeout(() => doc.querySelector('.search-header')!.insertAdjacentHTML('beforeend', '<button type="button" class="m-button-primary update-search">Update</button>'), 20);
-                else if (target.matches('button.update-search')) { state.updates++; state.points = (doc.querySelector('input[name="useRewardsPoints"]') as HTMLInputElement).checked; s.navigate(page.tab, bareRooms, 30); }
+                else if (target.matches('button.update-search')) { state.updates++; state.points = (doc.querySelector('input[name="useRewardsPoints"]') as HTMLInputElement).checked; s.navigate(page.tab, bareRooms, 30, o.loadingMs); }
             });
         }} : null);
     return {router, state};
@@ -175,6 +175,31 @@ test('rooms: a points switch that does not run keeps the cash rates and says poi
     assert.equal(state.updates, 0);
     assert.equal(shown.rates.length, observedSlides.length);
     assert.equal(shown.summary, '4 rates (cash); cash totals include taxes and fees; points not read: the room page did not switch to points (points-control-unverified).');
+});
+// Live 2026-10-21: after Edit → Use Points/Awards → Update the tab loaded rateListMenu.mi with ready=loading
+// and no document; the old document's reads then refused (document-changed, then internal-error), which
+// failed the whole provider as UNEXPECTED_RESPONSE.
+test('rooms: the points Update navigates with no document for a while; the points are read from the next room document', async t => {
+    const {router, state} = modeSite({taxes: 'react', observedPoints: true, loadingMs: 200});
+    const shown = read((await rooms(t, router, [room0], ['cash', 'points']))[0]);
+    assert.equal(state.updates, 1); assert.equal(state.points, true);
+    assert.deepEqual([...new Set(shown.rates.map(rate => rate.payment))], ['cash', 'points']);
+    assert.equal(shown.complete, undefined);
+});
+test('rooms: a refusal during the points switch keeps the cash rates; points not read, incomplete, never a provider failure', async t => {
+    const {router, state} = modeSite({taxes: 'react', observedPoints: true});
+    const shown = read((await rooms(t, router, [room0], ['cash', 'points'], [], site => {
+        const dispatch = site.dispatch.bind(site);
+        // The switch's first checkbox read is refused as the live departed document was.
+        site.dispatch = async (method, params) => {
+            if (method === 'dom.read' && params.selector === 'input[name="useRewardsPoints"]' && params.fields.includes('tag')) throw Object.assign(new Error('refused'), {code: 'internal-error'});
+            return dispatch(method, params);
+        };
+    }))[0]);
+    assert.equal(state.updates, 0);
+    assert.equal(shown.rates.length, observedSlides.length);
+    assert.equal(shown.complete, false);
+    assert.equal(shown.summary, '4 rates (cash); cash totals include taxes and fees; points not read: the room page did not switch to points (internal-error).');
 });
 test('rooms: a page left in points mode reads its points first, then switches to cash once', async t => {
     const {router, state} = modeSite({taxes: 'react', points: true, observedPoints: true});

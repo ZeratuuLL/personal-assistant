@@ -9,7 +9,7 @@ import {distanceScanPolicies} from '../../distance-core.js';
 import {commandSignal, runWork} from '../connector-run.js';
 import {marriottMethods} from './account.js';
 import {MarriottAccountDriver} from './connector-account.js';
-import {MarriottBrowser, MarriottPacer, marriottTiming, type DocumentHandle, type TabHandle, type TabState} from './connector-browser.js';
+import {MarriottBrowser, MarriottPacer, marriottTiming, notMember, type DocumentHandle, type TabHandle, type TabState} from './connector-browser.js';
 import {marriottNamedCards, marriottRoomNames, modalLinks, pointsOffer, roomsRendered, roomStay, sessionExpired, totalOf, type V2Slide} from './connector-rooms.js';
 import {rateCancellation, roomMode, showTaxes, switchRoomMode} from './connector-room-modes.js';
 import {randomHex} from '../../../../browser-extension/src/hotel/connector/transport/wire.js';
@@ -156,7 +156,7 @@ async function readOverview(b: MarriottBrowser, tabs: Tabs, link: string): Promi
         for (;;) {
             const amenities = await rows(b, document, 'li.hotel-experiences__property-amenities-list-item'), information = await rows(b, document, 'div.hotel-details.amenities-list', 4);
             if (amenities.length && information.length || Date.now() + 3000 > b.stepEnd!) {
-                const gettingHere = await rows(b, document, '[class*="getting-here__left"] p', 20), sections = await rows(b, document, 'main .aem-GridColumn:not(.responsivegrid)');
+                const gettingHere = await rows(b, document, '[class*="getting-here__left"] p', 20), sections = await rows(b, document, `main .aem-GridColumn:not(.responsivegrid)${notMember}`);
                 return overviewOf(amenities, information, gettingHere, sections);
             }
             await b.pause(1000);
@@ -294,7 +294,15 @@ async function readHotelRooms(b: MarriottBrowser, tabs: Tabs, pairs: Pair[], que
                 await b.paceReady();
                 b.stepEnd = Date.now() + pageSeams.stepMs;
                 // A mode the page did not switch to is not read; the modes already read keep their rates.
-                const switched = await switchRoomMode(b, tab, document, mode, b.stepEnd - 8000, seen);
+                // A refusal during the switch (live 2026-10-21: internal-error from the departed room
+                // document) is such a mode, never the provider's failure; cancellation, the page step's
+                // end and access stops keep their meaning.
+                let switched: Awaited<ReturnType<typeof switchRoomMode>> | {reason: string};
+                try { switched = await switchRoomMode(b, tab, document, mode, b.stepEnd - 8000, seen); }
+                catch (error) {
+                    if (!(error instanceof ConnectorError) || ['cancelled', 'timeout', 'access-denied', 'rate-limited'].includes(error.code)) throw error;
+                    switched = {reason: error.code};
+                }
                 if ('reason' in switched) { skipped.set(mode, `the room page did not switch to ${mode} (${switched.reason})`); break; }
                 document = switched.document;
                 if (!(await roomStay(b, document, publicQuery(query), ref.code, hotel.hotel)).stay) { skipped.set(mode, `the room page in ${mode} mode did not show the requested stay`); break; }
