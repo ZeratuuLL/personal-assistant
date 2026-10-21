@@ -49,7 +49,11 @@ export function lifecycleFixture(installationId = fixtureInstallationId) {
         },
         permissions: {contains: async () => true},
         windows: {getAll: async () => windows.map(w => ({...w})), update: async () => { calls.push({name: 'focus'}); return {}; },
-            create: async options => { calls.push({name: 'window'}); const window = {id: nextWindow++, type: 'normal', focused: options.focused}; windows.push(window); return {...window}; }},
+            // Chrome's window has its initial tab: the requested URL, active in that window.
+            create: async options => {
+                calls.push({name: 'window'}); const window = {id: nextWindow++, type: 'normal', focused: options.focused}; windows.push(window);
+                return {...window, tabs: [await api.tabs.create({windowId: window.id, url: options.url, active: true} as never)]};
+            }},
         tabs: {
             onCreated: {addListener: fn => {created.add(fn);}, removeListener: fn => {created.delete(fn);}},
             onRemoved: {addListener: fn => {removed.add(fn);}, removeListener: fn => {removed.delete(fn);}},
@@ -71,7 +75,10 @@ export function lifecycleFixture(installationId = fixtureInstallationId) {
             },
             query: async () => { calls.push({name: 'query'}); await emit('query'); return [...tabs.values()].map(t => ({...t})); },
             remove: async id => {
-                calls.push({name: 'remove', id}); await emit('remove.before', id); tabs.delete(id);
+                calls.push({name: 'remove', id}); await emit('remove.before', id);
+                const window = windows.findIndex(w => w.id === tabs.get(id)?.windowId); tabs.delete(id);
+                // Closing the last tab of an extension window (not the user's window 1) closes it.
+                if (window > 0 && ![...tabs.values()].some(t => t.windowId === windows[window]!.id)) windows.splice(window, 1);
                 for (const fn of removed) fn(id);
                 await emit('remove.after', id);
             },

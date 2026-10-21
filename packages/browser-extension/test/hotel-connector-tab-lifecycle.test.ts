@@ -71,24 +71,18 @@ test('N2 staging, intent and ledger precede provider navigation without page mar
     assert.equal(f.tabs.size, 0);
 });
 
-test('Marriott tabs open active in one unfocused extension window, reused while it exists; others stay inactive in the user window', async () => {
-    const f = lifecycleFixture(), first = await f.operation(1, 'marriott');
-    await f.lifecycle.create(first, createParams(1), within());
-    assert.deepEqual([f.tabs.get(10)!.windowId, f.tabs.get(10)!.active], [2, true]);
-    assert.equal(await f.lifecycle.end(first, within()), true);
-    await f.reload(); // a worker restart still finds the window
-    const owner = await f.operation(2, 'marriott');
+test('a Marriott tab is the active initial tab of its own unfocused window, which closes with it; others stay inactive in the user window', async () => {
+    const f = lifecycleFixture(), owner = await f.operation(1, 'marriott');
+    await f.lifecycle.create(owner, createParams(1), within());
     await f.lifecycle.create(owner, createParams(2), within());
-    assert.deepEqual([f.tabs.get(11)!.windowId, f.tabs.get(11)!.active], [2, true]);
-    assert.deepEqual(f.windows.slice(1), [{id: 2, type: 'normal', focused: false}]);
-    assert.ok(!f.calls.some(c => c.name === 'focus'));
-    f.windows.splice(1);
-    await f.lifecycle.create(owner, createParams(3), within());
-    assert.equal(f.tabs.get(12)!.windowId, 3, 'a closed window is replaced on the next create');
-    assert.equal(f.calls.filter(c => c.name === 'window').length, 2);
-    const hilton = await f.operation(3, 'hilton');
-    await f.lifecycle.create(hilton, createParams(4, 'hilton'), within());
-    assert.deepEqual([f.tabs.get(13)!.windowId, f.tabs.get(13)!.active], [1, false]);
+    assert.deepEqual(f.windows.slice(1), [{id: 2, type: 'normal', focused: false}, {id: 3, type: 'normal', focused: false}]);
+    assert.deepEqual([...f.tabs.values()].map(t => [t.windowId, t.active]), [[2, true], [3, true]]);
+    assert.equal(await f.lifecycle.end(owner, within()), true);
+    assert.deepEqual([f.windows, f.tabs.size], [[{id: 1, type: 'normal'}], 0], 'no extension window or tab remains');
+    const hilton = await f.operation(2, 'hilton');
+    await f.lifecycle.create(hilton, createParams(3, 'hilton'), within());
+    assert.deepEqual([f.tabs.get(12)!.windowId, f.tabs.get(12)!.active], [1, false]);
+    assert.ok(!f.calls.some(c => c.name === 'focus'), 'no window was focused');
 });
 
 test('N2 staging asset is packaged, inert and not web-accessible', async () => {
@@ -305,7 +299,7 @@ test('N2 retained IHG anchor transfers only after lease end with fresh owned han
     assert.equal(f.saved.anchor, null);
 });
 
-test('N2 stale IHG anchor absence, foreign navigation and close ambiguity never authorize a second anchor', async () => {
+test('N2 stale IHG anchor foreign navigation and close ambiguity never authorize a second anchor', async () => {
     for (const situation of ['foreign', 'close-error']) {
         const f = lifecycleFixture(), owner = await f.operation(1, 'ihg');
         const tab = await f.lifecycle.create(owner, createParams(1, 'ihg'), within());

@@ -66,6 +66,7 @@ export interface HotelBrowserApi {
         create(options: {
             type: 'normal';
             focused: false;
+            url: string;
         }): Promise<HotelWindow>;
     };
     tabs: {
@@ -84,7 +85,7 @@ export interface HotelBrowserApi {
         create(options: {
             windowId: number;
             url: string;
-            active: boolean;
+            active: false;
         }): Promise<HotelTab>;
         update(id: number, options: {
             url?: string;

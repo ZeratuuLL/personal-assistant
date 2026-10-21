@@ -125,10 +125,13 @@ test('a current-epoch anchor whose root was closed refuses adoption, and the nex
     const other = await f.operation(2, 'ihg');
     // A root that still exists keeps the slot blocked.
     await assert.rejects(f.lifecycle.create(other, createParams(2, 'ihg'), within()), {code: 'retained-resource-unresolved'});
-    await f.api.tabs.remove([...f.tabs.keys()][0]!);
+    await f.api.tabs.remove(10);
+    await f.reload(); // a new worker missed the removal event: only Chrome's tabs.get answer remains
     const next = await f.operation(3, 'ihg');
     await assert.rejects(f.lifecycle.adopt(next, resource, within()), {code: 'retained-resource-unresolved'});
+    const before = f.calls.length;
     assert.equal((await f.lifecycle.create(next, createParams(3, 'ihg'), within())).owned, true);
+    assert.ok(f.calls.slice(before).some(c => c.name === 'get' && c.id === 10), 'Chrome reported the root absent');
     assert.equal(f.saved.anchor, null);
     await assert.rejects(f.lifecycle.adopt(next, resource, within()), {code: 'ownership-mismatch'});
 });

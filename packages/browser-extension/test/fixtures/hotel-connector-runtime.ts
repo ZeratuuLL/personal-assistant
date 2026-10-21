@@ -108,7 +108,10 @@ export function chromeMock(options: ChromeMockOptions) {
         },
         permissions: {contains: async () => true},
         windows: {getAll: async () => realm(windows.map(w => ({...w}))), update: async (id: number) => { focused.push(id); return realm({}); },
-            create: async () => { const window = {id: windows.length + 1, type: 'normal'}; windows.push(window); return realm({...window}); }},
+            create: async (value: {url: string}): Promise<{id: number; type: string; tabs: HotelTab[]}> => {
+                const window = {id: windows.length + 1, type: 'normal'}; windows.push(window);
+                return realm({...window, tabs: [await api.tabs.create({windowId: window.id, url: value.url, active: true})]});
+            }},
         tabs: {
             onCreated: {addListener: (fn: (tab: HotelTab) => void) => { listeners.created.add(fn); }, removeListener: (fn: (tab: HotelTab) => void) => { listeners.created.delete(fn); }},
             onRemoved: {addListener: (fn: (id: number) => void) => { listeners.removed.add(fn); }, removeListener: (fn: (id: number) => void) => { listeners.removed.delete(fn); }},
