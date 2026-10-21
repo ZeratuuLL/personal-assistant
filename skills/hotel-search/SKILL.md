@@ -114,8 +114,8 @@ yourself; the tool never compares across providers.
   `--name TEXT` and `--brand TEXT` become part of the query.
 - Repeating an identical command within 60 minutes is answered from the cache
   (`Saved at …: … no page was loaded.`). That is also how to recover a lost output:
-  repeat exactly the same command. Only complete results are saved; `points` is
-  always live. `open` and `rooms` need their parent level saved within the last 60
+  repeat exactly the same command. Only complete results are saved: from an `open`
+  or `rooms` list, the hotels or pairs that were read. `points` is always live. `open` and `rooms` need their parent level saved within the last 60
   minutes.
 - Use `--refresh` only when the user asks for fresh prices.
 - Never run two commands naming the same provider at once; wait for it to return.
@@ -128,6 +128,9 @@ yourself; the tool never compares across providers.
   read) differs from "no price shown" (the page showed no price); neither means
   unavailable. Marriott reads only the results its page renders first; its coverage
   line says so.
+- A hotel or pair printed `not read` (for example a page over the 20 s limit,
+  `HOTEL_PAGE_TIMEOUT`) did not stop the others. If the user still needs it, run the
+  printed `Retry:` command once; it names only what was not read.
 - `Next:` lines are example follow-ups filled with the first names; replace the
   lists with the user's choices.
 

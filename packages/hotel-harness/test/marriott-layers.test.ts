@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {cardsFrom} from '../src/providers/marriott/results-dom.js';
-import {marriottDatedLink, marriottSearchPage, accountPoints, overviewOf, roomDetails, slideRate, stayPoints} from '../src/providers/marriott/layers.js';
+import {ConnectorError} from '../src/connector/client.js';
+import {HotelError} from '../src/errors.js';
+import {marriottDatedLink, marriottSearchPage, accountPoints, overviewOf, roomDetails, slideRate, slowPageReason, stayPoints, unlessSlow} from '../src/providers/marriott/layers.js';
 import {cancellationSentence, cardText} from '../src/providers/marriott/connector-room-modes.js';
 import type {MarriottPublicPricePage} from '../src/providers/marriott/protocol.js';
 
@@ -92,4 +94,14 @@ test('live 2026-10-20: the room page text a dialog read once captured is never a
     const dialog = 'Rate Details Cancellation Policy You may cancel your reservation for no charge until 11:59 PM hotel time on Monday, November 2, 2026.';
     assert.equal(cardText(dialog), false);
     assert.equal(cancellationSentence(dialog), dialog);
+});
+
+test('a hotel page over the 20 s step leaves that hotel not read and the others continue; a stopped operation or a refusal stops the run', async () => {
+    const live = {op: {check: () => {}}} as never, stopped = {op: {check: () => { throw new ConnectorError('timeout'); }}} as never;
+    const hotel = (slow: boolean) => () => slow ? Promise.reject(new ConnectorError('timeout')) : Promise.resolve('read');
+    const read: string[] = [];
+    for (const slow of [false, true, false]) read.push(await unlessSlow(live, hotel(slow)));
+    assert.deepEqual(read, ['read', slowPageReason, 'read']);
+    await assert.rejects(unlessSlow(stopped, hotel(true)), (error: unknown) => error instanceof ConnectorError && error.code === 'timeout');
+    await assert.rejects(unlessSlow(live, () => Promise.reject(new HotelError('ACCESS_DENIED'))), {code: 'ACCESS_DENIED'});
 });

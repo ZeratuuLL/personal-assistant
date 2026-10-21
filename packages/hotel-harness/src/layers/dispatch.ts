@@ -17,8 +17,16 @@ export interface Section extends LayerTarget {parts:Part[];failure?:{code:string
 interface Call {query?:LayerQuery;request?:LayerRequest;read:(context:LayerContext)=>Promise<Part['result']>}
 export interface LayerOptions {sessions?:Sessions;readers?:(source:HotelSource)=>Partial<LayerReader>|undefined;context?:Omit<LayerContext,'invocation'>;now?:()=>number;extract?:typeof extractHotelInfo}
 
-/** Only complete results are saved: every selection read (and, at level 2, its information extracted). */
-const complete=(command:LayerArgs['command'],result:Part['result'])=>command==='search'?(result as SearchPage).hotels.every(hotel=>hotel.price!=='not read'):command==='open'?(result as HotelPage[]).every(page=>page.status==='read'&&'text' in page.information):(result as RoomPage[]).every(page=>page.status!=='not read');
+/** Only complete results are saved: every selection read (and, at level 2, its information extracted).
+ * A level 2 or 3 list saves its complete items under a request for just those, so a repeat names only
+ * the others and the next level finds the saved ones. */
+function savable(request:LayerRequest,result:Part['result']):{request:LayerRequest;result:Part['result']}|undefined {
+ if(request.command==='search')return (result as SearchPage).hotels.every(hotel=>hotel.price!=='not read')?{request,result}:undefined;
+ const pages=result as (HotelPage|RoomPage)[];
+ const keep=pages.flatMap((page,i)=>page.status==='not read'||'information' in page&&!('text' in page.information)?[]:[i]);
+ if(!keep.length)return undefined;
+ return {request:request.command==='open'?{...request,hotels:keep.map(i=>request.hotels![i]!)}:{...request,rooms:keep.map(i=>request.rooms![i]!)},result:keep.map(i=>pages[i]!) as Part['result']};
+}
 
 /** Step 1.6 on a read hotel page's text, outside any connector operation (it touches no site). */
 async function extracted(page:HotelPageRead,hotel:string,extract:typeof extractHotelInfo):Promise<HotelPage> {
@@ -80,7 +88,8 @@ export async function runLayer(args:LayerArgs,options:LayerOptions={}):Promise<S
    const observedAt=new Date(now()).toISOString();
    try{
     const result=await call.read(context);
-    if(call.request&&complete(args.command,result))cache.put({request:call.request,observedAt,result});
+    const saved=call.request&&savable(call.request,result);
+    if(saved)cache.put({...saved,observedAt});
     section.parts.push({query:call.query,observedAt,cached:false,result});
    }catch(error){section.failure=failure(error);section.notRun=calls.slice(index+1).flatMap(next=>next.query?[next.query]:[]);break;}
   }

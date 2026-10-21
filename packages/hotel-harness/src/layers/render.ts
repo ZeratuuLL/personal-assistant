@@ -60,6 +60,21 @@ export function nextLines(command:LayerCommand,sections:Section[]):string[] {
   return [commandLine(command==='search'?'open':'rooms',picks.map(pick=>pick.target),command==='search'?{query,hotels:entries}:{query,rooms:entries as RoomEntry[]})];
  });
 }
+/** Per query, the command that repeats only the hotels (or pairs) this run did not read; the read
+ * ones are saved, so the next level can use them without repeating them. */
+export function retryLines(command:LayerCommand,sections:Section[]):string[] {
+ if(command!=='open'&&command!=='rooms')return [];
+ const byQuery=new Map<string,{query:LayerQuery;targets:{source:Section['source'];profile:string}[];entries:(HotelEntry|RoomEntry)[]}>();
+ for(const section of sections)for(const part of section.parts){
+  const missed=(part.result as (HotelPage|RoomPage)[]).filter(page=>page.status==='not read'||'information' in page&&!('text' in page.information));
+  if(!missed.length)continue;
+  const key=JSON.stringify(part.query),entry=byQuery.get(key)??{query:part.query!,targets:[],entries:[]};
+  entry.targets.push({source:section.source,profile:section.profile});
+  entry.entries.push(...missed.map(page=>'room' in page?{source:section.source,hotel:page.hotel,room:page.room,...page.verify.length?{verify:page.verify}:{}}:{source:section.source,hotel:page.hotel}));
+  byQuery.set(key,entry);
+ }
+ return [...byQuery.values()].map(({query,targets,entries})=>commandLine(command,targets,command==='open'?{query,hotels:entries as HotelEntry[]}:{query,rooms:entries as RoomEntry[]}));
+}
 export function renderLayer(command:LayerCommand,sections:Section[]):string {
  const lines:string[]=[];
  for(const section of sections){
@@ -74,9 +89,11 @@ export function renderLayer(command:LayerCommand,sections:Section[]):string {
   if(section.notRun.length)lines.push(`Not run after that failure: ${section.notRun.map(query=>`${query.checkIn} → ${query.checkOut}`).join('; ')}`);
   lines.push('');
  }
+ const retry=retryLines(command,sections);
+ if(retry.length)lines.push('Not read above; the others are saved. To try again, repeat only these:',...retry.map(line=>`Retry: ${line}`));
  const next=nextLines(command,sections);
  if(next.length)lines.push('Next (examples with the first selectable names; list the names you choose, exactly as printed above):',...next.map(line=>`Next: ${line}`));
  return lines.join('\n').trimEnd();
 }
 /** Ordinary JSON: the same sections without any provider's private records. */
-export const layerJSON=(command:LayerCommand,sections:Section[])=>JSON.parse(JSON.stringify({command,sections,next:nextLines(command,sections)},(key,value)=>key==='ref'?undefined:value));
+export const layerJSON=(command:LayerCommand,sections:Section[])=>JSON.parse(JSON.stringify({command,sections,retry:retryLines(command,sections),next:nextLines(command,sections)},(key,value)=>key==='ref'?undefined:value));

@@ -1,7 +1,7 @@
 import {randomBytes} from 'node:crypto';
 import type {Handle, Method, Results} from '../../../../browser-extension/src/hotel/connector/contract.js';
 import {randomHex} from '../../../../browser-extension/src/hotel/connector/transport/wire.js';
-import {inPage, type PageGuard, type PageKind} from '../../connector/page-budget.js';
+import {inPage, isPageTimeout, type PageGuard, type PageKind} from '../../connector/page-budget.js';
 import {HotelError} from '../../errors.js';
 import {normalName} from '../../layers/names.js';
 import type {HotelPageRead, LayerContext, LayerReader, Rate, RoomPageRead, RoomType, SearchHotel, SearchPage} from '../../layers/reader.js';
@@ -70,6 +70,19 @@ class Tabs {
         return state.document;
     }
     async close(): Promise<void> { if (this.tab) await this.op.call('tab.close', {tab: this.tab}); }
+}
+/** A page over its 20 s step (HOTEL_PAGE_TIMEOUT) leaves only this hotel (or pair) not read while the
+ * operation is still live; access, account and every other error stop the run. */
+const slowPageReason = 'a page of this hotel took over the 20 s page limit (HOTEL_PAGE_TIMEOUT)';
+async function unlessSlow<T>(op: ConnectorOperation, work: () => Promise<T>): Promise<T | {status: 'not read'; reason: string}> {
+    try { return await work(); }
+    catch (error) {
+        // A call in flight at the step's end can leave the operation stopped: the run then ends here.
+        let live = false;
+        try { live = op.remaining() > 0; } catch { /* stopped */ }
+        if (!isPageTimeout(error) || !live) throw error;
+        return {status: 'not read', reason: slowPageReason};
+    }
 }
 /** One page step (contract 4b: one fixed 20 s end); `work` completes it. */
 const page = <T>(op: ConnectorOperation, kind: PageKind, work: (op: ConnectorOperation, guard: PageGuard) => Promise<T>): Promise<T> =>
@@ -181,7 +194,7 @@ async function search(input: Parameters<LayerReader['search']>[0], context: Laye
 /** Level 2: per hotel, its own page (address, amenities, policies, text for the extractor) and its
  * rooms page for the query's stay (the room-type index; no prices). */
 async function open(input: Parameters<LayerReader['open']>[0], context: LayerContext): Promise<HotelPageRead[]> {
-    return run(input.profile, context, (op, tabs) => sequential(input.hotels, async (hotel): Promise<HotelPageRead> => {
+    return run(input.profile, context, (op, tabs) => sequential(input.hotels, hotel => unlessSlow(op, async (): Promise<HotelPageRead> => {
         const ref = hotel.ref as HiltonHotelRef, stay = stayOf(ref.code, input.query);
         const info = await page(op, 'search', async (op, guard) => {
             const document = await tabs.open(op, ref.url);
@@ -196,7 +209,7 @@ async function open(input: Parameters<LayerReader['open']>[0], context: LayerCon
         const rooms = (await roomsPage(op, tabs, stay, ref.name)).page;
         return {status: 'read', ref, ...info.address ? {address: info.address} : {}, amenities: info.amenities, information: {text: info.text, capturedAt: info.capturedAt},
             rooms: rooms.cards.map((card): RoomType => ({name: card.name, ...card.features.length ? {description: card.features.join(', ')} : {}, ref: {code: card.code}}))};
-    }));
+    })));
 }
 async function sequential<T, R>(items: T[], work: (item: T) => Promise<R>): Promise<R[]> {
     const out: R[] = [];
@@ -264,9 +277,10 @@ async function rooms(input: Parameters<LayerReader['rooms']>[0], context: LayerC
         const hotels = [...new Set(input.rooms.map(pair => (pair.hotel.ref as HiltonHotelRef).code))];
         for (const code of hotels) {
             const pairs = input.rooms.map((pair, index) => ({...pair, index})).filter(pair => (pair.hotel.ref as HiltonHotelRef).code === code);
-            const stay = stayOf(code, input.query), landing = await roomsPage(op, tabs, stay, (pairs[0]!.hotel.ref as HiltonHotelRef).name);
+            const stay = stayOf(code, input.query), landing = await unlessSlow(op, () => roomsPage(op, tabs, stay, (pairs[0]!.hotel.ref as HiltonHotelRef).name));
+            if ('status' in landing) { for (const pair of pairs) out[pair.index] = landing; continue; }
             const document = landing.document;
-            for (const pair of pairs) out[pair.index] = await page(op, 'pricing', async (op, guard) => {
+            for (const pair of pairs) out[pair.index] = await unlessSlow(op, () => page(op, 'pricing', async (op, guard) => {
                 const roomCode = (pair.room.ref as {code: string}).code, card = landing.page.cards.find(c => c.code === roomCode);
                 if (!card) return {status: 'no longer listed', listed: landing.page.cards.map(c => c.name)} as RoomPageRead;
                 await configured(op, guard, document, salt);
@@ -285,7 +299,7 @@ async function rooms(input: Parameters<LayerReader['rooms']>[0], context: LayerC
                     return from ? [`${payment} from ${from.amount.amount} ${from.amount.unit}`] : [];
                 });
                 return {status: 'read', summary: rates.length ? `${rates.length} rate(s): ${parts.join('; ')}.` : 'No rates are offered for this room for the stay.', features: card.features, rates, verified} as RoomPageRead;
-            });
+            }));
         }
         return out;
     });
