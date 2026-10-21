@@ -95,7 +95,7 @@ async function hotelPage(op: ConnectorOperation, tab: Tab, url: string): Promise
         const document = await tab.open(op, url);
         await until(op, guard, async () => (await op.call('dom.read', {document, selector: content(`${amenitiesSelector}, ${roomsSelector}`), fields: ['count']})).total > 0);
         const info = ihgHotelInfo({amenities: await read(op, document, content(amenitiesSelector), 200), tile: await read(op, document, content(tileSelector), 300), rooms: await read(op, document, content(roomsSelector), 200),
-            text: await read(op, document, content('.hotel-amenities, .cmp-container--content-tile, .cmp-faq .cmp-accordion__item, .rte.text'), 2000)});
+            text: await read(op, document, content('.hotel-amenities, .cmp-container--content-tile, .cmp-faq .cmp-accordion__item, .cmp-faq .cmp-accordion__panel, .rte.text'), 2000)});
         guard.usable();
         return {...info, capturedAt: new Date().toISOString()};
     });
