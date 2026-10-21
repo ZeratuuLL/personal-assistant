@@ -306,10 +306,11 @@ end returned by `presentSignIn` for the entire human wait. These modules are the
 1.0 integration surface; the existing 0.3 worker is not rewired here.
 
 Each creation persists its intent before opening an extension staging page, then
-records its handle and numeric ID before provider navigation. Hilton and IHG pages
-open inactive in an existing window; each Marriott page is the initial, active tab
-of its own unfocused window, which closes with the tab, because Marriott's lazy
-content renders only in an active tab. No page
+records its handle and numeric ID before provider navigation. Hilton pages open
+inactive in an existing window; each Marriott and IHG page (the retained IHG anchor
+included) is the initial, active tab of its own unfocused window, which closes with
+the tab, because their lazy content renders only in an active tab. An IHG anchor
+created before this rule stays where it is until it is closed. No page
 marker is required. Only a matching `storage.session` epoch proves continuity
 across worker suspension. Missing session evidence quarantines old records without
 probing or deleting their tabs, regardless of startup-event timing. Recovery of an
