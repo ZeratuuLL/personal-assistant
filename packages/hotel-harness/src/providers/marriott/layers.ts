@@ -34,7 +34,7 @@ function pageStep(error: unknown): unknown {
     const step = (code: string) => 'marriott-public-' + code.toLowerCase().replace(/_/g, '-');
     if (error instanceof HotelError) return error.step ? error : new HotelError(error.code, step(error.code));
     if (!(error instanceof ConnectorError)) return error;
-    if (error.code === 'timeout') return new HotelError('HOTEL_SEARCH_TIMEOUT', step('timeout'));
+    if (error.code === 'timeout') return new HotelError('HOTEL_PAGE_TIMEOUT', step('timeout'));
     if (error.code === 'access-denied' || error.code === 'rate-limited') return new HotelError('ACCESS_DENIED', step(error.code));
     return error;
 }
@@ -55,6 +55,20 @@ async function run<T>(profile: string, context: LayerContext, work: (b: Marriott
         });
     } catch (error) { throw driver ? labelMarriottAccountError(error, driver.trace) : error; }
     finally { dispose(); }
+}
+
+/** Live 2026-10-21: one hotel's page over the 20 s page step failed a whole 4- and 9-hotel list. Such a
+ * timeout leaves only that hotel (or its pairs) not read while the operation is live; access,
+ * account and every other error still stop the run. */
+export const slowPageReason = 'a page of this hotel took over the 20 s page limit (HOTEL_PAGE_TIMEOUT)';
+export async function unlessSlow<T>(b: Pick<MarriottBrowser, 'op'>, work: () => Promise<T>): Promise<T | typeof slowPageReason> {
+    try { return await work(); }
+    catch (error) {
+        let live = false;
+        try { b.op.check(); live = true; } catch { /* stopped or past the operation's end */ }
+        if (!(error instanceof ConnectorError && error.code === 'timeout') || !live) throw error;
+        return slowPageReason;
+    }
 }
 
 const pageCodes = {'query-unverified': 'SITE_CHANGED', 'pricing-unavailable': 'PRICING_UNAVAILABLE', 'access-denied': 'ACCESS_DENIED', 'rate-limited': 'ACCESS_DENIED', challenge: 'VERIFICATION_REQUIRED', 'site-changed': 'SITE_CHANGED'} as const;
@@ -316,12 +330,15 @@ export const marriottLayers: Partial<LayerReader> = {
     open: (input, context) => run(input.profile, context, async (b, tabs) => {
         const read: HotelPageRead[] = [];
         for (const hotel of input.hotels) {
-            const ref = hotel.ref as MarriottHotelRef;
-            if (!ref.hotel) { read.push({status: 'not read', reason: 'the results card gave no hotel page link'}); continue; }
-            const capturedAt = new Date().toISOString(), overview = await readOverview(b, tabs, ref.hotel);
-            if (typeof overview === 'string') { read.push({status: 'not read', reason: overview}); continue; }
-            const rooms = await readRoomTypes(b, tabs, hotel, input.query), {address, amenities, text} = overview;
-            read.push(typeof rooms === 'string' ? {status: 'not read', reason: rooms} : {status: 'read', ...address ? {address} : {}, amenities, information: {text, capturedAt}, ...rooms, ref});
+            const page = await unlessSlow(b, async (): Promise<HotelPageRead> => {
+                const ref = hotel.ref as MarriottHotelRef;
+                if (!ref.hotel) return {status: 'not read', reason: 'the results card gave no hotel page link'};
+                const capturedAt = new Date().toISOString(), overview = await readOverview(b, tabs, ref.hotel);
+                if (typeof overview === 'string') return {status: 'not read', reason: overview};
+                const rooms = await readRoomTypes(b, tabs, hotel, input.query), {address, amenities, text} = overview;
+                return typeof rooms === 'string' ? {status: 'not read', reason: rooms} : {status: 'read', ...address ? {address} : {}, amenities, information: {text, capturedAt}, ...rooms, ref};
+            });
+            read.push(typeof page === 'string' ? {status: 'not read', reason: page} : page);
         }
         return read;
     }),
@@ -332,8 +349,8 @@ export const marriottLayers: Partial<LayerReader> = {
         for (const pair of input.rooms) groups.set(pair.hotel.hotel, [...groups.get(pair.hotel.hotel) ?? [], pair]);
         const pages = new Map<Pair, RoomPageRead>();
         for (const pairs of groups.values()) {
-            const read = await readHotelRooms(b, tabs, pairs, input.query, input.payments);
-            pairs.forEach((pair, i) => pages.set(pair, read[i]!));
+            const read = await unlessSlow(b, () => readHotelRooms(b, tabs, pairs, input.query, input.payments));
+            pairs.forEach((pair, i) => pages.set(pair, typeof read === 'string' ? {status: 'not read', reason: read} : read[i]!));
         }
         return input.rooms.map(pair => pages.get(pair)!);
     }),    /** The balance on the member's account page, read live (never cached). */
