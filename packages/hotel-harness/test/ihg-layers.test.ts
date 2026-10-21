@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ihgBalance,ihgCard,ihgCashRates,ihgHotelInfo,ihgPointsRates,ihgRateButton,ihgRateDetails,ihgRoomIndex } from '../src/providers/ihg/layers.js';
+import { ihgBalance,ihgCard,ihgCashRates,ihgHotelInfo,ihgPointsRates,ihgRateButton,ihgRateDetails,ihgResultsNodes,ihgResultsRead,ihgRoomIndex } from '../src/providers/ihg/layers.js';
 
 const rows=(...texts:string[])=>texts.map(text=>({text}));
 
@@ -61,4 +61,12 @@ test('rate details: the stay price parts, complete only when they add up',()=>{
 test('the points balance is the number before "pts" in the signed-in header, never the name',()=>{
  assert.equal(ihgBalance(['My stays','Sign out','Member · 12,345 pts','Destinations']),'12,345');
  assert.equal(ihgBalance(['Sign In']),undefined);
+});
+test('results-page reads scan 24,000 nodes; a read cut short at the node limit stops the search instead of reading as no cards',async()=>{
+ const sent:any[]=[];
+ const op=(limit:string|null)=>({call:async(_method:string,params:any)=>{sent.push(params);return {document:params.document,rows:[],total:0,visitedNodes:limit?ihgResultsNodes:11000,complete:limit===null,limit};}}) as any;
+ const document={kind:'document',id:'d'} as any;
+ assert.equal((await ihgResultsRead(op(null),{document,selector:'x',fields:['count']})).total,0);
+ assert.equal(sent[0].maxNodes,24000);
+ await assert.rejects(ihgResultsRead(op('nodes'),{document,selector:'x',fields:['count']}),(error:any)=>error.code==='SITE_CHANGED'&&error.step==='ihg-layer-results-nodes');
 });

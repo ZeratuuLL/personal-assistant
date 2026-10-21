@@ -1,5 +1,5 @@
 import {randomBytes} from 'node:crypto';
-import type {Handle, Results} from '../../../../browser-extension/src/hotel/connector/contract.js';
+import type {Handle, Params, Results} from '../../../../browser-extension/src/hotel/connector/contract.js';
 import {ConnectorError, randomHex} from '../../../../browser-extension/src/hotel/connector/transport/wire.js';
 import {inPage, timedOutReason, type PageGuard, type PageKind} from '../../connector/page-budget.js';
 import {HotelError} from '../../errors.js';
@@ -133,6 +133,16 @@ export function ihgCard(rows: Row[]): SearchHotel | undefined {
     return {name: clean(name), ...address ? {location: clean(address)} : {}, ...distance ? {distance: `${clean(distance)} from destination`} : {}, ref,
         price: price ? {amount: clean(price), unit: unit ? clean(unit) : 'as listed', taxes: ihgCardTaxes(fees && clean(fees)), label: 'as listed'} : 'no price shown'};
 }
+/** The results page's reads visit the whole document: live 2026-10-21 (Miami, 46 hotels) 30 rendered
+ * cards passed the connector's default 12,000-node scan, and every read past it came back empty
+ * (`limit: "nodes"`), so the search printed 0 hotels. They scan up to 24,000 nodes (26 cards were
+ * about 10,900), and a read still cut short there stops the search instead of reading as no cards. */
+export const ihgResultsNodes = 24000;
+export async function ihgResultsRead(op: Pick<ConnectorOperation, 'call'>, params: Omit<Params<'dom.read'>, 'maxNodes'>): Promise<Results<'dom.read'>> {
+    const read = await op.call('dom.read', {...params, maxNodes: ihgResultsNodes});
+    if (read.limit === 'nodes') throw new HotelError('SITE_CHANGED', 'ihg-layer-results-nodes');
+    return read;
+}
 /** Level 1: the results page for the query's stay. The list renders a few cards at a time, each batch
  * after its own prices arrive (observed: 2 cards after about 8 s, 2 more about 8 s after a scroll), so
  * the hotels are the cards rendered within the page step, nearest first; the rest stay unread. */
@@ -141,21 +151,21 @@ async function search(input: Parameters<LayerReader['search']>[0], context: Laye
         const resolved = await ihgDestination(op, tab, input.query);
         return page(op, 'search', async (op, guard) => {
             const document = await tab.open(op, resultsUrl(ihgStay(input.query, resolved)), 'ihg.search');
-            const count = async (selector: string) => (await op.call('dom.read', {document, selector, fields: ['count']})).total;
+            const count = async (selector: string) => (await ihgResultsRead(op, {document, selector, fields: ['count']})).total;
             const rendered = () => count(`${cardList} > :not(app-skeleton-hotel)`);
             await until(op, guard, async () => await rendered() > 0);
             // Scroll the next unrendered card into view while the page step has time to wait for it.
             while (guard.left() > 8000) {
-                const next = (await op.call('dom.read', {document, selector: `${cardList} > app-skeleton-hotel`, fields: ['node'], limit: 1})).rows[0]?.node;
+                const next = (await ihgResultsRead(op, {document, selector: `${cardList} > app-skeleton-hotel`, fields: ['node'], limit: 1})).rows[0]?.node;
                 if (!next) break;
                 const before = await rendered();
                 await op.call('dom.scroll', {document, node: next, actionId: randomHex(), block: 'center'});
                 while (guard.left() > 5000 && await rendered() <= before) await guard.pause(pollMs, delay, op.signal);
             }
-            const children = (await op.call('dom.read', {document, selector: `${cardList} > *`, fields: ['tag'], limit: 200})).rows, total = children.length, hotels: SearchHotel[] = [];
+            const children = (await ihgResultsRead(op, {document, selector: `${cardList} > *`, fields: ['tag'], limit: 200})).rows, total = children.length, hotels: SearchHotel[] = [];
             for (const [i, child] of children.entries()) {
                 if (child.tag === 'app-skeleton-hotel') continue;
-                const rows = (await op.call('dom.read', {document, selector: `${cardList} > :nth-child(${i + 1}) :is([data-testid], .address, a[href*="/hoteldetail"])`, fields: ['text', 'attributes'], attributeNames: ['data-testid', 'class', 'href'], limit: 120, maxTextPerRow: 300})).rows;
+                const rows = (await ihgResultsRead(op, {document, selector: `${cardList} > :nth-child(${i + 1}) :is([data-testid], .address, a[href*="/hoteldetail"])`, fields: ['text', 'attributes'], attributeNames: ['data-testid', 'class', 'href'], limit: 120, maxTextPerRow: 300})).rows;
                 const hotel = rows.length ? ihgCard(rows) : undefined;
                 if (hotel) hotels.push(hotel);
             }
