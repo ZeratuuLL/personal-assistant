@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ihgCard,ihgHotelInfo } from '../src/providers/ihg/layers.js';
+import { ihgCard,ihgCashRates,ihgHotelInfo,ihgPointsRates,ihgRateDetails,ihgRoomIndex } from '../src/providers/ihg/layers.js';
 
 const rows=(...texts:string[])=>texts.map(text=>({text}));
 
@@ -28,4 +28,24 @@ test('a results card: name, address without the phone, the shown distance, the f
   price:{amount:'297 USD',unit:'per night',taxes:'includes taxes and fees (257 room + 40 fees)',label:'as listed'}});
  // Hotel Indigo Miami Brickell shows no fee split.
  assert.equal((ihgCard([row('brandHotelNameSID','Hotel Indigo Miami Brickell'),row(undefined,'x',{href}),row('hotelPriceSID','162 USD'),row('guest-count-info','per night'),row('selectHotelSID_MIABK','Select Hotel')])!.price as {taxes:string}).taxes,'includes taxes and fees');
+});
+
+test('the rooms page: room names with their labelled size, the hidden repeat block ending each room',()=>{
+ // InterContinental Miami select-roomrate, sampled 2026-10-21: each card repeats title and attributes hidden before its name.
+ assert.deepEqual(ihgRoomIndex([row('hotelTitleSID','Upgraded Classic Room',{visible:false}),row('amenityTextID','2',{visible:false}),row('roomNameTestId','Upgraded Classic Room'),row('amenityTextID','2'),
+  row('hotelTitleSID','1 King Classic Skyline View',{visible:false}),row('amenityTextID','405 sqft',{visible:false}),row('roomNameTestId','1 King Classic Skyline View'),row('amenityTextID','3'),row('amenityTextID','405 sqft')]),
+  [{name:'Upgraded Classic Room'},{name:'1 King Classic Skyline View',description:'405 sqft'}]);
+});
+test('cash rate cards: label, member badge, policies, shown price with its fee split; Reward Nights options by requested payment',()=>{
+ const cash=ihgCashRates([row('roomNameTestId','1 King Classic Skyline View'),row('rateCard','IHG One Rewards Discount Early Saver With Breakfast 1 night non-refundable deposit Pay in advance Includes breakfast From 413 402 USD 362 room + 40 fees per night Select'),
+  row('rateNameOrPolicy','Early Saver With Breakfast'),row('appRatePolicies','1 night non-refundable deposit Pay in advance'),row('priceSID','402 USD'),row('transparent-fees-message','362 room + 40 fees'),row('guest-count-info','per night')]);
+ assert.deepEqual(cash.get('1 King Classic Skyline View'),[{label:'Early Saver With Breakfast',qualifier:'Member',amount:{amount:'402 USD',unit:'per night',taxes:'includes taxes and fees (362 room + 40 fees)',label:'as listed'},cancellation:'1 night non-refundable deposit Pay in advance',payment:'cash; includes breakfast'}]);
+ const reward=[row('roomNameTestId','1 King Classic Partial Bay View'),row('rewardNightRateName','Reward Nights'),row('tax-info','*Average price per night. Excludes 40 USD Amenity Fee per night.',{visible:false}),row('final_value','57,333 points*'),row('final_value','47,333 points + 89 USD*')];
+ assert.deepEqual(ihgPointsRates(reward,['cash','points']).get('1 King Classic Partial Bay View')!.map(rate=>[rate.label,rate.amount.amount,rate.amount.taxes,rate.payment]),[['Reward Nights','57,333 points','Average price per night. Excludes 40 USD Amenity Fee per night.','points']]);
+ assert.deepEqual(ihgPointsRates(reward,['cash_points']).get('1 King Classic Partial Bay View')!.map(rate=>rate.amount.amount),['47,333 points + 89 USD']);
+});
+test('rate details: the stay price parts, complete only when they add up',()=>{
+ const price='PRICE FOR 1 ROOM, 3 NIGHTS Room subtotal Display rates for each night 970.97 USD Additional charges 120.00 USD Taxes 141.83 USD Estimated Total Price 1,232.80 USD';
+ assert.equal(ihgRateDetails('Early Saver Member Exclusive',price,['1 Night Non Refundable Deposit Required']),'Early Saver Member Exclusive: price for 1 room, 3 nights: room subtotal 970.97 USD, additional charges 120.00 USD, taxes 141.83 USD, estimated total 1,232.80 USD (complete total verified). 1 Night Non Refundable Deposit Required.');
+ assert.match(ihgRateDetails('X',price.replace('1,232.80','1,240.00'),[]),/stay amount verified; additional fees unverified/);
 });
