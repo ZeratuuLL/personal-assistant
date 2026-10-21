@@ -120,18 +120,18 @@ test('ihg: a search runs end to end through the CLI and the composed worker', as
     const found = JSON.parse(result.stdout);
     assert.equal(found.accountContext, 'session-verified'); assert.ok(found.hotels.length >= 1); assert.ok(found.hotels[0].offers.length >= 1);
 });
-test('marriott: a search runs end to end through the CLI and the composed worker', async () => {
-    const result = await cli(searchArgs('marriott', 'personal', 'Miami, FL, USA'));
+test('marriott: a layered search runs end to end through the CLI and the composed worker', async () => {
+    const result = await cli(['layered', 'search', '--source', 'marriott', '--profile', 'personal', '--destination', 'Miami, FL, USA', '--check-in', '2026-11-23', '--check-out', '2026-11-26', '--adults', '2', '--payments', 'cash', '--json']);
     assert.equal(result.code, 0, result.stderr);
     const found = JSON.parse(result.stdout);
-    assert.equal(found.accountContext, 'session-verified'); assert.equal(found.hotels[0].name, jw.name);
+    assert.equal(found.sections[0].parts[0].result.hotels[0].name, jw.name);
 });
 
 test('compare runs end to end through the CLI and the composed worker for two providers', async () => {
-    const result = await cli(['compare', '--source', 'hilton', '--source', 'marriott', '--profile', 'personal', '--destination', 'Miami, FL, USA', '--check-in', '2026-11-23', '--check-out', '2026-11-26', '--adults', '2', '--payments', 'cash', '--json']);
+    const result = await cli(['compare', '--source', 'hilton', '--source', 'ihg', '--profile', 'personal', '--destination', 'Miami, FL, USA', '--check-in', '2026-11-23', '--check-out', '2026-11-25', '--adults', '2', '--payments', 'cash', '--json']);
     assert.equal(result.code, 0, result.stderr);
     const found = JSON.parse(result.stdout);
-    assert.deepEqual(found.outcomes.map((outcome: {query: {source: string}; status: string}) => [outcome.query.source, outcome.status]), [['hilton', 'success'], ['marriott', 'success']]);
+    assert.deepEqual(found.outcomes.map((outcome: {query: {source: string}; status: string}) => [outcome.query.source, outcome.status]), [['hilton', 'success'], ['ihg', 'success']]);
 });
 test('one browser setup serves every provider profile of the same name through the CLI, without routes', async () => {
     const settings = path.join(profilesRoot, 'hotels', 'personal', '.hotel-browser-bridge', 'hotel.json');

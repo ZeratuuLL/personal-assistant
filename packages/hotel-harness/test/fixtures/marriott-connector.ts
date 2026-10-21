@@ -125,8 +125,7 @@ export const consumer = 'C-100';
 export const member = '123456789';
 export const userDetails = (member: string) => ({status: 'SUCCESS', memberNumber: member});
 export const signedIn = (consumer: string) => ({authenticated: true, data: {consumerID: consumer, AriesCommon: {memState: 'authenticated'}}, cacheData: {data: {consumerID: consumer, AriesCommon: {memState: 'authenticated'}}}});
-export const fastTiming: MarriottTiming = {pollMs: 5, settleMs: 2000, accountGapMs: 5, prepareMs: 500, hintPollMs: 20, shortShellMs: 120, ordinaryShellMs: 400,
-    expandMs: 2000, suggestionMs: 400, navigationMs: 2000, cashBudgetMs: 60000, ratesBudgetMs: 120000, rewardBudgetMs: 180000};
+export const fastTiming: MarriottTiming = {pollMs: 5, settleMs: 2000, accountGapMs: 5, hintPollMs: 20, shortShellMs: 120, ordinaryShellMs: 400, navigationMs: 2000, cashBudgetMs: 60000};
 
 /** A local operation (real LocalHotelOperation, real state files) whose client
  * dispatches to the fake browser; errors keep the connector's fixed codes. */

@@ -1,4 +1,5 @@
 import {buildMarriottDirectResultsUrl, type MarriottPublicQuery} from '../../../../browser-extension/src/hotel/providers/marriott/query.js';
+import {ConnectorError} from '../../connector/client.js';
 import {HotelError} from '../../errors.js';
 import {extractHotelInfo} from '../../layers/hotel-info.js';
 import type {HotelPage, HotelPageRead, LayerContext, LayerReader, Rate, RoomPageRead, RoomType, SearchHotel, SearchPage, ShownAmount} from '../../layers/reader.js';
@@ -12,7 +13,6 @@ import {MarriottAccountDriver} from './connector-account.js';
 import {MarriottBrowser, MarriottPacer, marriottTiming, type DocumentHandle, type TabHandle, type TabState} from './connector-browser.js';
 import {marriottNamedCards, marriottRoomNames, modalLinks, pointsOffer, roomsRendered, roomStay, sessionExpired, totalOf, type V2Slide} from './connector-rooms.js';
 import {rateCancellation, roomMode, showTaxes, switchRoomMode} from './connector-room-modes.js';
-import {marriottOfferStayPoints} from './room-offers.js';
 import {randomHex} from '../../../../browser-extension/src/hotel/connector/transport/wire.js';
 import {readMarriottResults, resultsRead, settledRequestedStay} from './connector-results.js';
 import {labelMarriottAccountError} from './errors.js';
@@ -30,8 +30,17 @@ const maxDistanceKm = (query: LayerQuery) => query.maxDistance === undefined ? d
 const clean = (text: string) => text.replace(/‌/g, '').replace(/\s+/g, ' ').trim();
 
 /** One session-checked run with owned tabs, all closed before the final proof. */
+/** A failure of the page work keeps a `marriott-public-…` step, so it is never labelled as an account step. */
+function pageStep(error: unknown): unknown {
+    const step = (code: string) => 'marriott-public-' + code.toLowerCase().replace(/_/g, '-');
+    if (error instanceof HotelError) return error.step ? error : new HotelError(error.code, step(error.code));
+    if (!(error instanceof ConnectorError)) return error;
+    if (error.code === 'timeout') return new HotelError('HOTEL_SEARCH_TIMEOUT', step('timeout'));
+    if (error.code === 'access-denied' || error.code === 'rate-limited') return new HotelError('ACCESS_DENIED', step(error.code));
+    return error;
+}
 /** The run's owned tabs: `own` before any wait, `close` as soon as a page is read. */
-interface Tabs {own(tab: TabHandle): void; close(tab: TabHandle): Promise<void>}
+export interface Tabs {own(tab: TabHandle): void; close(tab: TabHandle): Promise<void>}
 async function run<T>(profile: string, context: LayerContext, work: (b: MarriottBrowser, tabs: Tabs) => Promise<T>): Promise<T> {
     const {signal, dispose} = commandSignal(context.signal);
     let driver: MarriottAccountDriver | undefined;
@@ -42,6 +51,7 @@ async function run<T>(profile: string, context: LayerContext, work: (b: Marriott
             const owned = new Set<TabHandle>();
             const close = async (tab: TabHandle) => { owned.delete(tab); if (!await b.close(tab).catch(() => false)) throw new HotelError('HOTEL_CLEANUP_FAILED'); };
             try { return await work(b, {own: tab => owned.add(tab), close}); }
+            catch (error) { throw pageStep(error); }
             finally { for (const tab of [...owned]) await close(tab); }
         });
     } catch (error) { throw driver ? labelMarriottAccountError(error, driver.trace) : error; }
@@ -151,6 +161,14 @@ async function readRoomTypes(b: MarriottBrowser, tabs: Tabs, hotel: SearchHotel,
     } finally { b.stepEnd = undefined; await tabs.close(tab); }
 }
 
+/** One stay figure in points without a cash part, else null. The card's own fee label ("30 USD daily
+ * Destination Fee", live 2026-10-20 points slides) is no cash part of the reward; points + cash is. */
+export function stayPoints(offer: string): string | null {
+    const text = offer.replace(/(?:Includes )?[\d,]+(?:\.\d{2})? USD [A-Za-z ]{1,40} Fee\b/g, ' ');
+    if (/USD|\$|\bcash\b/i.test(text)) return null;
+    const figures = new Set([...text.matchAll(/(\d[\d,]*)\s?Points\s?\/\s?Stay/gi)].map(match => match[1]!));
+    return figures.size === 1 ? [...figures][0]! : null;
+}
 /** A rate's private record: the mode it was read in and its slide's own title and audience. */
 interface MarriottRateRef {mode: 'cash' | 'points'; title: string; audience: string | null}
 /** One rate slide as shown (live 2026-10-20 RateCardV2: title, audience such as "Member Rate", an
@@ -165,10 +183,10 @@ export function slideRate(slide: V2Slide, mode: 'cash' | 'points', taxes: boolea
         if (!total || !slide.price) return null;
         amount = {amount: total.replace(/ Total Per Room$/, ''), unit: `Total Per Room (${slide.price})`, taxes: taxes ? 'taxes and fees included ("Show with taxes and fees" on)' : 'taxes and fees not shown', label: taxes ? 'complete total verified' : 'as listed'};
     } else {
-        // Points mode also lists the cash rates; only a slide priced in points is a reward rate.
-        const offer = pointsOffer(slide)?.replace(slide.audience ?? '', ' ').trim(), points = offer ? /(\d[\d,]*)\s*(Points \/ Stay.*)$/.exec(offer) : null;
-        if (!offer || !points || !marriottOfferStayPoints(offer)) return null;
-        amount = {amount: points[1]!, unit: points[2]!.trim(), label: 'cash taxes/fees unverified'};
+        // Points mode also lists the cash rates; only a slide priced in points for the stay is a reward rate.
+        const points = stayPoints(pointsOffer(slide) ?? '');
+        if (!points) return null;
+        amount = {amount: points, unit: 'Points / Stay', label: 'cash taxes/fees unverified'};
     }
     return {label, qualifier, amount, ...slide.policy ? {cancellation: slide.policy} : {}, payment: mode === 'cash' ? 'cash' : 'points', ref};
 }
@@ -272,16 +290,21 @@ async function readHotelRooms(b: MarriottBrowser, tabs: Tabs, pairs: Pair[], que
     return pages;
 }
 
+/** Level 1 inside a proven run: the direct results page of the query, page 1's rendered cards. An
+ * exact HTTP-success static shell (live 0.3 r3, bfec7b0) is loaded once more in a new tab. */
+export async function readMarriottSearch(b: MarriottBrowser, tabs: Tabs, query: LayerQuery, retry = true): Promise<SearchPage> {
+    const q = publicQuery(query), href = buildMarriottDirectResultsUrl(q)!, began = Date.now(), deadline = began + b.timing.cashBudgetMs;
+    const until = Math.min(deadline, Date.now() + b.timing.navigationMs), opened = await b.open('marriott.search', href, until, resultsRead, tabs.own);
+    if (opened.state.route !== 'marriott.search' || !await settledRequestedStay(b, opened.document, q, q.destination, until)) throw new HotelError('SITE_CHANGED', 'marriott-public-site-changed:stage=direct-settle');
+    const cards = new Map<string, DomCard>();
+    const read = await readMarriottResults(b, opened.tab, opened.document, q, {label: q.destination, maxDistanceKm: maxDistanceKm(query), name: query.name ?? null, brand: query.brand ?? null, cards, short: true, reload: href}, deadline);
+    if (read.staticShell && retry) { await tabs.close(opened.tab); return readMarriottSearch(b, tabs, query, false); }
+    if (read.page.status !== 'ready') throw new HotelError(pageCodes[read.page.status], 'marriott-public-' + read.page.status + ':stage=price-read');
+    return marriottSearchPage(read.page, cards);
+}
+
 export const marriottLayers: Partial<LayerReader> = {
-    search: (input, context) => run(input.profile, context, async (b, tabs) => {
-        const q = publicQuery(input.query), href = buildMarriottDirectResultsUrl(q)!, began = Date.now(), deadline = began + b.timing.cashBudgetMs;
-        const until = Math.min(deadline, Date.now() + b.timing.navigationMs), opened = await b.open('marriott.search', href, until, resultsRead, tabs.own);
-        if (opened.state.route !== 'marriott.search' || !await settledRequestedStay(b, opened.document, q, q.destination, until)) throw new HotelError('SITE_CHANGED');
-        const cards = new Map<string, DomCard>();
-        const read = await readMarriottResults(b, opened.tab, opened.document, q, {label: q.destination, maxDistanceKm: maxDistanceKm(input.query), name: input.query.name ?? null, brand: input.query.brand ?? null, cards, short: true, reload: href, firstPage: true}, deadline);
-        if (read.page.status !== 'ready') throw new HotelError(pageCodes[read.page.status]);
-        return marriottSearchPage(read.page, cards);
-    }),
+    search: (input, context) => run(input.profile, context, (b, tabs) => readMarriottSearch(b, tabs, input.query)),
     /** Level 2 per hotel: its overview page (address, amenities, the extractor's text), then its room
      * page by the dated link for the room-type index (names only, no prices). */
     open: async (input, context) => {

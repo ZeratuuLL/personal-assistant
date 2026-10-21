@@ -12,8 +12,7 @@ import {HotelError} from '../src/errors.js';
 import {searchHilton} from '../src/providers/hilton/adapter.js';
 import {searchIhg} from '../src/providers/ihg/adapter.js';
 import {renderHotels} from '../src/search.js';
-import {searchMarriott} from '../src/providers/marriott/search.js';
-import {searchMarriottThroughConnector} from '../src/providers/marriott/connector-search.js';
+import {marriottLayers} from '../src/providers/marriott/layers.js';
 import {runWork, type ConnectorSeams} from '../src/providers/connector-run.js';
 import type {HotelQuery} from '../src/types.js';
 import type {Router as MarriottRouter} from './fixtures/marriott-connector.js';
@@ -26,7 +25,7 @@ import {observedRoomRows} from './marriott-room-rows.fixture.js';
 const noGate = () => undefined;
 const hiltonQuery: HotelQuery = {source: 'hilton', profile: 'transport', destination: 'Miami, FL, United States', checkIn: '2026-11-23', checkOut: '2026-11-26', occupancy: [{adults: 1, childAges: []}], currency: 'USD', payments: ['cash']};
 const ihgQuery: HotelQuery = {source: 'ihg', profile: 'personal', destination: 'Miami', checkIn: '2026-11-23', checkOut: '2026-11-25', occupancy: [{adults: 2, childAges: []}], currency: 'USD', payments: ['cash']};
-const marriottQuery: HotelQuery = {source: 'marriott', profile: 'personal', destination: 'Miami, FL, USA', checkIn: '2026-11-23', checkOut: '2026-11-26', occupancy: [{adults: 2, childAges: []}], currency: 'USD', payments: ['cash']};
+const marriottLayer = {profile: 'personal', query: {destination: 'Miami, FL, USA', checkIn: '2026-11-23', checkOut: '2026-11-26', adults: 2, currency: 'USD', payments: ['cash' as const]}, payments: ['cash' as const]};
 
 /** A connect seam over any page model. Tab handles belong to the operation that created (or adopted) them. */
 function ownedConnect(dispatch: (method: any, params: any, options: any) => Promise<unknown>, beginOperation?: () => void) {
@@ -183,15 +182,15 @@ async function marriott(t: import('node:test').TestContext) {
 }
 test('Marriott: a signed-out search escalates with a fresh driver and recovers with saved credentials', async t => {
     const m = await marriott(t), sent = submitting(() => m.signInAndLeave());
-    const result = await searchMarriott(marriottQuery, {onHumanLogin: () => assert.fail('credentials, not the human'), connector: {assertWorker: noGate, sessions: m.f.sessions, connect: m.client.connect, credentials: sent.credentials, marriottTiming: fastTiming}});
-    assert.equal(result.accountContext, 'session-verified'); assert.equal(result.hotels[0]!.name, jw.name);
+    const result = await marriottLayers.search!(marriottLayer, {onHumanLogin: () => assert.fail('credentials, not the human'), connector: {assertWorker: noGate, sessions: m.f.sessions, connect: m.client.connect, credentials: sent.credentials, marriottTiming: fastTiming}});
+    assert.equal(result.hotels[0]!.name, jw.name);
     assert.equal(m.client.stats.admissions, 2); assert.equal(sent.calls.invoked, 1);
     assert.equal(m.f.site.calls.some(call => call.method === 'human.wait'), false);
 });
 test('Marriott: unavailable saved credentials enter the human fallback', async t => {
     const m = await marriott(t);
     m.f.site.onHuman = async () => m.signIn();
-    await searchMarriott(marriottQuery, {connector: {assertWorker: noGate, sessions: m.f.sessions, connect: m.client.connect, credentials: unavailable(), marriottTiming: fastTiming}});
+    await marriottLayers.search!(marriottLayer, {connector: {assertWorker: noGate, sessions: m.f.sessions, connect: m.client.connect, credentials: unavailable(), marriottTiming: fastTiming}});
     assert.equal(m.f.site.calls.filter(call => call.method === 'human.wait').length, 1); assert.equal(m.client.stats.admissions, 2);
 });
 
@@ -212,17 +211,4 @@ test('unauthorized-action raised by the original work is terminal too', async t 
     assert.equal(work, 1); assert.equal(f.events.filter(event => event === 'admission').length, 1);
 });
 
-// The browser's own navigation timing entry (absent in JSDOM): an HTTP-success document.
-const httpSuccess = (page: Page) => Object.defineProperty(page.win.performance, 'getEntriesByType', {configurable: true, value: () => [{responseStatus: 200}]});
-test('Marriott: an exact direct static shell gets one identical immediate retry, and the ready retry is used without the form fallback', async t => {
-    let direct = 0;
-    const router: MarriottRouter = (href, site) => href.startsWith(directHref) && direct++ < 1 ? {html: '<main><p>Loading</p></main>', setup: httpSuccess} : marriottSite(href, site);
-    const f = await marriottEngineFixture(t, router), op = await f.open();
-    try {
-        const result = await searchMarriottThroughConnector(op, marriottQuery, {}, {timing: fastTiming});
-        assert.equal(result.hotels[0]!.name, jw.name);
-    } finally { await op.close(); }
-    assert.ok(direct >= 2, 'the same direct URL was loaded again');
-    assert.equal(f.site.calls.some(call => call.method === 'public.fill'), false, 'the form fallback never ran');
-});
 void fs;

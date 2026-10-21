@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {cardsFrom} from '../src/providers/marriott/results-dom.js';
-import {marriottDatedLink, marriottSearchPage, headerPoints, overviewOf, roomDetails, slideRate} from '../src/providers/marriott/layers.js';
+import {marriottDatedLink, marriottSearchPage, headerPoints, overviewOf, roomDetails, slideRate, stayPoints} from '../src/providers/marriott/layers.js';
+import {cancellationSentence, cardText} from '../src/providers/marriott/connector-room-modes.js';
 import type {MarriottPublicPricePage} from '../src/providers/marriott/protocol.js';
 
 // Live 2026-10-21 (M-1): Miami, FL, USA, 2026-11-23 → 11-26, 2 adults. Card rows as dom.read gave them.
@@ -72,4 +73,21 @@ test('Marriott level 3 rates: cash totals with taxes shown; in points mode only 
 test('Marriott points: the balance figure of the signed-in header', () => {
     assert.equal(headerPoints(['Marriott Bonvoy Help My Trips 3,090 Points, 1 Night Hello, Member']), '3,090');
     assert.equal(headerPoints(['Sign In']), null);
+});
+
+// Kept from the retired room-offers suite (live 2026-10-20 points slides).
+test('a points-mode rate prices only one explicit stay figure in points; a daily destination-fee label is no cash part, points + cash is', () => {
+    assert.equal(stayPoints('30 USD daily Destination Fee Member Rate 109,000 Points / Stay'), '109,000');
+    assert.equal(stayPoints('Includes 30 USD Destination Fee Member Rate 100,000 Points / Stay'), '100,000');
+    assert.equal(stayPoints('Member Rate 45,000 Points / Night 90,000 Points / Stay'), '90,000');
+    assert.equal(stayPoints('Member Rate 30,000 Points + 120 USD / Night'), null);
+    assert.equal(stayPoints('Member Rate 45,000 Points / Night'), null);
+    assert.equal(stayPoints('90,000 Points / Stay 85,000 Points / Stay'), null);
+});
+test('live 2026-10-20: the room page text a dialog read once captured is never a cancellation dialog', () => {
+    const captured = 'Show with taxes and fees $ USD ALMOST SOLD OUT Executive King, Guest room, 1 King, Sofa bed Room Details Rates from 235USD Avg / Night 471 Total Per Room Taxes and all fees included Hide Rates Flexible Rate MOST POPULAR Free cancellation before or on Nov 02, 2026';
+    assert.equal(cardText(captured), true);
+    const dialog = 'Rate Details Cancellation Policy You may cancel your reservation for no charge until 11:59 PM hotel time on Monday, November 2, 2026.';
+    assert.equal(cardText(dialog), false);
+    assert.equal(cancellationSentence(dialog), dialog);
 });
