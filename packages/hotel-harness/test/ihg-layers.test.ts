@@ -25,9 +25,9 @@ test('a results card: name, address without the phone, the shown distance, the f
  const hotel=ihgCard([row('brandHotelNameSID','Kimpton EPIC Hotel'),row('hotelAddress','270 Biscayne Boulevard Way, Miami, Florida 33131 United States1 800 546 7866'),row(undefined,'270 Biscayne Boulevard Way, Miami, Florida 33131 United States',{class:'address'}),
   row('fromDestinationPrimarySID','0.31 mi (0.51km)'),row('fromDestinationPrimarySID','0.31 mi',{visible:false}),row(undefined,'Hotel website',{href}),row('hotelPriceSID','297 USD'),row('transparent-fees-message','257 room + 40 fees'),row('guest-count-info','per night'),row('selectHotelSID_MIAEP','Select Hotel')]);
  assert.deepEqual(hotel,{name:'Kimpton EPIC Hotel',location:'270 Biscayne Boulevard Way, Miami, Florida 33131 United States',distance:'0.31 mi (0.51km) from destination',ref:{code:'MIAEP',url:href},
-  price:{amount:'297 USD',unit:'per night',taxes:'includes taxes and fees (257 room + 40 fees)',label:'as listed'}});
+  price:{amount:'297 USD',unit:'per night',taxes:'257 room + 40 fees; taxes not shown',label:'as listed'}});
  // Hotel Indigo Miami Brickell shows no fee split.
- assert.equal((ihgCard([row('brandHotelNameSID','Hotel Indigo Miami Brickell'),row(undefined,'x',{href}),row('hotelPriceSID','162 USD'),row('guest-count-info','per night'),row('selectHotelSID_MIABK','Select Hotel')])!.price as {taxes:string}).taxes,'includes taxes and fees');
+ assert.equal((ihgCard([row('brandHotelNameSID','Hotel Indigo Miami Brickell'),row(undefined,'x',{href}),row('hotelPriceSID','162 USD'),row('guest-count-info','per night'),row('selectHotelSID_MIABK','Select Hotel')])!.price as {taxes:string}).taxes,'taxes not shown');
 });
 
 test('the rooms page: room names with their labelled size, the hidden repeat block ending each room',()=>{
@@ -39,7 +39,7 @@ test('the rooms page: room names with their labelled size, the hidden repeat blo
 test('cash rate cards: label, member badge, policies, shown price with its fee split; Reward Nights options by requested payment',()=>{
  const cash=ihgCashRates([row('roomNameTestId','1 King Classic Skyline View'),row('rateCard','IHG One Rewards Discount Early Saver With Breakfast 1 night non-refundable deposit Pay in advance Includes breakfast From 413 402 USD 362 room + 40 fees per night Select'),
   row('rateNameOrPolicy','Early Saver With Breakfast'),row('appRatePolicies','1 night non-refundable deposit Pay in advance'),row('priceSID','402 USD'),row('transparent-fees-message','362 room + 40 fees'),row('guest-count-info','per night')]);
- assert.deepEqual(cash.get('1 King Classic Skyline View'),[{label:'Early Saver With Breakfast',qualifier:'Member',amount:{amount:'402 USD',unit:'per night',taxes:'includes taxes and fees (362 room + 40 fees)',label:'as listed'},cancellation:'1 night non-refundable deposit Pay in advance',payment:'cash; includes breakfast'}]);
+ assert.deepEqual(cash.get('1 King Classic Skyline View'),[{label:'Early Saver With Breakfast',qualifier:'Member',amount:{amount:'402 USD',unit:'per night',taxes:'362 room + 40 fees; taxes not shown',label:'as listed'},cancellation:'1 night non-refundable deposit Pay in advance',payment:'cash; includes breakfast'}]);
  const reward=[row('roomNameTestId','1 King Classic Partial Bay View'),row('rewardNightRateName','Reward Nights'),row('tax-info','*Average price per night. Excludes 40 USD Amenity Fee per night.',{visible:false}),row('final_value','57,333 points*'),row('final_value','47,333 points + 89 USD*')];
  assert.deepEqual(ihgPointsRates(reward,['cash','points']).get('1 King Classic Partial Bay View')!.map(rate=>[rate.label,rate.amount.amount,rate.amount.taxes,rate.payment]),[['Reward Nights','57,333 points','Average price per night. Excludes 40 USD Amenity Fee per night.','points']]);
  assert.deepEqual(ihgPointsRates(reward,['cash_points']).get('1 King Classic Partial Bay View')!.map(rate=>rate.amount.amount),['47,333 points + 89 USD']);
