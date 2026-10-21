@@ -120,6 +120,10 @@ yourself; the tool never compares across providers.
 - Use `--refresh` only when the user asks for fresh prices.
 - Never run two commands naming the same provider at once; wait for it to return.
   Different providers may run in parallel, preferably in one command.
+- Open the shortlisted hotels in one `layered open` with all of them in `--hotels`,
+  not one command per hotel: each command repeats the provider's sign-in checks and
+  adds page loads. It takes about 20 seconds per hotel, so give the command a
+  timeout of several minutes and let it finish.
 - Read the coverage lines. "Not read" (a hotel, a room, or results beyond what was
   read) differs from "no price shown" (the page showed no price); neither means
   unavailable. Marriott reads only the results its page renders first; its coverage
@@ -163,10 +167,14 @@ when every provider failed.
   `INVALID_COMPARISON`, `PAYMENT_UNSUPPORTED`: fix the arguments.
 - A room printed `no longer listed`, or a verify saying a rate is no longer listed:
   the site changed; use the names it lists now.
-- `PRICING_UNAVAILABLE` is not proof of no availability. `ACCESS_DENIED` is a real
-  provider refusal: stop that provider for now. `SITE_CHANGED`, `SESSION_UNKNOWN`
-  and `HOTEL_PAGE_TIMEOUT` mean an unexpected or slow page. None justifies another
-  login, password attempt or mode switch.
+- `ACCESS_DENIED` is a real provider refusal. At the first one, send no further
+  command naming that provider, including one-by-one retries of the remaining
+  hotels or rooms, and tell the user that the provider refused and what was not
+  read. Continue only with the other providers.
+- `PRICING_UNAVAILABLE` is not proof of no availability. `SITE_CHANGED`,
+  `SESSION_UNKNOWN`, `HOTEL_PAGE_TIMEOUT` and `HOTEL_SEARCH_TIMEOUT` mean an
+  unexpected or slow page. None justifies another login, password attempt or mode
+  switch.
 - Sign-in and setup codes: see the next two sections.
 
 ## Accounts and sign-in
