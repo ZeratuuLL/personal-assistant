@@ -62,7 +62,8 @@ not by success, cache hits, `--refresh`, setup or enrollment. Unknown or changed
 context is never credential eligibility; it sets the saved veto and, once completed, enters the
 human layer directly. Every
 live command uses the same bounded human fallback after an
-unavailable or failed saved branch, and only a fresh proof after it decides. Cancellation, deadline,
+unavailable or failed saved branch. Only a fresh proof permits continuation; Marriott checks
+before requesting human input as well as after the wait. Cancellation, deadline,
 ownership and cleanup failures stay terminal. Account-resource cleanup must succeed
 before original work and before publishing. Retrieval and final-proof errors cannot
 reopen recovery. Historical cache results are never session observations. The client
@@ -73,7 +74,9 @@ under one shared `PageGuard`: initial, final and post-human proofs; credential p
 (worker and document preparation, nested human-tab preparation, delivery admission and its final
 validation, all before reservation); post-submit settlement plus its fresh proof, starting at
 authenticated receipt consumption immediately before `submitted()`; and human-tab preparation after
-the human slot is taken. The step's one fixed end is the earliest of origin + 20,000 ms, the original
+the human slot is taken, including Marriott's fresh proof before notification or presentation.
+That proof shares the preparation guard and skips the wait when authenticated; a completed wait
+still requires the post-human proof. The step's one fixed end is the earliest of origin + 20,000 ms, the original
 operation end and a genuine enclosing end, checked on a wall and a monotonic clock; 10,000 ms is only
 a diagnostic target. Nested helpers reuse the current guard (`inPage`); nothing renews it. Every
 provider call passes the guard's seam (`PageGuard.call`, or `bind` for a whole operation view): it
@@ -128,9 +131,11 @@ submission stage), and the code the human layer was entered with. They are kept 
 to the failure diagnostic as `paths` and printed as one `hotel-auth-path <provider>:` stderr line.
 
 `InvocationAuth.savedVeto` is monotone for the invocation: a challenge, a completed unknown or
-context change, a failed required evidence read, an authenticated sample contradicting a signed-out
-one, a counted (authenticated) candidate's lost continuity or a credential-ineligible negative sets
-it, and no later proof, handoff or stay clears it. Two signed-out samples that differ, or a
+context change, a failed required evidence read, unresolved mixed identity evidence,
+a counted (authenticated) candidate's lost continuity or a credential-ineligible negative sets
+it, and no later proof, handoff or stay clears it. For Marriott, a nonconfirming then positive
+identity pair can authenticate through one additional positive read across the usual full gap
+and document continuity; this never clears an existing veto. Two signed-out samples that differ, or a
 signed-out page that reloads, redirects or re-renders between samples, set no veto: the pair
 restarts and a later clean signed-out pair stays saved-eligible. The saved layer requires a fresh positive stable signed-out outcome, no veto, an open slot and
 successful credential preparation; slot and veto are rechecked immediately before reservation. A

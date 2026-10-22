@@ -149,12 +149,6 @@ async function execute<T>(run: ConnectorRun, body: (operation: LocalHotelOperati
    finally { const summary = traced.takeSubmissionSummary?.(); if (summary) report(summary); }
   };
   const humanTab = driver.humanTab.bind(driver);
-  const notify = run.onHumanLogin ?? (message => console.error(message));
-  // Notify only when the common policy actually enters its human layer.
-  driver.humanTab = async op => {
-   notify(`${hotelSourceCatalog[run.source].label}: the user needs to sign in in the Chrome tab this command opened. The command waits and continues once the sign-in is done.`);
-   return humanTab(op);
-  };
   // A shared `search` operation never signs in: it may not hold the exclusive credential or human steps.
   const credentials = purpose === 'search' ? undefined : lazyCredentials(first, directory, humanTab, seams, driver.credentialDocument?.bind(driver), traced.receipt?.bind(driver));
   result = await body(first, { directory, driver, credentials, invocation, reopen });
@@ -189,7 +183,8 @@ async function runConnector<T>(run: ConnectorRun, body: (operation: LocalHotelOp
 /** A command's live run: original work runs once inside the policy, after the session check and any sign-in. */
 export function runWork<T>(run: ConnectorRun, work: (operation: LocalHotelOperation, parts: RunParts) => Promise<T>, sessionLost?: (value: T) => T | undefined): Promise<T> {
  return runConnector(run, (operation, parts) => {
-  const policy = new HotelRecoveryPolicy(operation, parts.driver, parts.credentials, parts.invocation);
+  const notify = () => (run.onHumanLogin ?? console.error)(`${hotelSourceCatalog[run.source].label}: the user needs to sign in in the Chrome tab this command opened. The command waits and continues once the sign-in is done.`);
+  const policy = new HotelRecoveryPolicy(operation, parts.driver, parts.credentials, parts.invocation, notify);
   // A rotated work's final proof runs in the operation that replaced the original.
   const reopen = parts.reopen && (async () => {
    const next = await parts.reopen!();

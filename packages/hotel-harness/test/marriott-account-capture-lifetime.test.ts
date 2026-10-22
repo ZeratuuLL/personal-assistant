@@ -1,6 +1,5 @@
 // B3-M: each Marriott account proof releases the private captures it received once
-// it is classified, keeping only the authenticated candidate the policy still needs
-// (consent, binding). Classifications are unchanged. The shared engine fixture
+// it is classified, retaining no private capture. The shared engine fixture
 // routes calls by document; here `private.release` is routed to the page whose
 // packaged primitives hold the result, so the release is the connector's own.
 import test from 'node:test';
@@ -58,14 +57,14 @@ test('a session check releases every capture of its proof and final proof', asyn
     assert.deepEqual(new Set(resultsOf(f.site)).size, 4);
 });
 
-test('negative, mixed and invalid member classifications are unchanged and release every capture', async t => {
+test('negative, mixed and invalid member classifications release every capture', async t => {
     const failure = {status: 200, body: {status: 'FAILURE'}};
     for (const [name, identity, session, expected, reads] of [
         ['page-login signed-out', [failure, failure], undefined, 'signed-out', 2],
         ['identity 401 twice', [{status: 401, body: {}}, {status: 401, body: {}}], undefined, 'signed-out', 2],
         ['session read decides', [{status: 503, body: {}}, {status: 503, body: {}}], {status: 200, body: {authenticated: false}}, 'signed-out', 3],
         ['mixed positive then other', [{status: 200, body: userDetails(member)}, failure], undefined, 'unavailable', 2],
-        ['mixed other then positive', [failure, {status: 200, body: userDetails(member)}], undefined, 'unavailable', 2],
+        ['other then consecutive positives', [failure, {status: 200, body: userDetails(member)}], undefined, 'authenticated', 3],
         ['empty member (live round 4)', [{status: 200, body: {status: 'SUCCESS', memberNumber: ''}}], undefined, 'authenticated', 2],
         ['numeric member', [{status: 200, body: {status: 'SUCCESS', memberNumber: 123456789}}], undefined, 'unavailable', 1],
         ['member change (two valid positives)', [{status: 200, body: userDetails(member)}, {status: 200, body: userDetails('987654321')}], undefined, 'authenticated', 2],

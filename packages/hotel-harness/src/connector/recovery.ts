@@ -31,6 +31,8 @@ export interface AccountDriver {
     /** Creates/reuses an owned sign-in tab on its presentable route at interactive-or-better
      * readiness (never Chrome complete). Marriott may instead throw `HumanTabUnavailable` (4c). */
     humanTab(operation: LocalHotelOperation): Promise<Params<'human.wait'>['tab']>;
+    /** Diagnostics only: the policy is about to request the human sign-in window. */
+    humanWaiting?(): void;
     /** Confirm cleanup of account resources before original work and before publishing.
      * Unconfirmed cleanup throws. */
     settle(operation: LocalHotelOperation): Promise<void>;
@@ -109,7 +111,7 @@ const challenged = (error: unknown) => error instanceof HotelError && error.code
  * invocation's saved veto. */
 export class HotelRecoveryPolicy {
     private used = false;
-    constructor(private operation: LocalHotelOperation, private readonly driver: AccountDriver, private readonly credentials: CredentialRecovery | undefined = undefined, private readonly invocation = new InvocationAuth()) {}
+    constructor(private operation: LocalHotelOperation, private readonly driver: AccountDriver, private readonly credentials: CredentialRecovery | undefined = undefined, private readonly invocation = new InvocationAuth(), private readonly onHuman?: () => void) {}
     /** The original work replaced the operation (IHG rotation, after the retained handoff
      * confirmed the previous cleanup): the final proof and settlement run in the replacement. */
     follow(operation: LocalHotelOperation): void { this.operation = operation; }
@@ -134,10 +136,10 @@ export class HotelRecoveryPolicy {
     /** One proof page step. Only a timely completed outcome leaves it; a challenge counts only when
      * the provider completed the step before throwing it. Completed unknowns and challenges set the
      * saved veto. */
-    private async prove(salt: string, kind: PageKind | PageGuard): Promise<Outcome> {
+    private async prove(salt: string, kind: PageKind | PageGuard, prepare?: () => Promise<void>): Promise<Outcome> {
         const guard = kind instanceof PageGuard ? kind : this.guard(kind);
         let evidence: AccountObservation;
-        try { evidence = await this.page(guard, () => this.driver.prove(this.operation, salt)); }
+        try { evidence = await this.page(guard, async () => { await prepare?.(); return this.driver.prove(this.operation, salt); }); }
         catch (error) {
             if (challenged(error) && guard.state === 'completed') {
                 this.note({step: 'proof', kind: guard.kind, verdict: 'challenge', reason: 'challenge'});
@@ -170,18 +172,27 @@ export class HotelRecoveryPolicy {
         if (!this.invocation.takeHuman()) throw new HotelError(exhausted);
         this.note({step: 'human', reason: exhausted as HumanReason});
         const marriott = this.operation.snapshot.source === 'marriott';
-        // Human preparation is its own page step after the legitimate selection above; the slot stays
-        // consumed whatever happens. A positively non-presentable Marriott route (4c) is completed
-        // as such and goes straight to the fresh proof, without presentation or a human wait.
-        const tab = await this.page(this.guard('human-preparation'), async guard => {
-            try { const value = await this.driver.humanTab(this.operation); guard.complete(); return value; }
-            catch (error) { if (marriott && error instanceof HumanTabUnavailable) { guard.complete(); return undefined; } throw error; }
-        });
+        // Marriott can sign itself in while its tab is being prepared. Read a full fresh proof
+        // before asking for human input, under the preparation step's same fixed end. Its
+        // non-presentable landing (4c) also goes through this proof without a human wait.
+        const preparation = this.guard('human-preparation');
+        let tab: Params<'human.wait'>['tab'] | undefined;
+        const prepare = async () => {
+            try { tab = await this.driver.humanTab(this.operation); }
+            catch (error) { if (!marriott || !(error instanceof HumanTabUnavailable)) throw error; }
+        };
+        if (marriott) {
+            const before = await this.prove(salt, preparation, prepare);
+            if (before.status === 'authenticated') return before;
+            if (!tab) throw new HotelError('SESSION_UNKNOWN');
+        } else await this.page(preparation, async guard => { await prepare(); guard.complete(); });
         // Marriott only (Hilton/IHG keep a refused presentation terminal): the connector refuses to
         // present a sign-in tab that already left its sign-in page, and a wait can complete because
         // the tab redirected while being presented (a signed-in browser). Either way only a fresh
         // proof decides, and a negative one is an explicit unknown, never SIGNED_OUT.
         if (tab) {
+            this.driver.humanWaiting?.();
+            this.onHuman?.();
             try { await this.operation.waitForHuman(tab); }
             catch (error) { if (!marriott || !(error instanceof ConnectorError && error.code === 'unauthorized-action')) throw error; }
         }
