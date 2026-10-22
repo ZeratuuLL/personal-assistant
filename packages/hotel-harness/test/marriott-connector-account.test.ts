@@ -4,11 +4,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {authAttemptState} from '../../hotel-state/src/auth-attempt.js';
 import {ConnectorError} from '../src/connector/client.js';
-import type {CredentialRecovery} from '../src/connector/recovery.js';
+import {InvocationAuth, type CredentialRecovery} from '../src/connector/recovery.js';
 import type {ReceiptConsumer} from '../src/connector/receipts.js';
-import type {ConnectorSeams} from '../src/providers/connector-run.js';
+import {runWork, type ConnectorSeams} from '../src/providers/connector-run.js';
 import {HotelError} from '../src/errors.js';
 import {MarriottAccountDriver} from '../src/providers/marriott/connector-account.js';
+import {marriottAccountMethods} from '../src/providers/marriott/connector-browser.js';
 import {marriottSignIn} from './fixtures/sign-in.js';
 import {verifyMarriottAccount} from '../src/providers/marriott/connector-account.js';
 import {consumer, fastTiming, marriottEngineFixture, member, signedIn, userDetails} from './fixtures/marriott-connector.js';
@@ -188,8 +189,8 @@ test('losing the owned sign-in tab is a changed context, never an escaping error
         assert.equal(r.result.status, 'context-changed'); assert.equal(r.reason, undefined);
     });
 });
-test('mixed identity samples defeat both predicates', async t => {
-    for (const order of [['positive', 'other'], ['other', 'positive'], ['positive', '5xx']] as const) await t.test(order.join(' then '), async child => {
+test('a single positive or reverse mixed identity samples defeat both predicates', async t => {
+    for (const order of [['positive', 'other'], ['other', 'positive', 'other'], ['positive', '5xx']] as const) await t.test(order.join(' then '), async child => {
         let count = 0;
         const r = await proveOnce(child, 'form', site => {
             site.session = () => ({status: 500, body: {}});
@@ -197,6 +198,57 @@ test('mixed identity samples defeat both predicates', async t => {
         });
         assert.equal(r.result.status, 'unavailable');
     });
+});
+
+// Live 2026-10-21: no person signed in; Marriott's remembered state became positive.
+const remembered = {status: 200, body: {status: 'FAILURE', memberNumber: member}};
+const positiveEmpty = {status: 200, body: {status: 'SUCCESS', memberNumber: ''}};
+const commandWithoutCredentials = (f: Awaited<ReturnType<typeof marriottEngineFixture>>, onHumanLogin: () => void, work: () => Promise<number>, makeDriver = driver, invocation?: InvocationAuth) =>
+    runWork({source: 'marriott', profile: 'personal', methods: marriottAccountMethods, driver: makeDriver, onHumanLogin, invocation,
+        seams: {sessions: f.sessions, connect: f.siteConnect, assertWorker: () => assert.fail('no credential preparation'), credentials: async () => assert.fail('no saved attempt')}}, work);
+
+test('a remembered-to-positive transition confirms within the initial proof and continues without sign-in', async t => {
+    const f = await marriottEngineFixture(t, sitePages('form'));
+    let identities = 0, notices = 0, work = 0;
+    f.site.identity = () => ++identities === 1 ? remembered : positiveEmpty;
+    assert.equal(await commandWithoutCredentials(f, () => notices++, async () => ++work), 1);
+    assert.equal(identities, 5, 'three initial reads, then two final reads');
+    assert.equal(notices, 0); assert.equal(humanWaits(f.site.calls), 0); assert.equal(work, 1); assert.equal(attempt(f), undefined);
+    assert.ok(reads(f.site.calls).every(endpoint => endpoint === 'marriott.identity'));
+});
+
+test('a silent transition after the human wait confirms consecutive positives and resumes original work once', async t => {
+    const f = await marriottEngineFixture(t, sitePages('form')), invocation = new InvocationAuth();
+    let afterWait = 0, notices = 0, work = 0;
+    // A closed saved layer isolates the human boundary; A/B did not establish why it was skipped.
+    invocation.veto();
+    f.site.identity = () => remembered;
+    f.site.onHuman = () => {
+        void f.site.load(loginTab(f.site)!, accountLanding);
+        f.site.identity = () => ++afterWait === 1 ? remembered : positiveEmpty;
+    };
+    assert.equal(await commandWithoutCredentials(f, () => notices++, async () => ++work, driver, invocation), 1);
+    assert.equal(afterWait, 5, 'post-wait nonconfirming/positive/positive and the final positive pair');
+    assert.equal(notices, 1); assert.equal(humanWaits(f.site.calls), 1); assert.equal(work, 1); assert.equal(attempt(f), undefined);
+});
+
+test('a session that becomes signed in during human-tab preparation continues without a human request', async t => {
+    const f = await marriottEngineFixture(t, sitePages('form')), invocation = new InvocationAuth();
+    let notices = 0, work = 0;
+    // Isolate this boundary without inferring the live command's reason for skipping saved credentials.
+    invocation.veto();
+    f.site.identity = () => remembered;
+    const makeDriver = () => {
+        const d = driver(), prepare = d.humanTab.bind(d);
+        d.humanTab = async operation => {
+            const tab = await prepare(operation);
+            f.site.identity = () => positiveEmpty;
+            return tab;
+        };
+        return d;
+    };
+    assert.equal(await commandWithoutCredentials(f, () => notices++, async () => ++work, makeDriver, invocation), 1);
+    assert.equal(notices, 0); assert.equal(humanWaits(f.site.calls), 0); assert.equal(work, 1); assert.equal(attempt(f), undefined);
 });
 test('5xx userDetails without page evidence is unavailable, whatever the session answers', async t => {
     for (const session of [{status: 500, body: {}}, {status: 200, body: signedIn(consumer)}]) await t.test(String(session.status), async child => {
@@ -290,9 +342,8 @@ test('a sign-in tab that redirects because the browser is signed in resolves by 
         f.site.session = () => ({status: 500, body: {}});
         try { await verifyMarriottAccount(op, {driver: driver()}); } finally { await op.close(); }
         assert.deepEqual(privateState(f), before);
-        // 4c: a positively observed unregistered landing is the typed non-presentable branch (no wait);
-        // a registered other route is still offered once and refused at presentation.
-        assert.equal(humanWaits(f.site.calls), login === 'account' ? 0 : 1, 'presentation only for a registered route');
+        // The full fresh proof at the human boundary confirms either landing before presentation.
+        assert.equal(humanWaits(f.site.calls), 0, 'a positively proved session needs no presentation');
         assert.ok([...f.site.tabs.values()].every(tab => tab.closed));
     });
 });

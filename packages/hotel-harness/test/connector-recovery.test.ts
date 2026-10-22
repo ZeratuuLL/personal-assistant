@@ -236,7 +236,7 @@ for (const mechanical of ['submitted', 'not-submitted', 'unknown'] as const) for
             assert.ok(error instanceof HotelError); assert.equal(error.code, 'SESSION_UNKNOWN');
             assert.doesNotMatch(error.message, /wrong|rejected/i);
             assert.equal(humanWaits(f), 1); assert.equal(c.invokes(), 1); assert.equal(record(f)?.attemptId, c.ticket().ticket.id);
-            assert.equal(reads, mechanical === 'submitted' ? 3 : 2, 'only a submitted receipt is followed by an automatic proof');
+            assert.equal(reads, mechanical === 'submitted' ? 4 : 3, 'initial, human-boundary and post-wait proofs; submitted also has its post-submit proof');
         } finally {await op.close(true);}
     });
 
@@ -342,12 +342,13 @@ for (const fault of ['human-timeout', 'cancel', 'cleanup'] as const) test(`human
 for (const [after, code] of [['authenticated', undefined], ['signed-out', 'SESSION_UNKNOWN'], ['unavailable', 'SESSION_UNKNOWN']] as const)
     test(`Marriott with a refused presentation re-proves: ${after}`, async t => {
         const f = await localFixture(t, 'marriott'), op = await f.open(); let reads = 0, work = 0;
-        f.hooks.proof = async (operation, salt) => ++reads === 1 ? {status: 'unavailable'} : after === 'authenticated' ? f.authenticated(operation, salt) : {status: after};
+        f.hooks.proof = async (operation, salt) => ++reads <= 2 ? {status: 'unavailable'} : after === 'authenticated' ? f.authenticated(operation, salt) : {status: after};
         f.hooks.event = async event => {if (event === 'human.wait') throw new ConnectorError('unauthorized-action');};
         try {
             const run = new HotelRecoveryPolicy(op, f.driver, forbidden).run(async () => {work++;});
             if (code) { await assert.rejects(run, {code}); assert.equal(work, 0); } else { await run; assert.equal(work, 1); }
-            assert.equal(reads, after === 'authenticated' ? 3 : 2);
+            assert.equal(reads, after === 'authenticated' ? 4 : 3);
+            assert.equal(humanWaits(f), 1);
         } finally {await op.close(true);}
     });
 for (const source of ['hilton', 'ihg'] as const) test(`${source} with a refused presentation stays terminal`, async t => {

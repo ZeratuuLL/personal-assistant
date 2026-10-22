@@ -51,7 +51,7 @@ export interface MarriottSubmissionTrace {
 
 /** Port of 0.3 `marriottAccountPage`/`performMarriottAccountProof` over fixed
  * `fetch.read` observations: userDetails, a fixed 3 s gap, then userDetails again.
- * Authenticated only from two positive reads and a continuous document, whatever members
+ * Authenticated only from two consecutive positive reads and a continuous document, whatever members
  * they name (no member is compared or remembered); that never reads the session endpoint. Signed-out needs positive evidence:
  * D1 `page-login` (both nonconfirming reads paired with a stable sign-in form on the
  * owned login tab) or an independently validated 401/session-false answer. A session
@@ -212,9 +212,20 @@ export class MarriottAccountDriver implements AccountDriver {
         trace.enter('gap');
         await browser.hold(this.timing.accountGapMs);
         trace.enter('identity-2');
-        const second = await this.identity(browser, document, salt);
+        let second = await this.identity(browser, document, salt);
         if (second.kind === 'unavailable' || second.kind === 'context-changed') return {status: second.kind};
-        if (first.kind === 'positive') {
+        // Live 2026-10-21: remembered-member state can become signed in without human input.
+        // A first positive at identity-2 needs one confirming read across the same full gap;
+        // a mixed pair alone still proves neither authenticated nor signed-out.
+        if (first.kind === 'nonconfirming' && second.kind === 'positive') {
+            trace.enter('gap');
+            await browser.hold(this.timing.accountGapMs);
+            trace.enter('identity-2'); // The confirming identity phase, including this third read.
+            second = await this.identity(browser, document, salt);
+            if (second.kind === 'unavailable' || second.kind === 'context-changed') return {status: second.kind};
+            if (second.kind !== 'positive') return {status: 'unavailable'};
+        }
+        if (first.kind === 'positive' || second.kind === 'positive') {
             if (second.kind !== 'positive') return {status: 'unavailable'};
             trace.enter('document-same');
             if (!await this.same(browser, document)) return {status: 'context-changed'};
@@ -254,10 +265,11 @@ export class MarriottAccountDriver implements AccountDriver {
             this.trace.enter('human-ready');
             const state = await this.loginReady(browser, this.human);
             if (state === 'unregistered') throw new HumanTabUnavailable();
-            this.trace.enter('human-wait'); this.trace.call('human.wait');
+            this.humanWaiting();
             return this.human;
         }, true);
     }
+    humanWaiting(): void { this.trace.enter('human-wait'); this.trace.call('human.wait'); }
     async settle(op: LocalHotelOperation): Promise<void> {
         this.trace.enter('cleanup');
         await this.stopObserver(new MarriottBrowser(op, this.timing));

@@ -110,7 +110,7 @@ for (const source of ['ihg', 'marriott'] as const) {
         const code = source === 'marriott' ? 'SESSION_UNKNOWN' : 'SIGNED_OUT';
         assert.deepEqual(statuses(result), [code, `not-run:${code}`, `not-run:${code}`]);
         assert.equal(h.invokes(), 1); assert.equal(count(f, 'human.wait'), 1);
-        assert.equal(count(f, 'proof'), 4, 'shared proof, exclusive proof, post-submission proof, post-wait proof');
+        assert.equal(count(f, 'proof'), source === 'marriott' ? 5 : 4, 'shared, exclusive, post-submit and post-wait proofs; Marriott also proves at the human boundary');
         assert.equal(count(f, 'admission'), 2);
     });
 }

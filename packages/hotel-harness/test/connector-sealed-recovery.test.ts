@@ -18,7 +18,7 @@ for (const source of ['hilton', 'ihg', 'marriott'] as const) for (const fault of
         const pinDirectory = path.join(f.root, 'pins'); fs.mkdirSync(pinDirectory, {mode: 0o700});
         const store = fileIdentityStore(pinDirectory); await store.writeIdentity(p.w.local); await store.writePin(p.worker.pin!);
         let invocation = 0, proofs = 0, work = 0;
-        f.hooks.proof = async (operation, salt) => ++proofs === 1 ? {status: 'signed-out'} : f.authenticated(operation, salt);
+        f.hooks.proof = async (operation, salt) => ++proofs === 1 || fault === 'lost-ack' && !f.events.includes('human.wait') ? {status: 'signed-out'} : f.authenticated(operation, salt);
         const credentials = await connectorCredentials({operation: op, directory: f.directory, pinDirectory,
             document: async () => ({kind: 'document', id: randomHex()}), invokeAccessor: async (provider, profile) => {
                 f.unlocked(); assert.equal(provider, source); assert.equal(profile, f.profile);
@@ -42,7 +42,7 @@ for (const source of ['hilton', 'ihg', 'marriott'] as const) for (const fault of
             else {
                 // A rejected receipt never authenticates: the human layer runs once, then its fresh proof decides.
                 assert.equal(await run, 'verified-work'); assert.equal(work, 1); assert.equal(waits(), 1);
-                assert.equal(proofs, 3, 'initial, post-wait and final proofs; no automatic proof after the rejected receipt');
+                assert.equal(proofs, source === 'marriott' ? 4 : 3, 'initial, post-wait and final proofs; Marriott also proves at the human boundary');
                 assert.ok(f.events.indexOf('human.wait') < f.events.lastIndexOf('proof'));
             }
             assert.equal(invocation, 1);
