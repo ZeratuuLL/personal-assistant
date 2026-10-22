@@ -93,6 +93,7 @@ export function chromeMock(options: ChromeMockOptions) {
         else if (options.syncCommit) commit();
         else setTimeout(commit, options.navigationMs ?? 15);
     };
+    const windows = [{id: 1, type: 'normal'}], focused: number[] = [];
     const api = {
         storage: {
             local: {
@@ -106,12 +107,16 @@ export function chromeMock(options: ChromeMockOptions) {
             },
         },
         permissions: {contains: async () => true},
-        windows: {getAll: async () => realm([{id: 1, type: 'normal'}]), update: async () => realm({})},
+        windows: {getAll: async () => realm(windows.map(w => ({...w}))), update: async (id: number) => { focused.push(id); return realm({}); },
+            create: async (value: {url: string}): Promise<{id: number; type: string; tabs: HotelTab[]}> => {
+                const window = {id: windows.length + 1, type: 'normal'}; windows.push(window);
+                return realm({...window, tabs: [await api.tabs.create({windowId: window.id, url: value.url, active: true})]});
+            }},
         tabs: {
             onCreated: {addListener: (fn: (tab: HotelTab) => void) => { listeners.created.add(fn); }, removeListener: (fn: (tab: HotelTab) => void) => { listeners.created.delete(fn); }},
             onRemoved: {addListener: (fn: (id: number) => void) => { listeners.removed.add(fn); }, removeListener: (fn: (id: number) => void) => { listeners.removed.delete(fn); }},
-            create: async (value: {windowId: number; url: string; active: false}) => {
-                const tab: HotelTab = {id: nextTab++, windowId: value.windowId, url: value.url, status: 'loading', active: false};
+            create: async (value: {windowId: number; url: string; active: boolean}) => {
+                const tab: HotelTab = {id: nextTab++, windowId: value.windowId, url: value.url, status: 'loading', active: value.active};
                 tabs.set(tab.id!, tab); navigate(tab);
                 for (const fn of listeners.created) fn(realm(view(tab)));
                 return realm(view(tab));
@@ -174,7 +179,7 @@ export function chromeMock(options: ChromeMockOptions) {
         for (const fn of listeners.message) fn(realm(value), realm(sender), reply => { replied = true; resolve(reply); });
         if (!replied) setTimeout(() => resolve(undefined), 20);
     });
-    return {api, local, session, tabs, documents, listeners, scripts, executed, alarms, message,
+    return {api, local, session, tabs, focused, documents, listeners, scripts, executed, alarms, message,
         /** Browser restart with session restore: storage.session is gone, every tab is restored
          * with the same page but a NEW document identity, optionally under a new tab ID. An
          * extension self-reload, by contrast, only clears storage.session and keeps documents. */

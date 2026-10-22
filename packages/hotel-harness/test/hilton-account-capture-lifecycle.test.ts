@@ -3,7 +3,7 @@
 // and every SDK false passes stabilization and the final document check. Synthetic pages only
 // (Rule 11): the Hilton page model over real HotelPrimitives and packaged injections, and the
 // Chrome-shaped tab under the composed executor and the real tab lifecycle. Policy cases run
-// production verifyAccount / HotelRecoveryPolicy with isolated state and real profile locks;
+// production runWork / HotelRecoveryPolicy with isolated state and real profile locks;
 // the credential seam calls the production credential-document selector, then stops.
 // Ported from the B1 reviews (b1-r/verdict.md, verdict-2.md, verdict-3.md); local wrappers only.
 import assert from 'node:assert/strict';
@@ -11,8 +11,8 @@ import test, {type TestContext} from 'node:test';
 import {randomHex} from '../../browser-extension/src/hotel/connector/transport/wire.js';
 import {ConnectorError} from '../src/connector/client.js';
 import type {CredentialRecovery} from '../src/connector/recovery.js';
-import {verifyAccount} from '../src/providers/connector-run.js';
-import {hiltonMethods} from '../src/providers/hilton/account.js';
+import {runSignIn} from './fixtures/sign-in.js';
+import {hiltonMethods} from '../src/providers/hilton/layers.js';
 import {delay, HiltonAccountDriver, hiltonHomeURL, hiltonLoginURL} from '../src/providers/hilton/connector-account.js';
 import type {ConnectorOperation as HiltonOperation} from '../src/providers/connector-observation.js';
 import {Sessions} from '../src/session.js';
@@ -64,8 +64,9 @@ function policySeams(h: Awaited<ReturnType<typeof hiltonEntry>>, connect = h.con
     // polling cases (hundreds of calls) keep the fixture's re-entrancy-checking sessions, as the reviews did.
     return {counted, seams: {...h.connector, connect, sessions: realLocks ? new Sessions(h.f.sessions.root) : h.f.sessions, credentials: credentials as never}};
 }
-const check = (driver: HiltonAccountDriver, seams: object, action: 'check' | 'login' = 'check') =>
-    verifyAccount({source: 'hilton', profile: 'transport', action, methods: hiltonMethods, driver: () => driver, signal: new AbortController().signal, seams: seams as never, onHumanLogin: () => {}}).then(() => 'verified', (error: any) => error.code ?? error.message);
+/** One fresh driver per operation, as the command path does. */
+const check = (driver: () => HiltonAccountDriver, seams: object) =>
+    runSignIn({source: 'hilton', profile: 'transport', methods: hiltonMethods, driver: () => driver(), signal: new AbortController().signal, seams: seams as never, onHumanLogin: () => {}}).then(() => 'verified', (error: any) => error.code ?? error.message);
 
 // ---- Original B1-1 budget probes and the shared 20 s page step (contract 4b) ----
 
@@ -251,7 +252,7 @@ test('verdict 1 review-native-policy: the account check verifies with zero crede
         const r = await cancelledNegative(t), local = await hiltonEntry(t, {});
         const before = await local.attempt(), {counted, seams} = policySeams(local, ownedConnect((method, params) => r.op.call(method, params)).connect);
         pageSeams.stepMs = stepMs;
-        try { assert.equal(await check(new HiltonAccountDriver({pause: r.pause}), seams), 'verified', String(stepMs)); } finally { pageSeams.stepMs = pageStepMs; }
+        try { assert.equal(await check(() => new HiltonAccountDriver({pause: r.pause}), seams), 'verified', String(stepMs)); } finally { pageSeams.stepMs = pageStepMs; }
         r.verify();
         assert.equal(counted.invocations, 0);
         assert.deepEqual(await local.attempt(), before);
@@ -268,7 +269,7 @@ test('wait spec: a final snapshot that times out over the cancelled navigation k
         return value;
     }) as HiltonOperation['call']};
     const before = await local.attempt(), {counted, seams} = policySeams(local, ownedConnect((method, params, options) => op.call(method, params, options)).connect);
-    assert.equal(await check(new HiltonAccountDriver({pause: r.pause}), seams), 'verified');
+    assert.equal(await check(() => new HiltonAccountDriver({pause: r.pause}), seams), 'verified');
     assert.equal(timedOut, 1, 'the final snapshot timed out');
     // The negative was the metadata alone (no guest read): every guest read is a fresh classification.
     assert.ok(r.counts.requests >= 1, 'a fresh guest read on the restored session');
@@ -293,7 +294,7 @@ async function twoProofs(t: TestContext, late: 'sdk' | 'native') {
     });
     const driver = new HiltonAccountDriver({pause: async ms => { c.advance(ms); }});
     const {counted, seams} = policySeams(h, h.connector.connect, undefined, false);
-    const result = await check(driver, seams);
+    const result = await check(() => driver, seams);
     return {result, stats, closes, counted, markersUnchanged: JSON.stringify(before) === JSON.stringify(await h.attempt()), h};
 }
 test('verdict 2 review-two-proofs and verdict 3 review-two-native-proofs: initial and final proofs at 18 s both verify', async t => {
@@ -345,7 +346,7 @@ test('verdict 3: one SDK-false login sample never authorizes credentials; it is 
         const steps: string[] = [], ends: number[] = [];
         const prove = driver.prove.bind(driver);
         driver.prove = async (op, s) => { const value = await prove(op, s); steps.push(value.status); ends.push(r.h.calls.length); return value; };
-        assert.equal(await check(driver, seams), 'verified', `${falseAt} settled=${settled}`);
+        assert.equal(await check(() => driver, seams), 'verified', `${falseAt} settled=${settled}`);
         assert.equal(r.falseReads(), 1, 'exactly one captured SDK false');
         assert.equal(counted.invocations, 0, 'no credential for a one-sample false');
         assert.deepEqual(await local.attempt(), before);
@@ -375,13 +376,13 @@ test('verdict 3 review-pending-stage-policy: a fresh native positive at the firs
     };
     const local = await hiltonEntry(t, {}), before = await local.attempt();
     const {counted, seams} = policySeams(local, ownedConnect((method, params) => op.call(method, params)).connect);
-    assert.equal(await check(new HiltonAccountDriver({pause}), seams), 'verified');
+    assert.equal(await check(() => new HiltonAccountDriver({pause}), seams), 'verified');
     assert.equal(counted.invocations, 0); assert.deepEqual(await local.attempt(), before);
 });
 test('verdict 3 review-skipped-native-policy: a transient SDK false after a cancelled navigation never dispatches credentials', async t => {
     const r = await cancelledNegative(t, true), local = await hiltonEntry(t, {});
     const before = await local.attempt(), {counted, seams} = policySeams(local, ownedConnect((method, params) => r.op.call(method, params)).connect);
-    assert.equal(await check(new HiltonAccountDriver({pause: r.pause}), seams), 'verified');
+    assert.equal(await check(() => new HiltonAccountDriver({pause: r.pause}), seams), 'verified');
     r.verify();
     assert.equal(counted.invocations, 0); assert.deepEqual(await local.attempt(), before);
 });
@@ -392,31 +393,39 @@ test('verdict 3 review-recovery-budget: negative at 18 s, one credential submiss
     for (const mode of ['human-navigation', 'credential-navigation', 'credential-same-document'] as const) {
         const c = controlled(t), h = await hiltonEntry(t, {native: true, signedIn: false});
         const before = await h.attempt();
-        let phase = 'initial', phaseStarted = c.now, documents = 0, proofs = 0, markedAtDispatch: unknown;
+        let phase = 'initial', phaseStarted = c.now, proofs = 0, markedAtDispatch: unknown;
         const stats = watched(h.pages, method => {
             if (method !== 'tab.wait') return;
             const page = (h.pages as any).all.at(-1);
             if (phase === 'initial' && mode !== 'human-navigation' && c.now - phaseStarted >= 18000) page.win.document.cookie = cookie(guest, {webGuestTokenType: 'app'});
             if (phase !== 'initial' && c.now - phaseStarted >= 18000) page.win.eval(signedInSdk());
-        }, method => { if (method === 'tab.create' || method === 'tab.navigate') { documents++; (h.pages as any).all.at(-1).win.Date.now = () => c.now; } });
-        // The site redirects the first account page to its login route; later account tabs stay home.
+        }, method => { if (method === 'tab.create' || method === 'tab.navigate') { (h.pages as any).all.at(-1).win.Date.now = () => c.now; } });
+        // The site redirects each operation's first account page to its login route (the shared operation's,
+        // then the sign-in operation's, each negative at 18 s of its own); account tabs after the sign-in stay home.
         const call = h.pages.call.bind(h.pages);
-        h.pages.call = (async (method: any, params: any, options: any) => call(method, method === 'tab.create' && documents === 0 ? {...params, route: 'hilton.login', href: hiltonLoginURL} : params, options)) as typeof h.pages.call;
+        h.pages.call = (async (method: any, params: any, options: any) => {
+            const first = method === 'tab.create' && phase === 'initial';
+            if (first) phaseStarted = c.now;
+            return call(method, first ? {...params, route: 'hilton.login', href: hiltonLoginURL} : params, options);
+        }) as typeof h.pages.call;
         const navigate = (tab: any) => h.pages.call('tab.navigate', {tab, route: 'hilton.home', href: hiltonHomeURL, actionId: randomHex()});
         h.pages.onHuman = async tab => { await navigate(tab); phase = 'reproof'; phaseStarted = c.now; };
-        const driver = new HiltonAccountDriver({pause: async ms => { c.advance(ms); }});
-        const prove = driver.prove.bind(driver);
-        driver.prove = async (op, s) => { if (++proofs === 3) { phase = 'final'; phaseStarted = c.now; } return prove(op, s); };
+        // Proofs: the shared operation's initial proof, then the sign-in operation's initial proof, reproof and final proof.
+        const driver = () => {
+            const made = new HiltonAccountDriver({pause: async ms => { c.advance(ms); }}), prove = made.prove.bind(made);
+            made.prove = async (op, s) => { if (++proofs === 4) { phase = 'final'; phaseStarted = c.now; } return prove(op, s); };
+            return made;
+        };
         let invocations = 0;
         const invoke: CredentialRecovery['invoke'] = async () => {
             invocations++; markedAtDispatch = await h.attempt();
-            const tab = [...(h.pages as any).tabs.keys()][0];
+            const tab = [...(h.pages as any).tabs.keys()].at(-1);
             if (mode === 'credential-navigation') await navigate({kind: 'tab', id: tab});
             else (h.pages as any).all.at(-1).win.document.cookie = 'webGuestMetadata=; Max-Age=0';
             phase = 'reproof'; phaseStarted = c.now; return 'dispatched';
         };
         const {seams} = policySeams(h, h.connector.connect, invoke, false);
-        const result = await check(driver, seams, mode === 'human-navigation' ? 'login' : 'check');
+        const result = await check(driver, seams);
         // Without any initial outcome the page step ends at 20 s: no human fallback follows (contract 4b).
         assert.equal(result, mode === 'human-navigation' ? 'HOTEL_PAGE_TIMEOUT' : 'verified', mode);
         assert.equal(invocations, mode === 'human-navigation' ? 0 : 1, 'exactly one authorized credential invocation');
@@ -437,7 +446,7 @@ test('a final proof failure never recovers; pre-existing marker bytes survive an
     let homes = 0;
     const final = await hiltonEntry(t, scenario, (method, params) => { if (method === 'tab.create' && params.route === 'hilton.home' && ++homes === 2) scenario.signedIn = false; });
     const {counted, seams} = policySeams(final);
-    assert.notEqual(await check(new HiltonAccountDriver({pause: async ms => { c.advance(ms); }}), seams), 'verified');
+    assert.notEqual(await check(() => new HiltonAccountDriver({pause: async ms => { c.advance(ms); }}), seams), 'verified');
     assert.equal(counted.invocations, 0);
     for (const ending of ['unknown', 'cancelled'] as const) {
         const h = await hiltonEntry(t, {native: true, signedIn: false}, method => { if (ending === 'cancelled' && method === 'tab.wait' && c.now > 0) throw new ConnectorError('cancelled'); });
@@ -445,7 +454,7 @@ test('a final proof failure never recovers; pre-existing marker bytes survive an
         const before = await h.attempt();
         assert.ok(before, 'an attempt record exists');
         const run = policySeams(h);
-        assert.notEqual(await check(new HiltonAccountDriver({pause: async ms => { c.advance(ms); }}), run.seams), 'verified', ending);
+        assert.notEqual(await check(() => new HiltonAccountDriver({pause: async ms => { c.advance(ms); }}), run.seams), 'verified', ending);
         assert.deepEqual(await h.attempt(), before, `${ending}: marker bytes unchanged`);
         assert.equal(run.counted.invocations, 0);
     }
@@ -454,10 +463,12 @@ test('a final proof failure never recovers; pre-existing marker bytes survive an
 // ---- Hilton-proof review P1: a timed-out final tab.state never erases an observed stop condition ----
 
 /** The policy over the Hilton page model. `stage` mutates the page before a call (by method and its
- * running count) and may make that call time out with operation time remaining. */
+ * running count since the latest account tab opened, so each operation's fresh tab shows the same
+ * site) and may make that call time out with operation time remaining. */
 async function stopThenTimeout(t: TestContext, scenario: Scenario, stage: (method: string, count: number, win: any) => 'timeout' | void) {
     const counts = new Map<string, number>(), seen = {humanWaits: 0, loginShape: 0, timeouts: 0};
     const h = await hiltonEntry(t, scenario, (method, params) => {
+        if (method === 'tab.create') counts.clear();
         const count = (counts.get(method) ?? 0) + 1; counts.set(method, count);
         if (method === 'human.wait') seen.humanWaits++;
         if (method === 'document.probe' && params.facts.includes('login.shape')) seen.loginShape++;
@@ -465,7 +476,7 @@ async function stopThenTimeout(t: TestContext, scenario: Scenario, stage: (metho
         if (win && stage(method, count, win) === 'timeout') { seen.timeouts++; throw new ConnectorError('timeout'); }
     });
     const before = await h.attempt(), {counted, seams} = policySeams(h, h.connector.connect, undefined, false);
-    const result = await check(new HiltonAccountDriver({pause: async () => {}}), seams);
+    const result = await check(() => new HiltonAccountDriver({pause: async () => {}}), seams);
     return {result, invocations: counted.invocations, reserved: JSON.stringify(await h.attempt()) !== JSON.stringify(before), seen};
 }
 const refusal = (then: 'signed-out' | 'authenticated') => (method: string, count: number, win: any) => {
@@ -502,8 +513,9 @@ test('review P1: a login-sample challenge followed by a final tab.state timeout 
             return 'timeout';
         }
     });
-    assert.equal(run.seen.loginShape, 1, 'the login sample read the challenge');
-    assert.equal(run.seen.timeouts, 1, 'the final snapshot timed out');
+    // The shared operation and then the sign-in operation each read the challenge on their own tab.
+    assert.equal(run.seen.loginShape, 2, 'each login sample read the challenge');
+    assert.equal(run.seen.timeouts, 2, 'each final snapshot timed out');
     assert.equal(run.invocations, 0, 'no saved invocation');
     assert.equal(run.reserved, false, 'no saved reservation');
     assert.equal(run.seen.humanWaits, 1, 'the challenge went to the human fallback');

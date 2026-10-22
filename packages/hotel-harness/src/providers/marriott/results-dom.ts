@@ -13,13 +13,21 @@ import type {DocumentHandle, MarriottBrowser} from './connector-browser.js';
 type Row = Results<'dom.read'>['rows'][number];
 export const cardSelector = '[data-testid="cardContainer-testid"]';
 const cashTestId = 'propertycard-testid-cash';
-const cardRowsSelector = `${cardSelector}, ${cardSelector} button[class*="title-container"], ${cardSelector} a[href*="propertyCode="]`;
-const summarySelector = '[class*="result" i], [data-testid*="result" i]';
+const cardRowsSelector = `${cardSelector}, ${cardSelector} button[class*="title-container"], ${cardSelector} a[href*="propertyCode="], ${cardSelector} a[data-testid="reviews"]`;
+const summarySelector = '[class*="result" i]:not(:has(header)), [data-testid*="result" i]:not(:has(header))';
 const range = /^(\d+)\s*[-–]\s*(\d+)\s+of\s+(\d+)\s+Results\b/i;
 
 export interface ResultsRange {from: number; to: number; total: number}
-/** `link`: the card's own rates link (View Rates, else the cash link), absolute on www.marriott.com. */
-export interface DomCard {name: string | null; nameAmbiguous: boolean; code: string | null; codeAmbiguous: boolean; cash: string[]; text: string; link: string | null}
+/** `link`: the card's own rates link (View Rates, else the cash link), absolute on www.marriott.com.
+ * `hotel`: the hotel's own page (live 2026-10-21: the card's reviews link
+ * `/en-US/hotels/<slug>/reviews/` names the slug; the rates page links `/hotels/travel/<slug>`, which
+ * redirects to the hotel's overview page). */
+export interface DomCard {name: string | null; nameAmbiguous: boolean; code: string | null; codeAmbiguous: boolean; cash: string[]; text: string; link: string | null; hotel?: string | null}
+/** The hotel page of a reviews link, else null. */
+export const hotelPageLink = (href: string): string | null => {
+    const slug = /^\/[a-z]{2}-[a-z]{2}\/hotels\/([a-z0-9-]{3,120})\/reviews\/?$/i.exec(href)?.[1];
+    return slug ? `https://www.marriott.com/hotels/travel/${slug.toLowerCase()}` : null;
+};
 
 const attribute = (row: Row, name: string) => row.attributes?.find(a => a.name === name)?.value;
 /** The nightly USD amount of one cash label ("289USD / Night"), else null. */
@@ -52,7 +60,7 @@ export function rangeFrom(rows: Row[]): ResultsRange | null | 'ambiguous' {
 export function cardsFrom(rows: Row[]): DomCard[] {
     const cards: DomCard[] = [];
     for (const row of rows) {
-        if (attribute(row, 'data-testid') === 'cardContainer-testid') { cards.push({name: null, nameAmbiguous: false, code: null, codeAmbiguous: false, cash: [], text: row.text ?? '', link: null}); continue; }
+        if (attribute(row, 'data-testid') === 'cardContainer-testid') { cards.push({name: null, nameAmbiguous: false, code: null, codeAmbiguous: false, cash: [], text: row.text ?? '', link: null, hotel: null}); continue; }
         const card = cards.at(-1);
         if (!card) continue;
         if (row.tag === 'button') {
@@ -60,6 +68,8 @@ export function cardsFrom(rows: Row[]): DomCard[] {
             if (!name) continue;
             if (card.name !== null && card.name !== name) card.nameAmbiguous = true;
             card.name ??= name;
+        } else if (row.tag === 'a' && attribute(row, 'data-testid') === 'reviews') {
+            card.hotel ??= hotelPageLink(attribute(row, 'href') ?? '');
         } else if (row.tag === 'a') {
             const code = codeOf(attribute(row, 'href') ?? '');
             if (code) { if (card.code !== null && card.code !== code) card.codeAmbiguous = true; card.code ??= code; }

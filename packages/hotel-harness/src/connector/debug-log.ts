@@ -182,7 +182,7 @@ function accountContext(value: unknown): boolean {
     const object = value as Shape;
     if (authPage(object.page)) return true;
     for (const [key, item] of Object.entries(object)) {
-        if (contextNames.has(key) && typeof item === 'string' && (item === 'hilton.home' || contextPart(item, accountPart))) return true;
+        if (contextNames.has(key) && typeof item === 'string' && (item === 'hilton.home' || item === 'ihg.home' || contextPart(item, accountPart))) return true;
         if (key === 'href' && typeof item === 'string' && /\/(?:my-account|myaccount|sign-in\.mi)(?:[/?#]|$)/i.test(item)) return true;
         if (['document', 'node', 'root', 'tab', 'observer'].includes(key) && isHandle(item) && run?.privateHandles.has(handleKey(item))) return true;
         if (key === 'selectors' && Array.isArray(item) && item.some(selector => typeof selector === 'string' && passwordSelector.test(selector))) return true;
@@ -351,11 +351,13 @@ function shapeOnly(method: Method, params: unknown): boolean {
 function rememberContext(value: unknown, privateCall: boolean, scope: RedactionScope): void {
     if (!run || !value || typeof value !== 'object') return;
     const object = value as Shape;
-    // A document is private when its actual route is private. An account SDK read
-    // on a results page does not taint that whole document's later public reads.
-    if (typeof object.route === 'string') {
+    // A document is private when its actual route or page is private. An account SDK read
+    // on a results page does not taint that whole document's later public reads. A page outside
+    // every route (any-page channel: route null) is classified by its href, e.g. Marriott's
+    // /loyalty/myAccount/default.mi.
+    if (typeof object.route === 'string' || typeof object.href === 'string') {
         for (const item of [object.document, object.tab]) if (isHandle(item)) {
-            if (accountContext({route: object.route})) run.privateHandles.add(handleKey(item));
+            if (accountContext({route: object.route, href: object.href})) run.privateHandles.add(handleKey(item));
             else run.privateHandles.delete(handleKey(item));
             if (paymentContext({route: object.route})) run.paymentHandles.add(handleKey(item));
             else run.paymentHandles.delete(handleKey(item));

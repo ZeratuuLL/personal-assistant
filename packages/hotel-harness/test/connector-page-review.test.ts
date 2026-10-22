@@ -7,11 +7,11 @@ import {ConnectorError, randomHex} from '../../browser-extension/src/hotel/conne
 import {PageGuard, withPage} from '../src/connector/page-budget.js';
 import {InvocationAuth, type CredentialRecovery} from '../src/connector/recovery.js';
 import {HotelError} from '../src/errors.js';
-import {verifyAccount} from '../src/providers/connector-run.js';
+import {runSignIn} from './fixtures/sign-in.js';
 import {HiltonAccountDriver} from '../src/providers/hilton/connector-account.js';
 import {IhgAccountDriver} from '../src/providers/ihg/connector-account.js';
 import type {IhgAnchorStore} from '../src/providers/ihg/connector-anchor.js';
-import {marriottMethods} from '../src/providers/marriott/account.js';
+import {marriottMethods} from '../src/providers/marriott/layers.js';
 import {MarriottAccountDriver} from '../src/providers/marriott/connector-account.js';
 import {fastTiming, marriottEngineFixture} from './fixtures/marriott-connector.js';
 import {FixtureOperation, salt} from './fixtures/hilton-connector.js';
@@ -35,7 +35,7 @@ function marriottDispatches(f: Awaited<ReturnType<typeof marriottEngineFixture>>
     return {seen, credentials};
 }
 const marriottCheck = (f: Awaited<ReturnType<typeof marriottEngineFixture>>, credentials: unknown, invocation: InvocationAuth, onHuman = () => {}) =>
-    verifyAccount({source: 'marriott', profile: 'personal', action: 'check', methods: marriottMethods, driver: () => new MarriottAccountDriver({...fastTiming, accountGapMs: 5}), invocation, onHumanLogin: onHuman, onSubmission: () => undefined,
+    runSignIn({source: 'marriott', profile: 'personal', methods: marriottMethods, driver: () => new MarriottAccountDriver({...fastTiming, accountGapMs: 5}), invocation, onHumanLogin: onHuman, onSubmission: () => undefined,
         seams: {sessions: f.sessions, assertWorker: () => undefined, connect: f.siteConnect, marriottTiming: fastTiming, credentials: credentials as never}}).then(() => 'verified', (error: unknown) => (error as HotelError).code);
 
 test('finding 1: a Marriott challenge notice is never optional-form absence: it vetoes saved recovery even when it disappears and two 401s follow', async t => {
@@ -230,7 +230,7 @@ test('coverage A1 (IHG): a fresh-driver signed-out path with no visible form on 
     const credentials = async (_op: unknown, _directory: unknown, document: () => Promise<unknown>): Promise<CredentialRecovery> => ({
         invoke: async () => { invokes++; await document(); pages.signInNow(); return 'dispatched'; }, receipts: {consume: async () => 'submitted'} as never});
     const {ihgAccountMethods} = await import('../src/providers/ihg/connector-account.js');
-    await verifyAccount({source: 'ihg', profile: f.profile, action: 'check', methods: ihgAccountMethods, driver: () => new IhgAccountDriver({pause: async () => {}}), onHumanLogin: () => assert.fail('no human'), capabilities: ['hotels.ihg-offers-4m.v1'],
+    await runSignIn({source: 'ihg', profile: f.profile, methods: ihgAccountMethods, driver: () => new IhgAccountDriver({pause: async () => {}}), onHumanLogin: () => assert.fail('no human'), capabilities: ['hotels.ihg-offers-4m.v1'],
         seams: {sessions: f.sessions, assertWorker: () => undefined, connect: client.connect as never, credentials: credentials as never}});
     assert.equal(invokes, 1, 'exactly one saved delivery');
     assert.equal(pages.calls.some(c => c.method === 'tab.wait' && c.params.ready === 'complete'), false, 'Chrome complete was never requested');

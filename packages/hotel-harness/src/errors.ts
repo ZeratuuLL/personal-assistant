@@ -1,18 +1,21 @@
 const explanations = {
   HOTEL_SEARCH_TIMEOUT:'The hotel search timed out. No prices are claimed.',
-  HOTEL_SEARCH_CANCELLED:'The hotel search was cancelled. No prices are claimed.',
-  HOTEL_PAGE_TIMEOUT:'A provider page did not finish becoming usable and completing its required checks within the 20-second page limit (the target is about 10 seconds). No password attempt or automatic retry follows; a new command may try again. No prices or sign-in are claimed.',
-  MARRIOTT_PUBLIC_PERMISSION_REQUIRED:'Allow the Hotels extension access to www.marriott.com in the selected ordinary Chrome profile, then repeat the search. No account recovery was attempted.',
+  HOTEL_PAGE_TIMEOUT:'A provider page did not finish becoming usable and completing its required checks within the page limit (20 seconds unless --page-timeout sets another). No password attempt or automatic retry follows; a new command may try again. No prices or sign-in are claimed.',
   INVALID_OCCUPANCY:'Use exactly one room with 1–3 adults and no children.',
-  OCCUPANCY_UNSUPPORTED:'The selected provider has no verified search contract for this occupancy. No browser search was started. Hotel searches support one room, 1–3 adults and no children.',
-  CURRENCY_UNSUPPORTED:'The provider cannot yet select and verify this currency. No browser search was started; the existing IHG path supports USD only.',
+  CURRENCY_UNSUPPORTED:'Prices are read in USD only; use --currency USD. Nothing was loaded.',
   INVALID_PAYMENT:'Use cash, points, or cash_points as a comma-separated payment selection.',
   PAYMENT_UNSUPPORTED:'This payment product is not supported by the current adapter. Reward-night certificates are deferred.',
-  INVALID_BUDGET:'Use nonnegative cash bounds in the query currency and integer points bounds with an explicit loyalty program; minimum must not exceed maximum.',
+  SEARCH_FIRST:'This provider has no saved search of this exact query from the last 60 minutes. Run the search command that follows, then repeat this command with hotel names exactly as it prints them.',
+  OPEN_FIRST:'This hotel has no saved open result for this query from the last 60 minutes. Run the open command that follows, then repeat this command with room names exactly as it prints them.',
+  ROOMS_FIRST:'This room has no saved rooms result for this query from the last 60 minutes, so its rate labels are unknown. Run the rooms command that follows, then repeat with rate labels exactly as it prints them.',
+  UNKNOWN_HOTEL:'Use a hotel name exactly as the saved search printed it; no partial names, numbers or codes.',
+  UNKNOWN_ROOM:'Use a room type name exactly as open printed it under that hotel; no partial names, numbers or codes.',
+  UNKNOWN_RATE:'Use a rate label exactly as rooms printed it for that room; no partial labels, numbers or codes.',
+  NAME_AMBIGUOUS:'The page gives nothing that tells these entries apart, so none of them can be selected.',
   INVALID_COMPARISON:'Supply up to three distinct sources, with a matching profile for each source or one explicitly supplied profile for all sources.',
 
   HOTEL_LOCAL_ACCESS_DENIED:'The assistant lacks local permission to access the saved hotel profile or browser connection. Allow this command through your assistant’s normal permission prompt, or run the same command in your local terminal. No provider or Keychain denial is implied.',
-  HOTEL_BROWSER_SETUP_REQUIRED:'Install the Hotels connector once with npm run hotel-connector -- install --root ROOT --profile NAME --build SHA256 --worker <PersonalAssistantWorker.app> --worker-sha256 <sha256 of its Contents/Resources/worker/entry.js>, then run hotel browser setup --profile NAME. That one connection serves the Hilton, IHG and Marriott profiles named NAME. Then run auth check for the requested source/profile.',
+  HOTEL_BROWSER_SETUP_REQUIRED:'Install the Hotels connector once with npm run hotel-connector -- install --root ROOT --profile NAME --build SHA256 --worker <PersonalAssistantWorker.app> --worker-sha256 <sha256 of its Contents/Resources/worker/entry.js>, then run hotel browser setup --profile NAME. That one connection serves the Hilton, IHG and Marriott profiles named NAME. Then repeat the command.',
   HOTEL_BROWSER_BUILD_REQUIRED:'Install the Hotels connector with npm run hotel-connector -- install --root ROOT --profile NAME --build SHA256 --worker <PersonalAssistantWorker.app> --worker-sha256 <sha256 of its Contents/Resources/worker/entry.js>, or upgrade an existing installation by replacing install with upgrade; hotel browser setup does not build or install anything.',
   HOTEL_BROWSER_STATE_INVALID:'The selected hotel browser connection or sign-in attempt record is invalid. Saved browser data was preserved; inspect setup before retrying.',
   HOTEL_BROWSER_CONNECTION_REQUIRED:'The Hotels extension did not connect to this command. Make sure Chrome is running and Personal Assistant — Hotels is On; if it is, open chrome://extensions and click Reload on Personal Assistant — Hotels, then repeat this command. Do not Remove it because removal resets its installation identity.',
@@ -50,9 +53,8 @@ const explanations = {
   NETWORK_ERROR: 'The hotel provider page could not be reached.',
   SIGNED_OUT:'The hotel session for this profile was signed out during verification. No results are claimed. You may choose to repeat the command as a new request.',
   SESSION_UNKNOWN:'The provider session state could not be read reliably. No results are claimed. Inspect the diagnostic; you may choose to repeat the command as a new request.',
-  LOGIN_TIMEOUT: 'Login was not verified within the requested timeout. Browser state was preserved.',
   BROWSER_ERROR: 'The browser operation failed. Check that Google Chrome is installed and the profile is not open elsewhere.',
 } as const;
 export class HotelError extends Error {
-  constructor(readonly code: keyof typeof explanations,readonly step?:string) { super(code==='INVALID_SEARCH'&&step==='max-distance'?'Use --max-distance NUMBER together with --distance-unit mi|km. The maximum is 100 mi (160.9344 km) for IHG and Hilton, and 50 mi (80.4672 km) for Marriott.':explanations[code]); }
+  constructor(readonly code: keyof typeof explanations,readonly step?:string) { super(code==='INVALID_SEARCH'&&step==='max-distance'?'Use --max-distance NUMBER together with --distance-unit mi|km.':explanations[code]); }
 }

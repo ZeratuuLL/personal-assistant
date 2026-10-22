@@ -29,7 +29,8 @@ export function lifecycleFixture(installationId = fixtureInstallationId) {
     const tabs = new Map<number, HotelTab>();
     const created = new Set<(tab: HotelTab) => void>(), removed = new Set<(id: number) => void>();
     const calls: {name: string; id?: number; url?: string}[] = [];
-    let nextId = 10, nextDocument = 1;
+    const windows: {id: number; type: string; focused?: boolean}[] = [{id: 1, type: 'normal'}];
+    let nextId = 10, nextDocument = 1, nextWindow = 2;
     const documents = new WeakMap<HotelTab, string>();
     const documentOf = (tab: HotelTab) => { let id = documents.get(tab); if (!id) documents.set(tab, id = 'document-' + nextDocument++); return id; };
     const attempted: {tabId: number; documentIds?: string[]; frameIds?: number[]; world: string}[] = [], executed: {tabId: number; documentId: string; text: string; func: unknown; args: unknown[]}[] = [];
@@ -47,7 +48,12 @@ export function lifecycleFixture(installationId = fixtureInstallationId) {
             },
         },
         permissions: {contains: async () => true},
-        windows: {getAll: async () => [{id: 1, type: 'normal'}], update: async () => { calls.push({name: 'focus'}); return {}; }},
+        windows: {getAll: async () => windows.map(w => ({...w})), update: async () => { calls.push({name: 'focus'}); return {}; },
+            // Chrome's window has its initial tab: the requested URL, active in that window.
+            create: async options => {
+                calls.push({name: 'window'}); const window = {id: nextWindow++, type: 'normal', focused: options.focused}; windows.push(window);
+                return {...window, tabs: [await api.tabs.create({windowId: window.id, url: options.url, active: true} as never)]};
+            }},
         tabs: {
             onCreated: {addListener: fn => {created.add(fn);}, removeListener: fn => {created.delete(fn);}},
             onRemoved: {addListener: fn => {removed.add(fn);}, removeListener: fn => {removed.delete(fn);}},
@@ -69,7 +75,10 @@ export function lifecycleFixture(installationId = fixtureInstallationId) {
             },
             query: async () => { calls.push({name: 'query'}); await emit('query'); return [...tabs.values()].map(t => ({...t})); },
             remove: async id => {
-                calls.push({name: 'remove', id}); await emit('remove.before', id); tabs.delete(id);
+                calls.push({name: 'remove', id}); await emit('remove.before', id);
+                const window = windows.findIndex(w => w.id === tabs.get(id)?.windowId); tabs.delete(id);
+                // Closing the last tab of an extension window (not the user's window 1) closes it.
+                if (window > 0 && ![...tabs.values()].some(t => t.windowId === windows[window]!.id)) windows.splice(window, 1);
                 for (const fn of removed) fn(id);
                 await emit('remove.after', id);
             },
@@ -91,7 +100,7 @@ export function lifecycleFixture(installationId = fixtureInstallationId) {
     };
     let lifecycle = new HotelTabLifecycle(api, installationId, pinProbe);
     return {
-        api, local, session, tabs, calls, removed, created, attempted, executed,
+        api, local, session, tabs, windows, calls, removed, created, attempted, executed,
         /** The top-level document of a tab, as Chrome would report it. */
         documentOf: (id: number) => documentOf(tabs.get(id)!),
         get lifecycle() { return lifecycle; },

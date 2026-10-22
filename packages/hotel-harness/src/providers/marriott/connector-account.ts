@@ -3,7 +3,7 @@ import {randomHex} from '../../../../browser-extension/src/hotel/connector/trans
 import {ConnectorError} from '../../connector/client.js';
 import type {LocalHotelOperation} from '../../connector/operation.js';
 import type {ConsumedReceipt} from '../../connector/receipts.js';
-import {HumanTabUnavailable, type AccountDriver, type AccountObservation} from '../../connector/recovery.js';
+import {HotelRecoveryPolicy, HumanTabUnavailable, type AccountDriver, type AccountObservation, type CredentialRecovery, type InvocationAuth} from '../../connector/recovery.js';
 import {currentPage, inPage, type PageGuard, type PageKind} from '../../connector/page-budget.js';
 import {HotelError} from '../../errors.js';
 import {MarriottAccountTrace} from './errors.js';
@@ -471,4 +471,11 @@ function summarize(trace: MarriottSubmissionTrace): string {
         : `after the click ${s.outcome} in ${s.seconds}s (route ${s.route}${f['notice-class'] ? `, notice ${f['notice-class']}` : ''}${f['password-fill'] ? `, password ${f['password-fill']}` : ''}${f.click ? `, click ${f.click}, submit ${f.submit}, submit-default ${f['submit-default']}` : ''})`
             + (o['path-class'] ? `; account-auth ${o['path-class']}, other ${o['other-auth-count']} ${o['other-auth-method']} ${o['other-auth-outcome']} ${o['other-auth-http']} ${o['other-auth-mime']}, unknown ${o['unknown-count']}, userdetails ${o['userdetails-count']}, password ${o.password}, window ${o.window}` : '');
     return `Marriott saved sign-in: ${receipt}; ${after}; next proof ${trace.proof ?? 'none'}.`;
+}
+
+/** The policy run with no page work (tests): the session proof and any sign-in are the policy's;
+ * this supplies the Marriott driver only. */
+export async function verifyMarriottAccount(operation: LocalHotelOperation, options: {timing?: MarriottTiming; driver?: MarriottAccountDriver; credentials?: CredentialRecovery; invocation?: InvocationAuth} = {}): Promise<void> {
+    const driver = options.driver ?? new MarriottAccountDriver(options.timing ?? marriottTiming);
+    await new HotelRecoveryPolicy(operation, driver, options.credentials, options.invocation).run(async () => undefined);
 }

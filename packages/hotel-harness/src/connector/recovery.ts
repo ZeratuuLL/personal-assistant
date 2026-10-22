@@ -78,7 +78,7 @@ export class HumanTabUnavailable extends HotelError {
 }
 
 /** One provider/profile budget for an entire top-level invocation. It is deliberately
- * in-memory: independent commands start fresh, while handoffs and comparison stays share it.
+ * in-memory: independent commands start fresh, while handoffs and one command's stays share it.
  * `savedVeto` (contract 4b) is monotone: once set by a challenge, completed unknown, failed
  * required evidence read, contradictory evidence, lost candidate continuity or a
  * credential-ineligible negative, no later proof, handoff or stay clears it. */
@@ -306,7 +306,7 @@ export class HotelRecoveryPolicy {
             await this.operation.outsideLocks(() => this.driver.settle(this.operation));
         });
         // No catch around original work or final proof: neither can enter recovery. A work
-        // failure is the comparison's to classify; a failed final proof ends this target.
+        // failure is the command's to report; a failed final proof ends this provider's part.
         const value = await this.operation.outsideLocks(() => work(this.operation));
         // The final session may belong to another member than the first: only a signed-in
         // session is required before publishing.

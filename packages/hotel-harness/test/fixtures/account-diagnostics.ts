@@ -16,12 +16,11 @@ import {ConnectorError} from '../../src/connector/client.js';
 import type {CredentialRecovery} from '../../src/connector/recovery.js';
 import type {ConnectorSeams} from '../../src/providers/connector-run.js';
 import type {ConnectorOperation as HiltonOperation} from '../../src/providers/connector-observation.js';
-import type {HotelQuery} from '../../src/types.js';
 import {localFixture} from './connector-operation.js';
 import {FixtureOperation, member, type Scenario} from './hilton-connector.js';
 
 export const noGate = () => undefined;
-export const hiltonQuery: HotelQuery = {source: 'hilton', profile: 'transport', destination: 'Miami, FL, United States', checkIn: '2026-11-23', checkOut: '2026-11-26', occupancy: [{adults: 1, childAges: []}], currency: 'USD', payments: ['cash']};
+export const hiltonQuery = {profile: 'transport'};
 type Dispatch = (method: any, params: any, options: any) => Promise<unknown>;
 
 /** A connect seam over a page model; tab handles belong to the operation that created them. */

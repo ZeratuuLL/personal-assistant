@@ -11,8 +11,8 @@ import test, {type TestContext} from 'node:test';
 import {ConnectorError} from '../src/connector/client.js';
 import {HotelRecoveryPolicy, type CredentialRecovery} from '../src/connector/recovery.js';
 import type {LocalHotelOperation} from '../src/connector/operation.js';
-import {verifyAccount} from '../src/providers/connector-run.js';
-import {hiltonMethods} from '../src/providers/hilton/account.js';
+import {runSignIn} from './fixtures/sign-in.js';
+import {hiltonMethods} from '../src/providers/hilton/layers.js';
 import {delay, HiltonAccountDriver} from '../src/providers/hilton/connector-account.js';
 import type {ConnectorOperation as HiltonOperation} from '../src/providers/connector-observation.js';
 import {hiltonEntry, hiltonTransport, ownedConnect, signedInSdk, signedOutSdk} from './fixtures/account-diagnostics.js';
@@ -310,15 +310,15 @@ for (const dom of ['interactive', 'complete'] as const) {
         const h = await hiltonTransport(t, {held: () => true, onPage: (win, _url, id) => { win.eval(signedOutSdk); if (dom === 'complete') h.chrome.setReady(id, 'complete'); }});
         const local = await hiltonEntry(t, {}), before = await local.attempt();
         const {counted, seams} = policy(local, h.op);
-        const driver = new HiltonAccountDriver({pause: capped});
-        const result = await verifyAccount({source: 'hilton', profile: 'transport', action: 'check', methods: hiltonMethods, driver: () => driver, signal: new AbortController().signal, seams: seams as never, onHumanLogin: () => {}})
+        const result = await runSignIn({source: 'hilton', profile: 'transport', methods: hiltonMethods, driver: () => new HiltonAccountDriver({pause: capped}), signal: new AbortController().signal, seams: seams as never, onHumanLogin: () => {}})
             .then(() => 'verified', (error: any) => error.step ?? error.code ?? error.message);
         assert.match(result, dom === 'interactive' ? /^page-credential-preparation-[a-z]+-timeout$/ : /^page-initial-proof-load-timeout$/);
         assert.ok(h.calls.some(call => call.method === 'tab.create' || call.method === 'tab.navigate'), 'a sign-in tab was prepared');
         assert.equal(counted.invocations, 0, 'no saved submission');
         assert.deepEqual(await local.attempt(), before, 'no saved reservation');
         assert.equal(counted.humanWaits, 0, 'a page timeout selects no human fallback');
-        assert.equal(counted.closes, 1, 'the operation took its normal cleanup path once (the connector closes owned tabs)');
+        // The interactive negative closes the shared operation before the sign-in operation opens; each closes once.
+        assert.equal(counted.closes, dom === 'interactive' ? 2 : 1, 'each operation took its normal cleanup path once (the connector closes owned tabs)');
     });
 }
 
@@ -519,7 +519,7 @@ test('policy: a proof that stays inconclusive to its page end selects neither la
     let prepared = 0;
     const humanTab = driver.humanTab.bind(driver);
     driver.humanTab = async operation => { prepared++; return humanTab(operation); };
-    const result = await verifyAccount({source: 'hilton', profile: 'transport', action: 'check', methods: hiltonMethods, driver: () => driver, signal: new AbortController().signal, seams: seams as never, onHumanLogin: () => {}})
+    const result = await runSignIn({source: 'hilton', profile: 'transport', methods: hiltonMethods, driver: () => driver, signal: new AbortController().signal, seams: seams as never, onHumanLogin: () => {}})
         .then(() => 'verified', (error: any) => error.code ?? error.message);
     assert.equal(result, 'HOTEL_PAGE_TIMEOUT');
     assert.deepEqual([prepared, counted.humanWaits, counted.invocations], [0, 0, 0], 'no human preparation, wait or saved submission');
@@ -540,7 +540,7 @@ for (const at of ['interactive-readiness', 'counted-snapshot'] as const) {
         assert.equal(fixture.calls.slice(failedAt).some(call => call.method === 'sdk.read' || call.method === 'tab.state' || call.method === 'tab.wait'), false, 'no further evidence work');
         failedAt = -1;
         const local = await hiltonEntry(t, {}), before = await local.attempt(), {counted, seams} = policy(local, op);
-        const result = await verifyAccount({source: 'hilton', profile: 'transport', action: 'check', methods: hiltonMethods, driver: () => new HiltonAccountDriver({pause: async () => {}}), signal: new AbortController().signal, seams: seams as never, onHumanLogin: () => {}})
+        const result = await runSignIn({source: 'hilton', profile: 'transport', methods: hiltonMethods, driver: () => new HiltonAccountDriver({pause: async () => {}}), signal: new AbortController().signal, seams: seams as never, onHumanLogin: () => {}})
             .then(() => 'verified', (error: any) => error.code ?? error.message);
         assert.notEqual(result, 'verified');
         assert.deepEqual([counted.invocations, counted.humanWaits], [0, 0], 'no saved submission and no human fallback');
@@ -709,7 +709,7 @@ for (const [sdk, probe, expiry] of [['scripting', 'ownership', false], ['none', 
         });
         const local = await hiltonEntry(t, {}), before = await local.attempt(), {counted, seams} = policy(local, policyOp);
         shortPages(t, 4600);
-        const result = await verifyAccount({source: 'hilton', profile: 'transport', action: 'check', methods: hiltonMethods, driver: () => new HiltonAccountDriver({pause: async ms => { advance(ms); }}), signal: new AbortController().signal, seams: seams as never, onHumanLogin: () => {}})
+        const result = await runSignIn({source: 'hilton', profile: 'transport', methods: hiltonMethods, driver: () => new HiltonAccountDriver({pause: async ms => { advance(ms); }}), signal: new AbortController().signal, seams: seams as never, onHumanLogin: () => {}})
             .then(() => 'verified', (error: any) => error.code ?? error.message);
         assert.equal(result, probe === 'ownership' ? 'UNEXPECTED_RESPONSE' : 'ACCESS_DENIED', 'the ownership refusal (reported as an unexpected connector response) or the observed denial ends the command');
         assert.deepEqual([counted.invocations, counted.humanWaits], [0, 0], 'no saved attempt and no human fallback');
@@ -733,7 +733,7 @@ for (const code of terminalRefusalCodes) {
 
         refused = false;
         const local = await hiltonEntry(t, {}), before = await local.attempt(), {counted, seams} = policy(local, op);
-        const result = await verifyAccount({source: 'hilton', profile: 'transport', action: 'check', methods: hiltonMethods, driver: () => new HiltonAccountDriver({pause: async () => {}}), signal: new AbortController().signal, seams: seams as never, onHumanLogin: () => {}})
+        const result = await runSignIn({source: 'hilton', profile: 'transport', methods: hiltonMethods, driver: () => new HiltonAccountDriver({pause: async () => {}}), signal: new AbortController().signal, seams: seams as never, onHumanLogin: () => {}})
             .then(() => 'verified', (error: any) => error.code ?? error.message);
         assert.notEqual(result, 'verified');
         assert.deepEqual([counted.invocations, counted.humanWaits], [0, 0]);
@@ -759,7 +759,7 @@ async function refusalThenFinalReplacement(t: TestContext, policyRun: boolean) {
         assert.ok(result && (result as {code?: string}).code === 'ACCESS_DENIED', String(result));
     } else {
         const local = await hiltonEntry(t, {}), before = await local.attempt(), {counted, seams} = policy(local, op);
-        const result = await verifyAccount({source: 'hilton', profile: 'transport', action: 'check', methods: hiltonMethods, driver: () => new HiltonAccountDriver({pause: capped}), signal: new AbortController().signal, seams: seams as never, onHumanLogin: () => {}})
+        const result = await runSignIn({source: 'hilton', profile: 'transport', methods: hiltonMethods, driver: () => new HiltonAccountDriver({pause: capped}), signal: new AbortController().signal, seams: seams as never, onHumanLogin: () => {}})
             .then(() => 'verified', (error: any) => error.code ?? error.message);
         assert.equal(result, 'ACCESS_DENIED');
         assert.deepEqual([counted.invocations, counted.humanWaits], [0, 0], 'the later replacement cannot erase the refusal');

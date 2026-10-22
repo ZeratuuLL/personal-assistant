@@ -9,24 +9,20 @@ import {randomHex} from '../../browser-extension/src/hotel/connector/transport/w
 import {ConnectorError} from '../src/connector/client.js';
 import type {CredentialRecovery} from '../src/connector/recovery.js';
 import {HotelError} from '../src/errors.js';
-import {searchHilton} from '../src/providers/hilton/adapter.js';
-import {searchIhg} from '../src/providers/ihg/adapter.js';
-import {renderHotels} from '../src/search.js';
-import {searchMarriott} from '../src/providers/marriott/search.js';
-import {searchMarriottThroughConnector} from '../src/providers/marriott/connector-search.js';
+import {hiltonLayers} from '../src/providers/hilton/layers.js';
+import {ihgLayers} from '../src/providers/ihg/layers.js';
+import {marriottLayers} from '../src/providers/marriott/layers.js';
 import {runWork, type ConnectorSeams} from '../src/providers/connector-run.js';
-import type {HotelQuery} from '../src/types.js';
 import type {Router as MarriottRouter} from './fixtures/marriott-connector.js';
 import {localFixture} from './fixtures/connector-operation.js';
+import {shortPages} from './fixtures/page-guard.js';
 import {FixtureOperation, type Scenario} from './fixtures/hilton-connector.js';
 import {IhgFixtureOperation} from './fixtures/ihg-connector.js';
 import {consumer, directHref, expandable, fastTiming, marriottEngineFixture, member as marriottMember, paginate, pointsForm, resultsPage, roomsPage, signedIn, userDetails, type Hotel, type Page, type RoomCard, type Router} from './fixtures/marriott-connector.js';
 import {observedRoomRows} from './marriott-room-rows.fixture.js';
 
 const noGate = () => undefined;
-const hiltonQuery: HotelQuery = {source: 'hilton', profile: 'transport', destination: 'Miami, FL, United States', checkIn: '2026-11-23', checkOut: '2026-11-26', occupancy: [{adults: 1, childAges: []}], currency: 'USD', payments: ['cash']};
-const ihgQuery: HotelQuery = {source: 'ihg', profile: 'personal', destination: 'Miami', checkIn: '2026-11-23', checkOut: '2026-11-25', occupancy: [{adults: 2, childAges: []}], currency: 'USD', payments: ['cash']};
-const marriottQuery: HotelQuery = {source: 'marriott', profile: 'personal', destination: 'Miami, FL, USA', checkIn: '2026-11-23', checkOut: '2026-11-26', occupancy: [{adults: 2, childAges: []}], currency: 'USD', payments: ['cash']};
+const marriottLayer = {profile: 'personal', query: {destination: 'Miami, FL, USA', checkIn: '2026-11-23', checkOut: '2026-11-26', adults: 2, currency: 'USD', payments: ['cash' as const]}, payments: ['cash' as const]};
 
 /** A connect seam over any page model. Tab handles belong to the operation that created (or adopted) them. */
 function ownedConnect(dispatch: (method: any, params: any, options: any) => Promise<unknown>, beginOperation?: () => void) {
@@ -70,51 +66,36 @@ async function hilton(t: import('node:test').TestContext, scenario: Scenario) {
     };
     return {f, pages, client, goHome};
 }
-test('Hilton: a signed-out search escalates with a fresh driver and recovers with saved credentials', async t => {
+// Layered `points` stands for every layered Hilton read: one operation with its proofs around the work.
+const points = (connector: ConnectorSeams, onHumanLogin?: () => void) => hiltonLayers.points!({profile: 'transport'}, {connector, onHumanLogin});
+test('Hilton: a signed-out read escalates with a fresh driver and recovers with saved credentials', async t => {
     const scenario: Scenario = {signedIn: false}, h = await hilton(t, scenario);
     const sent = submitting(async () => { scenario.signedIn = true; await h.goHome(); });
-    const result = await searchHilton(hiltonQuery, {onHumanLogin: () => assert.fail('credentials, not the human'), connector: {assertWorker: noGate, sessions: h.f.sessions, connect: h.client.connect, credentials: sent.credentials}});
-    assert.equal(result.accountContext, 'session-verified'); assert.ok(result.hotels.length >= 1);
+    const result = await points({assertWorker: noGate, sessions: h.f.sessions, connect: h.client.connect, credentials: sent.credentials}, () => assert.fail('credentials, not the human'));
+    assert.equal(result.balance, '1,000 points');
     assert.equal(h.client.stats.admissions, 2, 'search operation, then the authentication operation'); assert.equal(sent.calls.invoked, 1);
     assert.equal(h.pages.calls.some(call => call.method === 'human.wait'), false);
 });
 test('Hilton: unavailable saved credentials enter the human fallback', async t => {
     const scenario: Scenario = {signedIn: false}, h = await hilton(t, scenario);
     h.pages.onHuman = async () => { scenario.signedIn = true; await h.goHome(); };
-    await searchHilton(hiltonQuery, {connector: {assertWorker: noGate, sessions: h.f.sessions, connect: h.client.connect, credentials: unavailable()}});
+    await points({assertWorker: noGate, sessions: h.f.sessions, connect: h.client.connect, credentials: unavailable()});
     assert.equal(h.pages.calls.filter(call => call.method === 'human.wait').length, 1);
     assert.equal(h.client.stats.admissions, 2);
 });
-test('Hilton: a final-proof failure leaves no cache entry and the next search goes live', async t => {
+test('Hilton: a final-proof failure never recovers and the next read goes live', async t => {
     const scenario: Scenario = {}, h = await hilton(t, scenario);
     let homes = 0;
     const client = ownedConnect(async (method, params, options) => {
-        if (method === 'tab.create' && params.route === 'hilton.home' && ++homes === 2) scenario.signedIn = false; // the final proof finds the session gone
+        // Homes: the initial proof, the points page, then the final proof, which finds the session gone.
+        if (method === 'tab.create' && params.route === 'hilton.home' && ++homes === 3) scenario.signedIn = false;
         return h.pages.call(method, params, options);
     });
     const connector: ConnectorSeams = {assertWorker: noGate, sessions: h.f.sessions, connect: client.connect, credentials: async () => assert.fail('a final-proof failure never recovers')};
-    await assert.rejects(searchHilton(hiltonQuery, {connector}), (error: unknown) => error instanceof HotelError && error.code === 'SIGNED_OUT');
+    await assert.rejects(points(connector), (error: unknown) => error instanceof HotelError && error.code === 'SIGNED_OUT');
     assert.equal(client.stats.admissions, 1, 'no second execution');
-    const cacheDirectory = path.join(h.f.directory, '.hotel-cache');
-    assert.equal(fs.existsSync(cacheDirectory) && fs.readdirSync(cacheDirectory, {recursive: true}).some(entry => String(entry).endsWith('.json')), false, 'nothing was published');
     scenario.signedIn = true; homes = 0;
-    const again = await searchHilton(hiltonQuery, {connector: {...connector, connect: ownedConnect((method, params, options) => h.pages.call(method, params, options)).connect}});
-    assert.equal(again.cached, false);
-    assert.ok(fs.readdirSync(path.join(cacheDirectory, 'hilton-native')).some(entry => entry.endsWith('.json')), 'a complete attested search publishes');
-});
-test('Hilton: a session lost mid-search returns the hotels priced before it; the signed-out final proof confirms it', async t => {
-    const scenario: Scenario = {rows: [{ctyhocn: 'MIABVHX', miles: 2.5}, {ctyhocn: 'MIAUNKX', miles: 3}, {ctyhocn: 'MIAFOUX', miles: 4}], pricing: r => { if (r.url.searchParams.get('ctyhocn') === 'MIAUNKX' && r.url.searchParams.get('originalOpName') === 'getShopPaymentOptions') { scenario.signedIn = false; return new Response('', {status: 401}); } return undefined; }};
-    const h = await hilton(t, scenario);
-    const connector: ConnectorSeams = {assertWorker: noGate, sessions: h.f.sessions, connect: h.client.connect, credentials: async () => assert.fail('no sign-in inside the same search')};
-    const result = await searchHilton(hiltonQuery, {connector, onHumanLogin: () => assert.fail('no human sign-in inside the same search')});
-    assert.equal(h.client.stats.admissions, 1, 'no second execution');
-    assert.equal(result.scan.attempts.stopReason, 'session-lost');
-    assert.deepEqual(result.hotels.map(hotel => hotel.code), ['MIABVHX']);
-    assert.deepEqual(result.scan.attempts, {attempted: 1, noVerifiedPrice: 0, failed: 0, stopReason: 'session-lost'});
-    assert.ok(result.notes.some(note => note.code === 'hilton-session-lost'));
-    assert.equal(scenario.signedIn, false, 'the final proof saw the session gone');
-    const cacheDirectory = path.join(h.f.directory, '.hotel-cache');
-    assert.equal(fs.existsSync(cacheDirectory) && fs.readdirSync(cacheDirectory, {recursive: true}).some(entry => String(entry).endsWith('.json')), false, 'nothing was published');
+    assert.equal((await points({...connector, connect: ownedConnect((method, params, options) => h.pages.call(method, params, options)).connect})).balance, '1,000 points');
 });
 
 // ---- IHG ------------------------------------------------------------------------------------------
@@ -125,35 +106,93 @@ async function ihg(t: import('node:test').TestContext) {
     const client = ownedConnect((method, params, options) => pages.call(method, params, options), () => pages.beginOperation());
     return {f, pages, client};
 }
-test('IHG: a signed-out search escalates with a fresh driver and recovers with saved credentials', async t => {
+// Layered `points` stands for every layered IHG read: one operation with its proofs around the work.
+const ihgPoints = (connector: ConnectorSeams, onHumanLogin?: () => void) => ihgLayers.points!({profile: 'personal'}, {connector, onHumanLogin});
+test('IHG: a signed-out read escalates with a fresh driver and recovers with saved credentials', async t => {
     const h = await ihg(t), sent = submitting(() => h.pages.signInNow());
-    const result = await searchIhg(ihgQuery, {onHumanLogin: () => assert.fail('credentials, not the human'), connector: {assertWorker: noGate, sessions: h.f.sessions, connect: h.client.connect, credentials: sent.credentials}});
-    assert.equal(result.accountContext, 'session-verified'); assert.ok(result.hotels.length >= 1);
+    const result = await ihgPoints({assertWorker: noGate, sessions: h.f.sessions, connect: h.client.connect, credentials: sent.credentials}, () => assert.fail('credentials, not the human'));
+    assert.equal(result.balance, '1,000 points');
     assert.equal(h.client.stats.admissions, 2); assert.equal(sent.calls.invoked, 1); assert.equal(h.pages.humanShown, 0);
 });
 test('IHG: unavailable saved credentials enter the human fallback', async t => {
     const h = await ihg(t);
     h.pages.onHuman = async () => h.pages.signInNow();
-    await searchIhg(ihgQuery, {connector: {assertWorker: noGate, sessions: h.f.sessions, connect: h.client.connect, credentials: unavailable()}});
+    await ihgPoints({assertWorker: noGate, sessions: h.f.sessions, connect: h.client.connect, credentials: unavailable()});
     assert.equal(h.pages.humanShown, 1); assert.equal(h.client.stats.admissions, 2);
 });
 
-test('IHG: a session found signed out at the final proof keeps the hotels priced while signed in, with no sign-in retry', async t => {
-    // Live (2026-10-20): initial proof authenticated, a 128 s scan priced hotels, final proof signed-out (saved-eligible).
-    const f = await localFixture(t, 'ihg');
-    const pages = new IhgFixtureOperation({account: 'signed-in', offers: () => { pages.signOutNow(); return undefined; }});
+/** The IHG run over the fixture's account pages, with the synthetic hotel and rooms pages of the
+ * hotels `SYN..` answered by `respond` (a hotel's code and the read's selector). */
+async function ihgSynthetic(t: import('node:test').TestContext, respond: (code: string, params: any, options: any) => Promise<{rows: any[]; total?: number}>): Promise<ConnectorSeams> {
+    const f = await localFixture(t, 'ihg'), pages = new IhgFixtureOperation();
     t.after(() => pages.close());
-    const client = ownedConnect((method, params, options) => pages.call(method, params, options), () => pages.beginOperation());
-    const result = await searchIhg(ihgQuery, {onHumanLogin: () => assert.fail('no human sign-in inside the same search'), connector: {assertWorker: noGate, sessions: f.sessions, connect: client.connect, credentials: async () => assert.fail('no sign-in inside the same search')}});
-    assert.equal(client.stats.admissions, 1, 'no second execution');
-    assert.ok(pages.log.offers.length >= 1 && result.hotels.length >= 1, 'priced hotels are kept');
-    assert.ok(result.hotels.every(hotel => hotel.offers.some(offer => offer.payment === 'cash' && offer.cash?.amount !== undefined)));
-    assert.equal(result.cached, false);
-    assert.equal(result.accountContext, 'session-verified');
-    assert.equal(result.accountProvenance.method, 'session-proof-before-loss');
-    const note = result.notes.find(row => row.code === 'ihg-session-ended');
-    assert.ok(note && /after retrieval/.test(note.detail) && /eligibility at booking is unverified/.test(note.detail));
-    assert.match(renderHotels(result, {}), /session verified before retrieval; signed out at the final check/);
+    const shown = new Map<string, {href: string; code: string}>();
+    const client = ownedConnect(async (method, params, options) => {
+        const synthetic = method === 'tab.navigate' && /\/(hoteldetail|select-roomrate)\b/.test(params.href);
+        if (synthetic) shown.set(params.tab.id, {href: params.href, code: /(SYN[A-Z]{2})/.exec(params.href)![1]!});
+        else if (method === 'tab.navigate') shown.delete(params.tab.id);
+        const tab = shown.get(params.tab?.id);
+        if (tab) return {tab: params.tab, document: {kind: 'document', id: params.tab.id + tab.code}, href: tab.href, route: null, ready: 'complete', owned: true};
+        const code = [...shown.values()].find(value => params.document?.id?.endsWith(value.code))?.code;
+        if (!code) return pages.call(method, params, options);
+        if (method === 'dom.click') return {};
+        const read = await respond(code, params, options);
+        return {total: read.rows.length, ...read};
+    }, () => pages.beginOperation());
+    return {assertWorker: noGate, sessions: f.sessions, connect: client.connect};
+}
+const synRow = (text: string, id?: string) => ({text, ...id ? {attributes: [{name: 'data-testid', value: id}]} : {}});
+const runsIntoTimeout = async (options: any): Promise<never> => { await new Promise(resolve => setTimeout(resolve, options?.timeoutMs ?? 60000)); throw new ConnectorError('timeout'); };
+const synQuery = {destination: 'Synthetic City', checkIn: '2099-11-23', checkOut: '2099-11-26', adults: 2, currency: 'USD', payments: ['cash' as const]};
+const synHotel = (code: string, name: string) => ({name, price: 'no price shown' as const, ref: {code, name, url: `https://www.ihg.com/x/hotels/us/en/synthetic/${code.toLowerCase()}/hoteldetail?qDest=Synthetic+City&qSlH=${code}`}});
+test('IHG open: a hotel page over its step leaves only that hotel not read; the hotels before and after it are read', async t => {
+    // Page steps longer than the 4 s spacing between page transitions, which falls inside each step.
+    shortPages(t, 5000);
+    // The hotel and rooms pages of three synthetic hotels; every read of the slow one runs into its timeout.
+    const names: Record<string, string> = {SYNAA: 'Synthetic Alpha', SYNBB: 'Synthetic Beta', SYNCC: 'Synthetic Gamma'};
+    const connector = await ihgSynthetic(t, async (code, params, options) => {
+        if (code === 'SYNBB') return runsIntoTimeout(options);
+        return {rows: params.selector.includes('hotelDetailsInfoHotelName') ? [synRow(names[code]!)] : params.selector.includes('roomNameTestId') ? [synRow('King', 'roomNameTestId'), synRow('1 room found', 'roomsCount')] : [synRow('Pool')]};
+    });
+    const hotels = Object.entries(names).map(([code, name]) => synHotel(code, name));
+    const read = await ihgLayers.open({profile: 'personal', query: synQuery, payments: ['cash'], hotels}, {connector});
+    assert.deepEqual(read.map(page => page.status === 'read' ? page.rooms.map(room => room.name) : page.reason), [['King'], 'timed out: a page took over 5 s (HOTEL_PAGE_TIMEOUT)', ['King']]);
+});
+/** Two rooms of one hotel; `slow` picks the read of Queen's card that times out: at the page end
+ * ('wait') or at once, a raw connector timeout ('now'). */
+async function ihgTwoRooms(t: import('node:test').TestContext, slow: (selector: string, scan: number) => 'wait' | 'now' | 'hold' | undefined) {
+    shortPages(t, 3000);
+    const rooms = ['King', 'Queen'], calls: {selector: string; timeoutMs?: number}[] = [];
+    let scans = 0;
+    const connector = await ihgSynthetic(t, async (_code, params, options) => {
+        const selector = String(params.selector), k = Number(/nth-of-type\((\d)\)/.exec(selector)?.[1] ?? 0);
+        // `scan`: the count of whole-list room-name reads (each pair's card lookup starts with one).
+        const scan = selector.endsWith('app-room-rate-item [data-testid="roomNameTestId"]') ? ++scans : 0;
+        calls.push({selector, timeoutMs: options?.timeoutMs});
+        const late = k === 2 || scan === 2 ? slow(selector, scan) : undefined;
+        // 'hold': the read answers only past the page step's end (at its own timeout when it has one).
+        if (late === 'hold') { await new Promise(resolve => setTimeout(resolve, options?.timeoutMs ?? 3100)); if (options?.timeoutMs) throw new ConnectorError('timeout'); }
+        else if (late) return late === 'wait' ? runsIntoTimeout(options) : Promise.reject(new ConnectorError('timeout'));
+        if (selector.includes('hotelDetailsInfoHotelName')) return {rows: [synRow('Synthetic Alpha')]};
+        if (selector.includes('show-and-hide-price')) return {rows: [{...synRow('View prices'), node: {kind: 'node', id: 'expand'}}]};
+        if (selector.includes(':is([data-testid="rateCard"], ')) return {rows: [synRow('Best Flexible 300 USD', 'rateCard'), synRow('Best Flexible', 'rateNameOrPolicy'), synRow('300 USD', 'priceSID')]};
+        if (selector.includes('[data-testid="rateCard"]')) return {rows: [synRow('card')]};
+        if (k) return {rows: [synRow(rooms[k - 1]!, 'roomNameTestId')]};
+        return {rows: [...rooms.map(room => synRow(room, 'roomNameTestId')), ...selector.includes('roomsCount') ? [synRow('2 rooms found', 'roomsCount')] : []]};
+    });
+    const hotel = {status: 'read', hotel: 'Synthetic Alpha', amenities: [], information: {text: ''}, rooms: [], ref: synHotel('SYNAA', 'Synthetic Alpha').ref} as never;
+    const read = await ihgLayers.rooms({profile: 'personal', query: synQuery, payments: ['cash'], rooms: rooms.map(name => ({hotel, room: {name}, verify: []}))}, {connector});
+    assert.deepEqual(read.map(page => page.status === 'read' ? page.rates.map(rate => rate.label) : page), [['Best Flexible'], {status: 'not read', reason: 'timed out: a page took over 3 s (HOTEL_PAGE_TIMEOUT)', timedOut: true}]);
+    return calls;
+}
+test('IHG rooms: the second room of a hotel timing out keeps the first room\'s rates', async t => { await ihgTwoRooms(t, selector => selector.includes('show-and-hide-price') ? 'wait' : undefined); });
+test('IHG rooms: a raw connector timeout finding the second room\'s card times out only that room', async t => { await ihgTwoRooms(t, selector => selector.includes('roomNameTestId') ? 'now' : undefined); });
+test('IHG rooms: the card lookup reads inside the page step are bounded by it; nothing of that pair is dispatched after its end', async t => {
+    const calls = await ihgTwoRooms(t, (_selector, scan) => scan === 2 ? 'hold' : undefined);
+    await new Promise(resolve => setTimeout(resolve, 300));
+    const queen = calls.filter(call => call.selector.endsWith('app-room-rate-item [data-testid="roomNameTestId"]'))[1];
+    assert.ok(queen?.timeoutMs !== undefined && queen.timeoutMs <= 3000, 'the lookup carries the page step\'s bound');
+    assert.equal(calls.some(call => call.selector.includes('nth-of-type(2)')), false);
 });
 
 // ---- Marriott -------------------------------------------------------------------------------------
@@ -183,15 +222,15 @@ async function marriott(t: import('node:test').TestContext) {
 }
 test('Marriott: a signed-out search escalates with a fresh driver and recovers with saved credentials', async t => {
     const m = await marriott(t), sent = submitting(() => m.signInAndLeave());
-    const result = await searchMarriott(marriottQuery, {onHumanLogin: () => assert.fail('credentials, not the human'), connector: {assertWorker: noGate, sessions: m.f.sessions, connect: m.client.connect, credentials: sent.credentials, marriottTiming: fastTiming}});
-    assert.equal(result.accountContext, 'session-verified'); assert.equal(result.hotels[0]!.name, jw.name);
+    const result = await marriottLayers.search!(marriottLayer, {onHumanLogin: () => assert.fail('credentials, not the human'), connector: {assertWorker: noGate, sessions: m.f.sessions, connect: m.client.connect, credentials: sent.credentials, marriottTiming: fastTiming}});
+    assert.equal(result.hotels[0]!.name, jw.name);
     assert.equal(m.client.stats.admissions, 2); assert.equal(sent.calls.invoked, 1);
     assert.equal(m.f.site.calls.some(call => call.method === 'human.wait'), false);
 });
 test('Marriott: unavailable saved credentials enter the human fallback', async t => {
     const m = await marriott(t);
     m.f.site.onHuman = async () => m.signIn();
-    await searchMarriott(marriottQuery, {connector: {assertWorker: noGate, sessions: m.f.sessions, connect: m.client.connect, credentials: unavailable(), marriottTiming: fastTiming}});
+    await marriottLayers.search!(marriottLayer, {connector: {assertWorker: noGate, sessions: m.f.sessions, connect: m.client.connect, credentials: unavailable(), marriottTiming: fastTiming}});
     assert.equal(m.f.site.calls.filter(call => call.method === 'human.wait').length, 1); assert.equal(m.client.stats.admissions, 2);
 });
 
@@ -201,28 +240,15 @@ test('only initial signed-out evidence escalates: a final-proof unauthorized-act
     let proofs = 0, work = 0;
     f.hooks.proof = async (operation, salt) => { if (++proofs === 2) throw new ConnectorError('unauthorized-action'); return f.authenticated(operation, salt); };
     const credentials = async () => assert.fail('terminal: no recovery') as never;
-    await assert.rejects(runWork({source: 'hilton', profile: 'transport', action: 'search', methods: ['human.wait'], driver: () => f.driver, seams: {assertWorker: noGate, sessions: f.sessions, connect: f.connect, credentials}}, async () => ++work),
+    await assert.rejects(runWork({source: 'hilton', profile: 'transport', methods: ['human.wait'], driver: () => f.driver, seams: {assertWorker: noGate, sessions: f.sessions, connect: f.connect, credentials}}, async () => ++work),
         (error: unknown) => error instanceof HotelError && error.code === 'UNEXPECTED_RESPONSE');
     assert.equal(work, 1); assert.equal(f.events.filter(event => event === 'admission').length, 1);
 });
 test('unauthorized-action raised by the original work is terminal too', async t => {
     const f = await localFixture(t, 'hilton');
     let work = 0;
-    await assert.rejects(runWork({source: 'hilton', profile: 'transport', action: 'search', methods: ['human.wait'], driver: () => f.driver, seams: {assertWorker: noGate, sessions: f.sessions, connect: f.connect}}, async () => { work++; throw new ConnectorError('unauthorized-action'); }));
+    await assert.rejects(runWork({source: 'hilton', profile: 'transport', methods: ['human.wait'], driver: () => f.driver, seams: {assertWorker: noGate, sessions: f.sessions, connect: f.connect}}, async () => { work++; throw new ConnectorError('unauthorized-action'); }));
     assert.equal(work, 1); assert.equal(f.events.filter(event => event === 'admission').length, 1);
 });
 
-// The browser's own navigation timing entry (absent in JSDOM): an HTTP-success document.
-const httpSuccess = (page: Page) => Object.defineProperty(page.win.performance, 'getEntriesByType', {configurable: true, value: () => [{responseStatus: 200}]});
-test('Marriott: an exact direct static shell gets one identical immediate retry, and the ready retry is used without the form fallback', async t => {
-    let direct = 0;
-    const router: MarriottRouter = (href, site) => href.startsWith(directHref) && direct++ < 1 ? {html: '<main><p>Loading</p></main>', setup: httpSuccess} : marriottSite(href, site);
-    const f = await marriottEngineFixture(t, router), op = await f.open();
-    try {
-        const result = await searchMarriottThroughConnector(op, marriottQuery, {}, {timing: fastTiming});
-        assert.equal(result.hotels[0]!.name, jw.name);
-    } finally { await op.close(); }
-    assert.ok(direct >= 2, 'the same direct URL was loaded again');
-    assert.equal(f.site.calls.some(call => call.method === 'public.fill'), false, 'the form fallback never ran');
-});
 void fs;

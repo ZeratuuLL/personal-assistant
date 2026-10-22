@@ -6,11 +6,24 @@ import { LocalHotelOperation,type LocalOperationOptions } from '../connector/ope
 import { HotelRecoveryPolicy,InitialRecovery,InvocationAuth,type AccountDriver,type CredentialRecovery } from '../connector/recovery.js';
 import type { ConsumedReceipt,ReceiptConsumer } from '../connector/receipts.js';
 import { LocalHotelState } from '../connector/state.js';
-import { currentPage } from '../connector/page-budget.js';
+import { currentPage,isPageTimeout,timedOutReason } from '../connector/page-budget.js';
 import { connectorCredentials,requireSealedHotelWorker } from '../credentials.js';
 import { HotelError } from '../errors.js';
 import { Sessions } from '../session.js';
 import { hotelSourceCatalog,type HotelSource } from '../sources.js';
+
+/** A page over its step (HOTEL_PAGE_TIMEOUT) leaves only this hotel (or pair) not read, as timed out, while
+ * the operation is still live; access, account and every other error stop the run. */
+export async function unlessSlow<T>(op: { remaining(): number },work: () => Promise<T>): Promise<T | { status: 'not read'; reason: string; timedOut: true }> {
+ try { return await work(); }
+ catch (error) {
+  // A call in flight at the step's end can leave the operation stopped: the run then ends here.
+  let live = false;
+  try { live = op.remaining() > 0; } catch { /* stopped */ }
+  if (!isPageTimeout(error) || !live) throw error;
+  return { status: 'not read',reason: timedOutReason(),timedOut: true };
+ }
+}
 
 /** The CLI logic version presented to the connector hello. */
 export const hotelLogicVersion = '1.0.0';
@@ -26,8 +39,6 @@ export interface ConnectorSeams {
 export interface ConnectorRun {
  source: HotelSource;
  profile: string;
- /** Every action runs the same three-layer sign-in; `search` alone starts as a shared operation. */
- action: 'search' | 'check' | 'login';
  methods: readonly Method[];
  capabilities?: readonly string[];
  driver: AccountDriver | ((directory: string) => AccountDriver);
@@ -141,7 +152,7 @@ async function execute<T>(run: ConnectorRun, body: (operation: LocalHotelOperati
   const notify = run.onHumanLogin ?? (message => console.error(message));
   // Notify only when the common policy actually enters its human layer.
   driver.humanTab = async op => {
-   notify(`${hotelSourceCatalog[run.source].label} sign-in is needed: complete it in the owned Chrome tab. Completion is detected automatically.`);
+   notify(`${hotelSourceCatalog[run.source].label}: the user needs to sign in in the Chrome tab this command opened. The command waits and continues once the sign-in is done.`);
    return humanTab(op);
   };
   // A shared `search` operation never signs in: it may not hold the exclusive credential or human steps.
@@ -159,29 +170,23 @@ async function execute<T>(run: ConnectorRun, body: (operation: LocalHotelOperati
 
 /** One session-checked command: open the local operation through the composed connector,
  * hand the engine its driver, credentials and invocation budget, always close. Never installs, pairs or
- * repairs; an absent or incompatible connector fails. A search starts as a shared `search`
+ * repairs; an absent or incompatible connector fails. Every command starts as a shared `search`
  * operation. Only validated signed-out evidence before any work (the policy's
  * `InitialRecovery`) reopens it once as an exclusive `authentication` operation, within
- * the original request deadline. */
-export async function runConnector<T>(run: ConnectorRun, body: (operation: LocalHotelOperation, parts: RunParts) => Promise<T>, kind: 'search' | 'account'): Promise<T> {
+ * the original request deadline: the saved password, then the human sign-in. */
+async function runConnector<T>(run: ConnectorRun, body: (operation: LocalHotelOperation, parts: RunParts) => Promise<T>): Promise<T> {
  const deadline = Date.now() + bounds.operationDefaultMs;
  const invocation = run.invocation ?? new InvocationAuth();
  try {
   // A target whose authentication already failed in this invocation stops before admission.
   invocation.assertOpen();
-  if (run.action !== 'search') return await execute(run, body, 'authentication', deadline, invocation);
   try { return await execute(run, body, 'search', deadline, invocation); }
   catch (error) { if (!(error instanceof InitialRecovery)) throw error; }
   return await execute(run, body, 'authentication', deadline, invocation);
- } catch (error) { throw mapConnectorError(error, kind); }
+ } catch (error) { throw mapConnectorError(error); }
 }
 
-/** `auth check|login`: the session check and, when needed, sign-in. */
-export function verifyAccount(run: ConnectorRun): Promise<void> {
- return runConnector(run, (operation, parts) => new HotelRecoveryPolicy(operation, parts.driver, parts.credentials, parts.invocation).run(async () => undefined), 'account');
-}
-
-/** A search: original work runs once inside the policy, after the session check and any sign-in. */
+/** A command's live run: original work runs once inside the policy, after the session check and any sign-in. */
 export function runWork<T>(run: ConnectorRun, work: (operation: LocalHotelOperation, parts: RunParts) => Promise<T>, sessionLost?: (value: T) => T | undefined): Promise<T> {
  return runConnector(run, (operation, parts) => {
   const policy = new HotelRecoveryPolicy(operation, parts.driver, parts.credentials, parts.invocation);
@@ -192,7 +197,5 @@ export function runWork<T>(run: ConnectorRun, work: (operation: LocalHotelOperat
    return next;
   });
   return policy.run(op => work(op, { ...parts, reopen }), sessionLost);
- }, 'search');
+ });
 }
-
-export const withSessions = (seams: ConnectorSeams | undefined, sessions: Sessions | undefined): ConnectorSeams | undefined => sessions ? { ...seams, sessions: seams?.sessions ?? sessions } : seams;

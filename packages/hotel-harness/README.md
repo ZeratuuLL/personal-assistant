@@ -5,10 +5,12 @@ Task agents follow the [hotel skill](../../skills/hotel-search/SKILL.md).
 
 ## Scope
 
-IHG, Hilton and Marriott; one room and one to three adults. Search by destination
-and dates, compare supported cash and points offers, and report available fee and
-cancellation evidence. Provider support for mixed payment is explicit. There is
-no booking operation. Hyatt, children and multiroom searches are outside scope.
+IHG, Hilton and Marriott; one room and one to three adults. Browse a provider's
+site in three levels as a person does (`search` the area, `open` chosen hotels,
+`rooms` of chosen hotel + room pairs, with `verify` for the site's deeper rate
+read) and read `points` balances, several providers in parallel in one command.
+There is no booking operation. Hyatt, children and multiroom searches are outside
+scope.
 
 ## Execution
 
@@ -17,7 +19,9 @@ logic locally and drives ordinary Chrome through the extension, a pass-through. 
 surrounds retrieval: any session signed in to the profile's Chrome state is usable, and no provider member
 is named, remembered or compared. Every live call uses the same policy: the current session first, then at
 most one saved-password attempt on fresh positive signed-out evidence, then one bounded owned-tab human
-fallback when needed. There is no elapsed-time hold, privileged login mode or automatic command retry.
+fallback when needed. There is no separate sign-in or session-check command: agents never check
+sign-in, and the human fallback reaches them only as the command's request that the user sign in in the
+tab it opened. There is no elapsed-time hold, privileged login mode or automatic command retry.
 A disconnected browser or access denial is terminal, not proof that a password is needed.
 
 The Hotels extension runs in the user's existing Chrome profile. It creates and
@@ -30,99 +34,73 @@ passes credentials to the worker over a private pipe. Keep its signed identity
 stable across normal worker updates. Never print credentials, cookies, raw account
 identifiers or page captures in ordinary results.
 
-## Harness provider and result boundaries
+## Harness provider and command boundaries
 
-`src/providers/provider.ts` defines the small provider contract; `providers/index.ts`
-resolves IHG, Hilton and Marriott. CLI account dispatch, query support, searches,
-comparison payment planning and scan limits use that contract. Each provider owns
-its session proof, retrieval and normalization. Connection installation lives in
-`connector-install.ts` and explicit browser opening in `connector/wake.ts`; they
-do not prove a session. `packages/hotel-state/src/` owns the codecs and atomic writes shared with
-the credential worker: `bridge.ts` for the provider-neutral connection and
+`src/providers/provider.ts` defines the provider contract: its `LayerReader`
+(`src/layers/reader.ts`: `search`, `open`, `rooms`, `points`), each read signing in by itself
+through `runWork` (`src/providers/connector-run.ts`);
+`providers/index.ts` resolves IHG, Hilton and Marriott. Each provider owns its
+session proof, page reads and what each level shows (`providers/<source>/layers.ts`).
+Connection installation lives in `connector-install.ts` and explicit browser
+opening in `connector/wake.ts`; they do not prove a session.
+`packages/hotel-state/src/` owns the codecs and atomic writes shared with the
+credential worker: `bridge.ts` for the provider-neutral connection and
 `auth-attempt.ts` for the common sign-in attempt record. `session.ts` supplies
 provider and shared `hotels` profile paths and locks; `browser-connection.ts`
-supplies `browser setup`, the unlocked connection read and harness error mapping. See [saved state](../../docs/device-local-state.md#hotel-state-contract).
+supplies `browser setup`, the unlocked connection read and harness error mapping.
+See [saved state](../../docs/device-local-state.md#hotel-state-contract).
 
-Normalizers return `HotelPriceEvidence`: required offers, per-hotel and aggregate
-payment coverage, and scan coverage. IHG projects every usable non-confidential
-room/rate row directly into a distinct canonical offer, including packages and
-ancillary product uses; it never combines room and plan lists into invented rates.
-Plan fields supply the public/member and flexible/advance/package rate type, while
-native reward arithmetic is checked before publication. Its coverage keeps catalog, name/brand
-matching, within-boundary, distance-unknown, selected, attempted, priced,
-no-verified-price, failed and unattempted counts. A provider response with no
-verified price is not described as an execution failure. Unknown-distance hotels
-are not treated as within the boundary.
-Public results have one version-9 harness
-shape, mandatory session context (`accountContext: 'session-verified'`) and required provenance. There is no
-room-result renderer or anonymous-to-public version conversion. The extension wire
-versions are negotiated separately from persisted cache/state schemas.
+The common seam lives in `src/layers/`:
 
-Only completed session-checked operations produce `HotelResult`. IHG and Hilton
-publish only after a final authenticated proof and reread connection state
-(`in-operation-session-proof`). The Hilton 15-minute cache (revision 7) is keyed by
-provider/profile, the installed extension and the request, never by an account; a hit
-is read only after current-session authentication, labelled `profile-historical-capture`
-with its original capture time, and is not itself session evidence. Marriott retains strict canonical before/after proof times
-(`same-source-session-proof`) and every offer/room capture inside that proof window.
-Older version-8 results and revision-6 cache entries are not accepted.
-A retrieval or final-proof error never initiates credential recovery.
+- `request.ts` validates a command's flags into one concrete query per stay (the
+  query JSON `search` prints and `open`/`rooms` take back), the provider pairing
+  (`comparisonTargets` in `src/request.ts`) and the entry lists, and builds every
+  printed command line (`commandLine`).
+- `dispatch.ts` resolves every name against saved results before any page loads
+  (`names.ts`: exact after NFKC and whitespace collapse, case-insensitive; a
+  page-given qualifier tells identical names apart), runs one live provider run per
+  provider, all providers in parallel and each provider's calls in order, and keeps
+  a provider's failure in its own section. A `verify` pair hands the provider the
+  saved `rooms` listing of that pair; the provider performs only the deeper read.
+- `cache.ts` is the one cache: one private file per provider/profile
+  (`.hotel-cache/requests.json`), keyed by the complete normalized request; a saved
+  result answers exactly that request for 60 minutes from its oldest observation,
+  is written only for complete results after the run's final proof, and is never
+  renewed on read. From a partly read `open` or `rooms` list only the complete items
+  are saved, keyed by a request naming just them: the original list is then a miss,
+  and `Retry:` names only the items not read.
+- `render.ts` prints each level for an agent reader, with `Next:` and `Retry:`
+  command lines; ordinary JSON omits providers' private records (`ref`).
+- `hotel-info.ts` is the internal hotel-information reader that `open` runs on each
+  read hotel page's text through the locally signed-in Claude Code CLI, as a
+  text-only prompt with no tools, MCP servers or customizations. It is not a command.
 
-`request.ts`, `offers.ts` and `result.ts` are pure common validators; they never
-import provider execution. Static capabilities live in `sources.ts`. Public search
-composes common and provider evidence validation, and each completed provider
-operation runs the same checks locally before publishing an authenticated result. Marriott's room-total, reward and nightly-card
-rules belong to `providers/marriott/evidence.ts`; provider normalizers retain their
-native arithmetic and scope checks. Shared filtering and rendering consume offers
-only and preserve unknown fees, cancellation evidence and bounded coverage.
-Default text shows the cheapest eligible quote per requested payment for each
-displayed hotel. JSON retains every eligible IHG quote in each displayed hotel and
-reports how many matching hotels were omitted by its hotel projection; its
-`roomRateGroups` map each room to the retained native rate identities. `--all-rates`
-(or `--room-limit N`, capped at N room types) requests detailed text for every
-source, grouped as room type then its rates.
+Amounts are printed exactly as the page shows them, each with one label
+(`complete total verified`, `stay amount verified; additional fees unverified`,
+`cash taxes/fees unverified`, `as listed`). `failure-steps.ts` decides which
+failure steps leave the process (command output, stderr, diagnostic JSON) and how
+they print: only complete steps of their closed grammars.
 
-## Marriott boundary
+## Marriott and the extension
 
-Marriott runs locally, like the other providers: query validation, results and room
-parsing and the bounded search flow live in `src/providers/marriott/`, and the
-extension is a pass-through. The extension's tab adapter uses the shared owner to create, pin and close only operation-owned tabs.
-The shared `src/hotel/owned-tabs.ts` owns tab descendants, navigation revisions,
-waiters, confirmation tabs, document observations and bounded cleanup; provider
-adapters retain their own loading, replacement and session policies. Marriott room cash/points flows share exact document injection
-checks and consecutive read-only inspection mechanics in `room-search.ts`; action
-ordering, readiness deadlines and replacement policies stay with each caller.
-`src/hotel/operations.ts` owns the pure request/result contracts,
-frame limits, default budgets and source-specific probe selection shared by host
-and worker. `src/hotel/version-probes.ts` owns probe wire versions and transport
-failure policies. Browser execution stays in the worker; pending host operations
-retain credential-free matching scopes. Injected page functions remain standalone
-serializable functions with no imported closure. Cash results precede optional
-room-points enrichment. The direct-results path can
-fall back to the home form only for the recognized static-shell condition.
+Marriott runs locally like the other providers: its results, room and account reads
+live in `src/providers/marriott/`, and the extension is a pass-through that creates,
+pins and closes only operation-owned tabs. The direct-results page is loaded once
+more only for the recognized static-shell condition, and Marriott keeps its 4 s/8 s
+gaps between page loads.
 
-Ordinary searches return compact failures and verified price evidence. They do
-not collect exploratory DOM snapshots or write rate-page captures. Wire-version
+Ordinary commands do not collect exploratory DOM snapshots or write rate-page captures. Wire-version
 negotiation rejects an outdated extension before the incompatible operation runs.
 The flight manifest and protocol are independent. Building produces checkout-local
 artifacts. `hotel browser setup --profile NAME` is a read-only installation
 diagnostic that also records the neutral settings. Installing and
 updating is the deliberate `npm run hotel-connector -- install|upgrade` command (flags,
-including the signed credential worker, are in the [hotel skill](../../skills/hotel-search/SKILL.md#setup-and-account-commands));
-`restore-backup` rolls back. There is one installation per device, and tool runs never pair. A session check
-is a separate operation.
+including the signed credential worker, are in the [hotel skill](../../skills/hotel-search/SKILL.md#connector-setup));
+`restore-backup` rolls back. There is one installation per device, and tool runs never pair.
 One connection, `<profiles-root>/hotels/NAME/.hotel-browser-bridge`, serves the
 Hilton, IHG and Marriott profiles named NAME directly; there are no routes.
 
-Price failures retain stage/reason and bounded evidence. Hilton availability-shape
-and IHG offers-projection rejections name the first structural defect (missing,
-wrong type, or over-cap) through finite reasons or phases that carry no response
-value. Readiness `waitMs` is
-authorization evidence for the short static-shell window, not disposable telemetry;
-passes, window, destination/rate hints and initial response status also remain.
-Room inspection waits for the exact pinned document to be complete, including
-after the one points submission. Page-side loading observations remain guarded
-because readiness and inspection occur in separate injections. No read retry
+Failures retain their stage as a value-free step of a closed grammar. No read retry
 repeats a click or password submission.
 
 ## Debug logs
@@ -146,7 +124,8 @@ Passwords, credential delivery, payment details, cookies, authorization/session
 headers and personal account fields are excluded. Points rates remain public;
 account points balances are redacted.
 
-`--debug --debug-dir PATH` selects the output directory for search or compare. The
+`--debug --debug-dir PATH` selects the output directory for `search`, `open`,
+`rooms` or `points`. The
 default is the existing sibling `pa-worktrees/run/debug` or `run/debug` directory
 when available under the user's home, otherwise `runs/debug` beside the profile
 root. Logs use 0600 files in a directory created with 0700 permissions; the default
@@ -167,10 +146,24 @@ Nothing detects or moves an installation from an earlier location; a one-time
 manual relocation is described in [device-local state](../../docs/device-local-state.md).
 Never silently rewrite or choose between conflicting connections.
 
-Use the [hotel skill](../../skills/hotel-search/SKILL.md#setup-and-account-commands)
-for setup, session checks and credential enrollment commands. Each provider owns
-its session proof and login entry. Saved sessions are tried first, one saved
+Each provider owns its session proof. Saved sessions are tried first, one saved
 credential attempt second, and bounded human interaction third on every live call.
+
+## Owner credential setup
+
+Audience: the device owner setting up saved passwords; agents do not run these, and
+they are not in the agent `--help` text or the skill. Each takes
+`--source ihg|hilton|marriott --profile NAME` and goes through the
+[shared accessor](../credential-accessor/README.md):
+
+- `npm run hotel -- auth status` reports whether a credential is enrolled for that
+  source/profile (`--verify-access` also checks that the accessor may read it);
+- `npm run hotel -- auth enroll` enrolls or replaces it;
+- `npm run hotel -- auth migrate` moves a record still under the previous Keychain
+  name and finishes an incomplete migration.
+
+`npm run setup:credentials` installs the shared Keychain support and signed worker
+first. None of these signs in; the next command does that by itself.
 
 ## Maintained boundaries
 
@@ -187,18 +180,12 @@ credential attempt second, and bounded human interaction third on every live cal
 - Preserve source price units and fee inclusion. Unknown mandatory fees cannot
   satisfy a hard final-total budget. List/nightly amounts are not stay totals.
 - Preserve actual cancellation text/deadlines; rate names do not establish
-  refundability. Ranking covers the scanned and priced set, not the entire market.
-- IHG, Hilton and Marriott default to a 48.28032 km (30 provider miles) straight-line
-  boundary from the resolved destination and select every provider-observed
-  matching in-boundary property. None has a property-count selection ceiling.
-  IHG's 120-row and Hilton's 150-row provider catalog caps are disclosed only as
-  provider truncation. Coverage distinguishes an
-  explicit requested-radius catalog from an opaque provider-defined extent; the
-  latter is distance-postfiltered but cannot establish spatial completeness.
-  `--scan-limit` is rejected for every provider and comparisons. Marriott validates
-  its provider distance sort, contiguous pagination and terminal result count;
-  properties without a validated distance are excluded and counted. A comparison
-  applies the boundary independently to each provider's own distance evidence.
+  refundability. Each level's coverage line says what was read; "not read" is
+  never "no price shown" or unavailable.
+- `--max-distance` filters on each provider's own displayed distance. Marriott
+  validates its provider distance sort and pagination and defaults to a
+  48.28032 km (30 mi) boundary; IHG and Marriott read only the result cards their
+  pages render first.
 
 ## Validation
 
@@ -208,17 +195,17 @@ credential-worker and shared flight regression suites. The unchanged native
 accessor has its own component test script. Fixtures must not depend on a previously
 built local extension or access real saved credentials.
 
-Tests follow request/comparison, common offers/results, provider account/state,
-retrieval/normalization, injected pages, owned tabs, host/protocol and packaging
-boundaries. `test/fixtures/result.ts` supplies common result evidence and
-`test/fixtures/host.ts` supplies private temporary connections and deny-by-default
+Tests follow request validation, the layered dispatch, cache and names
+(`test/fixtures/layers.ts` is a synthetic provider), provider account/state,
+provider page reads, injected pages, owned tabs, host/protocol and packaging
+boundaries. `test/fixtures/host.ts` supplies private temporary connections and deny-by-default
 hosts on the neutral connection; `test/fixtures/connector-operation.ts` adds one
 provider profile per source.
 Extension page serialization lives in `../browser-extension/test/fixtures/hotel-page.ts`;
 page tests remain separate from Node account/state tests. Preserve named auth,
 uncertainty, cleanup, fee and price-arithmetic assertions when consolidating tests.
 
-Real acceptance requires a fresh task agent to obtain authenticated offers through
-the ordinary interface for all supported providers. Separately verify saved-session
+Real acceptance requires a fresh task agent to search, open hotels and read rooms
+and rates through the ordinary interface for all supported providers. Separately verify saved-session
 reuse and the credential recovery boundary. A disconnected extension, skipped live
 test or successful anonymous price read is not authenticated acceptance.

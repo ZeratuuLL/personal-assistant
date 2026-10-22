@@ -1,148 +1,14 @@
-// Marriott provider contract, owned by the harness (moved from browser-extension/src/hotel/providers/marriott/protocol.ts,
-// which the extension no longer bundles): the raw result never crosses the connector wire.
+// The Marriott results page record and its validation, owned by the harness (never on the connector wire).
 import { exactKeys } from '../../../../browser-extension/src/protocol.js';
-import { distanceScanPolicies, validAttemptCoverage, validCatalogCoverage, type AttemptCoverage } from '../../distance-core.js';
-import { validMarriottPublicQuery, type MarriottPublicQuery } from '../../../../browser-extension/src/hotel/providers/marriott/query.js';
-import { marriottRoomCardLimit, validMarriottRoomName, validMarriottRoomRows } from './room-rows.js';
+import { distanceScanPolicies, validCatalogCoverage } from '../../distance-core.js';
 // Output redaction is deliberately stricter than page context classification.
 const privateText = /[\x00-\x1f\x7f]|[\w.+-]+@[\w.-]+\.[a-z]{2,}|bearer\s|(?:api[_-]?key|token|secret|authorization)\s*[:=]|(?:access|refresh|session)[_-]?token|eyJ[A-Za-z0-9_-]{16}|\d{7,}|account|profile|password|passcode|credential|username|email|authenticat|sign[\s_-]?in|log[\s_-]?in|member|loyalty|bonvoy|worldofhyatt|confirmation|payment|receipt|recent|history|saved/i;
 export const safeMarriottText = (value: unknown, max: number): value is string => typeof value === 'string' && value.trim().length > 0 && value.length <= max && !privateText.test(value) && !/[<>]|https?:\/\//i.test(value);
 // The public hotel brand suffix is not account membership data (in-flight
 // e50a232). Only property names use it; all other text keeps safeMarriottText.
 export const safeMarriottPropertyName = (value: unknown): value is string => typeof value === 'string' && value.length <= 256 && safeMarriottText(value.replace(/, a Member of Design Hotels(?:™)?$/i, ''), 256);
-// v39 preserves explicit catalog-price failures and rejects recaptured property drift.
-// Stale extensions must fail capability negotiation before opening a provider tab.
-// The result is built and read in the harness (it never crosses the connector wire): every room card of
-// every attempted hotel in both modes fits (live 2026-10-20: about 2 KiB per card).
+/** The bound of one results page record. */
 export const marriottPublicPriceLimit = 8 * 1024 * 1024;
-export interface MarriottPublicPriceRequest {
-    source: 'marriott';
-    profile: string;
-    action: 'search-public-prices-v1' | 'search-public-prices-direct-v1';
-    query: MarriottPublicQuery;
-    maxDistanceKm: number;
-    name: string | null;
-    brand: string | null;
-    rates?: true;
-    roomPoints?: true;
-}
-// Room rates are not parsed yet: every outcome is unverified. `reader-pending` means one
-// public landing was reached and captured but the room step did not run; the room-step
-// reasons name where it stopped. `rates-unparsed` carries the selected card's changed,
-// stable text; `expand-unverified` may carry its unchanged or unstable text.
-export const marriottRoomStepReasons = ['header-mismatch', 'controls-unverified', 'points-mode-active', 'tax-toggle-unverified', 'room-missing', 'room-replaced', 'expand-unverified', 'rates-unparsed'] as const;
-// `access-denied`: the card's rates link served Marriott's edge "Access Denied" page (live 2026-10-20).
-export const marriottRateReasons = ['cash-not-ready', 'catalog-price-missing', 'result-budget', 'link-not-found', 'context-changed', 'navigation-unverified', 'foreign-landing', 'sign-in-landing', 'landing-unverified', 'access-denied', 'reader-pending', ...marriottRoomStepReasons] as const;
-export const marriottRateLandingPaths = ['availability-calendar', 'reservation', 'search-results', 'sign-in', 'other'] as const;
-// Raw public text of the one room card selected before the click; `name` only when that
-// card held a single room heading unique on the page, otherwise null and no name is
-// claimed. `change` compares the card's own text after the click with before it and is
-// capture evidence only, never proof of opened rates or of a quote. Taxes and fees were
-// shown; the year is not on the page and comes only from the verified cash search.
-export interface MarriottRoomEvidence {
-    name: string | null;
-    taxes: 'shown';
-    year: 'cash-search';
-    change: 'changed' | 'unchanged' | 'unstable';
-    rows: string[];
-    omitted: number;
-    observedAt: number;
-}
-// The room read follows the cash page read inside one request (watchdog under 2 minutes).
-// Every detail of a run (one operation, at most 30 minutes) is inside it.
-export const marriottRoomObservedWindowMs = 1800000;
-export interface MarriottRatesPart {
-    status: 'unverified';
-    reason: typeof marriottRateReasons[number];
-    landing: {
-        pathClass: typeof marriottRateLandingPaths[number];
-    } | null;
-    room?: MarriottRoomEvidence;
-    /** Every other room card read on the same page, in page order (each its own name). */
-    rooms?: MarriottRoomEvidence[];
-}
-export const unverifiedMarriottRates = (reason: typeof marriottRateReasons[number]): MarriottRatesPart => ({ status: 'unverified', reason, landing: null });
-// Room points (site points mode on the reached room page). `room` is one reward room card
-// with its own unique heading: the proven cash room when present (`cash-room`), otherwise
-// the first named reward room (`other-room`, never the cash room's name). A checked
-// points box proves the control mode only; rows stay unparsed evidence, never a price.
-export const marriottRoomPointsReasons = ['cash-not-ready', 'result-budget', 'rates-not-reached', 'header-mismatch', 'points-control-unverified', 'points-actuation-unverified', 'points-mode-unverified', 'foreign-landing', 'room-missing', 'expand-unverified', 'context-changed', 'timeout', 'points-unparsed'] as const;
-// Cash room-step outcomes that verified the room page header and taxes first.
-export const marriottRoomPageReasons = ['rates-unparsed', 'expand-unverified', 'room-missing', 'room-replaced'] as const;
-export interface MarriottRoomPointsEvidence {
-    name: string;
-    match: 'cash-room' | 'other-room';
-    mode: 'points-checked';
-    open: 'expanded' | 'already-open';
-    change: 'changed' | 'unchanged' | 'unstable';
-    rows: string[];
-    omitted: number;
-    observedAt: number;
-}
-export interface MarriottRoomPointsPart {
-    status: 'unverified';
-    reason: typeof marriottRoomPointsReasons[number];
-    room?: MarriottRoomPointsEvidence;
-    /** Every other reward room card read on the same page, in page order (each its own name). */
-    rooms?: MarriottRoomPointsEvidence[];
-}
-export const unverifiedMarriottRoomPoints = (reason: typeof marriottRoomPointsReasons[number]): MarriottRoomPointsPart => ({ status: 'unverified', reason });
-const roomNameKey = (name: string) => name.normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();
-const has = (v: unknown, key: string) => typeof v === 'object' && v !== null && Object.hasOwn(v, key);
-/** The other cards: only beside `room`, at most the card limit, every name distinct (and not `room`'s). */
-function validOtherRooms(v: {room?: unknown; rooms?: unknown}, room: (r: unknown) => boolean): boolean {
-    if (!has(v, 'rooms')) return true;
-    const rooms = v.rooms;
-    if (!has(v, 'room') || !Array.isArray(rooms) || rooms.length < 1 || rooms.length >= marriottRoomCardLimit || !rooms.every(room)) return false;
-    const names = [(v.room as {name: unknown}).name, ...rooms.map(r => (r as {name: unknown}).name)].filter(name => name !== null).map(name => roomNameKey(String(name)));
-    return new Set(names).size === names.length;
-}
-const validPointsRoom = (room: unknown, changes: string[]) => exactKeys(room, ['name', 'match', 'mode', 'open', 'change', 'rows', 'omitted', 'observedAt']) && typeof room.name === 'string' && !!room.name && room.name.length <= 160 && !/[\x00-\x1f\x7f]/.test(room.name) && ['cash-room', 'other-room'].includes(String(room.match)) && room.mode === 'points-checked' && ['expanded', 'already-open'].includes(String(room.open)) &&
-    validMarriottRoomRows(room.rows) && Number.isSafeInteger(room.omitted) && Number(room.omitted) >= 0 && Number(room.omitted) <= 10000 && Number.isSafeInteger(room.observedAt) && Number(room.observedAt) > 0 && Number(room.observedAt) <= Date.now() && changes.includes(String(room.change));
-export function validMarriottRoomPointsPart(v: unknown): v is MarriottRoomPointsPart {
-    const withRoom = typeof v === 'object' && v !== null && Object.hasOwn(v, 'room');
-    if (!exactKeys(v, ['status', 'reason', ...(withRoom ? ['room'] : []), ...(has(v, 'rooms') ? ['rooms'] : [])]) || v.status !== 'unverified' || !marriottRoomPointsReasons.includes(v.reason as never))
-        return false;
-    if (!validOtherRooms(v, room => validPointsRoom(room, ['changed', 'unchanged', 'unstable'])))
-        return false;
-    if (v.reason === 'points-unparsed' && !withRoom || withRoom && !['points-unparsed', 'expand-unverified'].includes(String(v.reason)))
-        return false;
-    if (!withRoom)
-        return true;
-    return validPointsRoom(v.room, v.reason === 'points-unparsed' ? ['changed'] : ['unchanged', 'unstable']);
-}
-const validCashRoom = (room: unknown): room is MarriottRoomEvidence => exactKeys(room, ['name', 'taxes', 'year', 'change', 'rows', 'omitted', 'observedAt']) && validMarriottRoomName(room.name) && room.taxes === 'shown' && room.year === 'cash-search' && validMarriottRoomRows(room.rows) && Number.isSafeInteger(room.omitted) && Number(room.omitted) >= 0 && Number(room.omitted) <= 10000 && Number.isSafeInteger(room.observedAt) && Number(room.observedAt) > 0 && Number(room.observedAt) <= Date.now();
-export function validMarriottRatesPart(v: unknown): v is MarriottRatesPart {
-    const withRoom = typeof v === 'object' && v !== null && Object.hasOwn(v, 'room');
-    if (!exactKeys(v, ['status', 'reason', 'landing', ...(withRoom ? ['room'] : []), ...(has(v, 'rooms') ? ['rooms'] : [])]) || v.status !== 'unverified' || !marriottRateReasons.includes(v.reason as never))
-        return false;
-    if (!validOtherRooms(v, room => validCashRoom(room) && ['changed', 'unchanged', 'unstable'].includes(String((room as {change: unknown}).change))))
-        return false;
-    const landing = v.landing;
-    if (landing !== null && (!exactKeys(landing, ['pathClass']) || !marriottRateLandingPaths.includes(landing.pathClass as never)))
-        return false;
-    // Room evidence always rides on `rates-unparsed` (changed) and may ride on
-    // `expand-unverified` (unchanged or unstable); never on any other reason.
-    if (v.reason === 'rates-unparsed' && !withRoom || withRoom && !['rates-unparsed', 'expand-unverified'].includes(String(v.reason)))
-        return false;
-    if (withRoom) {
-        const room = v.room;
-        if (!validCashRoom(room))
-            return false;
-        if (v.reason === 'rates-unparsed' ? room.change !== 'changed' : !['unchanged', 'unstable'].includes(String(room.change)))
-            return false;
-    }
-    // Only a reached landing has a class; only a reached non-sign-in landing has a capture.
-    if (v.reason === 'reader-pending' || marriottRoomStepReasons.includes(v.reason as never))
-        return landing !== null && (landing as {
-            pathClass: string;
-        }).pathClass !== 'sign-in';
-    if (v.reason === 'sign-in-landing')
-        return landing !== null && (landing as {
-            pathClass: string;
-        }).pathClass === 'sign-in';
-    return landing === null;
-}
 export const marriottCardFailures = ['name-missing', 'name-ambiguous', 'rate-ambiguous', 'invalid-rate'] as const;
 export interface MarriottPublicProperty {
     name: string;
@@ -162,13 +28,11 @@ export interface MarriottPaginationProof {
     lastDistanceKm: number | null;
 }
 export type MarriottCatalogStopReason = typeof distanceScanPolicies.marriott.catalogStopReasons[number];
-export type MarriottAttemptStopReason = typeof distanceScanPolicies.marriott.attemptStopReasons[number];
 export interface MarriottCatalogCoverage {
     catalog:{hotels:number;matching:number;withinDistance:number;distanceUnknown:number;extent:'provider-pagination';stopReason:MarriottCatalogStopReason};
     catalogPrices:{priced:number};
     maxDistanceKm: number;
 }
-export type MarriottAttemptCoverage = Omit<AttemptCoverage,'stopReason'> & {stopReason:MarriottAttemptStopReason};
 export type MarriottDestinationProof = 'verified' | 'missing' | 'ambiguous' | 'mismatch' | 'unsafe';
 export const marriottDestinationReadiness = ['not-evaluated', 'absent', 'shape-mismatch', 'hidden', 'context-rejected', 'visible-empty', 'visible', 'ambiguous'] as const;
 export interface MarriottPriceReadiness {
@@ -203,35 +67,6 @@ const responseStatus = (v: unknown) => v === null || Number.isInteger(v) && Numb
 const metadataKeys = (v: unknown, keys: string[]) => typeof v === 'object' && v !== null ? [...keys, ...['initialResponseStatus', 'documentRead'].filter(key => Object.hasOwn(v, key))] : keys;
 const readinessKeys = (v: unknown) => typeof v === 'object' && v !== null ? [...['destination', 'destinationHint', 'rateHint', 'wait', 'waitMs', 'passes'], ...['window'].filter(key => Object.hasOwn(v, key))] : ['destination', 'destinationHint', 'rateHint', 'wait', 'waitMs', 'passes'];
 const validDocumentRead = (v: Record<string, unknown>) => !Object.hasOwn(v, 'documentRead') || v.documentRead === 'replacement';
-export interface MarriottPublicPriceDiagnostic {
-    stage: typeof marriottPublicPriceStages[number];
-}
-export function validMarriottPublicPriceDiagnostic(v: unknown): v is MarriottPublicPriceDiagnostic {
-    return exactKeys(v, ['stage']) && marriottPublicPriceStages.includes(v.stage as any);
-}
-export interface MarriottPublicPriceResult {
-    kind: 'marriott-public-prices-v1' | 'marriott-public-prices-direct-v1';
-    source: 'marriott';
-    profile: string;
-    query: MarriottPublicQuery;
-    status: MarriottPublicPricePage['status'] | 'destination-ambiguous' | 'selection-unverified' | 'browser-required' | 'permission-required' | 'cancelled' | 'timeout' | 'network-error' | 'cleanup-failed';
-    resolvedDestination: string | null;
-    choices: string[];
-    page: MarriottPublicPricePage | null;
-    diagnostic: MarriottPublicPriceDiagnostic | null;
-    detailScope: { rates: boolean; roomPoints: boolean };
-    attempts: MarriottAttemptCoverage;
-    details: MarriottPropertyDetail[];
-}
-export interface MarriottPropertyDetail {
-    propertyCode: string;
-    rates?: MarriottRatesPart;
-    roomPoints?: MarriottRoomPointsPart;
-}
-export function validMarriottPublicPriceRequest(v: unknown): v is MarriottPublicPriceRequest {
-    const rates = typeof v === 'object' && v !== null && Object.hasOwn(v, 'rates'), roomPoints = typeof v === 'object' && v !== null && Object.hasOwn(v, 'roomPoints');
-    return exactKeys(v, ['source', 'profile', 'action', 'query', 'maxDistanceKm', 'name', 'brand', ...(rates ? ['rates'] : []), ...(roomPoints ? ['roomPoints'] : [])]) && (!rates || v.rates === true) && (!roomPoints || v.roomPoints === true && rates) && v.source === 'marriott' && ['search-public-prices-v1', 'search-public-prices-direct-v1'].includes(String(v.action)) && typeof v.profile === 'string' && /^[a-z0-9_-]{1,32}$/.test(v.profile) && exactKeys(v.query, ['destination', 'checkIn', 'checkOut', 'adults']) && safeMarriottText(v.query.destination, 120) && validMarriottPublicQuery(v.query as unknown as MarriottPublicQuery) && typeof v.maxDistanceKm === 'number' && Number.isFinite(v.maxDistanceKm) && v.maxDistanceKm > 0 && v.maxDistanceKm <= distanceScanPolicies.marriott.maxDistanceKm && (v.name === null || safeMarriottText(v.name, 120)) && (v.brand === null || safeMarriottText(v.brand, 120));
-}
 export function validMarriottPublicPricePage(v: unknown): v is MarriottPublicPricePage {
     if (!exactKeys(v, metadataKeys(v, ['status', 'destinationProof', 'ratesParsed', 'readiness', 'properties', 'failures', 'candidateCount', 'propertyCount', 'pagination', 'coverage', 'observedAt'])) || !validDocumentRead(v) || Object.hasOwn(v, 'initialResponseStatus') && !responseStatus(v.initialResponseStatus) || !['ready', 'query-unverified', 'pricing-unavailable', 'access-denied', 'challenge', 'rate-limited', 'site-changed'].includes(String(v.status)) || !Array.isArray(v.properties) || !Array.isArray(v.failures) || v.failures.length > marriottCardFailures.length || !Number.isSafeInteger(v.candidateCount) || Number(v.candidateCount) < 0 || !Number.isSafeInteger(v.propertyCount) || Number(v.propertyCount) < 0 || Number(v.propertyCount) > Number(v.candidateCount) || !Number.isSafeInteger(v.observedAt) || Number(v.observedAt) <= 0)
         return false;
@@ -271,80 +106,4 @@ export function validMarriottPublicPricePage(v: unknown): v is MarriottPublicPri
     const properties = v.properties as MarriottPublicProperty[];
     const statusMatchesCoverage = v.status === 'ready' || properties.length === 0 && (v.status !== 'pricing-unavailable' || coverage.catalog.stopReason === 'completed');
     return statusMatchesCoverage && properties.filter(h => h.amount !== null).length === coverage.catalogPrices.priced && properties.length === coverage.catalog.withinDistance && properties.length <= Number(v.propertyCount) && properties.every((h, i) => i === 0 || properties[i - 1]!.distanceKm <= h.distanceKm) && new Set(properties.map(h => h.propertyCode)).size === properties.length && new TextEncoder().encode(JSON.stringify(v)).length <= marriottPublicPriceLimit;
-}
-export function emptyMarriottPublicPrices(req: MarriottPublicPriceRequest, status: MarriottPublicPriceResult['status']): MarriottPublicPriceResult { return { kind: req.action === 'search-public-prices-direct-v1' ? 'marriott-public-prices-direct-v1' : 'marriott-public-prices-v1', source: 'marriott', profile: req.profile, query: req.query, status, resolvedDestination: null, choices: [], page: null, diagnostic: null, detailScope: { rates: req.rates === true, roomPoints: req.roomPoints === true }, attempts:{attempted:0,noVerifiedPrice:0,failed:0,stopReason:'completed'}, details: [] }; }
-export function marriottPublicPricesMatch(v: unknown, req: MarriottPublicPriceRequest): v is MarriottPublicPriceResult {
-    if (!validMarriottPublicPriceRequest(req) || !exactKeys(v, ['kind', 'source', 'profile', 'query', 'status', 'resolvedDestination', 'choices', 'page', 'diagnostic', 'detailScope', 'attempts', 'details']) || v.kind !== (req.action === 'search-public-prices-direct-v1' ? 'marriott-public-prices-direct-v1' : 'marriott-public-prices-v1') || v.source !== req.source || v.profile !== req.profile || JSON.stringify(v.query) !== JSON.stringify(req.query) || !exactKeys(v.detailScope, ['rates', 'roomPoints']) || v.detailScope.rates !== (req.rates === true) || v.detailScope.roomPoints !== (req.roomPoints === true) || !['ready', 'query-unverified', 'pricing-unavailable', 'access-denied', 'challenge', 'rate-limited', 'site-changed', 'destination-ambiguous', 'selection-unverified', 'browser-required', 'permission-required', 'cancelled', 'timeout', 'network-error', 'cleanup-failed'].includes(String(v.status)) || v.resolvedDestination !== null && !safeMarriottText(v.resolvedDestination, 160) || !Array.isArray(v.choices) || v.choices.length > 12 || v.choices.some(x => !safeMarriottText(x, 160)) || new Set(v.choices).size !== v.choices.length || v.page !== null && !validMarriottPublicPricePage(v.page) || !Array.isArray(v.details))
-        return false;
-    const selectedCount=v.page?.coverage.catalog.withinDistance??0,attempts=v.attempts as MarriottAttemptCoverage;
-    if(!validAttemptCoverage(attempts,selectedCount,distanceScanPolicies.marriott))return false;
-    if(!req.rates&&attempts.stopReason!==(selectedCount?'not-requested':'completed'))return false;
-    if (v.diagnostic !== null && !validMarriottPublicPriceDiagnostic(v.diagnostic) || v.status === 'ready' && v.diagnostic !== null)
-        return false;
-    if (req.action === 'search-public-prices-v1' && v.diagnostic !== null && ['direct-navigation', 'direct-settle'].includes((v.diagnostic as MarriottPublicPriceDiagnostic).stage))
-        return false;
-    if (req.action !== 'search-public-prices-direct-v1' && v.page?.documentRead !== undefined)
-        return false;
-    if (v.status === 'destination-ambiguous' && v.choices.length === 0)
-        return false;
-    if (req.action === 'search-public-prices-direct-v1' && (v.resolvedDestination !== null || v.choices.length !== 0 || ['destination-ambiguous', 'selection-unverified'].includes(String(v.status))))
-        return false;
-    if (v.status === 'ready' && ((req.action === 'search-public-prices-v1' && v.resolvedDestination === null) || v.page === null || v.page.status !== 'ready'))
-        return false;
-    if (v.page !== null && v.page.status !== v.status || v.status !== 'destination-ambiguous' && v.choices.length !== 0)
-        return false;
-    const selected = v.page?.properties ?? [], propertyByCode = new Map(selected.map((property: MarriottPublicProperty) => [property.propertyCode, property])), codes = new Set(propertyByCode.keys());
-    if (v.details.length !== selected.length || new Set(v.details.map((d: MarriottPropertyDetail) => d.propertyCode)).size !== v.details.length || v.details.some((d: MarriottPropertyDetail) => !exactKeys(d, ['propertyCode', ...(req.rates ? ['rates'] : []), ...(req.roomPoints ? ['roomPoints'] : [])]) || !codes.has(d.propertyCode)))
-        return false;
-    for (const detail of v.details as MarriottPropertyDetail[]) {
-      if (req.rates && !validMarriottRatesPart(detail.rates)) return false;
-      if (req.rates) {
-        const property = propertyByCode.get(detail.propertyCode)!, reason = detail.rates!.reason;
-        if (property.amount === null ? !['cash-not-ready', 'catalog-price-missing'].includes(reason) : reason === 'catalog-price-missing')
-            return false;
-      }
-      for (const roomRead of [detail.rates?.room, ...detail.rates?.rooms ?? []])
-        if (roomRead && (!v.page || roomRead.observedAt < v.page.observedAt || roomRead.observedAt > v.page.observedAt + marriottRoomObservedWindowMs)) return false;
-      if (req.roomPoints) {
-        // Room points run only after ready cash and only on a room page the cash step reached.
-        const part = detail.roomPoints, ratesPart = detail.rates as MarriottRatesPart;
-        if (!validMarriottRoomPointsPart(part))
-            return false;
-        // A distance-selected property can remain deliberately unattempted when the
-        // finite search budget expires. Both requested detail scopes must preserve
-        // that state explicitly instead of pretending either reader ran.
-        if (ratesPart.reason === 'cash-not-ready') {
-            if (part.reason !== 'cash-not-ready')
-                return false;
-            continue;
-        }
-        if (ratesPart.reason === 'result-budget') {
-            if (part.reason !== 'result-budget')
-                return false;
-            continue;
-        }
-        // A room page landing in the site's points mode reads points first (connector-rooms.ts): its reward
-        // cards stand even when the cash step after them did not reach a room page.
-        const reached = marriottRoomPageReasons.includes(ratesPart.reason as never);
-        if (v.status === 'ready' && (reached ? part.reason === 'rates-not-reached' : part.reason !== 'rates-not-reached' && !part.room))
-            return false;
-        const page = v.page as MarriottPublicPricePage | null;
-        const cashNames = new Set([ratesPart.room, ...ratesPart.rooms ?? []].flatMap(room => room?.name ? [roomNameKey(room.name)] : []));
-        for (const room of [part.room, ...part.rooms ?? []]) {
-            if (!room) continue;
-            if (!page || room.observedAt < page.observedAt || room.observedAt > page.observedAt + marriottRoomObservedWindowMs)
-                return false;
-            // `cash-room` is a room type the cash cards read; `other-room` is none of them.
-            if ((room.match === 'cash-room') !== cashNames.has(roomNameKey(room.name)))
-                return false;
-        }
-      }
-    }
-    const attemptedDetails = req.rates ? (v.details as MarriottPropertyDetail[]).filter(detail => detail.rates?.reason !== 'cash-not-ready').length : 0;
-    if (attemptedDetails !== attempts.attempted)
-        return false;
-    const resultBudgetFailures = req.rates ? (v.details as MarriottPropertyDetail[]).filter(detail => detail.rates?.reason === 'result-budget').length : 0;
-    if (resultBudgetFailures !== attempts.failed || attempts.noVerifiedPrice!==attemptedDetails-resultBudgetFailures)
-        return false;
-    return new TextEncoder().encode(JSON.stringify(v)).length <= marriottPublicPriceLimit;
 }

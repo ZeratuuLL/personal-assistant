@@ -1,5 +1,5 @@
 // N10a end to end: the real CLI process, the real composed 1.0 worker runtime (R-compose
-// fixture) and synthetic Chrome pages. One search per provider plus `auth check`. The CLI
+// fixture) and synthetic Chrome pages. Points or a search per provider, each signing in itself. The CLI
 // runs with a temporary HOME (state root, sealed-worker manifest); nothing real is touched.
 import {isolatedHome} from '../../browser-extension/test/fixtures/legacy-install/isolated-home.js';
 import assert from 'node:assert/strict';
@@ -100,39 +100,24 @@ function cli(args: string[]): Promise<{code: number | null; stdout: string; stde
         child.on('close', code => resolve({code, stdout, stderr}));
     });
 }
-const searchArgs = (source: string, profile: string, destination: string, extra: string[] = []) => ['search', '--source', source, '--profile', profile, '--destination', destination, '--check-in', '2026-11-23', '--check-out', source === 'ihg' ? '2026-11-25' : '2026-11-26', '--adults', '2', '--payments', 'cash', '--json', ...extra];
 
-for (const [source, profile] of [['hilton', 'personal'], ['ihg', 'personal'], ['marriott', 'personal']] as const)
-    test(`${source}: auth check runs end to end through the CLI and the composed worker`, async () => {
-        const result = await cli(['auth', 'check', '--source', source, '--profile', profile]);
-        assert.equal(result.code, 0, result.stderr);
-        assert.match(result.stdout, new RegExp(`${source === 'ihg' ? 'IHG' : source === 'hilton' ? 'Hilton' : 'Marriott'} profile ${profile}: session verified`));
-    });
-test('hilton: a search runs end to end through the CLI and the composed worker', async () => {
-    const result = await cli(searchArgs('hilton', 'personal', 'Miami, FL, United States'));
+test('hilton: points runs end to end through the CLI and the composed worker', async () => {
+    const result = await cli(['points', '--source', 'hilton', '--profile', 'personal', '--json']);
     assert.equal(result.code, 0, result.stderr);
-    const found = JSON.parse(result.stdout);
-    assert.equal(found.accountContext, 'session-verified'); assert.ok(found.hotels.length >= 1); assert.ok(found.hotels[0].offers.length >= 1);
+    assert.deepEqual(JSON.parse(result.stdout).sections[0].parts[0].result, {program: 'Hilton Honors', balance: '1,000 points'});
 });
-test('ihg: a search runs end to end through the CLI and the composed worker', async () => {
-    const result = await cli(searchArgs('ihg', 'personal', 'Miami'));
+test('ihg: points runs end to end through the CLI and the composed worker', async () => {
+    const result = await cli(['points', '--source', 'ihg', '--profile', 'personal', '--json']);
     assert.equal(result.code, 0, result.stderr);
-    const found = JSON.parse(result.stdout);
-    assert.equal(found.accountContext, 'session-verified'); assert.ok(found.hotels.length >= 1); assert.ok(found.hotels[0].offers.length >= 1);
+    assert.equal(JSON.parse(result.stdout).sections[0].parts[0].result.balance, '1,000 points');
 });
 test('marriott: a search runs end to end through the CLI and the composed worker', async () => {
-    const result = await cli(searchArgs('marriott', 'personal', 'Miami, FL, USA'));
+    const result = await cli(['search', '--source', 'marriott', '--profile', 'personal', '--destination', 'Miami, FL, USA', '--check-in', '2026-11-23', '--check-out', '2026-11-26', '--adults', '2', '--payments', 'cash', '--json']);
     assert.equal(result.code, 0, result.stderr);
     const found = JSON.parse(result.stdout);
-    assert.equal(found.accountContext, 'session-verified'); assert.equal(found.hotels[0].name, jw.name);
+    assert.equal(found.sections[0].parts[0].result.hotels[0].name, jw.name);
 });
 
-test('compare runs end to end through the CLI and the composed worker for two providers', async () => {
-    const result = await cli(['compare', '--source', 'hilton', '--source', 'marriott', '--profile', 'personal', '--destination', 'Miami, FL, USA', '--check-in', '2026-11-23', '--check-out', '2026-11-26', '--adults', '2', '--payments', 'cash', '--json']);
-    assert.equal(result.code, 0, result.stderr);
-    const found = JSON.parse(result.stdout);
-    assert.deepEqual(found.outcomes.map((outcome: {query: {source: string}; status: string}) => [outcome.query.source, outcome.status]), [['hilton', 'success'], ['marriott', 'success']]);
-});
 test('one browser setup serves every provider profile of the same name through the CLI, without routes', async () => {
     const settings = path.join(profilesRoot, 'hotels', 'personal', '.hotel-browser-bridge', 'hotel.json');
     fs.rmSync(settings);
@@ -147,6 +132,6 @@ test('one browser setup serves every provider profile of the same name through t
     }
     for (const source of ['hilton', 'ihg', 'marriott'])
         assert.deepEqual(fs.readdirSync(path.join(profilesRoot, source, 'personal')).filter(name => /route|bridge/.test(name)), [], source);
-    const check = await cli(['auth', 'check', '--source', 'ihg', '--profile', 'personal']);
-    assert.equal(check.code, 0, check.stderr);
+    const points = await cli(['points', '--source', 'ihg', '--profile', 'personal']);
+    assert.equal(points.code, 0, points.stderr);
 });

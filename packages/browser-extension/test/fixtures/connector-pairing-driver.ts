@@ -91,7 +91,7 @@ await runHotelPairingMode();`});
                     const send = ws.send.bind(ws);
                     (ws as unknown as {send(data: string): void}).send = data => { wire.push(data); send(data); };
                     return ws as unknown as PageSocket;
-                }, topLevel: true, status: () => {}});
+                }, topLevel: true, status: () => {}, close: () => {}});
         },
         verifyHandshake: async (discovery, signal) => {
             assertUnlocked();

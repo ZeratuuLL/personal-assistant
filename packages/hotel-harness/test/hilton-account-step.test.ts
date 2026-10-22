@@ -1,15 +1,16 @@
 // B1: Hilton account failures keep a validated, value-free step through the ordinary account
-// and search entrypoints. Labels never change a proof, a call or an error code.
+// and layered entrypoints (`points` stands for every layered read: one operation, proof, work, proof). Labels never change a proof, a call or an error code.
 import assert from 'node:assert/strict';
 import test, {type TestContext} from 'node:test';
 import {errorCodes, methods} from '../../browser-extension/src/hotel/connector/contract.js';
 import {hotelAccountStages} from '../../browser-extension/src/hotel/protocol.js';
 import {ConnectorError} from '../src/connector/client.js';
 import {HotelError} from '../src/errors.js';
-import {hiltonAccount, hiltonMethods} from '../src/providers/hilton/account.js';
+import {hiltonMethods} from '../src/providers/hilton/layers.js';
+import {hiltonSignIn} from './fixtures/sign-in.js';
 import {HiltonAccountDriver} from '../src/providers/hilton/connector-account.js';
-import {verifyAccount} from '../src/providers/connector-run.js';
-import {searchHilton} from '../src/providers/hilton/adapter.js';
+import {runSignIn} from './fixtures/sign-in.js';
+import {hiltonLayers} from '../src/providers/hilton/layers.js';
 import {HiltonAccountTrace, hiltonAccountErrorDisplay, hiltonAccountPhases, hiltonDocumentClasses, labelHiltonAccountError} from '../src/providers/hilton/account-errors.js';
 import {clock, hiltonEntry, hiltonQuery, pendingHome} from './fixtures/account-diagnostics.js';
 import {shortPages} from './fixtures/page-guard.js';
@@ -66,7 +67,7 @@ test('labelling keeps foreign steps, relabels driver steps and connector codes, 
     assert.equal(trace.stage, undefined);
     (trace as unknown as {phase: string}).phase = 'initial-expired\n-canary';
     assert.equal(trace.step('timeout'), undefined);
-    assert.equal((labelHiltonAccountError(new HotelError('LOGIN_TIMEOUT'), trace) as HotelError).step, undefined);
+    assert.equal((labelHiltonAccountError(new HotelError('HOTEL_SEARCH_TIMEOUT'), trace) as HotelError).step, undefined);
     // A throwing trace leaves the error unchanged.
     const broken = Object.assign(new HiltonAccountTrace(), {step: () => { throw new Error('TRACE_CANARY'); }});
     const kept = new HotelError('SESSION_UNKNOWN');
@@ -80,7 +81,7 @@ const expireEach = (t: TestContext) => { const c = clock(t); return Object.assig
 test('account check: a pending proof that reaches its page end is a page timeout: no human layer, password or marker change', async t => {
     const h = await hiltonEntry(t, {...pendingHome}, expireEach(t));
     const before = await h.attempt(), notices: string[] = [];
-    const error = await hiltonAccount.connect('transport', 'check', {sessions: h.f.sessions, onHumanLogin: message => notices.push(message), connector: h.connector}).then(() => undefined, caught => caught as HotelError);
+    const error = await hiltonSignIn('transport', {sessions: h.f.sessions, onHumanLogin: message => notices.push(message), connector: h.connector}).then(() => undefined, caught => caught as HotelError);
     assert.equal(error?.code, 'HOTEL_PAGE_TIMEOUT');
     assert.equal(error!.step, 'page-initial-proof-usable-timeout');
     assert.deepEqual(pageStepLines(error!.step), ['Page: initial-proof', 'Page phase: usable']);
@@ -93,7 +94,7 @@ test('account check: a pending proof that reaches its page end is a page timeout
 test('search: an initial proof that reaches its page end never escalates', async t => {
     const h = await hiltonEntry(t, {...pendingHome}, expireEach(t));
     const before = await h.attempt();
-    await assert.rejects(searchHilton(hiltonQuery, {refresh: true, connector: h.connector}), (error: unknown) => error instanceof HotelError && error.code === 'HOTEL_PAGE_TIMEOUT' && error.step === 'page-initial-proof-usable-timeout');
+    await assert.rejects(hiltonLayers.points({profile: hiltonQuery.profile}, {connector: h.connector}), (error: unknown) => error instanceof HotelError && error.code === 'HOTEL_PAGE_TIMEOUT' && error.step === 'page-initial-proof-usable-timeout');
     assert.equal(h.pages.calls.filter(call => call.method === 'human.wait').length, 0);
     assert.equal(h.pages.catalogRequests.length + h.pages.requests.length, 0);
     assert.equal(h.client.stats.admissions, 1, 'a page timeout is no escalation');
@@ -106,11 +107,12 @@ test('a final proof that reaches its page end is labelled final and never initia
     let homes = 0, skip: ((method: string) => void) | undefined;
     const c = clock(t);
     const h = await hiltonEntry(t, scenario, (method, params) => {
-        if (method === 'tab.create' && params.route === 'hilton.home' && ++homes === 2) { Object.assign(scenario, pendingHome); skip = name => { if (name === 'tab.state') c.skip(25000); }; }
+        // Homes: the initial proof, the points page, then the final proof.
+        if (method === 'tab.create' && params.route === 'hilton.home' && ++homes === 3) { Object.assign(scenario, pendingHome); skip = name => { if (name === 'tab.state') c.skip(25000); }; }
         skip?.(method);
     });
-    await assert.rejects(searchHilton(hiltonQuery, {refresh: true, connector: h.connector}), (error: unknown) => error instanceof HotelError && error.code === 'HOTEL_PAGE_TIMEOUT' && error.step === 'page-final-proof-usable-timeout');
-    assert.ok(h.pages.requests.length > 0, 'the work ran between the proofs');
+    await assert.rejects(hiltonLayers.points({profile: hiltonQuery.profile}, {connector: h.connector}), (error: unknown) => error instanceof HotelError && error.code === 'HOTEL_PAGE_TIMEOUT' && error.step === 'page-final-proof-usable-timeout');
+    assert.ok(h.pages.calls.some(call => call.method === 'dom.read'), 'the work ran between the proofs');
     assert.equal(h.client.stats.admissions, 1); assert.equal(h.sent.calls.invoked, 0);
     assert.equal(h.pages.calls.some(call => call.method === 'human.wait'), false);
 });
@@ -122,7 +124,7 @@ test('the fresh proof after a human sign-in is its own post-human page step', as
     const h = await hiltonEntry(t, scenario, method => { if (skip && method === 'tab.state') c.skip(25000); });
     let shown = 0;
     h.pages.onHuman = async () => { shown++; Object.assign(scenario, pendingHome); skip = true; };
-    const error = await hiltonAccount.connect('transport', 'login', {sessions: h.f.sessions, onHumanLogin: () => undefined, connector: h.connector}).then(() => undefined, caught => caught as HotelError);
+    const error = await hiltonSignIn('transport', {sessions: h.f.sessions, onHumanLogin: () => undefined, connector: h.connector}).then(() => undefined, caught => caught as HotelError);
     assert.equal(shown, 1);
     assert.equal(h.sent.calls.invoked, 1, 'the one saved attempt found no enrolled credential');
     assert.equal(error?.code, 'HOTEL_PAGE_TIMEOUT');
@@ -133,18 +135,18 @@ test('a timeout keeps the method in flight; a cancellation keeps its code', asyn
     // A readiness wait that times out with time left is only pending; an effect's timeout is terminal.
     const failing = (code: 'timeout' | 'cancelled', at = code === 'timeout' ? 'tab.create' : 'tab.wait') => async (method: string) => { if (method === at) throw new ConnectorError(code); };
     const account = await hiltonEntry(t, {}, failing('timeout'));
-    const error = await hiltonAccount.connect('transport', 'check', {sessions: account.f.sessions, connector: account.connector}).then(() => undefined, caught => caught as HotelError);
-    assert.equal(error?.code, 'LOGIN_TIMEOUT');
+    const error = await hiltonSignIn('transport', {sessions: account.f.sessions, connector: account.connector}).then(() => undefined, caught => caught as HotelError);
+    assert.equal(error?.code, 'HOTEL_SEARCH_TIMEOUT');
     assert.match(error!.step!, /^hilton-account-initial-tab-create-at-tab-create-code-timeout$/);
     const search = await hiltonEntry(t, {}, failing('timeout'));
-    await assert.rejects(searchHilton(hiltonQuery, {refresh: true, connector: search.connector}), (caught: unknown) => caught instanceof HotelError && caught.code === 'HOTEL_SEARCH_TIMEOUT' && /^hilton-account-initial-tab-create-at-tab-create-code-timeout/.test(caught.step!));
+    await assert.rejects(hiltonLayers.points({profile: hiltonQuery.profile}, {connector: search.connector}), (caught: unknown) => caught instanceof HotelError && caught.code === 'HOTEL_SEARCH_TIMEOUT' && /^hilton-account-initial-tab-create-at-tab-create-code-timeout/.test(caught.step!));
     const cancelled = await hiltonEntry(t, {}, failing('cancelled'));
-    await assert.rejects(searchHilton(hiltonQuery, {refresh: true, connector: cancelled.connector}), (caught: unknown) => caught instanceof HotelError && caught.code === 'LOGIN_CANCELLED' && /^hilton-account-initial-tab-ready-at-tab-wait-code-cancelled/.test(caught.step!));
+    await assert.rejects(hiltonLayers.points({profile: hiltonQuery.profile}, {connector: cancelled.connector}), (caught: unknown) => caught instanceof HotelError && caught.code === 'LOGIN_CANCELLED' && /^hilton-account-initial-tab-ready-at-tab-wait-code-cancelled/.test(caught.step!));
 });
 
 test('a terminal driver step keeps its stage and gains the proof phase', async t => {
     const h = await hiltonEntry(t, {native: true, onGuest: () => ({data: {guest: {guestId: '999999999999', hhonors: {hhonorsNumber: '876543219876'}}}})});
-    const error = await searchHilton(hiltonQuery, {refresh: true, connector: h.connector}).then(() => undefined, caught => caught as HotelError);
+    const error = await hiltonLayers.points({profile: hiltonQuery.profile}, {connector: h.connector}).then(() => undefined, caught => caught as HotelError);
     assert.equal(error?.code, 'SITE_CHANGED');
     assert.equal(error!.step, 'hilton-account-initial-native-read-stage-native-response-invalid-document-complete-polls-1');
 });
@@ -155,8 +157,8 @@ test('labels change no call, no result and no error code, and a throwing trace c
     const run = async (scenario: Scenario, action: 'check' | 'search') => {
         const expire = scenario === pendingHome ? expireEach(t) : undefined;
         const h = await hiltonEntry(t, {...scenario}, expire);
-        const outcome = action === 'check' ? await hiltonAccount.connect('transport', 'check', {sessions: h.f.sessions, connector: h.connector}).then(value => value, (error: HotelError) => error.code)
-            : await searchHilton(hiltonQuery, {refresh: true, connector: h.connector}).then(value => value.hotels.length, (error: HotelError) => error.code);
+        const outcome = action === 'check' ? await hiltonSignIn('transport', {sessions: h.f.sessions, connector: h.connector}).then(() => 'verified', (error: HotelError) => error.code)
+            : await hiltonLayers.points({profile: hiltonQuery.profile}, {connector: h.connector}).then(value => value.balance, (error: HotelError) => error.code);
         expire?.reset();
         return {outcome, calls: sequence(h.pages.calls), invoked: h.sent.calls.invoked, markers: await h.attempt()};
     };
@@ -170,7 +172,7 @@ test('labels change no call, no result and no error code, and a throwing trace c
         assert.deepEqual(broken, normal[index], JSON.stringify(cases[index]));
         assert.equal(broken.invoked, 0);
     }
-    assert.deepEqual(normal.map(value => value.outcome), ['Hilton profile transport: session verified; owned tabs closed.', 1, 'HOTEL_PAGE_TIMEOUT', 'HOTEL_PAGE_TIMEOUT']);
+    assert.deepEqual(normal.map(value => value.outcome), ['verified', '1,000 points', 'HOTEL_PAGE_TIMEOUT', 'HOTEL_PAGE_TIMEOUT']);
 });
 
 test('a pending proof that polls past the 64-capture budget releases each inspection and ends at its page end', async t => {
@@ -188,7 +190,7 @@ test('a pending proof that polls past the 64-capture budget releases each inspec
         peak = Math.max(peak, h.pages.budget.captures.size);
         return result;
     }) as typeof h.pages.call;
-    const error = await verifyAccount({source: 'hilton', profile: 'transport', action: 'check', methods: hiltonMethods, signal: new AbortController().signal, seams: h.connector,
+    const error = await runSignIn({source: 'hilton', profile: 'transport', methods: hiltonMethods, signal: new AbortController().signal, seams: h.connector,
         driver: () => driver = new HiltonAccountDriver({pause: async ms => { c.skip(ms); }})}).then(() => undefined, caught => labelHiltonAccountError(caught, driver?.trace) as HotelError);
     assert.equal(error?.code, 'HOTEL_PAGE_TIMEOUT');
     assert.equal(error!.step, 'page-initial-proof-usable-timeout');
@@ -206,7 +208,7 @@ test('both entrypoints require private.release: an older connector is update-req
     for (const entry of ['check', 'search'] as const) {
         const h = await hiltonEntry(t, {});
         await h.f.writeDiscovery({...h.f.discovery, connector: {...h.f.discovery.connector, capabilities: h.f.discovery.connector.capabilities.filter(c => c !== methods['private.release'].capability)}});
-        const run = entry === 'check' ? hiltonAccount.connect('transport', 'check', {sessions: h.f.sessions, connector: h.connector}) : searchHilton(hiltonQuery, {refresh: true, connector: h.connector});
+        const run = entry === 'check' ? hiltonSignIn('transport', {sessions: h.f.sessions, connector: h.connector}) : hiltonLayers.points({profile: hiltonQuery.profile}, {connector: h.connector});
         const error = await run.then(() => undefined, caught => caught);
         assert.ok(error instanceof HotelError || error instanceof ConnectorError, String(error));
         assert.match(String((error as {code?: string}).code), /UPDATE_REQUIRED|update-required/, entry);

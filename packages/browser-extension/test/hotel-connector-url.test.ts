@@ -267,3 +267,10 @@ test('4a public reply validation and DOM text cannot launder private URL materia
     // A same-route in-place rewrite rebases the binding; the snapshot still carries no URL material.
     assert.doesNotMatch(JSON.stringify(await f.execute('document.snapshot',{document,authority:'marriott.catalog',selectors:['.property-card']})), /sensitiveurlcanary|opaque|https?:/);
 });
+
+test('Hilton dated search: its own stay keys and the keys its in-place rewrite adds are allowed; others stay refused', () => {
+    const href = 'https://www.hilton.com/en/search/?query=Miami%2C+FL&arrivalDate=2026-11-23&departureDate=2026-11-26&flexibleDates=false&numRooms=1&numAdults=2&numChildren=0';
+    assert.equal(routeAllowed('hilton.search', href), true);
+    assert.equal(routeAllowed('hilton.search', href + '&placeId=ChIJEcHIDqKw2YgRZU-t3XHylv8&room1ChildAges=&room1AdultAges=&specialRateTokens=&sortBy=DISTANCE'), true);
+    for (const bad of [href + '&ctyhocn=MIAHH', href + '&numAdults=3', href.replace('/en/search/', '/en/book/')]) assert.equal(routeAllowed('hilton.search', bad), false);
+});

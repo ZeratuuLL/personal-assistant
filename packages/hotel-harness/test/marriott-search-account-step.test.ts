@@ -6,13 +6,12 @@ import test, {type TestContext} from 'node:test';
 import {HotelError} from '../src/errors.js';
 import {shortPages} from './fixtures/page-guard.js';
 import {MarriottAccountTrace, marriottErrorDisplay} from '../src/providers/marriott/errors.js';
-import {searchMarriott} from '../src/providers/marriott/search.js';
-import type {HotelQuery} from '../src/types.js';
+import {marriottLayers} from '../src/providers/marriott/layers.js';
 import {countingCredentials, noGate} from './fixtures/account-diagnostics.js';
 import {directHref, expandable, fastTiming, marriottEngineFixture, paginate, pointsForm, resultsPage, roomsPage, type Hotel, type Page, type RoomCard, type Router} from './fixtures/marriott-connector.js';
 import {observedRoomRows} from './marriott-room-rows.fixture.js';
 
-const query: HotelQuery = {source: 'marriott', profile: 'personal', destination: 'Miami, FL, USA', checkIn: '2026-11-23', checkOut: '2026-11-26', occupancy: [{adults: 2, childAges: []}], currency: 'USD', payments: ['cash']};
+const query = {profile: 'personal', query: {destination: 'Miami, FL, USA', checkIn: '2026-11-23', checkOut: '2026-11-26', adults: 2, currency: 'USD', payments: ['cash' as const]}, payments: ['cash' as const]};
 const jw: Hotel = {name: 'JW Marriott Miami', code: 'MIAJW', amount: 401, miles: 1.5};
 const roomsHref = 'https://www.marriott.com/reservation/rateListMenu.mi?propertyCode=MIAJW&fromDate=11/23/2026&toDate=11/26/2026&roomCount=1&numAdultsPerRoom=2';
 const split = (rows: readonly string[]): RoomCard => {
@@ -30,7 +29,7 @@ async function search(t: TestContext, options: {router?: Router; timing?: typeof
     const f = await marriottEngineFixture(t, options.router ?? site);
     options.configure?.(f);
     const sent = countingCredentials(), notices: string[] = [];
-    const outcome = await searchMarriott(query, {onHumanLogin: message => notices.push(message), connector: {assertWorker: noGate, sessions: f.sessions, connect: f.siteConnect, credentials: sent.credentials, marriottTiming: options.timing ?? fastTiming}})
+    const outcome = await marriottLayers.search!(query, {onHumanLogin: message => notices.push(message), connector: {assertWorker: noGate, sessions: f.sessions, connect: f.siteConnect, credentials: sent.credentials, marriottTiming: options.timing ?? fastTiming}})
         .then(result => ({result, error: undefined}), (error: unknown) => ({result: undefined, error: error as HotelError}));
     return {...outcome, f, sent, notices};
 }

@@ -14,10 +14,10 @@ export { mapError as hotelBrowserError };
 const connectorCodes:Record<string,HotelError['code']>={'update-required':'HOTEL_BROWSER_UPDATE_REQUIRED','pairing-required':'HOTEL_BROWSER_UPDATE_REQUIRED','pin-mismatch':'HOTEL_BROWSER_UPDATE_REQUIRED','admission-timeout':'HOTEL_BROWSER_CONNECTION_REQUIRED','permission-required':'HOTEL_BROWSER_PERMISSION_REQUIRED','cancelled':'LOGIN_CANCELLED','network-error':'NETWORK_ERROR','rate-limited':'ACCESS_DENIED','access-denied':'ACCESS_DENIED','cleanup-unconfirmed':'HOTEL_CLEANUP_FAILED','retained-resource-unresolved':'HOTEL_CLEANUP_FAILED'};
 /** Connector failures keep their fixed codes; everything else maps as before. A failure that crossed a
  * recorded local connector boundary also carries its closed step beside the error (B5-2). */
-export function mapConnectorError(error:unknown,kind:'search'|'account'):HotelError {
+export function mapConnectorError(error:unknown):HotelError {
  if(error instanceof ConnectorError){
   const step=boundaryStep(error,error.code);
-  if(error.code==='timeout')return attachConnectorStep(new HotelError(kind==='search'?'HOTEL_SEARCH_TIMEOUT':'LOGIN_TIMEOUT'),step);
+  if(error.code==='timeout')return attachConnectorStep(new HotelError('HOTEL_SEARCH_TIMEOUT'),step);
   // Connected but not admitted is not a connection problem (diagnostics.ts phase labels).
   if(error.code==='admission-timeout'&&step==='connector-admission-admission-timeout')return attachConnectorStep(new HotelError('HOTEL_BROWSER_ADMISSION_TIMEOUT',error.code),step);
   const code=connectorCodes[error.code];
@@ -54,7 +54,7 @@ export async function hotelConnectorSetup(profile:string,options:{sessions?:Sess
   try{release=(await readConnectorDiscovery(root)).discovery.connector.release;}
   catch{return {installed:false,text:`Hotels connector installation required. Run:\n  ${installerCommand('upgrade',sessions.root,profile)}\n${installerHelp}`};}
   bridgeState.writeHotelBridgeSettings(sessions.root,profile);
-  return {installed:true,release,text:`Hotels connector ${release} is installed for profile ${profile}; Hilton, IHG and Marriott profile ${profile} use it. Settings recorded; nothing was installed or changed. Then run: npm run hotel -- auth check --source SOURCE --profile ${profile}`};
+  return {installed:true,release,text:`Hotels connector ${release} is installed for profile ${profile}; Hilton, IHG and Marriott profile ${profile} use it. Settings recorded; nothing was installed or changed.`};
  });}catch(error){throw mapError(error);}
 }
 

@@ -1,7 +1,7 @@
 # Local Hotels operation framework
 
-Audience: developers implementing the Hotels 1.0 CLI nodes. These modules are
-integration surfaces. The public commands (`search`, `compare`, `auth attach|setup|check|login`)
+Audience: developers implementing the Hotels CLI nodes. These modules are
+integration surfaces. The public commands (`search`, `open`, `rooms`, `points`), each signing in by itself,
 run through them via `H/src/providers/connector-run.ts`; `auth reauthorize` and
 `browser activate` are gone. No module here installs, repairs, activates or replaces the
 connector: that is `npm run hotel-connector`.
@@ -61,7 +61,7 @@ and flushes it before dispatch. The record is never cleared, refunded or extende
 not by success, cache hits, `--refresh`, setup or enrollment. Unknown or changed
 context is never credential eligibility; it sets the saved veto and, once completed, enters the
 human layer directly. Every
-live command, including `auth login`, uses the same bounded human fallback after an
+live command uses the same bounded human fallback after an
 unavailable or failed saved branch, and only a fresh proof after it decides. Cancellation, deadline,
 ownership and cleanup failures stay terminal. Account-resource cleanup must succeed
 before original work and before publishing. Retrieval and final-proof errors cannot
@@ -166,24 +166,10 @@ adopted tab failed to navigate, clears the stale reference after acquisition and
 writes the new one on authenticated settlement. The connector remains authoritative
 across process restarts.
 
-The connector refunds a command's bytes when it settles (only a fixed replay record stays) and
-keeps no raw offers body after projection, so a whole IHG catalog fits one operation. An IHG
-search rotates its operation only for a hotel whose own offers read reported `buffer-exhausted`
-(retried once there).
-Offers reads are sequential, each received capture is released before the next, and the harness
-sends the minimal offers request and asks for the protocol maximum, 4 MiB, for its body. Offer eligibility (availability, plan resolution, Reward Nights as
-points) is decided by `providers/ihg/connector-offers.ts`; the connector only hides the totals
-of confidential-amount rate plans.
-At each operation boundary the driver explicitly closes the lent owned results tab, clears its
-saved anchor only after that close confirms, and `connector-run.ts` requires ordinary confirmed
-operation cleanup before opening the next operation. The replacement creates one fresh tab
-directly at the registered results URL and re-acquires its document read-only; destination,
-redirect and catalog requests do not repeat. A second `buffer-exhausted` records only that hotel
-failed and rotates the possibly poisoned operation before a later hotel. A release or operation
-cleanup failure opens no receiver and remains a cleanup failure.
+The connector refunds a command's bytes when it settles (only a fixed replay record stays).
 `HotelRecoveryPolicy.follow` makes the final proof run in the last operation, on its tab. After a
-search has lent the tab, successful final settlement closes it instead of retaining it again;
-account-only flows retain their anchor as before.
+search has lent the tab, successful final settlement closes it instead of retaining it again.
+Every command lends it, so no command retains a new anchor; one retained earlier is adopted, then closed.
 
 Integration points:
 
@@ -204,10 +190,10 @@ Integration points:
   provider results; throw fixed errors for malformed, denied or transport failures.
   Release captures at their last consumer. Implement owned `humanTab` and confirmed
   `settle`.
-- **Commands:** `connector-run.ts` routes search/compare and `auth check|setup|attach|login`
-  through the same three-layer policy. Supply all
-  required methods up front so incompatibility fails before browser admission. The
-  Hilton historical cache is read only inside authenticated work and retains its original capture time.
+- **Commands:** `connector-run.ts` routes `search`/`open`/`rooms`/`points` through the same
+  three-layer policy; there is no separate sign-in command. Supply all
+  required methods up front so incompatibility fails before browser admission. A saved
+  result (`layers/cache.ts`) answers without any operation.
 
 Run the synthetic policy, locking, deadline, page-step and receipt tests with:
 

@@ -138,7 +138,7 @@ test('debug makes credential/private/account contexts shape-only while public ne
     const canary = 'NeverPrivatePayloadCanary', publicCanary = 'VisibleNetworkPayloadCanary';
     const cases: [Method, Record<string, unknown>][] = [
         ['credentials.submit', {}], ['human.wait', {}], ['private.prove', {}], ['operation.state', {}],
-        ['tab.create', {route: 'marriott.login'}], ['tab.create', {route: 'hilton.home'}],
+        ['tab.create', {route: 'marriott.login'}], ['tab.create', {route: 'hilton.home'}], ['tab.create', {route: 'ihg.home'}],
         ['fetch.read', {endpoint: 'marriott.identity'}], ['fetch.read', {endpoint: 'marriott.session'}], ['fetch.read', {endpoint: 'hilton.guest'}],
         ['sdk.read', {operation: 'hilton.session'}], ['sdk.read', {operation: 'ihg.account'}],
         ['document.extract', {authority: 'provider.login', selectors: ['.body']}],
@@ -369,4 +369,44 @@ test('a buffer-exhausted refusal logs its value-free budget stage and KiB counts
     // A budget field on another code, or an incomplete budget, is not a diagnostic.
     assert.equal(new ConnectorError('document-changed', {budgetStage: 'reply'}).diagnostic, undefined);
     assert.equal(new ConnectorError('buffer-exhausted', {budgetStage: 'reply'}).diagnostic, undefined);
+});
+
+// Live 2026-10-21: Marriott's account page opened through the any-page channel (route null) logged
+// its signed-in header text on a later dom.read. Its href classifies the document as private.
+test('a route-null account page is classified by its href: later dom.read rows on it are value-free', async t => {
+    const f = fixture(t);
+    const accountHref = 'https://www.marriott.com/loyalty/myAccount/default.mi', publicHref = 'https://www.marriott.com/en-us/hotels/miajw-jw-marriott-miami/overview/';
+    let href = accountHref;
+    const client = debugClient(clientWith(method => method === 'tab.state' ? {tab, document, route: null, href, ready: 'complete'}
+        : {document, rows: [{text: 'Marriott Bonvoy Trips Canaryname 12,345 Points'}], total: 1, visitedNodes: 10, complete: true, limit: null}), 'marriott');
+    await call(client, 'tab.state', {tab});
+    await call(client, 'dom.read', {document, selector: 'header', fields: ['text']});
+    assert.doesNotMatch(f.text(), /Canaryname|12,345/);
+    // The same tab on a public hotel page reads in full again.
+    href = publicHref;
+    await call(client, 'tab.state', {tab});
+    await call(client, 'dom.read', {document, selector: 'main', fields: ['text']});
+    assert.match(f.text(), /Canaryname/);
+});
+
+// Live 2026-10-21: the room-step sample's `[class*="point" i]` read matched the header's hidden member
+// panel (div.mp__member-points-section, span.mp__member-points) and logged the member's balance.
+test('Marriott room-step samples never read the member panel or its member-points elements', async t => {
+    const f = fixture(t);
+    const {JSDOM} = await import('jsdom');
+    const {roomStepSample} = await import('../src/providers/marriott/connector-room-modes.js');
+    const page = new JSDOM(`<header><button>Account</button></header><div id="member-panel-dialog" role="dialog" hidden><h3>Hello Canaryname</h3><button>Sign Out</button><div class="mp__member-points-section"><span class="mp__member-points">54,321 Points</span></div></div>
+        <div class="mp__member-points-section"><span class="mp__member-points">76,543 Points</span><label>Canarylabel</label></div>
+        <main><input name="useRewardsPoints" type="checkbox"><label>Use Points/Awards</label><div data-testid="RateCardV2"><div class="price">45,000 Points / Night</div></div><span class="points">90,000 Points / Stay</span></main>`).window.document;
+    const client = debugClient(clientWith((method, params) => {
+        const {selector, limit} = params as {selector: string; limit: number};
+        const rows = [...page.querySelectorAll(selector)].slice(0, limit).map(el => ({tag: el.tagName.toLowerCase(), text: el.textContent ?? '', attributes: [...el.attributes].map(a => ({name: a.name, value: a.value}))}));
+        return method === 'dom.read' ? {document, rows, total: rows.length, visitedNodes: 10, complete: true, limit: null} : {};
+    }), 'marriott');
+    await roomStepSample({call: (method: Method, params: unknown) => call(client, method, params)} as never, document as never, 'mode-points-checkbox', new Set());
+    finishDebug({});
+    assert.doesNotMatch(f.text(), /54,321|76,543|Canaryname|Canarylabel|Sign Out/);
+    // The sample itself still reads the room page's own points figures and controls.
+    assert.match(f.text(), /90,000 Points \/ Stay/);
+    assert.match(f.text(), /Use Points\/Awards/);
 });

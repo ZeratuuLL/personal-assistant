@@ -7,15 +7,13 @@ import {HotelRecoveryPolicy, InitialRecovery} from '../src/connector/recovery.js
 import {HotelError} from '../src/errors.js';
 import {IhgAccountDriver, ihgAccountMethods} from '../src/providers/ihg/connector-account.js';
 import {IhgAnchorStore, ihgAnchorReferenceName} from '../src/providers/ihg/connector-anchor.js';
-import {ihgSearchMethods, searchIhgConnector} from '../src/providers/ihg/connector-search.js';
-import type {HotelQuery} from '../src/types.js';
+import {ihgMethods} from '../src/providers/ihg/layers.js';
 import {localFixture} from './fixtures/connector-operation.js';
 import {IhgFixtureOperation, type Scenario} from './fixtures/ihg-connector.js';
 import type {TestContext} from 'node:test';
 
 // The driver under the real LocalHotelOperation and HotelRecoveryPolicy over fixture pages.
 
-const query: HotelQuery = {source: 'ihg', profile: 'personal', destination: 'Miami', checkIn: '2026-11-23', checkOut: '2026-11-25', occupancy: [{adults: 2, childAges: []}], currency: 'USD', payments: ['cash']};
 const quick = {pause: async () => {}};
 async function harness(t: TestContext, scenario: Scenario, options: {purpose?: 'search' | 'authentication'; pages?: IhgFixtureOperation} = {}) {
     const f = await localFixture(t, 'ihg');
@@ -31,11 +29,12 @@ async function harness(t: TestContext, scenario: Scenario, options: {purpose?: '
             async close() {},
         } as any;
     };
-    const open = (purpose = options.purpose ?? 'search', methods: readonly string[] = [...ihgAccountMethods, ...ihgSearchMethods]) => (pages.beginOperation(), f.open({purpose, requiredMethods: methods as never, capabilities: ['hotels.ihg-offers-4m.v1'], connect}));
+    const open = (purpose = options.purpose ?? 'search', methods: readonly string[] = ihgMethods) => (pages.beginOperation(), f.open({purpose, requiredMethods: methods as never, connect}));
     const anchors = () => new IhgAnchorStore(f.directory);
     return {f, pages, open, anchors, reference: path.join(f.directory, ihgAnchorReferenceName)};
 }
-const search = (op: Awaited<ReturnType<Awaited<ReturnType<typeof harness>>['open']>>, driver: IhgAccountDriver) => new HotelRecoveryPolicy(op, driver, undefined).run(work => searchIhgConnector(work as any, query, {}, quick));
+/** Work between the two proofs (the anchor lifecycle does not depend on what it reads). */
+const search = (op: Awaited<ReturnType<Awaited<ReturnType<typeof harness>>['open']>>, driver: IhgAccountDriver) => new HotelRecoveryPolicy(op, driver, undefined).run(async () => ({accountContext: 'session-verified', tab: true}));
 
 test('a search proves the signed-in session, runs the engine once and proves again before returning', async t => {
     const {pages, open, anchors, reference} = await harness(t, {});
@@ -43,10 +42,10 @@ test('a search proves the signed-in session, runs the engine once and proves aga
     try {
         const result = await search(op, new IhgAccountDriver({...quick, anchors: anchors()}));
         assert.equal(result.accountContext, 'session-verified');
-        assert.equal(result.hotels[0]!.code, 'MIABC');
-        assert.deepEqual(pages.calls.filter(c => c.method === 'tab.create').map(c => c.params.route), ['ihg.home', 'ihg.public-root'], 'proof tab, then the search tab; the final proof reuses the proof tab');
+        assert.ok(result.tab);
+        assert.deepEqual(pages.calls.filter(c => c.method === 'tab.create').map(c => c.params.route), ['ihg.home'], 'one proof tab; the final proof reuses it');
         assert.equal(pages.calls.filter(c => c.method === 'tab.retain').length, 2, 'the session anchor is retained after each proof');
-        assert.equal(pages.closed.length, 1, 'only the search tab is closed');
+        assert.equal(pages.closed.length, 0, 'the proved tab is retained as the anchor');
         assert.equal(fs.statSync(reference).mode & 0o777, 0o600);
     } finally { await op.close(); }
 });
@@ -150,7 +149,7 @@ test('a lapsed site session is restored once through the native Sign In control'
     const op = await open();
     try {
         const result = await search(op, new IhgAccountDriver({...quick, anchors: anchors()}));
-        assert.equal(result.hotels.length, 1);
+        assert.ok(result.tab);
         assert.equal(pages.log.clicks, 1);
     } finally { await op.close(); }
 });
@@ -159,7 +158,7 @@ test('an SDK identity beside a visible Sign In is restored by the one public cli
     const op = await open();
     try {
         const result = await search(op, new IhgAccountDriver({...quick, anchors: anchors()}));
-        assert.equal(result.hotels.length, 1); assert.equal(pages.log.clicks, 1);
+        assert.ok(result.tab); assert.equal(pages.log.clicks, 1);
     } finally { await op.close(); }
 });
 test('a signed-out search without credentials never presents a human tab', async t => {
@@ -171,7 +170,7 @@ test('a signed-out search without credentials never presents a human tab', async
         assert.equal(pages.calls.some(c => c.method === 'human.wait'), false);
     } finally { await op.close(); }
 });
-test('an explicit login opens Sign In, waits for the human and proves the fresh page', async t => {
+test('a human sign-in opens Sign In, waits for the human and proves the fresh page', async t => {
     const {pages, open, anchors} = await harness(t, {account: 'signed-out'}, {purpose: 'authentication'});
     pages.onHuman = async () => { pages.signInNow(); };
     const op = await open();
@@ -183,9 +182,9 @@ test('an explicit login opens Sign In, waits for the human and proves the fresh 
         assert.equal(pages.calls.filter(c => c.method === 'tab.create').length, 1, 'one owned tab throughout');
     } finally { await op.close(); }
 });
-test('review cea6f21 [P1]: an IHG challenge in explicit login enters the bounded human sign-in, never a saved attempt', async t => {
+test('review cea6f21 [P1]: an IHG challenge in a command enters the bounded human sign-in, never a saved attempt', async t => {
     const {f, pages} = await harness(t, {account: 'challenge'}, {purpose: 'authentication'});
-    const {ihgAccount} = await import('../src/providers/ihg/account.js');
+    const {ihgSignIn} = await import('./fixtures/sign-in.js');
     let notices = 0, sent = 0;
     // The human completes the verification and signs in; only the fresh proof after it decides.
     pages.onHuman = async () => { (pages.scenario as {account?: string}).account = 'signed-in'; pages.signInNow(); };
@@ -195,7 +194,7 @@ test('review cea6f21 [P1]: an IHG challenge in explicit login enters the bounded
             call: async (_: unknown, method: any, params: any, options: any) => pages.call(method, params, options),
             async cancel() { return {cancelled: true, effects: 'none', cleanup: 'complete'}; }, async finish() { return {closed: true, cleanup: 'complete'}; }, async close() {}} as any;
     };
-    await ihgAccount.connect('personal', 'login', {sessions: f.sessions, onHumanLogin: () => notices++, connector: {connect, assertWorker: () => {}, credentials: async () => { sent++; throw Error('unexpected saved attempt'); }}});
+    await ihgSignIn('personal', {sessions: f.sessions, onHumanLogin: () => notices++, connector: {connect, assertWorker: () => {}, credentials: async () => { sent++; throw Error('unexpected saved attempt'); }}});
     assert.equal(pages.humanShown, 1); assert.equal(notices, 1); assert.equal(sent, 0);
 });
 test('refusals stay terminal while a shared challenge requests exclusive recovery', async t => {

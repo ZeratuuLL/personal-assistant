@@ -9,11 +9,9 @@ import {ConnectorError} from '../src/connector/client.js';
 import {HotelError} from '../src/errors.js';
 import {hotelConnectorSetup} from '../src/browser-connection.js';
 import {authAttemptState} from '../../hotel-state/src/auth-attempt.js';
-import {hiltonAccount} from '../src/providers/hilton/account.js';
-import {searchHilton} from '../src/providers/hilton/adapter.js';
-import {marriottAccount} from '../src/providers/marriott/account.js';
+import {hiltonSignIn, marriottSignIn} from './fixtures/sign-in.js';
+import {hiltonLayers} from '../src/providers/hilton/layers.js';
 import {runWork} from '../src/providers/connector-run.js';
-import type {HotelQuery} from '../src/types.js';
 import {hotelConnectionFixture} from './fixtures/host.js';
 import {localFixture} from './fixtures/connector-operation.js';
 import {FixtureOperation} from './fixtures/hilton-connector.js';
@@ -74,8 +72,8 @@ test('ordinary commands never install, pair or repair: a missing discovery fails
     const before = tree(f.root);
     let connected = 0;
     const connector = {assertWorker: noGate, sessions: f.sessions, connect: async () => { connected++; throw new Error('must not connect'); }};
-    await assert.rejects(hiltonAccount.connect('transport', 'check', {connector}), codeOf('HOTEL_BROWSER_UPDATE_REQUIRED'));
-    await assert.rejects(marriottAccount.connect('personal', 'check', {connector}), (error: unknown) => error instanceof HotelError);
+    await assert.rejects(hiltonSignIn('transport', {connector}), codeOf('HOTEL_BROWSER_UPDATE_REQUIRED'));
+    await assert.rejects(marriottSignIn('personal', {connector}), (error: unknown) => error instanceof HotelError);
     assert.equal(connected, 0);
     // Provider profiles are created on use; the installation and its connection are unchanged.
     assert.deepEqual(tree(f.root).filter(entry => !/^\/sessions\/(?:hilton|ihg|marriott)(?:\/|$)/.test(entry)), before);
@@ -86,19 +84,18 @@ test('a valid session needs no sealed worker; only the saved-credential branch c
     const home = process.env.HOME, isolated = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'hotel-gate-home-')));
     process.env.HOME = isolated;
     try {
-        const {verifyAccount} = await import('../src/providers/connector-run.js');
-        const run = {source: 'hilton', profile: 'transport', action: 'check', methods: ['human.wait'], driver: f.driver, seams: {sessions: f.sessions, connect: f.connect}} as const;
-        await verifyAccount(run);
+        const {runSignIn} = await import('./fixtures/sign-in.js');
+        const run = {source: 'hilton', profile: 'transport', methods: ['human.wait'], driver: f.driver, seams: {sessions: f.sessions, connect: f.connect}} as const;
+        await runSignIn(run);
         f.hooks.proof = async () => ({status: 'signed-out'});
-        await assert.rejects(verifyAccount(run), codeOf('SIGNED_OUT'));
+        await assert.rejects(runSignIn(run), codeOf('SIGNED_OUT'));
         assert.equal(authAttemptState.readAuthAttempt(f.directory, 'hilton', 'transport'), undefined, 'nothing reserved');
         assert.equal(f.events.filter(event => event === 'human.wait').length, 1, 'pre-reservation unavailability enters the human layer');
     } finally { process.env.HOME = home; fs.rmSync(isolated, {recursive: true, force: true}); }
 });
-test('search and check need no account binding: a signed-in session runs them', async t => {
+test('a command needs no account binding: a signed-in session runs it', async t => {
     const f = await localFixture(t, 'hilton');
-    for (const action of ['search', 'check'] as const)
-        assert.equal(await runWork({source: 'hilton', profile: 'transport', action, methods: ['human.wait'], driver: f.driver, seams: {assertWorker: noGate, sessions: f.sessions, connect: f.connect}}, async () => 'done'), 'done');
+    assert.equal(await runWork({source: 'hilton', profile: 'transport', methods: ['human.wait'], driver: f.driver, seams: {assertWorker: noGate, sessions: f.sessions, connect: f.connect}}, async () => 'done'), 'done');
     assert.equal(f.events.includes('consent.request'), false);
 });
 
@@ -110,7 +107,7 @@ test('a final-proof failure never recovers: no credentials are built and the ori
     let proofs = 0, work = 0;
     f.hooks.proof = async (operation, salt) => ++proofs === 1 ? f.authenticated(operation, salt) : {status: 'signed-out'};
     const s = spy();
-    await assert.rejects(runWork({source: 'hilton', profile: 'transport', action: 'search', methods: ['human.wait'], driver: f.driver, seams: {assertWorker: noGate, sessions: f.sessions, connect: f.connect, credentials: s.credentials}}, async () => ++work), codeOf('SIGNED_OUT'));
+    await assert.rejects(runWork({source: 'hilton', profile: 'transport', methods: ['human.wait'], driver: f.driver, seams: {assertWorker: noGate, sessions: f.sessions, connect: f.connect, credentials: s.credentials}}, async () => ++work), codeOf('SIGNED_OUT'));
     assert.equal(work, 1); assert.equal(s.calls.made, 0);
     assert.equal(f.events.includes('human-tab'), false); assert.equal(f.events.filter(event => event === 'admission').length, 1, 'one operation, no second attempt');
 });
@@ -119,7 +116,7 @@ test('a search whose first proof is signed out closes with confirmed cleanup and
     let proofs = 0, work = 0;
     f.hooks.proof = async (operation, salt) => ++proofs === 1 || proofs === 2 ? {status: 'signed-out'} : f.authenticated(operation, salt);
     const s = spy();
-    const result = await runWork({source: 'hilton', profile: 'transport', action: 'search', methods: ['human.wait'], driver: f.driver, onHumanLogin: () => assert.fail('no human notice'),
+    const result = await runWork({source: 'hilton', profile: 'transport', methods: ['human.wait'], driver: f.driver, onHumanLogin: () => assert.fail('no human notice'),
         seams: {assertWorker: noGate, sessions: f.sessions, connect: f.connect, credentials: s.credentials}}, async () => ++work);
     assert.equal(result, 1); assert.equal(work, 1); assert.equal(s.calls.invoked, 1);
     assert.equal(f.events.filter(event => event === 'admission').length, 2, 'search operation, then the exclusive authentication operation');
@@ -130,29 +127,19 @@ test('an unconfirmed cleanup of the shared search never reopens it', async t => 
     const f = await localFixture(t, 'hilton');
     f.hooks.proof = async () => ({status: 'signed-out'});
     f.hooks.event = async event => { if (event === 'cancel') throw new ConnectorError('cleanup-unconfirmed'); };
-    await assert.rejects(runWork({source: 'hilton', profile: 'transport', action: 'search', methods: ['human.wait'], driver: f.driver, seams: {assertWorker: noGate, sessions: f.sessions, connect: f.connect, credentials: spy().credentials}}, async () => assert.fail()), codeOf('HOTEL_CLEANUP_FAILED'));
+    await assert.rejects(runWork({source: 'hilton', profile: 'transport', methods: ['human.wait'], driver: f.driver, seams: {assertWorker: noGate, sessions: f.sessions, connect: f.connect, credentials: spy().credentials}}, async () => assert.fail()), codeOf('HOTEL_CLEANUP_FAILED'));
     assert.equal(f.events.filter(event => event === 'admission').length, 1);
 });
 test('a recent attempt does not block a new saved attempt; failed recovery falls through to the human layer', async t => {
     const f = await localFixture(t, 'hilton'); await f.suppress();
     f.hooks.proof = async () => ({status: 'signed-out'});
     const s = spy();
-    await assert.rejects(runWork({source: 'hilton', profile: 'transport', action: 'search', methods: ['human.wait'], driver: f.driver, seams: {assertWorker: noGate, sessions: f.sessions, connect: f.connect, credentials: s.credentials}}, async () => assert.fail()), codeOf('SIGNED_OUT'));
+    await assert.rejects(runWork({source: 'hilton', profile: 'transport', methods: ['human.wait'], driver: f.driver, seams: {assertWorker: noGate, sessions: f.sessions, connect: f.connect, credentials: s.credentials}}, async () => assert.fail()), codeOf('SIGNED_OUT'));
     assert.equal(s.calls.invoked, 1); assert.equal(f.events.filter(event => event === 'human.wait').length, 1);
 });
-test('auth login may make one saved attempt inside the interval; no human step when it signs in', async t => {
-    const f = await localFixture(t, 'hilton'); await f.suppress();
-    let proofs = 0;
-    f.hooks.proof = async (operation, salt) => ++proofs === 1 ? {status: 'signed-out'} : f.authenticated(operation, salt);
-    const s = spy(), {verifyAccount} = await import('../src/providers/connector-run.js');
-    await verifyAccount({source: 'hilton', profile: 'transport', action: 'login', methods: ['human.wait'], driver: f.driver, onHumanLogin: () => assert.fail('no human notice'), seams: {assertWorker: noGate, sessions: f.sessions, connect: f.connect, credentials: s.credentials}});
-    assert.equal(s.calls.invoked, 1); assert.equal(f.events.includes('human.wait'), false);
-});
+// ---- Hilton layered reads (the 1.0 15-minute cache is retired) ---------------------------------
 
-// ---- the Hilton 15-minute cache -----------------------------------------------------------------
-
-const query: HotelQuery = {source: 'hilton', profile: 'transport', destination: 'Miami, FL, United States', checkIn: '2026-11-23', checkOut: '2026-11-26', occupancy: [{adults: 1, childAges: []}], currency: 'USD', payments: ['cash']};
-test('the profile cache serves only after current-session authentication; refresh goes live', async t => {
+test('a Hilton layered read authenticates in its own operation every time; points are never cached', async t => {
     const f = await localFixture(t, 'hilton');
     const pages = new FixtureOperation({});
     t.after(() => pages.close());
@@ -164,40 +151,12 @@ test('the profile cache serves only after current-session authentication; refres
             async cancel() { return {cancelled: true, effects: 'none', cleanup: 'complete'}; }, async finish() { return {closed: true, cleanup: 'complete'}; }, async close() {}} as any;
     };
     const connector = {assertWorker: noGate, sessions: f.sessions, connect};
-    const live = await searchHilton(query, {connector});
-    assert.equal(live.cached, false); assert.equal(admissions, 1);
-    const again = await searchHilton(query, {connector});
-    assert.equal(again.cached, true); assert.equal(admissions, 2, 'the repeat authenticated before reading the cache');
-    assert.equal(again.accountProvenance.method, 'profile-historical-capture');
-    // The attempt record is evidence only; a hit never changes it.
+    assert.equal((await hiltonLayers.points!({profile: 'transport'}, {connector})).balance, '1,000 points'); assert.equal(admissions, 1);
+    // The attempt record is evidence only; an authenticated read never changes it.
     await f.suppress();
     const attempt = authAttemptState.readAuthAttempt(f.directory, 'hilton', 'transport');
-    assert.equal((await searchHilton(query, {connector})).cached, true); assert.equal(admissions, 3);
+    assert.equal((await hiltonLayers.points!({profile: 'transport'}, {connector})).balance, '1,000 points'); assert.equal(admissions, 2);
     assert.deepEqual(authAttemptState.readAuthAttempt(f.directory, 'hilton', 'transport'), attempt);
-    const refreshed = await searchHilton(query, {connector, refresh: true});
-    assert.equal(refreshed.cached, false); assert.equal(admissions, 4);
-});
-test('a changed request never reuses another request\'s cache entry', async t => {
-    const f = await localFixture(t, 'hilton');
-    const all: FixtureOperation[] = [];
-    let pages = new FixtureOperation({});
-    t.after(() => { for (const p of all) p.close(); });
-    let admissions = 0;
-    const connect = async (options: {hello: {clientId: string}}) => {
-        const reference = {owner: {clientId: options.hello.clientId, operationId: randomHex(), epoch: randomHex()}, resumeProof: 'f'.repeat(64), deadline: 0};
-        return {async open(params: {durationMs?: number}) { admissions++; pages = new FixtureOperation({}); all.push(pages); reference.deadline = Date.now() + (params.durationMs ?? 60000); return reference; },
-            call: async (_reference: unknown, method: any, params: any, options: any) => pages.call(method, params, options),
-            async cancel() { return {cancelled: true, effects: 'none', cleanup: 'complete'}; }, async finish() { return {closed: true, cleanup: 'complete'}; }, async close() {}} as any;
-    };
-    const connector = {assertWorker: noGate, sessions: f.sessions, connect};
-    await searchHilton(query, {connector}); assert.equal(admissions, 1);
-    assert.equal((await searchHilton(query, {connector})).cached, true); assert.equal(admissions, 2);
-    for (const [label, change] of [['destination', {destination: 'Miami, FL, USA'}], ['dates', {checkOut: '2026-11-27'}], ['payments', {payments: ['cash', 'points']}]] as const) {
-        const seen: number = admissions;
-        assert.equal((await searchHilton({...query, ...change} as HotelQuery, {connector})).cached, false, label); assert.equal(admissions, seen + 1, label);
-    }
-    const distant: number = admissions;
-    assert.equal((await searchHilton(query, {connector, maxDistanceKm: 20})).cached, false, 'distance'); assert.equal(admissions, distant + 1);
 });
 
 // Review cea6f21 [P2]: the escalation keeps the original absolute deadline; once confirmed cleanup
@@ -209,7 +168,7 @@ test('a search never reopens once the shared operation cleanup exhausts the orig
     t.mock.method(Date, 'now', () => real() + offset);
     f.hooks.proof = async (operation, salt) => ++proofs === 1 ? {status: 'signed-out'} : f.authenticated(operation, salt);
     f.hooks.event = async event => { if (event === 'cancel') offset += bounds.operationDefaultMs + 1000; };
-    await assert.rejects(runWork({source: 'hilton', profile: 'transport', action: 'search', methods: ['human.wait'], driver: () => f.driver, seams: {assertWorker: noGate, sessions: f.sessions, connect: f.connect, credentials: spy().credentials}}, async () => ++work), codeOf('HOTEL_SEARCH_TIMEOUT'));
+    await assert.rejects(runWork({source: 'hilton', profile: 'transport', methods: ['human.wait'], driver: () => f.driver, seams: {assertWorker: noGate, sessions: f.sessions, connect: f.connect, credentials: spy().credentials}}, async () => ++work), codeOf('HOTEL_SEARCH_TIMEOUT'));
     assert.equal(f.events.filter(event => event === 'admission').length, 1); assert.equal(work, 0);
 });
 test('the reopened authentication operation inherits the remaining original budget, not a fresh one', async t => {
@@ -217,6 +176,6 @@ test('the reopened authentication operation inherits the remaining original budg
     let proofs = 0;
     f.hooks.proof = async (operation, salt) => ++proofs === 1 ? {status: 'signed-out'} : f.authenticated(operation, salt);
     f.hooks.event = async (event, params) => { if (event === 'admission') durations.push((params as {durationMs: number}).durationMs); };
-    await runWork({source: 'hilton', profile: 'transport', action: 'search', methods: ['human.wait'], driver: () => f.driver, seams: {assertWorker: noGate, sessions: f.sessions, connect: f.connect, credentials: spy().credentials}}, async () => 1);
+    await runWork({source: 'hilton', profile: 'transport', methods: ['human.wait'], driver: () => f.driver, seams: {assertWorker: noGate, sessions: f.sessions, connect: f.connect, credentials: spy().credentials}}, async () => 1);
     assert.equal(durations.length, 2); assert.ok(durations[1]! <= durations[0]!, JSON.stringify(durations));
 });

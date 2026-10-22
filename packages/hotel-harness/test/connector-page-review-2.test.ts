@@ -13,10 +13,10 @@ import {ConnectorError, randomHex} from '../../browser-extension/src/hotel/conne
 import {PageGuard, withPage, type PageCallTarget} from '../src/connector/page-budget.js';
 import {InvocationAuth, type CredentialRecovery} from '../src/connector/recovery.js';
 import {HotelError} from '../src/errors.js';
-import {verifyAccount} from '../src/providers/connector-run.js';
+import {runSignIn} from './fixtures/sign-in.js';
 import {IhgAccountDriver} from '../src/providers/ihg/connector-account.js';
 import type {IhgAnchorStore} from '../src/providers/ihg/connector-anchor.js';
-import {marriottMethods} from '../src/providers/marriott/account.js';
+import {marriottMethods} from '../src/providers/marriott/layers.js';
 import {MarriottAccountDriver} from '../src/providers/marriott/connector-account.js';
 import {fastTiming, marriottEngineFixture} from './fixtures/marriott-connector.js';
 import {salt} from './fixtures/hilton-connector.js';
@@ -41,7 +41,7 @@ function dispatches() {
     return {seen, credentials};
 }
 const marriottCheck = (f: Awaited<ReturnType<typeof marriottEngineFixture>>, invocation: InvocationAuth) =>
-    verifyAccount({source: 'marriott', profile: 'personal', action: 'check', methods: marriottMethods, driver: () => new MarriottAccountDriver({...fastTiming, accountGapMs: 5}), invocation, onHumanLogin: () => {}, onSubmission: () => undefined,
+    runSignIn({source: 'marriott', profile: 'personal', methods: marriottMethods, driver: () => new MarriottAccountDriver({...fastTiming, accountGapMs: 5}), invocation, onHumanLogin: () => {}, onSubmission: () => undefined,
         seams: {sessions: f.sessions, assertWorker: () => undefined, connect: f.siteConnect, marriottTiming: fastTiming, credentials: (async () => dispatches().credentials) as never}}).then(() => 'verified', (error: unknown) => (error as HotelError).code);
 
 test('finding 1: IHG counts an authenticated candidate too: losing its final continuity vetoes, and the later clean negative pair cannot clear it', async t => {

@@ -145,7 +145,7 @@ export class IhgFixtureOperation implements IhgAccountOperation {
             const render = () => {
                 const signedIn = this.signedIn;
                 document.body.innerHTML = mode === 'refusal' ? '<h1>Access Denied</h1>' : mode === 'challenge' ? '<h1>Verify you are human</h1>' :
-                    '<header class="site-header">' + (signedIn ? '<a class="logIn-link logOut login-signout">Sign Out</a>' : '<a class="logIn-link login-signin" role="button">Sign In</a>') + '</header>' + (mode === 'password-visible' ? '<input type="password">' : '');
+                    '<header class="site-header">' + (signedIn ? '<a class="logIn-link logOut login-signout">Sign Out</a><span class="member">Member · 1,000 pts</span>' : '<a class="logIn-link login-signin" role="button">Sign In</a>') + '</header>' + (mode === 'password-visible' ? '<input type="password">' : '');
                 const anchor = document.querySelector('a.login-signin');
                 anchor?.addEventListener('click', () => { this.log.clicks++; if (s.signInNavigates) this.navigateAfterClick = true; s.onSignIn?.({signIn: () => { this.signedIn = true; render(); }}); });
             };

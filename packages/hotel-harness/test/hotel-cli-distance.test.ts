@@ -7,7 +7,7 @@ import test from 'node:test';
 import {fileURLToPath} from 'node:url';
 
 const cli=fileURLToPath(new URL('../src/cli.ts',import.meta.url));
-const base=['search','--profile','synthetic','--destination','Synthetic City','--check-in','2099-11-23','--check-out','2099-11-26'];
+const base=['search','--profile','synthetic','--destination','Synthetic City','--check-in','2099-11-23','--check-out','2099-11-26','--adults','2'];
 
 test('CLI rejects incomplete, malformed and unsupported distance criteria before saved account or browser work',t=>{
  const home=fs.mkdtempSync(path.join(os.tmpdir(),'hotel-distance-cli-'));t.after(()=>fs.rmSync(home,{recursive:true,force:true}));

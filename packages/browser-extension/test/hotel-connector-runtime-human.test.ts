@@ -33,7 +33,7 @@ test('the start route must match the intent: a tab not on its sign-in route is r
     const tabId = [...f.tabs.keys()][0]!;
     await f.api.tabs.update(tabId, {url: 'https://www.ihg.com/rewardsclub/us/en/sign-in/'});
     await assert.rejects(f.lifecycle.humanWait(owner, {tab: created.tab, purpose: 'sign-in'}, within()), {code: 'unauthorized-action'});
-    assert.notEqual(f.tabs.get(tabId)!.active, true);
+    assert.ok(!f.calls.some(c => c.name === 'focus'), 'never presented to the human');
 });
 
 test('Hilton: a reload of the login page keeps waiting; settling on the account page completes', async () => {

@@ -10,9 +10,9 @@ import test from 'node:test';
 import {pathRecords} from '../src/connector/path-records.js';
 import {InvocationAuth, type CredentialRecovery} from '../src/connector/recovery.js';
 import type {HotelError} from '../src/errors.js';
-import {verifyAccount} from '../src/providers/connector-run.js';
+import {runSignIn} from './fixtures/sign-in.js';
 import {IhgAccountDriver, ihgAccountMethods} from '../src/providers/ihg/connector-account.js';
-import {marriottMethods} from '../src/providers/marriott/account.js';
+import {marriottMethods} from '../src/providers/marriott/layers.js';
 import {MarriottAccountDriver} from '../src/providers/marriott/connector-account.js';
 import {ownedConnect} from './fixtures/account-diagnostics.js';
 import {localFixture} from './fixtures/connector-operation.js';
@@ -40,7 +40,7 @@ test('IHG (live round 2): a second signed-out read with a different reason (samp
     const credentials = async (_op: unknown, _directory: unknown, document: () => Promise<unknown>): Promise<CredentialRecovery> => ({
         invoke: async () => { invokes++; await document(); pages.signInNow(); return 'dispatched'; }, receipts: {consume: async () => 'submitted'} as never});
     const invocation = new InvocationAuth(), before = pathRecords().length;
-    await verifyAccount({source: 'ihg', profile: f.profile, action: 'check', methods: ihgAccountMethods, driver: () => new IhgAccountDriver({pause: async () => {}}), invocation, onHumanLogin: () => assert.fail('no human'), capabilities: ['hotels.ihg-offers-4m.v1'],
+    await runSignIn({source: 'ihg', profile: f.profile, methods: ihgAccountMethods, driver: () => new IhgAccountDriver({pause: async () => {}}), invocation, onHumanLogin: () => assert.fail('no human'), capabilities: ['hotels.ihg-offers-4m.v1'],
         seams: {sessions: f.sessions, assertWorker: () => undefined, connect: client.connect as never, credentials: credentials as never}});
     assert.ok(reads >= 3, 'the contradicted pair was followed by a clean one');
     const path = steps(before);
@@ -74,7 +74,7 @@ test('Marriott (live round 2): a sign-in page reloading before its second sample
             return 'dispatched';
         }, receipts: {consume: async () => 'submitted'} as never});
     const invocation = new InvocationAuth(), before = pathRecords().length;
-    const result = await verifyAccount({source: 'marriott', profile: 'personal', action: 'check', methods: marriottMethods, driver: () => new MarriottAccountDriver({...fastTiming, accountGapMs: 5}), invocation, onHumanLogin: () => assert.fail('no human'), onSubmission: () => undefined,
+    const result = await runSignIn({source: 'marriott', profile: 'personal', methods: marriottMethods, driver: () => new MarriottAccountDriver({...fastTiming, accountGapMs: 5}), invocation, onHumanLogin: () => assert.fail('no human'), onSubmission: () => undefined,
         seams: {sessions: f.sessions, assertWorker: () => undefined, connect: f.siteConnect, marriottTiming: fastTiming, credentials: credentials as never}}).then(() => 'verified', (error: unknown) => (error as HotelError).code);
     assert.equal(reloading, 1, 'the second sign-in sample met the reload');
     const path = steps(before);
