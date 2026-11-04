@@ -37,6 +37,17 @@ for precisely identified places without scraping or persistent caching.
 
 - Google Maps
 
+## Weather
+
+Get hourly weather, chance and amount of rain or snow, modeled air quality and
+current official alerts for one local day, 1940 to 15 days ahead.
+
+- Open-Meteo
+- National Weather Service
+- Visual Crossing
+
+See the [weather skill](../skills/weather/SKILL.md).
+
 ## Email
 
 Search, read, and summarize email conversations, find messages by date or sender,
