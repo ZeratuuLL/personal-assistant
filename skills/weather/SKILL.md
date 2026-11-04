@@ -85,6 +85,13 @@ the user what is missing when the section is `partial`. Facts that change the an
   them, and do not compare them with the `provider_daily_value` totals, which are the
   provider's own day figures and carry no guarantee of matching the hourly values; a
   gap between the two is not something to explain or attribute.
+- `semantics.wind_gust.meaning` and `semantics.uv_index.meaning` say what the gust
+  and UV values are. `maximum` and `mean` are the interval's peak gust and mean UV.
+  `provider_unspecified` means the provider does not say how the value aggregates
+  over the hour: give it as the provider's figure for that period, placed by its
+  `interval` or "around HH:MM", and do not call it the peak, the average or an
+  instantaneous reading. The value itself is present and usable; only its statistic
+  is unstated.
 - `precipitation` is a liquid-equivalent total; `snowfall` is new snow depth and is
   never the same thing; `snow_depth` (a point field) is snow on the ground.
 - `precipitation_probability` is null for a period that had already ended at
@@ -96,7 +103,14 @@ the user what is missing when the section is `partial`. Facts that change the an
   `observation` (station data). A past day is model or reanalysis data unless an
   entry says `observation`; do not call model data "recorded" or "observed".
 - `condition.label` is ready-made text; `condition.details` adds light, heavy,
-  showers, freezing and similar qualifiers.
+  showers, freezing and similar qualifiers. `category: unknown` with a `label` is a
+  real but unclassified report (a sky trend, squalls): use the label. When `label`
+  is null, check `field_availability.condition`: if it names that row's `time`, the
+  condition is unavailable for that hour like any other missing field, so say so
+  (`provider_code` is then null or a raw value the tool could not read or verify);
+  if it does not, the provider sent a code the tool does not classify, the row still
+  counts as complete, and the answer says the sky condition is unclassified for that
+  hour. Never derive weather from `provider_code` or from the other fields.
 
 **Air quality**: `us_aqi` is a whole number and `category` always matches it (an
 index of 51 is `moderate`, never `good`); the summary's maximum follows the same

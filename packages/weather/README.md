@@ -160,9 +160,12 @@ no point row falls at its end.
 
 - `ok` for weather or air quality: every expected row is present and every field the
   selected product supports for this date is non-null in every row and, for weather,
-  in every period. `partial`: the section is usable, but a row is missing or a
-  supported field has a `provider_horizon`, `provider_null`, `unit_mismatch` or
-  `invalid_value` hole. Weather also assesses period coverage on its own: with
+  in every period; `condition` counts by its code (a mapped or unlisted code is a
+  value, a null, unreadable or unverified one is a hole, see
+  [Conditions](#conditions)). `partial`: the section is usable, but a row is missing
+  or a supported field, `condition` included, has a `provider_horizon`,
+  `provider_null`, `unit_mismatch` or `invalid_value` hole. Weather also assesses
+  period coverage on its own: with
   documented interval bounds, fewer `within_day` periods than there are whole hours
   fully inside the day makes it `partial`, so a complete point series never hides a
   missing closing period; with undocumented bounds (the fallback), fewer in-day
@@ -223,14 +226,27 @@ no point row falls at its end.
   kept). A section whose entries differ in kind reports `mixed`; `provider_kind`
   keeps the provider's own label (null for Open-Meteo, `obs` or `fcst` for Visual
   Crossing).
-- `semantics` names the six `period_fields` and states what each accumulation
-  field means and over which interval. `precipitation` is a liquid-equivalent total
-  (rain plus melted snow); `snowfall` is new snow depth, never converted to or from
-  liquid; `rain` is liquid rain only (Open-Meteo rain plus showers; null with
-  `not_in_dataset` from the fallback); `wind_gust` is the interval's maximum;
-  `uv_index` its mean; `precipitation_probability` is the chance of measurable
-  precipitation in the interval. The interval is `preceding_hour` for Open-Meteo and
-  `provider_unspecified` for the fallback.
+- `semantics` names the six `period_fields` and states what each period field
+  means and over which interval, as the selected source itself documents it.
+  `precipitation` is a liquid-equivalent total (rain plus melted snow); `snowfall` is
+  new snow depth, never converted to or from liquid; `rain` is liquid rain only
+  (Open-Meteo rain plus showers; null with `not_in_dataset` from the fallback);
+  `precipitation_probability` is the chance of measurable precipitation in the
+  interval. `wind_gust.meaning` is `maximum` or `provider_unspecified` and
+  `uv_index.meaning` is `mean` or `provider_unspecified` (closed vocabularies): a
+  source declares a statistic only where its documentation establishes it.
+  Open-Meteo documents the preceding hour's gust maximum and UV mean, so it declares
+  `maximum` and `mean` with interval `preceding_hour`. Visual Crossing documents its
+  hourly `uvindex` as the exposure for that hour with no statistic and its
+  `windgust` as an instantaneous value whose hourly aggregation is not established,
+  so it declares `provider_unspecified` for both with interval
+  `provider_unspecified`. `provider_unspecified` says the aggregation is not
+  established, not that the value is never a maximum or a mean: the values are
+  reported as given, never averaged, rescaled, withheld or labelled instantaneous,
+  and the unknown aggregation is structural uncertainty with no hole and no
+  `partial` (a gust the provider omits in calm conditions is an ordinary
+  `provider_null`). A replacement backend declares only what its own contract
+  supports.
 - `hourly` rows are ordered by time, one per provider instant with
   `day.start <= time < day.end`, and carry only point-valued fields: `time` (local ISO
   8601 with offset), `time_unix` (integer UTC epoch seconds, negative before 1970),
@@ -250,13 +266,18 @@ no point row falls at its end.
   reference instant had passed), for every period of a past day, and for observed
   rows. How periods relate to rows and to the totals is in
   [Time, points and periods](#time-points-and-periods).
-- `condition`: `category` is one of `clear`, `partly_cloudy`, `overcast`, `fog`,
+- `condition` is an object-valued point field, never null, with the six keys
+  `category`, `details`, `label`, `scheme`, `provider_code`, `provider_description`.
+  `category` is one of `clear`, `partly_cloudy`, `overcast`, `fog`,
   `haze_smoke_dust`, `drizzle`, `rain`, `freezing_rain`, `rain_snow_mix`, `snow`,
   `hail`, `thunderstorm`, `unknown`; `details` adds secondary facts such as `light`,
   `heavy`, `showers`, `freezing`, `hail`; `label` is this tool's text for the code;
-  `scheme` (`wmo` or `visualcrossing_type`) and `provider_code` are the provider's raw
-  code, and `provider_description` is provider text (null for both current
-  providers). Unlisted codes map to `unknown` with the raw code kept and no label.
+  `scheme` (`wmo`, `visualcrossing_type`, or null when no scheme is verified) and
+  `provider_code` are the provider's raw code, and `provider_description` is
+  provider text (null for both current providers). How a code is validated, what
+  `unknown` means in each case (missing, unreadable, unverified, unlisted or
+  intentionally unknown) and how `field_availability` accounts for it are in
+  [Conditions](#conditions).
 - `summary`: `temperature_min` and `temperature_max` over the rows (null when every
   row is null); `precipitation_probability_max` over the `within_day` periods, or,
   with unknown bounds, over the periods whose `reference_time` falls inside the day
@@ -272,14 +293,19 @@ no point row falls at its end.
   true whenever the value is present, and no relation to the listed periods is
   claimed or guaranteed.
 - `field_availability` maps a field to its holes, keyed by point `time` for point
-  fields and by period `reference_time` for period fields (closing and boundary
-  periods included): `{"visibility": {"not_in_dataset": "all_rows"},
-  "precipitation_probability": {"not_applicable_past": ["2026-11-04T01:00:00-05:00",
-  "..."]}}`. Causes: `not_in_dataset` (the product has no such column),
-  `not_applicable_past`, `provider_horizon` (nulls after the model's last valid row on
-  a future day), `provider_null`, `unit_mismatch`, `invalid_value` (a provider value
-  that is a bool, a string or not a finite number, or a value with no finite
-  representation after conversion and rounding in the requested units).
+  fields (`condition` included) and by period `reference_time` for period fields
+  (closing and boundary periods included): `{"visibility": {"not_in_dataset":
+  "all_rows"}, "precipitation_probability": {"not_applicable_past":
+  ["2026-11-04T01:00:00-05:00", "..."]}}`. Causes: `not_in_dataset` (the returned
+  dataset has no such column: it is omitted, or present with unit `undefined` and
+  every value null; this describes the response, not the provider's capability),
+  `not_applicable_past`, `provider_horizon` (nulls after the model's last valid row
+  on a future day), `provider_null`, `unit_mismatch` (a column whose unit label is
+  not the one the field requires; every cell under it, null or not, is unverified
+  and never `provider_null`), `invalid_value` (a provider value that is a bool, a
+  string or not a finite number, a value with no finite representation after
+  conversion and rounding in the requested units, or a condition code that cannot
+  be read, see [Conditions](#conditions)).
 
 ### Air-quality section
 
@@ -417,6 +443,53 @@ can still be selected and no other section is affected.
   `precipitation_probability_max` then covers the periods whose reference instant
   lies inside the day, under those unknown-bound semantics.
 
+### Conditions
+
+`condition` is derived once per point from the provider's code column: Open-Meteo's
+`weather_code` (`scheme: wmo`, the 29 WMO codes its documentation lists) and Visual
+Crossing's `conditions` requested as type IDs (`scheme: visualcrossing_type`, its 43
+IDs). A Visual Crossing value may list several IDs: `provider_code` keeps the full
+comma-separated string, the category is the highest by precedence thunderstorm >
+hail > freezing_rain > rain_snow_mix > snow > rain > drizzle > fog > haze_smoke_dust >
+overcast > partly_cloudy > clear > unknown, and every ID's details are merged, so
+"Thunderstorm, Hail" and WMO 96/99 both become `thunderstorm` with `hail` in
+`details`. Intake validates each cell instead of trusting it, and the result is
+accounted like any other point field: a hole is keyed by the point's exact `time`
+with the existing causes, holes make the section `partial` through the existing
+rule, and a usable primary stays selected (weather exit 0, air quality and alerts
+unaffected) even when every condition is missing. Nothing raises for a provider
+value. The mapping adds no code-range limit of its own: the only bounds on a code are
+the transport's existing body cap and its JSON parser's nesting and integer-digit
+limits, none of which is relaxed, so an integer of any size that parser admits is
+looked up and kept as its decimal text.
+
+| Input | Result | Hole |
+| --- | --- | --- |
+| Open-Meteo column present, unit label `wmo code`, finite integral code in the table | mapped: `category`, `details`, `label`, `scheme: wmo`, decimal `provider_code` | none |
+| Open-Meteo column omitted, or present with unit `undefined` and every value null | `unknown`, `scheme` null, `provider_code` null in every row | structural `condition: {not_in_dataset: all_rows}`; the day can still be `ok`. This extends the convention established for numeric columns; it describes the returned dataset, not the provider's capability, and neither pattern has been observed live for the condition column |
+| Open-Meteo column present under a missing label or any label other than `wmo code` (checked after the structural case and before each cell) | `unknown`, `scheme` null, `label` null, `details` empty, raw value kept as `provider_code` when the cell has one, else null | `unit_mismatch` at every point, null cells included (a null cell here is unverified, not `provider_null`) |
+| Open-Meteo null under `wmo code` | `unknown`, `scheme: wmo`, `provider_code` null | `provider_null`, or `provider_horizon` in a future day's tail past the model's last valid row |
+| Open-Meteo bool, string, non-integral or non-finite number under `wmo code` | `unknown`, `scheme: wmo`, `provider_code` is the value's text, no derived label | `invalid_value`. Validation is type-aware: integers are taken as the parser admitted them and floats only when finite and integral, so `2.0` is code 2 and `2.5` is invalid |
+| Open-Meteo integral code outside the table, however large | `unknown`, `scheme: wmo`, decimal `provider_code`, `label` null | none: an unmapped value is still a value, and an otherwise complete day stays `ok` |
+| Visual Crossing `conditions` absent, null or blank | `unknown`, `scheme: visualcrossing_type`, `provider_code` null | `provider_null` |
+| Visual Crossing non-string value, or a non-blank string with an empty token or a trimmed token not of the form `type_<digits>` or `<digits>` | `unknown`, the whole raw string kept as `provider_code`, no label borrowed from valid fragments | `invalid_value` |
+| Visual Crossing well-formed ID list | listed IDs follow the tables and precedence; unlisted IDs contribute nothing (an all-unlisted list is an unmapped `unknown`); IDs 27, 28 and 29 (sky trends) and 36 (squalls) are intentionally `unknown` with their own `label` and `details`; leading zeros are stripped and the digit count compared with the longest listed ID before any integer conversion, so an arbitrarily long digit string never raises | none |
+
+Reading `category: unknown` therefore needs the hole, not just the code: **missing**
+is `provider_code` null with a point hole or structural absence at that `time`;
+**invalid or unverified** is an `invalid_value` or `unit_mismatch` hole with the raw
+value kept as `provider_code` when one exists; **unmapped** is a non-null
+`provider_code`, `label` null and no hole; **intentionally unknown** is a known ID
+with its table label and details and no hole. A null `provider_code` always has an
+explained absence; the converse does not hold, and `unknown` alone never implies a
+hole. Structural `not_in_dataset` is never asserted for Visual Crossing conditions
+from absence alone. Observed at the archive edge: 1940-01-01 Asia/Tokyo returned
+null codes for its first seven rows, listed as `"condition": {"provider_null":
+["1940-01-01T09:00:00+09:00", "..."]}` with each such row's condition `{"category":
+"unknown", "details": [], "label": null, "scheme": "wmo", "provider_code": null,
+"provider_description": null}` and the later rows mapped (`clear`, code `0`); a
+complete forecast day lists no condition hole.
+
 ## Sources, coverage and selection
 
 Weather, air quality and alerts are independent sections, each with its own
@@ -450,8 +523,9 @@ beats a complete fallback, and fields are never merged across providers.
   row carries an epoch and an `obs`/`fcst` source; the provider sometimes returns a
   compact shape without them, which is rejected as `unclassifiable_rows` rather than
   guessed. Its `rain` is null (`not_in_dataset`), its probability is null for
-  observed rows, its periods have unknown bounds and its totals are provider daily
-  values (see above).
+  observed rows, its periods have unknown bounds, its totals are provider daily
+  values and its `wind_gust` and `uv_index` statistics are `provider_unspecified`
+  (see above); its condition IDs are validated per row ([Conditions](#conditions)).
 
 ### Air quality
 
@@ -541,10 +615,10 @@ Audience: maintainers. Module map:
 
 | Module | Owns |
 | --- | --- |
-| `models.py` | vocabularies, `Query`, `ProviderResult`, `Attempt`, point-row, period and section builders, `day_scope` rules, within-day totals and status, `unavailable_body`, top status and exit code |
+| `models.py` | vocabularies, `Query`, `ProviderResult`, `Attempt`, point-row, period and section builders, `semantics_block` with its required per-source `gust_meaning`/`uv_meaning` and their closed vocabularies, `day_scope` rules, within-day totals and status, `unavailable_body`, top status and exit code |
 | `timewindow.py` | local-day windows, relative dates, epoch and ISO parsing (placeable range 1939-12-31T00:00Z .. 9999-12-31T23:59:59Z), period scope and expected counts, closing endpoint, entry classification, alert validity |
 | `units.py` | canonical metric intake (`to_canonical` with `unit_mismatch`/`invalid_value`), finite arithmetic guards, output conversion and rounding, the AQI integer and category rule, body rendering |
-| `conditions.py` | the 29 WMO codes and 43 Visual Crossing type IDs, precedence when several combine |
+| `conditions.py` | the 29 WMO codes and 43 Visual Crossing type IDs, precedence when several combine, and per-cell intake (`wmo_cell`, `visualcrossing_cell`) returning the condition with its availability cause |
 | `transport.py` | bounded single GET from the allow-listed hosts with its own bounded decoding and typed outcomes |
 | `open_meteo.py` | `search`, `weather` (host routing by date, points and periods by overlap), `air_quality` |
 | `nws.py` | `alerts` (point query, out-of-bounds detection, verbatim items) |
@@ -576,6 +650,20 @@ Maintenance invariants:
   imposed: a non-finite cell is an `invalid_value` hole, a non-finite or
   unrenderable aggregate raises `units.NonFiniteAggregate` and costs the attempt.
   `us_aqi` and its category both derive from `units.aqi_integer`.
+- Condition intake is settled in the order structural absence, unit label, cell:
+  `wmo` is claimed only under the verified `wmo code` label, the condition object is
+  never null, every missing, unreadable or unverified cell is a hole at its `time`,
+  and an unlisted code is a value. Nothing in `conditions` raises for a provider
+  value; the parser's existing numeric and nesting limits are the only bounds on a
+  code (`wmo_cell` promises decimal text only for integers that parser admits); no
+  digit limit is relaxed and no custom formatter is added. Mapping tables, causes,
+  statuses and keys stay as they are.
+- Every `semantics_block` call passes `gust_meaning` and `uv_meaning` explicitly
+  from `WIND_GUST_MEANINGS` / `UV_INDEX_MEANINGS` (no default): a backend declares
+  `maximum` / `mean` only where its documentation establishes that statistic and
+  `provider_unspecified` otherwise. Never average, rescale, withhold or relabel the
+  values, infer an interval the provider does not document, or turn unknown
+  aggregation into a hole.
 - Adding, removing or replacing a backend changes `report.default_sources` and the
   adapter module only. Document keys, statuses, reasons, units and exit codes are
   fixed by `models`; a missing adapter costs one `failed`/`provider_error` attempt,
@@ -604,10 +692,14 @@ bin/weather --help
 bin/weather search 'Cambridge' --country US
 bin/weather get --latitude 42.3751 --longitude -71.1056 --timezone America/New_York --date tomorrow --units imperial --country US
 bin/weather get --latitude 22.5726 --longitude 88.3639 --timezone Asia/Kolkata --date tomorrow --country IN
+bin/weather get --latitude 35.6762 --longitude 139.6503 --timezone Asia/Tokyo --date 1940-01-01 --country JP
 ```
 
 The suite runs on protocol fakes and needs no network; the live commands are spot
 checks of the real boundary, not acceptance evidence for provider behaviour. The
-Cambridge run should list the `23:00`–`00:00` closing period; the Kolkata run should
-list 23 `within_day` and 2 `overlaps_boundary` periods with
-`covers_full_local_day: false`.
+Cambridge run should list the `23:00`–`00:00` closing period with
+`semantics.wind_gust.meaning` `maximum` and `semantics.uv_index.meaning` `mean`; the
+Kolkata run should list 23 `within_day` and 2 `overlaps_boundary` periods with
+`covers_full_local_day: false`; the Tokyo run should be `partial` with 15 rows from
+`09:00+09:00`, 16 periods, and any null codes listed as `condition` holes keyed by
+`time` (seven `provider_null` on the observed run).
