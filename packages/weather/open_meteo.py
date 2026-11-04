@@ -13,18 +13,32 @@ archive host (ERA5 reanalysis, ``reanalysis``); 2022-01-01 through local today-9
 historical-forecast host (``past_model_data``); local today-90 onward the forecast host,
 which serves the recent past, today and the next 15 days. Every host is asked in GMT
 with ``timeformat=unixtime`` so each row instant is the exact model valid time, even in
-half-hour and quarter-hour zones, and the request spans the UTC dates of
-``[day.start, day.end]`` inclusive so the closing accumulation row at local 24:00 is
-available for the day's totals. The forecast host rejects ``end_date`` after UTC
-today+15 and the air-quality host after UTC today+6, so those ends are clamped and a
-late-horizon day west of UTC comes back ``partial`` rather than failing.
+half-hour and quarter-hour zones. The request spans the UTC dates from ``day.start``
+to the first whole-hour endpoint at or after ``day.end`` (the next UTC date when that
+endpoint falls on it), so the closing period and a fractional zone's closing straddler
+are fetched. The forecast host rejects ``end_date`` after UTC today+15 and the
+air-quality host after UTC today+6, so those ends are clamped and a late-horizon day
+west of UTC comes back ``partial`` rather than failing.
+
+Points and periods (plan §4.4): every fetched endpoint ``T`` inside the day is a point
+row with the instant-valued fields; every fetched ``T`` whose preceding-hour period
+``[T - 3600 s, T]`` overlaps the day is a period with the six period-valued fields
+(Open-Meteo documents them as preceding-hour probability, sums, maximum and mean),
+``day_scope`` ``within_day`` or ``overlaps_boundary``. Periods are selected by overlap
+independently of the point filter: the closing period ending at ``day.end``, a
+fractional zone's boundary straddlers and a dataset-edge period whose starting point
+is absent are all listed; a missing intervening point never stretches a period, and
+nothing is resampled, prorated or interpolated.
 
 Per-field availability: a column whose unit label is ``undefined`` and whose values are
 all null is not in that dataset (archive visibility, UV index and probability) and is
 structural; a column with a known unit but null values is a ``provider_null`` hole,
 except on a future day past the last row with a usable key value, where the holes are
-``provider_horizon``. Chance of precipitation is never reported for an elapsed hour:
-past days do not request it, and today's elapsed rows are ``not_applicable_past``.
+``provider_horizon``. Point holes are keyed by ``time`` and period holes by
+``reference_time``. Chance of precipitation is never reported for a period that has
+ended: past days do not request it, and an elapsed period is ``not_applicable_past``.
+Arithmetic is contained: a non-finite scaled value or ``rain + showers`` is an
+``invalid_value`` hole; a non-finite total fails the attempt with ``invalid_payload``.
 Air quality is Open-Meteo's modeled US AQI with pollutant concentrations in µg/m³; no
 other index is requested or rescaled.
 """
@@ -37,10 +51,10 @@ import httpx
 
 from . import models
 from .conditions import from_wmo
-from .timewindow import (EARLIEST_DATE, UTC, classify_model_row, epoch, instant_from_epoch, local_today,
-                         probability_applies, section_data_kind, utc_iso, utc_now)
+from .timewindow import (EARLIEST_DATE, UTC, classify_model_row, closing_endpoint, epoch, instant_from_epoch,
+                         local_today, probability_applies, section_data_kind, utc_iso, utc_now)
 from .transport import get_json
-from .units import coerce_number, to_canonical
+from .units import INVALID_VALUE, NonFiniteAggregate, coerce_number, finite_add, to_canonical
 
 PROVIDER = "open-meteo"
 GEOCODING_URL = "https://geocoding-api.open-meteo.com/v1/search"
@@ -204,11 +218,11 @@ class WeatherRoute:
 
 
 def weather_route(query: models.Query) -> WeatherRoute:
-    """Route per plan §5.1; the span covers ``[day.start, day.end]`` so the closing row is fetched."""
+    """Route per plan §5.1; the span reaches the first whole-hour endpoint at or after ``day.end``."""
     window = query.day
     today = local_today(query.now, window.tz)
     utc_today = _utc_date(query.now)
-    start_date, end_date = _utc_date(window.start), _utc_date(window.end)
+    start_date, end_date = _utc_date(window.start), _utc_date(closing_endpoint(window.end))
     request_probability = window.relation != "past"
     if window.local_date <= ARCHIVE_LAST_DATE:
         return WeatherRoute(ARCHIVE_URL, "archive", "reanalysis", max(start_date, EARLIEST_DATE), end_date,
@@ -238,71 +252,103 @@ def _weather_value(hourly: _Hourly, mode, field: str, column: str, index: int):
 
 
 def _rain_value(hourly: _Hourly, rain_mode, showers_mode, index: int):
-    """``rain`` is liquid rain plus showers; a dataset without a showers column reports rain alone."""
+    """``rain`` is liquid rain plus showers; a dataset without a showers column reports rain alone.
+
+    A sum that is not a finite number is an ``invalid_value`` hole, never an exception.
+    """
     value, cause = _weather_value(hourly, rain_mode, "rain", RAIN_COLUMN, index)
     if cause or showers_mode[0] == "absent":
         return value, cause
     showers, cause = _weather_value(hourly, showers_mode, "rain", SHOWERS_COLUMN, index)
     if cause:
         return None, cause
-    return value + showers, None
+    total = finite_add(value, showers)
+    return (total, None) if total is not None else (None, INVALID_VALUE)
+
+
+class _Columns:
+    """The column modes of one payload and the structural absences they imply."""
+
+    def __init__(self, hourly: _Hourly, route: WeatherRoute, availability: models.Availability):
+        self.modes = {field: _column_mode(hourly, column) for field, column in WEATHER_COLUMNS.items()}
+        self.rain_mode, self.showers_mode = _column_mode(hourly, RAIN_COLUMN), _column_mode(hourly, SHOWERS_COLUMN)
+        self.request_probability = route.request_probability
+        if not route.request_probability:
+            availability.structural("precipitation_probability", "not_applicable_past")
+        for field, mode in self.modes.items():
+            if mode[0] == "absent" and (field != "precipitation_probability" or route.request_probability):
+                availability.structural(field, "not_in_dataset")
+        if self.rain_mode[0] == "absent":
+            availability.structural("rain", "not_in_dataset")
+
+    def values(self, hourly: _Hourly, fields, index: int, *, period_end=None, retrieved_at=None):
+        """``(values, holes)`` for the named fields at row ``index``.
+
+        ``period_end`` and ``retrieved_at`` apply the elapsed-period rule to the chance
+        of precipitation: a period that has ended carries none (``not_applicable_past``).
+        """
+        values, holes = {}, []
+        for field in fields:
+            if field == "rain":
+                value, cause = _rain_value(hourly, self.rain_mode, self.showers_mode, index)
+            elif field == "precipitation_probability":
+                if not self.request_probability:
+                    values[field] = None
+                    continue
+                if not probability_applies(period_end, retrieved_at):
+                    values[field] = None
+                    holes.append((field, "not_applicable_past"))
+                    continue
+                value, cause = _weather_value(hourly, self.modes[field], field, WEATHER_COLUMNS[field], index)
+            else:
+                value, cause = _weather_value(hourly, self.modes[field], field, WEATHER_COLUMNS[field], index)
+            values[field] = value
+            if cause and cause != "not_in_dataset":
+                holes.append((field, cause))
+        return values, holes
 
 
 def _weather_rows(query: models.Query, route: WeatherRoute, hourly: _Hourly, retrieved_at):
-    """Canonical rows for every fetched instant inside ``[day.start, day.end]``.
+    """Canonical point rows and periods for the requested day.
 
-    Returns ``(in_window_rows, all_rows, availability)``: the in-window rows form
-    ``hourly``; ``all_rows`` adds the closing row at ``day.end`` for the totals.
-    Availability holes are recorded for in-window rows only.
+    Returns ``(rows, periods, availability)``. A fetched endpoint ``T`` inside the day
+    yields a point row; a fetched ``T`` whose period ``[T - 3600 s, T]`` overlaps the
+    day yields a period (``within_day`` or ``overlaps_boundary``). Point holes are
+    keyed by ``time`` and period holes by ``reference_time``; on a future day, nulls
+    at or past the horizon index are ``provider_horizon`` in both collections.
     """
     window = query.day
     availability = models.Availability()
-    modes = {field: _column_mode(hourly, column) for field, column in WEATHER_COLUMNS.items()}
-    rain_mode, showers_mode = _column_mode(hourly, RAIN_COLUMN), _column_mode(hourly, SHOWERS_COLUMN)
-    if not route.request_probability:
-        availability.structural("precipitation_probability", "not_applicable_past")
-    for field, mode in modes.items():
-        if mode[0] == "absent" and (field != "precipitation_probability" or route.request_probability):
-            availability.structural(field, "not_in_dataset")
-    if rain_mode[0] == "absent":
-        availability.structural("rain", "not_in_dataset")
+    columns = _Columns(hourly, route, availability)
     horizon = _horizon_start(hourly, TEMPERATURE_COLUMN, window.relation == "future")
     codes = hourly.columns.get(CONDITION_COLUMN)
-    day_end = epoch(window.end)
-    in_window, all_rows = [], []
+    rows, periods = [], []
     for index, instant in enumerate(hourly.instants):
         inside = window.contains(instant)
-        if not inside and epoch(instant) != day_end:
+        start = instant - timedelta(hours=1)
+        scope = window.period_scope(start, instant)
+        if not inside and scope is None:
             continue
-        fields, holes = {}, []
-        for field, mode in modes.items():
-            if field == "precipitation_probability":
-                if not route.request_probability:
-                    continue
-                if not probability_applies(instant, retrieved_at):
-                    holes.append((field, "not_applicable_past"))
-                    continue
-            value, cause = _weather_value(hourly, mode, field, WEATHER_COLUMNS[field], index)
-            fields[field] = value
-            if cause and cause != "not_in_dataset":
-                holes.append((field, cause))
-        value, cause = _rain_value(hourly, rain_mode, showers_mode, index)
-        fields["rain"] = value
-        if cause and cause != "not_in_dataset":
-            holes.append(("rain", cause))
         local = window.localize(instant)
-        row = models.weather_row(
-            local, data_kind=classify_model_row(instant, retrieved_at, window.relation, route.past_kind),
-            interval=models.interval_block(window.localize(instant - timedelta(hours=1)), local),
-            condition=from_wmo(None if codes is None else codes[index]), **fields)
-        all_rows.append(row)
+        kind = classify_model_row(instant, retrieved_at, window.relation, route.past_kind)
+        holes = []
         if inside:
-            in_window.append(row)
-            for field, cause in holes:
-                if cause == "provider_null" and index >= horizon:
-                    cause = "provider_horizon"
-                availability.hole(field, cause, local)
-    return in_window, all_rows, availability
+            values, point_holes = columns.values(hourly, models.WEATHER_POINT_FIELDS, index)
+            rows.append(models.weather_row(local, data_kind=kind,
+                                           condition=from_wmo(None if codes is None else codes[index]), **values))
+            holes.extend(point_holes)
+        if scope is not None:
+            values, period_holes = columns.values(hourly, models.WEATHER_PERIOD_FIELDS, index,
+                                                  period_end=instant, retrieved_at=retrieved_at)
+            periods.append(models.weather_period(
+                local, data_kind=kind, day_scope=scope,
+                interval=models.interval_block(window.localize(start), local), **values))
+            holes.extend(period_holes)
+        for field, cause in holes:
+            if cause == "provider_null" and index >= horizon:
+                cause = "provider_horizon"
+            availability.hole(field, cause, local)
+    return rows, periods, availability
 
 
 def weather(client, query: models.Query, *, clock=time.monotonic, now=utc_now) -> models.ProviderResult:
@@ -318,20 +364,24 @@ def weather(client, query: models.Query, *, clock=time.monotonic, now=utc_now) -
     if hourly is None:
         return _failure("invalid_payload", problem)
     window = query.day
-    rows, all_rows, availability = _weather_rows(query, route, hourly, result.retrieved_at)
+    rows, periods, availability = _weather_rows(query, route, hourly, result.retrieved_at)
     if not models.has_usable_rows(rows, "temperature"):
         return _failure("beyond_provider_horizon" if window.relation == "future" else "no_data_for_date",
                         f"{len(rows)} rows in the local day, none with a temperature")
+    kinds = [row["data_kind"] for row in rows] + [period["data_kind"] for period in periods]
     source = models.source_block(
-        PROVIDER, route.product, data_kind=section_data_kind(row["data_kind"] for row in rows),
-        retrieved_at=result.retrieved_at,
+        PROVIDER, route.product, data_kind=section_data_kind(kinds), retrieved_at=result.retrieved_at,
         spatial=models.spatial_block("model_grid_cell", hourly.latitude, hourly.longitude, hourly.elevation))
-    summary = models.weather_summary(
-        rows, precipitation_total=models.accumulation_total(all_rows, "precipitation", window),
-        snowfall_total=models.accumulation_total(all_rows, "snowfall", window))
+    try:
+        summary = models.weather_summary(
+            rows, periods, window=window,
+            precipitation_total=models.accumulation_total(periods, "precipitation", window),
+            snowfall_total=models.accumulation_total(periods, "snowfall", window))
+    except NonFiniteAggregate as exc:
+        return _failure("invalid_payload", str(exc))
     body = models.weather_body(window, source=source, semantics=models.semantics_block(**SEMANTICS),
-                               hourly=rows, availability=availability, attribution=WEATHER_ATTRIBUTION,
-                               summary=summary)
+                               hourly=rows, periods=periods, availability=availability,
+                               attribution=WEATHER_ATTRIBUTION, summary=summary)
     return models.ProviderResult.success(PROVIDER, body)
 
 

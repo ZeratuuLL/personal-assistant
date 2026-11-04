@@ -3,12 +3,15 @@
 Audience: weather adapters and the coordinator.
 
 A requested day is the span between two local-midnight instants under IANA rules.
-A row belongs to the day when ``start <= time < end``. Instants are exact: nothing
-is rounded to a label, so half-hour and quarter-hour zones keep ``:30``/``:45``
-row times. ``expected_hours`` counts the whole UTC hours inside the day (23, 24 or
-25 for integer-offset zones; the true count elsewhere). When a local midnight does
-not exist or occurs twice, the earlier IANA resolution is used and the instant is
-re-expressed in its real local offset.
+A point row belongs to the day when ``start <= time < end``; a period belongs to it
+when its interval overlaps the day. Instants are exact: nothing is rounded to a
+label, so half-hour and quarter-hour zones keep ``:30``/``:45`` row times.
+``expected_hours`` counts the whole UTC hours inside the day (23, 24 or 25 for
+integer-offset zones; the true count elsewhere) and ``hourly_periods`` the whole
+UTC hours fully contained in it (one fewer in fractional-offset zones, whose two
+straddling hours overlap a day boundary). When a local midnight does not exist or
+occurs twice, the earlier IANA resolution is used and the instant is re-expressed
+in its real local offset.
 
 Compare instants with ``epoch()`` (or ``DayWindow.contains``), never with ``<`` or
 subtraction between two datetimes that share a ZoneInfo: Python compares those by
@@ -89,8 +92,27 @@ def epoch(instant: datetime) -> float:
 
 
 def hourly_instants(start: datetime, end: datetime) -> int:
-    """Count the whole UTC hours T with ``start <= T < end``."""
+    """Count the whole UTC hours T with ``start <= T < end``: the day's point instants."""
     return math.ceil(end.timestamp() / 3600) - math.ceil(start.timestamp() / 3600)
+
+
+def hourly_periods(start: datetime, end: datetime) -> int:
+    """Count the whole UTC hours ``[T - 1 h, T]`` with ``start <= T - 1 h`` and ``T <= end``.
+
+    These are the day's ``within_day`` accumulation periods: 23/24/25 in
+    integer-offset zones, one fewer in fractional-offset zones.
+    """
+    return math.floor(end.timestamp() / 3600) - math.ceil(start.timestamp() / 3600)
+
+
+def closing_endpoint(instant: datetime) -> datetime:
+    """The first whole UTC hour at or after ``instant``, as an aware UTC datetime.
+
+    An hourly provider's period that overlaps ``instant`` ends here, so a request
+    must reach this endpoint to fetch a day's closing period, even when it falls on
+    the next UTC date (fractional-offset zones).
+    """
+    return datetime.fromtimestamp(math.ceil(instant.timestamp() / 3600) * 3600, UTC)
 
 
 def relation(local_date: date, today: date) -> str:
@@ -115,6 +137,22 @@ class DayWindow:
 
     def contains(self, instant: datetime) -> bool:
         return epoch(self.start) <= epoch(instant) < epoch(self.end)
+
+    def period_scope(self, start: datetime, end: datetime) -> str | None:
+        """``within_day`` when ``[start, end]`` lies inside the day, ``overlaps_boundary``
+        when it crosses a day boundary, None when it lies wholly outside the day."""
+        day_start, day_end = epoch(self.start), epoch(self.end)
+        first, last = epoch(start), epoch(end)
+        if day_start <= first and last <= day_end:
+            return "within_day"
+        if last > day_start and first < day_end:
+            return "overlaps_boundary"
+        return None
+
+    @property
+    def expected_periods(self) -> int:
+        """Whole UTC-hour periods fully inside the day (the ``within_day`` count)."""
+        return hourly_periods(self.start, self.end)
 
     def localize(self, instant: datetime) -> datetime:
         return instant.astimezone(self.tz)
@@ -174,22 +212,25 @@ def instant_from_iso(text) -> datetime | None:
 
 def classify_model_row(row_time: datetime, retrieved_at: datetime, day_relation: str,
                        past_kind: str) -> str:
-    """Row ``data_kind`` for a model (non-observation) row.
+    """``data_kind`` for a model (non-observation) point or period.
 
-    A past day keeps the product's past kind (``past_model_data`` or ``reanalysis``);
-    a future day is ``forecast``; today splits at ``retrieved_at`` so an elapsed hour
-    is never called a forecast.
+    A past day keeps the product's past kind (``past_model_data`` or ``reanalysis``).
+    Every other day compares the entry's own instant with ``retrieved_at``: a point
+    uses its ``time`` and a period its ``end`` (its ``reference_time`` when the bounds
+    are unknown), so an elapsed instant is never called a forecast, even when the day
+    was classified ``future`` at request time and midnight passed before retrieval.
     """
     if day_relation == "past":
         return past_kind
-    if day_relation == "future":
-        return "forecast"
     return "past_model_data" if epoch(row_time) <= epoch(retrieved_at) else "forecast"
 
 
-def probability_applies(row_time: datetime, retrieved_at: datetime) -> bool:
-    """Chance of precipitation exists only for hours that have not elapsed."""
-    return epoch(row_time) > epoch(retrieved_at)
+def probability_applies(instant: datetime, retrieved_at: datetime) -> bool:
+    """Chance of precipitation exists only for a period that has not ended.
+
+    ``instant`` is the period's ``end`` when known, otherwise its ``reference_time``.
+    """
+    return epoch(instant) > epoch(retrieved_at)
 
 
 def section_data_kind(kinds) -> str | None:

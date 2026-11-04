@@ -117,18 +117,73 @@ class RelativeDateTests(unittest.TestCase):
                 timewindow.zone(name)
 
 
+class PeriodGeometryTests(unittest.TestCase):
+    def test_within_day_period_counts(self):
+        for tz, day, points, periods in (("America/New_York", "2026-11-05", 24, 24), ("America/New_York", "2026-03-08", 23, 23),
+                                         ("America/New_York", "2026-11-01", 25, 25), ("Etc/UTC", "2026-11-05", 24, 24),
+                                         ("Asia/Kolkata", "2026-11-05", 24, 23), ("Asia/Kathmandu", "2026-11-05", 24, 23),
+                                         ("Australia/Lord_Howe", "2026-04-05", 25, 24), ("Australia/Lord_Howe", "2026-10-04", 23, 23),
+                                         ("America/St_Johns", "2026-11-05", 24, 23)):
+            with self.subTest(tz=tz, day=day):
+                w = window(tz, day)
+                self.assertEqual((points, periods), (w.expected_hours, w.expected_periods))
+                self.assertEqual(periods, timewindow.hourly_periods(w.start, w.end))
+                self.assertNotIn("expected_periods", w.as_dict())     # the public day block is unchanged
+
+    def test_closing_endpoint_is_the_first_whole_hour_at_or_after_the_instant(self):
+        on_the_hour = datetime(2026, 11, 6, 5, 0, tzinfo=UTC)
+        self.assertEqual(on_the_hour, timewindow.closing_endpoint(on_the_hour))
+        self.assertEqual(datetime(2026, 11, 5, 19, 0, tzinfo=UTC), timewindow.closing_endpoint(window("Asia/Kolkata", "2026-11-05").end))
+        self.assertEqual(datetime(2026, 11, 5, 19, 0, tzinfo=UTC), timewindow.closing_endpoint(window("Asia/Kathmandu", "2026-11-05").end))
+        self.assertEqual(datetime(2026, 11, 6, 0, 0, tzinfo=UTC), timewindow.closing_endpoint(datetime(2026, 11, 5, 23, 30, tzinfo=UTC)))
+        self.assertEqual(date(2026, 11, 6), timewindow.closing_endpoint(datetime(2026, 11, 5, 23, 0, 1, tzinfo=UTC)).date())
+        self.assertEqual(datetime(1940, 1, 1, 15, 0, tzinfo=UTC), timewindow.closing_endpoint(window("Asia/Tokyo", "1940-01-01").end))
+
+    def test_period_scope_by_overlap(self):
+        day = window("Asia/Kolkata", "2026-11-05")              # 18:30Z .. 18:30Z
+        hour = timedelta(hours=1)
+        opening = datetime(2026, 11, 4, 19, 0, tzinfo=UTC)      # [18:00Z, 19:00Z] straddles the start
+        self.assertEqual("overlaps_boundary", day.period_scope(opening - hour, opening))
+        self.assertEqual("within_day", day.period_scope(opening, opening + hour))
+        closing = datetime(2026, 11, 5, 19, 0, tzinfo=UTC)      # [18:00Z, 19:00Z] straddles the end
+        self.assertEqual("overlaps_boundary", day.period_scope(closing - hour, closing))
+        self.assertIsNone(day.period_scope(closing, closing + hour))
+        self.assertIsNone(day.period_scope(opening - 2 * hour, opening - hour))
+        aligned = window("America/New_York", "2026-11-05")
+        self.assertEqual("within_day", aligned.period_scope(aligned.end - hour, aligned.end))      # closing period
+        self.assertIsNone(aligned.period_scope(aligned.start - hour, aligned.start))             # yesterday's last hour
+        self.assertEqual("within_day", aligned.period_scope(aligned.start, aligned.start + hour))
+        self.assertEqual("overlaps_boundary", aligned.period_scope(aligned.start - timedelta(minutes=30), aligned.start + timedelta(minutes=30)))
+
+
 class ClassificationTests(unittest.TestCase):
-    def test_model_rows_follow_time_not_request(self):
+    def test_model_entries_follow_their_instant_against_retrieval_not_the_request(self):
         retrieved = datetime(2026, 11, 4, 14, 30, tzinfo=UTC)
         before, after = retrieved - timedelta(hours=1), retrieved + timedelta(hours=1)
         self.assertEqual("reanalysis", timewindow.classify_model_row(before, retrieved, "past", "reanalysis"))
         self.assertEqual("past_model_data", timewindow.classify_model_row(before, retrieved, "past", "past_model_data"))
+        self.assertEqual("reanalysis", timewindow.classify_model_row(after, retrieved, "past", "reanalysis"))
         self.assertEqual("forecast", timewindow.classify_model_row(after, retrieved, "future", "past_model_data"))
         self.assertEqual("past_model_data", timewindow.classify_model_row(before, retrieved, "today", "past_model_data"))
         self.assertEqual("past_model_data", timewindow.classify_model_row(retrieved, retrieved, "today", "past_model_data"))
         self.assertEqual("forecast", timewindow.classify_model_row(after, retrieved, "today", "past_model_data"))
+        # A day classified "future" at request time gets no shortcut: an instant that elapsed before retrieval
+        # (midnight passed between parsing and the response) is never a forecast.
+        self.assertEqual("past_model_data", timewindow.classify_model_row(before, retrieved, "future", "past_model_data"))
+        self.assertEqual("past_model_data", timewindow.classify_model_row(retrieved, retrieved, "future", "past_model_data"))
         self.assertFalse(timewindow.probability_applies(retrieved, retrieved))
         self.assertTrue(timewindow.probability_applies(after, retrieved))
+        self.assertFalse(timewindow.probability_applies(before, retrieved))
+
+    def test_midnight_crossing_on_a_day_parsed_as_future(self):
+        parsed_at = datetime(2026, 11, 5, 4, 59, 59, tzinfo=UTC)          # 23:59:59 local on Nov 4
+        retrieved = datetime(2026, 11, 5, 5, 0, 1, tzinfo=UTC)            # 00:00:01 local on Nov 5
+        tomorrow = day_window(date(2026, 11, 5), "America/New_York", now=parsed_at)
+        self.assertEqual("future", tomorrow.relation)
+        midnight = tomorrow.start
+        self.assertEqual("past_model_data", timewindow.classify_model_row(midnight, retrieved, tomorrow.relation, "past_model_data"))
+        self.assertEqual("forecast", timewindow.classify_model_row(midnight + timedelta(hours=1), retrieved, tomorrow.relation, "past_model_data"))
+        self.assertFalse(timewindow.probability_applies(midnight, retrieved))
 
     def test_section_kind_is_mixed_only_when_rows_disagree(self):
         self.assertEqual("forecast", timewindow.section_data_kind(["forecast", "forecast"]))
