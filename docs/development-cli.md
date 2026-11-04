@@ -47,7 +47,7 @@ CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 \
   claude --model opus --effort medium
 ```
 
-Use the rolling `opus` and `sonnet` aliases rather than pinning release names.
+Use the rolling `opus` and `fable` aliases rather than pinning release names.
 Normal alias resolution to the current model is expected, not an unexpected model
 substitution. Follow the [development policy](development.md#principles): the main
 session orchestrates hard work and delegates implementation and final review to
@@ -108,7 +108,7 @@ Start both for complex replanning, or one independent worker for review. Give ea
 new review its own run directory; reuse that review's session for follow-ups. The
 standalone Claude commands in this section are for Codex or a human shell. From a
 Claude Code orchestrator session, enter Plan mode and delegate its side of the
-discussion to a fresh Sonnet or Opus worker instead of starting a nested Claude
+discussion to a fresh Fable worker at extra-high effort instead of starting a nested Claude
 process.
 
 ```bash
@@ -116,7 +116,7 @@ codex exec --sandbox read-only --model gpt-6-astra \
   -c 'model_reasoning_effort="medium"' --json - \
   < "$dev_run_dir/brief.md" > "$dev_run_dir/codex-1.jsonl"
 
-claude -p --model opus --effort high --permission-mode plan \
+claude -p --model fable --effort xhigh --permission-mode plan \
   --output-format stream-json --verbose \
   < "$dev_run_dir/brief.md" > "$dev_run_dir/claude-1.jsonl"
 ```
@@ -135,8 +135,11 @@ jq -r 'select(.type == "system" and .subtype == "init") | .session_id' \
 ```
 
 Check process exit status, errors, actual response model, and final result before
-continuing. An ID alone is not success. Diagnose missing IDs or model substitutions;
-do not silently replace the requested model. Resume only after that session finishes:
+continuing. An ID alone is not success, and neither is a correct command line: the
+session's actual first message is checked as described in
+[Prompt channel and stdin isolation](#prompt-channel-and-stdin-isolation). Diagnose
+missing IDs or model substitutions; do not silently replace the requested model.
+Resume only after that session finishes:
 
 ```bash
 codex exec --sandbox read-only --model gpt-6-astra \
@@ -145,7 +148,7 @@ codex exec --sandbox read-only --model gpt-6-astra \
   < "$dev_run_dir/feedback.md" > "$dev_run_dir/codex-2.jsonl"
 
 claude -p --resume "$(cat "$dev_run_dir/claude.id")" \
-  --model opus --effort high --permission-mode plan \
+  --model fable --effort xhigh --permission-mode plan \
   --output-format stream-json --verbose \
   < "$dev_run_dir/feedback.md" > "$dev_run_dir/claude-2.jsonl"
 ```
@@ -184,6 +187,69 @@ The same start/resume syntax supports these mode flags:
 
 Claude `acceptEdits` permits file edits; shell commands for tests or builds may
 also need narrowly scoped `--allowedTools` permissions.
+
+### Prompt channel and stdin isolation
+
+Each launch delivers its prompt through exactly one channel, and the child's stdin
+is set explicitly every time:
+
+- A prompt passed as an argument or through a native launch mechanism (`claude -p
+  'text'`, `claude --bg -- 'text'`, a resume with an argument, an orchestrator's
+  worker launch) gets a closed stdin: `< /dev/null` in a shell,
+  `stdin=subprocess.DEVNULL` from Python. `claude` treats text on its stdin as part
+  of the prompt even when a prompt argument is given (piping a file into
+  `claude -p 'question'` is a supported pattern), so a launcher that inherits its
+  own input stream, such as a script piped into `python -` or `bash -s`, a
+  heredoc-fed shell or an interactive terminal, hands the remainder of that stream
+  to the session as appended prompt text.
+- A CLI that takes its prompt on stdin (`codex exec ... -`, and the
+  `claude -p ... < "$dev_run_dir/brief.md"` form above) gets only the dedicated
+  prompt file, redirected explicitly as in the examples; closing its stdin would
+  remove the prompt. Nothing else may share that stream.
+- A child never inherits the launcher's stdin, whichever channel it uses.
+
+A fresh session is accepted only after the actual first task message in the saved
+transcript has been compared with the intended request. A new session ID, the
+expected argv or the task file's digest alone is insufficient: they show what was
+sent, not what the session received. Compare the texts, allowing only a final
+newline. For Claude, locate the transcript by session ID and read the first
+string-content user record:
+
+```bash
+claude_transcript=$(find "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects" -type f \
+  -name "$(cat "$dev_run_dir/claude-e2e.id").jsonl" -print -quit)
+test -n "$claude_transcript" || { echo "Claude transcript not found" >&2; exit 1; }
+jq --rawfile task "$dev_run_dir/task.md" -c \
+  'select(.type == "user" and (.message.content | type) == "string")
+   | .message.content as $m
+   | {chars: ($m | length), equals_task: (($m | rtrimstr("\n")) == ($task | rtrimstr("\n")))}' \
+  "$claude_transcript" > "$dev_run_dir/claude-prompt-audit.jsonl"
+```
+
+For Codex, read every user-role message; the CLI injects its instruction files as
+earlier user-role messages, so the task appears as its own message:
+
+```bash
+codex_transcript=$(find "${CODEX_HOME:-$HOME/.codex}/sessions" -type f \
+  -name "*-$(cat "$dev_run_dir/e2e.id").jsonl" -print -quit)
+test -n "$codex_transcript" || { echo "Codex transcript not found" >&2; exit 1; }
+jq --rawfile task "$dev_run_dir/task.md" -c \
+  'select(.type == "response_item" and .payload.type == "message" and .payload.role == "user")
+   | ([.payload.content[] | select(.type == "input_text") | .text] | join("")) as $m
+   | {chars: ($m | length), equals_task: (($m | rtrimstr("\n")) == ($task | rtrimstr("\n")))}' \
+  "$codex_transcript" > "$dev_run_dir/codex-prompt-audit.jsonl"
+```
+
+The first line of the Claude audit must report `equals_task: true`; in the Codex
+audit exactly one line must, with the task's character count, and no line may carry
+the task with anything appended. For a planning or review session, substitute that
+run's brief and ID files. Keep the audit file in the run directory and cite it, with
+the session ID and the observed model, in the session note; it holds counts and
+verdicts, not the prompt text. Any appended content, such as launcher source, shell
+text or an inherited conversation, invalidates the run: correct the launcher, then
+start another fresh session rather than resuming or reusing the contaminated one.
+What the pull request records is the audit verdict and the launcher correction, not a
+new history document.
 
 ### Claude authentication from Codex
 
@@ -265,13 +331,13 @@ edits. Keep prompts, reviewer packets, session notes, and raw outputs in the
 ignored development run directory. If the task must invoke a reviewer, allow the
 commands needed to create a restricted subdirectory there and start that reviewer.
 The standalone command is preferred. From an Opus orchestrator session, pass the
-unchanged realistic request to a fresh, non-fork, foreground Sonnet or Opus worker
+unchanged realistic request to a fresh, non-fork Fable worker at extra-high effort
 and apply the same acceptance checks; do not add implementation hints to make it
 delegate successfully.
 
 ```bash
 repo_root=$(git rev-parse --show-toplevel)
-claude -p --model sonnet --effort high --permission-mode acceptEdits \
+claude -p --model fable --effort xhigh --permission-mode acceptEdits \
   --add-dir "$repo_root" --add-dir "$dev_run_dir" \
   --output-format stream-json --verbose \
   < "$dev_run_dir/task.md" > "$dev_run_dir/claude-e2e-1.jsonl"
@@ -283,8 +349,11 @@ jq -r 'select(.type == "system" and .subtype == "init") | .session_id' \
 `--approve-for-me` retains automatic approval review with a workspace-write sandbox.
 Arrange required account access and execution permissions; never bypass approvals
 to obtain a passing test. Resolve sandbox or network restrictions before judging
-the feature. Record the observed result; a blocked task is not a pass. After fixes,
-repeat with another fresh session.
+the feature. Before reading the answer, run the first-message comparison from
+[Prompt channel and stdin isolation](#prompt-channel-and-stdin-isolation) for each
+session. Record the observed result; a blocked task is not a pass, and neither is a
+session whose first message is not the task alone. After fixes, repeat with another
+fresh session.
 
 After the non-interactive process finishes, a human can continue either saved
 conversation from its recorded workspace:

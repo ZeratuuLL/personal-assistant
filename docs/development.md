@@ -61,8 +61,10 @@ rules or a demonstrated discovery failure; do not duplicate policy into them.
    merges do not require pull requests.
 
    Select worker model and effort according to ambiguity, risk, and the result of
-   earlier attempts. Implement with Claude Code by default: Sonnet for bounded
-   work and Opus for difficult or security-sensitive reasoning. Reserve Codex
+   earlier attempts. Use Opus for Claude Code coordination and Fable at extra-high
+   effort for delegated planning, implementation, review, and end-to-end work under
+   principles 4 and 5. Select the model directly; a separate agent definition is
+   unnecessary for model selection alone. Reserve Codex
    Astra at extra-high effort for planning and design rounds, some independent
    critique or review, and additional capacity when more than three workers would
    otherwise run in parallel. A failed attempt is evidence: diagnose it, sharpen
