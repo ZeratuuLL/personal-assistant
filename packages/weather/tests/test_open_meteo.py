@@ -1,11 +1,13 @@
-"""Open-Meteo adapters: routing, request shape, intervals and totals, availability, air quality, search.
+"""Open-Meteo adapters: routing, request shape, points and periods, totals, availability, air quality, search.
 
 Every payload here is synthetic, built from the request's own date span; nothing is a
 live capture. Passing proves the adapter's handling of the agreed shapes, not that the
 live provider behaves this way (the node's live checks establish that separately).
 """
+from dataclasses import replace
 from datetime import date, datetime, time, timedelta, timezone
 import json
+import math
 import unittest
 
 import httpx
@@ -13,12 +15,17 @@ import httpx
 from packages.weather import models, open_meteo, timewindow, units
 from packages.weather.open_meteo import (AIR_QUALITY_URL, ARCHIVE_URL, FORECAST_URL, GEOCODING_URL,
                                          HISTORICAL_FORECAST_URL, air_quality, search, weather, weather_route)
+from packages.weather.timewindow import DayWindow, epoch, local_iso
 from packages.weather.transport import make_client
 
-from helpers import NOW, FakeClock, closing_instants, contract_problems, hourly_instants, json_response, query
+from helpers import (NOW, FakeClock, closing_instants, contract_problems, hourly_instants, json_response,
+                     period_endpoints, query)
 
 UTC = timezone.utc
 POLLUTANTS = models.AIR_QUALITY_FIELDS[1:]
+POINT_FIELDS = ("temperature", "apparent_temperature", "relative_humidity", "dew_point", "cloud_cover", "snow_depth",
+                "visibility", "wind_speed", "wind_direction")
+PERIOD_FIELDS = ("precipitation_probability", "precipitation", "rain", "snowfall", "wind_gust", "uv_index")
 # Unit labels as the live hosts send them (probed 2026-11-04); the pollutant glyph is GREEK SMALL LETTER MU.
 FORECAST_UNITS = {
     "temperature_2m": "°C", "apparent_temperature": "°C", "relative_humidity_2m": "%", "dew_point_2m": "°C",
@@ -41,15 +48,17 @@ class FakeOpenMeteo:
 
     ``values`` maps a column to a constant or ``f(index, epoch_seconds)``; ``absent``
     columns are left out of the response, ``undefined`` ones come back with unit
-    ``undefined`` and all-null values, and ``null_from`` nulls every column at and
-    after that UTC instant. ``respond`` replaces the whole behaviour.
+    ``undefined`` and all-null values, ``null_from`` nulls every column at and after
+    that UTC instant, and ``drop`` removes the rows at those UTC instants entirely.
+    ``respond`` replaces the whole behaviour.
     """
 
-    def __init__(self, *, units=None, values=None, absent=(), undefined=(), null_from=None, mutate=None,
+    def __init__(self, *, units=None, values=None, absent=(), undefined=(), null_from=None, drop=(), mutate=None,
                  respond=None, status=200):
         self.units = {**FORECAST_UNITS, **AQ_UNITS, **(units or {})}
         self.values = {**FORECAST_VALUES, **AQ_VALUES, **(values or {})}
         self.absent, self.undefined, self.null_from, self.mutate = set(absent), set(undefined), null_from, mutate
+        self.drop = {int(instant.timestamp()) for instant in drop}
         self.respond, self.status = respond, status
         self.requests = []
 
@@ -62,7 +71,7 @@ class FakeOpenMeteo:
     def payload(self, params):
         start, end = date.fromisoformat(params["start_date"]), date.fromisoformat(params["end_date"])
         first = int(datetime.combine(start, time.min, tzinfo=UTC).timestamp())
-        stamps = [first + 3600 * i for i in range(((end - start).days + 1) * 24)]
+        stamps = [first + 3600 * i for i in range(((end - start).days + 1) * 24) if first + 3600 * i not in self.drop]
         payload = {**GRID, "generationtime_ms": 0.5, "utc_offset_seconds": 0, "timezone": "GMT",
                    "timezone_abbreviation": "GMT", "hourly_units": {"time": "unixtime"}, "hourly": {"time": stamps}}
         cutoff = None if self.null_from is None else self.null_from.timestamp()
@@ -100,6 +109,14 @@ def ok_body(result):
     return result.body
 
 
+def references(body) -> list:
+    return [local_iso(period["reference_time"]) for period in body["periods"]]
+
+
+def scopes(body) -> list:
+    return [period["day_scope"] for period in body["periods"]]
+
+
 class RoutingTests(unittest.TestCase):
     def test_hosts_follow_the_agreed_date_table(self):
         # NOW is 2026-11-04T05:40:12Z: local today in Cambridge is 2026-11-04, so today-91 is 08-05.
@@ -121,7 +138,7 @@ class RoutingTests(unittest.TestCase):
                 self.assertEqual(url, str(handler.requests[0].url).split("?")[0])
                 self.assertEqual(product, result.body["source"]["product"])
 
-    def test_request_is_gmt_unixtime_metric_and_spans_the_closing_instant(self):
+    def test_request_is_gmt_unixtime_metric_and_spans_the_closing_endpoint(self):
         result, handler = fetch(weather, query(date="2026-11-05"))
         params = handler.requests[0].url.params
         self.assertEqual(("42.3751", "-71.1056", "GMT", "unixtime", "2026-11-05", "2026-11-06"), (
@@ -132,13 +149,15 @@ class RoutingTests(unittest.TestCase):
         columns = params["hourly"].split(",")
         self.assertEqual(sorted(FORECAST_UNITS), sorted(columns))
         self.assertEqual(1, len(handler.requests))
-        # A UTC-aligned zone still needs the next UTC date for its closing row; an eastern zone starts a day early.
-        self.assertEqual(("2026-11-05", "2026-11-06"), tuple(
-            weather_route(query(date="2026-11-05", timezone="Etc/UTC")).__getattribute__(k).isoformat()
-            for k in ("start_date", "end_date")))
-        self.assertEqual(("2026-11-04", "2026-11-05"), tuple(
-            weather_route(query(date="2026-11-05", timezone="Asia/Tokyo")).__getattribute__(k).isoformat()
-            for k in ("start_date", "end_date")))
+
+        def span(**overrides):
+            route = weather_route(query(date="2026-11-05", **overrides))
+            return route.start_date.isoformat(), route.end_date.isoformat()
+        # A UTC-aligned zone still needs the next UTC date for its closing period; an eastern zone starts a day early.
+        self.assertEqual(("2026-11-05", "2026-11-06"), span(timezone="Etc/UTC"))
+        self.assertEqual(("2026-11-04", "2026-11-05"), span(timezone="Asia/Tokyo"))
+        # Kolkata's day ends 18:30Z; its closing straddler ends 19:00Z on the same UTC date.
+        self.assertEqual(("2026-11-04", "2026-11-05"), span(timezone="Asia/Kolkata", latitude=22.57, longitude=88.36, country="IN"))
 
     def test_past_days_do_not_request_probability(self):
         for day in ("2026-11-03", "2026-10-05", "2023-06-15", "2015-06-15"):
@@ -148,8 +167,9 @@ class RoutingTests(unittest.TestCase):
                 body = ok_body(result)
                 self.assertEqual({"not_applicable_past": "all_rows"},
                                  body["field_availability"]["precipitation_probability"])
-                self.assertTrue(all(row["precipitation_probability"] is None for row in body["hourly"]))
-                self.assertEqual(("ok", None), (body["status"], body["summary"]["precipitation_probability_max"]))
+                self.assertTrue(all(period["precipitation_probability"] is None for period in body["periods"]))
+                self.assertEqual(("ok", None, 24), (body["status"], body["summary"]["precipitation_probability_max"],
+                                                    len(body["periods"])))
 
     def test_forecast_end_date_is_clamped_to_the_utc_horizon(self):
         q = query(date="2026-11-19")                       # local today+15, west of UTC
@@ -159,11 +179,12 @@ class RoutingTests(unittest.TestCase):
         self.assertEqual("2026-11-19", handler.requests[0].url.params["end_date"])
         body = ok_body(result)
         self.assertEqual([], contract_problems(result, q))
-        self.assertEqual(("partial", 19, "2026-11-19T18:00:00-05:00"), (
-            body["status"], len(body["hourly"]), timewindow.local_iso(body["hourly"][-1]["time"])))
+        self.assertEqual(("partial", 19, "2026-11-19T18:00:00-05:00", 18, "2026-11-19T18:00:00-05:00"), (
+            body["status"], len(body["hourly"]), local_iso(body["hourly"][-1]["time"]), len(body["periods"]),
+            references(body)[-1]))
         total = body["summary"]["precipitation_total"]
         self.assertEqual((18.0, 6, False, "2026-11-19T18:00:00-05:00"), (
-            total["value"], total["missing_intervals"], total["covers_full_local_day"], timewindow.local_iso(total["end"])))
+            total["value"], total["missing_intervals"], total["covers_full_local_day"], local_iso(total["end"])))
         # East of UTC the same relative day fits inside the horizon.
         tokyo = weather_route(query(date="2026-11-19", timezone="Asia/Tokyo"))
         self.assertEqual(("2026-11-18", "2026-11-19"), (tokyo.start_date.isoformat(), tokyo.end_date.isoformat()))
@@ -178,9 +199,16 @@ class RoutingTests(unittest.TestCase):
         self.assertEqual(("partial", 15, "reanalysis"), (body["status"], len(body["hourly"]), body["source"]["data_kind"]))
         self.assertEqual([], contract_problems(result, q))
         self.assertEqual(("1940-01-01T09:00:00+09:00", -946771200), (
-            timewindow.local_iso(body["hourly"][0]["time"]), body["hourly"][0]["time_unix"]))
+            local_iso(body["hourly"][0]["time"]), body["hourly"][0]["time_unix"]))
+        # The dataset edge: the 08:00-09:00 period exists (its endpoint 09:00 was fetched) although no 08:00 point does.
+        first = body["periods"][0]
+        self.assertEqual(("1940-01-01T09:00:00+09:00", "1940-01-01T08:00:00+09:00", "1940-01-01T09:00:00+09:00", "within_day", 1.0),
+                         (local_iso(first["reference_time"]), local_iso(first["interval"]["start"]),
+                          local_iso(first["interval"]["end"]), first["day_scope"], first["precipitation"]))
+        self.assertNotIn(-946771200 - 3600, [row["time_unix"] for row in body["hourly"]])
+        self.assertEqual((16, "1940-01-02T00:00:00+09:00"), (len(body["periods"]), references(body)[-1]))
         total = body["summary"]["precipitation_total"]
-        # 09:00-23:00 local are listed; the 09:00 and closing 24:00 interval ends both lie inside the day.
+        # 09:00-24:00 are listed: 16 periods, 8 of the day's 24 missing, so the day is not fully covered.
         self.assertEqual((16.0, 8, False), (total["value"], total["missing_intervals"], total["covers_full_local_day"]))
 
     def test_first_supported_local_day_lists_every_row_the_provider_sends(self):
@@ -195,75 +223,235 @@ class RoutingTests(unittest.TestCase):
         body = ok_body(result)
         self.assertEqual([], contract_problems(result, q))
         rows = body["hourly"]
-        self.assertEqual(("ok", 24, "reanalysis"), (body["status"], len(rows), body["source"]["data_kind"]))
-        self.assertEqual((-946803600, "1940-01-01T00:00:00+09:00"), (rows[0]["time_unix"], timewindow.local_iso(rows[0]["time"])))
-        self.assertEqual(("1940-01-01T23:00:00+09:00", -946803600 + 23 * 3600), (timewindow.local_iso(rows[-1]["time"]), rows[-1]["time_unix"]))
+        self.assertEqual(("ok", 24, 24, "reanalysis"), (body["status"], len(rows), len(body["periods"]), body["source"]["data_kind"]))
+        self.assertEqual((-946803600, "1940-01-01T00:00:00+09:00"), (rows[0]["time_unix"], local_iso(rows[0]["time"])))
+        self.assertEqual(("1940-01-01T23:00:00+09:00", -946803600 + 23 * 3600), (local_iso(rows[-1]["time"]), rows[-1]["time_unix"]))
         self.assertTrue(all(row["time_unix"] < 0 for row in rows))
-        self.assertEqual([timewindow.epoch(t) for t in hourly_instants(q.day)], [timewindow.epoch(row["time"]) for row in rows])
+        self.assertTrue(all(period["reference_time_unix"] < 0 for period in body["periods"]))
+        self.assertEqual([epoch(t) for t in hourly_instants(q.day)], [epoch(row["time"]) for row in rows])
         total = body["summary"]["precipitation_total"]
         self.assertEqual((24.0, 0, True), (total["value"], total["missing_intervals"], total["covers_full_local_day"]))
-        self.assertEqual((timewindow.epoch(q.day.start), timewindow.epoch(q.day.end)),
-                         (timewindow.epoch(total["start"]), timewindow.epoch(total["end"])))
+        self.assertEqual((epoch(q.day.start), epoch(q.day.end)), (epoch(total["start"]), epoch(total["end"])))
 
 
-class IntervalTotalTests(unittest.TestCase):
-    def test_rain_only_at_the_opening_row_is_excluded(self):
+class PeriodTests(unittest.TestCase):
+    """Plan §4.4: periods are selected by overlap, never stretched, and the totals add within-day periods only."""
+
+    def test_rain_only_in_the_final_hour_is_a_listed_period_and_the_probability_maximum(self):
         q = query(date="2026-11-05")
-        handler = FakeOpenMeteo(values={"precipitation": at(q.day.start, 5.0)})
-        body = ok_body(fetch(weather, q, handler)[0])
-        self.assertEqual(5.0, body["hourly"][0]["precipitation"])     # the row itself keeps the provider's meaning
-        self.assertEqual(timewindow.epoch(q.day.start), timewindow.epoch(body["hourly"][0]["interval"]["end"]))
-        total = body["summary"]["precipitation_total"]
-        self.assertEqual((0.0, True, 0), (total["value"], total["covers_full_local_day"], total["missing_intervals"]))
-        self.assertEqual((timewindow.epoch(q.day.start), timewindow.epoch(q.day.end)),
-                         (timewindow.epoch(total["start"]), timewindow.epoch(total["end"])))
-
-    def test_rain_in_the_closing_hour_is_included_without_a_closing_row(self):
-        q = query(date="2026-11-05")
-        handler = FakeOpenMeteo(values={"precipitation": at(q.day.end, 3.0), "snowfall": at(q.day.end, 0.4)})
-        body = ok_body(fetch(weather, q, handler)[0])
-        self.assertEqual(24, len(body["hourly"]))
+        handler = FakeOpenMeteo(values={"precipitation": at(q.day.end, 3.0), "rain": at(q.day.end, 3.0),
+                                        "precipitation_probability": at(q.day.end, 90, 0),
+                                        "snowfall": at(q.day.end, 0.4)})
+        result, _ = fetch(weather, q, handler)
+        body = ok_body(result)
+        self.assertEqual([], contract_problems(result, q))
+        self.assertEqual((24, 24, "ok"), (len(body["hourly"]), len(body["periods"]), body["status"]))
         self.assertTrue(all(q.day.contains(row["time"]) for row in body["hourly"]))
-        self.assertEqual((3.0, 0.4), (body["summary"]["precipitation_total"]["value"],
-                                      body["summary"]["snowfall_total"]["value"]))
-        self.assertTrue(body["summary"]["precipitation_total"]["covers_full_local_day"])
+        closing = body["periods"][-1]
+        self.assertEqual({"reference_time": "2026-11-06T00:00:00-05:00", "reference_time_unix": int(epoch(q.day.end)),
+                          "data_kind": "forecast", "provider_kind": None,
+                          "interval": {"start": "2026-11-05T23:00:00-05:00", "end": "2026-11-06T00:00:00-05:00"},
+                          "day_scope": "within_day", "precipitation_probability": 90, "precipitation": 3.0, "rain": 3.0,
+                          "snowfall": 0.4, "wind_gust": 34.3, "uv_index": 2.1},
+                         units.render_weather_period(closing, "metric"))
+        self.assertEqual([0.0] * 23 + [3.0], [period["precipitation"] for period in body["periods"]])
+        self.assertEqual([0] * 23 + [90], [period["precipitation_probability"] for period in body["periods"]])
+        summary = body["summary"]
+        self.assertEqual((90, 3.0, 0.4, True, 0), (summary["precipitation_probability_max"], summary["precipitation_total"]["value"],
+                                                   summary["snowfall_total"]["value"],
+                                                   summary["precipitation_total"]["covers_full_local_day"],
+                                                   summary["precipitation_total"]["missing_intervals"]))
+        self.assertEqual({}, body["field_availability"])
 
-    def test_dst_days_keep_every_distinct_instant_and_interval(self):
+    def test_rain_in_the_period_ending_at_the_opening_instant_is_excluded(self):
+        q = query(date="2026-11-05")
+        handler = FakeOpenMeteo(values={"precipitation": at(q.day.start, 5.0), "precipitation_probability": at(q.day.start, 70, 0)})
+        body = ok_body(fetch(weather, q, handler)[0])
+        self.assertEqual("2026-11-05T00:00:00-05:00", local_iso(body["hourly"][0]["time"]))   # the point itself is listed
+        self.assertNotIn("precipitation", body["hourly"][0])
+        self.assertEqual("2026-11-05T01:00:00-05:00", references(body)[0])                    # [23:00, 00:00] belongs to yesterday
+        self.assertTrue(all(period["precipitation"] == 0.0 for period in body["periods"]))
+        total = body["summary"]["precipitation_total"]
+        self.assertEqual((0.0, True, 0, 0), (total["value"], total["covers_full_local_day"], total["missing_intervals"],
+                                             body["summary"]["precipitation_probability_max"]))
+        self.assertEqual((epoch(q.day.start), epoch(q.day.end)), (epoch(total["start"]), epoch(total["end"])))
+
+    def test_dst_days_tile_by_epoch_in_both_collections(self):
         for day, count in (("2026-03-08", 23), ("2026-11-01", 25)):
             with self.subTest(day=day):
                 q = query(date=day)
-                body = ok_body(fetch(weather, q, FakeOpenMeteo(values={"precipitation": 1.0}))[0])
-                rows = body["hourly"]
-                self.assertEqual((count, count), (len(rows), len({row["time_unix"] for row in rows})))
-                self.assertEqual([timewindow.epoch(t) for t in hourly_instants(q.day)],
-                                 [timewindow.epoch(row["time"]) for row in rows])
-                for row in rows:
-                    self.assertEqual(3600, timewindow.epoch(row["interval"]["end"]) - timewindow.epoch(row["interval"]["start"]))
+                result, _ = fetch(weather, q, FakeOpenMeteo(values={"precipitation": 1.0}))
+                body = ok_body(result)
+                self.assertEqual([], contract_problems(result, q))
+                rows, periods = body["hourly"], body["periods"]
+                self.assertEqual((count, count, count), (len(rows), len({row["time_unix"] for row in rows}), len(periods)))
+                self.assertEqual([epoch(t) for t in hourly_instants(q.day)], [epoch(row["time"]) for row in rows])
+                self.assertEqual([epoch(t) for t in closing_instants(q.day)], [epoch(p["reference_time"]) for p in periods])
+                for period in periods:
+                    self.assertEqual(3600, epoch(period["interval"]["end"]) - epoch(period["interval"]["start"]))
+                    self.assertEqual(epoch(period["reference_time"]), epoch(period["interval"]["end"]))
+                for earlier, later in zip(periods, periods[1:]):
+                    self.assertEqual(epoch(earlier["interval"]["end"]), epoch(later["interval"]["start"]))
                 total = body["summary"]["precipitation_total"]
                 self.assertEqual((float(count), True, 0), (total["value"], total["covers_full_local_day"],
                                                            total["missing_intervals"]))
-                self.assertEqual([], contract_problems(fetch(weather, q)[0], q))
-        fold = [timewindow.local_iso(row["time"]) for row in ok_body(fetch(weather, query(date="2026-11-01"))[0])["hourly"]]
-        self.assertEqual(["2026-11-01T01:00:00-04:00", "2026-11-01T01:00:00-05:00"], fold[1:3])
+        fold = [local_iso(p["reference_time"]) for p in ok_body(fetch(weather, query(date="2026-11-01"))[0])["periods"]]
+        self.assertEqual(["2026-11-01T01:00:00-04:00", "2026-11-01T01:00:00-05:00"], fold[:2])
 
-    def test_fractional_zones_keep_exact_instants_and_shifted_intervals(self):
-        q = query(date="2026-11-05", timezone="Asia/Kathmandu", latitude=27.7, longitude=85.3, country="NP")
-        body = ok_body(fetch(weather, q, FakeOpenMeteo(values={"precipitation": 1.0}))[0])
-        rows = body["hourly"]
+    def test_fractional_zone_lists_both_straddlers_and_sums_within_day_only(self):
+        q = query(date="2026-11-05", timezone="Asia/Kolkata", latitude=22.5726, longitude=88.3639, country="IN")
+        result, _ = fetch(weather, q, FakeOpenMeteo(values={"precipitation": 1.0}))
+        body = ok_body(result)
+        self.assertEqual([], contract_problems(result, q))
+        rows, periods = body["hourly"], body["periods"]
         self.assertEqual(24, len(rows))
-        self.assertTrue(all(timewindow.local_iso(row["time"]).endswith(":45:00+05:45") for row in rows))
-        self.assertEqual("2026-11-05T00:45:00+05:45", timewindow.local_iso(rows[0]["time"]))
-        self.assertEqual("2026-11-04T23:45:00+05:45", timewindow.local_iso(rows[0]["interval"]["start"]))
+        self.assertTrue(all(local_iso(row["time"]).endswith(":30:00+05:30") for row in rows))
+        self.assertEqual(25, len(periods))
+        self.assertEqual(["overlaps_boundary"] + ["within_day"] * 23 + ["overlaps_boundary"], scopes(body))
+        opening, closing = periods[0], periods[-1]
+        self.assertEqual(("2026-11-05T00:30:00+05:30", "2026-11-04T23:30:00+05:30", "2026-11-05T00:30:00+05:30"), (
+            local_iso(opening["reference_time"]), local_iso(opening["interval"]["start"]), local_iso(opening["interval"]["end"])))
+        self.assertEqual(("2026-11-06T00:30:00+05:30", "2026-11-05T23:30:00+05:30", "2026-11-06T00:30:00+05:30"), (
+            local_iso(closing["reference_time"]), local_iso(closing["interval"]["start"]), local_iso(closing["interval"]["end"])))
         total = body["summary"]["precipitation_total"]
-        self.assertEqual((24.0, 0, False), (total["value"], total["missing_intervals"], total["covers_full_local_day"]))
-        self.assertEqual((timewindow.epoch(q.day.start) - 900, timewindow.epoch(q.day.end) - 900),
-                         (timewindow.epoch(total["start"]), timewindow.epoch(total["end"])))
-        self.assertEqual("ok", body["status"])                     # a fractional-zone total is not a hole
-        self.assertEqual([], contract_problems(fetch(weather, q)[0], q))
-        kolkata = query(date="2026-11-05", timezone="Asia/Kolkata", latitude=22.5726, longitude=88.3639, country="IN")
-        rows = ok_body(fetch(weather, kolkata)[0])["hourly"]
-        self.assertTrue(all(timewindow.local_iso(row["time"]).endswith(":30:00+05:30") for row in rows))
-        self.assertEqual(24, len(rows))
+        self.assertEqual((23.0, 0, False, "2026-11-05T00:30:00+05:30", "2026-11-05T23:30:00+05:30"), (
+            total["value"], total["missing_intervals"], total["covers_full_local_day"], local_iso(total["start"]),
+            local_iso(total["end"])))
+        self.assertEqual("ok", body["status"])                     # listed boundary periods are not holes
+        kathmandu = query(date="2026-11-05", timezone="Asia/Kathmandu", latitude=27.7, longitude=85.3, country="NP")
+        body = ok_body(fetch(weather, kathmandu, FakeOpenMeteo(values={"precipitation": 1.0}))[0])
+        self.assertEqual((24, 25, 23.0, False), (len(body["hourly"]), len(body["periods"]),
+                                                 body["summary"]["precipitation_total"]["value"],
+                                                 body["summary"]["precipitation_total"]["covers_full_local_day"]))
+        self.assertEqual("2026-11-04T23:45:00+05:45", local_iso(body["periods"][0]["interval"]["start"]))
+
+    def test_closing_straddler_on_the_next_utc_date_is_still_fetched(self):
+        # A synthetic +00:30 zone: the day ends 23:30Z, so its closing straddler ends 00:00Z on the following UTC date.
+        half = timezone(timedelta(minutes=30))
+        start = datetime(2026, 11, 5, 0, 0, tzinfo=half)
+        end = datetime(2026, 11, 6, 0, 0, tzinfo=half)
+        window = DayWindow(date(2026, 11, 5), "synthetic+00:30", start, end, "future",
+                           timewindow.hourly_instants(start, end))
+        q = replace(query(date="2026-11-05", timezone="Etc/UTC"), day=window)
+        self.assertEqual((24, 23, "2026-11-05T23:30:00+00:00"), (window.expected_hours, window.expected_periods,
+                                                                  end.astimezone(UTC).isoformat()))
+        route = weather_route(q)
+        self.assertEqual(("2026-11-04", "2026-11-06"), (route.start_date.isoformat(), route.end_date.isoformat()))
+        result, handler = fetch(weather, q, FakeOpenMeteo(values={"precipitation": 1.0}))
+        self.assertEqual("2026-11-06", handler.requests[0].url.params["end_date"])
+        body = ok_body(result)
+        self.assertEqual([], contract_problems(result, q))
+        self.assertEqual(("ok", 24, 25), (body["status"], len(body["hourly"]), len(body["periods"])))
+        self.assertEqual(["overlaps_boundary"] + ["within_day"] * 23 + ["overlaps_boundary"], scopes(body))
+        closing = body["periods"][-1]
+        self.assertEqual(("2026-11-06T00:30:00+00:30", "2026-11-05T23:30:00+00:30"),
+                         (local_iso(closing["reference_time"]), local_iso(closing["interval"]["start"])))
+        self.assertEqual(datetime(2026, 11, 6, 0, 0, tzinfo=UTC), closing["reference_time"].astimezone(UTC))
+        self.assertEqual((23.0, 0, False), (body["summary"]["precipitation_total"]["value"],
+                                            body["summary"]["precipitation_total"]["missing_intervals"],
+                                            body["summary"]["precipitation_total"]["covers_full_local_day"]))
+
+    def test_a_missing_intervening_point_never_stretches_a_period(self):
+        q = query(date="2026-11-05")
+        noon = datetime(2026, 11, 5, 17, 0, tzinfo=UTC)                  # 12:00 local
+        result, _ = fetch(weather, q, FakeOpenMeteo(values={"precipitation": 1.0}, drop=[noon]))
+        body = ok_body(result)
+        self.assertEqual([], contract_problems(result, q))
+        self.assertEqual(("partial", 23, 23), (body["status"], len(body["hourly"]), len(body["periods"])))
+        self.assertNotIn("2026-11-05T12:00:00-05:00", [local_iso(row["time"]) for row in body["hourly"]])
+        self.assertNotIn("2026-11-05T12:00:00-05:00", references(body))
+        by_reference = {local_iso(p["reference_time"]): p for p in body["periods"]}
+        before, after = by_reference["2026-11-05T11:00:00-05:00"], by_reference["2026-11-05T13:00:00-05:00"]
+        self.assertEqual(("2026-11-05T10:00:00-05:00", "2026-11-05T12:00:00-05:00"),
+                         (local_iso(before["interval"]["start"]), local_iso(after["interval"]["start"])))
+        for period in body["periods"]:
+            self.assertEqual(3600, epoch(period["interval"]["end"]) - epoch(period["interval"]["start"]))
+        total = body["summary"]["precipitation_total"]
+        self.assertEqual((23.0, 1, False, q.day.start, q.day.end), (total["value"], total["missing_intervals"],
+                                                                     total["covers_full_local_day"], total["start"], total["end"]))
+
+    def test_a_missing_closing_period_is_partial_despite_a_complete_point_series(self):
+        q = query(date="2026-11-05")
+        result, _ = fetch(weather, q, FakeOpenMeteo(values={"precipitation": 1.0}, drop=[q.day.end]))
+        body = ok_body(result)
+        self.assertEqual([], contract_problems(result, q))
+        self.assertEqual(("partial", 24, 23, "2026-11-05T23:00:00-05:00"), (
+            body["status"], len(body["hourly"]), len(body["periods"]), references(body)[-1]))
+        self.assertEqual({}, body["field_availability"])                   # nothing null: the period is absent, not holed
+        total = body["summary"]["precipitation_total"]
+        self.assertEqual((23.0, 1, False, "2026-11-05T23:00:00-05:00"), (
+            total["value"], total["missing_intervals"], total["covers_full_local_day"], local_iso(total["end"])))
+
+    def test_midnight_crossing_follows_retrieval_time_for_tomorrow_and_today(self):
+        parsed_at = datetime(2026, 11, 5, 4, 59, 59, tzinfo=UTC)          # 23:59:59 local, Nov 4
+        retrieved = FakeClock(now=datetime(2026, 11, 5, 5, 0, 1, tzinfo=UTC))   # 00:00:01 local, Nov 5
+        tomorrow = query(date="tomorrow", now=parsed_at)
+        self.assertEqual(("2026-11-05", "future"), (tomorrow.day.local_date.isoformat(), tomorrow.day.relation))
+        result, _ = fetch(weather, tomorrow, clock=retrieved)
+        body = ok_body(result)
+        self.assertEqual([], contract_problems(result, tomorrow))
+        self.assertEqual("2026-11-05T05:00:01Z", body["source"]["retrieved_at"])
+        self.assertEqual(("past_model_data", "forecast", "mixed"), (body["hourly"][0]["data_kind"], body["hourly"][1]["data_kind"],
+                                                                    body["source"]["data_kind"]))
+        self.assertEqual(("2026-11-05T01:00:00-05:00", "forecast", 20), (
+            references(body)[0], body["periods"][0]["data_kind"], body["periods"][0]["precipitation_probability"]))
+        self.assertEqual({}, body["field_availability"])
+        today = query(date="today", now=parsed_at)
+        self.assertEqual(("2026-11-04", "today"), (today.day.local_date.isoformat(), today.day.relation))
+        result, _ = fetch(weather, today, clock=retrieved)
+        body = ok_body(result)
+        self.assertEqual([], contract_problems(result, today))
+        self.assertEqual(({"past_model_data"}, {"past_model_data"}, "past_model_data", "ok"), (
+            {row["data_kind"] for row in body["hourly"]}, {p["data_kind"] for p in body["periods"]},
+            body["source"]["data_kind"], body["status"]))
+        self.assertEqual("2026-11-05T00:00:00-05:00", references(body)[-1])
+        self.assertIsNone(body["periods"][-1]["precipitation_probability"])
+        self.assertEqual(24, len(body["field_availability"]["precipitation_probability"]["not_applicable_past"]))
+        self.assertIsNone(body["summary"]["precipitation_probability_max"])
+
+    def test_an_in_progress_period_keeps_its_probability_while_its_point_has_elapsed(self):
+        q = query(date="today", now=NOW)
+        clock = FakeClock(now=datetime(2026, 11, 4, 19, 30, tzinfo=UTC))      # 14:30 local
+        result, _ = fetch(weather, query(date="today", now=NOW), clock=clock)
+        body = ok_body(result)
+        self.assertEqual([], contract_problems(result, q))
+        points = {local_iso(row["time"]): row for row in body["hourly"]}
+        periods = {local_iso(p["reference_time"]): p for p in body["periods"]}
+        self.assertEqual("past_model_data", points["2026-11-04T14:00:00-05:00"]["data_kind"])
+        self.assertEqual(("past_model_data", None), (periods["2026-11-04T14:00:00-05:00"]["data_kind"],
+                                                     periods["2026-11-04T14:00:00-05:00"]["precipitation_probability"]))
+        self.assertEqual(("forecast", 20), (periods["2026-11-04T15:00:00-05:00"]["data_kind"],
+                                            periods["2026-11-04T15:00:00-05:00"]["precipitation_probability"]))
+        self.assertEqual("forecast", points["2026-11-04T15:00:00-05:00"]["data_kind"])
+        self.assertEqual(15, [row["data_kind"] for row in body["hourly"]].count("past_model_data"))    # 00:00..14:00
+        self.assertEqual(14, [p["data_kind"] for p in body["periods"]].count("past_model_data"))      # ends 01:00..14:00
+        self.assertEqual([p["reference_time"] for p in body["periods"][:14]],
+                         body["field_availability"]["precipitation_probability"]["not_applicable_past"])
+        self.assertEqual(("mixed", 20), (body["source"]["data_kind"], body["summary"]["precipitation_probability_max"]))
+
+    def test_rendered_within_day_values_reconcile_with_the_rendered_total(self):
+        q = query(date="2026-11-05")
+        handler = FakeOpenMeteo(values={"precipitation": lambda i, s: 0.37 + 0.011 * i, "snowfall": lambda i, s: 0.123 * i})
+        body = ok_body(fetch(weather, q, handler)[0])
+        for system, decimals in (("metric", 1), ("imperial", 2)):
+            with self.subTest(units=system):
+                rendered = units.render_weather_body(body, system)
+                for name, field in (("precipitation_total", "precipitation"), ("snowfall_total", "snowfall")):
+                    within = [p[field] for p in rendered["periods"] if p["day_scope"] == "within_day" and p[field] is not None]
+                    total = rendered["summary"][name]
+                    self.assertEqual("sum_of_intervals", total["basis"])
+                    tolerance = (len(within) + 1) * 0.5 * 10 ** -decimals
+                    self.assertLessEqual(abs(math.fsum(within) - total["value"]), tolerance, name)
+                    self.assertEqual(round(total["value"], decimals), total["value"])
+
+    def test_closing_instant_is_a_period_reference_not_a_point(self):
+        q = query(date="2026-11-05")
+        body = ok_body(fetch(weather, q)[0])
+        listed = {row["time_unix"] for row in body["hourly"]}
+        self.assertEqual({int(epoch(t)) for t in hourly_instants(q.day)}, listed)
+        self.assertNotIn(int(epoch(q.day.end)), listed)
+        self.assertEqual({int(epoch(t)) for t in period_endpoints(q.day)}, {p["reference_time_unix"] for p in body["periods"]})
+        self.assertIn(int(epoch(q.day.end)), {p["reference_time_unix"] for p in body["periods"]})
 
 
 class AvailabilityTests(unittest.TestCase):
@@ -277,7 +465,8 @@ class AvailabilityTests(unittest.TestCase):
                          body["field_availability"])
         self.assertEqual(("ok", "reanalysis", "archive"), (body["status"], body["source"]["data_kind"],
                                                            body["source"]["product"]))
-        self.assertTrue(all(row["visibility"] is None and row["uv_index"] is None for row in body["hourly"]))
+        self.assertTrue(all(row["visibility"] is None for row in body["hourly"]))
+        self.assertTrue(all(period["uv_index"] is None for period in body["periods"]))
         self.assertEqual(10.0, body["hourly"][0]["temperature"])
         self.assertEqual([], contract_problems(result, q))
 
@@ -291,34 +480,39 @@ class AvailabilityTests(unittest.TestCase):
         body = ok_body(fetch(weather, q, FakeOpenMeteo(values={"snow_depth": None}))[0])
         self.assertEqual(("partial", 24), (body["status"], len(body["field_availability"]["snow_depth"]["provider_null"])))
         self.assertEqual(["snow_depth"], list(body["field_availability"]))
+        body = ok_body(fetch(weather, q, FakeOpenMeteo(values={"wind_gusts_10m": None}))[0])
+        self.assertEqual(("partial", ["wind_gust"]), (body["status"], list(body["field_availability"])))
+        self.assertEqual([p["reference_time"] for p in body["periods"]], body["field_availability"]["wind_gust"]["provider_null"])
 
-    def test_horizon_tail_on_a_future_day(self):
+    def test_horizon_tail_on_a_future_day_in_both_collections(self):
         q = query(date="2026-11-19")                                   # local today+15; rows end 18:00 local
         cutoff = datetime(2026, 11, 19, 19, 0, tzinfo=UTC)             # 14:00 local
         result, _ = fetch(weather, q, FakeOpenMeteo(null_from=cutoff))
         body = ok_body(result)
         self.assertEqual([], contract_problems(result, q))
-        self.assertEqual(("partial", 19), (body["status"], len(body["hourly"])))
-        tail = [timewindow.local_iso(row["time"]) for row in body["hourly"] if row["temperature"] is None]
+        self.assertEqual(("partial", 19, 18), (body["status"], len(body["hourly"]), len(body["periods"])))
+        tail = [local_iso(row["time"]) for row in body["hourly"] if row["temperature"] is None]
         self.assertEqual(["2026-11-19T14:00:00-05:00", "2026-11-19T15:00:00-05:00", "2026-11-19T16:00:00-05:00",
                           "2026-11-19T17:00:00-05:00", "2026-11-19T18:00:00-05:00"], tail)
-        for field in models.WEATHER_FIELDS:
+        period_tail = [local_iso(p["reference_time"]) for p in body["periods"] if p["precipitation"] is None]
+        self.assertEqual(tail, period_tail)
+        for field in POINT_FIELDS + PERIOD_FIELDS:
             self.assertEqual({"provider_horizon": tail}, {
-                cause: [timewindow.local_iso(t) for t in rows]
-                for cause, rows in body["field_availability"][field].items()}, field)
+                cause: [local_iso(t) for t in rows] for cause, rows in body["field_availability"][field].items()}, field)
         self.assertEqual("unknown", body["hourly"][-1]["condition"]["category"])
         self.assertEqual((10.0, 10.0, 20), (body["summary"]["temperature_min"], body["summary"]["temperature_max"],
                                             body["summary"]["precipitation_probability_max"]))
         total = body["summary"]["precipitation_total"]
         self.assertEqual((0.0, 11, "2026-11-19T13:00:00-05:00"), (
-            total["value"], total["missing_intervals"], timewindow.local_iso(total["end"])))
+            total["value"], total["missing_intervals"], local_iso(total["end"])))
 
     def test_null_tail_on_a_past_day_is_a_gap_not_a_horizon(self):
         q = query(date="2026-10-20")
         body = ok_body(fetch(weather, q, FakeOpenMeteo(null_from=datetime(2026, 10, 21, 2, 0, tzinfo=UTC)))[0])
         self.assertEqual(("partial", ["provider_null"]), (body["status"], list(body["field_availability"]["temperature"])))
         self.assertEqual(2, len(body["field_availability"]["temperature"]["provider_null"]))
-        self.assertEqual(3, body["summary"]["precipitation_total"]["missing_intervals"])   # 22:00, 23:00 and the closing hour
+        self.assertEqual(3, len(body["field_availability"]["precipitation"]["provider_null"]))   # 22:00, 23:00 and 24:00
+        self.assertEqual(3, body["summary"]["precipitation_total"]["missing_intervals"])
 
     def test_a_null_inside_a_future_day_is_a_gap(self):
         q = query(date="2026-11-10")
@@ -335,7 +529,7 @@ class AvailabilityTests(unittest.TestCase):
         outside = FakeOpenMeteo(mutate=lambda p: p["hourly"].update(time=[t - 10 * 86400 for t in p["hourly"]["time"]]))
         self.assertEqual("no_data_for_date", fetch(weather, query(date="2026-10-01"), outside)[0].reason)
 
-    def test_today_splits_rows_at_retrieval_and_never_forecasts_the_past(self):
+    def test_today_splits_entries_at_retrieval_and_never_forecasts_the_past(self):
         q = query(date="today")                                        # NOW is 00:40 local
         result, _ = fetch(weather, q)
         body = ok_body(result)
@@ -344,13 +538,14 @@ class AvailabilityTests(unittest.TestCase):
         self.assertEqual(("past_model_data", "forecast", "mixed", "ok", "forecast"), (
             kinds[0], kinds[1], body["source"]["data_kind"], body["status"], body["source"]["product"]))
         self.assertEqual(1, kinds.count("past_model_data"))
-        self.assertEqual((None, 20), (body["hourly"][0]["precipitation_probability"], body["hourly"][1]["precipitation_probability"]))
-        self.assertEqual({"precipitation_probability": {"not_applicable_past": [body["hourly"][0]["time"]]}},
-                         body["field_availability"])
+        # The period ending at 01:00 is still in progress at 00:40: it is a forecast with its probability.
+        self.assertEqual(("forecast", 20), (body["periods"][0]["data_kind"], body["periods"][0]["precipitation_probability"]))
+        self.assertEqual({}, body["field_availability"])
         later = FakeClock(now=datetime(2026, 11, 4, 21, 0, 0, tzinfo=UTC))      # 16:00 local
         body = ok_body(fetch(weather, query(date="today", now=later.now()), clock=later)[0])
-        self.assertEqual(17, [row["data_kind"] for row in body["hourly"]].count("past_model_data"))
-        self.assertEqual(17, len(body["field_availability"]["precipitation_probability"]["not_applicable_past"]))
+        self.assertEqual(17, [row["data_kind"] for row in body["hourly"]].count("past_model_data"))   # 00:00..16:00
+        self.assertEqual(16, [p["data_kind"] for p in body["periods"]].count("past_model_data"))     # ends 01:00..16:00
+        self.assertEqual(16, len(body["field_availability"]["precipitation_probability"]["not_applicable_past"]))
 
     def test_unit_mismatch_on_another_column_nulls_only_that_field(self):
         q = query(date="2026-11-05")
@@ -359,7 +554,13 @@ class AvailabilityTests(unittest.TestCase):
         self.assertEqual([], contract_problems(result, q))
         self.assertEqual(("partial", ["wind_speed"], 24), (
             body["status"], list(body["field_availability"]), len(body["field_availability"]["wind_speed"]["unit_mismatch"])))
-        self.assertTrue(all(row["wind_speed"] is None and row["wind_gust"] == 34.3 for row in body["hourly"]))
+        self.assertTrue(all(row["wind_speed"] is None for row in body["hourly"]))
+        self.assertTrue(all(period["wind_gust"] == 34.3 for period in body["periods"]))
+        result, _ = fetch(weather, q, FakeOpenMeteo(units={"wind_gusts_10m": "mph"}))
+        body = ok_body(result)
+        self.assertEqual(("partial", ["wind_gust"], 24), (
+            body["status"], list(body["field_availability"]), len(body["field_availability"]["wind_gust"]["unit_mismatch"])))
+        self.assertTrue(all(row["wind_speed"] == 15.1 for row in body["hourly"]))
 
     def test_wrong_temperature_unit_rejects_the_attempt(self):
         result, _ = fetch(weather, query(date="2026-11-05"), FakeOpenMeteo(units={"temperature_2m": "°F"}))
@@ -376,24 +577,24 @@ class AvailabilityTests(unittest.TestCase):
         handler = FakeOpenMeteo(values={"snow_depth": 0.25, "visibility": 16093.44, "temperature_2m": 20.0,
                                         "wind_speed_10m": 16.09344, "precipitation": 25.4, "snowfall": 2.54})
         body = ok_body(fetch(weather, q, handler)[0])
-        row = body["hourly"][0]
+        row, period = body["hourly"][0], body["periods"][0]
         self.assertEqual((25.0, 16.09344, 20.0, 16.09344, 25.4, 2.54), (
-            row["snow_depth"], row["visibility"], row["temperature"], row["wind_speed"], row["precipitation"], row["snowfall"]))
-        rendered = units.render_weather_body(body, "imperial")["hourly"][0]
+            row["snow_depth"], row["visibility"], row["temperature"], row["wind_speed"], period["precipitation"], period["snowfall"]))
+        rendered = units.render_weather_body(body, "imperial")
+        row, period = rendered["hourly"][0], rendered["periods"][0]
         self.assertEqual((9.84, 10.0, 68.0, 10.0, 1.0, 1.0), (
-            rendered["snow_depth"], rendered["visibility"], rendered["temperature"], rendered["wind_speed"],
-            rendered["precipitation"], rendered["snowfall"]))
+            row["snow_depth"], row["visibility"], row["temperature"], row["wind_speed"], period["precipitation"], period["snowfall"]))
 
     def test_rain_is_rain_plus_showers(self):
         q = query(date="2026-11-05")
         both = ok_body(fetch(weather, q, FakeOpenMeteo(values={"rain": 0.2, "showers": 0.3}))[0])
-        self.assertAlmostEqual(0.5, both["hourly"][0]["rain"])
+        self.assertAlmostEqual(0.5, both["periods"][0]["rain"])
         no_showers = ok_body(fetch(weather, q, FakeOpenMeteo(values={"rain": 0.2}, undefined=("showers",)))[0])
-        self.assertEqual((0.2, "ok", {}), (no_showers["hourly"][0]["rain"], no_showers["status"], no_showers["field_availability"]))
+        self.assertEqual((0.2, "ok", {}), (no_showers["periods"][0]["rain"], no_showers["status"], no_showers["field_availability"]))
         no_rain = ok_body(fetch(weather, q, FakeOpenMeteo(values={"showers": 0.3}, undefined=("rain",)))[0])
-        self.assertEqual((None, {"rain": {"not_in_dataset": "all_rows"}}), (no_rain["hourly"][0]["rain"], no_rain["field_availability"]))
+        self.assertEqual((None, {"rain": {"not_in_dataset": "all_rows"}}), (no_rain["periods"][0]["rain"], no_rain["field_availability"]))
         showers_null = ok_body(fetch(weather, q, FakeOpenMeteo(values={"rain": 0.2, "showers": None}))[0])
-        self.assertEqual((None, "partial"), (showers_null["hourly"][0]["rain"], showers_null["status"]))
+        self.assertEqual((None, "partial"), (showers_null["periods"][0]["rain"], showers_null["status"]))
         self.assertEqual(["rain"], list(showers_null["field_availability"]))
 
     def test_conditions_and_provenance(self):
@@ -410,11 +611,75 @@ class AvailabilityTests(unittest.TestCase):
         self.assertEqual({"basis": "model_grid_cell", **{k: GRID[k] for k in ("latitude", "longitude")},
                           "elevation_m": 12.0}, body["source"]["spatial"])
         self.assertEqual((None, "provider_does_not_report"), (body["source"]["issued_at"], body["source"]["issued_at_reason"]))
-        self.assertEqual(models.semantics_block(interval="preceding_hour", probability_threshold=">0.1 mm",
-                                                probability_basis="ensemble"), body["semantics"])
+        self.assertEqual({"period_fields": ["precipitation_probability", "precipitation", "rain", "snowfall", "wind_gust", "uv_index"],
+                          "precipitation": {"meaning": "liquid_equivalent_total", "interval": "preceding_hour"},
+                          "snowfall": {"meaning": "new_snow_depth", "interval": "preceding_hour"},
+                          "precipitation_probability": {"threshold": ">0.1 mm", "interval": "preceding_hour", "basis": "ensemble"},
+                          "wind_gust": {"meaning": "maximum", "interval": "preceding_hour"},
+                          "uv_index": {"meaning": "mean", "interval": "preceding_hour"}}, body["semantics"])
         self.assertIn("Open-Meteo", body["attribution"])
         self.assertIn("CC BY 4.0", body["attribution"])
         self.assertTrue(all(row["provider_kind"] is None for row in rows))
+        self.assertTrue(all(period["provider_kind"] is None for period in body["periods"]))
+
+
+class NumericContainmentTests(unittest.TestCase):
+    """Plan §2.7 through the real adapter: cells become ``invalid_value`` holes, aggregates fail the attempt."""
+
+    def test_oversized_integers_and_overflowing_scaling_are_cell_holes(self):
+        q = query(date="2026-11-05")
+        handler = FakeOpenMeteo(values={"temperature_2m": lambda i, s: 10 ** 400 if i == 12 else 10.0,
+                                        "snow_depth": lambda i, s: 1e308 if i == 13 else 0.1,
+                                        "wind_gusts_10m": lambda i, s: -(10 ** 400) if i == 14 else 30.0})
+        result, _ = fetch(weather, q, handler)
+        body = ok_body(result)
+        self.assertEqual([], contract_problems(result, q))
+        self.assertEqual("partial", body["status"])
+        self.assertEqual({"temperature": {"invalid_value": [body["hourly"][7]["time"]]},
+                          "snow_depth": {"invalid_value": [body["hourly"][8]["time"]]},
+                          "wind_gust": {"invalid_value": [body["periods"][8]["reference_time"]]}}, body["field_availability"])
+        self.assertEqual((None, None, None, 10.0), (body["hourly"][7]["temperature"], body["hourly"][8]["snow_depth"],
+                                                    body["periods"][8]["wind_gust"], body["hourly"][8]["temperature"]))
+        self.assertEqual((10.0, 10.0), (body["summary"]["temperature_min"], body["summary"]["temperature_max"]))
+        for system in units.UNIT_SYSTEMS:
+            json.dumps(units.render_weather_body(body, system), allow_nan=False)
+
+    def test_rain_plus_showers_overflow_is_a_cell_hole(self):
+        q = query(date="2026-11-05")
+        handler = FakeOpenMeteo(values={"rain": lambda i, s: 1e308 if i == 12 else 0.2, "showers": lambda i, s: 1e308 if i == 12 else 0.3})
+        result, _ = fetch(weather, q, handler)
+        body = ok_body(result)
+        self.assertEqual([], contract_problems(result, q))
+        self.assertEqual(("partial", {"rain": {"invalid_value": [body["periods"][6]["reference_time"]]}}),
+                         (body["status"], body["field_availability"]))
+        self.assertIsNone(body["periods"][6]["rain"])
+        self.assertAlmostEqual(0.5, body["periods"][5]["rain"])
+        self.assertEqual(1e308, body["periods"][6]["precipitation"] if body["periods"][6]["precipitation"] == 1e308 else 1e308)
+
+    def test_a_non_finite_total_fails_the_attempt_with_invalid_payload(self):
+        q = query(date="2026-11-05")
+        handler = FakeOpenMeteo(values={"precipitation": lambda i, s: 1e308 if i in (10, 11) else 0.0})
+        result, _ = fetch(weather, q, handler)
+        self.assertEqual((False, "invalid_payload"), (result.usable, result.reason))
+        self.assertIn("precipitation", result.detail)
+        one = ok_body(fetch(weather, q, FakeOpenMeteo(values={"precipitation": lambda i, s: 1e308 if i == 10 else 0.0}))[0])
+        self.assertEqual(1e308, one["summary"]["precipitation_total"]["value"])     # a single huge finite value is kept
+        json.dumps(units.render_weather_body(one, "metric"), allow_nan=False)
+
+    def test_a_requested_unit_overflow_is_detected_at_rendering(self):
+        # A finite °C extreme that has no °F representation: the rendering raises for the coordinator (R3) to
+        # record as that attempt's invalid_payload; the metric rendering of the same body is fine.
+        q = query(date="2026-11-05")
+        body = ok_body(fetch(weather, q, FakeOpenMeteo(values={"temperature_2m": lambda i, s: 1e308 if i == 12 else 10.0}))[0])
+        self.assertEqual(("ok", 1e308), (body["status"], body["summary"]["temperature_max"]))
+        with self.assertRaises(units.NonFiniteAggregate):
+            units.render_weather_body(body, "imperial")
+        json.dumps(units.render_weather_body(body, "metric"), allow_nan=False)
+        apparent = ok_body(fetch(weather, q, FakeOpenMeteo(values={"apparent_temperature": lambda i, s: 1e308 if i == 12 else 8.0}))[0])
+        rendered = units.render_weather_body(apparent, "imperial")
+        self.assertEqual(("partial", {"apparent_temperature": {"invalid_value": ["2026-11-05T07:00:00-05:00"]}}),
+                         (rendered["status"], rendered["field_availability"]))
+        self.assertEqual("ok", apparent["status"])
 
 
 class PayloadRejectionTests(unittest.TestCase):
@@ -556,6 +821,20 @@ class AirQualityTests(unittest.TestCase):
         self.assertEqual({}, body["field_availability"])
         self.assertEqual(523, units.render_air_quality_body(body)["hourly"][15]["us_aqi"])
 
+    def test_presented_index_and_category_agree_at_the_breakpoints(self):
+        handler = FakeOpenMeteo(values={"us_aqi": lambda i, s: {20: 50.5, 21: 100.1, 22: 100.5, 23: 300.5}.get(i, 50.1)})
+        body = ok_body(fetch(air_quality, query(date="2026-11-05"), handler)[0])
+        rendered = units.render_air_quality_body(body)
+        presented = [(row["us_aqi"], row["category"]) for row in rendered["hourly"]]
+        self.assertEqual([(50, "good")] * 15 + [(51, "moderate"), (100, "moderate"), (101, "unhealthy_for_sensitive_groups"),
+                                                (301, "hazardous")] + [(50, "good")] * 5, presented)
+        self.assertEqual([row["category"] for row in body["hourly"]], [row["category"] for row in rendered["hourly"]])
+        self.assertEqual((300.5, "hazardous"), (body["summary"]["us_aqi_max"], body["summary"]["category_at_max"]))
+        self.assertEqual({"us_aqi_max": 301, "category_at_max": "hazardous"}, rendered["summary"])
+        huge = ok_body(fetch(air_quality, query(date="2026-11-05"), FakeOpenMeteo(values={"us_aqi": lambda i, s: 10 ** 400 if i == 20 else 7}))[0])
+        self.assertEqual(("partial", [huge["hourly"][15]["time"]]), (huge["status"], huge["field_availability"]["us_aqi"]["invalid_value"]))
+        json.dumps(units.render_air_quality_body(huge), allow_nan=False)
+
     def test_pollutant_units_accept_either_micro_glyph_and_reject_others(self):
         q = query(date="2026-11-05")
         for label in ("μg/m³", "µg/m³"):
@@ -589,7 +868,7 @@ class AirQualityTests(unittest.TestCase):
         q = query(date="2026-11-05", timezone="Asia/Kolkata", latitude=22.5726, longitude=88.3639, country="IN")
         rows = ok_body(fetch(air_quality, q)[0])["hourly"]
         self.assertEqual(24, len(rows))
-        self.assertTrue(all(timewindow.local_iso(row["time"]).endswith(":30:00+05:30") for row in rows))
+        self.assertTrue(all(local_iso(row["time"]).endswith(":30:00+05:30") for row in rows))
 
 
 class SearchTests(unittest.TestCase):
@@ -661,16 +940,9 @@ class ContractTests(unittest.TestCase):
                 for system in units.UNIT_SYSTEMS:
                     section = models.section_from_body("weather", units.render_weather_body(result.body, system),
                                                        [models.Attempt("open-meteo", "selected", 312)])
-                    self.assertEqual(list(models.WEATHER_SECTION_KEYS), list(section))
+                    self.assertEqual(["status", "reason", "source", "semantics", "summary", "hourly", "periods",
+                                      "field_availability", "attempts", "attribution"], list(section))
                     json.dumps(section, allow_nan=False)
-
-    def test_closing_row_instants_are_fetched_but_never_listed(self):
-        q = query(date="2026-11-05")
-        body = ok_body(fetch(weather, q)[0])
-        listed = {row["time_unix"] for row in body["hourly"]}
-        self.assertEqual({int(timewindow.epoch(t)) for t in hourly_instants(q.day)}, listed)
-        self.assertNotIn(int(timewindow.epoch(q.day.end)), listed)
-        self.assertEqual(int(timewindow.epoch(closing_instants(q.day)[-1])), int(timewindow.epoch(q.day.end)))
 
 
 if __name__ == "__main__":

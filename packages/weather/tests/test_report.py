@@ -17,7 +17,8 @@ from packages.weather import models, report, units
 from packages.weather.models import Attempt, ProviderResult
 from packages.weather.report import AttemptState, Coordinator, Decision, Source, decide, eligible
 
-from helpers import NOW, SyntheticWeatherProvider, contract_problems, hourly_instants, query, synthetic_rows
+from helpers import (NOW, SyntheticWeatherProvider, contract_problems, hourly_instants, query, synthetic_periods,
+                     synthetic_rows, synthetic_summary)
 
 DEADLINE = 1.0
 CUTOFF = DEADLINE - report.SERIALIZATION_RESERVE
@@ -40,15 +41,15 @@ def weather_body(q, name="open-meteo", **overrides) -> dict:
 def partial_weather_body(q, name="open-meteo") -> dict:
     """A usable body whose visibility is a provider_null hole on every row (status partial)."""
     availability = models.Availability()
-    rows = synthetic_rows(q.day, availability=availability)
+    rows = synthetic_rows(q.day)
+    periods = synthetic_periods(q.day, availability=availability)
     for row in rows:
         row["visibility"] = None
         availability.hole("visibility", "provider_null", row["time"])
     source = models.source_block(name, "forecast", data_kind="forecast", retrieved_at=NOW,
                                  spatial=models.spatial_block("requested_point", q.latitude, q.longitude))
-    summary = models.weather_summary(rows, precipitation_total=models.accumulation_total(rows, "precipitation", q.day),
-                                     snowfall_total=models.accumulation_total(rows, "snowfall", q.day))
-    body = models.weather_body(q.day, source=source, hourly=rows, availability=availability, summary=summary,
+    body = models.weather_body(q.day, source=source, hourly=rows, periods=periods, availability=availability,
+                               summary=synthetic_summary(q.day, rows, periods),
                                semantics=models.semantics_block(interval="preceding_hour", probability_threshold=">0.1 mm",
                                                                 probability_basis="ensemble"),
                                attribution=f"{name} synthetic attribution")

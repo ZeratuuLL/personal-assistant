@@ -12,13 +12,18 @@ so that one section's failure never touches the other.
 Weather is a fallback for dates from 1940 through local today+7: later days showed a
 midnight precipitation artifact in planning, and the anonymous forecast ends at +7.
 Rows are classified strictly from ``datetimeEpoch`` and ``source``: ``obs`` is an
-observation, ``fcst`` is model data split at ``retrieved_at`` so an elapsed hour is
+observation, ``fcst`` is model data split at ``retrieved_at`` so an elapsed instant is
 never called a forecast, and anything else, including the "compact" response shape
 that omits both keys, fails the attempt with ``unclassifiable_rows``. Instants come
-from epochs only, so a repeated DST hour keeps two distinct rows. Visual Crossing
-does not document its hourly accumulation interval, so rows carry no interval and
-the day's totals are the provider's own daily values. Rainfall is never inferred
-from the liquid-equivalent total or the precipitation type.
+from epochs only, so a repeated DST hour keeps two distinct rows. Each in-window hour
+row becomes a point (instant-valued fields) and a period (plan §4.4) whose
+``reference_time`` is the exact ``datetimeEpoch`` instant, never a parsed display
+label. Visual Crossing does not document its hourly accumulation interval, so every
+period has ``interval: null`` and ``day_scope: provider_unspecified``; its
+classification and the elapsed-probability rule use the reference instant. The day's
+totals are the provider's own daily values, which keep their stated full-day coverage
+without establishing anything about the hourly periods (plan U4, U10, U12). Rainfall
+is never inferred from the liquid-equivalent total or the precipitation type.
 
 Alerts are relayed text with ``secondary_unverified`` coverage: an empty list is
 ``none_reported``, never an all-clear, items may be non-hazards, no severity or
@@ -32,7 +37,7 @@ from .conditions import from_visualcrossing
 from .models import Availability, ProviderResult
 from .timewindow import (classify_model_row, epoch, instant_from_epoch, local_today, probability_applies,
                          section_data_kind, utc_now)
-from .units import to_canonical
+from .units import is_finite, to_canonical
 
 PROVIDER = "visual-crossing"
 TIMELINE_URL = "https://weather.visualcrossing.com/VisualCrossingWebServices/rest/services/timeline"
@@ -91,7 +96,7 @@ def _timeline_url(query: models.Query, local_date) -> str:
 
 
 def _finite(value) -> bool:
-    return not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value)
+    return is_finite(value)
 
 
 # ---------------------------------------------------------------- weather
@@ -159,25 +164,29 @@ def _classified_hours(day, query: models.Query):
     return hours, None
 
 
-def _row(instant, source, hour, query: models.Query, retrieved_at, availability: Availability) -> dict:
+def _entries(instant, source, hour, query: models.Query, retrieved_at, availability: Availability):
+    """``(point row, period)`` for one classified hour row; both keyed by the same exact instant."""
     window = query.day
     time = window.localize(instant)
     if source == "obs":
         kind = "observation"
     else:
         kind = classify_model_row(time, retrieved_at, window.relation, "past_model_data")
-    fields = {}
+    point, period = {}, {}
     for element, (field, raw_unit) in HOUR_FIELDS.items():
+        target = period if field in models.WEATHER_PERIOD_FIELDS else point
         if field == "precipitation_probability" and (source == "obs" or not probability_applies(time, retrieved_at)):
-            fields[field] = None
+            target[field] = None
             availability.hole(field, "not_applicable_past", time)
             continue
         value, cause = to_canonical(field, hour.get(element), raw_unit)
-        fields[field] = value
+        target[field] = value
         if cause:
             availability.hole(field, cause, time)
-    return models.weather_row(time, data_kind=kind, provider_kind=source, interval=None,
-                              condition=from_visualcrossing(hour.get("conditions")), **fields)
+    row = models.weather_row(time, data_kind=kind, provider_kind=source,
+                             condition=from_visualcrossing(hour.get("conditions")), **point)
+    return row, models.weather_period(time, data_kind=kind, day_scope="provider_unspecified", interval=None,
+                                      provider_kind=source, **period)
 
 
 def normalize_weather(body, query: models.Query, retrieved_at) -> ProviderResult:
@@ -192,22 +201,27 @@ def normalize_weather(body, query: models.Query, retrieved_at) -> ProviderResult
         return failure
     availability = Availability()
     availability.structural("rain", "not_in_dataset")
-    rows = [_row(instant, source, hour, query, retrieved_at, availability) for instant, source, hour in hours]
+    rows, periods = [], []
+    for instant, source, hour in hours:
+        row, period = _entries(instant, source, hour, query, retrieved_at, availability)
+        rows.append(row)
+        periods.append(period)
     if not models.has_usable_rows(rows, "temperature"):
         return ProviderResult.failure(PROVIDER, "no_data_for_date", "no in-window row with a temperature")
     window = query.day
     latitude, longitude = body.get("latitude"), body.get("longitude")
     if not (_finite(latitude) and _finite(longitude)):
         latitude, longitude = query.latitude, query.longitude
-    source = models.source_block(PROVIDER, WEATHER_PRODUCT, data_kind=section_data_kind(row["data_kind"] for row in rows),
-                                retrieved_at=retrieved_at,
+    kinds = [row["data_kind"] for row in rows] + [period["data_kind"] for period in periods]
+    source = models.source_block(PROVIDER, WEATHER_PRODUCT, data_kind=section_data_kind(kinds), retrieved_at=retrieved_at,
                                 spatial=models.spatial_block("requested_point", latitude, longitude))
     precipitation, _ = to_canonical("precipitation", day.get("precip"), "mm")
     snowfall, _ = to_canonical("snowfall", day.get("snow"), "cm")
-    summary = models.weather_summary(rows, precipitation_total=models.provider_daily_total(precipitation, window),
+    summary = models.weather_summary(rows, periods, window=window,
+                                     precipitation_total=models.provider_daily_total(precipitation, window),
                                      snowfall_total=models.provider_daily_total(snowfall, window))
-    section = models.weather_body(window, source=source, semantics=semantics(), hourly=rows, availability=availability,
-                                  attribution=WEATHER_ATTRIBUTION, summary=summary)
+    section = models.weather_body(window, source=source, semantics=semantics(), hourly=rows, periods=periods,
+                                  availability=availability, attribution=WEATHER_ATTRIBUTION, summary=summary)
     return ProviderResult.success(PROVIDER, section)
 
 

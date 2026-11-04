@@ -8,6 +8,14 @@ replaced: adapters return canonical metric ``ProviderResult`` bodies built from 
 builders here, and every provider-specific fact stays inside ``source``,
 ``condition.provider_code``/``provider_description`` or ``provider_kind``.
 
+A weather body keeps two collections (plan §4.4). ``hourly`` holds point instants
+inside the day with point-valued fields only; ``periods`` holds the six
+period-valued fields with the provider's own ``reference_time``, its ``interval``
+when known and a ``day_scope``: ``within_day`` (inside the day), ``overlaps_boundary``
+(crosses a day boundary; listed, never summed) or ``provider_unspecified`` (bounds
+unknown). Totals with ``basis: sum_of_intervals`` add ``within_day`` periods only,
+and point and period coverage are assessed separately for the status.
+
 Adapter signature (frozen): ``fetch(client, query) -> ProviderResult`` where ``client``
 is the per-attempt ``httpx.Client`` the coordinator created and ``query`` is a
 ``Query``. Adapters never raise for provider failures; they return
@@ -15,12 +23,11 @@ is the per-attempt ``httpx.Client`` the coordinator created and ``query`` is a
 """
 from dataclasses import dataclass
 from datetime import datetime
-import math
 
 from .conditions import Condition
 from .timewindow import (DayWindow, InvalidInput, alert_validity, check_supported, day_window, epoch,
                          event_span, local_today, local_iso, resolve_date, utc_iso, utc_now, zone)
-from .units import UNIT_SYSTEMS, aqi_category, units_block
+from .units import NonFiniteAggregate, UNIT_SYSTEMS, aqi_category, finite_sum, is_finite, units_block
 
 SCHEMA_VERSION = "weather.v1"
 SEARCH_SCHEMA_VERSION = "weather.search.v1"
@@ -49,10 +56,14 @@ NWS_AUTHORITY_COUNTRIES = frozenset({"US", "PR", "VI", "GU", "AS", "MP"})
 SPATIAL_BASES = ("model_grid_cell", "station", "requested_point")
 ISSUED_AT_REASONS = ("provider_does_not_report",)
 
-WEATHER_FIELDS = ("temperature", "apparent_temperature", "relative_humidity", "dew_point",
-                  "cloud_cover", "precipitation_probability", "precipitation", "rain", "snowfall",
-                  "snow_depth", "visibility", "wind_speed", "wind_gust", "wind_direction", "uv_index")
-WEATHER_ROW_KEYS = ("time", "time_unix", "data_kind", "provider_kind", "interval", "condition") + WEATHER_FIELDS
+WEATHER_POINT_FIELDS = ("temperature", "apparent_temperature", "relative_humidity", "dew_point",
+                        "cloud_cover", "snow_depth", "visibility", "wind_speed", "wind_direction")
+WEATHER_PERIOD_FIELDS = ("precipitation_probability", "precipitation", "rain", "snowfall", "wind_gust",
+                         "uv_index")
+WEATHER_ROW_KEYS = ("time", "time_unix", "data_kind", "provider_kind", "condition") + WEATHER_POINT_FIELDS
+WEATHER_PERIOD_KEYS = ("reference_time", "reference_time_unix", "data_kind", "provider_kind", "interval",
+                       "day_scope") + WEATHER_PERIOD_FIELDS
+DAY_SCOPES = ("within_day", "overlaps_boundary", "provider_unspecified")
 AIR_QUALITY_FIELDS = ("us_aqi", "pm2_5", "pm10", "ozone", "nitrogen_dioxide", "sulphur_dioxide",
                       "carbon_monoxide")
 AIR_QUALITY_ROW_KEYS = ("time", "time_unix", "us_aqi", "category", "pm2_5", "pm10", "ozone",
@@ -62,7 +73,7 @@ ALERT_ITEM_KEYS = ("id", "event", "headline", "description", "instruction", "iss
                    "onset", "expires", "ends", "in_effect_now", "overlaps_requested_day",
                    "unavailable_fields")
 ALERT_TIME_KEYS = ("sent", "effective", "onset", "expires", "ends")
-WEATHER_SECTION_KEYS = ("status", "reason", "source", "semantics", "summary", "hourly",
+WEATHER_SECTION_KEYS = ("status", "reason", "source", "semantics", "summary", "hourly", "periods",
                         "field_availability", "attempts", "attribution")
 AIR_QUALITY_SECTION_KEYS = ("status", "reason", "source", "scale", "summary", "hourly",
                             "field_availability", "attempts", "attribution")
@@ -102,7 +113,7 @@ class SearchQuery:
 
 
 def _finite(value) -> bool:
-    return not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value)
+    return is_finite(value)
 
 
 def parse_country(value) -> str | None:
@@ -232,20 +243,54 @@ def interval_block(start: datetime, end: datetime) -> dict:
     return {"start": start, "end": end}
 
 
-def weather_row(time: datetime, *, data_kind: str, provider_kind=None, interval=None,
-                condition: Condition | None = None, **fields) -> dict:
-    """A canonical metric hourly row with every key present (missing fields are None)."""
+def _entry_kind(data_kind: str) -> None:
     if data_kind not in DATA_KINDS or data_kind in ("mixed", "modeled"):
-        raise ValueError(f"row data_kind {data_kind!r} is not a row kind")
-    unknown = set(fields) - set(WEATHER_FIELDS)
+        raise ValueError(f"data_kind {data_kind!r} is not a row kind")
+
+
+def weather_row(time: datetime, *, data_kind: str, provider_kind=None,
+                condition: Condition | None = None, **fields) -> dict:
+    """A canonical metric point row with every key present (missing fields are None).
+
+    Rows carry point-valued fields only; period-valued fields belong in
+    ``weather_period`` and are rejected here.
+    """
+    _entry_kind(data_kind)
+    unknown = set(fields) - set(WEATHER_POINT_FIELDS)
     if unknown:
-        raise ValueError(f"unknown weather fields {sorted(unknown)}")
+        raise ValueError(f"not point fields: {sorted(unknown)}")
     row = {"time": time, "time_unix": int(time.timestamp()), "data_kind": data_kind,
-           "provider_kind": provider_kind, "interval": interval,
+           "provider_kind": provider_kind,
            "condition": (condition or Condition("unknown", (), None, None, None)).as_dict()}
-    for field in WEATHER_FIELDS:
+    for field in WEATHER_POINT_FIELDS:
         row[field] = fields.get(field)
     return row
+
+
+def weather_period(reference_time: datetime, *, data_kind: str, day_scope: str, interval: dict | None = None,
+                   provider_kind=None, **fields) -> dict:
+    """A canonical metric period with the fixed keys of plan §4.4.
+
+    ``reference_time`` is the provider's own reporting instant, never a shifted label.
+    ``interval`` is ``{start, end}`` when the provider documents its bounds (then
+    ``day_scope`` is ``within_day`` or ``overlaps_boundary``) and None otherwise
+    (``provider_unspecified``). Only period-valued fields are accepted.
+    """
+    _entry_kind(data_kind)
+    if day_scope not in DAY_SCOPES:
+        raise ValueError(f"unknown day_scope {day_scope!r}")
+    if (interval is None) != (day_scope == "provider_unspecified"):
+        raise ValueError("a period has an interval exactly when its bounds are known")
+    if interval is not None and not epoch(interval["start"]) < epoch(interval["end"]):
+        raise ValueError("a period interval must end after it starts")
+    unknown = set(fields) - set(WEATHER_PERIOD_FIELDS)
+    if unknown:
+        raise ValueError(f"not period fields: {sorted(unknown)}")
+    period = {"reference_time": reference_time, "reference_time_unix": int(reference_time.timestamp()),
+              "data_kind": data_kind, "provider_kind": provider_kind, "interval": interval, "day_scope": day_scope}
+    for field in WEATHER_PERIOD_FIELDS:
+        period[field] = fields.get(field)
+    return period
 
 
 def air_quality_row(time: datetime, *, us_aqi=None, **pollutants) -> dict:
@@ -286,12 +331,17 @@ def alerts_source_block(provider: str, product: str, *, retrieved_at: datetime,
 
 
 def semantics_block(*, interval: str, probability_threshold: str, probability_basis: str) -> dict:
-    """Fixed meanings with the provider's accumulation interval and probability definition."""
-    return {"precipitation": {"meaning": "liquid_equivalent_total", "interval": interval},
+    """Fixed meanings with the provider's accumulation interval and probability definition.
+
+    ``period_fields`` names the fields that live in ``periods`` rather than ``hourly``.
+    """
+    return {"period_fields": list(WEATHER_PERIOD_FIELDS),
+            "precipitation": {"meaning": "liquid_equivalent_total", "interval": interval},
             "snowfall": {"meaning": "new_snow_depth", "interval": interval},
             "precipitation_probability": {"threshold": probability_threshold, "interval": interval,
                                           "basis": probability_basis},
-            "wind_gust": {"meaning": "maximum", "interval": interval}}
+            "wind_gust": {"meaning": "maximum", "interval": interval},
+            "uv_index": {"meaning": "mean", "interval": interval}}
 
 
 def coverage_block(authority: str, provider: str | None, basis: str | None) -> dict:
@@ -302,56 +352,85 @@ def coverage_block(authority: str, provider: str | None, basis: str | None) -> d
 
 # ---------------------------------------------------------------- summaries and status
 
-def _closed_interval_count(window: DayWindow) -> int:
-    """Whole UTC hours T with ``start < T <= end``: the accumulation intervals of the day."""
-    return math.floor(window.end.timestamp() / 3600) - math.floor(window.start.timestamp() / 3600)
+def _within_day(periods) -> list:
+    return [period for period in periods if period.get("day_scope") == "within_day"]
 
 
-def accumulation_total(rows, field: str, window: DayWindow) -> dict:
-    """Sum the accumulation intervals whose end lies in ``(day.start, day.end]``.
+def _contiguous(intervals) -> bool:
+    ordered = sorted(intervals, key=lambda interval: epoch(interval["start"]))
+    return all(epoch(earlier["end"]) == epoch(later["start"]) for earlier, later in zip(ordered, ordered[1:]))
 
-    Pass every fetched canonical row, including the closing row at ``day.end`` (it
-    is not part of ``hourly`` but its interval is the day's last hour). ``value`` is
-    None (never 0) when no interval is present; ``missing_intervals`` counts
-    intervals of the day that have no value; ``covers_full_local_day`` needs the
-    covered span to equal the day exactly with nothing missing. Nothing is prorated.
+
+def accumulation_total(periods, field: str, window: DayWindow) -> dict:
+    """Sum ``field`` over the ``within_day`` periods that carry a value.
+
+    Pass the body's public periods: boundary periods are listed but never summed,
+    and nothing is prorated. ``value`` is None (never 0) when no within-day period has
+    a value; ``missing_intervals`` counts the day's expected within-day periods
+    (``window.expected_periods``) that have none; ``start``/``end`` describe the
+    contributing span; ``covers_full_local_day`` needs exact day boundaries,
+    contiguity and nothing missing, so it is never true in a fractional-offset zone.
+    Raises ``NonFiniteAggregate`` when the sum is not a finite number.
     """
     day_start, day_end = epoch(window.start), epoch(window.end)
-    present = [row for row in rows if row.get("interval") is not None
-               and day_start < epoch(row["interval"]["end"]) <= day_end and row.get(field) is not None]
-    expected = _closed_interval_count(window)
-    missing = max(expected - len(present), 0)
+    present = [period for period in _within_day(periods) if period.get(field) is not None]
+    missing = max(window.expected_periods - len(present), 0)
     if not present:
         return {"value": None, "start": None, "end": None, "covers_full_local_day": False,
                 "basis": SUM_OF_INTERVALS, "missing_intervals": missing}
-    start = min((row["interval"]["start"] for row in present), key=epoch)
-    end = max((row["interval"]["end"] for row in present), key=epoch)
-    return {"value": math.fsum(row[field] for row in present), "start": start, "end": end,
-            "covers_full_local_day": epoch(start) == day_start and epoch(end) == day_end and missing == 0,
+    value = finite_sum(period[field] for period in present)
+    if value is None:
+        raise NonFiniteAggregate(f"{field} total is not a finite number")
+    intervals = [period["interval"] for period in present]
+    start = min((interval["start"] for interval in intervals), key=epoch)
+    end = max((interval["end"] for interval in intervals), key=epoch)
+    covers = epoch(start) == day_start and epoch(end) == day_end and missing == 0 and _contiguous(intervals)
+    return {"value": value, "start": start, "end": end, "covers_full_local_day": covers,
             "basis": SUM_OF_INTERVALS, "missing_intervals": missing}
 
 
 def provider_daily_total(value, window: DayWindow) -> dict:
-    """A provider's own daily total, reported for the whole local day without intervals."""
+    """A provider's own daily total, reported for the whole local day without intervals.
+
+    It keeps the provider's stated full-day coverage and establishes nothing about
+    the listed periods.
+    """
     return {"value": value, "start": window.start, "end": window.end,
             "covers_full_local_day": value is not None, "basis": PROVIDER_DAILY_VALUE,
             "missing_intervals": None}
 
 
-def extremes(rows) -> dict:
+def temperature_extremes(rows) -> dict:
     temperatures = [row["temperature"] for row in rows if row.get("temperature") is not None]
-    probabilities = [row["precipitation_probability"] for row in rows
-                     if row.get("precipitation_probability") is not None]
     return {"temperature_min": min(temperatures) if temperatures else None,
-            "temperature_max": max(temperatures) if temperatures else None,
-            "precipitation_probability_max": max(probabilities) if probabilities else None}
+            "temperature_max": max(temperatures) if temperatures else None}
 
 
-def weather_summary(rows, *, precipitation_total: dict, snowfall_total: dict) -> dict:
-    return {**extremes(rows), "precipitation_total": precipitation_total, "snowfall_total": snowfall_total}
+def probability_max(periods, window: DayWindow):
+    """Maximum chance of precipitation over the public ``within_day`` periods.
+
+    Periods with unknown bounds count when their ``reference_time`` falls inside the
+    day, under the explicit unspecified-interval semantics; boundary periods never
+    count. None when no counted period has a probability.
+    """
+    values = []
+    for period in periods:
+        value = period.get("precipitation_probability")
+        if value is None:
+            continue
+        scope = period.get("day_scope")
+        if scope == "within_day" or (scope == "provider_unspecified" and window.contains(period["reference_time"])):
+            values.append(value)
+    return max(values) if values else None
+
+
+def weather_summary(rows, periods, *, window: DayWindow, precipitation_total: dict, snowfall_total: dict) -> dict:
+    return {**temperature_extremes(rows), "precipitation_probability_max": probability_max(periods, window),
+            "precipitation_total": precipitation_total, "snowfall_total": snowfall_total}
 
 
 def air_quality_summary(rows) -> dict:
+    """Peak index and its category; both follow the presented integer (``units.aqi_integer``)."""
     values = [row["us_aqi"] for row in rows if row.get("us_aqi") is not None]
     peak = max(values) if values else None
     return {"us_aqi_max": peak, "category_at_max": aqi_category(peak)}
@@ -363,18 +442,38 @@ def has_usable_rows(rows, field: str) -> bool:
 
 
 def section_status(expected_rows: int, rows, availability: Availability) -> str:
-    """``ok`` or ``partial`` for a usable section (never ``unavailable``)."""
+    """``ok`` or ``partial`` for a usable point-only section (never ``unavailable``)."""
     return "partial" if len(rows) < expected_rows or availability.partial() else "ok"
+
+
+def weather_status(window: DayWindow, rows, periods, availability: Availability) -> str:
+    """``ok`` or ``partial`` for a usable weather body, assessing points and periods separately.
+
+    Points: fewer rows than ``expected_hours``. Periods with known bounds: fewer
+    ``within_day`` periods than ``expected_periods`` (a complete point series never
+    conceals a missing closing period). Periods with unknown bounds: fewer provider
+    reference instants inside the day than ``expected_hours``; the within-day count
+    is not applied, so unknown bounds alone never make a section partial. Any
+    partial-cause hole in either collection also makes it ``partial``; structural
+    absences and listed boundary periods do not.
+    """
+    if len(rows) < window.expected_hours or availability.partial():
+        return "partial"
+    periods = list(periods)
+    if any(period.get("day_scope") == "provider_unspecified" for period in periods):
+        listed = sum(1 for period in periods if window.contains(period["reference_time"]))
+        return "partial" if listed < window.expected_hours else "ok"
+    return "partial" if len(_within_day(periods)) < window.expected_periods else "ok"
 
 
 # ---------------------------------------------------------------- section bodies
 
-def weather_body(window: DayWindow, *, source: dict, semantics: dict, hourly: list,
+def weather_body(window: DayWindow, *, source: dict, semantics: dict, hourly: list, periods: list,
                  availability: Availability, attribution: str, summary: dict) -> dict:
     """A usable weather body; the coordinator adds ``attempts`` to make a section."""
-    return {"status": section_status(window.expected_hours, hourly, availability), "reason": None,
+    return {"status": weather_status(window, hourly, periods, availability), "reason": None,
             "source": source, "semantics": semantics, "summary": summary, "hourly": list(hourly),
-            "field_availability": availability.as_dict(), "attribution": attribution}
+            "periods": list(periods), "field_availability": availability.as_dict(), "attribution": attribution}
 
 
 def air_quality_body(window: DayWindow, *, source: dict, hourly: list, availability: Availability,
@@ -401,7 +500,7 @@ def unavailable_body(kind: str, reason: str, *, as_of: datetime | None = None) -
         raise ValueError(f"unknown reason {reason!r}")
     if kind == "weather":
         return {"status": "unavailable", "reason": reason, "source": None, "semantics": None,
-                "summary": None, "hourly": [], "field_availability": {}, "attribution": None}
+                "summary": None, "hourly": [], "periods": [], "field_availability": {}, "attribution": None}
     if kind == "air_quality":
         return {"status": "unavailable", "reason": reason, "source": None, "scale": None,
                 "summary": None, "hourly": [], "field_availability": {}, "attribution": None}
