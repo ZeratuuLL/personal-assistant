@@ -1,0 +1,211 @@
+"""Local-day windows, relative dates and time classification for one weather request.
+
+Audience: weather adapters and the coordinator.
+
+A requested day is the span between two local-midnight instants under IANA rules.
+A row belongs to the day when ``start <= time < end``. Instants are exact: nothing
+is rounded to a label, so half-hour and quarter-hour zones keep ``:30``/``:45``
+row times. ``expected_hours`` counts the whole UTC hours inside the day (23, 24 or
+25 for integer-offset zones; the true count elsewhere). When a local midnight does
+not exist or occurs twice, the earlier IANA resolution is used and the instant is
+re-expressed in its real local offset.
+
+Compare instants with ``epoch()`` (or ``DayWindow.contains``), never with ``<`` or
+subtraction between two datetimes that share a ZoneInfo: Python compares those by
+wall clock, so the repeated hour of a DST fold would look like no time at all.
+"""
+from dataclasses import dataclass
+from datetime import date, datetime, time, timedelta, timezone
+import math
+import re
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+UTC = timezone.utc
+EARLIEST_DATE = date(1940, 1, 1)
+MAX_FUTURE_DAYS = 15
+RELATIONS = ("past", "today", "future")
+_ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+_MAX_EPOCH = 253402300799  # 9999-12-31T23:59:59Z
+
+
+class InvalidInput(ValueError):
+    """A request the contract rejects before any network activity."""
+
+
+def utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+def zone(name) -> ZoneInfo:
+    """Resolve an IANA zone name or raise InvalidInput."""
+    if not isinstance(name, str) or not name or len(name) > 100 or name != name.strip():
+        raise InvalidInput("Use an IANA timezone name, such as America/New_York.")
+    try:
+        return ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError, OSError) as exc:
+        raise InvalidInput("Use an IANA timezone name, such as America/New_York.") from exc
+
+
+def local_today(now: datetime, tz) -> date:
+    return now.astimezone(tz).date()
+
+
+def resolve_date(text, today: date) -> date:
+    """Turn ``today``, ``tomorrow`` or ``YYYY-MM-DD`` into a local calendar date."""
+    if text == "today":
+        return today
+    if text == "tomorrow":
+        return today + timedelta(days=1)
+    if isinstance(text, str) and _ISO_DATE.fullmatch(text):
+        try:
+            return date.fromisoformat(text)
+        except ValueError:
+            pass
+    raise InvalidInput("Date must be YYYY-MM-DD, today, or tomorrow.")
+
+
+def check_supported(local_date: date, today: date) -> None:
+    """Reject dates outside the product range before any request is made."""
+    latest = today + timedelta(days=MAX_FUTURE_DAYS)
+    if local_date < EARLIEST_DATE or local_date > latest:
+        raise InvalidInput(
+            f"Supported dates: {EARLIEST_DATE.isoformat()} through {latest.isoformat()} "
+            f"({MAX_FUTURE_DAYS} days after local today).")
+
+
+def midnight(local_date: date, tz) -> datetime:
+    """The first instant of a local date, expressed in its real local offset."""
+    naive = datetime.combine(local_date, time.min, tzinfo=tz)
+    return naive.astimezone(UTC).astimezone(tz)
+
+
+def epoch(instant: datetime) -> float:
+    """Fold-aware POSIX seconds of an aware datetime; the safe key for ordering instants."""
+    return instant.timestamp()
+
+
+def hourly_instants(start: datetime, end: datetime) -> int:
+    """Count the whole UTC hours T with ``start <= T < end``."""
+    return math.ceil(end.timestamp() / 3600) - math.ceil(start.timestamp() / 3600)
+
+
+def relation(local_date: date, today: date) -> str:
+    if local_date < today:
+        return "past"
+    return "today" if local_date == today else "future"
+
+
+@dataclass(frozen=True)
+class DayWindow:
+    """One requested local day: ``[start, end)`` between two local midnights."""
+    local_date: date
+    timezone: str
+    start: datetime
+    end: datetime
+    relation: str
+    expected_hours: int
+
+    @property
+    def tz(self):
+        return self.start.tzinfo
+
+    def contains(self, instant: datetime) -> bool:
+        return epoch(self.start) <= epoch(instant) < epoch(self.end)
+
+    def localize(self, instant: datetime) -> datetime:
+        return instant.astimezone(self.tz)
+
+    def as_dict(self) -> dict:
+        return {"local_date": self.local_date.isoformat(), "relation": self.relation,
+                "start": local_iso(self.start), "end": local_iso(self.end),
+                "expected_hours": self.expected_hours}
+
+
+def day_window(local_date: date, tz_name: str, *, now: datetime) -> DayWindow:
+    """Build the window for ``local_date`` in ``tz_name``; ``now`` fixes local today."""
+    tz = zone(tz_name)
+    today = local_today(now, tz)
+    start = midnight(local_date, tz)
+    end = midnight(local_date + timedelta(days=1), tz)
+    return DayWindow(local_date, tz_name, start, end, relation(local_date, today),
+                     hourly_instants(start, end))
+
+
+def local_iso(instant: datetime) -> str:
+    """Local-offset ISO 8601 with second precision, e.g. ``2026-11-05T14:00:00-05:00``."""
+    return instant.replace(microsecond=0).isoformat()
+
+
+def utc_iso(instant: datetime) -> str:
+    """UTC ISO 8601 with a ``Z`` suffix, e.g. ``2026-11-04T05:40:12Z``."""
+    return instant.astimezone(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def instant_from_epoch(value) -> datetime | None:
+    """An aware UTC instant from an integer epoch second; None for anything else."""
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= _MAX_EPOCH:
+        return None
+    return datetime.fromtimestamp(value, UTC)
+
+
+def instant_from_iso(text) -> datetime | None:
+    """An aware instant from an ISO 8601 string with offset; None otherwise."""
+    if not isinstance(text, str) or not 20 <= len(text) <= 40:
+        return None
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00") if text.endswith("Z") else text)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else None
+
+
+def classify_model_row(row_time: datetime, retrieved_at: datetime, day_relation: str,
+                       past_kind: str) -> str:
+    """Row ``data_kind`` for a model (non-observation) row.
+
+    A past day keeps the product's past kind (``past_model_data`` or ``reanalysis``);
+    a future day is ``forecast``; today splits at ``retrieved_at`` so an elapsed hour
+    is never called a forecast.
+    """
+    if day_relation == "past":
+        return past_kind
+    if day_relation == "future":
+        return "forecast"
+    return "past_model_data" if epoch(row_time) <= epoch(retrieved_at) else "forecast"
+
+
+def probability_applies(row_time: datetime, retrieved_at: datetime) -> bool:
+    """Chance of precipitation exists only for hours that have not elapsed."""
+    return epoch(row_time) > epoch(retrieved_at)
+
+
+def section_data_kind(kinds) -> str | None:
+    """One kind when every row agrees, ``mixed`` otherwise, None for no rows."""
+    distinct = {kind for kind in kinds if kind is not None}
+    if not distinct:
+        return None
+    return distinct.pop() if len(distinct) == 1 else "mixed"
+
+
+def event_span(*, onset=None, effective=None, sent=None, ends=None, expires=None):
+    """Alert event span: ``[onset ?? effective ?? sent, ends ?? expires]``."""
+    start = onset if onset is not None else effective if effective is not None else sent
+    end = ends if ends is not None else expires
+    return start, end
+
+
+def alert_validity(span_start, span_end, *, as_of: datetime, window: DayWindow) -> dict:
+    """Frozen validity flags for one alert item.
+
+    Both flags are None when either bound is unknown or the span is contradictory
+    (end before start); ``contradictory`` reports the latter so callers can name it
+    in ``unavailable_fields``. Nothing is ever dropped by these rules.
+    """
+    if span_start is None or span_end is None:
+        return {"in_effect_now": None, "overlaps_requested_day": None, "contradictory": False}
+    start, end, now = epoch(span_start), epoch(span_end), epoch(as_of)
+    if end < start:
+        return {"in_effect_now": None, "overlaps_requested_day": None, "contradictory": True}
+    return {"in_effect_now": start <= now < end,
+            "overlaps_requested_day": start < epoch(window.end) and end > epoch(window.start),
+            "contradictory": False}
