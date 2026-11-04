@@ -47,7 +47,7 @@ CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 \
   claude --model opus --effort medium
 ```
 
-Use the rolling `opus` and `sonnet` aliases rather than pinning release names.
+Use the rolling `opus` and `fable` aliases rather than pinning release names.
 Normal alias resolution to the current model is expected, not an unexpected model
 substitution. Follow the [development policy](development.md#principles): the main
 session orchestrates hard work and delegates implementation and final review to
@@ -108,7 +108,7 @@ Start both for complex replanning, or one independent worker for review. Give ea
 new review its own run directory; reuse that review's session for follow-ups. The
 standalone Claude commands in this section are for Codex or a human shell. From a
 Claude Code orchestrator session, enter Plan mode and delegate its side of the
-discussion to a fresh Sonnet or Opus worker instead of starting a nested Claude
+discussion to a fresh Fable worker at extra-high effort instead of starting a nested Claude
 process.
 
 ```bash
@@ -116,7 +116,7 @@ codex exec --sandbox read-only --model gpt-6-astra \
   -c 'model_reasoning_effort="medium"' --json - \
   < "$dev_run_dir/brief.md" > "$dev_run_dir/codex-1.jsonl"
 
-claude -p --model opus --effort high --permission-mode plan \
+claude -p --model fable --effort xhigh --permission-mode plan \
   --output-format stream-json --verbose \
   < "$dev_run_dir/brief.md" > "$dev_run_dir/claude-1.jsonl"
 ```
@@ -145,7 +145,7 @@ codex exec --sandbox read-only --model gpt-6-astra \
   < "$dev_run_dir/feedback.md" > "$dev_run_dir/codex-2.jsonl"
 
 claude -p --resume "$(cat "$dev_run_dir/claude.id")" \
-  --model opus --effort high --permission-mode plan \
+  --model fable --effort xhigh --permission-mode plan \
   --output-format stream-json --verbose \
   < "$dev_run_dir/feedback.md" > "$dev_run_dir/claude-2.jsonl"
 ```
@@ -265,13 +265,13 @@ edits. Keep prompts, reviewer packets, session notes, and raw outputs in the
 ignored development run directory. If the task must invoke a reviewer, allow the
 commands needed to create a restricted subdirectory there and start that reviewer.
 The standalone command is preferred. From an Opus orchestrator session, pass the
-unchanged realistic request to a fresh, non-fork, foreground Sonnet or Opus worker
+unchanged realistic request to a fresh, non-fork Fable worker at extra-high effort
 and apply the same acceptance checks; do not add implementation hints to make it
 delegate successfully.
 
 ```bash
 repo_root=$(git rev-parse --show-toplevel)
-claude -p --model sonnet --effort high --permission-mode acceptEdits \
+claude -p --model fable --effort xhigh --permission-mode acceptEdits \
   --add-dir "$repo_root" --add-dir "$dev_run_dir" \
   --output-format stream-json --verbose \
   < "$dev_run_dir/task.md" > "$dev_run_dir/claude-e2e-1.jsonl"
