@@ -255,9 +255,36 @@ class DecideTests(unittest.TestCase):
                          decide("weather", [state("open-meteo", "beyond_provider_horizon"),
                                             state("visual-crossing", started=False)], closed=True))
 
-    def test_empty_chain_is_unavailable_out_of_coverage(self):
+    def test_empty_chain_is_unavailable_provider_error(self):
         for closed in (False, True):
-            self.assertEqual(Decision(None, (), "out_of_coverage"), decide("weather", [], closed=closed))
+            self.assertEqual(Decision(None, (), "provider_error"), decide("weather", [], closed=closed))
+
+    def test_genuine_out_of_coverage_survives_removal_and_an_ineligible_body(self):
+        q = self.q
+        nws = state("nws", "out_of_coverage", role="official", kind="alerts")
+        self.assertEqual(Decision(None, ("failed",), "out_of_coverage"), decide("alerts", [nws], closed=False))
+        self.assertEqual(Decision(None, ("failed", "usable_not_selected"), "out_of_coverage"), decide("alerts", [
+            nws, state("visual-crossing", vc_none_active(q), role="secondary", kind="alerts")], closed=False, country="US"))
+        self.assertEqual(Decision(None, ("failed", "usable_not_selected", "not_started"), "out_of_coverage"), decide(
+            "alerts", [nws, state("visual-crossing", vc_none_active(q), role="secondary", kind="alerts"),
+                       state("extra", started=False, role="secondary", kind="alerts")], closed=True, country="US"))
+
+    def test_last_failure_in_priority_order_decides_whatever_the_arrival_order(self):
+        q = self.q
+        first = state("nws", "out_of_coverage", role="official", kind="alerts")
+        second = state("visual-crossing", "rate_limited", role="secondary", kind="alerts")
+        first.completed_at, second.completed_at = 100.9, 100.1  # the secondary published first
+        self.assertEqual(Decision(None, ("failed", "failed"), "rate_limited"), decide("alerts", [first, second], closed=False))
+        official_empty = state("nws", nws_none_reported(q), role="official", kind="alerts")
+        failed_secondary = state("visual-crossing", "provider_timeout", role="secondary", kind="alerts")
+        failed_secondary.completed_at, official_empty.completed_at = 100.1, 100.9
+        self.assertEqual(Decision(None, ("usable_not_selected", "failed"), "provider_timeout"),
+                         decide("alerts", [official_empty, failed_secondary], closed=False))
+        self.assertEqual(Decision(None, ("failed", "usable_not_selected"), "invalid_payload"), decide("alerts", [
+            state("nws", "invalid_payload", role="official", kind="alerts"),
+            state("visual-crossing", vc_none_active(q), role="secondary", kind="alerts")], closed=False, country="US"))
+        self.assertEqual(Decision(None, ("usable_not_selected", "pending_at_deadline"), "deadline_exceeded"), decide(
+            "alerts", [official_empty, state("visual-crossing", role="secondary", kind="alerts")], closed=True))
 
     def test_added_third_backend_is_used_after_two_failures(self):
         states = [state("open-meteo", "provider_error"), state("visual-crossing", "invalid_payload"),
@@ -300,7 +327,7 @@ class DecideTests(unittest.TestCase):
         self.assertEqual(Decision(None, ("usable_not_selected", "pending_at_deadline"), "deadline_exceeded"),
                          decide("alerts", [official, state("visual-crossing", role="secondary", kind="alerts")],
                                 closed=True))
-        self.assertEqual(Decision(None, ("usable_not_selected",), "out_of_coverage"),
+        self.assertEqual(Decision(None, ("usable_not_selected",), "provider_error"),
                          decide("alerts", [official], closed=False))
 
     def test_official_active_with_unknown_country_is_selected_without_the_secondary(self):
@@ -310,7 +337,7 @@ class DecideTests(unittest.TestCase):
 
     def test_secondary_none_active_is_never_selected(self):
         states = [state("visual-crossing", vc_none_active(self.q), role="secondary", kind="alerts")]
-        self.assertEqual(Decision(None, ("usable_not_selected",), "out_of_coverage"),
+        self.assertEqual(Decision(None, ("usable_not_selected",), "provider_error"),
                          decide("alerts", states, closed=False, country="US"))
 
     def test_rule_holds_for_a_synthetic_official_role_provider(self):
@@ -515,6 +542,9 @@ class CoordinatorTests(unittest.TestCase):
         self.assertEqual(("unavailable", "no_data_for_date"), (weather["status"], weather["reason"]))
         self.assertEqual([("open-meteo", "failed", "no_data_for_date")], attempts_of(weather))
         self.assertEqual(1, result.exit_code)
+        self.assertEqual(list(models.SECTION_KEYS["weather"]), list(weather))
+        self.assertEqual(units.units_block("metric"), result.document["units"])
+        self.assertEqual(("ok", "none_active"), (result.document["air_quality"]["status"], result.document["alerts"]["status"]))
 
     def test_added_third_backend_is_reached_through_the_same_chain_rules(self):
         extra = Fake("extra", lambda q: weather_body(q, "extra", product="extra-forecast"))
@@ -528,12 +558,30 @@ class CoordinatorTests(unittest.TestCase):
         self.assertEqual(list(models.SECTION_KEYS["weather"]), list(weather))
 
     def test_missing_section_chain_is_unavailable_not_absent(self):
-        result, _ = run_with(self.q, sources={"weather": [self.om.source()]})
-        self.assertEqual(("unavailable", "out_of_coverage", []), (
-            result.document["air_quality"]["status"], result.document["air_quality"]["reason"],
-            result.document["air_quality"]["attempts"]))
-        self.assertEqual("unavailable", result.document["alerts"]["status"])
-        self.assertEqual(("partial", 0), (result.document["status"], result.exit_code))
+        result, _ = run_with(self.q, sources={"weather": [self.om.source()], "alerts": []})
+        document = result.document
+        for kind in ("air_quality", "alerts"):
+            self.assertEqual(("unavailable", "provider_error", []), (
+                document[kind]["status"], document[kind]["reason"], document[kind]["attempts"]))
+            self.assertEqual(list(models.SECTION_KEYS[kind]), list(document[kind]))
+        self.assertEqual(units.units_block("metric"), document["units"])
+        self.assertEqual(("ok", "partial", 0), (document["weather"]["status"], document["status"], result.exit_code))
+
+    def test_genuine_out_of_coverage_is_kept_when_the_secondary_is_removed_or_ineligible(self):
+        nws = Fake("nws", "out_of_coverage")
+        removed, _ = run_with(self.q, sources=self.chains(alerts=[nws.source(role="official")]))
+        self.assertEqual(("unavailable", "out_of_coverage", [("nws", "failed", "out_of_coverage")]), (
+            removed.document["alerts"]["status"], removed.document["alerts"]["reason"], attempts_of(removed.document["alerts"])))
+        vc = Fake("visual-crossing", lambda q: vc_none_active(q))
+        ineligible, _ = run_with(self.q, sources=self.chains(alerts=[nws.source(role="official"), vc.source(role="secondary")]))
+        self.assertEqual(("unavailable", "out_of_coverage",
+                          [("nws", "failed", "out_of_coverage"), ("visual-crossing", "usable_not_selected", None)]), (
+            ineligible.document["alerts"]["status"], ineligible.document["alerts"]["reason"],
+            attempts_of(ineligible.document["alerts"])))
+        self.assertEqual(1, vc.calls)
+        for document in (removed.document, ineligible.document):
+            self.assertEqual(list(models.SECTION_KEYS["alerts"]), list(document["alerts"]))
+            self.assertEqual(("ok", "partial", 0), (document["weather"]["status"], document["status"], 0))
 
     def test_replacing_the_primary_backend_changes_only_its_provenance(self):
         q = replace(self.q, units="imperial")
@@ -670,8 +718,9 @@ class CoordinatorTests(unittest.TestCase):
         self.assertEqual(("none_active", [("synthetic-official", "selected", None)]),
                          (with_country.document["alerts"]["status"], attempts_of(with_country.document["alerts"])))
         without, _ = run_with(replace(self.q, country=None), sources=self.chains(alerts=[official.source(role="official")]))
-        self.assertEqual(("unavailable", "out_of_coverage", [("synthetic-official", "usable_not_selected", None)]), (
+        self.assertEqual(("unavailable", "provider_error", [("synthetic-official", "usable_not_selected", None)]), (
             without.document["alerts"]["status"], without.document["alerts"]["reason"], attempts_of(without.document["alerts"])))
+        self.assertEqual(list(models.SECTION_KEYS["alerts"]), list(without.document["alerts"]))
 
     def test_per_attempt_client_budget_is_the_remaining_time(self):
         run_with(self.q, sources=self.chains())

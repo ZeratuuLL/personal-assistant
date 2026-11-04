@@ -177,8 +177,11 @@ def decide(kind: str, states, *, closed: bool, country: str | None = None) -> De
     selectable the section is unavailable: ``provider_timeout`` when the chain's
     first source was still pending at the cutoff (its slot had passed),
     ``deadline_exceeded`` when only a later-started source was pending, else the
-    reason of the last source tried, and ``out_of_coverage`` when no eligible
-    source exists at all.
+    reason of the last adapter failure in priority order (plan §7.1). A usable but
+    ineligible body neither creates nor overwrites a reason, and a chain with no
+    failure at all (empty, absent, or only ineligible bodies) is ``provider_error``:
+    configuration and eligibility establish no geographic fact, so
+    ``out_of_coverage`` appears only when an adapter reported it.
     """
     states = list(states)
     outcomes = []
@@ -202,7 +205,6 @@ def decide(kind: str, states, *, closed: bool, country: str | None = None) -> De
             return Decision(index, tuple(outcomes), None)
         if result.usable:
             outcomes.append("usable_not_selected")
-            last_reason = "out_of_coverage"
         else:
             outcomes.append("failed")
             last_reason = result.reason
@@ -211,7 +213,7 @@ def decide(kind: str, states, *, closed: bool, country: str | None = None) -> De
     elif pending_later:
         reason = "deadline_exceeded"
     else:
-        reason = last_reason or "out_of_coverage"
+        reason = last_reason or "provider_error"
     return Decision(None, tuple(outcomes), reason)
 
 
