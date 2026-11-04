@@ -267,7 +267,15 @@ def mock_client(handler) -> httpx.Client:
 # ``run_document`` drives the real coordinator (``report.run``) so that a test can show
 # what one adapter's body does to the emitted document: section and top status, exit
 # code, attempts. The other sections come from synthetic determinate backends unless a
-# real one is passed, so only the section under test can move the statuses.
+# real one is passed, so only the section under test can move the statuses. Every
+# section is given as ``(provider, fetch)``: the chain's provider name and the name the
+# body carries in ``source.provider`` are one value by construction, so a selected
+# attempt always names the same provider as its section's source. ``provenance``
+# reads both back for an assertion against explicit expected names.
+
+SYNTHETIC_AIR_QUALITY = "synthetic-aq"
+SYNTHETIC_ALERTS = "synthetic-alerts"
+
 
 def mocked_fetch(adapter, handler, *, now=NOW):
     """A chain ``fetch`` that runs a real adapter over ``handler`` with ``now`` as its retrieval clock."""
@@ -278,37 +286,51 @@ def mocked_fetch(adapter, handler, *, now=NOW):
 
 
 def synthetic_air_quality(client, q: models.Query) -> models.ProviderResult:
-    """A complete modeled air-quality day (``ok``) from a synthetic backend."""
+    """A complete modeled air-quality day (``ok``) from the ``SYNTHETIC_AIR_QUALITY`` backend."""
     rows = [models.air_quality_row(instant, us_aqi=52, pm2_5=10.4, pm10=14.2, ozone=61.0, nitrogen_dioxide=9.3,
                                    sulphur_dioxide=1.2, carbon_monoxide=188.0) for instant in hourly_instants(q.day)]
-    source = models.source_block("synthetic-aq", "synthetic-air-quality", data_kind="modeled", retrieved_at=NOW,
+    source = models.source_block(SYNTHETIC_AIR_QUALITY, "synthetic-air-quality", data_kind="modeled", retrieved_at=NOW,
                                  spatial=models.spatial_block("requested_point", q.latitude, q.longitude))
     body = models.air_quality_body(q.day, source=source, hourly=rows, availability=models.Availability(),
                                    attribution="Synthetic air quality; not a real provider",
                                    summary=models.air_quality_summary(rows))
-    return models.ProviderResult.success("synthetic-aq", body)
+    return models.ProviderResult.success(SYNTHETIC_AIR_QUALITY, body)
 
 
 def synthetic_alerts(client, q: models.Query) -> models.ProviderResult:
-    """A secondary-role ``none_reported`` body: determinate and eligible for any country."""
+    """A ``none_reported`` body from the secondary-role ``SYNTHETIC_ALERTS`` relay: determinate for any country."""
     body = models.alerts_body(status="none_reported", as_of=NOW,
-                              coverage=models.coverage_block("secondary_unverified", "synthetic-alerts", "provider_relay"),
-                              source=models.alerts_source_block("synthetic-alerts", "synthetic-relay", retrieved_at=NOW),
+                              coverage=models.coverage_block("secondary_unverified", SYNTHETIC_ALERTS, "provider_relay"),
+                              source=models.alerts_source_block(SYNTHETIC_ALERTS, "synthetic-relay", retrieved_at=NOW),
                               items=[], attribution="Synthetic alert relay; not a real provider")
-    return models.ProviderResult.success("synthetic-alerts", body)
+    return models.ProviderResult.success(SYNTHETIC_ALERTS, body)
 
 
-def run_document(q: models.Query, *, weather, air_quality=synthetic_air_quality, alerts=synthetic_alerts):
+SYNTHETIC_AIR_QUALITY_SOURCE = (SYNTHETIC_AIR_QUALITY, synthetic_air_quality)
+SYNTHETIC_ALERTS_SOURCE = (SYNTHETIC_ALERTS, synthetic_alerts)
+
+
+def run_document(q: models.Query, *, weather, air_quality=SYNTHETIC_AIR_QUALITY_SOURCE, alerts=SYNTHETIC_ALERTS_SOURCE):
     """``(exit code, document)`` from the real coordinator, serialized and re-read exactly as the CLI emits it.
 
     ``weather`` lists ``(provider, fetch)`` pairs in priority order; ``air_quality`` and
-    ``alerts`` are single ``fetch`` callables (the alerts source carries the secondary role).
+    ``alerts`` are one ``(provider, fetch)`` pair each, the alerts source carrying the
+    secondary role. Pass the provider name the adapter's body carries in ``source``.
     """
+    aq_provider, aq_fetch = air_quality
+    alerts_provider, alerts_fetch = alerts
     sources = {"weather": [report.Source(provider, fetch) for provider, fetch in weather],
-               "air_quality": [report.Source("air-quality", air_quality)],
-               "alerts": [report.Source("alerts", alerts, role="secondary")]}
+               "air_quality": [report.Source(aq_provider, aq_fetch)],
+               "alerts": [report.Source(alerts_provider, alerts_fetch, role="secondary")]}
     result = report.run(q, sources=sources)
     return result.exit_code, json.loads(json.dumps(result.document, ensure_ascii=False, allow_nan=False))
+
+
+def provenance(section: dict) -> tuple:
+    """``(source.provider, [providers of selected attempts])`` of an emitted section, for comparison with explicit names."""
+    source = section["source"]
+    return (None if source is None else source["provider"],
+            [attempt["provider"] for attempt in section["attempts"] if attempt["outcome"] == "selected"])
 
 
 # ---------------------------------------------------------------- contract checks

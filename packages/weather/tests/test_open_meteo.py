@@ -18,8 +18,8 @@ from packages.weather.open_meteo import (AIR_QUALITY_URL, ARCHIVE_URL, FORECAST_
 from packages.weather.timewindow import DayWindow, epoch, local_iso
 from packages.weather.transport import make_client
 
-from helpers import (NOW, FakeClock, closing_instants, contract_problems, hourly_instants, json_response, mocked_fetch,
-                     period_endpoints, query, raw_response, run_document)
+from helpers import (NOW, SYNTHETIC_ALERTS, FakeClock, closing_instants, contract_problems, hourly_instants,
+                     json_response, mocked_fetch, period_endpoints, provenance, query, raw_response, run_document)
 
 UTC = timezone.utc
 POLLUTANTS = models.AIR_QUALITY_FIELDS[1:]
@@ -958,9 +958,9 @@ def unknown_condition(provider_code=None, *, scheme=None) -> dict:
 
 
 def document_for(q, handler):
-    """The emitted document with the real weather and air-quality adapters over ``handler``."""
+    """The emitted document with the real weather and air-quality adapters over ``handler``, both named ``open-meteo``."""
     return run_document(q, weather=[("open-meteo", mocked_fetch(weather, handler))],
-                        air_quality=mocked_fetch(air_quality, handler))
+                        air_quality=("open-meteo", mocked_fetch(air_quality, handler)))
 
 
 class ConditionCompletenessTests(unittest.TestCase):
@@ -1094,6 +1094,9 @@ class ConditionCompletenessTests(unittest.TestCase):
                     self.assertEqual([("open-meteo", "selected", None)],
                                      [(a["provider"], a["outcome"], a["reason"]) for a in section["attempts"]])
                     self.assertEqual(("ok", "none_reported"), (document["air_quality"]["status"], document["alerts"]["status"]))
+                    # Each selected attempt names the provider its section's source names: real OM weather and AQ, synthetic alerts.
+                    for kind, provider in (("weather", "open-meteo"), ("air_quality", "open-meteo"), ("alerts", SYNTHETIC_ALERTS)):
+                        self.assertEqual((provider, [provider]), provenance(document[kind]), kind)
                     self.assertEqual((24, 24, 50.0 if unit_system == "imperial" else 10.0),
                                      (len(section["hourly"]), len(section["periods"]), section["hourly"][0]["temperature"]))
                     self.assertTrue(all(row[field] is not None for row in section["hourly"] for field in POINT_FIELDS))

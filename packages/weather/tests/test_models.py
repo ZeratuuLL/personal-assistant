@@ -8,8 +8,9 @@ from packages.weather import models, units
 from packages.weather.conditions import from_wmo
 from packages.weather.models import Attempt, Availability, InvalidInput, ProviderResult, parse_query
 
-from helpers import (NOW, SyntheticWeatherProvider, closing_instants, contract_problems, hourly_instants, period_endpoints,
-                     query, synthetic_periods, synthetic_rows, synthetic_summary)
+from helpers import (NOW, SYNTHETIC_AIR_QUALITY, SYNTHETIC_ALERTS, SyntheticWeatherProvider, closing_instants,
+                     contract_problems, hourly_instants, period_endpoints, provenance, query, run_document,
+                     synthetic_periods, synthetic_rows, synthetic_summary)
 
 UTC = timezone.utc
 
@@ -511,6 +512,18 @@ class ReplacementProviderTests(unittest.TestCase):
         hidden = SyntheticWeatherProvider().fetch(None, q)
         hidden.body["periods"].pop()
         self.assertTrue(any("status does not follow" in p for p in contract_problems(hidden, q)))
+
+    def test_coordinator_harness_sections_carry_coherent_provenance(self):
+        """The test harness's default synthetic sections name one provider in the chain and in the body's source."""
+        q = query(date="2026-11-05")
+        provider = SyntheticWeatherProvider()
+        code, document = run_document(q, weather=[(provider.name, provider.fetch)])
+        self.assertEqual((0, "ok"), (code, document["status"]))
+        for kind, name in (("weather", "synthetic"), ("air_quality", SYNTHETIC_AIR_QUALITY), ("alerts", SYNTHETIC_ALERTS)):
+            with self.subTest(section=kind):
+                self.assertEqual((name, [name]), provenance(document[kind]))
+        self.assertEqual(("ok", "none_reported"), (document["air_quality"]["status"], document["alerts"]["status"]))
+        self.assertEqual(SYNTHETIC_ALERTS, document["alerts"]["coverage"]["provider"])
 
     def test_period_endpoints_cover_the_day_and_its_straddlers(self):
         q = query(date="2026-11-05")

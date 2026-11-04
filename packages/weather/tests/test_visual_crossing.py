@@ -14,8 +14,8 @@ from packages.weather import models, transport, units, visual_crossing
 from packages.weather.visual_crossing import (ALERTS_PARAMS, MAX_FORECAST_DAYS, PROVIDER, WEATHER_PARAMS, alerts,
                                               normalize_alerts, normalize_weather, weather, weather_eligible)
 
-from helpers import (NOW, contract_problems, gzip_response, hourly_instants, json_response, mock_client, mocked_fetch,
-                     query, raw_response, run_document)
+from helpers import (NOW, SYNTHETIC_AIR_QUALITY, SYNTHETIC_ALERTS, contract_problems, gzip_response, hourly_instants,
+                     json_response, mock_client, mocked_fetch, provenance, query, raw_response, run_document)
 
 UTC = timezone.utc
 TOKYO = {"latitude": 35.6762, "longitude": 139.6503, "timezone": "Asia/Tokyo", "country": "JP"}
@@ -845,6 +845,10 @@ class ConditionCompletenessTests(unittest.TestCase):
                     self.assertEqual([("visual-crossing", "selected", None)],
                                      [(a["provider"], a["outcome"], a["reason"]) for a in section["attempts"]])
                     self.assertEqual(("ok", "none_reported"), (document["air_quality"]["status"], document["alerts"]["status"]))
+                    # Each selected attempt names the provider its section's source names: real VC weather, synthetic AQ and alerts.
+                    for kind, provider in (("weather", "visual-crossing"), ("air_quality", SYNTHETIC_AIR_QUALITY),
+                                           ("alerts", SYNTHETIC_ALERTS)):
+                        self.assertEqual((provider, [provider]), provenance(document[kind]), kind)
                     self.assertEqual((24, 54.5 if unit_system == "imperial" else 12.5),
                                      (len(section["hourly"]), section["hourly"][0]["temperature"]))
                     self.assertEqual(("unknown", "type_1000") if condition_causes else ("rain", RAIN_PARTLY_CLOUDY),
