@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 import gzip
 import json
 import math
+import zlib
 
 import httpx
 
@@ -184,16 +185,54 @@ class SyntheticWeatherProvider:
 
 
 # ---------------------------------------------------------------- HTTP fakes
+#
+# Every fake response is a genuine stream: its body reaches the transport only
+# through ``iter_raw`` in chunks, exactly as a network response does. An eager
+# ``httpx.Response(content=...)`` is pre-read and has no raw stream, so the
+# transport refuses it; never build one for a transport test.
 
-def json_response(payload, status=200, headers=None) -> httpx.Response:
-    return httpx.Response(status, content=json.dumps(payload).encode(), headers={
-        "content-type": "application/json", **(headers or {})})
+ENCODINGS = ("identity", "gzip", "deflate", "raw-deflate")
+CONTENT_ENCODING_LABEL = {"gzip": "gzip", "deflate": "deflate", "raw-deflate": "deflate"}
+
+
+def encode_body(body: bytes, encoding) -> bytes:
+    """``body`` as the wire would carry it under ``encoding`` (None or ``identity`` is unchanged)."""
+    if encoding in (None, "identity"):
+        return body
+    if encoding == "gzip":
+        return gzip.compress(body, mtime=0)
+    if encoding == "deflate":
+        return zlib.compress(body)
+    if encoding == "raw-deflate":
+        compressor = zlib.compressobj(wbits=-zlib.MAX_WBITS)
+        return compressor.compress(body) + compressor.flush()
+    raise ValueError(f"unknown encoding {encoding!r}")
+
+
+def split_chunks(body: bytes, chunk_size: int) -> list:
+    return [body[i:i + chunk_size] for i in range(0, len(body), chunk_size)]
+
+
+def raw_response(body: bytes, status=200, headers=None, *, encoding=None, chunk_size=4096,
+                 on_chunk=None) -> httpx.Response:
+    """A streamed response whose wire bytes are ``body`` under ``encoding``, delivered in ``chunk_size`` pieces.
+
+    The ``content-encoding`` header follows ``encoding`` (``raw-deflate`` is labelled
+    ``deflate``, as servers do); ``headers`` override anything, including that label.
+    """
+    base = {"content-type": "application/json"}
+    if encoding in CONTENT_ENCODING_LABEL:
+        base["content-encoding"] = CONTENT_ENCODING_LABEL[encoding]
+    chunks = split_chunks(encode_body(body, encoding), chunk_size)
+    return httpx.Response(status, stream=ChunkStream(chunks, on_chunk), headers={**base, **(headers or {})})
+
+
+def json_response(payload, status=200, headers=None, *, encoding=None, chunk_size=4096) -> httpx.Response:
+    return raw_response(json.dumps(payload).encode(), status, headers, encoding=encoding, chunk_size=chunk_size)
 
 
 def gzip_response(payload, status=200) -> httpx.Response:
-    body = gzip.compress(json.dumps(payload).encode())
-    return httpx.Response(status, content=body, headers={"content-type": "application/json",
-                                                         "content-encoding": "gzip"})
+    return json_response(payload, status, encoding="gzip")
 
 
 class ChunkStream(httpx.SyncByteStream):

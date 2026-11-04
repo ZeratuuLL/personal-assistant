@@ -12,7 +12,7 @@ import httpx
 
 from packages.weather import models, nws, timewindow, transport
 
-from helpers import NOW, SyntheticWeatherProvider, json_response, mock_client, query
+from helpers import NOW, SyntheticWeatherProvider, json_response, mock_client, query, raw_response
 
 UTC = timezone.utc
 GET_JSON = transport.get_json
@@ -326,8 +326,8 @@ class FailureTests(AdapterTests):
 
     def test_bad_json_400_is_provider_error_not_coverage(self):
         for status, reason in ((200, "invalid_payload"), (400, "provider_error")):
-            with self.subTest(status=status), mock_client(lambda r: httpx.Response(
-                    status, content=b"not json", headers={"content-type": "application/problem+json"})) as client:
+            with self.subTest(status=status), mock_client(lambda r: raw_response(
+                    b"not json", status, {"content-type": "application/problem+json"})) as client:
                 result = nws.fetch(client, query())
             self.assertFalse(result.usable)
             self.assertEqual(reason, result.reason)
