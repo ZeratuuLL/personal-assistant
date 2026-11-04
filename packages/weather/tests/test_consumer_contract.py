@@ -82,8 +82,8 @@ ISSUED_AT_REASON = "provider_does_not_report"
 ENTRY_DATA_KINDS = ("forecast", "past_model_data", "reanalysis", "observation")
 SECTION_DATA_KINDS = ENTRY_DATA_KINDS + ("mixed",)
 SEMANTICS_KEYS = ("period_fields", "precipitation", "snowfall", "precipitation_probability", "wind_gust", "uv_index")
-SEMANTICS_MEANINGS = {"precipitation": "liquid_equivalent_total", "snowfall": "new_snow_depth",
-                      "wind_gust": "maximum", "uv_index": "mean"}
+SEMANTICS_MEANINGS = {"precipitation": ("liquid_equivalent_total",), "snowfall": ("new_snow_depth",),
+                      "wind_gust": ("maximum", "provider_unspecified"), "uv_index": ("mean", "provider_unspecified")}
 SUMMARY_KEYS = ("temperature_min", "temperature_max", "precipitation_probability_max", "precipitation_total",
                 "snowfall_total")
 TOTAL_KEYS = ("value", "start", "end", "covers_full_local_day", "basis", "missing_intervals")
@@ -491,7 +491,7 @@ class OracleWeatherBackend:
             precipitation_total=models.accumulation_total(periods, "precipitation", window),
             snowfall_total=models.accumulation_total(periods, "snowfall", window))
         semantics = models.semantics_block(interval="preceding_hour", probability_threshold=">0.1 mm",
-                                           probability_basis="ensemble")
+                                           probability_basis="ensemble", gust_meaning="maximum", uv_meaning="mean")
         body = models.weather_body(window, source=source, semantics=semantics, hourly=rows, periods=periods,
                                    availability=availability, attribution=self.attribution, summary=summary)
         return models.ProviderResult.success(self.provider, body)
@@ -726,8 +726,8 @@ def weather_problems(section, day: Day, unit_system: str) -> list:
         problems.append("semantics keys or period_fields")
     else:
         intervals = set()
-        for field, meaning in SEMANTICS_MEANINGS.items():
-            if tuple(semantics[field]) != ("meaning", "interval") or semantics[field]["meaning"] != meaning:
+        for field, meanings in SEMANTICS_MEANINGS.items():
+            if tuple(semantics[field]) != ("meaning", "interval") or semantics[field]["meaning"] not in meanings:
                 problems.append(f"semantics {field}")
             intervals.add(semantics[field]["interval"])
         probability = semantics["precipitation_probability"]

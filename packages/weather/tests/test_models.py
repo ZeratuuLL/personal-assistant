@@ -349,12 +349,36 @@ class SkeletonTests(unittest.TestCase):
                           "snowfall": {"meaning": "new_snow_depth", "interval": "provider_unspecified"},
                           "precipitation_probability": {"threshold": "measurable, unspecified",
                                                         "interval": "provider_unspecified", "basis": "provider_unspecified"},
-                          "wind_gust": {"meaning": "maximum", "interval": "provider_unspecified"},
-                          "uv_index": {"meaning": "mean", "interval": "provider_unspecified"}},
+                          "wind_gust": {"meaning": "provider_unspecified", "interval": "provider_unspecified"},
+                          "uv_index": {"meaning": "provider_unspecified", "interval": "provider_unspecified"}},
                          models.semantics_block(interval="provider_unspecified", probability_threshold="measurable, unspecified",
-                                                probability_basis="provider_unspecified"))
-        self.assertEqual("preceding_hour", models.semantics_block(interval="preceding_hour", probability_threshold=">0.1 mm",
-                                                                  probability_basis="ensemble")["uv_index"]["interval"])
+                                                probability_basis="provider_unspecified",
+                                                gust_meaning="provider_unspecified", uv_meaning="provider_unspecified"))
+        documented = models.semantics_block(interval="preceding_hour", probability_threshold=">0.1 mm",
+                                            probability_basis="ensemble", gust_meaning="maximum", uv_meaning="mean")
+        self.assertEqual(({"meaning": "maximum", "interval": "preceding_hour"}, {"meaning": "mean", "interval": "preceding_hour"}),
+                         (documented["wind_gust"], documented["uv_index"]))
+
+    def test_semantics_builder_requires_explicit_closed_statistics(self):
+        # Plan §4.4: both statistics are required, defaulted nowhere, and limited to the closed vocabularies.
+        documented = dict(interval="preceding_hour", probability_threshold=">0.1 mm", probability_basis="ensemble")
+        self.assertEqual(("maximum", "provider_unspecified"), models.WIND_GUST_MEANINGS)
+        self.assertEqual(("mean", "provider_unspecified"), models.UV_INDEX_MEANINGS)
+        for given in ({"uv_meaning": "mean"}, {"gust_meaning": "maximum"}, {}):
+            with self.subTest(missing=sorted({"gust_meaning", "uv_meaning"} - set(given))):
+                with self.assertRaises(TypeError):
+                    models.semantics_block(**documented, **given)
+        for bad in ({"gust_meaning": "mean", "uv_meaning": "mean"}, {"gust_meaning": "maximum", "uv_meaning": "maximum"},
+                    {"gust_meaning": "instantaneous", "uv_meaning": "mean"}, {"gust_meaning": "maximum", "uv_meaning": None},
+                    {"gust_meaning": "unspecified", "uv_meaning": "provider_unspecified"}):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    models.semantics_block(**documented, **bad)
+        # Each statistic is declared on its own: an established gust maximum beside an unestablished UV statistic.
+        mixed = models.semantics_block(**documented, gust_meaning="maximum", uv_meaning="provider_unspecified")
+        self.assertEqual(("maximum", "provider_unspecified"), (mixed["wind_gust"]["meaning"], mixed["uv_index"]["meaning"]))
+        self.assertEqual(["period_fields", "precipitation", "snowfall", "precipitation_probability", "wind_gust", "uv_index"],
+                         list(mixed))
 
     def test_alert_items_carry_every_key_and_the_validity_flags(self):
         q = query(date="2026-11-05")
@@ -485,6 +509,35 @@ class ReplacementProviderTests(unittest.TestCase):
         differences = {path for path in _leaves(original) if _get(original, path) != _get(replacement, path)}
         self.assertEqual({("source", "provider"), ("source", "product"), ("attribution"), ("attempts", 0, "provider")},
                          {d if len(d) > 1 else d[0] for d in differences})
+
+    def test_replacement_declares_its_own_period_statistics(self):
+        class Unestablished(SyntheticWeatherProvider):
+            name, product = "unestablished", "other-model"
+            gust_meaning = uv_meaning = "provider_unspecified"
+
+        class Misdeclared(SyntheticWeatherProvider):
+            gust_meaning = "instantaneous"
+
+        q = query(date="2026-11-05")
+        declared, unestablished = SyntheticWeatherProvider().fetch(None, q), Unestablished().fetch(None, q)
+        self.assertEqual(([], []), (contract_problems(declared, q), contract_problems(unestablished, q)))
+        self.assertEqual(({"meaning": "maximum", "interval": "preceding_hour"}, {"meaning": "mean", "interval": "preceding_hour"}),
+                         (declared.body["semantics"]["wind_gust"], declared.body["semantics"]["uv_index"]))
+        self.assertEqual(({"meaning": "provider_unspecified", "interval": "preceding_hour"},) * 2,
+                         (unestablished.body["semantics"]["wind_gust"], unestablished.body["semantics"]["uv_index"]))
+        # Unknown aggregation is structural uncertainty: same keys, same values, no hole, no partial.
+        self.assertEqual(list(declared.body["semantics"]), list(unestablished.body["semantics"]))
+        self.assertEqual(("ok", "ok", {}, {}), (declared.body["status"], unestablished.body["status"],
+                                                declared.body["field_availability"], unestablished.body["field_availability"]))
+        self.assertEqual([(p["wind_gust"], p["uv_index"]) for p in declared.body["periods"]],
+                         [(p["wind_gust"], p["uv_index"]) for p in unestablished.body["periods"]])
+        self.assertEqual((34.3, 2.1), (unestablished.body["periods"][0]["wind_gust"], unestablished.body["periods"][0]["uv_index"]))
+        with self.assertRaises(ValueError):
+            Misdeclared().fetch(None, q)
+        outside = {**declared.body, "semantics": {**declared.body["semantics"],
+                                                  "uv_index": {"meaning": "instantaneous", "interval": "preceding_hour"}}}
+        self.assertEqual(["semantics wind_gust/uv_index meaning outside the closed vocabulary"],
+                         contract_problems(ProviderResult.success("synthetic", outside), q))
 
     def test_contract_check_catches_a_misbehaving_backend(self):
         q = query(date="2026-11-05")

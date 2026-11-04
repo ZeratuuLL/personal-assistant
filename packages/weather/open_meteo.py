@@ -84,7 +84,11 @@ AIR_QUALITY_ATTRIBUTION = ("Air quality by Open-Meteo.com (https://open-meteo.co
                            "using CAMS (Copernicus Atmosphere Monitoring Service) data")
 SEARCH_ATTRIBUTION = ("Location search by Open-Meteo.com (https://open-meteo.com/), CC BY 4.0; "
                       "place data from GeoNames (https://www.geonames.org/)")
-SEMANTICS = {"interval": "preceding_hour", "probability_threshold": ">0.1 mm", "probability_basis": "ensemble"}
+# Open-Meteo documents every period field as a preceding-hour statistic: probability of
+# more than 0.1 mm from the ensemble, sums, the gust maximum and the UV mean. Both
+# statistics are declared here explicitly; the builder has no default for them.
+SEMANTICS = {"interval": "preceding_hour", "probability_threshold": ">0.1 mm", "probability_basis": "ensemble",
+             "gust_meaning": "maximum", "uv_meaning": "mean"}
 
 # Canonical weather field -> Open-Meteo hourly variable. ``rain`` is the sum of the
 # ``rain`` and ``showers`` columns (plan §4.3) and ``condition`` comes from ``weather_code``.

@@ -34,6 +34,8 @@ PERIOD_KEYS = ("reference_time", "reference_time_unix", "data_kind", "provider_k
 POINT_FIELDS = ROW_KEYS[5:]
 PERIOD_FIELDS = PERIOD_KEYS[6:]
 SEMANTICS_KEYS = ("period_fields", "precipitation", "snowfall", "precipitation_probability", "wind_gust", "uv_index")
+WIND_GUST_MEANINGS = ("maximum", "provider_unspecified")
+UV_INDEX_MEANINGS = ("mean", "provider_unspecified")
 SUMMARY_KEYS = ("temperature_min", "temperature_max", "precipitation_probability_max", "precipitation_total",
                 "snowfall_total")
 TOTAL_KEYS = ("value", "start", "end", "covers_full_local_day", "basis", "missing_intervals")
@@ -141,11 +143,16 @@ class SyntheticWeatherProvider:
     canonical body from the query alone, or fails with ``fail_with`` when configured.
     ``temperature``/``wmo`` shape the points and ``precipitation``/``snowfall``/
     ``probability`` the periods; ``drop_last_rows``/``drop_last_periods`` remove
-    trailing entries.
+    trailing entries. Its periods are preceding-hour fixtures, so it declares the
+    gust maximum and UV mean its fixture contract supports; a replacement that
+    establishes neither statistic overrides ``gust_meaning``/``uv_meaning`` with
+    ``provider_unspecified``.
     """
     name = "synthetic"
     product = "synthetic-forecast"
     attribution = "Synthetic test weather; not a real provider"
+    gust_meaning = "maximum"
+    uv_meaning = "mean"
 
     def __init__(self, *, retrieved_at=NOW, fail_with=None, drop_last_rows=0, drop_last_periods=0, **overrides):
         self.retrieved_at, self.fail_with = retrieved_at, fail_with
@@ -177,7 +184,8 @@ class SyntheticWeatherProvider:
                                      retrieved_at=self.retrieved_at,
                                      spatial=models.spatial_block("requested_point", query.latitude, query.longitude))
         semantics = models.semantics_block(interval="preceding_hour", probability_threshold=">0.1 mm",
-                                           probability_basis="ensemble")
+                                           probability_basis="ensemble", gust_meaning=self.gust_meaning,
+                                           uv_meaning=self.uv_meaning)
         body = models.weather_body(window, source=source, semantics=semantics, hourly=rows, periods=periods,
                                    availability=availability, attribution=self.attribution,
                                    summary=synthetic_summary(window, rows, periods))
@@ -462,6 +470,9 @@ def contract_problems(result: models.ProviderResult, query: models.Query) -> lis
         problems.append("retrieved_at must be UTC ISO with Z")
     if tuple(body["semantics"]) != SEMANTICS_KEYS or body["semantics"]["period_fields"] != list(PERIOD_FIELDS):
         problems.append("semantics keys")
+    elif (body["semantics"]["wind_gust"].get("meaning") not in WIND_GUST_MEANINGS
+          or body["semantics"]["uv_index"].get("meaning") not in UV_INDEX_MEANINGS):
+        problems.append("semantics wind_gust/uv_index meaning outside the closed vocabulary")
     window = query.day
     row_problems, row_kinds = _row_problems(body, window, retrieved_at)
     period_problems, period_kinds = _period_problems(body, window, retrieved_at)

@@ -55,7 +55,8 @@ def partial_weather_body(q, name="open-meteo") -> dict:
     body = models.weather_body(q.day, source=source, hourly=rows, periods=periods, availability=availability,
                                summary=synthetic_summary(q.day, rows, periods),
                                semantics=models.semantics_block(interval="preceding_hour", probability_threshold=">0.1 mm",
-                                                                probability_basis="ensemble"),
+                                                                probability_basis="ensemble", gust_meaning="maximum",
+                                                                uv_meaning="mean"),
                                attribution=f"{name} synthetic attribution")
     assert body["status"] == "partial"
     return body

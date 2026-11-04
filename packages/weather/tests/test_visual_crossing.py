@@ -431,6 +431,43 @@ class FieldSemanticsTests(unittest.TestCase):
                                                             metric_period["snowfall"], metric_row["snow_depth"],
                                                             metric_row["visibility"], metric_row["wind_speed"]))
 
+    def test_gust_and_uv_statistics_are_provider_unspecified_and_create_no_hole(self):
+        # Visual Crossing establishes no hourly statistic for windgust or uvindex (plan §4.4): both meanings are
+        # provider_unspecified, the reported values stay as given in both unit systems, and the uncertainty is
+        # structural, so a complete day is ok; an omitted windgust (calm conditions, U13) is still an ordinary hole.
+        q = tokyo("2026-11-06")
+        unspecified = {"meaning": "provider_unspecified", "interval": "provider_unspecified"}
+        result, _ = run_weather(vc_body(q.day, [full_day(q.day)]), q)
+        self.assertEqual([], contract_problems(result, q))
+        body = result.body
+        self.assertEqual((unspecified, unspecified), (body["semantics"]["wind_gust"], body["semantics"]["uv_index"]))
+        self.assertEqual(["period_fields", "precipitation", "snowfall", "precipitation_probability", "wind_gust", "uv_index"],
+                         list(body["semantics"]))
+        self.assertEqual(("ok", {"rain": {"not_in_dataset": "all_rows"}}), (body["status"], body["field_availability"]))
+        self.assertEqual([(25.2, 2.0)] * 24, [(p["wind_gust"], p["uv_index"]) for p in body["periods"]])
+        imperial = units.render_weather_period(body["periods"][0], "imperial")
+        self.assertEqual((15.7, 2.0), (imperial["wind_gust"], imperial["uv_index"]))
+        calm = full_day(q.day)
+        del calm["hours"][3]["windgust"]
+        calm_result, _ = run_weather(vc_body(q.day, [calm]), q)
+        self.assertEqual([], contract_problems(calm_result, q))
+        calm_periods = by_hour(calm_result.body["periods"], "reference_time")
+        self.assertEqual(("partial", {"provider_null": [calm_periods[3]["reference_time"]]}, None, unspecified),
+                         (calm_result.body["status"], calm_result.body["field_availability"]["wind_gust"],
+                          calm_periods[3]["wind_gust"], calm_result.body["semantics"]["wind_gust"]))
+        # The same declaration reaches the emitted document when Visual Crossing is the selected weather source.
+        for unit_system in units.UNIT_SYSTEMS:
+            with self.subTest(units=unit_system):
+                forced = tokyo("2026-11-06", units=unit_system)
+                handler = Recorder(lambda request: json_response(vc_body(forced.day, [full_day(forced.day)])))
+                code, document = run_document(forced, weather=[("visual-crossing", mocked_fetch(weather, handler))])
+                section = document["weather"]
+                self.assertEqual((0, "ok", ("visual-crossing", ["visual-crossing"])), (code, section["status"], provenance(section)))
+                self.assertEqual((unspecified, unspecified), (section["semantics"]["wind_gust"], section["semantics"]["uv_index"]))
+                self.assertEqual((15.7 if unit_system == "imperial" else 25.2, 2.0),
+                                 (section["periods"][0]["wind_gust"], section["periods"][0]["uv_index"]))
+                self.assertEqual("mph" if unit_system == "imperial" else "km/h", document["units"]["wind_speed"])
+
     def test_rain_is_never_inferred_and_snowfall_stays_distinct_from_depth(self):
         q = tokyo("2026-11-06")
         day = full_day(q.day, precip=4.0, snow=1.5, snowdepth=30.0, preciptype=["rain"])
@@ -523,8 +560,8 @@ class FieldSemanticsTests(unittest.TestCase):
                           "snowfall": {"meaning": "new_snow_depth", "interval": "provider_unspecified"},
                           "precipitation_probability": {"threshold": "measurable, unspecified",
                                                         "interval": "provider_unspecified", "basis": "provider_unspecified"},
-                          "wind_gust": {"meaning": "maximum", "interval": "provider_unspecified"},
-                          "uv_index": {"meaning": "mean", "interval": "provider_unspecified"}}, result.body["semantics"])
+                          "wind_gust": {"meaning": "provider_unspecified", "interval": "provider_unspecified"},
+                          "uv_index": {"meaning": "provider_unspecified", "interval": "provider_unspecified"}}, result.body["semantics"])
         day["precip"], day["snow"] = None, "2"
         result = normalize_weather(vc_body(q.day, [day]), q, NOW)
         self.assertEqual((None, False, None), (result.body["summary"]["precipitation_total"]["value"],
