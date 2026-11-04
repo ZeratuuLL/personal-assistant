@@ -65,10 +65,13 @@ names the cause (point fields by `time`, period fields by `reference_time`). Tel
 the user what is missing when the section is `partial`. Facts that change the answer:
 
 - Give amounts and chances per interval, never per instant: "0.09 in between 4 and
-  5 PM", not "0.09 in at 5 PM". The point row whose `time` equals a period's
-  `interval.start` is the state at the start of that hour. The last period of the
-  day ends at `day.end` (the `23:00` to `00:00` hour) and has no point row at its
-  end; include it, or the last hour's rain is lost.
+  5 PM", not "0.09 in at 5 PM". Take each period's span from its own `interval`
+  (when it is null the bounds are unknown, see below), never from a point row; the
+  point row whose `time` equals `interval.start` is the state at the start of that
+  hour. The closing interval of the day has no point row at its end, so include it
+  or the last hour's rain is lost: when the known periods tile a day aligned to
+  whole hours it is the `23:00` to `00:00` hour ending at `day.end`; in a half-hour
+  or quarter-hour zone it is the boundary straddler described next.
 - `day_scope` decides what adds up. Only `within_day` periods are inside the day and
   are what the `sum_of_intervals` totals in `summary` add up (allow for rounding of
   each value). `overlaps_boundary` periods straddle midnight in a half-hour or
