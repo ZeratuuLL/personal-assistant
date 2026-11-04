@@ -107,7 +107,8 @@ their spans, the air-quality category, and the alert status in the words above.
 Name the kind of data (forecast, model data for elapsed hours, reanalysis,
 observation) and the date and zone it applies to. Include each used section's
 `attribution` text; the providers' terms require it. One run is a sample of what
-the providers answered at `retrieved_at`, not a reliability claim; if a section is
-`unavailable` with `provider_timeout` or `deadline_exceeded`, you may run the same
-command once more (optionally with `--deadline 8`) and otherwise report it as
-unavailable.
+the providers answered at `retrieved_at`, not a reliability claim. When a section
+is `unavailable`, report that it could not be retrieved and why (`reason`) and still
+give the sections that did come back; do not rerun the command or change
+`--deadline` to recover. The tool owns waiting and fallback; `--deadline` is only
+for a user who explicitly asks to wait longer for an answer.
