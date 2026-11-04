@@ -828,7 +828,7 @@ def weather_problems(section, day: Day, unit_system: str) -> list:
         expected_kind = kinds.pop() if len(kinds) == 1 else "mixed"
         if section["source"].get("data_kind") != expected_kind:
             problems.append(f"section data_kind {section['source'].get('data_kind')!r} != {expected_kind!r}")
-    index = _availability_index(section["field_availability"], POINT_FIELDS + PERIOD_FIELDS, problems)
+    index = _availability_index(section["field_availability"], POINT_FIELDS + PERIOD_FIELDS + ("condition",), problems)
     _holes_match_nulls(rows, "time", POINT_FIELDS, index, problems, "point")
     _holes_match_nulls(periods, "reference_time", PERIOD_FIELDS, index, problems, "period")
     partial = len(rows) < day.expected_hours
@@ -1387,6 +1387,7 @@ class PointPeriodTests(OracleCase):
         point_times = [f"2026-11-12T{h:02d}:00:00-05:00" for h in range(19, 24)]
         period_times = point_times + ["2026-11-13T00:00:00-05:00"]
         self.assertEqual({**{field: {"provider_horizon": point_times} for field in POINT_FIELDS},
+                          "condition": {"provider_horizon": point_times},
                           **{field: {"provider_horizon": period_times} for field in PERIOD_FIELDS}}, weather["field_availability"])
         self.assertEqual({"category": "unknown", "details": [], "label": None, "scheme": "wmo", "provider_code": None,
                           "provider_description": None}, weather["hourly"][-1]["condition"])

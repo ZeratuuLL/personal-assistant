@@ -18,8 +18,8 @@ from packages.weather.open_meteo import (AIR_QUALITY_URL, ARCHIVE_URL, FORECAST_
 from packages.weather.timewindow import DayWindow, epoch, local_iso
 from packages.weather.transport import make_client
 
-from helpers import (NOW, FakeClock, closing_instants, contract_problems, hourly_instants, json_response,
-                     period_endpoints, query, raw_response)
+from helpers import (NOW, SYNTHETIC_ALERTS, FakeClock, closing_instants, contract_problems, hourly_instants,
+                     json_response, mocked_fetch, period_endpoints, provenance, query, raw_response, run_document)
 
 UTC = timezone.utc
 POLLUTANTS = models.AIR_QUALITY_FIELDS[1:]
@@ -942,6 +942,164 @@ class ContractTests(unittest.TestCase):
                     self.assertEqual(["status", "reason", "source", "semantics", "summary", "hourly", "periods",
                                       "field_availability", "attempts", "attribution"], list(section))
                     json.dumps(section, allow_nan=False)
+
+
+# ---------------------------------------------------------------- conditions (plan §4.5)
+
+PARTLY_CLOUDY = {"category": "partly_cloudy", "details": [], "label": "Partly cloudy", "scheme": "wmo", "provider_code": "2",
+                 "provider_description": None}
+TOMORROW_TIMES = [f"2026-11-05T{hour:02d}:00:00-05:00" for hour in range(24)]
+
+
+def unknown_condition(provider_code=None, *, scheme=None) -> dict:
+    """The six-key unknown condition: no scheme unless the label was verified, the raw value only when one exists."""
+    return {"category": "unknown", "details": [], "label": None, "scheme": scheme, "provider_code": provider_code,
+            "provider_description": None}
+
+
+def document_for(q, handler):
+    """The emitted document with the real weather and air-quality adapters over ``handler``, both named ``open-meteo``."""
+    return run_document(q, weather=[("open-meteo", mocked_fetch(weather, handler))],
+                        air_quality=("open-meteo", mocked_fetch(air_quality, handler)))
+
+
+class ConditionCompletenessTests(unittest.TestCase):
+    """Plan §4.5 through the real adapter and the coordinator.
+
+    Every other field stays complete in every case, so the condition alone decides
+    ``ok``/``partial``; FakeOpenMeteo index 12 is 12:00Z, the 07:00 local row (``rows[7]``).
+    """
+    DAY = "2026-11-05"                                              # tomorrow: a future day without elapsed points
+    NOON_UTC = datetime(2026, 11, 5, 12, tzinfo=UTC)
+
+    def checked_body(self, q, handler):
+        result, _ = fetch(weather, q, handler)
+        body = ok_body(result)
+        self.assertEqual([], contract_problems(result, q))
+        self.assertEqual((24, 24), (len(body["hourly"]), len(body["periods"])))
+        self.assertTrue(all(row[field] is not None for row in body["hourly"] for field in POINT_FIELDS))
+        self.assertTrue(all(period[field] is not None for period in body["periods"] for field in PERIOD_FIELDS))
+        self.assertEqual((10.0, 10.0, 20), (body["summary"]["temperature_min"], body["summary"]["temperature_max"],
+                                            body["summary"]["precipitation_probability_max"]))
+        return body
+
+    def test_an_unverified_label_is_unit_mismatch_at_every_point_without_a_derived_label(self):
+        q = query(date=self.DAY)
+        for name, handler in (("not wmo", FakeOpenMeteo(units={"weather_code": "not wmo"})),
+                              ("missing label", FakeOpenMeteo(mutate=lambda p: p["hourly_units"].pop("weather_code"))),
+                              ("undefined label with values", FakeOpenMeteo(units={"weather_code": "undefined"}))):
+            with self.subTest(label=name):
+                body = self.checked_body(q, handler)
+                self.assertEqual(("partial", {"condition": {"unit_mismatch": hourly_instants(q.day)}}),
+                                 (body["status"], body["field_availability"]))
+                self.assertEqual([unknown_condition("2")] * 24, [row["condition"] for row in body["hourly"]])
+
+    def test_null_codes_under_the_verified_label_are_provider_null_holes(self):
+        q = query(date=self.DAY)
+        body = self.checked_body(q, FakeOpenMeteo(values={"weather_code": at(self.NOON_UTC, None, 2)}))
+        self.assertEqual(("partial", {"condition": {"provider_null": [body["hourly"][7]["time"]]}}),
+                         (body["status"], body["field_availability"]))
+        self.assertEqual((unknown_condition(scheme="wmo"), PARTLY_CLOUDY),
+                         (body["hourly"][7]["condition"], body["hourly"][6]["condition"]))
+        body = self.checked_body(q, FakeOpenMeteo(values={"weather_code": None}))
+        self.assertEqual(("partial", {"condition": {"provider_null": hourly_instants(q.day)}}),
+                         (body["status"], body["field_availability"]))
+        self.assertEqual([unknown_condition(scheme="wmo")] * 24, [row["condition"] for row in body["hourly"]])
+
+    def test_a_null_code_tail_is_a_horizon_only_where_the_key_field_ends(self):
+        q = query(date="2026-11-19")                                 # local today+15; the host's rows end 18:00 local
+        cutoff = datetime(2026, 11, 19, 19, 0, tzinfo=UTC)           # 14:00 local
+        tail = [q.day.localize(cutoff + timedelta(hours=h)) for h in range(5)]
+        body = ok_body(fetch(weather, q, FakeOpenMeteo(null_from=cutoff))[0])              # every column ends: horizon
+        self.assertEqual({"provider_horizon": tail}, body["field_availability"]["condition"])
+        self.assertEqual([unknown_condition(scheme="wmo")] * 5, [row["condition"] for row in body["hourly"][-5:]])
+        codes_only = FakeOpenMeteo(values={"weather_code": lambda i, stamp: None if stamp >= cutoff.timestamp() else 2})
+        body = ok_body(fetch(weather, q, codes_only)[0])                                   # temperature continues: a gap
+        self.assertEqual(("partial", {"condition": {"provider_null": tail}}), (body["status"], body["field_availability"]))
+
+    def test_an_omitted_or_undefined_all_null_column_is_structural_and_the_day_stays_ok(self):
+        q = query(date=self.DAY)
+        for name, handler in (("omitted", FakeOpenMeteo(absent=("weather_code",))),
+                              ("undefined and all null", FakeOpenMeteo(undefined=("weather_code",)))):
+            with self.subTest(column=name):
+                body = self.checked_body(q, handler)
+                self.assertEqual(("ok", {"condition": {"not_in_dataset": "all_rows"}}), (body["status"], body["field_availability"]))
+                self.assertEqual([unknown_condition()] * 24, [row["condition"] for row in body["hourly"]])
+
+    def test_malformed_cells_are_invalid_value_holes_and_integral_floats_are_accepted(self):
+        q = query(date=self.DAY)
+        cells = {12: True, 13: "3", 14: 2.5, 15: 2.0}                # 07:00, 08:00, 09:00 local malformed; 10:00 integral
+        body = self.checked_body(q, FakeOpenMeteo(values={"weather_code": lambda i, stamp: cells.get(i, 2)}))
+        rows = body["hourly"]
+        self.assertEqual(("partial", {"condition": {"invalid_value": [rows[7]["time"], rows[8]["time"], rows[9]["time"]]}}),
+                         (body["status"], body["field_availability"]))
+        self.assertEqual([unknown_condition("True", scheme="wmo"), unknown_condition("3", scheme="wmo"),
+                          unknown_condition("2.5", scheme="wmo"), PARTLY_CLOUDY, PARTLY_CLOUDY],
+                         [row["condition"] for row in rows[7:12]])
+        # Non-finite floats cannot cross the JSON transport; the normalizer still contains them without raising.
+        route = weather_route(q)
+        payload = FakeOpenMeteo().payload(open_meteo.weather_params(q, route))
+        payload["hourly"]["weather_code"][12], payload["hourly"]["weather_code"][13] = math.inf, math.nan
+        hourly, problem = open_meteo._parse_hourly(payload, open_meteo.TEMPERATURE_COLUMN, open_meteo.TEMPERATURE_UNIT)
+        self.assertIsNone(problem)
+        rows, _, availability = open_meteo._weather_rows(q, route, hourly, NOW)
+        self.assertEqual({"condition": {"invalid_value": [rows[7]["time"], rows[8]["time"]]}}, availability.as_dict())
+        self.assertEqual([unknown_condition("inf", scheme="wmo"), unknown_condition("nan", scheme="wmo")],
+                         [rows[7]["condition"], rows[8]["condition"]])
+
+    def test_unlisted_integral_codes_are_unmapped_without_a_hole_however_large(self):
+        q = query(date=self.DAY)
+        cells = {12: 123, 13: 10 ** 400}
+        body = self.checked_body(q, FakeOpenMeteo(values={"weather_code": lambda i, stamp: cells.get(i, 2)}))
+        self.assertEqual(("ok", {}), (body["status"], body["field_availability"]))
+        self.assertEqual([unknown_condition("123", scheme="wmo"), unknown_condition("1" + "0" * 400, scheme="wmo"), PARTLY_CLOUDY],
+                         [row["condition"] for row in body["hourly"][7:10]])
+
+    def test_a_null_cell_under_an_unverified_label_is_unverified_not_missing(self):
+        q = query(date=self.DAY)
+        one_null = {"weather_code": at(self.NOON_UTC, None, 2)}
+        for name, handler in (("not wmo", FakeOpenMeteo(units={"weather_code": "not wmo"}, values=one_null)),
+                              ("missing label", FakeOpenMeteo(values=one_null, mutate=lambda p: p["hourly_units"].pop("weather_code"))),
+                              ("all null, not wmo", FakeOpenMeteo(units={"weather_code": "not wmo"}, values={"weather_code": None})),
+                              ("all null, missing label", FakeOpenMeteo(values={"weather_code": None},
+                                                                        mutate=lambda p: p["hourly_units"].pop("weather_code")))):
+            with self.subTest(case=name):
+                body = self.checked_body(q, handler)
+                self.assertEqual(("partial", {"condition": {"unit_mismatch": hourly_instants(q.day)}}),
+                                 (body["status"], body["field_availability"]))
+                self.assertEqual((unknown_condition(), unknown_condition(None if name.startswith("all") else "2")),
+                                 (body["hourly"][7]["condition"], body["hourly"][6]["condition"]))
+
+    def test_condition_alone_moves_the_document_status_through_the_coordinator(self):
+        cases = (
+            ("unverified label", FakeOpenMeteo(units={"weather_code": "not wmo"}), "partial",
+             {"condition": {"unit_mismatch": TOMORROW_TIMES}}, unknown_condition("2")),
+            ("all null", FakeOpenMeteo(values={"weather_code": None}), "partial",
+             {"condition": {"provider_null": TOMORROW_TIMES}}, unknown_condition(scheme="wmo")),
+            ("one malformed cell", FakeOpenMeteo(values={"weather_code": at(self.NOON_UTC, "3", 2)}), "partial",
+             {"condition": {"invalid_value": ["2026-11-05T07:00:00-05:00"]}}, PARTLY_CLOUDY),
+            ("omitted column", FakeOpenMeteo(absent=("weather_code",)), "ok",
+             {"condition": {"not_in_dataset": "all_rows"}}, unknown_condition()),
+            ("unlisted huge code", FakeOpenMeteo(values={"weather_code": 10 ** 400}), "ok", {},
+             unknown_condition("1" + "0" * 400, scheme="wmo")))
+        for unit_system in units.UNIT_SYSTEMS:
+            for name, handler, status, availability, first in cases:
+                with self.subTest(units=unit_system, case=name):
+                    q = query(date=self.DAY, units=unit_system)
+                    code, document = document_for(q, handler)
+                    section = document["weather"]
+                    self.assertEqual((0, status, status), (code, section["status"], document["status"]))
+                    self.assertEqual(availability, section["field_availability"])
+                    self.assertEqual(first, section["hourly"][0]["condition"])
+                    self.assertEqual([("open-meteo", "selected", None)],
+                                     [(a["provider"], a["outcome"], a["reason"]) for a in section["attempts"]])
+                    self.assertEqual(("ok", "none_reported"), (document["air_quality"]["status"], document["alerts"]["status"]))
+                    # Each selected attempt names the provider its section's source names: real OM weather and AQ, synthetic alerts.
+                    for kind, provider in (("weather", "open-meteo"), ("air_quality", "open-meteo"), ("alerts", SYNTHETIC_ALERTS)):
+                        self.assertEqual((provider, [provider]), provenance(document[kind]), kind)
+                    self.assertEqual((24, 24, 50.0 if unit_system == "imperial" else 10.0),
+                                     (len(section["hourly"]), len(section["periods"]), section["hourly"][0]["temperature"]))
+                    self.assertTrue(all(row[field] is not None for row in section["hourly"] for field in POINT_FIELDS))
 
 
 if __name__ == "__main__":

@@ -5,9 +5,11 @@ import math
 import unittest
 
 from packages.weather import models, units
+from packages.weather.conditions import from_wmo
 from packages.weather.models import Attempt, Availability, InvalidInput, ProviderResult, parse_query
 
-from helpers import (NOW, SyntheticWeatherProvider, closing_instants, contract_problems, period_endpoints, query,
+from helpers import (NOW, SYNTHETIC_AIR_QUALITY, SYNTHETIC_ALERTS, SyntheticWeatherProvider, closing_instants,
+                     contract_problems, hourly_instants, period_endpoints, provenance, query, run_document,
                      synthetic_periods, synthetic_rows, synthetic_summary)
 
 UTC = timezone.utc
@@ -80,6 +82,29 @@ class ResultTypeTests(unittest.TestCase):
             availability.hole("visibility", "missing", t)
         with self.assertRaises(ValueError):
             availability.structural("visibility", "provider_null")
+
+
+    def test_condition_is_an_object_valued_point_availability_field(self):
+        """Plan §4.5: condition holes are keyed by time and move the status like any point field; the object is never null."""
+        q = query(date="2026-11-05")
+        first = hourly_instants(q.day)[0]
+        structural, holed = Availability(), Availability()
+        structural.structural("condition", "not_in_dataset")
+        holed.hole("condition", "provider_null", first)
+        self.assertEqual((False, True), (structural.partial(), holed.partial()))
+        rows, periods = synthetic_rows(q.day), synthetic_periods(q.day)
+        self.assertEqual(("ok", "partial"), (models.weather_status(q.day, rows, periods, structural),
+                                             models.weather_status(q.day, rows, periods, holed)))
+        self.assertEqual({"category": "unknown", "details": [], "label": None, "scheme": None, "provider_code": None,
+                          "provider_description": None}, models.weather_row(first, data_kind="forecast")["condition"])
+        result = SyntheticWeatherProvider().fetch(None, q)
+        body = result.body
+        body["hourly"][0]["condition"] = from_wmo(None).as_dict()
+        body["field_availability"]["condition"] = {"provider_null": [first]}
+        body["status"] = "partial"
+        self.assertEqual([], contract_problems(result, q))                 # the shared check admits the field by name
+        body["field_availability"]["conditions"] = body["field_availability"].pop("condition")
+        self.assertTrue(any("availability field conditions" in p for p in contract_problems(result, q)))
 
 
 class RowTests(unittest.TestCase):
@@ -487,6 +512,18 @@ class ReplacementProviderTests(unittest.TestCase):
         hidden = SyntheticWeatherProvider().fetch(None, q)
         hidden.body["periods"].pop()
         self.assertTrue(any("status does not follow" in p for p in contract_problems(hidden, q)))
+
+    def test_coordinator_harness_sections_carry_coherent_provenance(self):
+        """The test harness's default synthetic sections name one provider in the chain and in the body's source."""
+        q = query(date="2026-11-05")
+        provider = SyntheticWeatherProvider()
+        code, document = run_document(q, weather=[(provider.name, provider.fetch)])
+        self.assertEqual((0, "ok"), (code, document["status"]))
+        for kind, name in (("weather", "synthetic"), ("air_quality", SYNTHETIC_AIR_QUALITY), ("alerts", SYNTHETIC_ALERTS)):
+            with self.subTest(section=kind):
+                self.assertEqual((name, [name]), provenance(document[kind]))
+        self.assertEqual(("ok", "none_reported"), (document["air_quality"]["status"], document["alerts"]["status"]))
+        self.assertEqual(SYNTHETIC_ALERTS, document["alerts"]["coverage"]["provider"])
 
     def test_period_endpoints_cover_the_day_and_its_straddlers(self):
         q = query(date="2026-11-05")
