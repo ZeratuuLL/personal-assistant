@@ -19,7 +19,7 @@ from packages.weather.timewindow import DayWindow, epoch, local_iso
 from packages.weather.transport import make_client
 
 from helpers import (NOW, FakeClock, closing_instants, contract_problems, hourly_instants, json_response,
-                     period_endpoints, query)
+                     period_endpoints, query, raw_response)
 
 UTC = timezone.utc
 POLLUTANTS = models.AIR_QUALITY_FIELDS[1:]
@@ -712,12 +712,11 @@ class PayloadRejectionTests(unittest.TestCase):
 
     def test_transport_outcomes_pass_through_unchanged(self):
         q = query(date="2026-11-05")
-        cases = ((lambda r: httpx.Response(429, text="slow down"), "rate_limited"),
-                 (lambda r: httpx.Response(503, text="down"), "provider_error"),
+        cases = ((lambda r: raw_response(b"slow down", 429, {"content-type": "text/plain"}), "rate_limited"),
+                 (lambda r: raw_response(b"down", 503, {"content-type": "text/plain"}), "provider_error"),
                  (lambda r: json_response({"error": True, "reason": "Parameter 'end_date' is out of allowed range"}, 400),
                   "provider_error"),
-                 (lambda r: httpx.Response(200, content=b"{not json", headers={"content-type": "application/json"}),
-                  "invalid_payload"),
+                 (lambda r: raw_response(b"{not json"), "invalid_payload"),
                  (lambda r: json_response([1, 2, 3]), "invalid_payload"),
                  (lambda r: (_ for _ in ()).throw(httpx.ReadTimeout("slow")), "provider_timeout"),
                  (lambda r: (_ for _ in ()).throw(httpx.ConnectError("refused")), "provider_error"))
@@ -856,8 +855,8 @@ class AirQualityTests(unittest.TestCase):
 
     def test_transport_and_payload_failures(self):
         q = query(date="today")
-        for respond, reason in (((lambda r: httpx.Response(429)), "rate_limited"),
-                                ((lambda r: httpx.Response(500)), "provider_error"),
+        for respond, reason in (((lambda r: raw_response(b"", 429)), "rate_limited"),
+                                ((lambda r: raw_response(b"", 500)), "provider_error"),
                                 ((lambda r: json_response({"error": True, "reason": "x"}, 400)), "provider_error"),
                                 ((lambda r: json_response({"hourly": {}})), "invalid_payload")):
             with self.subTest(reason=reason):

@@ -14,7 +14,8 @@ from packages.weather import models, transport, units, visual_crossing
 from packages.weather.visual_crossing import (ALERTS_PARAMS, MAX_FORECAST_DAYS, PROVIDER, WEATHER_PARAMS, alerts,
                                               normalize_alerts, normalize_weather, weather, weather_eligible)
 
-from helpers import NOW, contract_problems, gzip_response, hourly_instants, json_response, mock_client, query
+from helpers import (NOW, contract_problems, gzip_response, hourly_instants, json_response, mock_client, query,
+                     raw_response)
 
 UTC = timezone.utc
 TOKYO = {"latitude": 35.6762, "longitude": 139.6503, "timezone": "Asia/Tokyo", "country": "JP"}
@@ -145,7 +146,7 @@ class RequestShapeTests(unittest.TestCase):
         with transport.make_client(0.5, transport=httpx.MockTransport(timeouts)) as client:
             result = weather(client, q)
         self.assertEqual((False, "provider_timeout"), (result.usable, result.reason))
-        bad = Recorder(lambda request: httpx.Response(200, content=b'{"days": [{"temp": NaN}]}'))
+        bad = Recorder(lambda request: raw_response(b'{"days": [{"temp": NaN}]}'))
         with transport.make_client(2.5, transport=httpx.MockTransport(bad)) as client:
             result = weather(client, q)
         self.assertEqual((False, "invalid_payload"), (result.usable, result.reason))
