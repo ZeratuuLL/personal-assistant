@@ -25,6 +25,10 @@ EARLIEST_DATE = date(1940, 1, 1)
 MAX_FUTURE_DAYS = 15
 RELATIONS = ("past", "today", "future")
 _ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+# Placeable epoch range. The floor is one UTC day below the product's date floor because the
+# first supported local day begins on 1939-12-31 UTC in positive-offset zones (Tokyo
+# 1940-01-01T00:00+09:00 is -946803600); the ceiling is the last instant datetime can hold.
+_MIN_EPOCH = int(datetime.combine(EARLIEST_DATE - timedelta(days=1), time.min, tzinfo=UTC).timestamp())  # -946857600
 _MAX_EPOCH = 253402300799  # 9999-12-31T23:59:59Z
 
 
@@ -142,10 +146,19 @@ def utc_iso(instant: datetime) -> str:
 
 
 def instant_from_epoch(value) -> datetime | None:
-    """An aware UTC instant from an integer epoch second; None for anything else."""
-    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= _MAX_EPOCH:
+    """An aware UTC instant from an integer epoch second in the placeable range; None for anything else.
+
+    Negative epochs are ordinary instants: every instant a supported local day can
+    contain is accepted, down to ``_MIN_EPOCH``. A stamp outside the range, a bool, a
+    float, a string or None is malformed, and a platform that cannot convert an
+    in-range stamp yields None rather than an exception.
+    """
+    if isinstance(value, bool) or not isinstance(value, int) or not _MIN_EPOCH <= value <= _MAX_EPOCH:
         return None
-    return datetime.fromtimestamp(value, UTC)
+    try:
+        return datetime.fromtimestamp(value, UTC)
+    except (OverflowError, OSError, ValueError):
+        return None
 
 
 def instant_from_iso(text) -> datetime | None:

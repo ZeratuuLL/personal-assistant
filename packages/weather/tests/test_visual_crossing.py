@@ -217,6 +217,22 @@ class ClassificationTests(unittest.TestCase):
                          {kind: [r["data_kind"] for r in result.body["hourly"]].count(kind) for kind in ("observation", "past_model_data")})
         self.assertEqual("mixed", result.body["source"]["data_kind"])
 
+    def test_first_supported_local_day_with_negative_epochs_is_observation(self):
+        # Tokyo's 1940-01-01 begins on 1939-12-31 UTC, so every datetimeEpoch is negative; rows are placed, not truncated.
+        q = tokyo("1940-01-01")
+        self.assertTrue(weather_eligible(q))
+        payload = vc_body(q.day, [full_day(q.day, source_by_instant=lambda i: "obs", day_source="obs")])
+        result, handler = run_weather(payload, q)
+        self.assertTrue(result.usable, result.reason)
+        self.assertTrue(handler.requests[0].url.path.endswith("/35.6762,139.6503/1940-01-01"))
+        self.assertEqual([], contract_problems(result, q))
+        rows = result.body["hourly"]
+        self.assertEqual(("ok", 24, "observation"), (result.body["status"], len(rows), result.body["source"]["data_kind"]))
+        self.assertEqual((-946803600, "1940-01-01T00:00:00+09:00", "observation", "obs"), (
+            rows[0]["time_unix"], rows[0]["time"].isoformat(), rows[0]["data_kind"], rows[0]["provider_kind"]))
+        self.assertTrue(all(row["time_unix"] < 0 and row["data_kind"] == "observation" for row in rows))
+        self.assertEqual([int(i.timestamp()) for i in hourly_instants(q.day)], [row["time_unix"] for row in rows])
+
     def test_compact_shape_is_unclassifiable_not_guessed(self):
         q = tokyo("2026-11-06")
         hours = [compact_hour(instant) for instant in hourly_instants(q.day)]
