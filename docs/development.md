@@ -84,7 +84,9 @@ rules or a demonstrated discovery failure; do not duplicate policy into them.
    run the feature-level tests and independent review, then open a pull request from
    the feature branch to `main` and merge it only after its required checks and
    approvals pass. Remove merged subtask branches and worktrees as their nodes
-   finish; remove the feature worktree and branch after the pull request merges. On
+   finish; remove the feature worktree and branch after the pull request merges,
+   and discard the effort's plans and reviews with them (see
+   [Active work and evidence](#active-work-and-evidence)). On
    recognized failure, cancel the task, stop workers, and remove or retain the
    isolated work only as needed for diagnosis; never merge a failed result into
    `main`.
@@ -197,6 +199,13 @@ update its location in assignments, and retire the old copy as an authoritative
 source. Small changes update an existing owner and do not create a plan for ceremony. The plan is the shared
 working source for the whole effort, including investigations, implementation,
 review fixes, and verification; conversation memory is not its substitute.
+
+Plans, reviews, handoffs, and run evidence are development records, not
+documentation. Before the pull request merges, move anything durable to its
+owner: review findings, disposition, and verdict to the pull request, and
+generalized learning to `docs/lessons-learned.md`. When the change merges, or is
+abandoned and no longer needed for diagnosis, delete these records together with
+its worktree and branch; do not archive them.
 
 Start with the overall objective, scope and non-goals, and first-level sections.
 Refine the same plan as evidence reveals more work, using numbered sections and
