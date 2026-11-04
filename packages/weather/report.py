@@ -26,10 +26,11 @@ never by queue order or by when the coordinator happened to be scheduled.
 
 Preparation (plan §2.7, §7 step 2b). Before publishing, a worker prepares a usable
 body exactly once (``prepare``): weather and air quality are rendered in the
-requested units and every body is checked to serialize with ``allow_nan=False``. A
-preparation failure is that attempt's ``invalid_payload``, so a fallback remains
-eligible and other sections are untouched. Assembly places prepared bodies without
-another conversion and has no catch.
+requested units and every body is checked to serialize with ``allow_nan=False`` and
+to encode as UTF-8, which is how ``cli`` writes the document. A preparation failure
+is that attempt's ``invalid_payload``, so a fallback remains eligible and other
+sections are untouched. Assembly places prepared bodies without another conversion
+and has no catch.
 
 Selection (``decide``) is a pure function over the chain's published state: priority
 among usable, eligible bodies published before the cutoff, never arrival order. A
@@ -237,10 +238,12 @@ def prepare(kind: str, result: models.ProviderResult, unit_system: str | None) -
     ``invalid_value`` holes and the status ``partial``; an unrenderable aggregate
     raises), air-quality bodies through ``units.render_air_quality_body``; alert and
     search bodies are already JSON-ready. Every prepared body must serialize with
-    ``allow_nan=False``. Any failure, including a malformed body from an adapter bug,
-    is this attempt's ``invalid_payload`` with the cause kept as the diagnostic
-    detail: the chain can still select a fallback and no other section is affected.
-    Unusable results pass through unchanged.
+    ``allow_nan=False`` and encode as UTF-8 exactly as ``cli`` emits it, so provider
+    text that JSON accepts but UTF-8 cannot carry (an unpaired surrogate escape) is
+    rejected here; ordinary non-ASCII text passes unchanged. Any failure, including
+    a malformed body from an adapter bug, is this attempt's ``invalid_payload`` with
+    the cause kept as the diagnostic detail: the chain can still select a fallback
+    and no other section is affected. Unusable results pass through unchanged.
     """
     if not result.usable:
         return result
@@ -253,7 +256,7 @@ def prepare(kind: str, result: models.ProviderResult, unit_system: str | None) -
             body = units.render_air_quality_body(result.body)
         else:
             body = result.body
-        json.dumps(body, ensure_ascii=False, allow_nan=False)
+        json.dumps(body, ensure_ascii=False, allow_nan=False).encode("utf-8")
     except Exception as exc:  # a body that cannot be presented costs this attempt, never the document
         return models.ProviderResult.failure(
             result.provider, "invalid_payload", f"preparation raised {type(exc).__name__}: {exc}"[:200])
