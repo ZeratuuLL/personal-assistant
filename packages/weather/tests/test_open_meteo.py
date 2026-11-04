@@ -943,6 +943,20 @@ class ContractTests(unittest.TestCase):
                                       "field_availability", "attempts", "attribution"], list(section))
                     json.dumps(section, allow_nan=False)
 
+    def test_period_statistics_are_declared_from_the_documentation_on_every_route(self):
+        # Open-Meteo documents wind_gusts_10m as the preceding-hour maximum and uv_index as the preceding-hour
+        # mean (plan §1.2, §4.4); the adapter declares both explicitly, with no builder default, on every host.
+        self.assertEqual(("maximum", "mean"), (open_meteo.SEMANTICS["gust_meaning"], open_meteo.SEMANTICS["uv_meaning"]))
+        expected = {"wind_gust": {"meaning": "maximum", "interval": "preceding_hour"},
+                    "uv_index": {"meaning": "mean", "interval": "preceding_hour"}}
+        for day in ("2015-06-15", "2023-06-15", "tomorrow"):
+            with self.subTest(day=day):
+                body = ok_body(fetch(weather, query(date=day))[0])
+                self.assertEqual(expected, {field: body["semantics"][field] for field in expected})
+        tomorrow = ok_body(fetch(weather, query(date="tomorrow"))[0])
+        self.assertEqual([(34.3, 2.1)] * 24, [(p["wind_gust"], p["uv_index"]) for p in tomorrow["periods"]])
+        self.assertEqual(("ok", {}), (tomorrow["status"], tomorrow["field_availability"]))
+
 
 # ---------------------------------------------------------------- conditions (plan §4.5)
 

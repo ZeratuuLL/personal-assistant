@@ -19,7 +19,9 @@ from epochs only, so a repeated DST hour keeps two distinct rows. Each in-window
 row becomes a point (instant-valued fields) and a period (plan §4.4) whose
 ``reference_time`` is the exact ``datetimeEpoch`` instant, never a parsed display
 label. Visual Crossing does not document its hourly accumulation interval, so every
-period has ``interval: null`` and ``day_scope: provider_unspecified``; its
+period has ``interval: null`` and ``day_scope: provider_unspecified``, and the
+``wind_gust`` and ``uv_index`` statistics are declared ``provider_unspecified`` in
+``semantics`` (plan §4.4) while their values are reported as given; the
 classification and the elapsed-probability rule use the reference instant. The day's
 totals are the provider's own daily values, which keep their stated full-day coverage
 without establishing anything about the hourly periods (plan U4, U10, U12). Rainfall
@@ -76,10 +78,17 @@ INVALID_VALUE = "invalid_value"
 
 
 def semantics() -> dict:
-    """Accumulation and probability meanings Visual Crossing leaves unspecified."""
+    """Period meanings Visual Crossing leaves unspecified: interval, probability, gust and UV statistics.
+
+    Its hourly ``uvindex`` is documented as the exposure for that hour with no statistic,
+    and its ``windgust`` as an instantaneous value whose hourly aggregation is not
+    established, so both are ``provider_unspecified``: not a claim that the gust is
+    never a maximum, and no reason to average, rescale or withhold the reported values.
+    """
     return models.semantics_block(interval="provider_unspecified",
                                   probability_threshold="measurable, unspecified",
-                                  probability_basis="provider_unspecified")
+                                  probability_basis="provider_unspecified",
+                                  gust_meaning="provider_unspecified", uv_meaning="provider_unspecified")
 
 
 def weather_eligible(query: models.Query) -> bool:

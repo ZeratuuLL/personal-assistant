@@ -64,6 +64,11 @@ WEATHER_ROW_KEYS = ("time", "time_unix", "data_kind", "provider_kind", "conditio
 WEATHER_PERIOD_KEYS = ("reference_time", "reference_time_unix", "data_kind", "provider_kind", "interval",
                        "day_scope") + WEATHER_PERIOD_FIELDS
 DAY_SCOPES = ("within_day", "overlaps_boundary", "provider_unspecified")
+# Closed vocabularies for the source-declared period statistics (plan §4.4): a source
+# claims ``maximum``/``mean`` only where its documentation establishes that statistic.
+WIND_GUST_MEANINGS = ("maximum", "provider_unspecified")
+UV_INDEX_MEANINGS = ("mean", "provider_unspecified")
+
 AIR_QUALITY_FIELDS = ("us_aqi", "pm2_5", "pm10", "ozone", "nitrogen_dioxide", "sulphur_dioxide",
                       "carbon_monoxide")
 AIR_QUALITY_ROW_KEYS = ("time", "time_unix", "us_aqi", "category", "pm2_5", "pm10", "ozone",
@@ -335,18 +340,31 @@ def alerts_source_block(provider: str, product: str, *, retrieved_at: datetime,
             "issued_at": None if issued_at is None else local_iso(issued_at)}
 
 
-def semantics_block(*, interval: str, probability_threshold: str, probability_basis: str) -> dict:
-    """Fixed meanings with the provider's accumulation interval and probability definition.
+def semantics_block(*, interval: str, probability_threshold: str, probability_basis: str,
+                    gust_meaning: str, uv_meaning: str) -> dict:
+    """One source's period meanings: accumulation interval, probability definition and statistics.
 
     ``period_fields`` names the fields that live in ``periods`` rather than ``hourly``.
+    The amount meanings are fixed by the canonical units; ``gust_meaning`` and
+    ``uv_meaning`` are the source's own claims about ``wind_gust`` and ``uv_index``,
+    required without a default and limited to ``WIND_GUST_MEANINGS`` /
+    ``UV_INDEX_MEANINGS`` (plan §4.4). A source declares ``maximum`` / ``mean`` only
+    when its documentation establishes that statistic and ``provider_unspecified``
+    otherwise, which says the aggregation is not established, not that the value is
+    never a maximum or a mean. Unknown aggregation is structural uncertainty: the
+    reported values stay as given, with no hole and no ``partial``.
     """
+    if gust_meaning not in WIND_GUST_MEANINGS:
+        raise ValueError(f"unknown wind_gust meaning {gust_meaning!r}")
+    if uv_meaning not in UV_INDEX_MEANINGS:
+        raise ValueError(f"unknown uv_index meaning {uv_meaning!r}")
     return {"period_fields": list(WEATHER_PERIOD_FIELDS),
             "precipitation": {"meaning": "liquid_equivalent_total", "interval": interval},
             "snowfall": {"meaning": "new_snow_depth", "interval": interval},
             "precipitation_probability": {"threshold": probability_threshold, "interval": interval,
                                           "basis": probability_basis},
-            "wind_gust": {"meaning": "maximum", "interval": interval},
-            "uv_index": {"meaning": "mean", "interval": interval}}
+            "wind_gust": {"meaning": gust_meaning, "interval": interval},
+            "uv_index": {"meaning": uv_meaning, "interval": interval}}
 
 
 def coverage_block(authority: str, provider: str | None, basis: str | None) -> dict:
