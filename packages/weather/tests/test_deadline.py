@@ -75,6 +75,12 @@ def fallback_source():
     provider = helpers.SyntheticWeatherProvider()
     provider.name = "fallback"
     return Source("fallback", provider.fetch)
+
+def unrenderable_source():
+    """A primary whose finite 1e308 degC extremes have no imperial representation: its attempt must fail."""
+    provider = helpers.SyntheticWeatherProvider(temperature=1e308)
+    provider.name = "open-meteo"
+    return Source("open-meteo", provider.fetch)
 '''
 
 CHILD_RUN = '''
@@ -102,10 +108,15 @@ def run_child(script: str, timeout=20.0):
     return completed.returncode, completed.stdout, completed.stderr, finished - started, after_start
 
 
+def _reject_constant(name):
+    raise AssertionError(f"non-finite JSON constant {name} in the document")
+
+
 def one_document(stdout: str) -> dict:
+    """The single stdout line parsed strictly: NaN or Infinity in the document fails here."""
     lines = stdout.splitlines()
     assert len(lines) == 1, f"expected exactly one stdout line, got {lines!r}"
-    return json.loads(lines[0])
+    return json.loads(lines[0], parse_constant=_reject_constant)
 
 
 class MeasuredExitTests(unittest.TestCase):
@@ -164,6 +175,23 @@ class MeasuredExitTests(unittest.TestCase):
         self.assertEqual(0, code)
         self.assertLess(after_start, 0.5)
         self.assertEqual("ok", one_document(out)["weather"]["status"])
+
+    def test_unrenderable_primary_falls_back_and_the_process_emits_one_finite_document(self):
+        chains = ('{"weather": [unrenderable_source(), fallback_source()], '
+                  '"air_quality": [failing("open-meteo", "beyond_provider_horizon")], '
+                  '"alerts": [failing("nws", "provider_error")]}')
+        code, out, err, wall, after_start = run_child(child_script(chains, GET_ARGS + ["--units", "imperial"]))
+        document = one_document(out)
+        self.assertEqual(0, code)
+        self.assertNotIn("UNREACHABLE", err)
+        self.assertNotIn("Traceback", err)
+        self.assertLess(after_start, 0.5)  # the failed preparation starts the fallback at once
+        weather = document["weather"]
+        self.assertEqual(("ok", "fallback", 24, "°F", 50.0), (weather["status"], weather["source"]["provider"],
+                                                            len(weather["hourly"]), document["units"]["temperature"],
+                                                            weather["hourly"][0]["temperature"]))
+        self.assertEqual([("open-meteo", "failed", "invalid_payload"), ("fallback", "selected", None)],
+                         [(a["provider"], a["outcome"], a["reason"]) for a in weather["attempts"]])
 
 
 class LauncherTests(unittest.TestCase):

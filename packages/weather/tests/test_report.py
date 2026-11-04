@@ -1,21 +1,25 @@
-"""Selection and coordination: arrival orders, cutoffs, eligibility, independence, replaceability.
+"""Selection and coordination: arrival orders, cutoffs, eligibility, independence, replaceability,
+preparation inside the attempt.
 
 Every backend here is a protocol fake implementing ``fetch(client, query) -> ProviderResult``;
 no real adapter is imported. ``decide`` is exercised directly with published states, and
 the threaded coordinator with fakes that answer, fail, stall or hold their result until
 released. Timing tests use a 1 s deadline (cutoff 0.8 s, primary slot 0.625 s) with wide
-margins; they measure real time.
+margins; they measure real time. Cutoff-ordering tests inject ``LaggingClock`` so the
+numeric cutoff passes at a chosen moment while the coordinator is still asleep.
 """
 from dataclasses import replace
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 import json
+import math
 import threading
 import time
 import unittest
+from unittest.mock import patch
 
 from packages.weather import models, report, units
 from packages.weather.models import Attempt, ProviderResult
-from packages.weather.report import AttemptState, Coordinator, Decision, Source, decide, eligible
+from packages.weather.report import AttemptState, Coordinator, Decision, Source, decide, eligible, prepare
 
 from helpers import (NOW, SyntheticWeatherProvider, contract_problems, hourly_instants, query, synthetic_periods,
                      synthetic_rows, synthetic_summary)
@@ -197,6 +201,65 @@ def attempts_of(section) -> list:
 
 def timed_query(**overrides):
     return replace(query(**overrides), deadline=DEADLINE)
+
+
+def finite_json(document) -> str:
+    """Serialize exactly as the CLI does; raises for NaN/Infinity or an unserializable value."""
+    return json.dumps(document, ensure_ascii=False, allow_nan=False)
+
+
+class LaggingClock:
+    """A monotonic clock whose readings can be pinned past the cutoff while the coordinator sleeps.
+
+    Readings are real time until ``jump(offset)``, after which every reader sees
+    ``cutoff + offset``, where ``cutoff`` is derived from the coordinator's own first
+    read (``t0``) exactly as the coordinator derives it. ``watch_main()`` arms
+    ``main_read``, which is set by the coordinator's next read: the coordinator wakes
+    only for a publication or its timer, so a worker that waits on ``main_read`` after
+    an earlier publication knows the coordinator has processed that publication and
+    gone back to waiting. ``jump_on_main_read(offset)`` pins the clock only from the
+    coordinator's next read on, leaving an in-flight worker's publication read real.
+    """
+
+    def __init__(self, deadline: float):
+        self._deadline = deadline
+        self._lock = threading.Lock()
+        self._main = threading.current_thread()
+        self.t0 = None
+        self._pinned = None
+        self._pin_on_main_read = None
+        self._watching = False
+        self.main_read = threading.Event()
+
+    @property
+    def cutoff(self) -> float:
+        return self.t0 + self._deadline - report.SERIALIZATION_RESERVE  # same expression as Coordinator.run
+
+    def __call__(self) -> float:
+        real = time.monotonic()
+        with self._lock:
+            if self.t0 is None:
+                self.t0 = real
+            is_main = threading.current_thread() is self._main
+            if is_main and self._pin_on_main_read is not None:
+                self._pinned, self._pin_on_main_read = self.cutoff + self._pin_on_main_read, None
+            if self._pinned is not None:
+                return self._pinned
+            if is_main and self._watching:
+                self.main_read.set()
+        return real
+
+    def watch_main(self) -> None:
+        self.main_read.clear()
+        self._watching = True
+
+    def jump(self, offset: float) -> None:
+        with self._lock:
+            self._pinned = self.cutoff + offset
+
+    def jump_on_main_read(self, offset: float) -> None:
+        with self._lock:
+            self._pin_on_main_read = offset
 
 
 # ---------------------------------------------------------------- decide
@@ -750,6 +813,294 @@ class CoordinatorTests(unittest.TestCase):
     def test_coordinator_rejects_a_deadline_inside_the_reserve(self):
         with self.assertRaises(ValueError):
             Coordinator(self.q, {}, deadline=report.SERIALIZATION_RESERVE)
+
+
+class CutoffOrderingTests(unittest.TestCase):
+    """Publication at or after the numeric cutoff never becomes selected, whatever the coordinator's scheduling."""
+
+    def setUp(self):
+        self.q = timed_query()
+        self.om_body = weather_body(self.q)
+        self.vc_body = weather_body(self.q, "visual-crossing", product="timeline")
+
+    def test_late_primary_under_coordinator_lag_cannot_displace_the_timely_fallback(self):
+        """The fallback is published before the numeric cutoff; the primary's publication read is
+        30 ms after it while the coordinator is still asleep, having last read the clock before the
+        cutoff. The late primary is excluded and recorded pending, not selected."""
+        for offset, expected in ((0.03, "excluded"), (0.0, "excluded"), (-0.001, "selected")):
+            with self.subTest(publication_offset_from_cutoff=offset):
+                clock = LaggingClock(DEADLINE)
+
+                def timely_fallback(q):
+                    clock.watch_main()
+                    return self.vc_body
+
+                def late_primary(q):
+                    clock.main_read.wait(timeout=5.0)  # the coordinator has processed the fallback and sleeps again
+                    clock.jump(offset)                  # now the numeric cutoff is reached before this publication
+                    return self.om_body
+
+                om, vc = Fake("open-meteo", late_primary), Fake("visual-crossing", timely_fallback)
+                started = time.monotonic()
+                result = report.run(self.q, sources={"weather": [om.source(), vc.source()]}, clock=clock)
+                elapsed = time.monotonic() - started
+                weather = result.document["weather"]
+                self.assertTrue(clock.main_read.is_set() and om.returned_at is not None)
+                self.assertLess(om.returned_at - started, CUTOFF - 0.05)  # published while the coordinator still waited
+                self.assertLess(elapsed, CUTOFF - 0.05)  # finalized by the publication, not by the cutoff timer
+                if expected == "excluded":
+                    self.assertEqual([("open-meteo", "pending_at_deadline", None), ("visual-crossing", "selected", None)],
+                                     attempts_of(weather))
+                    self.assertEqual("visual-crossing", weather["source"]["provider"])
+                    self.assertEqual(1, len(result.diagnostics))
+                    self.assertIn("open-meteo pending", result.diagnostics[0])
+                else:
+                    self.assertEqual([("open-meteo", "selected", None), ("visual-crossing", "usable_not_selected", None)],
+                                     attempts_of(weather))
+                    self.assertEqual("open-meteo", weather["source"]["provider"])
+                self.assertEqual(("ok", 0), (weather["status"], result.exit_code))
+                self.assertEqual((1, 1), (om.calls, vc.calls))
+
+    def test_single_source_publication_at_the_cutoff_is_excluded_and_before_it_included(self):
+        for offset, status in ((0.0, "unavailable"), (1e-3, "unavailable"), (-1e-3, "ok")):
+            with self.subTest(publication_offset_from_cutoff=offset):
+                clock = LaggingClock(DEADLINE)
+
+                def primary(q):
+                    clock.jump(offset)
+                    return self.om_body
+
+                om = Fake("open-meteo", primary, delay=0.05)
+                started = time.monotonic()
+                result = report.run(self.q, sources={"weather": [om.source()]}, clock=clock)
+                self.assertLess(time.monotonic() - started, CUTOFF - 0.05)
+                weather = result.document["weather"]
+                self.assertEqual(status, weather["status"])
+                if status == "unavailable":
+                    self.assertEqual(("provider_timeout", [("open-meteo", "pending_at_deadline", None)], 1),
+                                     (weather["reason"], attempts_of(weather), result.exit_code))
+                else:
+                    self.assertEqual([("open-meteo", "selected", None)], attempts_of(weather))
+
+    def test_coordinator_closes_before_deciding_when_its_own_read_reaches_the_cutoff(self):
+        """A fallback published before the cutoff wakes a coordinator whose read is now at the cutoff:
+        it closes first and finalizes in that pass, so the pending primary is recorded at once."""
+        clock = LaggingClock(DEADLINE)
+        gate = threading.Event()
+
+        def fallback(q):
+            clock.jump_on_main_read(0.0)  # this publication's own read stays real (before the cutoff)
+            return self.vc_body
+
+        om = Fake("open-meteo", lambda q: self.om_body, gate=gate)
+        vc = Fake("visual-crossing", fallback)
+        started = time.monotonic()
+        result = report.run(self.q, sources={"weather": [om.source(), vc.source()]}, clock=clock)
+        elapsed = time.monotonic() - started
+        try:
+            self.assertLess(elapsed, CUTOFF - 0.05)
+            self.assertIsNone(om.returned_at)
+            weather = result.document["weather"]
+            self.assertEqual([("open-meteo", "pending_at_deadline", None), ("visual-crossing", "selected", None)],
+                             attempts_of(weather))
+            self.assertEqual(("visual-crossing", "ok", 0), (weather["source"]["provider"], weather["status"], result.exit_code))
+        finally:
+            gate.set()
+
+    def test_alert_eligibility_and_failure_precedence_hold_at_the_cutoff(self):
+        """S1: an official ``none_reported`` stays unselected; S3: the secondary late at the cutoff is
+        ``deadline_exceeded`` with ``pending_at_deadline``; other sections are untouched."""
+        clock = LaggingClock(DEADLINE)
+        q = replace(self.q, country=None)
+
+        def official(q_):
+            clock.watch_main()
+            return nws_none_reported(q_)
+
+        def late_secondary(q_):
+            clock.main_read.wait(timeout=5.0)
+            clock.jump(0.02)
+            return vc_none_reported(q_)
+
+        nws, vc = Fake("nws", official), Fake("visual-crossing", late_secondary)
+        om = Fake("open-meteo", lambda q_: self.om_body)
+        started = time.monotonic()
+        result = report.run(q, sources={"weather": [om.source()], "alerts": [
+            nws.source(role="official"), vc.source(role="secondary")]}, clock=clock)
+        self.assertLess(time.monotonic() - started, CUTOFF - 0.05)
+        alerts = result.document["alerts"]
+        self.assertEqual(("unavailable", "deadline_exceeded", None, []), (alerts["status"], alerts["reason"],
+                                                                          alerts["source"], alerts["items"]))
+        self.assertEqual([("nws", "usable_not_selected", None), ("visual-crossing", "pending_at_deadline", None)],
+                         attempts_of(alerts))
+        self.assertIsNotNone(vc.returned_at)
+        self.assertEqual(("ok", 24, 0), (result.document["weather"]["status"], len(result.document["weather"]["hourly"]),
+                                         result.exit_code))
+
+
+class PreparationTests(unittest.TestCase):
+    """Every selectable body is rendered and JSON-checked exactly once, inside its attempt."""
+
+    def setUp(self):
+        self.q = timed_query(units="imperial")
+        self.aq = Fake("open-meteo", lambda q: air_quality_body(q))
+        self.nws = Fake("nws", lambda q: nws_none_active(q))
+        self.vc_alerts = Fake("visual-crossing", lambda q: vc_none_reported(q))
+
+    def chains(self, weather, air_quality=None, alerts=None):
+        return {"weather": weather,
+                "air_quality": air_quality if air_quality is not None else [self.aq.source()],
+                "alerts": alerts if alerts is not None else [self.nws.source(role="official"),
+                                                             self.vc_alerts.source(role="secondary")]}
+
+    def huge(self, name="open-meteo"):
+        """A canonical body whose finite 1e308 °C extremes have no imperial representation."""
+        return weather_body(self.q, name, temperature=1e308)
+
+    def test_prepare_renders_weather_once_and_passes_other_kinds_through(self):
+        body = weather_body(self.q)
+        prepared = prepare("weather", ProviderResult.success("open-meteo", body), "imperial")
+        self.assertTrue(prepared.usable)
+        self.assertEqual(50.0, prepared.body["hourly"][0]["temperature"])
+        self.assertEqual(10.0, body["hourly"][0]["temperature"])  # the canonical body is untouched
+        self.assertIsInstance(prepared.body["hourly"][0]["time"], str)
+        finite_json(prepared.body)
+        metric = prepare("weather", ProviderResult.success("open-meteo", body), "metric")
+        self.assertEqual(10.0, metric.body["hourly"][0]["temperature"])
+        aq = prepare("air_quality", ProviderResult.success("open-meteo", air_quality_body(self.q)), "imperial")
+        self.assertEqual((52, "moderate"), (aq.body["hourly"][0]["us_aqi"], aq.body["hourly"][0]["category"]))
+        alerts = ProviderResult.success("nws", nws_active(self.q))
+        self.assertIs(alerts.body, prepare("alerts", alerts, "imperial").body)
+        search = ProviderResult.success("open-meteo", {"schema_version": "weather.search.v1", "candidates": []})
+        self.assertIs(search.body, prepare(report.SEARCH, search, None).body)
+        failed = ProviderResult.failure("open-meteo", "rate_limited", "scripted")
+        self.assertIs(failed, prepare("weather", failed, "imperial"))
+
+    def test_prepare_turns_every_presentation_failure_into_invalid_payload(self):
+        nan_source = weather_body(self.q)
+        nan_source["source"]["spatial"]["elevation_m"] = float("nan")
+        malformed = weather_body(self.q)
+        malformed["summary"]["precipitation_total"] = {"basis": "sum_of_intervals"}  # no value: an adapter bug
+        aq_inf = air_quality_body(self.q)
+        aq_inf["source"]["spatial"]["latitude"] = math.inf
+        alert = nws_active(self.q)
+        alert["items"][0]["sent"] = datetime(2026, 11, 4, tzinfo=timezone.utc)  # left unrendered
+        cases = [
+            ("weather", self.huge(), "imperial", "NonFiniteAggregate"),
+            ("weather", nan_source, "imperial", "ValueError"),
+            ("weather", malformed, "metric", "KeyError"),
+            ("weather", weather_body(self.q), "kelvin", "ValueError"),
+            ("air_quality", aq_inf, "metric", "ValueError"),
+            ("alerts", alert, "metric", "TypeError"),
+            (report.SEARCH, {"candidates": [], "retrieved_at": float("nan")}, None, "ValueError"),
+        ]
+        for kind, body, unit_system, exception in cases:
+            with self.subTest(kind=kind, exception=exception):
+                prepared = prepare(kind, ProviderResult.success("x", body), unit_system)
+                self.assertEqual(("x", False, "invalid_payload"), (prepared.provider, prepared.usable, prepared.reason))
+                self.assertIn(f"preparation raised {exception}", prepared.detail)
+        huge_metric = prepare("weather", ProviderResult.success("x", self.huge()), "metric")
+        self.assertTrue(huge_metric.usable)  # a huge finite value is presentable in metric
+        self.assertEqual(1e308, huge_metric.body["summary"]["temperature_max"])
+        finite_json(huge_metric.body)
+
+    def test_unrenderable_primary_fails_its_attempt_and_the_fallback_is_selected(self):
+        om = Fake("open-meteo", lambda q: self.huge())
+        vc = Fake("visual-crossing", lambda q: weather_body(q, "visual-crossing", product="timeline"))
+        with patch.object(units, "render_weather_body", wraps=units.render_weather_body) as render:
+            result, elapsed = run_with(self.q, sources=self.chains([om.source(), vc.source()]))
+        document = result.document
+        weather = document["weather"]
+        self.assertLess(elapsed, SLOT)  # the failed preparation starts the fallback at once
+        self.assertEqual([("open-meteo", "failed", "invalid_payload"), ("visual-crossing", "selected", None)],
+                         attempts_of(weather))
+        self.assertEqual(("visual-crossing", "ok", 24, 50.0), (weather["source"]["provider"], weather["status"],
+                                                                 len(weather["hourly"]), weather["hourly"][0]["temperature"]))
+        self.assertEqual(("ok", 0), (document["status"], result.exit_code))
+        self.assertEqual(("ok", 24, "none_active"), (document["air_quality"]["status"], len(document["air_quality"]["hourly"]),
+                                                     document["alerts"]["status"]))
+        self.assertEqual(2, render.call_count)  # once per usable weather body, never again at assembly
+        self.assertTrue(any("invalid_payload: preparation raised NonFiniteAggregate" in line for line in result.diagnostics))
+        finite_json(document)
+
+    def test_unrenderable_weather_without_a_fallback_keeps_air_quality_and_alerts(self):
+        om = Fake("open-meteo", lambda q: self.huge())
+        result, _ = run_with(self.q, sources=self.chains([om.source()]))
+        document = result.document
+        weather = document["weather"]
+        self.assertEqual(("unavailable", "invalid_payload", [], [], None, 1),
+                         (weather["status"], weather["reason"], weather["hourly"], weather["periods"], weather["summary"],
+                          result.exit_code))
+        self.assertEqual(list(models.SECTION_KEYS["weather"]), list(weather))
+        self.assertEqual(("failed", "ok", "none_active"), (document["status"], document["air_quality"]["status"],
+                                                           document["alerts"]["status"]))
+        self.assertEqual(52, document["air_quality"]["summary"]["us_aqi_max"])
+        finite_json(document)
+
+    def test_each_section_fails_preparation_independently(self):
+        aq_body = air_quality_body(self.q)
+        aq_body["source"]["spatial"]["longitude"] = float("-inf")
+        alert = nws_active(self.q)
+        alert["items"][0]["sent"] = datetime(2026, 11, 4, tzinfo=timezone.utc)
+        om = Fake("open-meteo", lambda q: weather_body(q))
+        aq = Fake("open-meteo", aq_body)
+        nws = Fake("nws", alert)
+        result, elapsed = run_with(self.q, sources=self.chains([om.source()], air_quality=[aq.source()], alerts=[
+            nws.source(role="official"), self.vc_alerts.source(role="secondary")]))
+        document = result.document
+        self.assertLess(elapsed, SLOT)
+        self.assertEqual(("ok", 24, 0), (document["weather"]["status"], len(document["weather"]["hourly"]), result.exit_code))
+        self.assertEqual(("unavailable", "invalid_payload", [("open-meteo", "failed", "invalid_payload")]), (
+            document["air_quality"]["status"], document["air_quality"]["reason"], attempts_of(document["air_quality"])))
+        self.assertEqual([("nws", "failed", "invalid_payload"), ("visual-crossing", "selected", None)],
+                         attempts_of(document["alerts"]))
+        self.assertEqual(("none_reported", "secondary_unverified"), (document["alerts"]["status"],
+                                                                     document["alerts"]["coverage"]["authority"]))
+        self.assertLess(self.vc_alerts.started_at - nws.returned_at, 0.2)  # the secondary starts at once
+        self.assertEqual("partial", document["status"])
+        finite_json(document)
+
+    def test_conversion_happens_once_and_assembly_places_the_prepared_body(self):
+        om = Fake("open-meteo", lambda q: weather_body(q))
+        rendered, original = [], units.render_weather_body
+
+        def spy(body, unit_system):
+            rendered.append(original(body, unit_system))
+            return rendered[-1]
+
+        with patch.object(units, "render_weather_body", side_effect=spy) as render_weather, \
+                patch.object(units, "render_air_quality_body", wraps=units.render_air_quality_body) as render_aq:
+            result, _ = run_with(self.q, sources=self.chains([om.source()]))
+        self.assertEqual((1, 1), (render_weather.call_count, render_aq.call_count))
+        weather = result.document["weather"]
+        self.assertIs(rendered[0]["hourly"], weather["hourly"])  # placed as prepared, never converted again
+        self.assertEqual((50.0, 15.0, "°F"), (weather["hourly"][0]["temperature"], weather["hourly"][0]["visibility"],
+                                              result.document["units"]["temperature"]))
+        self.assertEqual(10.0, om.respond(self.q)["hourly"][0]["temperature"])  # adapters stay metric
+
+    def test_unrenderable_cell_is_a_hole_and_partial_through_the_coordinator(self):
+        body = weather_body(self.q)
+        body["hourly"][5]["temperature"] = 1e308  # Fahrenheit overflow in one cell: a hole, not an attempt failure
+        self.assertEqual(10.0, body["summary"]["temperature_max"])  # the aggregate stays renderable
+        om = Fake("open-meteo", body)
+        result, _ = run_with(self.q, sources=self.chains([om.source()]))
+        weather = result.document["weather"]
+        hole_time = weather["hourly"][5]["time"]
+        self.assertEqual(("partial", None, [hole_time]), (weather["status"], weather["hourly"][5]["temperature"],
+                                                          weather["field_availability"]["temperature"]["invalid_value"]))
+        self.assertEqual([("open-meteo", "selected", None)], attempts_of(weather))
+        self.assertEqual(("partial", 0), (result.document["status"], result.exit_code))
+        finite_json(result.document)
+
+    def test_search_body_is_json_checked_inside_the_attempt(self):
+        q = models.parse_search("Cambridge")
+        bad = {"schema_version": "weather.search.v1", "status": "ok", "query": {"text": "Cambridge", "country": None},
+               "candidates": [{"name": "Cambridge", "latitude": float("nan")}], "retrieved_at": None, "attribution": "x"}
+        result = report.run_search(q, deadline=DEADLINE, sources=[Fake("open-meteo", bad).source()])
+        self.assertEqual(({"schema_version": "weather.search.v1", "status": "unavailable", "reason": "invalid_payload",
+                           "query": {"text": "Cambridge", "country": None}, "candidates": [], "retrieved_at": None,
+                           "attribution": None}, 1), (result.document, result.exit_code))
+        self.assertTrue(any("preparation raised ValueError" in line for line in result.diagnostics))
 
 
 class DefaultSourceTests(unittest.TestCase):

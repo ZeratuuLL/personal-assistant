@@ -17,9 +17,20 @@ first network start; the cutoff is ``t0 + deadline - SERIALIZATION_RESERVE``. A 
 first fallback starts when the primary publishes a failure or an ineligible body, or
 at the primary slot (``PRIMARY_SLOT_FRACTION * deadline``) while the primary is still
 pending: a bounded overlap, never a serial wait. Publication is one critical section
-under the coordinator condition: a worker records its result and completion time
-there, and a worker that arrives after the cutoff discards its result, so the
-snapshot is defined by publication under the lock rather than by queue order.
+under the coordinator condition: inside it the worker takes its completion time from
+the coordinator's clock and compares it with the numeric cutoff; at or after the
+cutoff it discards its result and closes the snapshot, otherwise it records its
+terminal outcome. The coordinator re-reads the clock and closes before every
+selection. The snapshot is therefore defined by publication time under the lock,
+never by queue order or by when the coordinator happened to be scheduled.
+
+Preparation (plan §2.7, §7 step 2b). Before publishing, a worker prepares a usable
+body exactly once (``prepare``): weather and air quality are rendered in the
+requested units and every body is checked to serialize with ``allow_nan=False`` and
+to encode as UTF-8, which is how ``cli`` writes the document. A preparation failure
+is that attempt's ``invalid_payload``, so a fallback remains eligible and other
+sections are untouched. Assembly places prepared bodies without another conversion
+and has no catch.
 
 Selection (``decide``) is a pure function over the chain's published state: priority
 among usable, eligible bodies published before the cutoff, never arrival order. A
@@ -32,6 +43,7 @@ until ``cli``'s ``__main__`` block ends the process.
 """
 from dataclasses import dataclass
 import importlib
+import json
 import threading
 import time
 from typing import Callable
@@ -217,6 +229,40 @@ def decide(kind: str, states, *, closed: bool, country: str | None = None) -> De
     return Decision(None, tuple(outcomes), reason)
 
 
+# ---------------------------------------------------------------- preparation
+
+def prepare(kind: str, result: models.ProviderResult, unit_system: str | None) -> models.ProviderResult:
+    """Project a usable body into the requested units and prove it serializes, once, inside the attempt.
+
+    Weather bodies go through ``units.render_weather_body`` (unrenderable cells become
+    ``invalid_value`` holes and the status ``partial``; an unrenderable aggregate
+    raises), air-quality bodies through ``units.render_air_quality_body``; alert and
+    search bodies are already JSON-ready. Every prepared body must serialize with
+    ``allow_nan=False`` and encode as UTF-8 exactly as ``cli`` emits it, so provider
+    text that JSON accepts but UTF-8 cannot carry (an unpaired surrogate escape) is
+    rejected here; ordinary non-ASCII text passes unchanged. Any failure, including
+    a malformed body from an adapter bug, is this attempt's ``invalid_payload`` with
+    the cause kept as the diagnostic detail: the chain can still select a fallback
+    and no other section is affected. Unusable results pass through unchanged.
+    """
+    if not result.usable:
+        return result
+    try:
+        if kind == "weather":
+            if unit_system not in units.UNIT_SYSTEMS:
+                raise ValueError(f"unknown unit system {unit_system!r}")
+            body = units.render_weather_body(result.body, unit_system)
+        elif kind == "air_quality":
+            body = units.render_air_quality_body(result.body)
+        else:
+            body = result.body
+        json.dumps(body, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    except Exception as exc:  # a body that cannot be presented costs this attempt, never the document
+        return models.ProviderResult.failure(
+            result.provider, "invalid_payload", f"preparation raised {type(exc).__name__}: {exc}"[:200])
+    return models.ProviderResult.success(result.provider, body)
+
+
 # ---------------------------------------------------------------- coordinator
 
 @dataclass(frozen=True)
@@ -231,8 +277,11 @@ class Coordinator:
     """Runs every chain's attempts in daemon threads and finalizes each section once.
 
     ``chains`` maps a section kind to its sources in priority order. ``clock`` is a
-    monotonic clock; waiting uses real time, so an injected clock must advance with
-    it. ``run`` returns one ``SectionOutcome`` per chain and never exits.
+    monotonic clock read by the coordinator and, under the lock, by every publishing
+    worker; waiting uses real time, so an injected clock must advance with it. A
+    query with ``units`` has its weather bodies prepared in that system. ``run``
+    returns one ``SectionOutcome`` per chain, every selected body prepared, and never
+    exits.
     """
 
     def __init__(self, query, chains: dict, *, deadline: float, country: str | None = None,
@@ -240,6 +289,7 @@ class Coordinator:
         if not deadline > SERIALIZATION_RESERVE:
             raise ValueError("deadline must exceed the serialization reserve")
         self._query = query
+        self._units = getattr(query, "units", None)
         self._states = {kind: [AttemptState(kind, source) for source in sources] for kind, sources in chains.items()}
         self._deadline = float(deadline)
         self._country = country
@@ -260,7 +310,12 @@ class Coordinator:
             self._cutoff = self._t0 + self._deadline - SERIALIZATION_RESERVE
             self._slot = self._t0 + PRIMARY_SLOT_FRACTION * self._deadline
             while True:
+                # Close before deciding: at the cutoff everything published so far is the
+                # snapshot, and ``_publish`` discards anything that arrives later. A worker
+                # whose publication time reached the cutoff first has closed already.
                 now = self._clock()
+                if now >= self._cutoff:
+                    self._closed = True
                 for kind, states in self._states.items():
                     if kind not in self._finalized:
                         decision = decide(kind, states, closed=self._closed, country=self._country)
@@ -268,11 +323,6 @@ class Coordinator:
                             self._finalized[kind] = self._outcome(states, decision, now)
                 if len(self._finalized) == len(self._states):
                     return dict(self._finalized)
-                if now >= self._cutoff:
-                    # The cutoff: everything published so far is the snapshot; later
-                    # publications are discarded in ``_publish``.
-                    self._closed = True
-                    continue
                 self._start_due(now)
                 self._condition.wait(max(self._next_wake(now) - now, 0.0))
 
@@ -332,7 +382,7 @@ class Coordinator:
         except Exception as exc:  # an adapter bug must cost one attempt, never the document
             result = models.ProviderResult.failure(
                 source.provider, "provider_error", f"adapter raised {type(exc).__name__}: {exc}"[:200])
-        self._publish(state, result)
+        self._publish(state, prepare(state.kind, result, self._units))
 
     def _fetch(self, source: Source) -> models.ProviderResult:
         if source.lock is not None and not source.lock.acquire(timeout=max(self._remaining(), 0.0)):
@@ -349,11 +399,16 @@ class Coordinator:
                 source.lock.release()
 
     def _publish(self, state: AttemptState, result: models.ProviderResult) -> None:
+        """The critical section: admit the result only if its publication time is before the cutoff."""
         with self._condition:
+            completed_at = self._clock()
+            if completed_at >= self._cutoff and not self._closed:
+                self._closed = True  # the numeric cutoff has passed, whether or not the coordinator has noticed
+                self._condition.notify_all()
             if self._closed or state.kind in self._finalized:
                 return
             state.published = result
-            state.completed_at = self._clock()
+            state.completed_at = completed_at
             self._condition.notify_all()
 
 
@@ -374,13 +429,10 @@ def _not_applicable_alerts(as_of) -> dict:
         attribution=None), [])
 
 
-def _section(kind: str, outcome: SectionOutcome, query: models.Query, as_of) -> dict:
+def _section(kind: str, outcome: SectionOutcome, as_of) -> dict:
+    """Place the selected body, already prepared inside its attempt, or the unavailable skeleton."""
     if outcome.selected is None:
         body = models.unavailable_body(kind, outcome.decision.reason, as_of=as_of)
-    elif kind == "weather":
-        body = units.render_weather_body(outcome.selected.body, query.units)
-    elif kind == "air_quality":
-        body = units.render_air_quality_body(outcome.selected.body)
     else:
         body = outcome.selected.body
     return models.section_from_body(kind, body, outcome.attempts)
@@ -391,7 +443,10 @@ def run(query: models.Query, *, sources: dict | None = None, clock=time.monotoni
 
     ``sources`` replaces the production chains (tests, replacement backends); a
     section with no chain is ``unavailable``. Alerts for a past day are
-    ``not_applicable`` before any request, whatever chain was supplied.
+    ``not_applicable`` before any request, whatever chain was supplied. Every
+    selected body was prepared and JSON-checked inside its attempt, so assembly only
+    places bodies and derives the top status; nothing here can fail for a provider
+    value.
     """
     chains = default_sources(query) if sources is None else {kind: list(chain) for kind, chain in sources.items()}
     for kind in models.SECTIONS:
@@ -406,7 +461,7 @@ def run(query: models.Query, *, sources: dict | None = None, clock=time.monotoni
         if kind == "alerts" and past:
             document[kind] = _not_applicable_alerts(as_of)
         else:
-            document[kind] = _section(kind, outcomes[kind], query, as_of)
+            document[kind] = _section(kind, outcomes[kind], as_of)
     document["status"] = models.top_status(document["weather"]["status"], document["air_quality"]["status"],
                                            document["air_quality"]["reason"], document["alerts"]["status"])
     diagnostics = tuple(line for kind in outcomes for line in outcomes[kind].diagnostics)
@@ -417,8 +472,9 @@ def run_search(query: models.SearchQuery, *, deadline: float = models.DEFAULT_DE
                clock=time.monotonic) -> Report:
     """Produce the ``weather.search.v1`` document through the same bounded coordinator.
 
-    The adapter's usable body is the document. Without one, the document keeps the
-    same keys with ``status: unavailable`` and the chain's reason.
+    The adapter's usable body, JSON-checked inside the attempt, is the document.
+    Without one, the document keeps the same keys with ``status: unavailable`` and
+    the chain's reason.
     """
     chain = default_search_sources() if sources is None else list(sources)
     outcome = Coordinator(query, {SEARCH: chain}, deadline=deadline, clock=clock).run()[SEARCH]
