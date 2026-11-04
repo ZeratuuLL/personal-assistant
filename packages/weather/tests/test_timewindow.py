@@ -1,6 +1,7 @@
 """Local-day windows, relative dates and time classification."""
 from datetime import date, datetime, timedelta, timezone
 import unittest
+from unittest import mock
 
 from packages.weather import timewindow
 from packages.weather.timewindow import InvalidInput, day_window, epoch
@@ -136,7 +137,7 @@ class ClassificationTests(unittest.TestCase):
 
     def test_instant_parsers_reject_what_they_cannot_place(self):
         self.assertEqual(datetime(2026, 11, 5, 19, 0, tzinfo=UTC), timewindow.instant_from_epoch(1793905200))
-        for bad in (True, 1793905200.0, "1793905200", -1, 10 ** 12, None):
+        for bad in (True, 1793905200.0, "1793905200", 10 ** 12, None):
             self.assertIsNone(timewindow.instant_from_epoch(bad), bad)
         self.assertEqual(datetime(2026, 11, 4, 5, 32, 11, tzinfo=UTC),
                          timewindow.instant_from_iso("2026-11-04T05:32:11+00:00"))
@@ -145,6 +146,49 @@ class ClassificationTests(unittest.TestCase):
         for bad in ("2026-11-04T05:32:11", "2026-11-04", "tomorrow", 1793905200, None, "x" * 41):
             self.assertIsNone(timewindow.instant_from_iso(bad), bad)
         self.assertEqual("2026-11-04T05:40:12Z", timewindow.utc_iso(NOW.replace(microsecond=999)))
+
+
+class EpochFloorTests(unittest.TestCase):
+    """The shared epoch helper admits every instant a supported local day can contain."""
+    FLOOR = -946857600          # 1939-12-31T00:00:00Z, one UTC day below EARLIEST_DATE
+    CEILING = 253402300799      # 9999-12-31T23:59:59Z, unchanged
+
+    def test_negative_epochs_are_ordinary_instants_inside_a_bounded_range(self):
+        self.assertEqual(datetime(1969, 12, 31, 23, 59, 59, tzinfo=UTC), timewindow.instant_from_epoch(-1))
+        self.assertEqual(datetime(1939, 12, 31, 0, 0, 0, tzinfo=UTC), timewindow.instant_from_epoch(self.FLOOR))
+        self.assertEqual(datetime(9999, 12, 31, 23, 59, 59, tzinfo=UTC), timewindow.instant_from_epoch(self.CEILING))
+        self.assertEqual(self.FLOOR, int(datetime(1940, 1, 1, tzinfo=UTC).timestamp()) - 86400)
+        for bad in (self.FLOOR - 1, -10 ** 12, -10 ** 20, self.CEILING + 1, 10 ** 12, 10 ** 20,
+                    True, False, -1.0, float(self.FLOOR), "-1", str(self.FLOOR), None):
+            with self.subTest(bad=bad):
+                self.assertIsNone(timewindow.instant_from_epoch(bad))
+
+    def test_first_supported_local_day_round_trips_in_positive_offset_zones(self):
+        # Tokyo's 1940-01-01 begins on 1939-12-31 UTC, below the archive's own first stamp (-946771200).
+        for tz_name, stamp in (("Asia/Tokyo", -946803600), ("Asia/Kolkata", None)):
+            with self.subTest(tz=tz_name):
+                day = window(tz_name, "1940-01-01")
+                self.assertEqual(date(1939, 12, 31), day.start.astimezone(UTC).date())
+                if stamp is not None:
+                    self.assertEqual(stamp, int(epoch(day.start)))
+                placed = timewindow.instant_from_epoch(int(epoch(day.start)))
+                self.assertIsNotNone(placed)
+                self.assertEqual(epoch(day.start), epoch(placed))
+                self.assertTrue(day.contains(placed))
+                self.assertEqual("1940-01-01T00:00:00", day.localize(placed).isoformat()[:19])
+                self.assertEqual(int(epoch(day.end)), timewindow.instant_from_epoch(int(epoch(day.end))).timestamp())
+        self.assertEqual(-946803600, timewindow.instant_from_epoch(-946803600).timestamp())
+
+    def test_platform_conversion_errors_return_none(self):
+        stamp = -946803600
+        for error in (OverflowError("timestamp out of range for platform time_t"),
+                      OSError(75, "Value too large for defined data type"), ValueError("year is out of range")):
+            with self.subTest(error=type(error).__name__):
+                fake = mock.Mock(fromtimestamp=mock.Mock(side_effect=error))
+                with mock.patch.object(timewindow, "datetime", fake):
+                    self.assertIsNone(timewindow.instant_from_epoch(stamp))
+                fake.fromtimestamp.assert_called_once_with(stamp, UTC)
+        self.assertEqual(datetime(1939, 12, 31, 15, 0, tzinfo=UTC), timewindow.instant_from_epoch(stamp))
 
 
 class AlertValidityTests(unittest.TestCase):

@@ -183,6 +183,28 @@ class RoutingTests(unittest.TestCase):
         # 09:00-23:00 local are listed; the 09:00 and closing 24:00 interval ends both lie inside the day.
         self.assertEqual((16.0, 8, False), (total["value"], total["missing_intervals"], total["covers_full_local_day"]))
 
+    def test_first_supported_local_day_lists_every_row_the_provider_sends(self):
+        # Synthetic only: this host answers from 1939-12-31 UTC, unlike the live archive above, to show that
+        # the normalizer itself never truncates a 1940 local day that starts on the previous UTC date.
+        q = query(date="1940-01-01", timezone="Asia/Tokyo", latitude=35.6762, longitude=139.6503, country="JP")
+        handler = FakeOpenMeteo(values={"precipitation": 1.0})
+        handler.respond = lambda request: json_response(handler.payload({**dict(request.url.params), "start_date": "1939-12-31"}))
+        result, _ = fetch(weather, q, handler)
+        self.assertEqual(("1940-01-01", "1940-01-01"), (handler.requests[0].url.params["start_date"],
+                                                        handler.requests[0].url.params["end_date"]))   # clamp unchanged
+        body = ok_body(result)
+        self.assertEqual([], contract_problems(result, q))
+        rows = body["hourly"]
+        self.assertEqual(("ok", 24, "reanalysis"), (body["status"], len(rows), body["source"]["data_kind"]))
+        self.assertEqual((-946803600, "1940-01-01T00:00:00+09:00"), (rows[0]["time_unix"], timewindow.local_iso(rows[0]["time"])))
+        self.assertEqual(("1940-01-01T23:00:00+09:00", -946803600 + 23 * 3600), (timewindow.local_iso(rows[-1]["time"]), rows[-1]["time_unix"]))
+        self.assertTrue(all(row["time_unix"] < 0 for row in rows))
+        self.assertEqual([timewindow.epoch(t) for t in hourly_instants(q.day)], [timewindow.epoch(row["time"]) for row in rows])
+        total = body["summary"]["precipitation_total"]
+        self.assertEqual((24.0, 0, True), (total["value"], total["missing_intervals"], total["covers_full_local_day"]))
+        self.assertEqual((timewindow.epoch(q.day.start), timewindow.epoch(q.day.end)),
+                         (timewindow.epoch(total["start"]), timewindow.epoch(total["end"])))
+
 
 class IntervalTotalTests(unittest.TestCase):
     def test_rain_only_at_the_opening_row_is_excluded(self):
@@ -413,6 +435,15 @@ class PayloadRejectionTests(unittest.TestCase):
         self.rejects(lambda p: p.update(error=True, reason="synthetic"))
         self.rejects(lambda p: p["hourly"].update(time=list(range(0, 3600 * 97, 3600)), **{
             k: [v[0]] * 97 for k, v in p["hourly"].items() if k != "time"}))
+
+    def test_a_stamp_below_the_epoch_floor_is_malformed(self):
+        floor = -946857600                                             # 1939-12-31T00:00:00Z
+        detail = self.rejects(lambda p: p["hourly"]["time"].__setitem__(0, floor - 1), day="1940-01-01")
+        self.assertIn("hourly.time", detail)
+        # The floor itself is placeable: the same payload with its first stamp exactly at the floor is usable.
+        at_floor, _ = fetch(weather, query(date="1940-01-01"),
+                            FakeOpenMeteo(mutate=lambda p: p["hourly"]["time"].__setitem__(0, floor)))
+        self.assertTrue(at_floor.usable, at_floor.reason)
 
     def test_transport_outcomes_pass_through_unchanged(self):
         q = query(date="2026-11-05")

@@ -29,7 +29,7 @@ Air quality is Open-Meteo's modeled US AQI with pollutant concentrations in µg/
 other index is requested or rescaled.
 """
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 import time
 import unicodedata
 
@@ -85,7 +85,6 @@ POLLUTANT_UNIT = unicodedata.normalize("NFKC", "µg/m³")
 
 SEARCH_CANDIDATE_KEYS = ("id", "name", "admin1", "admin2", "country", "country_code", "latitude",
                          "longitude", "elevation_m", "timezone", "feature_code", "population", "postcodes")
-EARLIEST_EPOCH = int(datetime(EARLIEST_DATE.year, EARLIEST_DATE.month, EARLIEST_DATE.day, tzinfo=UTC).timestamp())
 
 
 # ---------------------------------------------------------------- shared helpers
@@ -119,20 +118,6 @@ def _utc_date(instant) -> date:
     return instant.astimezone(UTC).date()
 
 
-def _instant(stamp):
-    """UTC instant for one Open-Meteo unixtime stamp, or None.
-
-    The archive labels pre-1970 hours with negative integers (live: 1940-01-01 starts
-    at -946771200) while ``timewindow.instant_from_epoch`` accepts only ``0..``; this
-    covers integer stamps from ``EARLIEST_DATE`` on until that primitive is widened
-    (reported to root as an N1 follow-up).
-    """
-    instant = instant_from_epoch(stamp)
-    if instant is None and isinstance(stamp, int) and not isinstance(stamp, bool) and EARLIEST_EPOCH <= stamp < 0:
-        instant = datetime.fromtimestamp(stamp, UTC)
-    return instant
-
-
 @dataclass(frozen=True)
 class _Hourly:
     """A validated Open-Meteo hourly payload: UTC instants plus the raw columns and unit labels."""
@@ -161,7 +146,7 @@ def _parse_hourly(payload, key_column: str, key_unit: str):
         return None, f"{len(times)} hourly rows exceed {models.MAX_HOURLY_ROWS}"
     instants, previous = [], None
     for stamp in times:
-        instant = _instant(stamp)
+        instant = instant_from_epoch(stamp)
         if instant is None or (previous is not None and epoch(instant) <= previous):
             return None, "hourly.time is not strictly increasing integer unixtime"
         instants.append(instant)
