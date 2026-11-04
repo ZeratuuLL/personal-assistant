@@ -16,7 +16,7 @@ import zlib
 
 import httpx
 
-from packages.weather import models, timewindow, transport, units
+from packages.weather import models, report, timewindow, transport, units
 from packages.weather.conditions import CATEGORIES, from_wmo
 
 UTC = timezone.utc
@@ -262,6 +262,55 @@ def mock_client(handler) -> httpx.Client:
     return transport.make_client(transport=httpx.MockTransport(handler))
 
 
+# ---------------------------------------------------------------- coordinator harness
+#
+# ``run_document`` drives the real coordinator (``report.run``) so that a test can show
+# what one adapter's body does to the emitted document: section and top status, exit
+# code, attempts. The other sections come from synthetic determinate backends unless a
+# real one is passed, so only the section under test can move the statuses.
+
+def mocked_fetch(adapter, handler, *, now=NOW):
+    """A chain ``fetch`` that runs a real adapter over ``handler`` with ``now`` as its retrieval clock."""
+    def fetch(client, q):
+        with mock_client(handler) as own_client:
+            return adapter(own_client, q, now=lambda: now)
+    return fetch
+
+
+def synthetic_air_quality(client, q: models.Query) -> models.ProviderResult:
+    """A complete modeled air-quality day (``ok``) from a synthetic backend."""
+    rows = [models.air_quality_row(instant, us_aqi=52, pm2_5=10.4, pm10=14.2, ozone=61.0, nitrogen_dioxide=9.3,
+                                   sulphur_dioxide=1.2, carbon_monoxide=188.0) for instant in hourly_instants(q.day)]
+    source = models.source_block("synthetic-aq", "synthetic-air-quality", data_kind="modeled", retrieved_at=NOW,
+                                 spatial=models.spatial_block("requested_point", q.latitude, q.longitude))
+    body = models.air_quality_body(q.day, source=source, hourly=rows, availability=models.Availability(),
+                                   attribution="Synthetic air quality; not a real provider",
+                                   summary=models.air_quality_summary(rows))
+    return models.ProviderResult.success("synthetic-aq", body)
+
+
+def synthetic_alerts(client, q: models.Query) -> models.ProviderResult:
+    """A secondary-role ``none_reported`` body: determinate and eligible for any country."""
+    body = models.alerts_body(status="none_reported", as_of=NOW,
+                              coverage=models.coverage_block("secondary_unverified", "synthetic-alerts", "provider_relay"),
+                              source=models.alerts_source_block("synthetic-alerts", "synthetic-relay", retrieved_at=NOW),
+                              items=[], attribution="Synthetic alert relay; not a real provider")
+    return models.ProviderResult.success("synthetic-alerts", body)
+
+
+def run_document(q: models.Query, *, weather, air_quality=synthetic_air_quality, alerts=synthetic_alerts):
+    """``(exit code, document)`` from the real coordinator, serialized and re-read exactly as the CLI emits it.
+
+    ``weather`` lists ``(provider, fetch)`` pairs in priority order; ``air_quality`` and
+    ``alerts`` are single ``fetch`` callables (the alerts source carries the secondary role).
+    """
+    sources = {"weather": [report.Source(provider, fetch) for provider, fetch in weather],
+               "air_quality": [report.Source("air-quality", air_quality)],
+               "alerts": [report.Source("alerts", alerts, role="secondary")]}
+    result = report.run(q, sources=sources)
+    return result.exit_code, json.loads(json.dumps(result.document, ensure_ascii=False, allow_nan=False))
+
+
 # ---------------------------------------------------------------- contract checks
 
 def _number(value) -> bool:
@@ -398,7 +447,7 @@ def contract_problems(result: models.ProviderResult, query: models.Query) -> lis
     if (body["hourly"] or body["periods"]) and timewindow.section_data_kind(row_kinds | period_kinds) != source.get("data_kind"):
         problems.append("section data_kind disagrees with rows and periods")
     for field, causes in body["field_availability"].items():
-        if field not in POINT_FIELDS + PERIOD_FIELDS:
+        if field not in POINT_FIELDS + PERIOD_FIELDS + ("condition",):   # condition: object-valued, keyed by time
             problems.append(f"availability field {field}")
         for cause, rows in causes.items():
             if cause not in models.FIELD_CAUSES or not (rows == models.ALL_ROWS or isinstance(rows, list)):

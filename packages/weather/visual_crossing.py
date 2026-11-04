@@ -23,7 +23,12 @@ period has ``interval: null`` and ``day_scope: provider_unspecified``; its
 classification and the elapsed-probability rule use the reference instant. The day's
 totals are the provider's own daily values, which keep their stated full-day coverage
 without establishing anything about the hourly periods (plan U4, U10, U12). Rainfall
-is never inferred from the liquid-equivalent total or the precipitation type.
+is never inferred from the liquid-equivalent total or the precipitation type. The
+``conditions`` value is validated per point (plan §4.5): absent, null or blank is a
+``provider_null`` hole, anything but a well-formed list of ``type_<id>`` tokens is
+``invalid_value`` with the raw string kept, listed IDs follow the mapping tables and
+unlisted IDs are unmapped without a hole; structural absence is never asserted for
+conditions from absence alone, and the condition object itself is never null.
 
 Alerts are relayed text with ``secondary_unverified`` coverage: an empty list is
 ``none_reported``, never an all-clear, items may be non-hazards, no severity or
@@ -33,7 +38,7 @@ from datetime import timedelta
 import math
 
 from . import models, transport
-from .conditions import from_visualcrossing
+from .conditions import visualcrossing_cell
 from .models import Availability, ProviderResult
 from .timewindow import (classify_model_row, epoch, instant_from_epoch, local_today, probability_applies,
                          section_data_kind, utc_now)
@@ -183,8 +188,10 @@ def _entries(instant, source, hour, query: models.Query, retrieved_at, availabil
         target[field] = value
         if cause:
             availability.hole(field, cause, time)
-    row = models.weather_row(time, data_kind=kind, provider_kind=source,
-                             condition=from_visualcrossing(hour.get("conditions")), **point)
+    condition, cause = visualcrossing_cell(hour.get("conditions"))
+    if cause:
+        availability.hole("condition", cause, time)
+    row = models.weather_row(time, data_kind=kind, provider_kind=source, condition=condition, **point)
     return row, models.weather_period(time, data_kind=kind, day_scope="provider_unspecified", interval=None,
                                       provider_kind=source, **period)
 

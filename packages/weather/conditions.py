@@ -7,8 +7,17 @@ A ``Condition`` separates raw provenance (``scheme``, ``provider_code``,
 (``category``, ``details``, ``label``: our mapping and our text). The tables cover
 the 29 WMO codes Open-Meteo documents and the 43 Visual Crossing condition type
 IDs. Anything else maps to ``unknown`` with the raw code retained and no label.
+
+Intake validation (plan §4.5) lives beside the tables: ``wmo_cell`` and
+``visualcrossing_cell`` return the condition together with the availability cause
+the adapter records for that point (``provider_null`` or ``invalid_value``), or no
+cause for a mapped, unmapped or intentionally unknown value. A condition is always a
+six-key object, never null. A null ``provider_code`` always has an explained absence
+(a point hole or a structural absence); the converse does not hold, and category
+``unknown`` alone never implies a hole. Nothing here raises for a provider value.
 """
 from dataclasses import dataclass
+import math
 import re
 
 CATEGORIES = ("clear", "partly_cloudy", "overcast", "fog", "haze_smoke_dust", "drizzle", "rain",
@@ -98,7 +107,10 @@ VISUAL_CROSSING = {
     42: ("partly_cloudy", (), "Partially cloudy"),
     43: ("clear", (), "Clear"),
 }
-_VC_TOKEN = re.compile(r"(?:type_)?(\d{1,3})")
+_VC_TOKEN = re.compile(r"(?:type_)?([0-9]+)")
+_VC_ID_DIGITS = len(str(max(VISUAL_CROSSING)))   # the longest listed ID; longer digit strings are unlisted
+# Availability causes recorded for a condition cell; the vocabulary is owned by ``models.FIELD_CAUSES``.
+PROVIDER_NULL, INVALID_VALUE = "provider_null", "invalid_value"
 
 
 @dataclass(frozen=True)
@@ -123,17 +135,51 @@ def unknown(scheme, provider_code, provider_description=None) -> Condition:
     return Condition("unknown", (), None, scheme, provider_code, provider_description)
 
 
-def from_wmo(code, provider_description=None) -> Condition:
-    """Map one Open-Meteo WMO ``weather_code``; non-integers and unlisted codes are unknown."""
-    if isinstance(code, bool) or not isinstance(code, (int, float)) or code != int(code):
-        raw = None if code is None else str(code)
-        return unknown(SCHEME_WMO, raw, provider_description)
-    code = int(code)
+def raw_text(value) -> str | None:
+    """A provider value as ``provider_code`` text; None stays None."""
+    return None if value is None else str(value)
+
+
+def _integral(value):
+    """``value`` as an int when it is a finite integral number (bools excluded), else None.
+
+    Integers are taken exactly as the JSON parser admitted them, with no float
+    conversion, so a code of any length the parser accepts is looked up and kept as
+    decimal text. Floats count only when finite and integral.
+    """
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float) and math.isfinite(value) and value.is_integer():
+        return int(value)
+    return None
+
+
+def wmo_cell(value, provider_description=None):
+    """``(Condition, cause)`` for one Open-Meteo ``weather_code`` cell under a verified ``wmo code`` label.
+
+    Null is ``provider_null`` with no code. A bool, string, non-integral or non-finite
+    number, or any other value, is ``invalid_value`` with its text kept as
+    ``provider_code`` and no derived label. A finite integral code is mapped from the
+    table or, when unlisted, kept as an unmapped ``unknown`` with no cause. The scheme
+    is ``wmo`` throughout because the caller has verified the label.
+    """
+    if value is None:
+        return unknown(SCHEME_WMO, None, provider_description), PROVIDER_NULL
+    code = _integral(value)
+    if code is None:
+        return unknown(SCHEME_WMO, str(value), provider_description), INVALID_VALUE
     entry = WMO.get(code)
     if entry is None:
-        return unknown(SCHEME_WMO, str(code), provider_description)
+        return unknown(SCHEME_WMO, str(code), provider_description), None
     category, details, label = entry
-    return Condition(category, details, label, SCHEME_WMO, str(code), provider_description)
+    return Condition(category, details, label, SCHEME_WMO, str(code), provider_description), None
+
+
+def from_wmo(code, provider_description=None) -> Condition:
+    """Map one Open-Meteo WMO ``weather_code``: the condition of ``wmo_cell`` without its cause."""
+    return wmo_cell(code, provider_description)[0]
 
 
 def _combine(entries, scheme, provider_code, provider_description) -> Condition:
@@ -151,19 +197,49 @@ def _combine(entries, scheme, provider_code, provider_description) -> Condition:
     return Condition(winner[0], tuple(details), winner[2], scheme, provider_code, provider_description)
 
 
-def from_visualcrossing(conditions, provider_description=None) -> Condition:
-    """Map a Visual Crossing ``conditions`` value requested with ``lang=id``.
+def _vc_entry(digits: str):
+    """The table entry for one ID's digit string, or None when it is unlisted.
 
-    Accepts ``"type_37, type_40"`` or bare ``"37,40"``. The full string is kept as
-    ``provider_code``; unlisted IDs contribute nothing and an all-unknown or empty
-    value is ``unknown``.
+    Leading zeros are stripped and the length compared with the longest listed ID
+    before any integer conversion, so an arbitrarily long digit string never raises.
     """
-    if not isinstance(conditions, str) or not conditions.strip():
-        return unknown(SCHEME_VISUAL_CROSSING, None if conditions is None else str(conditions),
-                       provider_description)
+    digits = digits.lstrip("0") or "0"
+    if len(digits) > _VC_ID_DIGITS:
+        return None
+    return VISUAL_CROSSING.get(int(digits))
+
+
+def visualcrossing_cell(value, provider_description=None):
+    """``(Condition, cause)`` for one Visual Crossing ``conditions`` value requested with ``lang=id``.
+
+    Null or a blank string is ``provider_null`` with no code. A non-string, or a string
+    with an empty token or any trimmed token not of the form ``type_<digits>`` or
+    ``<digits>``, is ``invalid_value`` with the whole raw string kept and no label
+    borrowed from valid fragments. A well-formed list keeps the full string as
+    ``provider_code`` and maps its listed IDs by precedence; unlisted IDs contribute
+    nothing and give no cause, so an all-unlisted list is an unmapped ``unknown``.
+    """
+    if value is None:
+        return unknown(SCHEME_VISUAL_CROSSING, None, provider_description), PROVIDER_NULL
+    if not isinstance(value, str):
+        return unknown(SCHEME_VISUAL_CROSSING, str(value), provider_description), INVALID_VALUE
+    if not value.strip():
+        return unknown(SCHEME_VISUAL_CROSSING, None, provider_description), PROVIDER_NULL
     entries = []
-    for token in conditions.split(","):
+    for token in value.split(","):
         match = _VC_TOKEN.fullmatch(token.strip())
-        if match and int(match.group(1)) in VISUAL_CROSSING:
-            entries.append(VISUAL_CROSSING[int(match.group(1))])
-    return _combine(entries, SCHEME_VISUAL_CROSSING, conditions, provider_description)
+        if match is None:
+            return unknown(SCHEME_VISUAL_CROSSING, value, provider_description), INVALID_VALUE
+        entry = _vc_entry(match.group(1))
+        if entry is not None:
+            entries.append(entry)
+    return _combine(entries, SCHEME_VISUAL_CROSSING, value, provider_description), None
+
+
+def from_visualcrossing(conditions, provider_description=None) -> Condition:
+    """Map a Visual Crossing ``conditions`` value: the condition of ``visualcrossing_cell`` without its cause.
+
+    Accepts ``"type_37, type_40"`` or bare ``"37,40"``; the full string is kept as
+    ``provider_code``.
+    """
+    return visualcrossing_cell(conditions, provider_description)[0]

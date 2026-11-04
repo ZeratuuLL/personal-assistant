@@ -208,7 +208,12 @@ class Attempt:
 
 
 class Availability:
-    """Per-field holes: ``{field: {cause: [row times] | "all_rows"}}``."""
+    """Per-field holes: ``{field: {cause: [row times] | "all_rows"}}``.
+
+    Fields are the numeric point and period fields plus the object-valued point field
+    ``condition`` (plan §4.5), whose holes are keyed by point ``time`` like any other
+    point field's; the row's condition object itself is never null.
+    """
 
     def __init__(self):
         self._fields = {}

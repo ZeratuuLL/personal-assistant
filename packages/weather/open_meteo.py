@@ -35,7 +35,15 @@ all null is not in that dataset (archive visibility, UV index and probability) a
 structural; a column with a known unit but null values is a ``provider_null`` hole,
 except on a future day past the last row with a usable key value, where the holes are
 ``provider_horizon``. Point holes are keyed by ``time`` and period holes by
-``reference_time``. Chance of precipitation is never reported for a period that has
+``reference_time``. ``condition`` is an object-valued point field with the same
+accounting (plan §4.5), settled in this order: a dataset without a ``weather_code``
+column (omitted, or ``undefined`` and all null) is structural ``not_in_dataset``; a
+present column under a missing or non-``wmo code`` label is ``unit_mismatch`` at every
+point, null cells included, with the raw value kept and no scheme claimed; under the
+verified label a null cell is ``provider_null`` (``provider_horizon`` in the future-day
+tail) and a bool, string, non-integral or non-finite cell ``invalid_value``, while an
+unlisted integral code is an unmapped ``unknown`` with no hole. The condition object
+itself is never null. Chance of precipitation is never reported for a period that has
 ended: past days do not request it, and an elapsed period is ``not_applicable_past``.
 Arithmetic is contained: a non-finite scaled value or ``rain + showers`` is an
 ``invalid_value`` hole; a non-finite total fails the attempt with ``invalid_payload``.
@@ -50,7 +58,7 @@ import unicodedata
 import httpx
 
 from . import models
-from .conditions import from_wmo
+from .conditions import UNKNOWN, raw_text, unknown, wmo_cell
 from .timewindow import (EARLIEST_DATE, UTC, classify_model_row, closing_endpoint, epoch, instant_from_epoch,
                          local_today, probability_applies, section_data_kind, utc_iso, utc_now)
 from .transport import get_json
@@ -88,6 +96,7 @@ WEATHER_COLUMNS = {
     "wind_speed": "wind_speed_10m", "wind_gust": "wind_gusts_10m", "wind_direction": "wind_direction_10m",
     "uv_index": "uv_index"}
 RAIN_COLUMN, SHOWERS_COLUMN, CONDITION_COLUMN = "rain", "showers", "weather_code"
+CONDITION_UNIT = "wmo code"                   # the only label under which a cell is read as a WMO code
 TEMPERATURE_COLUMN, TEMPERATURE_UNIT = "temperature_2m", "°C"
 METRIC_PARAMS = {"temperature_unit": "celsius", "wind_speed_unit": "kmh", "precipitation_unit": "mm"}
 
@@ -272,7 +281,10 @@ class _Columns:
     def __init__(self, hourly: _Hourly, route: WeatherRoute, availability: models.Availability):
         self.modes = {field: _column_mode(hourly, column) for field, column in WEATHER_COLUMNS.items()}
         self.rain_mode, self.showers_mode = _column_mode(hourly, RAIN_COLUMN), _column_mode(hourly, SHOWERS_COLUMN)
+        self.condition_mode = _column_mode(hourly, CONDITION_COLUMN)
         self.request_probability = route.request_probability
+        if self.condition_mode[0] == "absent":
+            availability.structural("condition", "not_in_dataset")
         if not route.request_probability:
             availability.structural("precipitation_probability", "not_applicable_past")
         for field, mode in self.modes.items():
@@ -280,6 +292,23 @@ class _Columns:
                 availability.structural(field, "not_in_dataset")
         if self.rain_mode[0] == "absent":
             availability.structural("rain", "not_in_dataset")
+
+    def condition(self, hourly: _Hourly, index: int):
+        """``(Condition, cause)`` for the row's ``weather_code`` cell (plan §4.5).
+
+        Structural absence is settled first: a dataset without the column gives the bare
+        unknown condition and no hole. Then the unit label: WMO is claimed only when the
+        label is verified, so under a missing or other label every cell, null or not, is
+        ``unit_mismatch`` with the raw value kept and no scheme. Under ``wmo code`` the
+        cell itself is validated by ``conditions.wmo_cell``.
+        """
+        kind, unit = self.condition_mode
+        if kind == "absent":
+            return UNKNOWN, None
+        value = hourly.columns[CONDITION_COLUMN][index]
+        if unit != CONDITION_UNIT:
+            return unknown(None, raw_text(value)), "unit_mismatch"
+        return wmo_cell(value)
 
     def values(self, hourly: _Hourly, fields, index: int, *, period_end=None, retrieved_at=None):
         """``(values, holes)`` for the named fields at row ``index``.
@@ -321,7 +350,6 @@ def _weather_rows(query: models.Query, route: WeatherRoute, hourly: _Hourly, ret
     availability = models.Availability()
     columns = _Columns(hourly, route, availability)
     horizon = _horizon_start(hourly, TEMPERATURE_COLUMN, window.relation == "future")
-    codes = hourly.columns.get(CONDITION_COLUMN)
     rows, periods = [], []
     for index, instant in enumerate(hourly.instants):
         inside = window.contains(instant)
@@ -333,9 +361,11 @@ def _weather_rows(query: models.Query, route: WeatherRoute, hourly: _Hourly, ret
         kind = classify_model_row(instant, retrieved_at, window.relation, route.past_kind)
         holes = []
         if inside:
+            condition, cause = columns.condition(hourly, index)
             values, point_holes = columns.values(hourly, models.WEATHER_POINT_FIELDS, index)
-            rows.append(models.weather_row(local, data_kind=kind,
-                                           condition=from_wmo(None if codes is None else codes[index]), **values))
+            rows.append(models.weather_row(local, data_kind=kind, condition=condition, **values))
+            if cause:
+                holes.append(("condition", cause))
             holes.extend(point_holes)
         if scope is not None:
             values, period_holes = columns.values(hourly, models.WEATHER_PERIOD_FIELDS, index,

@@ -14,8 +14,8 @@ from packages.weather import models, transport, units, visual_crossing
 from packages.weather.visual_crossing import (ALERTS_PARAMS, MAX_FORECAST_DAYS, PROVIDER, WEATHER_PARAMS, alerts,
                                               normalize_alerts, normalize_weather, weather, weather_eligible)
 
-from helpers import (NOW, contract_problems, gzip_response, hourly_instants, json_response, mock_client, query,
-                     raw_response)
+from helpers import (NOW, contract_problems, gzip_response, hourly_instants, json_response, mock_client, mocked_fetch,
+                     query, raw_response, run_document)
 
 UTC = timezone.utc
 TOKYO = {"latitude": 35.6762, "longitude": 139.6503, "timezone": "Asia/Tokyo", "country": "JP"}
@@ -748,6 +748,107 @@ class AlertsTests(unittest.TestCase):
         broken_alerts = vc_body(q.day, [full_day(q.day, day_source="comb")], alerts="none")
         self.assertTrue(normalize_weather(broken_alerts, q, NOW).usable)
         self.assertEqual("invalid_payload", normalize_alerts(broken_alerts, q, NOW).reason)
+
+
+# ---------------------------------------------------------------- conditions (plan §4.5)
+
+ABSENT = object()
+RAIN_PARTLY_CLOUDY = "type_21, type_42"                            # the fixture's default conditions value
+
+
+def vc_condition(category="unknown", *, provider_code=None, label=None, details=()) -> dict:
+    return {"category": category, "details": list(details), "label": label, "scheme": "visualcrossing_type",
+            "provider_code": provider_code, "provider_description": None}
+
+
+class ConditionCompletenessTests(unittest.TestCase):
+    """Plan §4.5 through the real adapter and the coordinator; every other field stays complete."""
+
+    def day_with(self, q, conditions_by_hour: dict) -> dict:
+        day = full_day(q.day)
+        for hour, value in conditions_by_hour.items():
+            if value is ABSENT:
+                del day["hours"][hour]["conditions"]
+            else:
+                day["hours"][hour]["conditions"] = value
+        return day
+
+    def checked(self, q, day):
+        result, _ = run_weather(vc_body(q.day, [day]), q)
+        self.assertEqual([], contract_problems(result, q))
+        body = result.body
+        self.assertEqual((24, 24), (len(body["hourly"]), len(body["periods"])))
+        self.assertTrue(all(row[field] is not None for row in body["hourly"] for field in POINT_FIELDS))
+        self.assertEqual(12.5, body["summary"]["temperature_min"])
+        return body
+
+    def test_absent_null_and_blank_conditions_are_provider_null_holes(self):
+        q = tokyo("2026-11-06")
+        body = self.checked(q, self.day_with(q, {0: ABSENT, 1: None, 2: "", 3: "   "}))
+        rows = body["hourly"]
+        self.assertEqual(("partial", {"rain": {"not_in_dataset": "all_rows"},
+                                      "condition": {"provider_null": [rows[h]["time"] for h in range(4)]}}),
+                         (body["status"], body["field_availability"]))
+        self.assertEqual([vc_condition()] * 4, [row["condition"] for row in rows[:4]])
+        self.assertEqual(vc_condition("rain", provider_code=RAIN_PARTLY_CLOUDY, label="Rain", details=("partly_cloudy",)),
+                         rows[4]["condition"])
+
+    def test_malformed_conditions_are_invalid_value_with_the_whole_raw_string_and_no_borrowed_label(self):
+        q = tokyo("2026-11-06")
+        raw = (37, "type_21, unexpected prose", "type_21,,type_42", "type_21, ", True, "Rain, Partially cloudy")
+        body = self.checked(q, self.day_with(q, dict(enumerate(raw))))
+        rows = body["hourly"]
+        self.assertEqual(("partial", {"invalid_value": [rows[h]["time"] for h in range(6)]}),
+                         (body["status"], body["field_availability"]["condition"]))
+        self.assertEqual([vc_condition(provider_code=text) for text in ("37", "type_21, unexpected prose", "type_21,,type_42",
+                                                                        "type_21, ", "True", "Rain, Partially cloudy")],
+                         [row["condition"] for row in rows[:6]])
+
+    def test_unlisted_ids_are_unmapped_without_a_hole_and_never_raise(self):
+        q = tokyo("2026-11-06")
+        long_id = "type_" + "7" * 5000
+        body = self.checked(q, self.day_with(q, {0: "type_1000", 1: long_id, 2: "type_21,type_1000", 3: "type_043", 4: "1000"}))
+        self.assertEqual(("ok", {"rain": {"not_in_dataset": "all_rows"}}), (body["status"], body["field_availability"]))
+        self.assertEqual([vc_condition(provider_code="type_1000"), vc_condition(provider_code=long_id),
+                          vc_condition("rain", provider_code="type_21,type_1000", label="Rain"),
+                          vc_condition("clear", provider_code="type_043", label="Clear"), vc_condition(provider_code="1000")],
+                         [row["condition"] for row in body["hourly"][:5]])
+
+    def test_intentionally_unknown_ids_keep_their_labels_and_details_without_a_hole(self):
+        q = tokyo("2026-11-06")
+        body = self.checked(q, self.day_with(q, {0: "type_27", 1: "type_28", 2: "type_29", 3: "type_36"}))
+        self.assertEqual(("ok", {"rain": {"not_in_dataset": "all_rows"}}), (body["status"], body["field_availability"]))
+        self.assertEqual([vc_condition(provider_code="type_27", label="Sky coverage decreasing", details=("sky_trend",)),
+                          vc_condition(provider_code="type_28", label="Sky coverage increasing", details=("sky_trend",)),
+                          vc_condition(provider_code="type_29", label="Sky unchanged", details=("sky_trend",)),
+                          vc_condition(provider_code="type_36", label="Squalls", details=("squalls",))],
+                         [row["condition"] for row in body["hourly"][:4]])
+
+    def test_condition_alone_moves_the_document_status_with_visual_crossing_selected(self):
+        window_query = tokyo("2026-11-06")
+        with_holes = self.day_with(window_query, {0: None, 1: "type_21, unexpected prose", 2: "type_1000"})
+        cases = (("holes", with_holes, "partial", {"provider_null": ["2026-11-06T00:00:00+09:00"],
+                                                    "invalid_value": ["2026-11-06T01:00:00+09:00"]}),
+                 ("complete", full_day(window_query.day), "ok", None))
+        for unit_system in units.UNIT_SYSTEMS:
+            for name, day, status, condition_causes in cases:
+                with self.subTest(units=unit_system, case=name):
+                    q = tokyo("2026-11-06", units=unit_system)
+                    handler = Recorder(lambda request, day=day: json_response(vc_body(q.day, [day])))
+                    code, document = run_document(q, weather=[("visual-crossing", mocked_fetch(weather, handler))])
+                    section = document["weather"]
+                    expected = {"rain": {"not_in_dataset": "all_rows"}}
+                    if condition_causes:
+                        expected["condition"] = condition_causes
+                    self.assertEqual((0, status, status), (code, section["status"], document["status"]))
+                    self.assertEqual(expected, section["field_availability"])
+                    self.assertEqual([("visual-crossing", "selected", None)],
+                                     [(a["provider"], a["outcome"], a["reason"]) for a in section["attempts"]])
+                    self.assertEqual(("ok", "none_reported"), (document["air_quality"]["status"], document["alerts"]["status"]))
+                    self.assertEqual((24, 54.5 if unit_system == "imperial" else 12.5),
+                                     (len(section["hourly"]), section["hourly"][0]["temperature"]))
+                    self.assertEqual(("unknown", "type_1000") if condition_causes else ("rain", RAIN_PARTLY_CLOUDY),
+                                     (section["hourly"][0]["condition"]["category"], section["hourly"][2]["condition"]["provider_code"]))
 
 
 if __name__ == "__main__":
