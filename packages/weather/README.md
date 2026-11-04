@@ -6,9 +6,11 @@ attribution"), and maintainers of `packages.weather` ("Architecture" onward).
 
 `bin/weather` returns one local day of hourly weather, modeled air quality and
 current official alerts for a point, in one versioned JSON document whose shape,
-vocabularies, units and exit codes do not depend on which backend answered. This
-file is the single owner of that contract and of every provider detail; the skill
-links here instead of restating it.
+vocabularies, units and exit codes do not depend on which backend answered. Weather
+comes as two collections: `hourly` point rows for instants inside the day, and
+`periods` for the amounts and chances that belong to an interval of time. This file
+is the single owner of that contract and of every provider detail; the skill links
+here instead of restating it.
 
 ## Commands
 
@@ -75,9 +77,9 @@ statuses. Read stdout whatever the exit code.
 
 ## Weather document (`weather.v1`)
 
-Abridged real output for Cambridge, MA, tomorrow, imperial (one hourly row per
-section shown; every key is present in every document, and null means "not
-available", never zero):
+Abridged real output for Cambridge, MA, tomorrow, imperial (one point row, two
+periods and one air-quality row shown; every key is present in every document, and
+null means "not available", never zero):
 
 ```json
 {"schema_version": "weather.v1", "status": "ok",
@@ -89,50 +91,62 @@ available", never zero):
  "weather": {
    "status": "ok", "reason": null,
    "source": {"provider": "open-meteo", "product": "forecast", "data_kind": "forecast",
-              "retrieved_at": "2026-11-04T08:32:12Z", "issued_at": null, "issued_at_reason": "provider_does_not_report",
+              "retrieved_at": "2026-11-04T10:57:16Z", "issued_at": null, "issued_at_reason": "provider_does_not_report",
               "spatial": {"basis": "model_grid_cell", "latitude": 42.372787, "longitude": -71.09674, "elevation_m": 12.0}},
-   "semantics": {"precipitation": {"meaning": "liquid_equivalent_total", "interval": "preceding_hour"},
+   "semantics": {"period_fields": ["precipitation_probability", "precipitation", "rain", "snowfall", "wind_gust", "uv_index"],
+                 "precipitation": {"meaning": "liquid_equivalent_total", "interval": "preceding_hour"},
                  "snowfall": {"meaning": "new_snow_depth", "interval": "preceding_hour"},
                  "precipitation_probability": {"threshold": ">0.1 mm", "interval": "preceding_hour", "basis": "ensemble"},
-                 "wind_gust": {"meaning": "maximum", "interval": "preceding_hour"}},
-   "summary": {"temperature_min": 53.1, "temperature_max": 73.0, "precipitation_probability_max": 22,
+                 "wind_gust": {"meaning": "maximum", "interval": "preceding_hour"},
+                 "uv_index": {"meaning": "mean", "interval": "preceding_hour"}},
+   "summary": {"temperature_min": 53.1, "temperature_max": 73.0, "precipitation_probability_max": 13,
                "precipitation_total": {"value": 0.0, "start": "2026-11-05T00:00:00-05:00", "end": "2026-11-06T00:00:00-05:00",
                                        "covers_full_local_day": true, "basis": "sum_of_intervals", "missing_intervals": 0},
                "snowfall_total": {"value": 0.0, "start": "2026-11-05T00:00:00-05:00", "end": "2026-11-06T00:00:00-05:00",
                                   "covers_full_local_day": true, "basis": "sum_of_intervals", "missing_intervals": 0}},
    "hourly": [{"time": "2026-11-05T14:00:00-05:00", "time_unix": 1793905200, "data_kind": "forecast", "provider_kind": null,
-               "interval": {"start": "2026-11-05T13:00:00-05:00", "end": "2026-11-05T14:00:00-05:00"},
                "condition": {"category": "overcast", "details": [], "label": "Overcast", "scheme": "wmo",
                              "provider_code": "3", "provider_description": null},
                "temperature": 72.9, "apparent_temperature": 70.9, "relative_humidity": 65, "dew_point": 60.4, "cloud_cover": 100,
-               "precipitation_probability": 22, "precipitation": 0.0, "rain": 0.0, "snowfall": 0.0, "snow_depth": 0.0,
-               "visibility": 15.7, "wind_speed": 13.2, "wind_gust": 24.2, "wind_direction": 220, "uv_index": 1.4}],
+               "snow_depth": 0.0, "visibility": 15.7, "wind_speed": 13.2, "wind_direction": 220}],
+   "periods": [{"reference_time": "2026-11-05T15:00:00-05:00", "reference_time_unix": 1793908800,
+                "data_kind": "forecast", "provider_kind": null,
+                "interval": {"start": "2026-11-05T14:00:00-05:00", "end": "2026-11-05T15:00:00-05:00"}, "day_scope": "within_day",
+                "precipitation_probability": 10, "precipitation": 0.0, "rain": 0.0, "snowfall": 0.0, "wind_gust": 21.3, "uv_index": 0.9},
+               {"reference_time": "2026-11-06T00:00:00-05:00", "reference_time_unix": 1793941200,
+                "data_kind": "forecast", "provider_kind": null,
+                "interval": {"start": "2026-11-05T23:00:00-05:00", "end": "2026-11-06T00:00:00-05:00"}, "day_scope": "within_day",
+                "precipitation_probability": 12, "precipitation": 0.0, "rain": 0.0, "snowfall": 0.0, "wind_gust": 26.3, "uv_index": 0.0}],
    "field_availability": {},
-   "attempts": [{"provider": "open-meteo", "outcome": "selected", "elapsed_ms": 386, "reason": null},
+   "attempts": [{"provider": "open-meteo", "outcome": "selected", "elapsed_ms": 572, "reason": null},
                 {"provider": "visual-crossing", "outcome": "not_started", "elapsed_ms": null, "reason": null}],
    "attribution": "Weather data by Open-Meteo.com (https://open-meteo.com/), CC BY 4.0"},
  "air_quality": {
    "status": "ok", "reason": null,
-   "source": {"provider": "open-meteo", "product": "air-quality", "data_kind": "modeled", "retrieved_at": "2026-11-04T08:32:13Z",
+   "source": {"provider": "open-meteo", "product": "air-quality", "data_kind": "modeled", "retrieved_at": "2026-11-04T10:57:16Z",
               "issued_at": null, "issued_at_reason": "provider_does_not_report",
               "spatial": {"basis": "model_grid_cell", "latitude": 42.40001, "longitude": -71.1, "elevation_m": null}},
    "scale": {"id": "us_aqi", "basis": "modeled_concentrations", "not_airnow": true, "can_exceed_500": true,
              "averaging": "pollutant-specific trailing windows"},
-   "summary": {"us_aqi_max": 58, "category_at_max": "moderate"},
-   "hourly": [{"time": "2026-11-05T14:00:00-05:00", "time_unix": 1793905200, "us_aqi": 51, "category": "moderate", "pm2_5": 12.1,
-               "pm10": 18.4, "ozone": 82.0, "nitrogen_dioxide": 6.5, "sulphur_dioxide": 0.8, "carbon_monoxide": 140.0}],
+   "summary": {"us_aqi_max": 53, "category_at_max": "moderate"},
+   "hourly": [{"time": "2026-11-05T14:00:00-05:00", "time_unix": 1793905200, "us_aqi": 48, "category": "good", "pm2_5": 11.7,
+               "pm10": 17.5, "ozone": 78.0, "nitrogen_dioxide": 7.2, "sulphur_dioxide": 0.8, "carbon_monoxide": 140.0}],
    "field_availability": {},
-   "attempts": [{"provider": "open-meteo", "outcome": "selected", "elapsed_ms": 715, "reason": null}],
+   "attempts": [{"provider": "open-meteo", "outcome": "selected", "elapsed_ms": 896, "reason": null}],
    "attribution": "Air quality by Open-Meteo.com (https://open-meteo.com/), CC BY 4.0, using CAMS (Copernicus Atmosphere Monitoring Service) data"},
  "alerts": {
-   "status": "none_active", "reason": null, "as_of": "2026-11-04T08:32:12Z",
+   "status": "none_active", "reason": null, "as_of": "2026-11-04T10:57:16Z",
    "coverage": {"authority": "official", "provider": "nws", "basis": "country_and_point"},
-   "source": {"provider": "nws", "product": "alerts-active", "retrieved_at": "2026-11-04T08:32:12Z", "issued_at": "2026-11-04T08:30:00+00:00"},
+   "source": {"provider": "nws", "product": "alerts-active", "retrieved_at": "2026-11-04T10:57:16Z", "issued_at": "2026-11-04T10:55:27+00:00"},
    "items": [],
-   "attempts": [{"provider": "nws", "outcome": "selected", "elapsed_ms": 248, "reason": null},
+   "attempts": [{"provider": "nws", "outcome": "selected", "elapsed_ms": 441, "reason": null},
                 {"provider": "visual-crossing", "outcome": "not_started", "elapsed_ms": null, "reason": null}],
    "attribution": "National Weather Service (api.weather.gov); no endorsement implied"}}
 ```
+
+The full document carried 24 point rows and 24 periods: the last period,
+`23:00` to `00:00`, is the final hour of the requested day and is listed even though
+no point row falls at its end.
 
 ### Statuses and reasons
 
@@ -145,13 +159,19 @@ available", never zero):
 | `attempts[].outcome` | `selected`, `usable_not_selected`, `failed` (only this carries `reason`), `pending_at_deadline`, `not_started` |
 
 - `ok` for weather or air quality: every expected row is present and every field the
-  selected product supports for this date is non-null in every row. `partial`: the
-  section is usable, but a row is missing or a supported field has a
-  `provider_horizon`, `provider_null`, `unit_mismatch` or `invalid_value` hole.
-  Structural absences (`not_in_dataset`, `not_applicable_past`) and a fractional-zone
-  `covers_full_local_day: false` do not make a section partial. `unavailable` keeps
-  every key: `source`, `semantics`/`scale`, `summary` and `attribution` are null,
-  `hourly` is `[]`, `field_availability` is `{}`, `reason` is set.
+  selected product supports for this date is non-null in every row and, for weather,
+  in every period. `partial`: the section is usable, but a row is missing or a
+  supported field has a `provider_horizon`, `provider_null`, `unit_mismatch` or
+  `invalid_value` hole. Weather also assesses period coverage on its own: with
+  documented interval bounds, fewer `within_day` periods than there are whole hours
+  fully inside the day makes it `partial`, so a complete point series never hides a
+  missing closing period; with undocumented bounds (the fallback), fewer in-day
+  periods than `expected_hours` does. Structural absences (`not_in_dataset`,
+  `not_applicable_past`), listed `overlaps_boundary` periods, unknown bounds by
+  themselves and a fractional-zone `covers_full_local_day: false` never make a
+  section partial. `unavailable` keeps every key: `source`, `semantics`/`scale`,
+  `summary` and `attribution` are null, `hourly` and `periods` are `[]`,
+  `field_availability` is `{}`, `reason` is set.
 - Top `status` is `failed` when weather is `unavailable`; `ok` when weather is `ok`,
   air quality is `ok` or unavailable only because the date is outside its range
   (`before_dataset_start`, `beyond_provider_horizon`), and alerts is not
@@ -162,21 +182,27 @@ available", never zero):
   cutoff), `deadline_exceeded` (only a later-started source was pending),
   `rate_limited` (HTTP 429, not retried), `provider_error` (other HTTP or transport
   failure, an adapter fault, or a chain with no source at all), `invalid_payload`
-  (unparseable or malformed body, over the 2 MiB cap, more than 96 rows, bad
-  timestamps, wrong unit on the key column), `unclassifiable_rows` (a fallback row
-  whose kind cannot be established), `no_data_for_date` (valid body, no usable value
-  in the day), `beyond_provider_horizon` and `before_dataset_start` (date outside the
-  source's range; for air quality no request is made and the attempt row still
-  records the decision), `out_of_coverage` (the official alert source states the
-  point is outside its bounds; only ever reported by that source), `past_date`
-  (alerts for a past day).
+  (a body that cannot be parsed, is malformed, exceeds the 2 MiB cap before or
+  after decoding, arrives with an unsupported, stacked, truncated, trailing or
+  corrupt content encoding, has more than 96 rows, bad timestamps or a wrong unit
+  on the key column, or whose summary has no finite representation in the requested
+  units or cannot be serialized as UTF-8 JSON; all found inside the attempt, before
+  selection), `unclassifiable_rows` (a fallback row whose kind cannot be
+  established), `no_data_for_date` (valid body, no usable value in the day),
+  `beyond_provider_horizon` and `before_dataset_start` (date outside the source's
+  range; for air quality no request is made and the attempt row still records the
+  decision), `out_of_coverage` (the official alert source states the point is
+  outside its bounds; only ever reported by that source), `past_date` (alerts for a
+  past day).
 - `attempts` lists every source in the section's priority chain. `elapsed_ms` runs
-  from the attempt's start to its publication, or to the section's finalization for
-  `pending_at_deadline`, and is null for `not_started`. `pending_at_deadline` means
-  the attempt had not published when the section finalized, which can be earlier
-  than the global deadline when a higher-priority source was selected; it does not by
-  itself say the provider was slow. A source that is not eligible for the requested
-  day is simply absent from the chain.
+  from the attempt's start to its publication (which includes preparing the body in
+  the requested units), or to the section's finalization for `pending_at_deadline`,
+  and is null for `not_started`. `pending_at_deadline` means the attempt had not
+  published when the section finalized: earlier than the global deadline when a
+  higher-priority source was selected, or at the cutoff even if its computation had
+  finished and only its publication came late. It does not by itself say the
+  provider was slow. A source that is not eligible for the requested day is simply
+  absent from the chain.
 
 ### Weather section
 
@@ -185,27 +211,45 @@ available", never zero):
   `issued_at_reason: "provider_does_not_report"`), and `spatial` (`basis` is
   `model_grid_cell`, `station` or `requested_point`, with the coordinates and, when
   known, `elevation_m` the provider reported).
-- `data_kind` per row and section: `forecast`, `past_model_data` (short-lead model
-  output for an elapsed hour), `reanalysis` (ERA5 archive), `observation` (station
-  data from the fallback). Today splits at `retrieved_at`: an elapsed hour is never
-  labelled `forecast`. A section whose rows differ in kind reports `mixed`;
-  `provider_kind` keeps the provider's own label (null for Open-Meteo, `obs` or
-  `fcst` for Visual Crossing).
-- `semantics` states what the accumulation fields mean and over which interval.
-  `precipitation` is a liquid-equivalent total (rain plus melted snow); `snowfall`
-  is new snow depth, never converted to or from liquid; `snow_depth` is snow on the
-  ground at the row instant; `rain` is liquid rain only (Open-Meteo rain plus
-  showers; null with `not_in_dataset` from the fallback). `precipitation_probability`
-  is the chance of measurable precipitation in the interval; it is null with
-  `not_applicable_past` for every hour that had already elapsed at `retrieved_at`
-  and for every row of a past day.
-- `hourly` rows are ordered by time and carry every key: `time` (local ISO 8601 with
-  offset), `time_unix` (integer UTC epoch seconds, negative before 1970),
-  `data_kind`, `provider_kind`, `interval` (`{start, end}` of the accumulation
-  interval, or null when the provider does not document one), `condition`, then
-  `temperature`, `apparent_temperature`, `relative_humidity`, `dew_point`,
-  `cloud_cover`, `precipitation_probability`, `precipitation`, `rain`, `snowfall`,
-  `snow_depth`, `visibility`, `wind_speed`, `wind_gust`, `wind_direction`, `uv_index`.
+- `data_kind` per entry and section: `forecast`, `past_model_data` (short-lead model
+  output for an elapsed instant or hour), `reanalysis` (ERA5 archive), `observation`
+  (station data from the fallback). A point row is classified by its `time` and a
+  period by its interval `end` (its `reference_time` when the bounds are unknown)
+  against `retrieved_at`, so an elapsed instant is never labelled `forecast` even
+  when midnight passed between the request and the retrieval; a past day keeps the
+  product's kind throughout. A point that has elapsed and the period still in
+  progress at that instant are classified independently (observed today: the `05:00`
+  row `past_model_data`, the `05:00`–`06:00` period `forecast` with its probability
+  kept). A section whose entries differ in kind reports `mixed`; `provider_kind`
+  keeps the provider's own label (null for Open-Meteo, `obs` or `fcst` for Visual
+  Crossing).
+- `semantics` names the six `period_fields` and states what each accumulation
+  field means and over which interval. `precipitation` is a liquid-equivalent total
+  (rain plus melted snow); `snowfall` is new snow depth, never converted to or from
+  liquid; `rain` is liquid rain only (Open-Meteo rain plus showers; null with
+  `not_in_dataset` from the fallback); `wind_gust` is the interval's maximum;
+  `uv_index` its mean; `precipitation_probability` is the chance of measurable
+  precipitation in the interval. The interval is `preceding_hour` for Open-Meteo and
+  `provider_unspecified` for the fallback.
+- `hourly` rows are ordered by time, one per provider instant with
+  `day.start <= time < day.end`, and carry only point-valued fields: `time` (local ISO
+  8601 with offset), `time_unix` (integer UTC epoch seconds, negative before 1970),
+  `data_kind`, `provider_kind`, `condition`, then `temperature`,
+  `apparent_temperature`, `relative_humidity`, `dew_point`, `cloud_cover`,
+  `snow_depth` (snow on the ground at that instant), `visibility`, `wind_speed`,
+  `wind_direction`. Rows never carry an interval or a period field.
+- `periods` hold the six period fields, ordered by `reference_time`, with the fixed
+  keys `reference_time` (the provider's own reporting instant, never a shifted
+  label), `reference_time_unix`, `data_kind`, `provider_kind`, `interval`
+  (`{start, end}` when the provider documents its bounds, else null), `day_scope`
+  (`within_day`: the interval lies inside the day; `overlaps_boundary`: it crosses a
+  day boundary; `provider_unspecified`: bounds unknown), then
+  `precipitation_probability`, `precipitation`, `rain`, `snowfall`, `wind_gust`,
+  `uv_index`. `precipitation_probability` is null with `not_applicable_past` for
+  every period that had ended at `retrieved_at` (or, with unknown bounds, whose
+  reference instant had passed), for every period of a past day, and for observed
+  rows. How periods relate to rows and to the totals is in
+  [Time, points and periods](#time-points-and-periods).
 - `condition`: `category` is one of `clear`, `partly_cloudy`, `overcast`, `fog`,
   `haze_smoke_dust`, `drizzle`, `rain`, `freezing_rain`, `rain_snow_mix`, `snow`,
   `hail`, `thunderstorm`, `unknown`; `details` adds secondary facts such as `light`,
@@ -213,20 +257,29 @@ available", never zero):
   `scheme` (`wmo` or `visualcrossing_type`) and `provider_code` are the provider's raw
   code, and `provider_description` is provider text (null for both current
   providers). Unlisted codes map to `unknown` with the raw code kept and no label.
-- `summary`: `temperature_min`, `temperature_max`, `precipitation_probability_max`
-  (null when every row is null), and `precipitation_total` and `snowfall_total` as
+- `summary`: `temperature_min` and `temperature_max` over the rows (null when every
+  row is null); `precipitation_probability_max` over the `within_day` periods, or,
+  with unknown bounds, over the periods whose `reference_time` falls inside the day
+  (null when none has a value); and `precipitation_total` and `snowfall_total` as
   `{value, start, end, covers_full_local_day, basis, missing_intervals}`. With
-  `basis: "sum_of_intervals"` the value sums the intervals whose end lies in
-  `(day.start, day.end]`, `missing_intervals` counts the day's intervals without a
-  value, and `value` is null, never 0, when no interval is present. With
-  `basis: "provider_daily_value"` the value is the provider's own day total,
-  `missing_intervals` is null and `covers_full_local_day` is true whenever the value
-  is present.
-- `field_availability` maps a field to its holes: `{"visibility": {"not_in_dataset":
-  "all_rows"}, "precipitation_probability": {"not_applicable_past":
-  ["2026-11-04T00:00:00+00:00", "..."]}}`. Causes: `not_in_dataset` (the product has
-  no such column), `not_applicable_past`, `provider_horizon` (nulls after the model's
-  last valid row on a future day), `provider_null`, `unit_mismatch`, `invalid_value`.
+  `basis: "sum_of_intervals"` the value sums the `within_day` periods that carry a
+  value and nothing else: `start`/`end` describe the contributing span,
+  `missing_intervals` counts the day's expected within-day periods without a value,
+  `covers_full_local_day` is true only when the span is exactly the day, contiguous
+  and nothing is missing, and `value` is null, never 0, when no period contributes.
+  With `basis: "provider_daily_value"` the value is the provider's own day total:
+  `start`/`end` are the day, `missing_intervals` is null, `covers_full_local_day` is
+  true whenever the value is present, and no relation to the listed periods is
+  claimed or guaranteed.
+- `field_availability` maps a field to its holes, keyed by point `time` for point
+  fields and by period `reference_time` for period fields (closing and boundary
+  periods included): `{"visibility": {"not_in_dataset": "all_rows"},
+  "precipitation_probability": {"not_applicable_past": ["2026-11-04T01:00:00-05:00",
+  "..."]}}`. Causes: `not_in_dataset` (the product has no such column),
+  `not_applicable_past`, `provider_horizon` (nulls after the model's last valid row on
+  a future day), `provider_null`, `unit_mismatch`, `invalid_value` (a provider value
+  that is a bool, a string or not a finite number, or a value with no finite
+  representation after conversion and rounding in the requested units).
 
 ### Air-quality section
 
@@ -236,10 +289,14 @@ available", never zero):
   exceed 500. Present it as a modeled estimate.
 - Rows: `time`, `time_unix`, `us_aqi` (integer), `category`, `pm2_5`, `pm10`,
   `ozone`, `nitrogen_dioxide`, `sulphur_dioxide`, `carbon_monoxide` (µg/m³ in both
-  unit systems). `category`: `good` (0-50), `moderate` (51-100),
+  unit systems). `us_aqi` is the provider's value rounded to the nearest whole
+  number with halves upward (50.5 is 51), and `category` is derived from that
+  presented integer: `good` (0-50), `moderate` (51-100),
   `unhealthy_for_sensitive_groups` (101-150), `unhealthy` (151-200),
-  `very_unhealthy` (201-300), `hazardous` (above 300, including above 500); null
-  when `us_aqi` is null. `summary` gives `us_aqi_max` and `category_at_max`.
+  `very_unhealthy` (201-300), `hazardous` (above 300, including above 500, with no
+  ceiling); null when `us_aqi` is null. `summary` gives `us_aqi_max` and
+  `category_at_max` by the same rule, so an index and its category never disagree.
+  This is the tool's presentation rule, not an EPA pollutant-rounding claim.
 
 ### Alerts section
 
@@ -289,8 +346,9 @@ truncated here only):
 
 ### Units and rounding
 
-Values are converted once, at output, from canonical metric values; summaries are
-computed before rounding.
+Values are converted once, from canonical metric values, when the attempt prepares
+its body for the requested units; summaries are computed from unrounded values
+before that step.
 
 | Field group | metric | imperial | Rounding |
 | --- | --- | --- | --- |
@@ -303,28 +361,61 @@ computed before rounding.
 | wind direction | degrees (from) | degrees | integer |
 | uv index | index | index | 1 decimal |
 | pollutants | µg/m³ | µg/m³ | 1 decimal |
-| us_aqi | index | index | integer |
+| us_aqi | index | index | integer, halves upward |
 
-The `units` block repeats the labels in force for the document.
+The `units` block repeats the labels in force for the document. Every value is a
+finite JSON number or null: a single value that cannot be converted or rounded to a
+finite number becomes an `invalid_value` hole (section `partial`), and a summary
+value that cannot be rendered makes that attempt `invalid_payload`, so a fallback
+can still be selected and no other section is affected.
 
-### Time and intervals
+### Time, points and periods
 
 - The day is `[day.start, day.end)` between two local midnights under IANA rules;
   `relation` is `past`, `today` or `future` relative to local today in that zone, and
   `expected_hours` is the number of whole UTC hours in the day (23, 24 or 25).
-- Row instants are exact model times, never rounded labels: in half-hour and
+- Point rows are exact model instants, never rounded labels: in half-hour and
   quarter-hour zones Open-Meteo rows fall at local `:30` or `:45` (Kolkata
   `00:30+05:30`, Kathmandu `00:45+05:45`). Fallback rows keep the provider's
   epochs, whose alignment in such zones is unverified.
-- Open-Meteo rows carry `interval = [time - 1 h, time]`, shown as is: the `00:00`
-  row's precipitation belongs to the previous local day, and the day's totals sum
-  the intervals ending in `(day.start, day.end]`. In integer-offset zones that is
-  exactly the local day and `covers_full_local_day` is true when nothing is missing;
-  in fractional zones the covered span is shifted by less than an hour, so
-  `covers_full_local_day` is false with `missing_intervals: 0`.
-- Visual Crossing does not document its hourly accumulation interval: its rows have
-  `interval: null`, `semantics` says `provider_unspecified`, and totals are the
-  provider's daily values.
+- Open-Meteo periods are exactly `[T - 1 h, T]` for the provider's own endpoint `T`
+  (`reference_time`). Every period that overlaps the day is listed, independently of
+  which point rows exist: the closing period ending at `day.end` (no row falls at
+  its end), a fractional zone's two boundary straddlers, and a dataset-edge period
+  whose starting point is absent (1940-01-01 Tokyo lists `08:00`–`09:00` while the
+  rows start at `09:00`). Periods wholly outside the day are not listed. Nothing is
+  shifted, resampled, prorated or interpolated, and a missing intervening point never
+  stretches a neighbouring period.
+- Relating the collections: a row describes its instant; a period describes the
+  hour before its `reference_time`. The row whose `time` equals a period's
+  `interval.start` is the state at the start of that hour, and the row at
+  `interval.end` (absent for the closing period) the state at its end. Build an
+  hour-by-hour account from `periods`, attach point values by matching `time` to the
+  interval bounds, and never read a period's amount as if it belonged to a single
+  instant or assign it to a different hour.
+- `day_scope` decides what adds up. In integer-offset zones every listed Open-Meteo
+  period is `within_day` and the day's totals are the sums of the listed amounts. In
+  fractional zones the periods ending at local `:30`/`:45` are `within_day` for the
+  whole hours inside the day (23 in a 24-hour Kolkata day) and the two straddlers
+  (`23:30` to `00:30` at each end) are `overlaps_boundary`: listed, never summed,
+  never assigned to either day. The total's `start`/`end` is then `00:30` to `23:30`,
+  `covers_full_local_day` is false and `missing_intervals` is 0; the boundary
+  amounts stay visible in `periods`. A fractional-day subset is never described as
+  the whole-day total.
+- Reconciliation holds for `basis: sum_of_intervals` only: each within-day value and
+  the total are rounded independently, so the sum of the listed `within_day` values
+  and the total agree within `(n + 1) × ½` of the output unit's last decimal for `n`
+  contributing periods (the rendered Cambridge and Kolkata samples agreed exactly).
+  A difference larger than that is a defect, not provider behaviour.
+- Visual Crossing (fallback) does not document its hourly accumulation interval:
+  each in-window hour row yields a point and a period with the same exact instant
+  (`reference_time` from the provider's epoch), `interval: null` and `day_scope:
+  provider_unspecified`; `semantics` says `provider_unspecified`. Its totals are the
+  provider's daily values (`basis: provider_daily_value`), which carry no guarantee
+  of equalling the listed hourly amounts; the tool neither sums those periods nor
+  infers their bounds, and a gap between the two is not attributed to anyone.
+  `precipitation_probability_max` then covers the periods whose reference instant
+  lies inside the day, under those unknown-bound semantics.
 
 ## Sources, coverage and selection
 
@@ -338,7 +429,7 @@ beats a complete fallback, and fields are never merged across providers.
 | Local date | Primary (`source.provider` / `product` / `data_kind`) | Fallback |
 | --- | --- | --- |
 | before 1940-01-01 | rejected as invalid input | |
-| 1940-01-01 .. 2021-12-31 | Open-Meteo `archive` (ERA5), `reanalysis`; no `visibility`, `uv_index` or probability (`not_in_dataset`) | Visual Crossing `timeline`, `observation` |
+| 1940-01-01 .. 2021-12-31 | Open-Meteo `archive` (ERA5), `reanalysis`; no `visibility`, `uv_index` or probability (`not_in_dataset`, `not_applicable_past`) | Visual Crossing `timeline`, `observation` |
 | 2022-01-01 .. today - 91 | Open-Meteo `historical-forecast`, `past_model_data` | Visual Crossing, `observation` |
 | today - 90 .. yesterday | Open-Meteo `forecast`, `past_model_data` | Visual Crossing, `observation` |
 | today | Open-Meteo `forecast`, `mixed` | Visual Crossing, `observation` and model rows |
@@ -346,17 +437,21 @@ beats a complete fallback, and fields are never merged across providers.
 | today + 8 .. today + 15 | Open-Meteo `forecast`, `forecast`; no fallback in the chain | none |
 | after today + 15 | rejected as invalid input | |
 
-- The archive starts at 1940-01-01T00:00 UTC, so the first supported local day in a
-  positive-offset zone is truthfully `partial` (Tokyo: 15 rows from `09:00+09:00`).
-  The forecast host ends at UTC today + 15, so the last supported day west of UTC
-  may be `partial`. Rows the provider does not serve are not invented.
+- Open-Meteo is asked in GMT with epoch timestamps over the UTC dates from
+  `day.start` to the first whole hour at or after `day.end`, so the closing period
+  is always requested. The archive starts at 1940-01-01T00:00 UTC, so the first
+  supported local day in a positive-offset zone is truthfully `partial` (Tokyo: 15
+  rows from `09:00+09:00`, 16 periods, `missing_intervals` counted). The forecast
+  host ends at UTC today + 15, so the last supported day west of UTC may be
+  `partial`. Rows the provider does not serve are not invented.
 - Visual Crossing is used anonymously, only when Open-Meteo has failed or stalled,
   and only through today + 7: later first-day requests carried a spurious midnight
   precipitation amount in testing. Its rows are usable only when every in-window
   row carries an epoch and an `obs`/`fcst` source; the provider sometimes returns a
   compact shape without them, which is rejected as `unclassifiable_rows` rather than
-  guessed. Its `rain` is null (`not_in_dataset`) and its probability is null for
-  observed rows.
+  guessed. Its `rain` is null (`not_in_dataset`), its probability is null for
+  observed rows, its periods have unknown bounds and its totals are provider daily
+  values (see above).
 
 ### Air quality
 
@@ -388,7 +483,7 @@ A past day is `not_applicable` before any request. The NWS adapter reports
 other failure is a transport reason. The relay's empty list is `none_reported`,
 never an all-clear, and a relayed item is kept even when its text is an all-clear
 notice. Observed: London without a country gave NWS `out_of_coverage` then relay
-`none_reported`; Kathmandu with `NP` asked the relay only.
+`none_reported`; Kolkata with `IN` and Kathmandu with `NP` asked the relay only.
 
 ## Deadline and failure behaviour
 
@@ -400,10 +495,22 @@ notice. Observed: London without a country gave NWS `out_of_coverage` then relay
   62.5 % of the deadline while the primary is still pending; the primary keeps running
   and still wins if it publishes a usable body before the cutoff. At most one
   Visual Crossing request is in flight per process and at most two per `get`.
-- No retries, no caches, no redirects. Responses are read as a bounded stream (2 MiB
-  cap) from fixed hosts only (`*.open-meteo.com`, `api.weather.gov`,
-  `weather.visualcrossing.com`) with the application identity
-  `personal-assistant-weather/0.1 (local assistant tool)`.
+- Each attempt prepares its own usable body before publishing it: weather and air
+  quality are converted to the requested units once, and every body is checked to
+  serialize as finite UTF-8 JSON. A body that cannot be prepared is that attempt's
+  `invalid_payload`; assembly only places prepared bodies. Admission is by
+  publication time under the coordinator lock: a result published at or after the
+  cutoff is discarded and its attempt recorded as `pending_at_deadline`, however
+  early its computation finished, so a late primary never displaces a fallback
+  published in time.
+- No retries, no caches, no redirects. Responses come from fixed hosts only
+  (`*.open-meteo.com`, `api.weather.gov`, `weather.visualcrossing.com`) with the
+  application identity `personal-assistant-weather/0.1 (local assistant tool)`.
+  The request advertises `Accept-Encoding: gzip, deflate`; gzip, deflate and
+  identity bodies are decoded by the transport itself in bounded steps, with both
+  the encoded and the decoded size capped at 2 MiB and the deadline checked per
+  chunk. Any other or stacked encoding, a truncated, trailing or corrupt stream, or
+  an over-cap body is `invalid_payload` for that attempt.
 - Claimed: the process exits within the deadline plus a small scheduling margin after
   startup, when stdout is being read, even with a blocked DNS lookup, TLS handshake
   or stalled read (measured in `tests/test_deadline.py`). Not claimed: any provider
@@ -434,15 +541,15 @@ Audience: maintainers. Module map:
 
 | Module | Owns |
 | --- | --- |
-| `models.py` | vocabularies, `Query`, `ProviderResult`, `Attempt`, row and section builders, `unavailable_body`, top status and exit code |
-| `timewindow.py` | local-day windows, relative dates, epoch and ISO parsing (placeable range 1939-12-31T00:00Z .. 9999-12-31T23:59:59Z), row classification, alert validity |
-| `units.py` | canonical metric intake (`to_canonical` with `unit_mismatch`/`invalid_value`), output conversion and rounding, AQI categories |
+| `models.py` | vocabularies, `Query`, `ProviderResult`, `Attempt`, point-row, period and section builders, `day_scope` rules, within-day totals and status, `unavailable_body`, top status and exit code |
+| `timewindow.py` | local-day windows, relative dates, epoch and ISO parsing (placeable range 1939-12-31T00:00Z .. 9999-12-31T23:59:59Z), period scope and expected counts, closing endpoint, entry classification, alert validity |
+| `units.py` | canonical metric intake (`to_canonical` with `unit_mismatch`/`invalid_value`), finite arithmetic guards, output conversion and rounding, the AQI integer and category rule, body rendering |
 | `conditions.py` | the 29 WMO codes and 43 Visual Crossing type IDs, precedence when several combine |
-| `transport.py` | bounded single GET from the allow-listed hosts with typed outcomes |
-| `open_meteo.py` | `search`, `weather` (host routing by date), `air_quality` |
+| `transport.py` | bounded single GET from the allow-listed hosts with its own bounded decoding and typed outcomes |
+| `open_meteo.py` | `search`, `weather` (host routing by date, points and periods by overlap), `air_quality` |
 | `nws.py` | `alerts` (point query, out-of-bounds detection, verbatim items) |
-| `visual_crossing.py` | fallback `weather` (row classification) and relayed `alerts` |
-| `report.py` | source chains (`default_sources`, `alert_sources`), the coordinator, pure `decide`, document assembly |
+| `visual_crossing.py` | fallback `weather` (row classification, unspecified periods, provider daily totals) and relayed `alerts` |
+| `report.py` | source chains (`default_sources`, `alert_sources`), the coordinator with publication under the lock, `prepare`, pure `decide`, document assembly |
 | `cli.py`, `bin/weather` | argument validation, one JSON line, exit codes, `os._exit` after flushing |
 
 Maintenance invariants:
@@ -456,7 +563,19 @@ Maintenance invariants:
 - Provider-shaped data never crosses an adapter. Bodies are built with the
   `models` builders in canonical metric units; every provider-specific fact lives in
   `source`, `condition.scheme`/`provider_code`/`provider_description` or
-  `provider_kind`. Conversion and rounding happen once, in `units` at serialization.
+  `provider_kind`. Conversion and rounding happen once, in `units`, inside the
+  attempt (`report.prepare`); assembly has no conversion and no catch.
+- Points and periods are separate collections. A row never carries a period field
+  or an interval (`models.weather_row` rejects them); a period has an interval
+  exactly when its bounds are known, and its `day_scope` follows
+  `DayWindow.period_scope`. Totals with `sum_of_intervals` sum `within_day` periods
+  only; provider daily values keep `provider_daily_value`. Never shift accumulation
+  values between entries, prorate totals, fabricate a point for a closing period,
+  or infer an interval the provider does not document.
+- Arithmetic is checked for finiteness where it happens and no plausibility range is
+  imposed: a non-finite cell is an `invalid_value` hole, a non-finite or
+  unrenderable aggregate raises `units.NonFiniteAggregate` and costs the attempt.
+  `us_aqi` and its category both derive from `units.aqi_integer`.
 - Adding, removing or replacing a backend changes `report.default_sources` and the
   adapter module only. Document keys, statuses, reasons, units and exit codes are
   fixed by `models`; a missing adapter costs one `failed`/`provider_error` attempt,
@@ -469,8 +588,11 @@ Maintenance invariants:
   overwrites a failure reason.
 - Validate only what would otherwise mislead: attempt-level rejection for ragged or
   non-monotonic payloads and a wrong unit on the key column; field-level nulls with
-  a cause for everything else. Never shift accumulation values between rows, prorate
-  totals, infer alert severity, follow links, or fill a field from another provider.
+  a cause for everything else. Never infer alert severity, follow links, or fill a
+  field from another provider.
+- The transport decodes responses itself from the raw stream with a strictly
+  positive bounded `max_length` on every decompress call and no unbounded flush;
+  test fixtures are genuine streams (`tests/helpers.py`), never pre-read responses.
 - Fixtures are synthetic; live captures are never tracked. Live checks stay small
   and serial.
 
@@ -481,7 +603,11 @@ uv run --frozen python -m unittest discover -s packages/weather/tests -v
 bin/weather --help
 bin/weather search 'Cambridge' --country US
 bin/weather get --latitude 42.3751 --longitude -71.1056 --timezone America/New_York --date tomorrow --units imperial --country US
+bin/weather get --latitude 22.5726 --longitude 88.3639 --timezone Asia/Kolkata --date tomorrow --country IN
 ```
 
-The suite runs on protocol fakes and needs no network; the two live commands are
-spot checks of the real boundary, not acceptance evidence for provider behaviour.
+The suite runs on protocol fakes and needs no network; the live commands are spot
+checks of the real boundary, not acceptance evidence for provider behaviour. The
+Cambridge run should list the `23:00`–`00:00` closing period; the Kolkata run should
+list 23 `within_day` and 2 `overlaps_boundary` periods with
+`covers_full_local_day: false`.
