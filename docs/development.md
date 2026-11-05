@@ -44,11 +44,13 @@ rules or a demonstrated discovery failure; do not duplicate policy into them.
    simplify implementation. Storage, authentication, retrieval, delivery, and
    acceptance are separate claims.
 
-4. **Match orchestration to task complexity.** Execute simple, low-risk tasks
+4. **Match orchestration to task complexity.** Execute simple, low-risk implementation tasks
    directly; do not add a formal plan or separate review merely for ceremony.
-   For documentation-only changes, edit directly and request automatic review
+   Documentation-only changes revise explanatory or development guidance without
+   changing executable behavior or task-execution instructions such as skills.
+   For these changes, edit directly and request automatic review
    from both mentors when available, or the available mentor otherwise. Reuse
-   their sessions for fixes and follow-up review. A formal plan, DAG, delegated
+   their sessions to review fixes and follow-ups. A formal plan, DAG, delegated
    implementation, separate worktrees, and fresh end-to-end agent are not required
    for documentation-only changes. Keep changes on a separate branch and check
    the diff, links, and consistency of the affected guidance.
@@ -92,10 +94,12 @@ rules or a demonstrated discovery failure; do not duplicate policy into them.
    findings and perform quick between-node checks, but it does not substitute its
    own review for that independent verdict. A verdict covers only the recorded
    head; re-review affected fixes and later changes. After all nodes are integrated,
-   run the fixed acceptance tests and mentor review, then open a pull request from
+   require the fixed acceptance tests to pass and the mentor review to approve,
+   then open a pull request from
    the feature branch to `main`. Leave it open for the human to merge after its
    required checks and approvals pass. Remove merged subtask branches and
-   worktrees as their nodes finish; remove the feature worktree and branch after the pull request merges,
+   worktrees as their nodes finish; remove the feature worktree and branch after
+   the pull request merges,
    and discard the effort's plans and reviews with them (see
    [Active work and evidence](#active-work-and-evidence)). On
    recognized failure, cancel the task, stop workers, and remove or retain the
@@ -160,7 +164,7 @@ If either model is unavailable, record the observed reason and let the other
 mentor perform both planning and review; do not wait for two-model alignment or
 claim a review by the unavailable model. Resume an established mentor's same
 session when it returns. If that session cannot be resumed, use the other mentor
-rather than silently replacing it. If neither can continue, report the blockage
+rather than replacing its session. If neither can continue, report the blockage
 and retain the sessions and current work for resumption or human direction.
 Mentors do not implement the changes they review.
 
@@ -191,6 +195,9 @@ alone.
 Break work down by claim rather than by size. Each node states one claim with an
 observable exit check derived from the fixed acceptance tests, its inputs and
 outputs, owned files, and known unknowns.
+Node acceptance checks and exit checks are derived implementation checks: they
+may evolve with the plan and gate their own node, but cannot change the fixed
+acceptance baseline or add acceptance requirements.
 When the size of a node depends on evidence nobody has examined, first assign a
 read-only discovery node that enumerates the actual surface, then derive the
 implementation nodes from that enumeration.
@@ -329,7 +336,7 @@ resolving a discovered problem, at handoff or resumption, and before declaring
 completion, update and consult the relevant section and its parent context,
 including the entry document. Record what passed, what remains, and the next
 work to take up. Completing a subsection does not complete its parent; check the
-parent's success criteria and remaining tasks before closing it.
+parent's mapped acceptance tests and remaining tasks before closing it.
 
 Exploratory drafts, alternatives, disagreements, raw transcripts, model and effort
 metadata, and session IDs remain in resumable provider sessions and ignored
