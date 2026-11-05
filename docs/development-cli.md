@@ -97,12 +97,20 @@ mkdir "$dev_run_dir"
 
 Write `brief.md` in that directory before running a session:
 
-- **Planning:** give Fable the requested outcome and explicit constraints. Ask it
-  to define unambiguous acceptance tests first, then derive the needed features
-  and functions, and finally the numbered plan, DAG and tasks. Give Astra that
-  draft to review its pass conditions and how the approach will pass the tests.
-  Keep the baseline and evolving plan in ignored `.dev/`, identified by content
-  digests. Once frozen, the acceptance tests change only with human approval.
+- **Success-test discussion:** give Fable the requested outcome and explicit
+  constraints. Ask it to propose only the acceptance tests, without feature/function
+  design or task breakdown. Give that proposal to Astra to review coverage and
+  unambiguous pass conditions, then return its findings to Fable. Discuss revisions
+  in the same sessions until the mentors confirm the tests. Record and freeze the
+  baseline in ignored `.dev/`, identified by its content digest. Do not start task
+  breakdown before this discussion is complete.
+- **Task-breakdown discussion:** resume Fable with the frozen tests. Ask it to
+  derive the necessary features/functions and then the numbered plan, DAG and
+  tasks. Resume Astra to review that separate proposal against the fixed tests,
+  then return findings to Fable and discuss revisions in the same sessions until
+  the breakdown review is complete. Keep this evolving plan in ignored `.dev/`.
+  Assign implementation nodes only after this second discussion concludes.
+  Changing the frozen tests still requires human approval.
 - **Review and replanning:** resume the same mentors with the fixed acceptance
   test IDs, current plan, actual diff and base/head, observed results, and open
   failures. Ask how to pass the tests. Findings must identify the failed test or
@@ -115,14 +123,19 @@ Write `brief.md` in that directory before running a session:
 
 Initialize each mentor once. Use Fable for planning and Astra for review when
 available; if either is unavailable, record why and use the other for both roles.
-For later rounds, resume the recorded IDs rather than creating new sessions or
-waiting for two-model agreement. The
+For later rounds and the transition between the two discussion stages, resume
+the recorded IDs rather than creating new sessions. Apply the availability
+fallback to either stage without waiting for an unavailable model. The
 standalone Claude commands in this section are for Codex or a human shell. From a
 Claude Code orchestrator session, use and resume a persistent Fable mentor at
 extra-high effort instead of starting a nested Claude process.
 Every mentor brief requests planning or review only, without implementation.
-The examples below show both available mentors; when only one is available, run
-and validate only that mentor's commands. Each background wrapper writes a
+The examples below are launch/resume templates for each mentor. Supply the brief
+for the current stage and launch in the order described above; they do not combine
+the two discussions or start task breakdown while tests are unresolved.
+Documentation-only reviews may run concurrently after the edits. When only one
+mentor is available, run and validate only that mentor's commands.
+Each background wrapper writes a
 numbered `.exit` file after its CLI finishes, preserving the actual exit status
 even when the launching shell is no longer available. Use new numbered files for
 each turn so an old completion marker cannot be mistaken for the current result.

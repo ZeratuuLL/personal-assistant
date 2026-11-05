@@ -57,10 +57,11 @@ rules or a demonstrated discovery failure; do not duplicate policy into them.
 
    For harder implementation work, the main agent is an orchestrator, task
    assigner, and quick integration gate rather than an implementer or its own
-   final reviewer. Before
-   implementation, define the fixed [acceptance tests](#success-criteria-and-mentors),
-   work backward to the features and functions needed to pass them, and establish
-   the persistent plan described in [Active work and evidence](#active-work-and-evidence).
+   final reviewer. Before implementation, complete the two sequential
+   [mentor discussions](#success-criteria-and-mentors): first settle and freeze
+   the success tests, then derive and review the task breakdown needed to pass
+   them. Keep the persistent plan described in
+   [Active work and evidence](#active-work-and-evidence).
    Express execution dependencies as an explicit directed acyclic graph (DAG)
    whose nodes identify dependencies, assigned worker, inputs, outputs, file scope,
    and acceptance checks. Create a feature branch in a disposable integration
@@ -125,8 +126,19 @@ rules or a demonstrated discovery failure; do not duplicate policy into them.
 
 ## Success criteria and mentors
 
-For implementation work requiring a plan, begin with the tests that establish
-success, derived from the human's requested outcome and explicit constraints.
+Implementation work requiring a plan has two separate, sequential mentor
+discussions. Fable proposes and Astra reviews in each stage when both are
+available. Return review findings to Fable for revision and discussion in the
+same sessions. Complete each stage only after its findings are resolved and the
+mentors confirm its output; the availability fallback below applies to both
+stages.
+
+### 1. Discuss and freeze the success tests
+
+Fable first proposes only the tests that establish success, derived from the
+human's requested outcome and explicit constraints. Astra reviews their coverage
+of that request and whether their pass/fail meaning is unambiguous. Discuss and
+revise those tests before starting feature/function design or task breakdown.
 Give each required acceptance test a stable ID. State its setup and inputs,
 action, expected observable result, pass/fail conditions, and evidence to retain.
 Specify relevant units, boundaries, tolerances, deadlines, missing-data behavior,
@@ -135,16 +147,26 @@ interpretation. A precise manual procedure or end-to-end scenario is acceptable
 when an automated test is not yet available. Resolve competing interpretations
 before implementation; words such as "robust" or "safe" alone are not tests.
 
-Freeze this acceptance baseline before implementation and identify its exact text
-in the persistent plan. Adding, deleting, replacing, or changing a required test,
-its inputs, expected results, thresholds, or pass/fail meaning requires explicit
+Conclude this discussion by freezing the agreed acceptance baseline and recording
+its exact text and review outcome in the persistent plan. Do not begin the task
+breakdown until this stage is complete. Adding, deleting, replacing, or changing
+a required test, its inputs, expected results, thresholds, or pass/fail meaning requires explicit
 human approval, including when an existing test appears wrong or infeasible.
 Present the proposed change and its reason; keep the baseline unchanged until
 approval arrives. Mentor agreement and passing implementation tests do not
 authorize a change. Additional implementation tests may help diagnose and verify
 the work, but cannot redefine the baseline or introduce new acceptance gates.
 
-Plan backward: acceptance tests → features and functions needed to pass them →
+### 2. Discuss the backward task breakdown
+
+Only after the tests are settled and frozen, Fable proposes the features and
+functions needed to pass them, then the numbered plan, DAG, and task list. Astra
+reviews this separate proposal against the fixed tests: coverage, how each task
+helps pass them, dependencies, and observable node checks. Return findings to
+Fable and discuss revisions until this breakdown review is complete. Do not
+assign implementation nodes before that discussion concludes.
+
+Plan backward: fixed acceptance tests → features and functions needed to pass them →
 implementation tasks and dependencies → the complete numbered plan, DAG, and
 task list. Map each acceptance test to the work that will satisfy it and each node
 to the test IDs it serves. The approach, functions, task breakdown, ownership, and
@@ -153,9 +175,9 @@ require a different definition of success go to the human for approval.
 
 Use Fable at extra-high effort as the planning mentor and Astra at extra-high
 effort as the review mentor when available. The planning mentor drafts the
-acceptance tests and backward plan; the review mentor checks that the tests have
-clear pass conditions and that the plan can pass them. Keep one accepted session
-per mentor throughout the effort, reusing its recorded session ID for criteria,
+acceptance tests in the first discussion and the backward plan in the second;
+the review mentor reviews each proposal in its respective stage. Keep one
+accepted session per mentor throughout the effort, reusing its recorded session ID for criteria,
 planning, execution questions, integrated review, fixes, and follow-ups. Do not
 start a new mentor session, fork one, or reset its history for a new round.
 Implementation workers and fresh task-only consumers remain separate roles.
@@ -168,7 +190,9 @@ rather than replacing its session. If neither can continue, report the blockage
 and retain the sessions and current work for resumption or human direction.
 Mentors do not implement the changes they review.
 
-Planning and review ask how the work will pass the fixed tests. A blocking finding
+During the success-test discussion, findings identify the requested outcome or
+constraint and the missing or ambiguous pass condition. After the baseline is
+frozen, planning and review ask how the work will pass those fixed tests. A blocking finding
 identifies the test ID, expected result, observed failure or concrete gap in the
 proposed approach, and evidence or a reproducible check. A subjective concern
 alone is not a blocking finding. A concern outside the baseline is a proposed
@@ -283,9 +307,11 @@ generalized learning to `docs/lessons-learned.md`. When the change merges, or is
 abandoned and no longer needed for diagnosis, delete these records together with
 its worktree and branch; do not archive them.
 
-Start with the overall objective, scope and non-goals, then define and freeze the
-acceptance tests. Derive the required features and functions from those tests,
-then organize the implementation work into first-level sections and the DAG.
+Start with the overall objective, scope and non-goals. First complete the mentors'
+success-test discussion and freeze its acceptance baseline. Then complete their
+separate task-breakdown discussion: derive the required features and functions
+from those fixed tests and organize the implementation work into first-level
+sections and the DAG. Do not combine these into one proposal and review.
 Refine the same plan as evidence reveals more work, using numbered sections and
 subsections such as `1`, `1.1`, and `1.1.1`. Each section states the specific
 problem it solves and how it contributes to its parent and the overall objective.
