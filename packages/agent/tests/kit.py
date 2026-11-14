@@ -1,0 +1,248 @@
+"""Shared test kit: a real server subprocess driven only over HTTP.
+
+Each ``Workspace`` is an ordinary folder under the repository's ignored
+``.dev/agent-tests/`` holding the storage root (``PA_AGENT_HOME``), the stub's
+record folder (``STUB_DIR``), a ``bin`` folder placed first on ``PATH`` and the
+server log. ``install_stub`` puts ``stub_runtime.py`` on that ``PATH`` under any
+executable name.
+
+Run as a script, this module serves the neutral ``StubRuntime`` descriptions
+instead of the real ones: ``python kit.py serve --port P``. ``Server(neutral=False)``
+starts the ordinary command, for suites that test a real description against a
+stub executable.
+"""
+import json
+import os
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+import uuid
+from pathlib import Path
+
+import httpx
+
+REPO = Path(__file__).resolve().parents[3]
+if str(REPO) not in sys.path:
+    sys.path.insert(0, str(REPO))
+
+from packages.agent.runtimes.base import Final, Native, Text  # noqa: E402
+
+WORK_ROOT = REPO / ".dev" / "agent-tests"
+STUB_SCRIPT = Path(__file__).with_name("stub_runtime.py")
+WAIT_SECONDS = 15.0
+
+
+class StubRuntime:
+    """Neutral description for ``stub_runtime.py``; it mimics no vendor format."""
+    efforts = ("low", "high")
+
+    def __init__(self, name: str, executable: str):
+        self.name, self.executable = name, executable
+
+    def argv(self, model, effort, native):
+        resume = ["--resume", native["session"]] if native else []
+        return ["--model", model, "--effort", effort, *resume]
+
+    def parse(self, line):
+        data = json.loads(line)
+        if "session" in data:
+            return [Native({"session": data["session"]})]
+        if "text" in data:
+            return [Text(data["text"])]
+        return [Final(data["final"], data.get("error"))]
+
+    def exit_error(self, exit_code, stderr):
+        if "session not found" in stderr:
+            return "session_unavailable"
+        if "not logged in" in stderr:
+            return "runtime_not_logged_in"
+        return "runtime_failed"
+
+
+NEUTRAL = (StubRuntime("stub-one", "stub-one"), StubRuntime("stub-two", "stub-two"),
+           StubRuntime("stub-missing", "stub-never-installed"))
+
+
+def wait_until(predicate, what: str, timeout: float = WAIT_SECONDS):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        value = predicate()
+        if value:
+            return value
+        time.sleep(0.02)
+    raise AssertionError(f"timed out waiting for {what}")
+
+
+def pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def free_port() -> int:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+class Workspace:
+    def __init__(self):
+        self.root = WORK_ROOT / uuid.uuid4().hex
+        self.home, self.stub_dir, self.bin = self.root / "home", self.root / "stub", self.root / "bin"
+        for folder in (self.stub_dir, self.bin):
+            folder.mkdir(parents=True)
+        self.log = self.root / "server.log"
+
+    def install_stub(self, name: str) -> Path:
+        path = self.bin / name
+        path.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{STUB_SCRIPT}" "{name}" "$@"\n')
+        path.chmod(0o755)
+        return path
+
+    def invocations(self) -> list[dict]:
+        path = self.stub_dir / "invocations.jsonl"
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def records(self, conversation_id: str) -> list[dict]:
+        path = self.home / "conversations" / conversation_id / "turns.jsonl"
+        return [json.loads(line) for line in path.read_text().splitlines()]
+
+    def hold_pid(self, name: str) -> int:
+        path = self.stub_dir / f"hold-{name}.pid"
+        return int(wait_until(lambda: path.exists() and path.read_text(), f"stub hold {name}"))
+
+    def release(self, name: str) -> None:
+        (self.stub_dir / f"release-{name}").touch()
+
+    def remove(self) -> None:
+        shutil.rmtree(self.root, ignore_errors=True)
+
+
+class Server:
+    def __init__(self, workspace: Workspace, neutral: bool = True, env: dict | None = None,
+                 home: Path | None = None):
+        self.workspace, self.neutral, self.extra_env = workspace, neutral, env or {}
+        self.home = home or workspace.home
+        self.proc = None
+        self.port = None
+        self.client = httpx.Client(trust_env=False, timeout=WAIT_SECONDS)
+
+    @property
+    def url(self) -> str:
+        return f"http://127.0.0.1:{self.port}"
+
+    def launch(self) -> subprocess.Popen:
+        """Start the server process without waiting for it to listen."""
+        self.port = free_port()
+        env = {**os.environ, **self.extra_env, "PA_AGENT_HOME": str(self.home),
+               "STUB_DIR": str(self.workspace.stub_dir),
+               "PATH": f"{self.workspace.bin}{os.pathsep}{os.environ['PATH']}"}
+        entry = [str(Path(__file__).resolve())] if self.neutral else ["-m", "packages.agent.cli"]
+        with open(self.workspace.log, "ab") as log:
+            self.proc = subprocess.Popen([sys.executable, *entry, "serve", "--port", str(self.port)],
+                                         cwd=REPO, env=env, stdout=log, stderr=log)
+        return self.proc
+
+    def start(self) -> "Server":
+        self.launch()
+
+        def listening():
+            if self.proc.poll() is not None:
+                raise AssertionError(f"server exited early:\n{self.workspace.log.read_text()}")
+            try:
+                return self.client.get(self.url + "/v1/runtimes").status_code == 200
+            except httpx.TransportError:
+                return False
+        wait_until(listening, "the server to listen")
+        return self
+
+    def stop(self) -> None:
+        if self.proc and self.proc.poll() is None:
+            self.proc.terminate()
+            self.proc.wait(timeout=WAIT_SECONDS)
+
+    def kill(self) -> None:
+        self.proc.send_signal(signal.SIGKILL)
+        self.proc.wait(timeout=WAIT_SECONDS)
+
+    def get(self, path: str) -> httpx.Response:
+        return self.client.get(self.url + path)
+
+    def post(self, path: str, body=None, **kwargs) -> httpx.Response:
+        return self.client.post(self.url + path, json={} if body is None else body, **kwargs)
+
+    def create(self, runtime: str = "stub-one", model: str = "model-x", effort: str = "low") -> str:
+        response = self.post("/v1/conversations", {"runtime": runtime, "model": model, "effort": effort})
+        assert response.status_code == 201, response.text
+        return response.json()["id"]
+
+    def read(self, conversation_id: str) -> dict:
+        response = self.get(f"/v1/conversations/{conversation_id}")
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    def stream(self, conversation_id: str, text: str) -> "Stream":
+        stream = Stream(self.url, conversation_id, text)
+        stream.start()
+        return stream
+
+    def turn(self, conversation_id: str, text: str) -> "Stream":
+        """Send a turn and wait for its stream to end."""
+        return self.stream(conversation_id, text).finish()
+
+
+class Stream(threading.Thread):
+    """One turn request; collects ``(event, data)`` pairs as they arrive."""
+
+    def __init__(self, url: str, conversation_id: str, text: str):
+        super().__init__(daemon=True)
+        self.request = (f"{url}/v1/conversations/{conversation_id}/turns", {"text": text})
+        self.status = None
+        self.rejection = None
+        self.events: list[tuple[str, dict]] = []
+        self.broken = None
+
+    def run(self) -> None:
+        url, body = self.request
+        try:
+            with httpx.Client(trust_env=False, timeout=None) as client, \
+                    client.stream("POST", url, json=body) as response:
+                self.status = response.status_code
+                if self.status != 200:
+                    self.rejection = json.loads(response.read())
+                    return
+                name = None
+                for line in response.iter_lines():
+                    if line.startswith("event: "):
+                        name = line[len("event: "):]
+                    elif line.startswith("data: "):
+                        self.events.append((name, json.loads(line[len("data: "):])))
+        except httpx.TransportError as error:
+            self.broken = error
+
+    def names(self) -> list[str]:
+        return [name for name, _ in self.events]
+
+    def text(self) -> str:
+        return "".join(data["text"] for name, data in self.events if name == "text")
+
+    def wait_for(self, name: str) -> dict:
+        return wait_until(lambda: next((data for event, data in self.events if event == name), None),
+                          f"stream event {name}")
+
+    def finish(self) -> "Stream":
+        self.join(WAIT_SECONDS)
+        assert not self.is_alive(), f"turn stream still open; events so far: {self.events}"
+        return self
+
+
+if __name__ == "__main__":
+    from packages.agent import cli, runtimes
+    runtimes.use(*NEUTRAL)
+    sys.exit(cli.main(sys.argv[1:]))

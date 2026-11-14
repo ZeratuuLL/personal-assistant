@@ -1,0 +1,212 @@
+"""Turn driver: one turn at a time per conversation, with one final outcome each.
+
+A user request launches its runtime exactly once; nothing here retries. The
+outcome follows fixed rules (``_outcome``): only one ``Final(ok=True)`` together
+with exit code 0 completes a turn, and reply text never implies success. Text is
+saved before it is delivered. A conversation's lock is held from the turn's first
+record to its ``end`` record.
+
+``recover`` runs once at startup, before the listener opens: every turn left open
+by an earlier server is closed as interrupted and never relaunched, and its
+runtime group is ended only when the recorded child identity still matches.
+"""
+import os
+import queue
+import shutil
+import sys
+import threading
+import traceback
+
+from . import procs
+from .runtimes.base import RUNTIME_ERROR_CODES, Final, Native, Text
+from .store import Store, open_turn
+
+STDERR_KEPT_CHARS = 65536
+
+MESSAGES = {
+    "runtime_not_installed": "The runtime's command was not found on PATH; nothing was launched.",
+    "runtime_not_logged_in": "The runtime reports that it is not logged in.",
+    "model_or_effort_rejected": "The runtime rejected the model or effort.",
+    "effort_unsupported": "The runtime does not support this effort for the model.",
+    "session_unavailable": "The runtime's saved session for this conversation is unavailable.",
+    "runtime_failed": "The runtime ended without completing the turn.",
+}
+
+
+class Busy(Exception):
+    """The conversation already has a turn in progress."""
+
+
+class _Turn:
+    def __init__(self, conversation_id: str, number: int):
+        self.conversation_id = conversation_id
+        self.number = number
+        self.events: queue.Queue = queue.Queue()
+        self.guard = threading.Lock()   # orders stop requests against text saving and the spawn
+        self.stop: str | None = None    # "cancelled" or "interrupted" once requested
+        self.proc = None
+        self.done = threading.Event()
+
+
+def _classified(code) -> str:
+    return code if code in RUNTIME_ERROR_CODES else "runtime_failed"
+
+
+def _outcome(stop, finals, exit_code, exit_error) -> tuple[str, str | None]:
+    if stop:
+        return stop, None
+    if len(finals) == 1:
+        final = finals[0]
+        if final.ok and exit_code == 0:
+            return "completed", None
+        if not final.ok and final.error_code:
+            return "failed", _classified(final.error_code)
+    return "failed", _classified(exit_error())
+
+
+class Turns:
+    def __init__(self, store: Store, cwd: str, lookup):
+        self.store = store
+        self.cwd = cwd
+        self.lookup = lookup            # runtime name -> description or None
+        self._guard = threading.Lock()
+        self._locks: dict[str, threading.Lock] = {}
+        self._running: dict[str, _Turn] = {}
+
+    def start(self, conversation_id: str, text: str) -> queue.Queue:
+        """Record the user message and run the turn; events arrive on the returned queue, then None."""
+        with self._guard:
+            lock = self._locks.setdefault(conversation_id, threading.Lock())
+        if not lock.acquire(blocking=False):
+            raise Busy(conversation_id)
+        try:
+            saved = self.store.records(conversation_id)
+            turn = _Turn(conversation_id, saved[-1]["turn"] + 1 if saved else 1)
+            user = self.store.append(conversation_id, turn.number, "user", text=text)
+            with self._guard:
+                self._running[conversation_id] = turn
+        except BaseException:
+            lock.release()
+            raise
+        turn.events.put(("turn_started", {"seq": user["seq"], "turn": turn.number}))
+        threading.Thread(target=self._run, args=(turn, text, lock), daemon=True).start()
+        return turn.events
+
+    def cancel(self, conversation_id: str) -> bool:
+        """Cancel the running turn and return once its final record is written; False when none runs."""
+        return self._stop(conversation_id, "cancelled")
+
+    def shutdown(self) -> None:
+        """Close every running turn as interrupted before the server exits."""
+        with self._guard:
+            running = list(self._running)
+        for conversation_id in running:
+            self._stop(conversation_id, "interrupted")
+
+    def _stop(self, conversation_id: str, status: str) -> bool:
+        with self._guard:
+            turn = self._running.get(conversation_id)
+        if turn is None:
+            return False
+        with turn.guard:
+            if turn.stop is None:
+                turn.stop = status
+            proc = turn.proc
+        if proc is not None:
+            procs.terminate(proc)
+        turn.done.wait()
+        return True
+
+    def _run(self, turn: _Turn, text: str, lock: threading.Lock) -> None:
+        try:
+            status, error_code = self._drive(turn, text)
+        except Exception:
+            traceback.print_exc(file=sys.stderr)
+            if turn.proc is not None:
+                procs.terminate(turn.proc)
+            status, error_code = turn.stop or "failed", None if turn.stop else "runtime_failed"
+        fields = {"status": status, "partial": status != "completed"}
+        if error_code:
+            fields["error_code"] = error_code
+        end = self.store.append(turn.conversation_id, turn.number, "end", **fields)
+        event = {"seq": end["seq"], "turn": turn.number}
+        if status == "failed":
+            event.update(error_code=error_code, message=MESSAGES[error_code])
+        if status != "interrupted":  # a stopping server sends no final event
+            turn.events.put((f"turn_{status}", event))
+        turn.events.put(None)
+        with self._guard:
+            del self._running[turn.conversation_id]
+        lock.release()
+        turn.done.set()
+
+    def _drive(self, turn: _Turn, text: str) -> tuple[str, str | None]:
+        meta = self.store.meta(turn.conversation_id)
+        runtime = self.lookup(meta["runtime"])
+        executable = shutil.which(runtime.executable) if runtime else None
+        if not executable:
+            return turn.stop or "failed", None if turn.stop else "runtime_not_installed"
+        argv = [executable, *runtime.argv(meta["model"], meta["effort"], dict(meta["native"]))]
+        with turn.guard:
+            if turn.stop:
+                return turn.stop, None
+            proc = procs.spawn(argv, self.cwd, procs.clean_env(os.environ))
+            turn.proc = proc
+        launch = {"argv": argv, "model": meta["model"], "effort": meta["effort"]}
+        child = procs.identity(proc.pid)
+        if child:
+            launch["child"] = child
+        self.store.append(turn.conversation_id, turn.number, "launch", **launch)
+
+        stderr_tail: list[str] = []
+        threads = [threading.Thread(target=_feed, args=(proc, text), daemon=True),
+                   threading.Thread(target=_drain, args=(proc.stderr, stderr_tail), daemon=True)]
+        for thread in threads:
+            thread.start()
+        finals: list[Final] = []
+        native = dict(meta["native"])
+        for line in proc.stdout:
+            for item in runtime.parse(line.rstrip("\r\n")):
+                if isinstance(item, Final):
+                    finals.append(item)
+                elif isinstance(item, Native):
+                    native.update(item.data)
+                    self.store.set_native(turn.conversation_id, native)
+                elif isinstance(item, Text):
+                    with turn.guard:  # nothing is saved once a stop was requested
+                        if turn.stop:
+                            continue
+                        saved = self.store.append(turn.conversation_id, turn.number, "text", text=item.text)
+                    turn.events.put(("text", {"seq": saved["seq"], "turn": turn.number, "text": item.text}))
+        exit_code = proc.wait()
+        for thread in threads:
+            thread.join()
+        return _outcome(turn.stop, finals, exit_code,
+                        lambda: runtime.exit_error(exit_code, "".join(stderr_tail)))
+
+
+def _feed(proc, text: str) -> None:
+    try:
+        proc.stdin.write(text)
+        proc.stdin.close()
+    except OSError:
+        pass  # the runtime ended without reading its prompt; its exit decides the outcome
+
+
+def _drain(stream, tail: list[str]) -> None:
+    kept = 0
+    for line in stream:
+        tail.append(line)
+        kept += len(line)
+        while kept > STDERR_KEPT_CHARS and len(tail) > 1:
+            kept -= len(tail.pop(0))
+
+
+def recover(store: Store) -> None:
+    """Close turns left open by an earlier server as interrupted; relaunch nothing."""
+    for meta in store.all():
+        pending = open_turn(store.records(meta["id"]))
+        if pending is None:
+            continue
+        procs.terminate_owned(pending["child"])
+        store.append(meta["id"], pending["turn"], "end", status="interrupted", partial=True)
