@@ -44,13 +44,25 @@ rules or a demonstrated discovery failure; do not duplicate policy into them.
    simplify implementation. Storage, authentication, retrieval, delivery, and
    acceptance are separate claims.
 
-4. **Match orchestration to task complexity.** Execute simple, low-risk tasks
-   directly; do not add a formal plan or separate review merely for ceremony. For
-   harder work, the main agent is an orchestrator, task assigner, and quick
-   integration gate rather than an implementer or its own final reviewer. Before
-   implementation, establish the persistent plan described in
-   [Active work and evidence](#active-work-and-evidence) and express execution
-   dependencies as an explicit directed acyclic graph (DAG)
+4. **Match orchestration to task complexity.** Execute simple, low-risk implementation tasks
+   directly; do not add a formal plan or separate review merely for ceremony.
+   Documentation-only changes revise explanatory or development guidance without
+   changing executable behavior or task-execution instructions such as skills.
+   For these changes, edit directly and request automatic review
+   from both mentors when available, or the available mentor otherwise. Reuse
+   their sessions to review fixes and follow-ups. A formal plan, DAG, delegated
+   implementation, separate worktrees, and fresh end-to-end agent are not required
+   for documentation-only changes. Keep changes on a separate branch and check
+   the diff, links, and consistency of the affected guidance.
+
+   For harder implementation work, the main agent is an orchestrator, task
+   assigner, and quick integration gate rather than an implementer or its own
+   final reviewer. Before implementation, complete the two sequential
+   [mentor discussions](#success-criteria-and-mentors): first settle and freeze
+   the success tests, then derive and review the task breakdown needed to pass
+   them. Keep the persistent plan described in
+   [Active work and evidence](#active-work-and-evidence).
+   Express execution dependencies as an explicit directed acyclic graph (DAG)
    whose nodes identify dependencies, assigned worker, inputs, outputs, file scope,
    and acceptance checks. Create a feature branch in a disposable integration
    worktree. Create a separate subtask branch and worktree for each implementation
@@ -62,29 +74,33 @@ rules or a demonstrated discovery failure; do not duplicate policy into them.
 
    Select worker model and effort according to ambiguity, risk, and the result of
    earlier attempts. Use Opus for Claude Code coordination and Fable at extra-high
-   effort for delegated planning, implementation, review, and end-to-end work under
-   principles 4 and 5. Select the model directly; a separate agent definition is
-   unnecessary for model selection alone. Reserve Codex
-   Astra at extra-high effort for planning and design rounds, some independent
-   critique or review, and additional capacity when more than three workers would
-   otherwise run in parallel. A failed attempt is evidence: diagnose it, sharpen
+   effort for implementation and end-to-end work under principles 4 and 5.
+   The persistent mentor roles and availability fallback are defined below.
+   Select the model directly; a separate agent definition is unnecessary for model
+   selection alone. Codex Astra at extra-high effort may also provide additional
+   worker capacity when more than three workers would otherwise run in parallel;
+   implementation workers are separate from the mentor sessions.
+   A failed attempt is evidence: diagnose it, sharpen
    the assignment or DAG, and, when the task still appears feasible, retry along
    this ladder: Claude at a stronger model or effort, then Codex Sol, then Codex
    Astra at extra-high effort. After
    repeated execution failures or evidence that the decomposition is wrong, pause
-   execution and have two models discuss and explicitly agree on an updated plan
-   before reassigning nodes. Do not count unavailable models, fixed retry limits,
-   or unexamined repeated attempts as agreement or progress.
+   affected execution and return to the same mentors. The planning mentor revises
+   the approach to pass the unchanged acceptance tests; the review mentor checks
+   that approach before nodes are reassigned. Do not count fixed retry limits or
+   unexamined repeated attempts as progress.
 
-   Assign review of the integrated diff to a fresh subagent that did not implement
-   it, preferably from another provider or model family. The orchestrator may triage
+   Assign review of the integrated diff to the persistent review mentor, which
+   must not implement the change. The orchestrator may triage
    findings and perform quick between-node checks, but it does not substitute its
    own review for that independent verdict. A verdict covers only the recorded
    head; re-review affected fixes and later changes. After all nodes are integrated,
-   run the feature-level tests and independent review, then open a pull request from
-   the feature branch to `main` and merge it only after its required checks and
-   approvals pass. Remove merged subtask branches and worktrees as their nodes
-   finish; remove the feature worktree and branch after the pull request merges,
+   require the fixed acceptance tests to pass and the mentor review to approve,
+   then open a pull request from
+   the feature branch to `main`. Leave it open for the human to merge after its
+   required checks and approvals pass. Remove merged subtask branches and
+   worktrees as their nodes finish; remove the feature worktree and branch after
+   the pull request merges,
    and discard the effort's plans and reviews with them (see
    [Active work and evidence](#active-work-and-evidence)). On
    recognized failure, cancel the task, stop workers, and remove or retain the
@@ -94,8 +110,8 @@ rules or a demonstrated discovery failure; do not duplicate policy into them.
 5. **Use a fresh end-to-end task before a PR.** Give a fresh agent with no inherited
    conversation only a realistic user task: no implementation context or tool
    hints. It must discover the applicable instructions and complete the task
-   against real behavior. For documentation architecture, the task must discover
-   the correct reading path and make and verify a bounded edit. Mocked, blocked,
+   against real behavior. Documentation-only changes follow the simpler review
+   path in principle 4. Mocked, blocked,
    skipped, or unfinished work does not pass. Fix failures and repeat the task with
    another fresh agent before filing the PR. A clear login-required result validates
    the fallback boundary but is not task completion; after human login, repeat the
@@ -108,6 +124,84 @@ rules or a demonstrated discovery failure; do not duplicate policy into them.
    do not use system temporary directories or temporary-directory APIs.
    Private state still follows principle 2.
 
+## Success criteria and mentors
+
+Implementation work requiring a plan has two separate, sequential mentor
+discussions. Fable proposes and Astra reviews in each stage when both are
+available. Return review findings to Fable for revision and discussion in the
+same sessions. Complete each stage only after its findings are resolved and the
+mentors confirm its output; the availability fallback below applies to both
+stages.
+
+### 1. Discuss and freeze the success tests
+
+Fable first proposes only the tests that establish success, derived from the
+human's requested outcome and explicit constraints. Astra reviews their coverage
+of that request and whether their pass/fail meaning is unambiguous. Discuss and
+revise those tests before starting feature/function design or task breakdown.
+Give each required acceptance test a stable ID. State its setup and inputs,
+action, expected observable result, pass/fail conditions, and evidence to retain.
+Specify relevant units, boundaries, tolerances, deadlines, missing-data behavior,
+and real-service requirements rather than leaving them to the implementer's
+interpretation. A precise manual procedure or end-to-end scenario is acceptable
+when an automated test is not yet available. Resolve competing interpretations
+before implementation; words such as "robust" or "safe" alone are not tests.
+
+Conclude this discussion by freezing the agreed acceptance baseline and recording
+its exact text and review outcome in the persistent plan. Do not begin the task
+breakdown until this stage is complete. Adding, deleting, replacing, or changing
+a required test, its inputs, expected results, thresholds, or pass/fail meaning requires explicit
+human approval, including when an existing test appears wrong or infeasible.
+Present the proposed change and its reason; keep the baseline unchanged until
+approval arrives. Mentor agreement and passing implementation tests do not
+authorize a change. Additional implementation tests may help diagnose and verify
+the work, but cannot redefine the baseline or introduce new acceptance gates.
+
+### 2. Discuss the backward task breakdown
+
+Only after the tests are settled and frozen, Fable proposes the features and
+functions needed to pass them, then the numbered plan, DAG, and task list. Astra
+reviews this separate proposal against the fixed tests: coverage, how each task
+helps pass them, dependencies, and observable node checks. Return findings to
+Fable and discuss revisions until this breakdown review is complete. Do not
+assign implementation nodes before that discussion concludes.
+
+Plan backward: fixed acceptance tests → features and functions needed to pass them →
+implementation tasks and dependencies → the complete numbered plan, DAG, and
+task list. Map each acceptance test to the work that will satisfy it and each node
+to the test IDs it serves. The approach, functions, task breakdown, ownership, and
+schedule may evolve while the required tests remain fixed. Discoveries that
+require a different definition of success go to the human for approval.
+
+Use Fable at extra-high effort as the planning mentor and Astra at extra-high
+effort as the review mentor when available. The planning mentor drafts the
+acceptance tests in the first discussion and the backward plan in the second;
+the review mentor reviews each proposal in its respective stage. Keep one
+accepted session per mentor throughout the effort, reusing its recorded session ID for criteria,
+planning, execution questions, integrated review, fixes, and follow-ups. Do not
+start a new mentor session, fork one, or reset its history for a new round.
+Implementation workers and fresh task-only consumers remain separate roles.
+
+If either model is unavailable, record the observed reason and let the other
+mentor perform both planning and review; do not wait for two-model alignment or
+claim a review by the unavailable model. Resume an established mentor's same
+session when it returns. If that session cannot be resumed, use the other mentor
+rather than replacing its session. If neither can continue, report the blockage
+and retain the sessions and current work for resumption or human direction.
+Mentors do not implement the changes they review.
+
+During the success-test discussion, findings identify the requested outcome or
+constraint and the missing or ambiguous pass condition. After the baseline is
+frozen, planning and review ask how the work will pass those fixed tests. A blocking finding
+identifies the test ID, expected result, observed failure or concrete gap in the
+proposed approach, and evidence or a reproducible check. A subjective concern
+alone is not a blocking finding. A concern outside the baseline is a proposed
+change for the human, not an extra acceptance gate. Review fixes and later
+changes in the same mentor sessions against the same baseline and record the
+exact reviewed head and verdict. For documentation-only work, review against the
+human's requested changes and the consistency of the affected guidance; no
+separate acceptance-plan ceremony is needed.
+
 ## Execution and investigation
 
 Start simple investigations with concrete attempts through the ordinary flow
@@ -116,14 +210,18 @@ and what the investigation established.
 
 The orchestrator owns the DAG, worktree and branch lifecycle, assignments, model
 and effort selection, retries, integration, review requests, and independent
-validation. It delegates complex implementation nodes with an agreed technical
-approach, file scope, dependencies, and acceptance criteria. Parallelize only
+validation. It delegates complex implementation nodes with a reviewed technical
+approach, file scope, dependencies, and fixed acceptance test IDs. Parallelize only
 independent work and keep each file under one writer at a time. Verify integrated
 behavior and use a fresh end-to-end consumer rather than relying on worker reports
 alone.
 
 Break work down by claim rather than by size. Each node states one claim with an
-observable exit check, its inputs and outputs, owned files, and known unknowns.
+observable exit check derived from the fixed acceptance tests, its inputs and
+outputs, owned files, and known unknowns.
+Node acceptance checks and exit checks are derived implementation checks: they
+may evolve with the plan and gate their own node, but cannot change the fixed
+acceptance baseline or add acceptance requirements.
 When the size of a node depends on evidence nobody has examined, first assign a
 read-only discovery node that enumerates the actual surface, then derive the
 implementation nodes from that enumeration.
@@ -141,7 +239,9 @@ node status and open scope reports. Discoveries and replanning update that plan
 instead of replacing it with a disconnected plan for the latest problem. It
 applies local changes, such as adding, splitting or reordering nodes, and tells
 the affected workers. Changes to contracts, ownership or merged work go through
-the two-model replanning above. The same kind of scope report from two nodes, or
+the same mentors, using the unchanged acceptance tests. Changing those tests
+requires human approval as described above. The same kind of scope report from
+two nodes, or
 an exit check that proves unreachable, means the decomposition is wrong. Judge
 progress by completed parts of a claim, each committed and reported; a node that
 completes nothing across several reports needs orchestrator review.
@@ -207,18 +307,24 @@ generalized learning to `docs/lessons-learned.md`. When the change merges, or is
 abandoned and no longer needed for diagnosis, delete these records together with
 its worktree and branch; do not archive them.
 
-Start with the overall objective, scope and non-goals, and first-level sections.
+Start with the overall objective, scope and non-goals. First complete the mentors'
+success-test discussion and freeze its acceptance baseline. Then complete their
+separate task-breakdown discussion: derive the required features and functions
+from those fixed tests and organize the implementation work into first-level
+sections and the DAG. Do not combine these into one proposal and review.
 Refine the same plan as evidence reveals more work, using numbered sections and
 subsections such as `1`, `1.1`, and `1.1.1`. Each section states the specific
 problem it solves and how it contributes to its parent and the overall objective.
-It includes the task breakdown, current status, dependencies, proposed tests and
-observable success criteria. Record the chosen approach, relevant rationale,
+It includes the task breakdown, current status, dependencies, fixed acceptance
+test IDs, and derived node checks. Keep the acceptance baseline distinct from
+the evolving implementation plan. Record the chosen approach, relevant rationale,
 unresolved questions, and verification evidence where they apply. For assigned
 work, include its owner, inputs, outputs, file scope, and enough current context
 and next steps for another worker to resume without reconstructing the conversation.
 Parent sections may summarize and link to that detail in their children.
 
-Keep an entry document with the overall objective, section navigation, progress,
+Keep an entry document with the overall objective, fixed acceptance baseline,
+test-to-feature-to-task mapping, mentor session IDs, section navigation, progress,
 and remaining work. The model decides whether the plan needs one file or several,
 when to extract subsections into documents or nested folders, and when to combine
 or reorganize them. There are no fixed file-count, length, or depth thresholds.
@@ -256,7 +362,7 @@ resolving a discovered problem, at handoff or resumption, and before declaring
 completion, update and consult the relevant section and its parent context,
 including the entry document. Record what passed, what remains, and the next
 work to take up. Completing a subsection does not complete its parent; check the
-parent's success criteria and remaining tasks before closing it.
+parent's mapped acceptance tests and remaining tasks before closing it.
 
 Exploratory drafts, alternatives, disagreements, raw transcripts, model and effort
 metadata, and session IDs remain in resumable provider sessions and ignored

@@ -32,9 +32,11 @@ create a subtask branch and worktree from the feature branch after its dependenc
 have landed, then give the assigned worker that exact path and scope. After the
 node passes its acceptance checks, merge the subtask branch directly into the
 feature branch without a pull request and remove the subtask worktree and branch.
-After every node is integrated, run feature-level tests and independent review,
-then open one pull request from the feature branch to `main`. Merge it only after
-required checks and approvals pass, then remove the feature worktree and branch.
+After every node is integrated, require the fixed acceptance tests to pass and
+the mentor review to approve,
+then open one pull request from the feature branch to `main`. Leave it open for
+the human to merge after required checks and approvals pass, then remove the
+feature worktree and branch.
 If the task is abandoned, cancel it, stop workers, and remove the isolated work
 without merging it into `main`.
 
@@ -50,10 +52,11 @@ CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 \
 Use the rolling `opus` and `fable` aliases rather than pinning release names.
 Normal alias resolution to the current model is expected, not an unexpected model
 substitution. Follow the [development policy](development.md#principles): the main
-session orchestrates hard work and delegates implementation and final review to
-fresh workers. Disable background tasks when multiple agents share a checkout so
-that the orchestrator controls scheduling and file ownership. Enter Plan mode for
-a two-model replanning or independent review round. Do not launch a nested
+session orchestrates hard work, delegates implementation to separate workers,
+and reuses the persistent mentors for planning and review. Disable autonomous
+background tasks when multiple agents share a checkout so that the orchestrator
+controls scheduling and file ownership; run assigned CLI sessions as background
+commands. Mentors use Plan mode for planning and review. Do not launch a nested
 `claude` process from a Claude Code session.
 
 Record the main session ID from `/status`, then locate only that session's worker
@@ -73,12 +76,13 @@ done
 The transcript reports the model; do not claim an effort level that was not
 observed or recorded. For hard work, treat substantive implementation performed by
 the orchestrator or self-review by the implementer as a workflow failure and
-reassign the node or review to a fresh worker.
+reassign the implementation node to a separate worker and return review to the
+persistent review mentor.
 
 ## Planning and review sessions
 
-Create a private run directory, replacing `task-name` and `review-1` with names
-for this task and review run. Keep its path, session IDs, workspace, role,
+Create one private mentor run directory per effort, replacing `task-name` below.
+Keep its path, persistent mentor session IDs, workspace, roles,
 permissions, requested/observed model and effort, and latest result in a local
 session note. Raw prompts and outputs stay outside Git; unreported metadata is unknown.
 Run these examples from the active development checkout's root. Keep credentials,
@@ -86,52 +90,102 @@ authenticated state, and private user data out of development records.
 
 ```bash
 umask 077
-dev_run_dir=".dev/task-name/review-1"
+dev_run_dir=".dev/task-name/mentors"
 mkdir -p "$(dirname "$dev_run_dir")"
 mkdir "$dev_run_dir"
 ```
 
 Write `brief.md` in that directory before running a session:
 
-- **Complex planning/investigation:** state the objective, constraints, relevant
-  code, current DAG, failed nodes, and evidence; request planning only, with no
-  implementation. The orchestrator keeps current working documents under ignored
-  `.dev/` and passes the relevant text, identified by its content digest, with the
-  other agent's critique in `feedback.md`. Repeat the discussion until both align.
-- **Review before submission:** identify the actual diff, base/head, reference
-  spec or plan when applicable, and verification results. Request findings and
-  an explicit verdict, without implementation. Use a fresh worker that did not
-  implement the changes, preferably from another provider or model family; assign
-  fixes as new DAG nodes rather than implementing them in the orchestrator.
+- **Success-test discussion:** give Fable the requested outcome and explicit
+  constraints. Ask it to propose only the acceptance tests, without feature/function
+  design or task breakdown. Give that proposal to Astra to review coverage and
+  unambiguous pass conditions, then return its findings to Fable. Discuss revisions
+  in the same sessions until the mentors confirm the tests. Record and freeze the
+  baseline in ignored `.dev/`, identified by its content digest. Do not start task
+  breakdown before this discussion is complete.
+- **Task-breakdown discussion:** resume Fable with the frozen tests. Ask it to
+  derive the necessary features/functions and then the numbered plan, DAG and
+  tasks. Resume Astra to review that separate proposal against the fixed tests,
+  then return findings to Fable and discuss revisions in the same sessions until
+  the breakdown review is complete. Keep this evolving plan in ignored `.dev/`.
+  Assign implementation nodes only after this second discussion concludes.
+  Changing the frozen tests still requires human approval.
+- **Review and replanning:** resume the same mentors with the fixed acceptance
+  test IDs, current plan, actual diff and base/head, observed results, and open
+  failures. Ask how to pass the tests. Findings must identify the failed test or
+  concrete planning gap and its evidence; request an explicit verdict. Assign
+  implementation fixes to workers without changing the baseline.
+- **Documentation-only changes:** edit directly, then ask both existing mentors
+  to review the requested changes and consistency, concurrently when available.
+  Initialize a mentor only if this effort has no accepted session for that model.
+  Reuse those same sessions to review fixes; no formal plan or end-to-end agent is needed.
 
-Start both for complex replanning, or one independent worker for review. Give each
-new review its own run directory; reuse that review's session for follow-ups. The
+Initialize each mentor once. Use Fable for planning and Astra for review when
+available; if either is unavailable, record why and use the other for both roles.
+For later rounds and the transition between the two discussion stages, resume
+the recorded IDs rather than creating new sessions. Apply the availability
+fallback to either stage without waiting for an unavailable model. The
 standalone Claude commands in this section are for Codex or a human shell. From a
-Claude Code orchestrator session, enter Plan mode and delegate its side of the
-discussion to a fresh Fable worker at extra-high effort instead of starting a nested Claude
-process.
+Claude Code orchestrator session, use and resume a persistent Fable mentor at
+extra-high effort instead of starting a nested Claude process.
+Every mentor brief requests planning or review only, without implementation.
+The examples below are launch/resume templates for each mentor. Supply the brief
+for the current stage and launch in the order described above; they do not combine
+the two discussions or start task breakdown while tests are unresolved.
+Documentation-only reviews may run concurrently after the edits. When only one
+mentor is available, run and validate only that mentor's commands.
+Each background wrapper writes a
+numbered `.exit` file after its CLI finishes, preserving the actual exit status
+even when the launching shell is no longer available. Use new numbered files for
+each turn so an old completion marker cannot be mistaken for the current result.
 
 ```bash
-codex exec --sandbox read-only --model gpt-6-astra \
-  -c 'model_reasoning_effort="medium"' --json - \
-  < "$dev_run_dir/brief.md" > "$dev_run_dir/codex-1.jsonl"
+(
+  mentor_exit=0
+  codex exec --sandbox read-only --model gpt-6-astra \
+    -c 'model_reasoning_effort="xhigh"' --json - \
+    < "$dev_run_dir/brief.md" > "$dev_run_dir/codex-1.jsonl" || mentor_exit=$?
+  printf '%s\n' "$mentor_exit" > "$dev_run_dir/codex-1.exit"
+) 2> "$dev_run_dir/codex-1.stderr" &
+printf '%s\n' "$!" > "$dev_run_dir/codex.pid"
 
-claude -p --model fable --effort xhigh --permission-mode plan \
-  --output-format stream-json --verbose \
-  < "$dev_run_dir/brief.md" > "$dev_run_dir/claude-1.jsonl"
+(
+  mentor_exit=0
+  claude -p --model fable --effort xhigh --permission-mode plan \
+    --output-format stream-json --verbose \
+    < "$dev_run_dir/brief.md" > "$dev_run_dir/claude-1.jsonl" || mentor_exit=$?
+  printf '%s\n' "$mentor_exit" > "$dev_run_dir/claude-1.exit"
+) 2> "$dev_run_dir/claude-1.stderr" &
+printf '%s\n' "$!" > "$dev_run_dir/claude.pid"
 ```
 
 Claude uses native Plan mode. `codex exec` has no Plan-mode flag: its fallback is
 the read-only sandbox plus the planning-only brief. Implementation is assigned to
 workers in the integration worktree after the plan and DAG are current.
 
-Save the returned IDs, including after a failed run:
+Before extracting IDs, require the completion marker for every job started.
+If a marker is absent or empty, the job has not reported completion: keep waiting
+or investigate its status; do not run extraction or resume commands. These checks
+may be repeated from any shell with `dev_run_dir` set. Do not infer successful
+completion from a PID, background-launch status, or an absent process alone.
+
+```bash
+test -s "$dev_run_dir/codex-1.exit" || { echo "Codex has not reported completion" >&2; exit 1; }
+test -s "$dev_run_dir/claude-1.exit" || { echo "Claude has not reported completion" >&2; exit 1; }
+cat "$dev_run_dir/codex-1.exit" "$dev_run_dir/claude-1.exit"
+```
+
+Save the returned IDs, including after a failed run when one was emitted, then
+validate that each ID is nonempty before accepting or resuming that mentor:
 
 ```bash
 jq -r 'select(.type == "thread.started") | .thread_id' \
   "$dev_run_dir/codex-1.jsonl" > "$dev_run_dir/codex.id"
 jq -r 'select(.type == "system" and .subtype == "init") | .session_id' \
   "$dev_run_dir/claude-1.jsonl" > "$dev_run_dir/claude.id"
+test -s "$dev_run_dir/codex.id" || { echo "Codex returned no session ID" >&2; exit 1; }
+test -s "$dev_run_dir/claude.id" || { echo "Claude returned no session ID" >&2; exit 1; }
 ```
 
 Check process exit status, errors, actual response model, and final result before
@@ -139,21 +193,34 @@ continuing. An ID alone is not success, and neither is a correct command line: t
 session's actual first message is checked as described in
 [Prompt channel and stdin isolation](#prompt-channel-and-stdin-isolation). Diagnose
 missing IDs or model substitutions; do not silently replace the requested model.
-Resume only after that session finishes:
+Resume only after that session's current turn finishes. Keep the same full session
+ID and startup configuration; do not fork or add Claude model, effort, or permission
+overrides to a resume:
 
 ```bash
-codex exec --sandbox read-only --model gpt-6-astra \
-  -c 'model_reasoning_effort="medium"' --json \
-  resume "$(cat "$dev_run_dir/codex.id")" - \
-  < "$dev_run_dir/feedback.md" > "$dev_run_dir/codex-2.jsonl"
+(
+  mentor_exit=0
+  codex exec --sandbox read-only --model gpt-6-astra \
+    -c 'model_reasoning_effort="xhigh"' --json \
+    resume "$(cat "$dev_run_dir/codex.id")" - \
+    < "$dev_run_dir/feedback.md" > "$dev_run_dir/codex-2.jsonl" || mentor_exit=$?
+  printf '%s\n' "$mentor_exit" > "$dev_run_dir/codex-2.exit"
+) 2> "$dev_run_dir/codex-2.stderr" &
+printf '%s\n' "$!" > "$dev_run_dir/codex.pid"
 
-claude -p --resume "$(cat "$dev_run_dir/claude.id")" \
-  --model fable --effort xhigh --permission-mode plan \
-  --output-format stream-json --verbose \
-  < "$dev_run_dir/feedback.md" > "$dev_run_dir/claude-2.jsonl"
+(
+  mentor_exit=0
+  claude -p --resume "$(cat "$dev_run_dir/claude.id")" \
+    --output-format stream-json --verbose \
+    < "$dev_run_dir/feedback.md" > "$dev_run_dir/claude-2.jsonl" || mentor_exit=$?
+  printf '%s\n' "$mentor_exit" > "$dev_run_dir/claude-2.exit"
+) 2> "$dev_run_dir/claude-2.stderr" &
+printf '%s\n' "$!" > "$dev_run_dir/claude.pid"
 ```
 
-Inspect Claude's startup and response models in its saved stream:
+Apply the same completion checks to the numbered `.exit` files for each follow-up.
+Inspect each numbered stream's session ID, startup and response models; this
+example shows the initial Claude stream:
 
 ```bash
 jq -c 'if .type == "system" and .subtype == "init" then
@@ -177,8 +244,12 @@ jq -c 'select(.type == "turn_context") | .payload | {model, effort}' \
 
 Number subsequent prompts and outputs separately. Keep session persistence on;
 do not use `--last`, `--continue`, or fork a discussion to exchange feedback.
+A new output file or review round does not mean a new mentor session. If an
+established session cannot resume, retain its ID and use the other mentor as
+described in the [mentor policy](development.md#success-criteria-and-mentors).
 
-The same start/resume syntax supports these mode flags:
+Choose these mode flags at initialization. Mentors retain their planning/review
+configuration on resume; authorized test execution uses a separate worker:
 
 | Purpose | Codex | Claude Code |
 | --- | --- | --- |
@@ -248,6 +319,9 @@ the session ID and the observed model, in the session note; it holds counts and
 verdicts, not the prompt text. Any appended content, such as launcher source, shell
 text or an inherited conversation, invalidates the run: correct the launcher, then
 start another fresh session rather than resuming or reusing the contaminated one.
+An initial session whose task was contaminated is not an accepted mentor session;
+correct initialization before assigning that role. Do not replace an established
+mentor to clear a later bad prompt; report it and use the other mentor if needed.
 What the pull request records is the audit verdict and the launcher correction, not a
 new history document.
 
@@ -287,7 +361,8 @@ Judge a run by its exit code and final `is_error`, `terminal_reason`, and `resul
   out: the human logs in interactively on the host. `/login` is unavailable under
   `claude -p`.
 - Usage-limit or rate-limit messages, including `Request rejected (429)`: wait for
-  the stated reset or retry period. Do not escalate access or re-authenticate.
+  the stated reset or retry period before retrying that model. The other available
+  mentor may cover its role meanwhile. Do not escalate access or re-authenticate.
 
 Claude's `--permission-mode` governs Claude's own tools; it cannot lift the outer
 Codex sandbox. Do not work around this boundary by introducing
