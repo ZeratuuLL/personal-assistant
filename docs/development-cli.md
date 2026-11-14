@@ -101,9 +101,13 @@ Write `brief.md` in that directory before running a session:
   constraints. Ask it to propose only the acceptance tests, without feature/function
   design or task breakdown. Give that proposal to Astra to review coverage and
   unambiguous pass conditions, then return its findings to Fable. Discuss revisions
-  in the same sessions until the mentors confirm the tests. Record and freeze the
-  baseline in ignored `.dev/`, identified by its content digest. Do not start task
-  breakdown before this discussion is complete.
+  in the same sessions until the mentors confirm the tests. Present the tests,
+  their rationale, full pass/fail criteria, and exclusions to the human; resolve
+  feedback with the same mentors and obtain explicit human approval. Then record
+  and freeze the approved baseline in ignored `.dev/`, identified by its content
+  digest. Follow the human-review and re-presentation rules in
+  [success criteria](development.md#1-discuss-obtain-human-approval-and-freeze-the-success-tests).
+  Do not start task breakdown before this discussion is complete.
 - **Task-breakdown discussion:** resume Fable with the frozen tests. Ask it to
   derive the necessary features/functions and then the numbered plan, DAG and
   tasks. Resume Astra to review that separate proposal against the fixed tests,

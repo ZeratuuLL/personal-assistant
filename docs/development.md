@@ -58,9 +58,10 @@ rules or a demonstrated discovery failure; do not duplicate policy into them.
    For harder implementation work, the main agent is an orchestrator, task
    assigner, and quick integration gate rather than an implementer or its own
    final reviewer. Before implementation, complete the two sequential
-   [mentor discussions](#success-criteria-and-mentors): first settle and freeze
-   the success tests, then derive and review the task breakdown needed to pass
-   them. Keep the persistent plan described in
+   [mentor discussions](#success-criteria-and-mentors): first draft and review
+   the success tests with mentors, present them and their rationale to the human,
+   and freeze them only after the human approves; then derive and review the task
+   breakdown needed to pass them. Keep the persistent plan described in
    [Active work and evidence](#active-work-and-evidence).
    Express execution dependencies as an explicit directed acyclic graph (DAG)
    whose nodes identify dependencies, assigned worker, inputs, outputs, file scope,
@@ -129,11 +130,11 @@ rules or a demonstrated discovery failure; do not duplicate policy into them.
 Implementation work requiring a plan has two separate, sequential mentor
 discussions. Fable proposes and Astra reviews in each stage when both are
 available. Return review findings to Fable for revision and discussion in the
-same sessions. Complete each stage only after its findings are resolved and the
-mentors confirm its output; the availability fallback below applies to both
-stages.
+same sessions. Mentor confirmation is required at both stages, and explicit human
+approval is also required for the success tests before stage 1 is complete. The
+availability fallback below applies to both mentor roles.
 
-### 1. Discuss and freeze the success tests
+### 1. Discuss, obtain human approval, and freeze the success tests
 
 Fable first proposes only the tests that establish success, derived from the
 human's requested outcome and explicit constraints. Astra reviews their coverage
@@ -147,11 +148,23 @@ interpretation. A precise manual procedure or end-to-end scenario is acceptable
 when an automated test is not yet available. Resolve competing interpretations
 before implementation; words such as "robust" or "safe" alone are not tests.
 
-Conclude this discussion by freezing the agreed acceptance baseline and recording
-its exact text and review outcome in the persistent plan. Do not begin the task
-breakdown until this stage is complete. Adding, deleting, replacing, or changing
-a required test, its inputs, expected results, thresholds, or pass/fail meaning requires explicit
-human approval, including when an existing test appears wrong or infeasible.
+After mentor review, present the proposed tests to the human before freezing them.
+Explain in plain language what each test proves, why it is needed for the requested
+outcome, and what is deliberately outside the baseline. Link or include the full
+pass/fail criteria so the human can review the actual requirements, not only a
+summary. Invite corrections and resolve them with the same mentors. Do not infer
+approval from silence, from the human's approval of the broad project, or from a
+mentor verdict. The human approves the exact text to be frozen. If a test's inputs,
+expected results, thresholds, or pass/fail meaning change after presentation,
+present the revised text again before freezing.
+
+Only after explicit human approval, freeze the agreed acceptance baseline and
+record its exact text, human approval, and mentor review outcome in the persistent
+plan, tying the approval to the baseline's content digest. Do not begin the task
+breakdown or implementation until this stage is complete. Adding, deleting,
+replacing, or changing a required test, its inputs,
+expected results, thresholds, or pass/fail meaning requires explicit human
+approval, including when an existing test appears wrong or infeasible.
 Present the proposed change and its reason; keep the baseline unchanged until
 approval arrives. Mentor agreement and passing implementation tests do not
 authorize a change. Additional implementation tests may help diagnose and verify
@@ -184,7 +197,8 @@ Implementation workers and fresh task-only consumers remain separate roles.
 
 If either model is unavailable, record the observed reason and let the other
 mentor perform both planning and review; do not wait for two-model alignment or
-claim a review by the unavailable model. Resume an established mentor's same
+claim a review by the unavailable model. This fallback does not replace the
+human's approval of the success tests. Resume an established mentor's same
 session when it returns. If that session cannot be resumed, use the other mentor
 rather than replacing its session. If neither can continue, report the blockage
 and retain the sessions and current work for resumption or human direction.
@@ -308,7 +322,8 @@ abandoned and no longer needed for diagnosis, delete these records together with
 its worktree and branch; do not archive them.
 
 Start with the overall objective, scope and non-goals. First complete the mentors'
-success-test discussion and freeze its acceptance baseline. Then complete their
+success-test discussion, obtain human approval, and freeze its acceptance baseline.
+Then complete their
 separate task-breakdown discussion: derive the required features and functions
 from those fixed tests and organize the implementation work into first-level
 sections and the DAG. Do not combine these into one proposal and review.
