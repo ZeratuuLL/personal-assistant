@@ -1,0 +1,74 @@
+{
+  "about": [
+    "Curated `codex exec --json` output for the stand-in codex in packages/agent/tests/test_codex_local.py.",
+    "Source: runs of codex-cli 0.153.4 on macOS with a ChatGPT login, captured 2026-11-13.",
+    "`lines` are the events of one ordinary turn, `stderr` is what Codex writes there on every run, and each entry of `runs` is one whole captured run.",
+    "Changed from the captures: thread ids are the <thread> placeholder; ray ids, request ids, the home folder and the MCP host are synthetic; `agent_message` in `lines` takes its text and item number from the stand-in; repeated reconnect lines, unrelated tool items and all but the first paragraph of the last message of `command-failed` are left out."
+  ],
+  "lines": {
+    "thread_started": {"type": "thread.started", "thread_id": "<thread>"},
+    "turn_started": {"type": "turn.started"},
+    "agent_message": {"type": "item.completed", "item": {"id": "item_<n>", "type": "agent_message", "text": "<text>"}},
+    "turn_completed": {"type": "turn.completed", "usage": {"input_tokens": 15469, "cached_input_tokens": 0, "cache_write_input_tokens": 0, "output_tokens": 5, "reasoning_output_tokens": 0}}
+  },
+  "stderr": "2026-11-14T02:27:49.853549Z  WARN codex_skills::interface: ignoring interface.icon_small: icon path with '..' must resolve under plugin assets/\n2026-11-14T02:27:50.941555Z ERROR rmcp::transport::worker: worker quit with fatal: Transport channel closed, when AuthRequired(AuthRequiredError { www_authenticate_header: \"Bearer realm=\\\"OAuth\\\", resource_metadata=\\\"https://mcp.example.com/.well-known/oauth-protected-resource/mcp\\\", scope=\\\"default\\\"\" })\n",
+  "runs": {
+    "not-logged-in": {
+      "stdout": [
+        {"type": "thread.started", "thread_id": "<thread>"},
+        {"type": "turn.started"},
+        {"type": "error", "message": "Reconnecting... 2/5 (unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: wss://api.openai.com/v1/responses, cf-ray: 0000000000000000-SEA)"},
+        {"type": "item.completed", "item": {"id": "item_0", "type": "error", "message": "Falling back from WebSockets to HTTPS transport. unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: wss://api.openai.com/v1/responses, cf-ray: 0000000000000000-SEA"}},
+        {"type": "error", "message": "Reconnecting... 1/5 (unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: https://api.openai.com/v1/responses, cf-ray: 0000000000000000-SEA, request id: req_00000000000000000000000000000000)"},
+        {"type": "error", "message": "unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: https://api.openai.com/v1/responses, cf-ray: 0000000000000000-SEA, request id: req_00000000000000000000000000000000"},
+        {"type": "turn.failed", "error": {"message": "unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: https://api.openai.com/v1/responses, cf-ray: 0000000000000000-SEA, request id: req_00000000000000000000000000000000"}}
+      ],
+      "exit": 1
+    },
+    "model-not-found": {
+      "stdout": [
+        {"type": "thread.started", "thread_id": "<thread>"},
+        {"type": "item.completed", "item": {"id": "item_0", "type": "error", "message": "Model metadata for `gpt-0-nonexistent` not found. Defaulting to fallback metadata; this can degrade performance and cause issues."}},
+        {"type": "turn.started"},
+        {"type": "error", "message": "{\"type\":\"error\",\"status\":400,\"error\":{\"type\":\"invalid_request_error\",\"message\":\"The 'gpt-0-nonexistent' model is not supported when using Codex with a ChatGPT account.\",\"code\":\"model_not_found\"}}"},
+        {"type": "turn.failed", "error": {"message": "{\"type\":\"error\",\"status\":400,\"error\":{\"type\":\"invalid_request_error\",\"message\":\"The 'gpt-0-nonexistent' model is not supported when using Codex with a ChatGPT account.\",\"code\":\"model_not_found\"}}"}}
+      ],
+      "exit": 1
+    },
+    "effort-invalid-value": {
+      "stdout": [
+        {"type": "thread.started", "thread_id": "<thread>"},
+        {"type": "turn.started"},
+        {"type": "error", "message": "{\"type\":\"error\",\"error\":{\"message\":\"Invalid response.create payload: Invalid value: 'bogus'. Supported values are: 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', and 'max'.\",\"type\":\"invalid_request_error\",\"param\":null,\"code\":null},\"status\":400}"},
+        {"type": "turn.failed", "error": {"message": "{\"type\":\"error\",\"error\":{\"message\":\"Invalid response.create payload: Invalid value: 'bogus'. Supported values are: 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', and 'max'.\",\"type\":\"invalid_request_error\",\"param\":null,\"code\":null},\"status\":400}"}}
+      ],
+      "exit": 1
+    },
+    "effort-unsupported": {
+      "stdout": [
+        {"type": "thread.started", "thread_id": "<thread>"},
+        {"type": "turn.started"},
+        {"type": "error", "message": "{\"type\":\"error\",\"error\":{\"message\":\"Unsupported value: 'minimal' is not supported with the 'gpt-5.6-sol' model. Supported values are: 'none', 'low', 'medium', 'high', 'xhigh', and 'max'.\",\"type\":\"invalid_request_error\",\"param\":\"reasoning.effort\",\"code\":\"unsupported_value\"},\"status\":400}"},
+        {"type": "turn.failed", "error": {"message": "{\"type\":\"error\",\"error\":{\"message\":\"Unsupported value: 'minimal' is not supported with the 'gpt-5.6-sol' model. Supported values are: 'none', 'low', 'medium', 'high', 'xhigh', and 'max'.\",\"type\":\"invalid_request_error\",\"param\":\"reasoning.effort\",\"code\":\"unsupported_value\"},\"status\":400}"}}
+      ],
+      "exit": 1
+    },
+    "command-failed": {
+      "stdout": [
+        {"type": "thread.started", "thread_id": "<thread>"},
+        {"type": "turn.started"},
+        {"type": "item.completed", "item": {"id": "item_0", "type": "agent_message", "text": "I’m using the weather skill to pull Seattle’s local hourly forecast for tomorrow."}},
+        {"type": "item.started", "item": {"id": "item_2", "type": "command_execution", "command": "/bin/bash -lc \"bin/weather search 'Seattle' --country US\"", "aggregated_output": "", "exit_code": null, "status": "in_progress"}},
+        {"type": "item.completed", "item": {"id": "item_2", "type": "command_execution", "command": "/bin/bash -lc \"bin/weather search 'Seattle' --country US\"", "aggregated_output": "error: Failed to initialize cache at `/Users/example/.cache/uv`\n  Caused by: failed to open file `/Users/example/.cache/uv/sdists-v9/.git`: Operation not permitted (os error 1)\n", "exit_code": 2, "status": "failed"}},
+        {"type": "item.completed", "item": {"id": "item_9", "type": "agent_message", "text": "Seattle tomorrow, Sat Nov 14 (PST): **50–56°F**, mostly cloudy, with rain developing late afternoon; **93% by 10 PM**. Wind 7–10 mph."}},
+        {"type": "turn.completed", "usage": {"input_tokens": 216441, "cached_input_tokens": 187264, "cache_write_input_tokens": 0, "output_tokens": 1493, "reasoning_output_tokens": 672}}
+      ],
+      "exit": 0
+    },
+    "lost-session": {
+      "stdout": [],
+      "stderr": "Error: thread/resume: thread/resume failed: no rollout found for thread id <thread> (code -32600)\n",
+      "exit": 1
+    }
+  }
+}
