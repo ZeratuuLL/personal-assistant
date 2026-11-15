@@ -33,6 +33,7 @@ from .server import DEFAULT_PORT, HOST
 
 AGENT = Path(__file__).resolve().parents[2] / "bin" / "agent"
 PROMPT = "you> "
+WORKING = "Agent is working..."
 FINALS = {"turn_completed": "completed", "turn_failed": "failed", "turn_cancelled": "cancelled"}
 CONNECT_SECONDS = 5.0
 
@@ -122,6 +123,7 @@ def _turn(client: httpx.Client, conversation_id: str, text: str) -> bool:
 
     Returns False when Ctrl-C ended the wait for the outcome.
     """
+    print(WORKING, flush=True)
     with client.stream("POST", f"/v1/conversations/{conversation_id}/turns", json={"text": text}) as response:
         if response.status_code != 200:
             response.read()

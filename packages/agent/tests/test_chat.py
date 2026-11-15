@@ -25,6 +25,7 @@ from kit import REPO, WAIT_SECONDS, Server, Workspace, asked, free_port, pid_ali
 
 NEW_HEADER = "New chat started.\n"
 RESUMED_HEADER = "Chat resumed.\n"
+WORKING = "Agent is working...\n"
 NO_OUTCOME = "\n[no outcome: the server ended the stream before the turn finished]\nyou> "
 NO_SERVER = "No agent server is listening on http://127.0.0.1:{port}.\nStart one with: "
 
@@ -170,11 +171,12 @@ class ConversationTests(ChatCase):
         # One line is one message; the input prompt returns after the reply.
         first.type("say:hel say:lo final")
         self.assertEqual(first.expect("you> "),
-                         "say:hel say:lo final\nhello\nyou> ")
+                         "say:hel say:lo final\n" + WORKING + "hello\nyou> ")
 
         # Reply text is displayed as it arrives: the first piece is up while the runtime is still working.
         first.type("say:early hold:mid say:late final")
         first.expect("final\n")
+        first.expect(WORKING)
         first.expect("early")
         self.ws.hold_pid("mid")
         self.assertNotIn("[turn 2", first.shown)
@@ -183,7 +185,8 @@ class ConversationTests(ChatCase):
 
         # A failed turn: its text was displayed as it came, then the reason, and the agent is still next.
         first.type("say:part stderr:boom exit:2")
-        self.assertEqual(first.expect("you> "), "say:part stderr:boom exit:2\npart\n[turn 3: runtime failed]\n"
+        self.assertEqual(first.expect("you> "), "say:part stderr:boom exit:2\n" + WORKING +
+                                                "part\n[turn 3: runtime failed]\n"
                                                 "you> ")
 
         first.key(b"\x04")  # Ctrl-D
@@ -221,7 +224,8 @@ class ConversationTests(ChatCase):
 
         # The server refuses a message for a busy conversation; the chat says so and goes on.
         second.type("say:no final")
-        self.assertEqual(second.expect("you> "), "say:no final\n[not sent: This conversation already has a turn"
+        self.assertEqual(second.expect("you> "), "say:no final\n" + WORKING +
+                                                 "[not sent: This conversation already has a turn"
                                                  " in progress. (turn_in_progress)]\nyou> ")
         self.ws.release("busy")
         wait_until(lambda: server.read(conversation)["next_actor"] == "user", "the open turn")
@@ -229,7 +233,7 @@ class ConversationTests(ChatCase):
         # The resumed chat continues the same runtime session: six turns came before this one.
         second.type("count say:again final")
         self.assertEqual(second.expect("you> "),
-                         "count say:again final\nturns=6again\nyou> ")
+                         "count say:again final\n" + WORKING + "turns=6again\nyou> ")
         self.leave(second)
 
         final = server.read(conversation)["messages"]
@@ -257,7 +261,8 @@ class ConversationTests(ChatCase):
         self.assertEqual(len(self.ws.invocations()), 2)  # reopening sent nothing
         # A new message continues the same runtime session; left unanswered, it leaves the agent next.
         second.type("count say:part exit:2")
-        self.assertEqual(second.expect("you> "), "count say:part exit:2\nturns=2part\n[turn 3: runtime failed]\n"
+        self.assertEqual(second.expect("you> "), "count say:part exit:2\n" + WORKING +
+                                                 "turns=2part\n[turn 3: runtime failed]\n"
                                                  "you> ")
         self.leave(second)
         self.assertEqual(self.ws.records(conversation)[-1]["next_actor"], "agent")
@@ -269,7 +274,7 @@ class ConversationTests(ChatCase):
         time.sleep(0.3)
         self.assertEqual(len(self.ws.invocations()), 3)  # the unanswered message was not sent again
         third.type("count say:three final")
-        self.assertEqual(third.expect("you> "), "count say:three final\nturns=3three\n"
+        self.assertEqual(third.expect("you> "), "count say:three final\n" + WORKING + "turns=3three\n"
                                                 "you> ")
         self.leave(third)
         self.assertEqual(self.ws.records(conversation)[-1]["next_actor"], "user")
@@ -361,7 +366,7 @@ class FailureTests(ChatCase):
                 terminal, conversation = self.new_chat(server, runtime)
                 terminal.type(message)
                 self.assertEqual(terminal.expect("you> "),
-                                 f"{message}\n{displayed}[turn 1: {reason}]\nyou> ")
+                                 f"{message}\n{WORKING}{displayed}[turn 1: {reason}]\nyou> ")
                 self.leave(terminal)
                 # Saved: the message and its outcome, and no reply, whatever was displayed before the failure.
                 read = server.read(conversation)
@@ -408,7 +413,7 @@ class FailureTests(ChatCase):
         self.assertEqual(len(self.ws.invocations()), 1)  # neither the restart nor the reopening sent it again
 
         reopened.type("count say:next final")
-        self.assertEqual(reopened.expect("you> "), "count say:next final\nturns=1next\n"
+        self.assertEqual(reopened.expect("you> "), "count say:next final\n" + WORKING + "turns=1next\n"
                                                    "you> ")
         self.leave(reopened)
         self.assertEqual(len(self.ws.invocations()), 2)
@@ -435,7 +440,8 @@ class FailureTests(ChatCase):
         self.assertEqual(len(self.ws.invocations()), 2)  # neither the restart nor the reopening launched anything
         for turn in (3, 4):  # the first failure does not turn the next message into a fresh session either
             second.type("say:fabricated final")
-            self.assertEqual(second.expect("you> "), f"say:fabricated final\n[turn {turn}: runtime session unavailable]"
+            self.assertEqual(second.expect("you> "), f"say:fabricated final\n{WORKING}"
+                                                     f"[turn {turn}: runtime session unavailable]"
                                                      "\nyou> ")
             self.assertEqual(self.ws.invocations()[-1]["argv"][-2:], ["--resume", session.stem])
         self.leave(second)
