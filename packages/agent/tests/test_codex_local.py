@@ -30,7 +30,7 @@ import uuid
 from pathlib import Path
 from unittest.mock import patch
 
-from kit import REPO, Server, Workspace, pid_alive, wait_until
+from kit import REASONS, REPO, Server, Workspace, asked, pid_alive, replied, saved_turn, wait_until
 
 STAND_IN = "--stand-in-codex"
 PROFILE = json.loads((Path(__file__).parent / "profiles" / "codex.json").read_text(encoding="utf-8"))
@@ -207,14 +207,17 @@ class SessionTests(CodexCase):
         for _ in range(2):  # the first failure does not turn the next send into a fresh session either
             lost = server.turn(conversation, "say:fabricated final")
             self.assertEqual(lost.names(), ["turn_started", "turn_failed"])
-            self.assertEqual(lost.events[-1][1]["error_code"], "session_unavailable")
+            failure = lost.events[-1][1]
+            self.assertEqual((failure["error_code"], failure["reason"], failure["next_actor"]),
+                             ("session_unavailable", "runtime session unavailable", "agent"))
             self.assertEqual(self.ws.invocations()[-1]["argv"], launch_line("model-x", "high", thread))
         self.assertEqual(self.threads(), [])
         self.assertEqual(self.native(conversation), {"thread_id": thread})
-        reply = server.read(conversation)["messages"][-1]
-        self.assertEqual((reply["text"], reply["status"], reply["partial"], reply["error_code"]),
-                         ("", "failed", True, "session_unavailable"))
-        self.assertEqual(server.read(conversation)["messages"][:4], read_before["messages"])
+        read = server.read(conversation)  # the earlier messages, then two unanswered ones and no reply
+        self.assertEqual(read["messages"], [*read_before["messages"],
+                                            asked(3, "say:fabricated final", "failed", "session_unavailable"),
+                                            asked(4, "say:fabricated final", "failed", "session_unavailable")])
+        self.assertEqual(read["next_actor"], "agent")
 
         self.codex.unlink()  # and now the CLI itself
         launched = len(self.ws.invocations())
@@ -229,7 +232,7 @@ class OutcomeTests(CodexCase):
         server = self.serve()
         progress = [event["item"]["text"] for event in PROFILE["runs"]["command-failed"]["stdout"]
                     if event.get("item", {}).get("type") == "agent_message"]
-        cases = [  # prompt, final event, error code, reply text
+        cases = [  # prompt, final event, error code, text delivered
             ("say:ok final", "turn_completed", None, said("ok")),
             ("replay:command-failed", "turn_completed", None, said(*progress)),  # a failed command ends nothing
             ("replay:not-logged-in", "turn_failed", "runtime_not_logged_in", ""),  # nor do its reconnect errors
@@ -248,10 +251,16 @@ class OutcomeTests(CodexCase):
                 self.assertEqual([name for name in stream.names() if name in FINALS], [final])
                 self.assertEqual((stream.names()[-1], stream.events[-1][1].get("error_code")), (final, code))
                 self.assertEqual(stream.text(), text)
-                reply = server.read(conversation)["messages"][-1]
-                completed = final == "turn_completed"
-                self.assertEqual((reply["text"], reply["status"], reply["partial"], reply.get("error_code")),
-                                 (text, "completed" if completed else "failed", not completed, code))
+                read = server.read(conversation)
+                if final == "turn_completed":
+                    self.assertEqual((read["messages"], read["next_actor"]),
+                                     ([asked(1, prompt), replied(1, text)], "user"))
+                    self.assertEqual(self.ws.turn_log(conversation, 1), saved_turn(prompt, reply=text))
+                else:  # whatever was delivered before the failure is not saved as a reply
+                    self.assertEqual(stream.events[-1][1]["reason"], REASONS[code])
+                    self.assertEqual((read["messages"], read["next_actor"]),
+                                     ([asked(1, prompt, "failed", code)], "agent"))
+                    self.assertEqual(self.ws.turn_log(conversation, 1), saved_turn(prompt, "failed", code))
                 self.assertEqual(len(self.launches(conversation)), 1)
         self.assertEqual(len(self.ws.invocations()), len(cases))  # one launch per request, none retried
 
@@ -276,8 +285,10 @@ class LifecycleTests(CodexCase):
         held.wait_for("text")
         pid = self.ws.hold_pid("c")
         self.assertEqual(server.post(f"/v1/conversations/{c}/cancel").status_code, 200)
-        saved = server.read(c)["messages"][-1]
-        self.assertEqual((saved["text"], saved["status"], saved["partial"]), (said("c1"), "cancelled", True))
+        self.assertEqual(held.text(), said("c1"))  # delivered before the cancel, and not saved as a reply
+        saved = server.read(c)
+        self.assertEqual((saved["messages"], saved["next_actor"]),
+                         ([asked(1, "say:c1 hold:c say:c2 final", "cancelled")], "agent"))
         wait_until(lambda: not pid_alive(pid), "the cancelled stand-in to be gone")
         self.assertEqual(held.finish().names(), ["turn_started", "text", "turn_cancelled"])
 

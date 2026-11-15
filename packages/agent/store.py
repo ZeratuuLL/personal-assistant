@@ -5,6 +5,11 @@ folder): ``server.lock``, ``conversations/<id>/meta.json`` and
 ``conversations/<id>/turns.jsonl``. Directories are 0700 and files 0600. Each turn
 record is one JSON line written in a single append. A runtime's own session data
 lives wherever that runtime keeps it and is never touched here.
+
+A turn's records, in order: ``user`` (``text``, ``next_actor``), ``launch`` when a
+runtime was started, and ``end`` (``status``, ``next_actor``, the ``error_code`` and
+``reason`` of a turn that did not complete, the ``reply`` of one that did). Reply
+text is saved nowhere else, so a turn without a completed ``end`` has no reply.
 """
 import json
 import os
@@ -120,24 +125,24 @@ def open_turn(records: list[dict]) -> dict | None:
     return {"turn": turn, "child": child}
 
 
+def next_actor(records: list[dict]) -> str:
+    """Who owns the next turn, as last saved; a new conversation starts with the user."""
+    return next((record["next_actor"] for record in reversed(records) if "next_actor" in record), "user")
+
+
 def messages(records: list[dict]) -> list[dict]:
-    """Ordered user and assistant messages; a turn still in progress reads as ``running``."""
-    turns: dict[int, dict] = {}
-    for record in records:
-        turn = turns.setdefault(record["turn"], {"user": "", "text": [], "end": None})
-        if record["type"] == "user":
-            turn["user"] = record["text"]
-        elif record["type"] == "text":
-            turn["text"].append(record["text"])
-        elif record["type"] == "end":
-            turn["end"] = record
+    """Ordered user and assistant messages.
+
+    A user message carries its turn's ``status`` (``running`` until the turn ends)
+    and, when the turn did not complete, its saved ``error_code`` and ``reason``.
+    An assistant message exists only for a completed turn.
+    """
     result = []
-    for number in sorted(turns):
-        turn, end = turns[number], turns[number]["end"]
-        result.append({"turn": number, "role": "user", "text": turn["user"], "status": None, "partial": False})
-        reply = {"turn": number, "role": "assistant", "text": "".join(turn["text"]),
-                 "status": end["status"] if end else "running", "partial": end["partial"] if end else True}
-        if end and end.get("error_code"):
-            reply["error_code"] = end["error_code"]
-        result.append(reply)
+    for record in records:
+        if record["type"] == "user":
+            result.append({"turn": record["turn"], "role": "user", "text": record["text"], "status": "running"})
+        elif record["type"] == "end":  # ends the turn of the last user message
+            result[-1].update({key: record[key] for key in ("status", "error_code", "reason") if key in record})
+            if record["status"] == "completed":
+                result.append({"turn": record["turn"], "role": "assistant", "text": record["reply"]})
     return result

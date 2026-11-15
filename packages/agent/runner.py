@@ -1,10 +1,18 @@
 """Turn driver: one turn at a time per conversation, with one final outcome each.
 
-A user request launches its runtime exactly once; nothing here retries. The
-outcome follows fixed rules (``_outcome``): only one ``Final(ok=True)`` together
-with exit code 0 completes a turn, and reply text never implies success. Text is
-saved before it is delivered. A conversation's lock is held from the turn's first
-record to its ``end`` record.
+A user request launches its runtime exactly once; nothing here retries or resends.
+The outcome follows fixed rules (``_outcome``): only one ``Final(ok=True)`` together
+with exit code 0 completes a turn, and reply text never implies success. A
+conversation's lock is held from the turn's first record to its ``end`` record.
+
+Reply text is delivered as it arrives but kept in memory until the turn ends. Only
+a completed turn saves it, as ``reply`` in its ``end`` record, so the reply and its
+outcome are one append. A failed, cancelled or interrupted turn, and a server that
+dies mid-reply, leave the user message and no reply text.
+
+Each ``user`` and ``end`` record names who owns the next turn (``next_actor``): a
+user message hands it to the agent, and only a completed turn hands it back to the
+user. A turn that did not complete also saves the reason shown for it (``REASONS``).
 
 ``recover`` runs once at startup, before the listener opens: every turn left open
 by an earlier server is closed as interrupted and never relaunched, and its
@@ -23,13 +31,16 @@ from .store import Store, open_turn
 
 STDERR_KEPT_CHARS = 65536
 
-MESSAGES = {
-    "runtime_not_installed": "The runtime's command was not found on PATH; nothing was launched.",
-    "runtime_not_logged_in": "The runtime reports that it is not logged in.",
-    "model_or_effort_rejected": "The runtime rejected the model or effort.",
-    "effort_unsupported": "The runtime does not support this effort for the model.",
-    "session_unavailable": "The runtime's saved session for this conversation is unavailable.",
-    "runtime_failed": "The runtime ended without completing the turn.",
+# The reason shown for a turn that did not complete: by error code for a failed turn, by status
+# for an interrupted one. It is saved in the ``end`` record and sent with the final event.
+REASONS = {
+    "runtime_not_installed": "runtime not installed",
+    "runtime_not_logged_in": "login required",
+    "model_or_effort_rejected": "model or effort rejected",
+    "effort_unsupported": "model or effort rejected",
+    "runtime_failed": "runtime failed",
+    "session_unavailable": "runtime session unavailable",
+    "interrupted": "turn interrupted",
 }
 
 
@@ -42,9 +53,10 @@ class _Turn:
         self.conversation_id = conversation_id
         self.number = number
         self.events: queue.Queue = queue.Queue()
-        self.guard = threading.Lock()   # orders stop requests against text saving and the spawn
+        self.guard = threading.Lock()   # orders stop requests against the spawn
         self.stop: str | None = None    # "cancelled" or "interrupted" once requested
         self.proc = None
+        self.reply: list[str] = []      # text delivered so far; saved only if the turn completes
         self.done = threading.Event()
 
 
@@ -62,6 +74,20 @@ def _outcome(stop, finals, exit_code, exit_error) -> tuple[str, str | None]:
         if not final.ok and final.error_code:
             return "failed", _classified(final.error_code)
     return "failed", _classified(exit_error())
+
+
+def _ending(status: str, error_code: str | None = None, reply: str = "") -> dict:
+    """Fields of a turn's ``end`` record; only a completed turn keeps a reply and returns the turn to the user."""
+    fields = {"status": status}
+    if error_code:
+        fields["error_code"] = error_code
+    reason = REASONS[error_code] if error_code else REASONS.get(status)
+    if reason:
+        fields["reason"] = reason
+    if status == "completed":
+        fields["reply"] = reply
+    fields["next_actor"] = "user" if status == "completed" else "agent"
+    return fields
 
 
 class Turns:
@@ -82,7 +108,7 @@ class Turns:
         try:
             saved = self.store.records(conversation_id)
             turn = _Turn(conversation_id, saved[-1]["turn"] + 1 if saved else 1)
-            user = self.store.append(conversation_id, turn.number, "user", text=text)
+            user = self.store.append(conversation_id, turn.number, "user", text=text, next_actor="agent")
             with self._guard:
                 self._running[conversation_id] = turn
         except BaseException:
@@ -125,15 +151,11 @@ class Turns:
             if turn.proc is not None:
                 procs.terminate(turn.proc)
             status, error_code = turn.stop or "failed", None if turn.stop else "runtime_failed"
-        fields = {"status": status, "partial": status != "completed"}
-        if error_code:
-            fields["error_code"] = error_code
-        end = self.store.append(turn.conversation_id, turn.number, "end", **fields)
-        event = {"seq": end["seq"], "turn": turn.number}
-        if status == "failed":
-            event.update(error_code=error_code, message=MESSAGES[error_code])
+        end = self.store.append(turn.conversation_id, turn.number, "end",
+                                **_ending(status, error_code, "".join(turn.reply)))
         if status != "interrupted":  # a stopping server sends no final event
-            turn.events.put((f"turn_{status}", event))
+            turn.events.put((f"turn_{status}", {key: end[key] for key in (
+                "seq", "turn", "next_actor", "error_code", "reason") if key in end}))
         turn.events.put(None)
         with self._guard:
             del self._running[turn.conversation_id]
@@ -172,12 +194,9 @@ class Turns:
                 elif isinstance(item, Native):
                     native.update(item.data)
                     self.store.set_native(turn.conversation_id, native)
-                elif isinstance(item, Text):
-                    with turn.guard:  # nothing is saved once a stop was requested
-                        if turn.stop:
-                            continue
-                        saved = self.store.append(turn.conversation_id, turn.number, "text", text=item.text)
-                    turn.events.put(("text", {"seq": saved["seq"], "turn": turn.number, "text": item.text}))
+                elif isinstance(item, Text) and not turn.stop:
+                    turn.reply.append(item.text)
+                    turn.events.put(("text", {"turn": turn.number, "text": item.text}))
         exit_code = proc.wait()
         for thread in threads:
             thread.join()
@@ -209,4 +228,4 @@ def recover(store: Store) -> None:
         if pending is None:
             continue
         procs.terminate_owned(pending["child"])
-        store.append(meta["id"], pending["turn"], "end", status="interrupted", partial=True)
+        store.append(meta["id"], pending["turn"], "end", **_ending("interrupted"))

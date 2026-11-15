@@ -17,7 +17,7 @@ from unittest.mock import patch
 
 import httpx
 
-from kit import REPO, Server, Workspace, pid_alive, wait_until
+from kit import REPO, Server, Workspace, asked, pid_alive, replied, saved_turn, wait_until
 
 from packages.agent import procs, store
 
@@ -69,6 +69,7 @@ class CreationTests(CoreCase):
                 created.append(conversation)
                 read = server.read(conversation)
                 self.assertEqual((read["runtime"], read["model"], read["effort"]), (runtime, model, effort))
+                self.assertEqual((read["messages"], read["next_actor"]), ([], "user"))  # a new chat is the user's turn
                 stream = server.turn(conversation, "say:hi final")
                 self.assertEqual(stream.names(), ["turn_started", "text", "turn_completed"])
                 [launch] = self.launches(conversation)
@@ -120,9 +121,9 @@ class StorageTests(CoreCase):
 
         read_before = server.read(conversation)
         list_before = server.get("/v1/conversations").json()
-        self.assertEqual([(m["role"], m["text"], m["status"], m["partial"]) for m in read_before["messages"]], [
-            ("user", "say:alpha final", None, False), ("assistant", first.text(), "completed", False),
-            ("user", "count say:beta final", None, False), ("assistant", second.text(), "completed", False)])
+        self.assertEqual(read_before["messages"], [asked(1, "say:alpha final"), replied(1, first.text()),
+                                                   asked(2, "count say:beta final"), replied(2, second.text())])
+        self.assertEqual(read_before["next_actor"], "user")
         # conversations/, two conversation folders with two files each, and server.lock
         self.assertGreaterEqual(self.assert_owner_only(self.ws.home), 8)
 
@@ -135,7 +136,9 @@ class StorageTests(CoreCase):
         shutil.rmtree(self.ws.stub_dir / "sessions")
         lost = server.turn(conversation, "say:fabricated final")
         self.assertEqual(lost.names(), ["turn_started", "turn_failed"])
-        self.assertEqual(lost.events[-1][1]["error_code"], "session_unavailable")
+        failure = lost.events[-1][1]
+        self.assertEqual((failure["error_code"], failure["reason"], failure["next_actor"]),
+                         ("session_unavailable", "runtime session unavailable", "agent"))
         self.assertIn("--resume", self.ws.invocations()[-1]["argv"])
         self.assertEqual(list((self.ws.stub_dir / "sessions").glob("*")), [])
 
@@ -147,11 +150,19 @@ class StorageTests(CoreCase):
         self.assertEqual(server.read(conversation)["messages"][:4], read_before["messages"])
         gone = server.turn(conversation, "say:fabricated final")
         self.assertEqual(gone.names(), ["turn_started", "turn_failed"])
-        self.assertEqual(gone.events[-1][1]["error_code"], "runtime_not_installed")
+        failure = gone.events[-1][1]
+        self.assertEqual((failure["error_code"], failure["reason"], failure["next_actor"]),
+                         ("runtime_not_installed", "runtime not installed", "agent"))
         self.assertEqual(len(self.ws.invocations()), launched)
-        reply = server.read(conversation)["messages"][-1]
-        self.assertEqual((reply["text"], reply["status"], reply["partial"], reply["error_code"]),
-                         ("", "failed", True, "runtime_not_installed"))
+        # Both unanswered messages are saved with their reasons, and neither has a reply.
+        read = server.read(conversation)
+        self.assertEqual(read["messages"][4:], [asked(3, "say:fabricated final", "failed", "session_unavailable"),
+                                                asked(4, "say:fabricated final", "failed", "runtime_not_installed")])
+        self.assertEqual(read["next_actor"], "agent")
+        self.assertEqual(self.ws.turn_log(conversation, 3),
+                         saved_turn("say:fabricated final", "failed", "session_unavailable"))
+        self.assertEqual(self.ws.turn_log(conversation, 4),
+                         saved_turn("say:fabricated final", "failed", "runtime_not_installed", launched=False))
         self.assert_owner_only(self.ws.home)
 
     def test_storage_setting_selects_the_location(self):
@@ -190,15 +201,20 @@ class LifecycleTests(CoreCase):
         pids = self.ws.hold_pid("a"), self.ws.hold_pid("b")
         stream_a.wait_for("text"), stream_b.wait_for("text")
         self.assertTrue(all(map(pid_alive, pids)))  # both are waiting at the same time
-        self.assertEqual(server.read(a)["messages"][-1]["status"], "running")
+        # While a turn runs its text is delivered but not saved: the message is unanswered so far.
+        running = server.read(a)
+        self.assertEqual((running["messages"], running["next_actor"]),
+                         ([asked(1, "say:a1 hold:a say:a2 final", "running")], "agent"))
+        self.assertEqual(self.ws.turn_log(a, 1), [
+            {"type": "user", "text": "say:a1 hold:a say:a2 final", "next_actor": "agent"}, {"type": "launch"}])
         self.ws.release("a"), self.ws.release("b")
         for stream, text in ((stream_a.finish(), "a1a2"), (stream_b.finish(), "b1b2")):
             self.assertEqual(stream.names(), ["turn_started", "text", "text", "turn_completed"])
             self.assertEqual(stream.text(), text)
-            seqs = [data["seq"] for _, data in stream.events]
-            self.assertEqual(seqs, sorted(set(seqs)))
-        self.assertEqual(server.read(a)["messages"][-1]["text"], "a1a2")
-        self.assertEqual(server.read(b)["messages"][-1]["text"], "b1b2")
+            self.assertLess(stream.events[0][1]["seq"], stream.events[-1][1]["seq"])
+            self.assertEqual(stream.events[-1][1]["next_actor"], "user")
+        self.assertEqual(server.read(a)["messages"][-1], replied(1, "a1a2"))
+        self.assertEqual(server.read(b)["messages"][-1], replied(1, "b1b2"))
 
         held = server.stream(a, "say:c1 hold:c say:c2 final")
         held.wait_for("text")
@@ -210,13 +226,18 @@ class LifecycleTests(CoreCase):
         self.assertEqual(len(self.ws.invocations()), 3)
 
         self.assertEqual(server.post(f"/v1/conversations/{a}/cancel").status_code, 200)
-        saved = server.read(a)["messages"][-1]  # already final when the cancel request returns
-        self.assertEqual((saved["text"], saved["status"], saved["partial"]), ("c1", "cancelled", True))
+        saved = server.read(a)  # already final when the cancel request returns
+        # "c1" was delivered before the cancel; the saved turn keeps the message and no reply.
+        self.assertEqual(held.text(), "c1")
+        self.assertEqual((saved["messages"][2:], saved["next_actor"]),
+                         ([asked(2, "say:c1 hold:c say:c2 final", "cancelled")], "agent"))
+        self.assertEqual(self.ws.turn_log(a, 2), saved_turn("say:c1 hold:c say:c2 final", "cancelled"))
         wait_until(lambda: not pid_alive(pid), "the cancelled stub to be gone")
         self.assertEqual(held.finish().names(), ["turn_started", "text", "turn_cancelled"])
+        self.assertEqual(held.events[-1][1]["next_actor"], "agent")
         self.ws.release("c")
         time.sleep(0.3)
-        self.assertEqual(server.read(a)["messages"][-1], saved)
+        self.assertEqual(server.read(a), saved)
         again = server.post(f"/v1/conversations/{a}/cancel")
         self.assertEqual((again.status_code, again.json()["error"]["code"]), (409, "not_running"))
 
@@ -226,7 +247,7 @@ class LifecycleTests(CoreCase):
 
     def test_only_one_explicit_final_with_a_clean_exit_completes(self):
         server = self.serve()
-        cases = [  # prompt, runtime, final event, error code, saved text
+        cases = [  # prompt, runtime, final event, error code, text delivered
             ("say:ok final", "stub-one", "turn_completed", None, "ok"),
             ("say:p", "stub-one", "turn_failed", "runtime_failed", "p"),
             ("say:p final exit:1", "stub-one", "turn_failed", "runtime_failed", "p"),
@@ -234,6 +255,7 @@ class LifecycleTests(CoreCase):
             ("say:p final fail:model_or_effort_rejected", "stub-one", "turn_failed", "runtime_failed", "p"),
             ("fail:not_a_known_code", "stub-one", "turn_failed", "runtime_failed", ""),
             ("fail:model_or_effort_rejected exit:1", "stub-two", "turn_failed", "model_or_effort_rejected", ""),
+            ("say:p fail:effort_unsupported exit:1", "stub-two", "turn_failed", "effort_unsupported", "p"),
             ("stderr:error:_not_logged_in exit:1", "stub-one", "turn_failed", "runtime_not_logged_in", ""),
             ("say:part stderr:boom exit:2", "stub-one", "turn_failed", "runtime_failed", "part"),
             ("say:never final", "stub-missing", "turn_failed", "runtime_not_installed", ""),
@@ -245,13 +267,20 @@ class LifecycleTests(CoreCase):
                 self.assert_one_final(stream)
                 self.assertEqual((stream.names()[-1], stream.events[-1][1].get("error_code")), (final, code))
                 self.assertEqual(stream.text(), text)
-                reply = server.read(conversation)["messages"][-1]
-                completed = final == "turn_completed"
-                self.assertEqual((reply["text"], reply["status"], reply["partial"], reply.get("error_code")),
-                                 (text, "completed" if completed else "failed", not completed, code))
-                ends = [record for record in self.ws.records(conversation) if record["type"] == "end"]
-                self.assertEqual(len(ends), 1)
-                self.assertEqual(len(self.launches(conversation)), 0 if runtime == "stub-missing" else 1)
+                # Only the completed turn saves what was delivered; a failed one keeps the message alone.
+                read = server.read(conversation)
+                launched = runtime != "stub-missing"
+                if final == "turn_completed":
+                    self.assertEqual((read["messages"], read["next_actor"]),
+                                     ([asked(1, prompt), replied(1, text)], "user"))
+                    self.assertEqual(self.ws.turn_log(conversation, 1), saved_turn(prompt, reply=text))
+                else:
+                    self.assertEqual((read["messages"], read["next_actor"]),
+                                     ([asked(1, prompt, "failed", code)], "agent"))
+                    self.assertEqual(self.ws.turn_log(conversation, 1),
+                                     saved_turn(prompt, "failed", code, launched=launched))
+                    self.assertEqual(stream.events[-1][1]["reason"], read["messages"][0]["reason"])
+                self.assertEqual(len(self.ws.records(conversation)), 3 if launched else 2)
         self.assertEqual(len(self.ws.invocations()), len(cases) - 1)  # one launch per request, none retried
 
     def test_client_disconnect_does_not_cancel(self):
@@ -265,9 +294,9 @@ class LifecycleTests(CoreCase):
                     break
         self.ws.hold_pid("gone")
         self.ws.release("gone")
-        reply = wait_until(lambda: (m := server.read(conversation)["messages"][-1])["status"] != "running" and m,
-                           "the abandoned turn to finish")
-        self.assertEqual((reply["text"], reply["status"], reply["partial"]), ("onetwo", "completed", False))
+        wait_until(lambda: server.read(conversation)["next_actor"] == "user", "the abandoned turn to finish")
+        self.assertEqual(server.read(conversation)["messages"],
+                         [asked(1, "say:one hold:gone say:two final"), replied(1, "onetwo")])
 
 
 class RecoveryTests(CoreCase):
@@ -288,17 +317,22 @@ class RecoveryTests(CoreCase):
 
         server = self.serve()
         wait_until(lambda: not pid_alive(pid), "the owned stub to be ended")
-        reply = server.read(conversation)["messages"][-1]
-        self.assertEqual((reply["text"], reply["status"], reply["partial"]), ("before", "interrupted", True))
+        # "before" reached the client, but the crash left the message unanswered and the agent next.
+        self.assertEqual(stream.text(), "before")
+        prompt = "say:before hold:crash say:after final"
+        read = server.read(conversation)
+        self.assertEqual((read["messages"], read["next_actor"]), ([asked(1, prompt, "interrupted")], "agent"))
+        self.assertEqual(self.ws.turn_log(conversation, 1), saved_turn(prompt, "interrupted"))
         self.ws.release("crash")
         time.sleep(0.3)
-        self.assertEqual(server.read(conversation)["messages"][-1], reply)
+        self.assertEqual(server.read(conversation), read)
         self.assertEqual(len(self.ws.invocations()), 1)  # never resent
 
         after = server.turn(conversation, "count say:next final")
         self.assertEqual((after.names()[-1], after.text()), ("turn_completed", "turns=1next"))
-        self.assertEqual([m["status"] for m in server.read(conversation)["messages"] if m["role"] == "assistant"],
-                         ["interrupted", "completed"])
+        read = server.read(conversation)
+        self.assertEqual((read["messages"], read["next_actor"]), (
+            [asked(1, prompt, "interrupted"), asked(2, "count say:next final"), replied(2, "turns=1next")], "user"))
 
     def test_restart_signals_nothing_without_a_matching_identity(self):
         sleeper = subprocess.Popen(["sleep", "300"], process_group=0)
@@ -318,18 +352,18 @@ class RecoveryTests(CoreCase):
                 launch = {"seq": 2, "turn": 1, "type": "launch", "argv": ["stub-one"], "model": "model-x",
                           "effort": "low", **({"child": child} if child else {})}
                 with open(self.ws.home / "conversations" / conversation / "turns.jsonl", "a") as log:
-                    for record in ({"seq": 1, "turn": 1, "type": "user", "text": "say:left hold:x"}, launch,
-                                   {"seq": 3, "turn": 1, "type": "text", "text": "left"}):
+                    for record in ({"seq": 1, "turn": 1, "type": "user", "text": "say:left hold:x",
+                                    "next_actor": "agent"}, launch):
                         log.write(json.dumps(record) + "\n")
                 server = self.serve()
                 if survives:
                     self.assertIsNone(sleeper.poll())
                 else:
                     self.assertIsNotNone(sleeper.wait(timeout=15))
-                reply = server.read(conversation)["messages"][-1]
-                self.assertEqual((reply["text"], reply["status"], reply["partial"]), ("left", "interrupted", True))
-                self.assertEqual([r["type"] for r in self.ws.records(conversation)],
-                                 ["user", "launch", "text", "end"])
+                read = server.read(conversation)
+                self.assertEqual((read["messages"], read["next_actor"]),
+                                 ([asked(1, "say:left hold:x", "interrupted")], "agent"))
+                self.assertEqual(self.ws.turn_log(conversation, 1), saved_turn("say:left hold:x", "interrupted"))
                 self.assertEqual(self.ws.invocations(), [])
         self.assertEqual(server.turn(conversation, "say:on final").names()[-1], "turn_completed")
 

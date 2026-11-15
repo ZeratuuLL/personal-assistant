@@ -11,8 +11,16 @@ turn's outcome.
 - ``--port P`` selects the server's port; the default is the one ``serve`` uses.
 
 Each typed line is one message. Reply text is printed as it arrives, and every
-turn ends with one outcome line such as ``[turn 2: completed]``. Saved turns are
-shown in the same form, with the status and partial flag the server holds.
+turn ends with one outcome line: ``[turn 2: completed]``, or the server's reason
+for a turn that did not complete, such as ``[turn 3: login required]``. Text shown
+before such a line was not saved as a reply. Saved turns are shown in the same
+form: each message, then its turn's outcome, with a reply only for a completed turn.
+
+``[next turn: user]`` or ``[next turn: agent]`` follows the saved turns on opening
+a chat and each outcome after that: the owner of the next turn as the server saved
+it. ``agent`` means the last message has no reply. Nothing is sent again for it;
+only a line typed here is a message.
+
 Ctrl-D exits. Ctrl-C exits as well; it does not cancel a turn in progress, which
 can be read later with ``--resume``.
 """
@@ -52,16 +60,12 @@ def _body(response: httpx.Response, expected: int = 200) -> dict:
     return response.json()
 
 
-def outcome_line(turn: int, status: str, error_code: str | None = None, partial: bool = False,
-                 message: str | None = None) -> str:
-    line = f"[turn {turn}: {status}"
-    if error_code:
-        line += f" ({error_code})"
-    if partial:
-        line += ", partial"
-    if message:
-        line += f" - {message}"
-    return line + "]"
+def outcome_line(turn: int, status: str, reason: str | None = None) -> str:
+    return f"[turn {turn}: {reason or status}]"
+
+
+def next_line(actor: str) -> str:
+    return f"[next turn: {actor}]"
 
 
 class _Reply:
@@ -101,11 +105,12 @@ def _show_saved(messages: list[dict]) -> None:
     for message in messages:
         if message["role"] == "user":
             print(PROMPT + message["text"])
+            if message["status"] != "completed":  # no reply was saved for this turn
+                print(outcome_line(message["turn"], message["status"], message.get("reason")))
         else:
             reply = _Reply()
             reply.text(message["text"])
-            reply.end(outcome_line(message["turn"], message["status"], message.get("error_code"),
-                                   message["partial"]))
+            reply.end(outcome_line(message["turn"], "completed"))
 
 
 def _events(response: httpx.Response):
@@ -118,7 +123,7 @@ def _events(response: httpx.Response):
 
 
 def _turn(client: httpx.Client, conversation_id: str, text: str) -> bool:
-    """Send one message; print the reply text as it arrives, then one closing line.
+    """Send one message; print the reply text as it arrives, then the outcome and who is next.
 
     Returns False when Ctrl-C ended the wait for the outcome.
     """
@@ -133,8 +138,8 @@ def _turn(client: httpx.Client, conversation_id: str, text: str) -> bool:
                 if name == "text":
                     reply.text(data["text"])
                 elif name in FINALS:
-                    reply.end(outcome_line(data["turn"], FINALS[name], data.get("error_code"),
-                                           message=data.get("message")))
+                    reply.end(outcome_line(data["turn"], FINALS[name], data.get("reason")))
+                    print(next_line(data["next_actor"]))
                     return True
         except KeyboardInterrupt:
             reply.end("[left before the outcome; the turn keeps running on the server]")
@@ -145,17 +150,16 @@ def _turn(client: httpx.Client, conversation_id: str, text: str) -> bool:
 
 def _chat(client: httpx.Client, args) -> int:
     try:
-        if args.resume is None:
-            conversation = _create(client, args)
-        else:
-            conversation = _body(client.get(f"/v1/conversations/{args.resume}"))
+        conversation_id = _create(client, args)["id"] if args.resume is None else args.resume
     except EOFError:
         print()
         return 0
+    conversation = _body(client.get(f"/v1/conversations/{conversation_id}"))
     print(f"Conversation {conversation['id']} (runtime {conversation['runtime']}, "
           f"model {conversation['model']}, effort {conversation['effort']})")
     print("Each line you type is one message. Ctrl-D exits.")
-    _show_saved(conversation.get("messages", []))
+    _show_saved(conversation["messages"])
+    print(next_line(conversation["next_actor"]))
     code = 0
     try:
         while True:
