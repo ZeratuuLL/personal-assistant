@@ -1,0 +1,318 @@
+"""claude-code-local checks: the real server and description against a stand-in ``claude``.
+
+Each test starts the ordinary server as a subprocess with a stand-in ``claude``
+first on a ``PATH`` that leaves the installed CLI out, so no test can reach the
+real Claude Code. Run from the repository root:
+
+    uv run --frozen python -m unittest discover -s packages/agent/tests -v
+
+The stand-in is this file run as ``test_claude_code_local.py --stand-in-claude ARGS...``.
+It answers in Claude Code's own output format, taken from ``profiles/claude.json``.
+It appends its arguments, prompt, folder and which of the two key variables it was
+given (names only) to ``$STUB_DIR/invocations.jsonl``, and keeps a session file per
+session under ``$STUB_DIR/sessions/``; resuming a session whose file is gone fails
+the way Claude Code does. The prompt is either ``replay:RUN``, one whole captured
+run from the profile, or space-separated steps:
+
+- ``say:WORD``   one whole reply message ``WORD``
+- ``count``      a reply message ``turns=N``, N being the earlier turns of this session
+- ``hold:NAME``  write ``hold-NAME.pid`` and wait for ``release-NAME`` in ``$STUB_DIR``
+- ``final``      Claude Code's line for a completed turn, repeating the last message
+- ``final:FIELD=JSON``  that line with one field changed: made up here, never captured
+- ``empty``      the empty ``result`` line Claude Code can print before the real one
+- ``exit:N``     exit at once with status N
+"""
+import json
+import os
+import shutil
+import sys
+import time
+import unittest
+import uuid
+from pathlib import Path
+from unittest.mock import patch
+
+from kit import REPO, Server, Workspace, pid_alive, wait_until
+
+STAND_IN = "--stand-in-claude"
+PROFILE = json.loads((Path(__file__).parent / "profiles" / "claude.json").read_text(encoding="utf-8"))
+KEY_NAMES = ("OPENAI_API_KEY", "ANTHROPIC_API_KEY")
+EFFORTS = ["low", "medium", "high", "xhigh", "max"]
+FINALS = {"turn_completed", "turn_failed", "turn_cancelled"}
+
+
+def _print(event: dict, **values: str) -> None:
+    line = json.dumps(event, separators=(",", ":"), ensure_ascii=False)
+    for name, value in values.items():
+        line = line.replace(f"<{name}>", value)
+    sys.stdout.buffer.write(line.encode("utf-8") + b"\n")
+    sys.stdout.buffer.flush()
+
+
+def _replay(run: dict, session: str) -> int:
+    sys.stderr.write(run.get("stderr", "").replace("<session>", session))
+    sys.stderr.flush()
+    for event in run["stdout"]:
+        _print(event, session=session)
+    return run["exit"]
+
+
+def stand_in(argv: list[str]) -> int:
+    stub_dir = Path(os.environ["STUB_DIR"])
+    prompt = sys.stdin.read()
+    with open(stub_dir / "invocations.jsonl", "a", encoding="utf-8") as log:
+        log.write(json.dumps({"argv": argv, "prompt": prompt, "pid": os.getpid(), "cwd": os.getcwd(),
+                              "key_names": [name for name in KEY_NAMES if name in os.environ]}) + "\n")
+
+    sessions = stub_dir / "sessions"
+    if "--resume" in argv:
+        session = argv[argv.index("--resume") + 1]
+        if not (sessions / f"{session}.json").exists():
+            return _replay(PROFILE["runs"]["lost-session"], session)
+        earlier = json.loads((sessions / f"{session}.json").read_text())["turns"]
+    else:
+        session, earlier = str(uuid.uuid4()), 0
+    sessions.mkdir(exist_ok=True)
+    (sessions / f"{session}.json").write_text(json.dumps({"turns": earlier + 1}))
+
+    if prompt.startswith("replay:"):
+        return _replay(PROFILE["runs"][prompt.strip()[len("replay:"):]], session)
+    lines = PROFILE["lines"]
+    _print(lines["init"], session=session)
+    _print(lines["commands_changed"], session=session)
+    last = ""
+    for step in prompt.split():
+        kind, _, value = step.partition(":")
+        if kind in ("say", "count"):
+            last = value if kind == "say" else f"turns={earlier}"
+            _print(lines["assistant_text"], session=session, text=last)
+        elif kind == "hold":
+            (stub_dir / f"hold-{value}.pid").write_text(str(os.getpid()))
+            while not (stub_dir / f"release-{value}").exists():
+                time.sleep(0.02)
+        elif kind == "final":
+            field, _, changed = value.partition("=")
+            _print(lines["rate_limit_event"], session=session)
+            _print({**lines["result"], **({field: json.loads(changed)} if field else {})}, session=session, text=last)
+        elif kind == "empty":
+            _print(lines["empty_result"], session=session)
+        elif kind == "exit":
+            return int(value)
+    return 0
+
+
+def said(*messages: str) -> str:
+    """Reply text for whole Claude Code messages: each one ends its own paragraph."""
+    return "".join(message + "\n\n" for message in messages)
+
+
+def replies(run: str) -> list[str]:
+    """The text Claude Code itself said in a captured run, message by message."""
+    return [block["text"] for event in PROFILE["runs"][run]["stdout"] if event["type"] == "assistant"
+            for block in event["message"]["content"] if block["type"] == "text"]
+
+
+def launch_line(model: str, effort: str, session: str | None = None) -> list[str]:
+    """The arguments Claude Code must be given, after the executable itself."""
+    resume = ["--resume", session] if session else []
+    return ["-p", *resume, "--model", model, "--effort", effort,
+            "--permission-mode", "auto", "--permission-prompts", "none",
+            "--disallowedTools", "mcp__*", "--output-format", "stream-json", "--verbose"]
+
+
+class ClaudeCase(unittest.TestCase):
+    def setUp(self):
+        hermetic = patch.dict(os.environ, {"PATH": "/usr/bin:/bin"})  # the installed claude is not on it
+        hermetic.start()
+        self.addCleanup(hermetic.stop)
+        self.ws = Workspace()
+        self.addCleanup(self.ws.remove)
+        self.addCleanup(self.end_held_stand_ins)
+        self.claude = self.ws.bin / "claude"
+        self.claude.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{Path(__file__).resolve()}" {STAND_IN} "$@"\n')
+        self.claude.chmod(0o755)
+
+    def end_held_stand_ins(self):
+        for marker in self.ws.stub_dir.glob("hold-*.pid"):
+            try:
+                os.kill(int(marker.read_text()), 9)
+            except ProcessLookupError:
+                pass
+
+    def serve(self, **options) -> Server:
+        server = Server(self.ws, neutral=False, **options).start()
+        self.addCleanup(server.stop)
+        return server
+
+    def launches(self, conversation):
+        return [record for record in self.ws.records(conversation) if record["type"] == "launch"]
+
+    def native(self, conversation) -> dict:
+        return json.loads((self.ws.home / "conversations" / conversation / "meta.json").read_text())["native"]
+
+    def sessions(self) -> list[str]:
+        return sorted(path.stem for path in (self.ws.stub_dir / "sessions").glob("*.json"))
+
+
+class LaunchTests(ClaudeCase):
+    def test_launch_carries_the_exact_model_and_effort_and_later_turns_resume(self):
+        server = self.serve()
+        [listed] = [runtime for runtime in server.get("/v1/runtimes").json()["runtimes"]
+                    if runtime["name"] == "claude-code-local"]
+        self.assertEqual(listed, {"name": "claude-code-local", "efforts": EFFORTS, "installed": True})
+
+        sessions = []
+        for effort in ("low", "high"):
+            model = f"model-{effort}"
+            conversation = server.create("claude-code-local", model, effort)
+            first = server.turn(conversation, "say:hello final")
+            # the result line repeats "hello"; it is delivered once
+            self.assertEqual((first.names(), first.text()), (["turn_started", "text", "turn_completed"], said("hello")))
+            [launch] = self.launches(conversation)
+            self.assertEqual(launch["argv"], [str(self.claude), *launch_line(model, effort)])
+            self.assertEqual((launch["model"], launch["effort"]), (model, effort))
+            invocation = self.ws.invocations()[-1]
+            self.assertEqual((invocation["argv"], Path(invocation["cwd"])), (launch_line(model, effort), REPO))
+
+            session = self.native(conversation)["session_id"]
+            sessions.append(session)
+            second = server.turn(conversation, "count say:again final")
+            self.assertEqual((second.names()[-1], second.text()), ("turn_completed", said("turns=1", "again")))
+            self.assertEqual(self.launches(conversation)[1]["argv"][1:], launch_line(model, effort, session))
+            self.assertEqual(self.ws.invocations()[-1]["argv"], launch_line(model, effort, session))
+            self.assertEqual(self.native(conversation), {"session_id": session})
+        self.assertEqual(self.sessions(), sorted(sessions))  # one session per conversation, none started by a resume
+
+        # Claude Code would run an unknown effort at its default, so the server refuses it at creation.
+        for effort in ("bogus", "minimal"):
+            invalid = server.post("/v1/conversations",
+                                  {"runtime": "claude-code-local", "model": "model-x", "effort": effort})
+            self.assertEqual((invalid.status_code, invalid.json()["error"]["code"]), (400, "effort_invalid"))
+        self.assertEqual(len(self.ws.invocations()), 4)
+
+    def test_the_key_variables_never_reach_claude(self):
+        secrets = {"OPENAI_API_KEY": "synthetic-openai-51c07e", "ANTHROPIC_API_KEY": "synthetic-anthropic-9ab4d2"}
+        server = self.serve(env=secrets)
+        conversation = server.create("claude-code-local", "model-x", "low")
+        self.assertEqual(server.turn(conversation, "say:hi final").names()[-1], "turn_completed")
+        self.assertEqual(server.turn(conversation, "replay:not-logged-in").names()[-1], "turn_failed")
+        self.assertEqual([invocation["key_names"] for invocation in self.ws.invocations()], [[], []])
+        server.stop()
+        for path in self.ws.root.rglob("*"):
+            if path.is_file():
+                for value in secrets.values():
+                    self.assertNotIn(value.encode(), path.read_bytes(), path)
+
+
+class SessionTests(ClaudeCase):
+    def test_a_lost_session_is_an_explicit_error_and_never_a_fresh_session(self):
+        server = self.serve()
+        conversation = server.create("claude-code-local", "model-x", "high")
+        server.turn(conversation, "say:alpha final")
+        self.assertEqual(server.turn(conversation, "count say:beta final").text(), said("turns=1", "beta"))
+        session = self.native(conversation)["session_id"]
+        read_before = server.read(conversation)
+        self.assertEqual([message["text"] for message in read_before["messages"]],
+                         ["say:alpha final", said("alpha"), "count say:beta final", said("turns=1", "beta")])
+
+        server.stop()
+        shutil.rmtree(self.ws.stub_dir / "sessions")  # Claude Code's own record of the session is gone
+        server = self.serve()
+        self.assertEqual(server.read(conversation), read_before)
+        for _ in range(2):  # the first failure does not turn the next send into a fresh session either
+            lost = server.turn(conversation, "say:fabricated final")
+            self.assertEqual(lost.names(), ["turn_started", "turn_failed"])
+            self.assertEqual(lost.events[-1][1]["error_code"], "session_unavailable")
+            self.assertEqual(self.ws.invocations()[-1]["argv"], launch_line("model-x", "high", session))
+        self.assertEqual(self.sessions(), [])
+        self.assertEqual(self.native(conversation), {"session_id": session})
+        reply = server.read(conversation)["messages"][-1]
+        self.assertEqual((reply["text"], reply["status"], reply["partial"], reply["error_code"]),
+                         ("", "failed", True, "session_unavailable"))
+        self.assertEqual(server.read(conversation)["messages"][:4], read_before["messages"])
+
+        self.claude.unlink()  # and now the CLI itself
+        launched = len(self.ws.invocations())
+        gone = server.turn(conversation, "say:fabricated final")
+        self.assertEqual((gone.names(), gone.events[-1][1]["error_code"]),
+                         (["turn_started", "turn_failed"], "runtime_not_installed"))
+        self.assertEqual(len(self.ws.invocations()), launched)
+
+
+class OutcomeTests(ClaudeCase):
+    def test_only_a_completed_result_and_a_clean_exit_complete_the_turn(self):
+        server = self.serve()
+        # What Claude Code said, never the skill text, a tool's output or the repeat in the result line.
+        self.assertEqual(replies("skill-run"), ["PROBE_TOKEN=N0B-DELTA-f7350eb23f11"])
+        self.assertEqual(replies("stopped-task-resumed"), ["The code word is **BASALT-4410**."])
+        self.assertEqual(replies("not-logged-in"), ["Not logged in · Please run /login"])
+        cases = [  # prompt, final event, error code, reply text
+            ("say:ok final", "turn_completed", None, said("ok")),
+            ("say:note say:answer final", "turn_completed", None, said("note", "answer")),
+            ("replay:skill-run", "turn_completed", None, said(*replies("skill-run"))),
+            ("replay:tool-denied", "turn_completed", None, said(*replies("tool-denied"))),  # a denied tool ends nothing
+            # the empty result before the real one is neither the end of the turn nor a second ending
+            ("replay:stopped-task-resumed", "turn_completed", None, said(*replies("stopped-task-resumed"))),
+            ("empty say:ok final", "turn_completed", None, said("ok")),
+            # both of these carry `subtype: success`; Claude Code's own notice is passed on, marked partial
+            ("replay:not-logged-in", "turn_failed", "runtime_not_logged_in", said(*replies("not-logged-in"))),
+            ("replay:model-not-found", "turn_failed", "model_or_effort_rejected", said(*replies("model-not-found"))),
+            ("say:part empty", "turn_failed", "runtime_failed", said("part")),  # a success subtype is not completion
+            # nor is a result line that misses any one of the three marks of a completed turn
+            ("say:part final:is_error=true", "turn_failed", "runtime_failed", said("part")),
+            ('say:part final:terminal_reason="api_error"', "turn_failed", "runtime_failed", said("part")),
+            ('say:part final:subtype="error_during_execution"', "turn_failed", "runtime_failed", said("part")),
+            ("say:part exit:1", "turn_failed", "runtime_failed", said("part")),
+            ("say:part final exit:1", "turn_failed", "runtime_failed", said("part")),
+            ("say:part", "turn_failed", "runtime_failed", said("part")),
+        ]
+        for prompt, final, code, text in cases:
+            with self.subTest(prompt=prompt):
+                conversation = server.create("claude-code-local", "model-x", "medium")
+                stream = server.turn(conversation, prompt)
+                self.assertEqual([name for name in stream.names() if name in FINALS], [final])
+                self.assertEqual((stream.names()[-1], stream.events[-1][1].get("error_code")), (final, code))
+                self.assertEqual(stream.text(), text)
+                reply = server.read(conversation)["messages"][-1]
+                completed = final == "turn_completed"
+                self.assertEqual((reply["text"], reply["status"], reply["partial"], reply.get("error_code")),
+                                 (text, "completed" if completed else "failed", not completed, code))
+                self.assertEqual(len(self.launches(conversation)), 1)
+        self.assertEqual(len(self.ws.invocations()), len(cases))  # one launch per request, none retried
+
+
+class LifecycleTests(ClaudeCase):
+    def test_simultaneous_turns_and_resume_after_a_cancelled_first_turn(self):
+        server = self.serve()
+        a, b = (server.create("claude-code-local", "model-x", "low") for _ in range(2))
+        stream_a = server.stream(a, "say:a1 hold:a say:a2 final")
+        stream_b = server.stream(b, "say:b1 hold:b say:b2 final")
+        pids = self.ws.hold_pid("a"), self.ws.hold_pid("b")
+        stream_a.wait_for("text"), stream_b.wait_for("text")
+        self.assertTrue(all(map(pid_alive, pids)))  # both are waiting at the same time
+        self.ws.release("a"), self.ws.release("b")
+        for stream, text in ((stream_a.finish(), said("a1", "a2")), (stream_b.finish(), said("b1", "b2"))):
+            self.assertEqual(stream.names(), ["turn_started", "text", "text", "turn_completed"])
+            self.assertEqual(stream.text(), text)  # each conversation received only its own text
+        self.assertNotEqual(self.native(a), self.native(b))
+
+        c = server.create("claude-code-local", "model-x", "low")
+        held = server.stream(c, "say:c1 hold:c say:c2 final")
+        held.wait_for("text")
+        pid = self.ws.hold_pid("c")
+        self.assertEqual(server.post(f"/v1/conversations/{c}/cancel").status_code, 200)
+        saved = server.read(c)["messages"][-1]
+        self.assertEqual((saved["text"], saved["status"], saved["partial"]), (said("c1"), "cancelled", True))
+        wait_until(lambda: not pid_alive(pid), "the cancelled stand-in to be gone")
+        self.assertEqual(held.finish().names(), ["turn_started", "text", "turn_cancelled"])
+
+        session = self.native(c)["session_id"]  # saved from Claude Code's first line, before the turn was cancelled
+        after = server.turn(c, "count say:d final")
+        self.assertEqual((after.names()[-1], after.text()), ("turn_completed", said("turns=1", "d")))
+        self.assertEqual(self.ws.invocations()[-1]["argv"], launch_line("model-x", "low", session))
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == [STAND_IN]:
+        sys.exit(stand_in(sys.argv[2:]))
+    unittest.main()
