@@ -49,7 +49,7 @@ CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 \
   claude --model opus --effort medium
 ```
 
-Use the rolling `opus` and `fable` aliases rather than pinning release names.
+Use the rolling `sonnet`, `opus` and `fable` aliases rather than pinning release names.
 Normal alias resolution to the current model is expected, not an unexpected model
 substitution. Follow the [development policy](development.md#principles): the main
 session orchestrates hard work, delegates implementation to separate workers,
@@ -288,7 +288,7 @@ string-content user record:
 
 ```bash
 claude_transcript=$(find "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects" -type f \
-  -name "$(cat "$dev_run_dir/claude-e2e.id").jsonl" -print -quit)
+  -name "$(cat "$dev_run_dir/e2e.id").jsonl" -print -quit)
 test -n "$claude_transcript" || { echo "Claude transcript not found" >&2; exit 1; }
 jq --rawfile task "$dev_run_dir/task.md" -c \
   'select(.type == "user" and (.message.content | type) == "string")
@@ -385,58 +385,82 @@ mkdir "$dev_run_dir"
 ```
 
 Write `task.md` there containing only the realistic user request: no implementation
-context, plan, steps, commands, tool names, or skill hints. Start a new session,
-without resume or fork:
+context, plan, steps, commands, tool names, or skill hints.
+
+Run exactly one fresh session, without resume or fork, chosen from the two
+alternatives below; do not run both. Rate the task low, medium or high as described
+in the [development policy](development.md#principles) and use that tier's model
+and effort. Alternative A is the default. Use alternative B only when Claude is
+unavailable.
+
+### Alternative A: Claude worker (primary)
+
+Choose the model by rating: low `sonnet`, medium `opus`, high `fable`, each at high
+effort. Add only the narrowly scoped `--allowedTools` required by the realistic
+task. When launching below the repository root, add the root explicitly so Claude
+can complete repository-wide edits. Keep prompts, reviewer packets, session notes,
+and raw outputs in the ignored development run directory. If the task must invoke a
+reviewer, allow the commands needed to create a restricted subdirectory there and
+start that reviewer. The standalone command is preferred. From an Opus orchestrator
+session, pass the unchanged realistic request to a fresh, non-fork worker at the
+rated model and high effort and apply the same acceptance checks; do not add
+implementation hints to make it delegate successfully.
 
 ```bash
-codex exec --approve-for-me --model gpt-6-astra \
-  -c 'model_reasoning_effort="medium"' --json - \
+repo_root=$(git rev-parse --show-toplevel)
+claude_model=sonnet  # sonnet (low), opus (medium) or fable (high)
+claude -p --model "$claude_model" --effort high --permission-mode acceptEdits \
+  --add-dir "$repo_root" --add-dir "$dev_run_dir" \
+  --output-format stream-json --verbose \
   < "$dev_run_dir/task.md" > "$dev_run_dir/e2e-1.jsonl"
+
+jq -r 'select(.type == "system" and .subtype == "init") | .session_id' \
+  "$dev_run_dir/e2e-1.jsonl" > "$dev_run_dir/e2e.id"
 ```
 
+After the non-interactive process finishes, a human can continue the saved
+conversation from its recorded workspace:
+
 ```bash
+claude --resume "$(cat "$dev_run_dir/e2e.id")"
+```
+
+### Alternative B: Codex worker (only when Claude is unavailable)
+
+Choose the model and effort by rating: low `gpt-6-sol` at high effort, medium
+`gpt-6-astra` at medium effort, high `gpt-6-astra` at high effort.
+
+```bash
+codex_model=gpt-6-sol    # gpt-6-sol (low) or gpt-6-astra (medium, high)
+codex_effort=high        # medium only for the medium rating
+codex exec --approve-for-me --model "$codex_model" \
+  -c "model_reasoning_effort=\"$codex_effort\"" --json - \
+  < "$dev_run_dir/task.md" > "$dev_run_dir/e2e-1.jsonl"
+
 jq -r 'select(.type == "thread.started") | .thread_id' \
   "$dev_run_dir/e2e-1.jsonl" > "$dev_run_dir/e2e.id"
 ```
 
-Run the equivalent independent Claude task, adding only the narrowly scoped
-`--allowedTools` required by that realistic task. When launching below the
-repository root, add the root explicitly so Claude can complete repository-wide
-edits. Keep prompts, reviewer packets, session notes, and raw outputs in the
-ignored development run directory. If the task must invoke a reviewer, allow the
-commands needed to create a restricted subdirectory there and start that reviewer.
-The standalone command is preferred. From an Opus orchestrator session, pass the
-unchanged realistic request to a fresh, non-fork Fable worker at extra-high effort
-and apply the same acceptance checks; do not add implementation hints to make it
-delegate successfully.
-
-```bash
-repo_root=$(git rev-parse --show-toplevel)
-claude -p --model fable --effort xhigh --permission-mode acceptEdits \
-  --add-dir "$repo_root" --add-dir "$dev_run_dir" \
-  --output-format stream-json --verbose \
-  < "$dev_run_dir/task.md" > "$dev_run_dir/claude-e2e-1.jsonl"
-
-jq -r 'select(.type == "system" and .subtype == "init") | .session_id' \
-  "$dev_run_dir/claude-e2e-1.jsonl" > "$dev_run_dir/claude-e2e.id"
-```
-
-`--approve-for-me` retains automatic approval review with a workspace-write sandbox.
-Arrange required account access and execution permissions; never bypass approvals
-to obtain a passing test. Resolve sandbox or network restrictions before judging
-the feature. Before reading the answer, run the first-message comparison from
-[Prompt channel and stdin isolation](#prompt-channel-and-stdin-isolation) for each
-session. Record the observed result; a blocked task is not a pass, and neither is a
-session whose first message is not the task alone. After fixes, repeat with another
-fresh session.
-
-After the non-interactive process finishes, a human can continue either saved
+After the non-interactive process finishes, a human can continue the saved
 conversation from its recorded workspace:
 
 ```bash
 codex resume "$(cat "$dev_run_dir/e2e.id")"
-claude --resume "$(cat "$dev_run_dir/claude-e2e.id")"
 ```
+
+### Accepting the run
+
+`--approve-for-me` in alternative B retains automatic approval review with a
+workspace-write sandbox. For either alternative, arrange required account access
+and execution permissions; never bypass approvals to obtain a passing test. Resolve
+sandbox or network restrictions before judging the feature. Before reading the
+answer, run the first-message comparison from
+[Prompt channel and stdin isolation](#prompt-channel-and-stdin-isolation) for the
+session. Record the observed result; a blocked task is not a pass, and neither is a
+session whose first message is not the task alone. After a failed run, diagnose it,
+fix the guide if needed, and repeat with a fresh worker at the next tier of the
+chosen provider ladder. After the top tier fails, return to diagnosis and mentor
+replanning.
 
 ## Credentials
 
