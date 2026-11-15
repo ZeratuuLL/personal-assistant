@@ -22,9 +22,11 @@ can be read later with ``--resume``.
 """
 import argparse
 import json
+import os
 import readline  # noqa: F401  line editing for input(); a plain terminal line stops at 1024 bytes
 import shlex
 import sys
+import unicodedata
 from pathlib import Path
 
 import httpx
@@ -34,6 +36,8 @@ from .server import DEFAULT_PORT, HOST
 AGENT = Path(__file__).resolve().parents[2] / "bin" / "agent"
 PROMPT = "you> "
 WORKING = "Agent is working..."
+# Save and restore the cursor so the cue is visible without becoming reply text.
+WORKING_CLEAR = "\x1b[0K"
 FINALS = {"turn_completed": "completed", "turn_failed": "failed", "turn_cancelled": "cancelled"}
 CONNECT_SECONDS = 5.0
 
@@ -80,6 +84,48 @@ class _Reply:
             print(line)
 
 
+class _Activity:
+    """A transient terminal cue at the end of the streamed reply."""
+
+    def __init__(self):
+        self.interactive = sys.stdout.isatty()
+        self.visible = False
+        self.column: int | None = 0
+
+    def advance(self, piece: str) -> None:
+        """Track enough cursor position to keep the cue on one terminal row."""
+        for char in piece:
+            if char in "\r\n":
+                self.column = 0
+            elif self.column is not None:
+                if char == "\t" or ord(char) < 32:
+                    self.column = None  # wait for a newline after unknown terminal control
+                elif not unicodedata.combining(char) and unicodedata.category(char) != "Cf":
+                    self.column += 2 if unicodedata.east_asian_width(char) in "WF" else 1
+
+    def show(self) -> None:
+        if not self.interactive or self.visible or self.column is None:
+            return
+        try:
+            columns = os.get_terminal_size(sys.stdout.fileno()).columns or 80
+        except OSError:
+            columns = 80
+        position = (self.column - 1) % columns + 1 if self.column else 0
+        room = columns - position - 1  # leave one column so the cue cannot wrap
+        if room < 1:
+            return
+        cue = WORKING if len(WORKING) <= room else (WORKING[:room].rstrip() if room >= 8 else "…")
+        sys.stdout.write(f"\x1b7\x1b[2m{cue}\x1b[0m\x1b8")
+        sys.stdout.flush()
+        self.visible = True
+
+    def clear(self) -> None:
+        if self.visible:
+            sys.stdout.write(WORKING_CLEAR)
+            sys.stdout.flush()
+            self.visible = False
+
+
 def _create(client: httpx.Client, args) -> dict:
     runtimes = _body(client.get("/v1/runtimes"))["runtimes"]
     runtime = args.runtime
@@ -123,26 +169,37 @@ def _turn(client: httpx.Client, conversation_id: str, text: str) -> bool:
 
     Returns False when Ctrl-C ended the wait for the outcome.
     """
-    print(WORKING, flush=True)
-    with client.stream("POST", f"/v1/conversations/{conversation_id}/turns", json={"text": text}) as response:
-        if response.status_code != 200:
-            response.read()
-            print(f"[not sent: {_refusal(response)}]")
+    activity = _Activity()
+    activity.show()
+    try:
+        with client.stream("POST", f"/v1/conversations/{conversation_id}/turns", json={"text": text}) as response:
+            if response.status_code != 200:
+                response.read()
+                activity.clear()
+                print(f"[not sent: {_refusal(response)}]")
+                return True
+            reply = _Reply()
+            try:
+                for name, data in _events(response):
+                    if name == "text" and data["text"]:
+                        activity.clear()
+                        reply.text(data["text"])
+                        activity.advance(data["text"])
+                        activity.show()
+                    elif name in FINALS:
+                        activity.clear()
+                        reply.end(None if name == "turn_completed" else
+                                  outcome_line(data["turn"], FINALS[name], data.get("reason")))
+                        return True
+            except KeyboardInterrupt:
+                activity.clear()
+                reply.end("[left before the outcome; the turn keeps running on the server]")
+                return False
+            activity.clear()
+            reply.end("[no outcome: the server ended the stream before the turn finished]")
             return True
-        reply = _Reply()
-        try:
-            for name, data in _events(response):
-                if name == "text":
-                    reply.text(data["text"])
-                elif name in FINALS:
-                    reply.end(None if name == "turn_completed" else
-                              outcome_line(data["turn"], FINALS[name], data.get("reason")))
-                    return True
-        except KeyboardInterrupt:
-            reply.end("[left before the outcome; the turn keeps running on the server]")
-            return False
-        reply.end("[no outcome: the server ended the stream before the turn finished]")
-        return True
+    finally:
+        activity.clear()
 
 
 def _chat(client: httpx.Client, args) -> int:

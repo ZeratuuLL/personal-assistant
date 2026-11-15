@@ -7,13 +7,17 @@ what it displays. Run from the repository root:
     uv run --frozen python -m unittest discover -s packages/agent/tests -v
 """
 import codecs
+import fcntl
 import os
 import pty
+import re
 import shlex
 import shutil
 import signal
+import struct
 import subprocess
 import sys
+import termios
 import threading
 import time
 import unittest
@@ -25,7 +29,8 @@ from kit import REPO, WAIT_SECONDS, Server, Workspace, asked, free_port, pid_ali
 
 NEW_HEADER = "New chat started.\n"
 RESUMED_HEADER = "Chat resumed.\n"
-WORKING = "Agent is working...\n"
+ACTIVITY_SHOW = "\x1b7\x1b[2mAgent is working...\x1b[0m\x1b8"
+ACTIVITY_CLEAR = "\x1b[0K"
 NO_OUTCOME = "\n[no outcome: the server ended the stream before the turn finished]\nyou> "
 NO_SERVER = "No agent server is listening on http://127.0.0.1:{port}.\nStart one with: "
 
@@ -40,13 +45,16 @@ FOREGROUND = ("import fcntl, os, signal, sys, termios; fcntl.ioctl(0, termios.TI
 class Terminal:
     """``chat`` on a pseudo-terminal that is its controlling terminal, as in a terminal window."""
 
-    def __init__(self, home: Path, *args: str):
+    def __init__(self, home: Path, *args: str, columns: int | None = None):
         self.master, self.slave = pty.openpty()
+        if columns is not None:
+            fcntl.ioctl(self.slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, columns, 0, 0))
         self.proc = subprocess.Popen(
             [sys.executable, "-c", FOREGROUND, "-m", "packages.agent.cli", "chat", *args], cwd=REPO,
             env={**os.environ, "HOME": str(home), "TERM": "xterm-256color"},
             stdin=self.slave, stdout=self.slave, stderr=self.slave, start_new_session=True)
-        self.shown = ""    # everything displayed so far, line ends as "\n"
+        self.raw = ""      # terminal bytes decoded as text, including transient activity cues
+        self.shown = ""    # output with the activity drawing operations removed
         self.read_to = 0   # how much of it ``expect`` has passed
         # Read continuously: a client blocked on its own echo would stop reading what is typed.
         self.collector = threading.Thread(target=self._collect, daemon=True)
@@ -61,7 +69,8 @@ class Terminal:
                 return
             if not data:
                 return
-            self.shown += decoder.decode(data).replace("\r", "")
+            self.raw += decoder.decode(data).replace("\r", "")
+            self.shown = self.raw.replace(ACTIVITY_SHOW, "").replace(ACTIVITY_CLEAR, "")
 
     def expect(self, text: str) -> str:
         """Wait for ``text`` after what was already passed; return what was displayed up to its end."""
@@ -132,8 +141,8 @@ class ChatCase(unittest.TestCase):
         self.addCleanup(server.stop)
         return server
 
-    def chat(self, *args) -> Terminal:
-        terminal = Terminal(self.chat_home, *(str(arg) for arg in args))
+    def chat(self, *args, columns: int | None = None) -> Terminal:
+        terminal = Terminal(self.chat_home, *(str(arg) for arg in args), columns=columns)
         self.addCleanup(terminal.close)
         return terminal
 
@@ -157,6 +166,21 @@ class ChatCase(unittest.TestCase):
 
 
 class ConversationTests(ChatCase):
+    def test_activity_cue_does_not_wrap_in_narrow_or_nearly_full_rows(self):
+        server = self.serve()
+        for columns, reply, expected_cues in ((10, "hi", ["Agent is", "…"]),
+                                              (80, "x" * 70, ["Agent is working...", "Agent is"])):
+            with self.subTest(columns=columns):
+                terminal = self.chat("--port", server.port, "--runtime", "stub-one",
+                                     "--model", "model-x", "--effort", "low", columns=columns)
+                terminal.expect("you> ")
+                terminal.type(f"say:{reply} final")
+                terminal.expect("you> ")
+                cues = re.findall(r"\x1b7\x1b\[2m(.*?)\x1b\[0m\x1b8", terminal.raw)
+                self.assertEqual(cues, expected_cues)
+                self.assertEqual(terminal.raw.count(ACTIVITY_CLEAR), len(cues))
+                self.leave(terminal)
+
     def test_create_chat_exit_and_resume_matching_the_http_read(self):
         server = self.serve()
         first = self.chat("--port", server.port, "--runtime", "stub-one", "--model", "model-x", "--effort", "high")
@@ -171,22 +195,27 @@ class ConversationTests(ChatCase):
         # One line is one message; the input prompt returns after the reply.
         first.type("say:hel say:lo final")
         self.assertEqual(first.expect("you> "),
-                         "say:hel say:lo final\n" + WORKING + "hello\nyou> ")
+                         "say:hel say:lo final\nhello\nyou> ")
+        self.assertIn("say:hel say:lo final\n" + ACTIVITY_SHOW + ACTIVITY_CLEAR + "hel", first.raw)
+        self.assertEqual(first.raw.count(ACTIVITY_SHOW), first.raw.count(ACTIVITY_CLEAR))
 
         # Reply text is displayed as it arrives: the first piece is up while the runtime is still working.
+        cues_before = first.raw.count(ACTIVITY_SHOW)
         first.type("say:early hold:mid say:late final")
         first.expect("final\n")
-        first.expect(WORKING)
         first.expect("early")
         self.ws.hold_pid("mid")
+        wait_until(lambda: first.raw.count(ACTIVITY_SHOW) >= cues_before + 2,
+                   "the cue after a partial reply")
+        self.assertEqual(first.raw.count(ACTIVITY_SHOW), first.raw.count(ACTIVITY_CLEAR) + 1)
         self.assertNotIn("[turn 2", first.shown)
         self.ws.release("mid")
         self.assertEqual(first.expect("you> "), "late\nyou> ")
+        self.assertEqual(first.raw.count(ACTIVITY_SHOW), first.raw.count(ACTIVITY_CLEAR))
 
         # A failed turn: its text was displayed as it came, then the reason, and the agent is still next.
         first.type("say:part stderr:boom exit:2")
-        self.assertEqual(first.expect("you> "), "say:part stderr:boom exit:2\n" + WORKING +
-                                                "part\n[turn 3: runtime failed]\n"
+        self.assertEqual(first.expect("you> "), "say:part stderr:boom exit:2\npart\n[turn 3: runtime failed]\n"
                                                 "you> ")
 
         first.key(b"\x04")  # Ctrl-D
@@ -224,8 +253,7 @@ class ConversationTests(ChatCase):
 
         # The server refuses a message for a busy conversation; the chat says so and goes on.
         second.type("say:no final")
-        self.assertEqual(second.expect("you> "), "say:no final\n" + WORKING +
-                                                 "[not sent: This conversation already has a turn"
+        self.assertEqual(second.expect("you> "), "say:no final\n[not sent: This conversation already has a turn"
                                                  " in progress. (turn_in_progress)]\nyou> ")
         self.ws.release("busy")
         wait_until(lambda: server.read(conversation)["next_actor"] == "user", "the open turn")
@@ -233,7 +261,7 @@ class ConversationTests(ChatCase):
         # The resumed chat continues the same runtime session: six turns came before this one.
         second.type("count say:again final")
         self.assertEqual(second.expect("you> "),
-                         "count say:again final\n" + WORKING + "turns=6again\nyou> ")
+                         "count say:again final\nturns=6again\nyou> ")
         self.leave(second)
 
         final = server.read(conversation)["messages"]
@@ -261,8 +289,7 @@ class ConversationTests(ChatCase):
         self.assertEqual(len(self.ws.invocations()), 2)  # reopening sent nothing
         # A new message continues the same runtime session; left unanswered, it leaves the agent next.
         second.type("count say:part exit:2")
-        self.assertEqual(second.expect("you> "), "count say:part exit:2\n" + WORKING +
-                                                 "turns=2part\n[turn 3: runtime failed]\n"
+        self.assertEqual(second.expect("you> "), "count say:part exit:2\nturns=2part\n[turn 3: runtime failed]\n"
                                                  "you> ")
         self.leave(second)
         self.assertEqual(self.ws.records(conversation)[-1]["next_actor"], "agent")
@@ -274,7 +301,7 @@ class ConversationTests(ChatCase):
         time.sleep(0.3)
         self.assertEqual(len(self.ws.invocations()), 3)  # the unanswered message was not sent again
         third.type("count say:three final")
-        self.assertEqual(third.expect("you> "), "count say:three final\n" + WORKING + "turns=3three\n"
+        self.assertEqual(third.expect("you> "), "count say:three final\nturns=3three\n"
                                                 "you> ")
         self.leave(third)
         self.assertEqual(self.ws.records(conversation)[-1]["next_actor"], "user")
@@ -366,7 +393,7 @@ class FailureTests(ChatCase):
                 terminal, conversation = self.new_chat(server, runtime)
                 terminal.type(message)
                 self.assertEqual(terminal.expect("you> "),
-                                 f"{message}\n{WORKING}{displayed}[turn 1: {reason}]\nyou> ")
+                                 f"{message}\n{displayed}[turn 1: {reason}]\nyou> ")
                 self.leave(terminal)
                 # Saved: the message and its outcome, and no reply, whatever was displayed before the failure.
                 read = server.read(conversation)
@@ -413,7 +440,7 @@ class FailureTests(ChatCase):
         self.assertEqual(len(self.ws.invocations()), 1)  # neither the restart nor the reopening sent it again
 
         reopened.type("count say:next final")
-        self.assertEqual(reopened.expect("you> "), "count say:next final\n" + WORKING + "turns=1next\n"
+        self.assertEqual(reopened.expect("you> "), "count say:next final\nturns=1next\n"
                                                    "you> ")
         self.leave(reopened)
         self.assertEqual(len(self.ws.invocations()), 2)
@@ -440,8 +467,7 @@ class FailureTests(ChatCase):
         self.assertEqual(len(self.ws.invocations()), 2)  # neither the restart nor the reopening launched anything
         for turn in (3, 4):  # the first failure does not turn the next message into a fresh session either
             second.type("say:fabricated final")
-            self.assertEqual(second.expect("you> "), f"say:fabricated final\n{WORKING}"
-                                                     f"[turn {turn}: runtime session unavailable]"
+            self.assertEqual(second.expect("you> "), f"say:fabricated final\n[turn {turn}: runtime session unavailable]"
                                                      "\nyou> ")
             self.assertEqual(self.ws.invocations()[-1]["argv"][-2:], ["--resume", session.stem])
         self.leave(second)

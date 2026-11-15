@@ -108,12 +108,13 @@ The three choices are fixed for that chat. To use another runtime, model or
 effort, leave this chat and start a new one.
 
 The chat opens with `New chat started.` and a `you> ` prompt. Type a message and
-press Return. The chat immediately shows `Agent is working...` while waiting for
-the reply; `you> ` returns after the reply finishes. The server saves whose turn
-is next internally. If a turn fails, the chat shows its reason, such as
-`[turn 1: login required]`, and waits for a new message from you. Press Ctrl-D to
-leave; the printed `Resume with:`
-command includes the saved chat ID when you need it.
+press Return. In an interactive terminal, a temporary `Agent is working...` cue
+appears immediately, clears as each part of the reply arrives, and reappears
+while the agent continues. It clears when the turn ends and `you> ` returns.
+The server saves whose turn is next internally. If a turn fails, the chat shows
+its reason, such as `[turn 1: login required]`, and waits for a new message from
+you. Press Ctrl-D to leave; the printed `Resume with:` command includes the
+saved chat ID when you need it.
 
 ### How the runtimes are started
 
