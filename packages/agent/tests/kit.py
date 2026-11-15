@@ -10,6 +10,10 @@ Run as a script, this module serves the neutral ``StubRuntime`` descriptions
 instead of the real ones: ``python kit.py serve --port P``. ``Server(neutral=False)``
 starts the ordinary command, for suites that test a real description against a
 stub executable.
+
+``asked``, ``replied`` and ``saved_turn`` spell out what a read and a turn log must
+hold for a turn's outcome, with the approved reasons written out in ``REASONS``
+rather than taken from the server.
 """
 import json
 import os
@@ -34,6 +38,40 @@ from packages.agent.runtimes.base import Final, Native, Text  # noqa: E402
 WORK_ROOT = REPO / ".dev" / "agent-tests"
 STUB_SCRIPT = Path(__file__).with_name("stub_runtime.py")
 WAIT_SECONDS = 15.0
+
+# The approved reason for a failed turn, by error code, and for a turn a stopped server left open.
+REASONS = {"runtime_not_installed": "runtime not installed", "runtime_not_logged_in": "login required",
+           "model_or_effort_rejected": "model or effort rejected", "effort_unsupported": "model or effort rejected",
+           "runtime_failed": "runtime failed", "session_unavailable": "runtime session unavailable"}
+INTERRUPTED = "turn interrupted"
+
+
+def _outcome(status: str, error_code: str | None) -> dict:
+    outcome = {"status": status}
+    if error_code:
+        outcome.update(error_code=error_code, reason=REASONS[error_code])
+    elif status == "interrupted":
+        outcome["reason"] = INTERRUPTED
+    return outcome
+
+
+def asked(turn: int, text: str, status: str = "completed", error_code: str | None = None) -> dict:
+    """The user message a read holds for a turn with this outcome."""
+    return {"turn": turn, "role": "user", "text": text, **_outcome(status, error_code)}
+
+
+def replied(turn: int, text: str) -> dict:
+    """The assistant message a read holds for a completed turn, and for no other."""
+    return {"turn": turn, "role": "assistant", "text": text}
+
+
+def saved_turn(text: str, status: str = "completed", error_code: str | None = None, reply: str | None = None,
+               launched: bool = True) -> list[dict]:
+    """The records one turn leaves, as ``Workspace.turn_log`` gives them; ``reply`` only for a completed turn."""
+    end = {"type": "end", **_outcome(status, error_code), "next_actor": "user" if status == "completed" else "agent"}
+    if status == "completed":
+        end["reply"] = reply
+    return [{"type": "user", "text": text, "next_actor": "agent"}, *([{"type": "launch"}] if launched else []), end]
 
 
 class StubRuntime:
@@ -112,6 +150,12 @@ class Workspace:
     def records(self, conversation_id: str) -> list[dict]:
         path = self.home / "conversations" / conversation_id / "turns.jsonl"
         return [json.loads(line) for line in path.read_text().splitlines()]
+
+    def turn_log(self, conversation_id: str, number: int) -> list[dict]:
+        """One turn's saved records in order, without ``seq`` and ``turn``; a launch only as its type."""
+        return [{"type": "launch"} if record["type"] == "launch" else
+                {key: value for key, value in record.items() if key not in ("seq", "turn")}
+                for record in self.records(conversation_id) if record["turn"] == number]
 
     def hold_pid(self, name: str) -> int:
         path = self.stub_dir / f"hold-{name}.pid"

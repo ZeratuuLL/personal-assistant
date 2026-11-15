@@ -5,15 +5,23 @@ Routes (JSON bodies; errors are ``{"error": {"code", "message"}}``):
 - ``GET /v1/runtimes`` -> ``{"runtimes": [{name, efforts, installed}]}``
 - ``POST /v1/conversations`` ``{runtime, model, effort}`` -> 201 metadata
 - ``GET /v1/conversations`` -> ``{"conversations": [metadata]}``
-- ``GET /v1/conversations/{id}`` -> metadata plus ``messages``
+- ``GET /v1/conversations/{id}`` -> metadata plus ``next_actor`` and ``messages``
 - ``POST /v1/conversations/{id}/turns`` ``{text}`` -> ``text/event-stream``
 - ``POST /v1/conversations/{id}/cancel`` -> 200 once the final record is written
 
+A read returns the saved messages in order and ``next_actor``, the saved owner of
+the next turn: ``user`` or ``agent``. Each user message carries its turn's
+``status`` and, when the turn did not complete, the ``error_code`` and ``reason``;
+an assistant message exists only for a completed turn (see ``store.messages``).
+
 A turn stream carries ``turn_started``, ``text`` events, then one of
-``turn_completed``, ``turn_failed`` or ``turn_cancelled``. Closing the stream does
-not cancel the turn. The listener binds 127.0.0.1 only; a request is served only
-for a loopback ``Host`` name, and a POST only as ``application/json``, so a web
-page in a browser on this Mac cannot drive the service.
+``turn_completed``, ``turn_failed`` or ``turn_cancelled``. ``text`` events are the
+reply as it arrives and are saved only if the turn completes; the final event
+carries the saved ``next_actor`` and, for a failed turn, ``error_code`` and
+``reason``. Closing the stream does not cancel the turn. The listener binds
+127.0.0.1 only; a request is served only for a loopback ``Host`` name, and a POST
+only as ``application/json``, so a web page in a browser on this Mac cannot drive
+the service.
 """
 import json
 import shutil
@@ -111,7 +119,9 @@ class Handler(BaseHTTPRequestHandler):
             except KeyError:
                 raise _Reply(404, "not_found", "No such conversation.") from None
             if method == "GET" and len(parts) == 3:
-                return self._json(200, {**_public(meta), "messages": storage.messages(store.records(meta["id"]))})
+                records = store.records(meta["id"])
+                return self._json(200, {**_public(meta), "next_actor": storage.next_actor(records),
+                                        "messages": storage.messages(records)})
             if method == "POST" and parts[3:] == ["turns"]:
                 return self._turn(meta["id"], self._body())
             if method == "POST" and parts[3:] == ["cancel"]:
