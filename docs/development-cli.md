@@ -427,11 +427,12 @@ claude --resume "$(cat "$dev_run_dir/e2e.id")"
 
 ### Alternative B: Codex worker (only when Claude is unavailable)
 
-Choose the model and effort by rating: low `gpt-6-sol` at high effort, medium
-`gpt-6-astra` at medium effort, high `gpt-6-astra` at high effort.
+Choose the model and effort by rating: low `gpt-5.6-sol` at high effort, medium
+`gpt-6-astra` at medium effort, high `gpt-6-astra` at high effort. Use a model
+version the installed Codex CLI and account support.
 
 ```bash
-codex_model=gpt-6-sol    # gpt-6-sol (low) or gpt-6-astra (medium, high)
+codex_model=gpt-5.6-sol  # gpt-5.6-sol (low) or gpt-6-astra (medium, high)
 codex_effort=high        # medium only for the medium rating
 codex exec --approve-for-me --model "$codex_model" \
   -c "model_reasoning_effort=\"$codex_effort\"" --json - \
