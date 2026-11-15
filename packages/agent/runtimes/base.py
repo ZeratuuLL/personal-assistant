@@ -15,7 +15,7 @@ RUNTIME_ERROR_CODES = ("runtime_not_logged_in", "model_or_effort_rejected", "eff
 
 @dataclass(frozen=True)
 class Text:
-    """Reply text, saved and delivered in the order parsed."""
+    """Reply text, delivered in the order parsed and saved only after a completed turn."""
     text: str
 
 
