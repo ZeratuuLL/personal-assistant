@@ -107,10 +107,12 @@ Substitute a model your own CLI supports if these names are not available to you
 The three choices are fixed for that chat. To use another runtime, model or
 effort, leave this chat and start a new one.
 
-Type a message and press Return. The reply prints as it arrives, followed by an
-outcome line such as `[turn 1: completed]` and `[next turn: user]`. After a turn
-that did not complete, the chat shows `[next turn: agent]`; you can still type the
-next message. Press Ctrl-D to leave.
+The chat opens with `New chat started.` and a `you> ` prompt. Type a message and
+press Return. While the agent works, the input prompt is absent; it returns after
+the reply finishes. The server saves whose turn is next internally. If a turn
+fails, the chat shows its reason, such as `[turn 1: login required]`, and waits
+for a new message from you. Press Ctrl-D to leave; the printed `Resume with:`
+command includes the saved chat ID when you need it.
 
 ### How the runtimes are started
 

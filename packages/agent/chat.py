@@ -10,16 +10,12 @@ turn's outcome.
 - ``chat --resume ID`` shows the saved messages and continues.
 - ``--port P`` selects the server's port; the default is the one ``serve`` uses.
 
-Each typed line is one message. Reply text is printed as it arrives, and every
-turn ends with one outcome line: ``[turn 2: completed]``, or the server's reason
-for a turn that did not complete, such as ``[turn 3: login required]``. Text shown
-before such a line was not saved as a reply. Saved turns are shown in the same
-form: each message, then its turn's outcome, with a reply only for a completed turn.
-
-``[next turn: user]`` or ``[next turn: agent]`` follows the saved turns on opening
-a chat and each outcome after that: the owner of the next turn as the server saved
-it. ``agent`` means the last message has no reply. Nothing is sent again for it;
-only a line typed here is a message.
+Each typed line is one message. Reply text is printed as it arrives, then the
+input prompt returns. A turn that did not complete shows the server's reason,
+such as ``[turn 3: login required]``; text shown before that line was not saved
+as a reply. Saved turns show messages in order and reasons for incomplete turns.
+The server still saves who owns the next turn, but that internal status is not
+printed in the chat. Nothing is sent automatically after an incomplete turn.
 
 Ctrl-D exits. Ctrl-C exits as well; it does not cancel a turn in progress, which
 can be read later with ``--resume``.
@@ -64,12 +60,8 @@ def outcome_line(turn: int, status: str, reason: str | None = None) -> str:
     return f"[turn {turn}: {reason or status}]"
 
 
-def next_line(actor: str) -> str:
-    return f"[next turn: {actor}]"
-
-
 class _Reply:
-    """Reply text as it comes, then a closing line of its own."""
+    """Reply text as it comes, with an optional failure line."""
 
     def __init__(self):
         self.mid_line = False
@@ -80,8 +72,11 @@ class _Reply:
         if piece:
             self.mid_line = not piece.endswith("\n")
 
-    def end(self, line: str) -> None:
-        print(("\n" if self.mid_line else "") + line)
+    def end(self, line: str | None = None) -> None:
+        if self.mid_line:
+            print()
+        if line is not None:
+            print(line)
 
 
 def _create(client: httpx.Client, args) -> dict:
@@ -110,7 +105,7 @@ def _show_saved(messages: list[dict]) -> None:
         else:
             reply = _Reply()
             reply.text(message["text"])
-            reply.end(outcome_line(message["turn"], "completed"))
+            reply.end()
 
 
 def _events(response: httpx.Response):
@@ -123,7 +118,7 @@ def _events(response: httpx.Response):
 
 
 def _turn(client: httpx.Client, conversation_id: str, text: str) -> bool:
-    """Send one message; print the reply text as it arrives, then the outcome and who is next.
+    """Send one message; stream the reply and show a reason if it fails.
 
     Returns False when Ctrl-C ended the wait for the outcome.
     """
@@ -138,8 +133,8 @@ def _turn(client: httpx.Client, conversation_id: str, text: str) -> bool:
                 if name == "text":
                     reply.text(data["text"])
                 elif name in FINALS:
-                    reply.end(outcome_line(data["turn"], FINALS[name], data.get("reason")))
-                    print(next_line(data["next_actor"]))
+                    reply.end(None if name == "turn_completed" else
+                              outcome_line(data["turn"], FINALS[name], data.get("reason")))
                     return True
         except KeyboardInterrupt:
             reply.end("[left before the outcome; the turn keeps running on the server]")
@@ -155,11 +150,8 @@ def _chat(client: httpx.Client, args) -> int:
         print()
         return 0
     conversation = _body(client.get(f"/v1/conversations/{conversation_id}"))
-    print(f"Conversation {conversation['id']} (runtime {conversation['runtime']}, "
-          f"model {conversation['model']}, effort {conversation['effort']})")
-    print("Each line you type is one message. Ctrl-D exits.")
+    print("New chat started." if args.resume is None else "Chat resumed.")
     _show_saved(conversation["messages"])
-    print(next_line(conversation["next_actor"]))
     code = 0
     try:
         while True:
