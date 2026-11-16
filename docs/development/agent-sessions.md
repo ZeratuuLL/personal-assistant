@@ -72,16 +72,15 @@ claude_meta='fromjson? | objects
       {session_id, startup_model: .model, permission_mode: .permissionMode}
     elif .type == "result" then
       {is_error, terminal_reason, models: ((.modelUsage // {}) | keys),
-       denied_tools: [.permission_denials[]?.tool_name],
-       error: (if .is_error then .result else null end)}
+       denied_tools: [.permission_denials[]?.tool_name]}
     else empty end'
 ```
 
 The Codex filter keeps event types and the thread ID. The Claude filter keeps
 the session ID, the startup model and permission mode, the final error state and
-terminal reason, the model names, and the names of denied tools. It keeps the
-client's final text only when the run ended in error, which is what distinguishes
-a login or rate-limit failure. Lines that are not JSON are ignored.
+terminal reason, the model names, and the names of denied tools. Neither keeps
+the client's final text, whether the run succeeded or ended in error. Lines that
+are not JSON are ignored.
 
 Locate a session's native trace by its exact ID, never by recency. These use the
 run directory and ID files created under
@@ -568,11 +567,15 @@ If it then reports the expected login and the same `configDirectory`, run the
 intended Claude command through the same approval flow. A different
 `configDirectory` indicates a separate environment/configuration issue.
 
-Judge a run by its exit code and the final `is_error`, `terminal_reason`, and
-`error` values in its metadata file; `error` carries the client's final text
-only when the run ended in error.
+Judge a run by its exit code and the final `is_error` and `terminal_reason`
+values in its metadata file. To tell which failure occurred, read the final
+result in the exact native session and use it in memory; do not copy it into the
+metadata file or the run directory. When the launch wrote no native record, the
+exit code, the process's error output, and the status check above are the
+evidence.
 In the client's stream, `subtype: "success"` only means a structured result was
 emitted, and `apiKeySource: "none"` is normal for subscription authentication.
+The final result distinguishes these cases:
 
 - `Not logged in · Please run /login`: the process could not use the saved login.
   Retry a failed resume with the exact session ID and prompt through approved host
