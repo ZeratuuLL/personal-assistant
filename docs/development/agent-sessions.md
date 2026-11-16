@@ -80,8 +80,15 @@ separate steps, and only the second loads the persona.
 
 Boundaries that hold on every route:
 
-- **Model and effort** come from the definition's settings for that client.
-  Do not add `--model` or an effort override to a role launch. Verify the model
+- **Model and effort** default to the definition's settings for that client.
+  Launch planner and reviewer mentors on those defaults, and never change an
+  established mentor's model or effort. An implementer retry may select a
+  different model or effort under
+  [worker selection and retries](coordination.md#worker-selection-and-retries):
+  apply it with a control the client supports while still loading the
+  implementer definition, so the persona is retained, and record both the
+  selected and the observed configuration. A launch that changes the model by
+  dropping the definition is a generic session, not the role. Verify the model
   the session actually reported, as described under
   [generic CLI sessions](#generic-cli-sessions); an unobserved value is unknown.
 - **Permissions** are not part of a definition. A role session works within what
