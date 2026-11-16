@@ -1,83 +1,57 @@
-# Development CLI reference
+# Agent session execution
 
-Commands for the [development principles](development.md#principles).
+Audience: development agents launching and checking CLI sessions, or changing a development role.
+
+Role definitions, and shared launch, resume, completion, prompt-isolation, and
+authentication mechanics.
+For stage order and briefs, follow [acceptance and review](acceptance-and-review.md).
 Run from the intended checkout. Recheck `codex exec --help`,
 `codex exec resume --help`, and `claude --help` after upgrades.
 
-## Branch or worktree
+## Role definitions
 
-Simple, low-risk work may use a branch directly. Replace `topic-name` with a new
-branch name:
+Each development role is written once in `agents/<role>.md`, and both clients'
+native configurations are generated from it. The sources are
+[orchestrator](../../agents/orchestrator.md), [planner](../../agents/planner.md),
+[implementer](../../agents/implementer.md), and
+[reviewer](../../agents/reviewer.md); the [execution flow](execution-flow.md)
+explains how the roles work together. A source is YAML frontmatter followed by
+the role's full persona:
 
-```bash
-git switch -c topic-name
-```
+| Field | Meaning |
+| --- | --- |
+| `name` | The role's name, matching the file name |
+| `description` | A short description of the role |
+| `claude` | Optional Claude Code settings; supported keys are `model` and `effort` |
+| `codex` | Optional Codex settings; supported keys are `model` and `model_reasoning_effort` |
+| Body | The complete persona, shared by both clients |
 
-```bash
-main_checkout=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")
-cd "$main_checkout"
-integration_dir=".dev/worktrees/topic-name"
-mkdir -p "$(dirname "$integration_dir")"
-git worktree add -b topic-name "$integration_dir"
-cd "$integration_dir"
-```
-
-The second form resolves the main checkout even when run from a linked worktree.
-Keep integration and subtask worktrees together under its ignored `.dev/worktrees/`
-folder rather than nesting subtask checkouts inside an integration worktree.
-
-For hard work, the orchestrator uses the second form to create the feature branch
-and its disposable integration worktree. Record that path. For each DAG node,
-create a subtask branch and worktree from the feature branch after its dependencies
-have landed, then give the assigned worker that exact path and scope. After the
-node passes its acceptance checks, merge the subtask branch directly into the
-feature branch without a pull request and remove the subtask worktree and branch.
-After every node is integrated, require the fixed acceptance tests to pass and
-the mentor review to approve,
-then open one pull request from the feature branch to `main`. Leave it open for
-the human to merge after required checks and approvals pass, then remove the
-feature worktree and branch.
-If the task is abandoned, cancel it, stop workers, and remove the isolated work
-without merging it into `main`.
-
-## Claude Code orchestrator session
-
-Start a Claude Code session that coordinates this repository on Opus/medium:
+Generation diagnoses any other field instead of dropping it silently. Each
+client's settings are chosen separately: neither the tooling nor this guidance
+claims that two clients' models, efforts, or permissions are equivalent.
 
 ```bash
-CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 \
-  claude --model opus --effort medium
+npm run agents:generate
+npm run agents:check
 ```
 
-Use the rolling `sonnet`, `opus` and `fable` aliases rather than pinning release names.
-Normal alias resolution to the current model is expected, not an unexpected model
-substitution. Follow the [development policy](development.md#principles): the main
-session orchestrates hard work, delegates implementation to separate workers,
-and reuses the persistent mentors for planning and review. Disable autonomous
-background tasks when multiple agents share a checkout so that the orchestrator
-controls scheduling and file ownership; run assigned CLI sessions as background
-commands. Mentors use Plan mode for planning and review. Do not launch a nested
-`claude` process from a Claude Code session.
+- `agents:generate` discovers every source in `agents/`, with no separate role
+  list, and writes `.claude/agents/<name>.md` and `.codex/agents/<name>.toml`.
+  Each output embeds the complete persona with that client's settings, so a
+  session never depends on reading the source. It never deletes: a file in a
+  native folder that no source produces is reported and left in place for a
+  person to remove.
+- `agents:check` renders the expected outputs in memory and compares the complete
+  file sets and contents with the native folders, without writing anything. It
+  reports missing, stale, and extra files. A repository with no sources and no
+  generated files is consistent.
 
-Record the main session ID from `/status`, then locate only that session's worker
-transcripts and inspect their response models:
-
-```bash
-claude_session_id=replace-with-recorded-session-id
-claude_session_dir=$(find "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects" \
-  -type d -path "*/$claude_session_id" -print -quit)
-test -n "$claude_session_dir" || { echo "Claude session not found" >&2; exit 1; }
-for meta in "$claude_session_dir"/subagents/*.meta.json; do
-  transcript=${meta%.meta.json}.jsonl
-  jq -c 'select(.type == "assistant") | {model: .message.model}' "$transcript"
-done
-```
-
-The transcript reports the model; do not claim an effort level that was not
-observed or recorded. For hard work, treat substantive implementation performed by
-the orchestrator or self-review by the implementer as a workflow failure and
-reassign the implementation node to a separate worker and return review to the
-persistent review mentor.
+To change a role, edit its source, run `agents:generate`, confirm with
+`agents:check`, and commit the source together with both generated files. Never
+edit a generated file by hand; these are
+[tracked runtime inputs](documentation.md#writing-and-retained-artifacts). A
+session takes a role by loading its generated definition through the client's
+own agent mechanism.
 
 ## Planning and review sessions
 
@@ -87,6 +61,8 @@ permissions, requested/observed model and effort, and latest result in a local
 session note. Raw prompts and outputs stay outside Git; unreported metadata is unknown.
 Run these examples from the active development checkout's root. Keep credentials,
 authenticated state, and private user data out of development records.
+In complex implementation the orchestrator also records each session start and
+resume in the [task event log](working-plans.md#task-event-log).
 
 ```bash
 umask 077
@@ -95,50 +71,18 @@ mkdir -p "$(dirname "$dev_run_dir")"
 mkdir "$dev_run_dir"
 ```
 
-Write `brief.md` in that directory before running a session:
+Write `brief.md` using the current stage's
+[mentor-discussion instructions](acceptance-and-review.md#run-the-mentor-discussions)
+or [documentation-only review instructions](acceptance-and-review.md#documentation-only-review).
+Every brief requests planning or review only, without implementation.
+Use the role, model, effort, persistence, and availability requirements in
+[acceptance and review](acceptance-and-review.md#success-criteria-and-mentors).
+Launch the mentors in the order that stage requires; documentation-only reviews
+may run concurrently. When only one mentor is available, run and validate only
+that mentor's commands. These standalone Claude commands are for Codex or a human
+shell; from a Claude Code orchestrator, use and resume a persistent Fable mentor
+rather than launching a nested Claude process.
 
-- **Success-test discussion:** give Fable the requested outcome and explicit
-  constraints. Ask it to propose only the acceptance tests, without feature/function
-  design or task breakdown. Give that proposal to Astra to review coverage and
-  unambiguous pass conditions, then return its findings to Fable. Discuss revisions
-  in the same sessions until the mentors confirm the tests. Present the tests,
-  their rationale, full pass/fail criteria, and exclusions to the human; resolve
-  feedback with the same mentors and obtain explicit human approval. Then record
-  and freeze the approved baseline in ignored `.dev/`, identified by its content
-  digest. Follow the human-review and re-presentation rules in
-  [success criteria](development.md#1-discuss-obtain-human-approval-and-freeze-the-success-tests).
-  Do not start task breakdown before this discussion is complete.
-- **Task-breakdown discussion:** resume Fable with the frozen tests. Ask it to
-  derive the necessary features/functions and then the numbered plan, DAG and
-  tasks. Resume Astra to review that separate proposal against the fixed tests,
-  then return findings to Fable and discuss revisions in the same sessions until
-  the breakdown review is complete. Keep this evolving plan in ignored `.dev/`.
-  Assign implementation nodes only after this second discussion concludes.
-  Changing the frozen tests still requires human approval.
-- **Review and replanning:** resume the same mentors with the fixed acceptance
-  test IDs, current plan, actual diff and base/head, observed results, and open
-  failures. Ask how to pass the tests. Findings must identify the failed test or
-  concrete planning gap and its evidence; request an explicit verdict. Assign
-  implementation fixes to workers without changing the baseline.
-- **Documentation-only changes:** edit directly, then ask both existing mentors
-  to review the requested changes and consistency, concurrently when available.
-  Initialize a mentor only if this effort has no accepted session for that model.
-  Reuse those same sessions to review fixes; no formal plan or end-to-end agent is needed.
-
-Initialize each mentor once. Use Fable for planning and Astra for review when
-available; if either is unavailable, record why and use the other for both roles.
-For later rounds and the transition between the two discussion stages, resume
-the recorded IDs rather than creating new sessions. Apply the availability
-fallback to either stage without waiting for an unavailable model. The
-standalone Claude commands in this section are for Codex or a human shell. From a
-Claude Code orchestrator session, use and resume a persistent Fable mentor at
-extra-high effort instead of starting a nested Claude process.
-Every mentor brief requests planning or review only, without implementation.
-The examples below are launch/resume templates for each mentor. Supply the brief
-for the current stage and launch in the order described above; they do not combine
-the two discussions or start task breakdown while tests are unresolved.
-Documentation-only reviews may run concurrently after the edits. When only one
-mentor is available, run and validate only that mentor's commands.
 Each background wrapper writes a
 numbered `.exit` file after its CLI finishes, preserving the actual exit status
 even when the launching shell is no longer available. Use new numbered files for
@@ -165,8 +109,8 @@ printf '%s\n' "$!" > "$dev_run_dir/claude.pid"
 ```
 
 Claude uses native Plan mode. `codex exec` has no Plan-mode flag: its fallback is
-the read-only sandbox plus the planning-only brief. Implementation is assigned to
-workers in the integration worktree after the plan and DAG are current.
+the read-only sandbox plus the planning-only brief. Assign implementation through the [coordination procedure](coordination.md),
+using each node's separate worktree after the plan and DAG are current.
 
 Before extracting IDs, require the completion marker for every job started.
 If a marker is absent or empty, the job has not reported completion: keep waiting
@@ -250,7 +194,7 @@ Number subsequent prompts and outputs separately. Keep session persistence on;
 do not use `--last`, `--continue`, or fork a discussion to exchange feedback.
 A new output file or review round does not mean a new mentor session. If an
 established session cannot resume, retain its ID and use the other mentor as
-described in the [mentor policy](development.md#success-criteria-and-mentors).
+described in the [mentor policy](acceptance-and-review.md#success-criteria-and-mentors).
 
 Choose these mode flags at initialization. Mentors retain their planning/review
 configuration on resume; authorized test execution uses a separate worker:
@@ -263,7 +207,7 @@ configuration on resume; authorized test execution uses a separate worker:
 Claude `acceptEdits` permits file edits; shell commands for tests or builds may
 also need narrowly scoped `--allowedTools` permissions.
 
-### Prompt channel and stdin isolation
+## Prompt channel and stdin isolation
 
 Each launch delivers its prompt through exactly one channel, and the child's stdin
 is set explicitly every time:
@@ -287,12 +231,14 @@ A fresh session is accepted only after the actual first task message in the save
 transcript has been compared with the intended request. A new session ID, the
 expected argv or the task file's digest alone is insufficient: they show what was
 sent, not what the session received. Compare the texts, allowing only a final
-newline. For Claude, locate the transcript by session ID and read the first
+newline. The examples below use the task and ID files created by the
+[fresh E2E procedure](acceptance-and-review.md#fresh-e2e-task); for mentor sessions,
+substitute the current brief and mentor ID. For Claude, locate the transcript by session ID and read the first
 string-content user record:
 
 ```bash
 claude_transcript=$(find "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects" -type f \
-  -name "$(cat "$dev_run_dir/e2e.id").jsonl" -print -quit)
+  -name "$(cat "$dev_run_dir/claude-e2e.id").jsonl" -print -quit)
 test -n "$claude_transcript" || { echo "Claude transcript not found" >&2; exit 1; }
 jq --rawfile task "$dev_run_dir/task.md" -c \
   'select(.type == "user" and (.message.content | type) == "string")
@@ -326,10 +272,9 @@ start another fresh session rather than resuming or reusing the contaminated one
 An initial session whose task was contaminated is not an accepted mentor session;
 correct initialization before assigning that role. Do not replace an established
 mentor to clear a later bad prompt; report it and use the other mentor if needed.
-What the pull request records is the audit verdict and the launcher correction, not a
-new history document.
+Record the audit verdict and any launcher correction in the pull request.
 
-### Claude authentication from Codex
+## Claude authentication from Codex
 
 Claude's saved `claude.ai` login may be readable on the host but unavailable to a
 restricted Codex subprocess. A sandbox result of `loggedIn: false` describes that
@@ -375,108 +320,6 @@ Codex sandbox. Do not work around this boundary by introducing
 configuration; using `--bare`, which skips the saved subscription login; or using
 `--dangerously-bypass-approvals-and-sandbox`. Any authentication-method change is
 a user decision, not an automatic recovery step.
-
-## Fresh E2E task
-
-From the active development checkout's root, create a new private run directory,
-even in the same shell:
-
-```bash
-umask 077
-dev_run_dir=".dev/task-name/e2e-1"
-mkdir -p "$(dirname "$dev_run_dir")"
-mkdir "$dev_run_dir"
-```
-
-Write `task.md` there containing only the realistic user request: no implementation
-context, plan, steps, commands, tool names, or skill hints.
-
-Run exactly one fresh session, without resume or fork, chosen from the two
-alternatives below; do not run both. Rate the task low, medium or high as described
-in the [development policy](development.md#principles) and use that tier's model
-and effort. Alternative A is the default. Use alternative B only when Claude is
-unavailable.
-
-### Alternative A: Claude worker (primary)
-
-Choose the model by rating: low `sonnet`, medium `opus`, high `fable`, each at high
-effort. Add only the narrowly scoped `--allowedTools` required by the realistic
-task. When launching below the repository root, add the root explicitly so Claude
-can complete repository-wide edits. Keep prompts, reviewer packets, session notes,
-and raw outputs in the ignored development run directory. If the task must invoke a
-reviewer, allow the commands needed to create a restricted subdirectory there and
-start that reviewer. The standalone command is preferred. From an Opus orchestrator
-session, pass the unchanged realistic request to a fresh, non-fork worker at the
-rated model and high effort and apply the same acceptance checks; do not add
-implementation hints to make it delegate successfully.
-
-```bash
-repo_root=$(git rev-parse --show-toplevel)
-claude_model=sonnet  # sonnet (low), opus (medium) or fable (high)
-claude -p --model "$claude_model" --effort high --permission-mode acceptEdits \
-  --add-dir "$repo_root" --add-dir "$dev_run_dir" \
-  --output-format stream-json --verbose \
-  < "$dev_run_dir/task.md" > "$dev_run_dir/e2e-1.jsonl"
-
-jq -r 'select(.type == "system" and .subtype == "init") | .session_id' \
-  "$dev_run_dir/e2e-1.jsonl" > "$dev_run_dir/e2e.id"
-```
-
-After the non-interactive process finishes, a human can continue the saved
-conversation from its recorded workspace:
-
-```bash
-claude --resume "$(cat "$dev_run_dir/e2e.id")"
-```
-
-### Alternative B: Codex worker (only when Claude is unavailable)
-
-Choose the model and effort by rating: low `gpt-5.6-sol` at high effort, medium
-`gpt-6-astra` at medium effort, high `gpt-6-astra` at high effort. Use a model
-version the installed Codex CLI and account support.
-
-```bash
-codex_model=gpt-5.6-sol  # gpt-5.6-sol (low) or gpt-6-astra (medium, high)
-codex_effort=high        # medium only for the medium rating
-codex exec --approve-for-me --model "$codex_model" \
-  -c "model_reasoning_effort=\"$codex_effort\"" --json - \
-  < "$dev_run_dir/task.md" > "$dev_run_dir/e2e-1.jsonl"
-
-jq -r 'select(.type == "thread.started") | .thread_id' \
-  "$dev_run_dir/e2e-1.jsonl" > "$dev_run_dir/e2e.id"
-```
-
-After the non-interactive process finishes, a human can continue the saved
-conversation from its recorded workspace:
-
-```bash
-codex resume "$(cat "$dev_run_dir/e2e.id")"
-```
-
-### Accepting the run
-
-`--approve-for-me` in alternative B retains automatic approval review with a
-workspace-write sandbox. For either alternative, arrange required account access
-and execution permissions; never bypass approvals to obtain a passing test. Resolve
-sandbox or network restrictions before judging the feature. Before reading the
-answer, run the first-message comparison from
-[Prompt channel and stdin isolation](#prompt-channel-and-stdin-isolation) for the
-session. Record the observed result; a blocked task is not a pass, and neither is a
-session whose first message is not the task alone. After a failed run, diagnose it,
-fix the guide if needed, and repeat with a fresh worker at the next tier of the
-chosen provider ladder. After the top tier fails, return to diagnosis and mentor
-replanning.
-
-## Credentials
-
-Keychain is the current macOS choice for saved passwords and supported API/OAuth
-credentials; browser sessions use protected device storage. A single credential
-manager across all integrations is a development principle, not yet implemented
-universally. Current enrollment instructions:
-[airline](../skills/flight-search/references/keychain.md), [Google](google-workspace.md),
-[Notion](notion.md), and [Slack](../skills/slack/references/setup.md).
-Browser calls own the session → automated login → manual login fallback;
-provider-specific availability is documented in those guides.
 
 CLI references: [Codex non-interactive mode](https://learn.chatgpt.com/docs/non-interactive-mode)
 and [Claude Code CLI](https://code.claude.com/docs/en/cli-usage).
