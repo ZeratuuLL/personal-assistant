@@ -75,6 +75,21 @@ The main agent chooses one:
   orchestrator maintains one [working plan](working-plans.md), then
   follows [coordination](coordination.md) for assignment, execution, and retries.
 
+  Immediately before launching or resuming the orchestrator, the main agent
+  registers that turn and passes the task ID and execution ID in the assignment:
+
+  ```bash
+  npm run task:log -- TASK dispatch --actor main --execution X \
+    --from CLIENT:SESSION --to CLIENT:SESSION|CLIENT:new --role orchestrator \
+    --summary TEXT
+  ```
+
+  It writes nothing else to the task event log while the orchestrator runs.
+  After the orchestrator's invocation has actually ended, it appends the
+  matching `finish --actor main` record. Follow
+  [orchestrator startup](agent-sessions.md#orchestrator-startup) for the exact
+  steps and for what to do when a native reference is unavailable.
+
 ## Branch or worktree
 
 Simple, low-risk work may use a branch directly. Replace `topic-name` with a new

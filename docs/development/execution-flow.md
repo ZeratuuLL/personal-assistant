@@ -23,7 +23,7 @@ the personal-assistant skills.
 
 | Role | Responsible for | Leaves to others |
 | --- | --- | --- |
-| Main agent | The human's intent, preferences, and decisions; all conversation with the human; handing the goal and constraints to the orchestrator; resolving the decisions it raises | Execution: it does not coordinate specialists, implement, review, or keep its own copy of task state |
+| Main agent | The human's intent, preferences, and decisions; all conversation with the human; handing the goal and constraints to the orchestrator, and registering the start and end of that handoff; resolving the decisions it raises | Execution: it does not coordinate specialists, implement, review, or keep its own copy of task state |
 | Orchestrator | Coordination: every specialist handoff, assignments and dependencies, session IDs and session reuse, the single working plan, integration, the task event log, and final validation | Implementation, and the planner's, implementer's, and reviewer's substantive judgment, which it does not replace with its own |
 | Planner | The exact acceptance tests, proposed first; once they are frozen, the backward technical approach, tasks, and dependencies; replanning against the unchanged tests | Implementation, the final review of its own proposals, and any change to the acceptance baseline without human approval |
 | Implementer | Its assigned claim and files, with verification evidence; ordinary detail inside the assignment; reporting what lies beyond it | The verdict on its own work, scope expansion, and direct contact with the planner or the human |
@@ -137,10 +137,13 @@ flowchart TD
     plan -.->|"the tests themselves must change"| propose
 ```
 
-1. **Handoff.** The main agent gives the orchestrator the human's goal,
-   constraints, and any task-specific instructions. The orchestrator opens the
-   [working plan](working-plans.md) and the
-   [task event log](working-plans.md#task-event-log).
+1. **Handoff.** The main agent registers the orchestrator's dispatch in the
+   [task event log](working-plans.md#task-event-log), then gives the
+   orchestrator the human's goal, constraints, any task-specific instructions,
+   and the task and execution IDs. The orchestrator binds that execution to its
+   own session as its first record, opens the [working plan](working-plans.md),
+   and from then on is the log's only writer until it stops; see
+   [orchestrator startup](working-plans.md#orchestrator-startup).
 2. **Acceptance tests.** The planner proposes only the exact tests that establish
    success. The reviewer checks that they cover the request and that pass and
    fail are unambiguous.
@@ -161,7 +164,9 @@ flowchart TD
    [fresh end-to-end task](acceptance-and-review.md#fresh-e2e-task) through a
    fresh general-purpose agent. It then reports completion with its evidence to
    the main agent; the pull request follows the
-   [change workflow](workflow.md#integrate-and-open-the-pull-request).
+   [change workflow](workflow.md#integrate-and-open-the-pull-request). Once the
+   orchestrator's invocation has ended, the main agent appends the finish record
+   for the execution it dispatched.
 
 ## Recovery paths
 
@@ -210,5 +215,7 @@ chronological history of the same effort; it is kept in the main checkout and
 outlives the worktrees and the plan. Its
 [execution index](working-plans.md#execution-index) registers every launch and
 resume turn and points into the clients' own saved sessions, which remain the
-only detailed trace. Neither the plan nor the log is mirrored by the main agent.
-See [working plans](working-plans.md).
+only detailed trace. The main agent writes only the dispatch and finish records
+of the orchestrator's own launch or resume; that is a boundary of the handoff,
+not a copy of execution state. Neither the plan nor the log is mirrored by the
+main agent. See [working plans](working-plans.md).

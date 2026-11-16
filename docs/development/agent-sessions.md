@@ -101,7 +101,10 @@ is reported, not repaired by copying.
 In complex implementation the orchestrator registers every launch and every
 resume turn in the
 [execution index](working-plans.md#execution-index), including a launch that
-fails. The three records go around the real client invocation:
+fails. Its own launch or resume is the one exception: the main agent registers
+those boundaries, as described under
+[Orchestrator startup](#orchestrator-startup). The three records go around the
+real client invocation:
 
 1. **Dispatch** immediately before invoking the client. Use the orchestrator's
    own client and session ID in `--from`, and `CLIENT:new` in `--to` for a first
@@ -163,10 +166,11 @@ Choose boundaries by identity, never by taking the latest record:
 
 The outcome describes the execution; the reference describes the trace. A turn
 that failed or was cancelled after writing native records is finished at its
-explicit last record and remains a partial trace. When a launch produced no
-native record, close it with
+explicit last record and remains a partial trace. When a launch failed without
+producing any native record, close it with
 `finish --execution X --no-trace --outcome failed --summary TEXT`; that reports a
-trace gap and does not claim the client never started.
+trace gap and does not claim the client never started. Never mark a turn that
+did its work as failed in order to close its registration.
 
 A natively delegated child is covered only by its own session and trace. When
 the orchestrator itself performs the spawn or follow-up, it dispatches
@@ -177,6 +181,58 @@ dispatched turn is the parent's: register that turn, and note the child's ID and
 trace location when they are observed. The child's turn is then a recorded gap
 in the index, not an indexed execution. Do not add a dispatch afterwards for a
 handoff the orchestrator did not perform.
+
+### Orchestrator startup
+
+The main agent registers the two boundaries of the orchestrator's own launch or
+resume, under the
+[writer-transfer rule](working-plans.md#orchestrator-startup). Every later
+resume of the orchestrator is a new execution registered the same way.
+
+1. **Main agent, immediately before launching or resuming the orchestrator.**
+   Use `CLIENT:new` for a first launch, or the exact existing session when
+   reusing an established orchestrator:
+
+   ```bash
+   task=task-name
+   npm run task:log -- "$task" dispatch --actor main --execution orchestrator-1 \
+     --from codex:"$main_session" --to claude:new --role orchestrator \
+     --summary 'Hand the goal and constraints to the orchestrator'
+   ```
+
+   Put the task ID and this execution ID in the assignment. Then write nothing
+   more to the log until the orchestrator's invocation has stopped.
+
+2. **Orchestrator, as its first execution record.** Bind the supplied execution
+   to its own actual session, trace file, and the input record that carries the
+   assignment, chosen from the candidates of that one session:
+
+   ```bash
+   npm run task:log -- "$task" bind --execution orchestrator-1 \
+     --session claude:"$own_session" --trace "$own_trace" \
+     --start uuid:replace-with-input-uuid
+   ```
+
+   The orchestrator then writes the notes and the specialists' records. It does
+   not finish this execution. When its invocation ends, it returns the
+   execution ID and the native references it observed: session ID, trace path,
+   and input record ID, with no transcript content.
+
+3. **Main agent, after the orchestrator's invocation has actually ended**, by
+   completion notification or process termination. Resolve the terminal record,
+   or the last record of a failed or cancelled turn, in that native session:
+
+   ```bash
+   npm run task:log -- "$task" finish --actor main --execution orchestrator-1 \
+     --end uuid:replace-with-final-uuid --outcome completed
+   ```
+
+Until step 3 the execution is open and is reported as open. If the orchestrator
+cannot establish its own session or input record, or the main agent cannot
+resolve the end, the active writer records the gap in a note and leaves the
+registration open rather than guessing. Use
+`finish --actor main --execution X --no-trace --outcome failed --summary TEXT`
+only when the launch failed without producing any native record.
 
 ## Launch a role
 

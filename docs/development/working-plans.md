@@ -102,9 +102,12 @@ During complex implementation the orchestrator keeps it, so that a later
 diagnosis does not depend on a worktree or plan that has since been removed. It
 holds two kinds of record: short notes on coordination steps, and an
 [execution index](#execution-index) that ties every launch and resume turn to
-the native session that ran it. The orchestrator is the only writer and appends
-one record at a time: other roles report concise context to it, and it records
-the event.
+the native session that ran it. The log has one active writer at a time, which
+appends one record at a time. The orchestrator writes the notes and the
+specialists' execution records: other roles report concise context to it, and it
+records the event. The main agent writes only the two boundary records of the
+orchestrator's own launch or resume, before it starts and after it stops, as
+described under [orchestrator startup](#orchestrator-startup).
 
 The log is `.dev/tasks/<task-id>/events.jsonl` under the main checkout, even when
 a command runs from a linked worktree. Each record is one JSON line with a UTC
@@ -159,7 +162,9 @@ npm run task:log -- TASK finish --execution X \
 
 `X` is an execution ID you choose, unique within the task, such as `planner-2`.
 `CLIENT` is `claude` or `codex`, and `CLIENT:new` stands for a first launch whose
-session does not exist yet.
+session does not exist yet. Each of the three accepts `--actor ROLE`, which
+defaults to `orchestrator`. It names the role that actually wrote the record and
+confers no authority.
 
 - **Dispatch** is appended immediately before the client is invoked. It records
   which session hands work to which, the destination's role, and, by its
@@ -195,17 +200,52 @@ The index is a set of references, not a trace:
   times read from native records are observations of the trace.
 - **Outcome and reference are separate facts.** A failed or cancelled turn that
   wrote native records is finished at its explicit last record and is a partial
-  trace. When no native record was produced, close the execution with
+  trace. When a launch failed without producing any native record, close the
+  execution with
   `finish --execution X --no-trace --outcome failed --summary TEXT`: a reported
-  trace gap, not a claim that nothing started. A completed turn whose reference
-  cannot be resolved is still an invalid reference.
+  trace gap, not a claim that nothing started. A turn that did its work but whose
+  reference cannot be resolved stays open with a note about the gap; it is never
+  closed as failed.
 - **Native children need their own coverage.** A delegated child is indexed only
   through its own session and trace; a parent session ID alone does not cover
   it. A child trace that the client does not expose, or that was not observed,
   is recorded as an explicit gap.
-- **Registration is explicit.** These are boundary records the orchestrator
-  appends, not interception of what clients do. An absent record means only that
-  none was appended and cannot prove that nothing happened.
+- **Registration is explicit.** These are boundary records a role appends, not
+  interception of what clients do. An absent record means only that none was
+  appended and cannot prove that nothing happened.
+
+### Orchestrator startup
+
+The orchestrator cannot register its own dispatch before it exists, or its own
+finish while it is still running, so the main agent writes those two records and
+the log passes from one writer to the other:
+
+1. Before launching or resuming the orchestrator, the main agent appends the
+   dispatch with `--actor main`, from its own session to `CLIENT:new` or to the
+   exact orchestrator session being reused, with `--role orchestrator`. It
+   passes the task ID and that execution ID in the assignment, and writes
+   nothing more to the log until the orchestrator's invocation has stopped.
+2. The orchestrator's first execution record binds that execution to its own
+   actual session, trace file, and input record. From then on it alone writes the
+   notes and the specialists' execution records. It does not finish its own
+   startup execution; when it stops, it returns the execution ID and the native
+   references it observed, without transcript content.
+3. After the orchestrator's invocation has actually ended, the main agent
+   resolves the terminal record, or the last record of a failed or cancelled
+   turn, and appends the finish with `--actor main`.
+
+The startup execution stays open while the orchestrator is active, and
+reconstruction reports it as open. That is its true state: the main agent does
+not poll, wait for a readiness signal, or keep its own copy of the
+orchestrator's state, and no lock or other mechanism is involved.
+
+When a native reference cannot be established, the active writer records the gap
+in a note and leaves the registration open. `--no-trace --outcome failed` is
+only for a launch that failed without producing any native record; never mark
+completed work as failed in order to close a registration. An orchestrator that
+was started without a dispatched execution is unindexed history, and nobody adds
+a dispatch for it afterwards. The commands are in
+[agent sessions](agent-sessions.md#orchestrator-startup).
 
 ### Read the index
 
@@ -215,10 +255,20 @@ npm run task:trace -- TASK --session CLIENT:SESSION --trace PATH
 ```
 
 The first form reconstructs the ordered handoffs, bindings, outcomes, and joins,
-and checks every reference against its native session. It exits 0 when every
-indexed reference is complete and valid, 1 when a reference is missing,
-incomplete, or invalid, and 2 on a usage error. A failed execution with a valid
-reference still passes this check. The second form lists the boundary candidates
+and checks every reference against its native session. Its exit status reports
+whether the registrations are valid, which is separate from how the executions
+turned out:
+
+- **0**: every indexed execution is finished and its registration is valid. A
+  failed or cancelled execution, a partial trace closed at a last-record
+  boundary, and a gap closed with `--no-trace` are all valid closed
+  registrations.
+- **1**: the index is missing, a record is malformed or conflicts with another,
+  an execution is still unbound or unfinished, or a native file is missing,
+  damaged, or no longer matches its reference.
+- **2**: usage error.
+
+The second form lists the boundary candidates
 of one named session so that exact selectors can be chosen. Both read only
 indexed or explicitly named session files and print metadata and diagnostics,
 never content.

@@ -253,9 +253,11 @@ points into them. Keep it that way:
   you cannot identify the record, leave the execution open and log the gap.
 - Keep outcome and trace apart. A turn that failed or was cancelled after
   writing native records is finished at its last record and is a partial trace.
-  A launch that produced no native record is closed with
+  A launch that failed without producing any native record is closed with
   `finish --execution X --no-trace --outcome failed --summary TEXT`, which
-  reports a gap and does not claim that nothing started.
+  reports a gap and does not claim that nothing started. Never mark a turn that
+  did its work as failed in order to close its registration; leave it open and
+  log the gap.
 - Dispatch one turn to a session at a time.
 - A natively delegated child is covered only by its own session and trace. When
   you spawn it yourself, dispatch before the spawn and bind the child's actual
@@ -269,11 +271,40 @@ points into them. Keep it that way:
 
 `npm run task:trace -- TASK` reconstructs the ordered handoffs and checks every
 reference. Report the gaps and unresolved references it shows among the known
-limitations when you finish. The procedure around a real launch is in
-`docs/development/agent-sessions.md`, and the record contract is in
+limitations when you finish. Your own startup execution, described next, still
+shows as open at that point, which is expected. The procedure around a real
+launch is in `docs/development/agent-sessions.md`, and the record contract is in
 `docs/development/working-plans.md`.
 
-You are the only writer of this stream. Specialists report concise context to
+### Your own startup
+
+You cannot dispatch yourself before you exist, or finish yourself while you are
+still running, so the main assistant writes those two records for your turn.
+Your assignment carries the task ID and a startup execution ID that the main
+assistant dispatched just before it launched or resumed you.
+
+- Make binding that execution your first execution record. Bind it to your own
+  actual session, its trace file and the input record that carries this
+  assignment. Establish them from what your client actually exposes and from
+  the candidates of that one session; do not assume the most recent session or
+  record is yours.
+- If you cannot establish them, log a note stating the gap and leave the
+  execution unbound. Do not guess, and do not close it.
+- Do not finish your own startup execution. It stays open while you work, which
+  is its true state, and the main assistant finishes it after your invocation
+  has actually ended.
+- When your invocation ends, return the startup execution ID and the native
+  references you observed: your session ID, the trace path and the input record
+  ID. Include no transcript content.
+- If your assignment carries no startup execution ID, your own startup is
+  unindexed. Note that, and do not dispatch one for yourself afterwards.
+
+`--actor` on a record names the role that actually wrote it. Yours default to
+`orchestrator`; the main assistant's two say `main`. It grants no authority.
+
+From that first record until your invocation ends, you are the only writer of
+this stream; the main assistant writes only the dispatch before you start and
+the finish after you stop. Specialists report concise context to
 you and you log it. Never put secrets, credentials, private user data or raw
 personal prompts in a record; point to where the material lives, or leave it
 out.
@@ -317,6 +348,8 @@ Final acceptance is yours. After the reviewer approves the recorded head:
 
 Then report completion to the main assistant with the evidence: the reviewed
 head and verdict, each final check and its observed result, the pull request if
-one was opened, the waivers applied and the known limitations. Opening the pull
+one was opened, the waivers applied and the known limitations. Include your
+startup execution ID and the native references you observed, as described under
+Your own startup. Opening the pull
 request follows the repository's integration procedure; merging is the human's
 decision.
