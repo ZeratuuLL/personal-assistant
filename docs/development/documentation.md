@@ -31,9 +31,10 @@ history.
 | Component architecture, interfaces, maintenance invariants, build, and verification | Component README; implementation-local rationale beside code |
 | Executable expectations and curated regression input | Tests and fixtures beside their consumers |
 | Temporary plans, handoffs, and work inventories | Ignored `.dev/` or private storage outside the checkout |
-| Chronological task event history | The orchestrator's `.dev/tasks/<task-id>/events.jsonl` in the main checkout, retained until the human removes it |
+| Chronological task event history and execution index, metadata only | The orchestrator's `.dev/tasks/<task-id>/events.jsonl` in the main checkout, retained until the human removes it |
+| Detailed session traces | The clients' own session storage; referenced by the index, never copied or modified |
 | Generalized historical learning | `docs/development/lessons-learned.md` only |
-| Exploration, cross-agent discussion, session metadata, and raw review evidence | Provider sessions and ignored `.dev/<task>/` run folders; private user data stays outside checkouts |
+| Exploration, cross-agent discussion, and raw review evidence | Provider sessions; briefs and session metadata in ignored `.dev/<task>/` run folders; private user data stays outside checkouts |
 | Review findings, disposition, reviewed commit, and final verdict | Pull request |
 
 Every document declares its audience. A document serving more than one audience

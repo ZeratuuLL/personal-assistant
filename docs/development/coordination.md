@@ -19,7 +19,8 @@ orchestrator, launch specialists of its own, or open a second plan.
 The orchestrator owns the DAG, worktree and branch lifecycle, assignments, session
 IDs and their reuse, model
 and effort selection, retries, integration, review requests, the
-[task event log](working-plans.md#task-event-log), and final
+[task event log](working-plans.md#task-event-log) with its registration of every
+launch and resume turn, and final
 validation. It does not implement, and it does not replace the planner's,
 implementer's, or reviewer's judgment with its own. It delegates complex implementation nodes with a reviewed technical
 approach, file scope, dependencies, and fixed acceptance test IDs. Parallelize only

@@ -2,8 +2,8 @@
 
 Audience: development agents launching and checking CLI sessions, or changing a development role.
 
-Role definitions, and shared launch, resume, completion, prompt-isolation, and
-authentication mechanics.
+Role definitions, and shared launch, resume, trace-registration, completion,
+prompt-isolation, and authentication mechanics.
 For stage order and briefs, follow [acceptance and review](acceptance-and-review.md).
 Run from the intended checkout. Recheck `codex exec --help`,
 `codex exec resume --help`, and `claude --help` after upgrades.
@@ -50,6 +50,134 @@ To change a role, edit its source, run `agents:generate`, confirm with
 `agents:check`, and commit the source together with both generated files. Never
 edit a generated file by hand; these are
 [tracked runtime inputs](documentation.md#writing-and-retained-artifacts).
+
+## Session traces
+
+A client's own saved session is the only detailed record of what that session
+did. These procedures keep no other copy. A launch pipes the client's output
+stream through a filter that keeps identity and completion metadata and discards
+everything else. Read a response from its native session and use it in memory.
+Do not save output streams, responses, or tool calls to the run directory, the
+working plan, or the task event log. Briefs you write stay in the ignored run
+directory as launch inputs.
+
+Define the two filters once per shell:
+
+```bash
+codex_meta='fromjson? | objects
+  | select((.type | tostring | startswith("item.")) | not)
+  | {type} + (if .thread_id then {thread_id} else {} end)'
+claude_meta='fromjson? | objects
+  | if .type == "system" and .subtype == "init" then
+      {session_id, startup_model: .model, permission_mode: .permissionMode}
+    elif .type == "result" then
+      {is_error, terminal_reason, models: ((.modelUsage // {}) | keys),
+       denied_tools: [.permission_denials[]?.tool_name],
+       error: (if .is_error then .result else null end)}
+    else empty end'
+```
+
+The Codex filter keeps event types and the thread ID. The Claude filter keeps
+the session ID, the startup model and permission mode, the final error state and
+terminal reason, the model names, and the names of denied tools. It keeps the
+client's final text only when the run ended in error, which is what distinguishes
+a login or rate-limit failure. Lines that are not JSON are ignored.
+
+Locate a session's native trace by its exact ID, never by recency. These use the
+run directory and ID files created under
+[generic CLI sessions](#generic-cli-sessions):
+
+```bash
+claude_trace=$(find "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects" -type f \
+  -name "$(cat "$dev_run_dir/claude.id").jsonl" -print -quit)
+codex_trace=$(find "${CODEX_HOME:-$HOME/.codex}/sessions" -type f \
+  -name "*-$(cat "$dev_run_dir/codex.id").jsonl" -print -quit)
+```
+
+Never edit, move, or delete a client's session files; a missing or changed trace
+is reported, not repaired by copying.
+
+### Register each turn
+
+In complex implementation the orchestrator registers every launch and every
+resume turn in the
+[execution index](working-plans.md#execution-index), including a launch that
+fails. The three records go around the real client invocation:
+
+1. **Dispatch** immediately before invoking the client. Use the orchestrator's
+   own client and session ID in `--from`, and `CLIENT:new` in `--to` for a first
+   launch.
+
+   ```bash
+   task=task-name
+   npm run task:log -- "$task" dispatch --execution planner-1 \
+     --from codex:"$orchestrator_session" --to claude:new --role planner \
+     --summary 'Propose the acceptance tests'
+   ```
+
+2. **Launch or resume** with the templates below. Do not dispatch a second turn
+   to a session whose current turn has not finished.
+
+3. **Bind** once the session ID is known and the native input exists. The
+   metadata file receives the session ID as soon as the client reports it, so
+   this may be while the turn is still running; otherwise bind right after the
+   completion marker. List the boundary candidates of that one session, then
+   name the exact start record:
+
+   ```bash
+   npm run task:trace -- "$task" \
+     --session claude:"$(cat "$dev_run_dir/claude.id")" --trace "$claude_trace"
+   npm run task:log -- "$task" bind --execution planner-1 \
+     --session claude:"$(cat "$dev_run_dir/claude.id")" --trace "$claude_trace" \
+     --start uuid:replace-with-input-uuid
+   ```
+
+4. **Finish** after the completion marker exists and the terminal record has
+   been identified:
+
+   ```bash
+   npm run task:log -- "$task" finish --execution planner-1 \
+     --end uuid:replace-with-final-uuid --outcome completed \
+     --exit-code "$(cat "$dev_run_dir/planner-1.exit")"
+   ```
+
+A resume dispatches to the existing session and names the finished executions
+whose results it carries, for example
+`--to claude:"$(cat "$dev_run_dir/claude.id")" --after reviewer-1`. Repeat
+`--after` when the turn joins several results. For Codex, bind with
+`--start turn:<turn_id>` and finish with `--end ordinal:<n>`, the completion
+record of that same turn.
+
+Choose boundaries by identity, never by taking the latest record:
+
+- The start is the record of the prompt that was dispatched. It is not already
+  bound to another execution, it was written after this execution's dispatch,
+  and on a resume it follows that session's previously finished boundary. For
+  Claude, the [prompt audit](#prompt-channel-and-stdin-isolation) reports the
+  `uuid` of the record whose text equals the dispatched prompt.
+- The end is the final record of the response that answers that prompt. A Claude
+  response can hold several records marked as ending the turn, such as a
+  thinking record before the text record; choose the last one, or the reference
+  cuts the response short.
+- If no candidate fits, or more than one does, do not bind or finish on a guess.
+  Leave the execution open and record the gap.
+
+The outcome describes the execution; the reference describes the trace. A turn
+that failed or was cancelled after writing native records is finished at its
+explicit last record and remains a partial trace. When a launch produced no
+native record, close it with
+`finish --execution X --no-trace --outcome failed --summary TEXT`; that reports a
+trace gap and does not claim the client never started.
+
+A natively delegated child is covered only by its own session and trace. When
+the orchestrator itself performs the spawn or follow-up, it dispatches
+immediately before, binds the child's actual session and trace, and finishes at
+the child's terminal record; a parent session ID alone does not cover the
+child. When a parent launched from the CLI performs the delegation, the
+dispatched turn is the parent's: register that turn, and note the child's ID and
+trace location when they are observed. The child's turn is then a recorded gap
+in the index, not an indexed execution. Do not add a dispatch afterwards for a
+handoff the orchestrator did not perform.
 
 ## Launch a role
 
@@ -115,16 +243,18 @@ Boundaries that hold on every route:
   session; delegate to the named subagent instead.
 
 A role launch from a shell uses the same run directory, wrappers, completion
-markers, ID extraction, and prompt checks as the generic templates. For Claude
-Code:
+markers, ID extraction, and prompt checks as the generic templates, and is
+registered as described under [Register each turn](#register-each-turn). For
+Claude Code:
 
 ```bash
 (
-  role_exit=0
-  claude -p --agent planner --permission-mode plan \
-    --output-format stream-json --verbose \
-    < "$dev_run_dir/brief.md" > "$dev_run_dir/planner-1.jsonl" || role_exit=$?
-  printf '%s\n' "$role_exit" > "$dev_run_dir/planner-1.exit"
+  (
+    claude -p --agent planner --permission-mode plan \
+      --output-format stream-json --verbose < "$dev_run_dir/brief.md"
+    printf '%s\n' "$?" > "$dev_run_dir/planner-1.status"
+  ) | jq -cR --unbuffered "$claude_meta" > "$dev_run_dir/planner-1.meta.jsonl"
+  mv "$dev_run_dir/planner-1.status" "$dev_run_dir/planner-1.exit"
 ) 2> "$dev_run_dir/planner-1.stderr" &
 ```
 
@@ -140,16 +270,17 @@ agent's ID.
 
 ```bash
 (
-  role_exit=0
-  codex exec --sandbox read-only --json - \
-    < "$dev_run_dir/brief.md" > "$dev_run_dir/reviewer-1.jsonl" || role_exit=$?
-  printf '%s\n' "$role_exit" > "$dev_run_dir/reviewer-1.exit"
+  (
+    codex exec --sandbox read-only --json - < "$dev_run_dir/brief.md"
+    printf '%s\n' "$?" > "$dev_run_dir/reviewer-1.status"
+  ) | jq -cR --unbuffered "$codex_meta" > "$dev_run_dir/reviewer-1.meta.jsonl"
+  mv "$dev_run_dir/reviewer-1.status" "$dev_run_dir/reviewer-1.exit"
 ) 2> "$dev_run_dir/reviewer-1.stderr" &
 ```
 
-Before accepting the result, confirm from the output or saved transcript that
-the named agent actually ran. If the parent answered itself, the session is
-generic: record it as such and relaunch.
+Before accepting the result, confirm from the native session that the named
+agent actually ran. If the parent answered itself, the session is generic:
+record it as such and relaunch.
 
 When a mentor is unavailable, do not launch a new session for the missing role.
 Under the
@@ -162,7 +293,8 @@ session and role.
 The templates in this section create generic sessions: the flags choose the
 model, effort, and mode, and no role definition is loaded. They are the
 reference for run directories, background wrappers, completion markers, session
-IDs, resume, and model checks, which role launches share. Use them directly for
+IDs, resume, and model checks, which role launches share. They use the filters
+from [Session traces](#session-traces). Use them directly for
 [documentation-only review](acceptance-and-review.md#documentation-only-review)
 and other sessions that need no role; for a planner or reviewer in complex
 implementation, use [Launch a role](#launch-a-role).
@@ -172,11 +304,12 @@ implementation, use [Launch a role](#launch-a-role).
 Create one private mentor run directory per effort, replacing `task-name` below.
 Keep its path, persistent mentor session IDs, workspace, roles,
 permissions, requested/observed model and effort, and latest result in a local
-session note. Raw prompts and outputs stay outside Git; unreported metadata is unknown.
+session note. Briefs stay in the ignored run directory and responses stay in the
+native sessions; unreported metadata is unknown.
 Run these examples from the active development checkout's root. Keep credentials,
 authenticated state, and private user data out of development records.
-In complex implementation the orchestrator also records each session start and
-resume in the [task event log](working-plans.md#task-event-log).
+In complex implementation the orchestrator also
+[registers each launch and resume turn](#register-each-turn).
 
 ```bash
 umask 077
@@ -197,27 +330,30 @@ that mentor's commands. These standalone Claude commands are for Codex or a huma
 shell; from a Claude Code orchestrator, use and resume a persistent Fable mentor
 rather than launching a nested Claude process.
 
-Each background wrapper writes a
-numbered `.exit` file after its CLI finishes, preserving the actual exit status
+Each background wrapper keeps only the filtered metadata of its CLI's output and
+writes a numbered `.exit` file after the CLI and the filter have both finished,
+preserving the CLI's actual exit status
 even when the launching shell is no longer available. Use new numbered files for
 each turn so an old completion marker cannot be mistaken for the current result.
 
 ```bash
 (
-  mentor_exit=0
-  codex exec --sandbox read-only --model gpt-6-astra \
-    -c 'model_reasoning_effort="xhigh"' --json - \
-    < "$dev_run_dir/brief.md" > "$dev_run_dir/codex-1.jsonl" || mentor_exit=$?
-  printf '%s\n' "$mentor_exit" > "$dev_run_dir/codex-1.exit"
+  (
+    codex exec --sandbox read-only --model gpt-6-astra \
+      -c 'model_reasoning_effort="xhigh"' --json - < "$dev_run_dir/brief.md"
+    printf '%s\n' "$?" > "$dev_run_dir/codex-1.status"
+  ) | jq -cR --unbuffered "$codex_meta" > "$dev_run_dir/codex-1.meta.jsonl"
+  mv "$dev_run_dir/codex-1.status" "$dev_run_dir/codex-1.exit"
 ) 2> "$dev_run_dir/codex-1.stderr" &
 printf '%s\n' "$!" > "$dev_run_dir/codex.pid"
 
 (
-  mentor_exit=0
-  claude -p --model fable --effort xhigh --permission-mode plan \
-    --output-format stream-json --verbose \
-    < "$dev_run_dir/brief.md" > "$dev_run_dir/claude-1.jsonl" || mentor_exit=$?
-  printf '%s\n' "$mentor_exit" > "$dev_run_dir/claude-1.exit"
+  (
+    claude -p --model fable --effort xhigh --permission-mode plan \
+      --output-format stream-json --verbose < "$dev_run_dir/brief.md"
+    printf '%s\n' "$?" > "$dev_run_dir/claude-1.status"
+  ) | jq -cR --unbuffered "$claude_meta" > "$dev_run_dir/claude-1.meta.jsonl"
+  mv "$dev_run_dir/claude-1.status" "$dev_run_dir/claude-1.exit"
 ) 2> "$dev_run_dir/claude-1.stderr" &
 printf '%s\n' "$!" > "$dev_run_dir/claude.pid"
 ```
@@ -226,9 +362,12 @@ Claude uses native Plan mode. `codex exec` has no Plan-mode flag: its fallback i
 the read-only sandbox plus the planning-only brief. Assign implementation through the [coordination procedure](coordination.md),
 using each node's separate worktree after the plan and DAG are current.
 
-Before extracting IDs, require the completion marker for every job started.
+Before accepting a session's ID or result, or resuming it, require the completion
+marker for every job started.
 If a marker is absent or empty, the job has not reported completion: keep waiting
-or investigate its status; do not run extraction or resume commands. These checks
+or investigate its status; do not run acceptance or resume commands. Reading the
+session ID from the metadata file earlier, only to bind a running turn, does not
+accept the session. These checks
 may be repeated from any shell with `dev_run_dir` set. Do not infer successful
 completion from a PID, background-launch status, or an absent process alone.
 
@@ -242,10 +381,10 @@ Save the returned IDs, including after a failed run when one was emitted, then
 validate that each ID is nonempty before accepting or resuming that mentor:
 
 ```bash
-jq -r 'select(.type == "thread.started") | .thread_id' \
-  "$dev_run_dir/codex-1.jsonl" > "$dev_run_dir/codex.id"
-jq -r 'select(.type == "system" and .subtype == "init") | .session_id' \
-  "$dev_run_dir/claude-1.jsonl" > "$dev_run_dir/claude.id"
+jq -r 'select(.thread_id) | .thread_id' "$dev_run_dir/codex-1.meta.jsonl" \
+  | head -n 1 > "$dev_run_dir/codex.id"
+jq -r 'select(.session_id) | .session_id' "$dev_run_dir/claude-1.meta.jsonl" \
+  | head -n 1 > "$dev_run_dir/claude.id"
 test -s "$dev_run_dir/codex.id" || { echo "Codex returned no session ID" >&2; exit 1; }
 test -s "$dev_run_dir/claude.id" || { echo "Claude returned no session ID" >&2; exit 1; }
 ```
@@ -263,52 +402,51 @@ resume:
 
 ```bash
 (
-  mentor_exit=0
-  codex exec --sandbox read-only --model gpt-6-astra \
-    -c 'model_reasoning_effort="xhigh"' --json \
-    resume "$(cat "$dev_run_dir/codex.id")" - \
-    < "$dev_run_dir/feedback.md" > "$dev_run_dir/codex-2.jsonl" || mentor_exit=$?
-  printf '%s\n' "$mentor_exit" > "$dev_run_dir/codex-2.exit"
+  (
+    codex exec --sandbox read-only --model gpt-6-astra \
+      -c 'model_reasoning_effort="xhigh"' --json \
+      resume "$(cat "$dev_run_dir/codex.id")" - < "$dev_run_dir/feedback.md"
+    printf '%s\n' "$?" > "$dev_run_dir/codex-2.status"
+  ) | jq -cR --unbuffered "$codex_meta" > "$dev_run_dir/codex-2.meta.jsonl"
+  mv "$dev_run_dir/codex-2.status" "$dev_run_dir/codex-2.exit"
 ) 2> "$dev_run_dir/codex-2.stderr" &
 printf '%s\n' "$!" > "$dev_run_dir/codex.pid"
 
 (
-  mentor_exit=0
-  claude -p --resume "$(cat "$dev_run_dir/claude.id")" \
-    --output-format stream-json --verbose \
-    < "$dev_run_dir/feedback.md" > "$dev_run_dir/claude-2.jsonl" || mentor_exit=$?
-  printf '%s\n' "$mentor_exit" > "$dev_run_dir/claude-2.exit"
+  (
+    claude -p --resume "$(cat "$dev_run_dir/claude.id")" \
+      --output-format stream-json --verbose < "$dev_run_dir/feedback.md"
+    printf '%s\n' "$?" > "$dev_run_dir/claude-2.status"
+  ) | jq -cR --unbuffered "$claude_meta" > "$dev_run_dir/claude-2.meta.jsonl"
+  mv "$dev_run_dir/claude-2.status" "$dev_run_dir/claude-2.exit"
 ) 2> "$dev_run_dir/claude-2.stderr" &
 printf '%s\n' "$!" > "$dev_run_dir/claude.pid"
 ```
 
 Apply the same completion checks to the numbered `.exit` files for each follow-up.
-Inspect each numbered stream's session ID, startup and response models; this
-example shows the initial Claude stream:
+Inspect each turn's session ID, startup model, startup permission mode, and final
+state in its numbered metadata file, and confirm that a resume reported the same
+session ID. Read the models that actually responded from the native trace,
+located as described under [Session traces](#session-traces):
 
 ```bash
-jq -c 'if .type == "system" and .subtype == "init" then
-  {startup_model: .model, session_id}
-elif .type == "assistant" then {response_model: .message.model}
-elif .type == "result" then {is_error, modelUsage, permission_denials}
-else empty end' "$dev_run_dir/claude-1.jsonl"
+cat "$dev_run_dir/claude-1.meta.jsonl"
+test -n "$claude_trace" || { echo "Claude trace not found" >&2; exit 1; }
+jq -r 'select(.type == "assistant") | .message.model' "$claude_trace" | sort -u
 ```
 
-Codex's response stream may omit model metadata. Locate the saved transcript for
-the exact session ID under the configured Codex home, then inspect its turn context:
+Codex's response stream may omit model metadata. Inspect the turn context in its
+native trace for the exact session ID:
 
 ```bash
-codex_session_id=$(cat "$dev_run_dir/codex.id")
-codex_transcript=$(find "${CODEX_HOME:-$HOME/.codex}/sessions" -type f \
-  -name "*-${codex_session_id}.jsonl" -print -quit)
-test -n "$codex_transcript" || { echo "Codex transcript not found" >&2; exit 1; }
+test -n "$codex_trace" || { echo "Codex trace not found" >&2; exit 1; }
 jq -c 'select(.type == "turn_context") | .payload | {model, effort}' \
-  "$codex_transcript"
+  "$codex_trace"
 ```
 
-Number subsequent prompts and outputs separately. Keep session persistence on;
+Number subsequent prompts and metadata files separately. Keep session persistence on;
 do not use `--last`, `--continue`, or fork a discussion to exchange feedback.
-A new output file or review round does not mean a new mentor session. If an
+A new metadata file or review round does not mean a new mentor session. If an
 established session cannot resume, retain its ID and use the other mentor as
 described in the [mentor policy](acceptance-and-review.md#success-criteria-and-mentors).
 
@@ -372,7 +510,7 @@ test -n "$claude_transcript" || { echo "Claude transcript not found" >&2; exit 1
 jq --rawfile task "$dev_run_dir/task.md" -c \
   'select(.type == "user" and (.message.content | type) == "string")
    | .message.content as $m
-   | {chars: ($m | length), equals_task: (($m | rtrimstr("\n")) == ($task | rtrimstr("\n")))}' \
+   | {uuid, chars: ($m | length), equals_task: (($m | rtrimstr("\n")) == ($task | rtrimstr("\n")))}' \
   "$claude_transcript" > "$dev_run_dir/claude-prompt-audit.jsonl"
 ```
 
@@ -393,9 +531,11 @@ jq --rawfile task "$dev_run_dir/task.md" -c \
 The first line of the Claude audit must report `equals_task: true`; in the Codex
 audit exactly one line must, with the task's character count, and no line may carry
 the task with anything appended. For a planning or review session, substitute that
-run's brief and ID files. Keep the audit file in the run directory and cite it, with
-the session ID and the observed model, in the session note; it holds counts and
-verdicts, not the prompt text. Any appended content, such as launcher source, shell
+run's brief and ID files; on a resumed turn, the record that equals the dispatched
+prompt is that turn's input, and its `uuid` is the start selector for
+[binding](#register-each-turn). Keep the audit file in the run directory and cite it, with
+the session ID and the observed model, in the session note; it holds record IDs,
+counts and verdicts, not the prompt text. Any appended content, such as launcher source, shell
 text or an inherited conversation, invalidates the run: correct the launcher, then
 start another fresh session rather than resuming or reusing the contaminated one.
 An initial session whose task was contaminated is not an accepted mentor session;
@@ -428,9 +568,11 @@ If it then reports the expected login and the same `configDirectory`, run the
 intended Claude command through the same approval flow. A different
 `configDirectory` indicates a separate environment/configuration issue.
 
-Judge a run by its exit code and final `is_error`, `terminal_reason`, and `result`.
-`subtype: "success"` only means a structured result was emitted, and
-`apiKeySource: "none"` is normal for subscription authentication.
+Judge a run by its exit code and the final `is_error`, `terminal_reason`, and
+`error` values in its metadata file; `error` carries the client's final text
+only when the run ended in error.
+In the client's stream, `subtype: "success"` only means a structured result was
+emitted, and `apiKeySource: "none"` is normal for subscription authentication.
 
 - `Not logged in · Please run /login`: the process could not use the saved login.
   Retry a failed resume with the exact session ID and prompt through approved host

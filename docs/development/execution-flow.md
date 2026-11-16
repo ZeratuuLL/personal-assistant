@@ -207,5 +207,8 @@ the one waived.
 The working plan is the authoritative current state of an effort and lives in its
 active integration worktree. The task event log is the orchestrator's
 chronological history of the same effort; it is kept in the main checkout and
-outlives the worktrees and the plan. Neither is mirrored by the main agent. See
-[working plans](working-plans.md).
+outlives the worktrees and the plan. Its
+[execution index](working-plans.md#execution-index) registers every launch and
+resume turn and points into the clients' own saved sessions, which remain the
+only detailed trace. Neither the plan nor the log is mirrored by the main agent.
+See [working plans](working-plans.md).
