@@ -17,6 +17,7 @@
     "agents:generate": "node scripts/generate-agents.mjs generate",
     "agents:check": "node scripts/generate-agents.mjs check",
     "task:log": "node scripts/task-log.mjs",
+    "task:trace": "node scripts/task-trace.mjs",
     "browser": "tsx packages/browser-extension/src/cli.ts",
     "build:hotel-browser-extension": "node packages/browser-extension/build-hotel.mjs",
     "build:browser-extension": "node packages/browser-extension/build.mjs",
