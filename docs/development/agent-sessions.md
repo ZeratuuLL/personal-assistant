@@ -49,11 +49,109 @@ npm run agents:check
 To change a role, edit its source, run `agents:generate`, confirm with
 `agents:check`, and commit the source together with both generated files. Never
 edit a generated file by hand; these are
-[tracked runtime inputs](documentation.md#writing-and-retained-artifacts). A
-session takes a role by loading its generated definition through the client's
-own agent mechanism.
+[tracked runtime inputs](documentation.md#writing-and-retained-artifacts).
 
-## Planning and review sessions
+## Launch a role
+
+A session holds a role only when its client loaded that role's generated
+definition. Passing `--model` and an effort to a CLI selects a model, not a
+role: such a session is a [generic CLI session](#generic-cli-sessions) with no
+persona. Telling a generic session to read a role file does not make it that
+role either. Record which kind each session is, and never report a generic
+session as a role session.
+
+The supported routes differ by client. Recheck them after upgrades against
+`claude --help`, `codex --help`, `codex exec --help`, and the clients' subagent
+documentation: [Claude Code](https://code.claude.com/docs/en/sub-agents) and
+[Codex](https://learn.chatgpt.com/docs/agent-configuration/subagents).
+
+| Route | How the role is selected | Session to record and reuse |
+| --- | --- | --- |
+| Claude Code, from a shell or from Codex | `claude --agent <role>` starts a session as that role | That session's ID, resumed with `claude --resume` |
+| Claude Code, from inside a Claude Code session | The hosting session delegates to the subagent named `<role>` | The subagent's ID, continued from the same hosting session |
+| Codex | A parent Codex session is asked, by name, to delegate to the `<role>` agent | The parent session's ID, resumed with `codex exec resume`, plus the role agent's ID when the parent reports one |
+
+Codex has no command-line selector for a custom agent: `codex --help` and
+`codex exec --help` list no `--agent` option, and the Codex documentation selects
+a custom agent by naming it in a delegation request. Where the host exposes a
+native spawn tool with an agent-type field, the parent passes the role name
+there. Creating the parent CLI session and selecting the role are therefore two
+separate steps, and only the second loads the persona.
+
+Boundaries that hold on every route:
+
+- **Model and effort** come from the definition's settings for that client.
+  Do not add `--model` or an effort override to a role launch. Verify the model
+  the session actually reported, as described under
+  [generic CLI sessions](#generic-cli-sessions); an unobserved value is unknown.
+- **Permissions** are not part of a definition. A role session works within what
+  its launch or its parent allows: the `--permission-mode` given to
+  `claude --agent`, or the parent session's sandbox and approvals for a
+  delegated subagent. Launch planner and reviewer sessions for planning and
+  review only, with the planning-or-review modes listed under
+  [generic CLI sessions](#generic-cli-sessions).
+- **Persistence** belongs to the recorded session. Keep one planner and one
+  reviewer for the effort and return every later round to the same IDs. For a
+  delegated Codex role, resume the same parent and ask it to continue the same
+  named agent. Whether a client restores a delegated subagent's own context
+  after its parent is resumed has not been established here; when a round shows
+  that context was lost, record it and supply the working plan and prior
+  findings again instead of assuming continuity.
+- **Nesting.** Do not launch a nested `claude` process from a Claude Code
+  session; delegate to the named subagent instead.
+
+A role launch from a shell uses the same run directory, wrappers, completion
+markers, ID extraction, and prompt checks as the generic templates. For Claude
+Code:
+
+```bash
+(
+  role_exit=0
+  claude -p --agent planner --permission-mode plan \
+    --output-format stream-json --verbose \
+    < "$dev_run_dir/brief.md" > "$dev_run_dir/planner-1.jsonl" || role_exit=$?
+  printf '%s\n' "$role_exit" > "$dev_run_dir/planner-1.exit"
+) 2> "$dev_run_dir/planner-1.stderr" &
+```
+
+For Codex, start a parent session and put the delegation in its prompt. The
+parent's model flags do not apply to the role; the definition's settings do.
+Begin `brief.md` with the request, followed by the brief itself:
+
+```text
+Delegate this review to the custom agent named reviewer. Do not review it
+yourself. Return that agent's findings and verdict unchanged, and report the
+agent's ID.
+```
+
+```bash
+(
+  role_exit=0
+  codex exec --sandbox read-only --json - \
+    < "$dev_run_dir/brief.md" > "$dev_run_dir/reviewer-1.jsonl" || role_exit=$?
+  printf '%s\n' "$role_exit" > "$dev_run_dir/reviewer-1.exit"
+) 2> "$dev_run_dir/reviewer-1.stderr" &
+```
+
+Before accepting the result, confirm from the output or saved transcript that
+the named agent actually ran. If the parent answered itself, the session is
+generic: record it as such and relaunch.
+
+The [availability fallback](acceptance-and-review.md#success-criteria-and-mentors)
+uses these same routes: the available client launches the missing role through
+that client's own definition of it.
+
+## Generic CLI sessions
+
+The templates in this section create generic sessions: the flags choose the
+model, effort, and mode, and no role definition is loaded. They are the
+reference for run directories, background wrappers, completion markers, session
+IDs, resume, and model checks, which role launches share. Use them directly for
+[documentation-only review](acceptance-and-review.md#documentation-only-review)
+and other sessions that need no role; for a planner or reviewer in complex
+implementation, use [Launch a role](#launch-a-role).
+
+### Planning and review sessions
 
 Create one private mentor run directory per effort, replacing `task-name` below.
 Keep its path, persistent mentor session IDs, workspace, roles,

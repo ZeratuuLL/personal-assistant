@@ -104,7 +104,8 @@ exact reviewed head and verdict. For documentation-only work, use
 
 The orchestrator uses the
 [agent session commands](agent-sessions.md#planning-and-review-sessions) to
-create the run directory and launch or resume mentors. Write the current stage's
+create the run directory, and launches or resumes each mentor in its role through
+[Launch a role](agent-sessions.md#launch-a-role). Write the current stage's
 brief there before each turn:
 
 1. For success tests, supply the requested outcome and explicit constraints;
