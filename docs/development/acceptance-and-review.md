@@ -126,7 +126,9 @@ brief there before each turn:
    against those tests. Assign implementation fixes to workers without changing
    the baseline.
 
-Identify exact plan text by its content digest; keep briefs and raw outputs outside Git.
+Identify exact plan text by its content digest; keep briefs outside Git, and
+leave responses in the native sessions as the
+[session guide](agent-sessions.md#session-traces) describes.
 Follow the session guide's completion, model, and prompt-audit checks before
 accepting a session or continuing. A new round uses the existing mentor IDs.
 
@@ -181,25 +183,33 @@ mkdir "$dev_run_dir"
 ```
 
 Write `task.md` there containing only the realistic user request: no implementation
-context, plan, steps, commands, tool names, or skill hints. Start a new session,
+context, plan, steps, commands, tool names, or skill hints. The launches below
+keep only filtered metadata of the client's output, using the `codex_meta` and
+`claude_meta` filters that the session guide defines and owns under
+[session traces](agent-sessions.md#session-traces); in complex implementation
+the orchestrator also
+[registers the turn](agent-sessions.md#register-each-turn). Start a new session,
 without resume or fork:
 
 ```bash
-codex exec --approve-for-me --model gpt-6-astra \
-  -c 'model_reasoning_effort="medium"' --json - \
-  < "$dev_run_dir/task.md" > "$dev_run_dir/e2e-1.jsonl"
+(
+  codex exec --approve-for-me --model gpt-6-astra \
+    -c 'model_reasoning_effort="medium"' --json - < "$dev_run_dir/task.md"
+  printf '%s\n' "$?" > "$dev_run_dir/e2e-1.status"
+) | jq -cR --unbuffered "$codex_meta" > "$dev_run_dir/e2e-1.meta.jsonl"
+mv "$dev_run_dir/e2e-1.status" "$dev_run_dir/e2e-1.exit"
 ```
 
 ```bash
-jq -r 'select(.type == "thread.started") | .thread_id' \
-  "$dev_run_dir/e2e-1.jsonl" > "$dev_run_dir/e2e.id"
+jq -r 'select(.thread_id) | .thread_id' "$dev_run_dir/e2e-1.meta.jsonl" \
+  | head -n 1 > "$dev_run_dir/e2e.id"
 ```
 
 For a Claude execution of the independent task, add only the narrowly scoped
 `--allowedTools` required by that realistic task. When launching below the
 repository root, add the root explicitly so Claude can complete repository-wide
-edits. Keep prompts, reviewer packets, session notes, and raw outputs in the
-ignored development run directory. If the task must invoke a reviewer, allow the
+edits. Keep prompts, reviewer packets, session notes, and metadata files in the
+ignored development run directory; the response stays in the native session. If the task must invoke a reviewer, allow the
 commands needed to create a restricted subdirectory there and start that reviewer.
 The standalone command is preferred. From a Claude Code orchestrator, pass the
 unchanged realistic request to a fresh, non-fork Fable worker at extra-high effort
@@ -208,19 +218,22 @@ delegate successfully.
 
 ```bash
 repo_root=$(git rev-parse --show-toplevel)
-claude -p --model fable --effort xhigh --permission-mode acceptEdits \
-  --add-dir "$repo_root" --add-dir "$dev_run_dir" \
-  --output-format stream-json --verbose \
-  < "$dev_run_dir/task.md" > "$dev_run_dir/claude-e2e-1.jsonl"
+(
+  claude -p --model fable --effort xhigh --permission-mode acceptEdits \
+    --add-dir "$repo_root" --add-dir "$dev_run_dir" \
+    --output-format stream-json --verbose < "$dev_run_dir/task.md"
+  printf '%s\n' "$?" > "$dev_run_dir/claude-e2e-1.status"
+) | jq -cR --unbuffered "$claude_meta" > "$dev_run_dir/claude-e2e-1.meta.jsonl"
+mv "$dev_run_dir/claude-e2e-1.status" "$dev_run_dir/claude-e2e-1.exit"
 
-jq -r 'select(.type == "system" and .subtype == "init") | .session_id' \
-  "$dev_run_dir/claude-e2e-1.jsonl" > "$dev_run_dir/claude-e2e.id"
+jq -r 'select(.session_id) | .session_id' "$dev_run_dir/claude-e2e-1.meta.jsonl" \
+  | head -n 1 > "$dev_run_dir/claude-e2e.id"
 ```
 
 `--approve-for-me` retains automatic approval review with a workspace-write sandbox.
 Arrange required account access and execution permissions; never bypass approvals
 to obtain a passing test. Resolve sandbox or network restrictions before judging
-the feature. Before reading the answer, run the first-message comparison from
+the feature. Before reading the answer in the native session, run the first-message comparison from
 [prompt channel and stdin isolation](agent-sessions.md#prompt-channel-and-stdin-isolation) for each
 session. Record the observed result; a blocked task is not a pass, and neither is a
 session whose first message is not the task alone. After fixes, repeat with another
