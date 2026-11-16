@@ -142,7 +142,9 @@ arrives. Agreement among specialists and passing checks do not authorize it.
 ## Sessions
 
 Launch each specialist through its role definition and record its session ID
-when it starts. Keep one planner session and one reviewer session for the whole
+when it starts. Register every launch and every resume turn in the execution
+index described under the task event log below. Keep one planner session and one
+reviewer session for the whole
 effort: criteria, planning, questions during execution, integrated review, fixes
 and follow-ups all return to them. Each implementer keeps its session for its
 node's fixes and follow-ups. The accumulated context is the point: a fresh
@@ -192,7 +194,9 @@ or only in your conversation.
 ## The task event log
 
 Beside the plan, keep a chronological record of what happened, so the effort can
-be diagnosed later. Append one event at a time with the repository's helper:
+be diagnosed later. It holds short notes on coordination steps and an index of
+every turn you dispatch. Append one record at a time with the repository's
+helper:
 
 ```bash
 npm run task:log -- TASK EVENT --summary '...' [--actor ROLE] [--session ID] \
@@ -204,21 +208,82 @@ in a worktree, so the record survives worktree cleanup and remains until the
 user removes it. Use one task ID for the whole effort. Run
 `npm run task:log -- --help` for the exact contract.
 
-Log these moments as they happen: assignments; session launches and resumes;
-handoffs between specialists; decisions and who made them; discoveries and
-replans; reviews and their verdicts; retries and errors; blockers; final checks;
-completion. Keep each summary short and factual, and attach the session ID, the
-node, and evidence references such as a file path, commit SHA or pull request.
-Record waivers and real outcomes, including failures. Give `--model` and
-`--effort` only when you observed them.
+Log these moments as notes when they happen: assignments; decisions and who made
+them; discoveries and replans; reviews and their verdicts; retries and errors;
+blockers; final checks; completion. Keep each summary short and factual, and
+attach the session ID, the node, and evidence references such as a file path,
+commit SHA or pull request. Record waivers and real outcomes, including
+failures. Give `--model` and `--effort` only when you observed them.
+
+### The execution index
+
+Each time you actually send a prompt to a session, whether you launch it or
+resume it, that turn is one execution. A session ID names a conversation; an
+execution ID, which you choose and keep unique within the task, names one turn
+of it. Opening or inspecting a session without sending a prompt is not an
+execution. Register every execution, including one that fails, with three
+records placed around the real invocation:
+
+```bash
+npm run task:log -- TASK dispatch --execution X --from CLIENT:SESSION \
+  --to CLIENT:SESSION|CLIENT:new --role ROLE [--after X] --summary TEXT
+npm run task:log -- TASK bind --execution X --session CLIENT:SESSION \
+  --trace PATH --start turn:ID|uuid:ID
+npm run task:log -- TASK finish --execution X --end ordinal:N|uuid:ID \
+  --outcome completed|failed|cancelled [--exit-code N]
+```
+
+1. **Dispatch** immediately before you invoke the client or spawn the agent.
+   `--from` is your own session and `--to` is the session you are resuming, or
+   `CLIENT:new` for a first launch. Give `--after` for each earlier finished
+   execution whose result you are handing over, repeating it when the turn joins
+   several. The record's time and position are the handoff's time and order.
+2. **Bind** once the native input exists: the session that actually received the
+   turn, its trace file, and the exact record where the turn starts.
+3. **Finish** after you have observed the terminal result: the exact final
+   record and the outcome.
+
+The clients' own saved sessions are the only detailed trace, and the index only
+points into them. Keep it that way:
+
+- Never copy a prompt, response, tool argument or tool output into the index,
+  the plan or a run folder, and keep no second transcript store. A copy drifts
+  from its source and spreads private material.
+- Choose each boundary by identity. List one session's candidates with
+  `npm run task:trace -- TASK --session CLIENT:SESSION --trace PATH` and name
+  the exact record. Never bind or finish on the latest turn by assumption. If
+  you cannot identify the record, leave the execution open and log the gap.
+- Keep outcome and trace apart. A turn that failed or was cancelled after
+  writing native records is finished at its last record and is a partial trace.
+  A launch that produced no native record is closed with
+  `finish --execution X --no-trace --outcome failed --summary TEXT`, which
+  reports a gap and does not claim that nothing started.
+- Dispatch one turn to a session at a time.
+- A natively delegated child is covered only by its own session and trace. When
+  you spawn it yourself, dispatch before the spawn and bind the child's actual
+  session. A parent session ID alone covers nothing of the child; where the
+  child's trace is unavailable or unobserved, log that as a gap.
+- Do not invent history. Add no record for a handoff you did not register when
+  it happened, and no timestamp you did not observe. Earlier records without
+  these fields stay as they are and are reported as legacy unindexed history.
+- These are records you append, not interception. A missing record means only
+  that none was written; do not present it as evidence that nothing happened.
+
+`npm run task:trace -- TASK` reconstructs the ordered handoffs and checks every
+reference. Report the gaps and unresolved references it shows among the known
+limitations when you finish. The procedure around a real launch is in
+`docs/development/agent-sessions.md`, and the record contract is in
+`docs/development/working-plans.md`.
 
 You are the only writer of this stream. Specialists report concise context to
 you and you log it. Never put secrets, credentials, private user data or raw
-personal prompts in an event; point to where the material lives, or leave it
+personal prompts in a record; point to where the material lives, or leave it
 out.
 
 The plan is the present and the log is the past. Do not track state in the log
-or copy the plan into it.
+or copy the plan into it. Never delete, move or edit a client's session files:
+cleanup removes worktrees and the plan, while the log and the native sessions
+stay.
 
 ## What you do not do
 
