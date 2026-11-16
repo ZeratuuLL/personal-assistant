@@ -96,7 +96,10 @@ Boundaries that hold on every route:
   named agent. Whether a client restores a delegated subagent's own context
   after its parent is resumed has not been established here; when a round shows
   that context was lost, record it and supply the working plan and prior
-  findings again instead of assuming continuity.
+  findings again instead of assuming continuity. A resumed session keeps its
+  identity, not necessarily its launch permissions: check the mode and grants
+  it reports, as described under
+  [generic CLI sessions](#generic-cli-sessions).
 - **Nesting.** Do not launch a nested `claude` process from a Claude Code
   session; delegate to the named subagent instead.
 
@@ -240,8 +243,10 @@ session's actual first message is checked as described in
 [Prompt channel and stdin isolation](#prompt-channel-and-stdin-isolation). Diagnose
 missing IDs or model substitutions; do not silently replace the requested model.
 Resume only after that session's current turn finishes. Keep the same full session
-ID and startup configuration; do not fork or add Claude model, effort, or permission
-overrides to a resume:
+ID and do not fork. Do not choose a different Claude model, effort, or permission
+mode on a resume. Restoring the session's original launch configuration is not an
+override; see the note after the mode table below. The examples show the bare
+resume:
 
 ```bash
 (
@@ -294,8 +299,22 @@ A new output file or review round does not mean a new mentor session. If an
 established session cannot resume, retain its ID and use the other mentor as
 described in the [mentor policy](acceptance-and-review.md#success-criteria-and-mentors).
 
-Choose these mode flags at initialization. Mentors retain their planning/review
-configuration on resume; authorized test execution uses a separate worker:
+Choose these mode flags at initialization; authorized test execution uses a
+separate worker. Do not assume that a launch's permission mode or its
+`--allowedTools` grants persist into a resumed turn. Claude Code sessions
+launched with `acceptEdits` and scoped `--allowedTools` have been observed to
+resume in the `default` mode without those grants, so that edits were refused
+and nothing was changed. After each resume, read the startup mode and grants the
+session actually reported, and never claim that a resumed session kept Plan mode
+because it was launched in it.
+
+When the client did not keep them, resume again repeating the same flags the
+session was originally authorized with: the same permission mode and the same
+narrowly scoped `--allowedTools`. That restores the unchanged original
+configuration. It is different from choosing new overrides: do not change the
+model, effort, or mode, and never silently broaden the grants beyond the
+original launch. When a tool is refused, report it; do not route the refused
+action through another tool.
 
 | Purpose | Codex | Claude Code |
 | --- | --- | --- |
