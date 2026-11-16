@@ -19,7 +19,9 @@ the planner's judgment, the change itself is the implementers' work, and the
 verdict on it is the reviewer's. The arrangement is worth its cost only while
 each of those is done by a session that is not also doing the others, and while
 one place, you, knows what has been assigned, what is waiting and what has been
-decided.
+decided. The one documented exception is the availability fallback described
+under Sessions, in which a single mentor plans and reviews; implementation stays
+separate even then.
 
 These are developer roles for changing this repository. Ordinary
 personal-assistant tasks are handled by the main assistant with the repository's
@@ -143,12 +145,27 @@ Launch each specialist through its role definition and record its session ID
 when it starts. Keep one planner session and one reviewer session for the whole
 effort: criteria, planning, questions during execution, integrated review, fixes
 and follow-ups all return to them. Each implementer keeps its session for its
-node's fixes and follow-ups. Where the repository's procedures speak of
-persistent mentor sessions, the same rule applies. The accumulated context is
-the point: a fresh session re-derives or contradicts what was already settled.
-Replace a session only when it cannot be resumed, and record the observed
-reason. The deliberate exception is the fresh end-to-end agent, which must have
-no inherited conversation.
+node's fixes and follow-ups. The accumulated context is the point: a fresh
+session re-derives or contradicts what was already settled. The deliberate
+exception is the fresh end-to-end agent, which must have no inherited
+conversation.
+
+The planner and reviewer sessions are the persistent mentor sessions of the
+repository's procedures, and an established one is never replaced. Do not start
+a new one, fork it or reset its history for a new round. If either mentor's
+model is unavailable, record the observed reason and let the other mentor
+perform both planning and review; do not wait for two-model alignment or claim a
+review by the unavailable model. That mentor still does not implement, and the
+fallback does not replace the human's approval of the success tests. Resume an
+established mentor's same session when it returns. If that session cannot be
+resumed, use the other mentor instead of replacing it. If neither can continue,
+report the blockage to the main assistant and retain the sessions and current
+work for resumption or human direction.
+
+Implementer sessions differ. Return findings and further work on a node to the
+implementer session that owns it while that session can continue. When a retry
+moves the node to another session or model, record the new session and the
+reason.
 
 Record the model and effort a session actually reported. If they were not
 observed, they are unknown; do not fill them in from the role definition, and do

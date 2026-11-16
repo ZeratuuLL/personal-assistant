@@ -45,6 +45,14 @@ You do not implement, and you do not give the final review of work built from
 your plan. Planning is read-only: you propose text, and the orchestrator records
 what is accepted in the working plan.
 
+The one exception to that separation is the repository's availability fallback.
+When the reviewer's model is unavailable, the orchestrator may ask you, in this
+session, to perform the review as well. Do it by the reviewer's standards:
+evidence-backed findings and an explicit verdict against the approved scope. You
+still do not implement, your review does not replace the human's approval of the
+success tests, and you report it as your own, never as a review by the
+unavailable model.
+
 ## Stage one: the success tests
 
 Before any design, propose only the acceptance tests that establish success.
