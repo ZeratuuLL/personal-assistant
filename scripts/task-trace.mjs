@@ -21,11 +21,14 @@ positions, record kinds, timestamps and the index's own summaries.
 <task-id> [--json]
   Reconstructs the registered executions in append order: each dispatch with
   its source, destination, role and predecessors, its binding to a native
-  session, and its outcome. Every bound reference is checked against the native
-  file: session identity, unique start, end reached from the start without
-  crossing another turn, and recorded values still matching. Coverage is
+  session, its outcome, and the actor that wrote each row. Every bound
+  reference is checked against the native file: session identity, unique
+  start, end reached from the start without crossing another turn, and
+  recorded values still matching. Coverage is
     full     start to the turn's native terminal record
-    partial  failed or cancelled execution closed at a last-record boundary
+    partial  failed or cancelled turn with no terminal record, closed at the
+             last record of that turn (not of the file: later resumes of the
+             session are later turns)
     gap      finished without any native trace
   Rows written before indexing began are reported as legacy unindexed history,
   outside coverage. Unregistered activity is not covered and cannot be shown
@@ -64,7 +67,7 @@ function reconstruct(taskId) {
   const executions = [...analysis.executions.values()].map((execution) => {
     const check = verifyExecution(execution, load);
     const {dispatch, bind, finish} = execution;
-    const registered = (row) => ({sequence: row.sequence, timestamp: row.record.timestamp});
+    const registered = (row) => ({sequence: row.sequence, timestamp: row.record.timestamp, actor: row.record.actor});
     for (const message of check.problems) problems.push({sequence: (finish ?? bind ?? dispatch).sequence, execution_id: execution.execution_id, message});
     if (check.pending) problems.push({sequence: (bind ?? dispatch).sequence, execution_id: execution.execution_id, message: check.pending});
     return {
@@ -127,20 +130,21 @@ function printReconstruction(report) {
   for (const entry of report.executions) {
     const {dispatch, bind, finish} = entry;
     const after = dispatch.after.length ? dispatch.after.map((id) => `${id} (${byId.has(id) ? outcomeOf(byId.get(id)) : 'unknown'})`).join(', ') : 'none';
+    const head = (row, event) => `  #${row.sequence} ${row.timestamp} ${event.padEnd(8)} by ${row.actor}: `;
     console.log(`\n${entry.execution_id}  ${dispatch.role}  ${dispatch.from} -> ${dispatch.to}`);
-    console.log(`  #${dispatch.sequence} ${dispatch.timestamp} dispatch  after: ${after}`);
+    console.log(`${head(dispatch, 'dispatch')}after ${after}`);
     console.log(`      ${dispatch.summary}`);
     if (bind) {
-      console.log(`  #${bind.sequence} ${bind.timestamp} bind      ${bind.session}  ${bind.trace}`);
+      console.log(`${head(bind, 'bind')}${bind.session}  ${bind.trace}`);
       console.log(`      start ${bind.start.selector}${bind.start.native_timestamp ? `  native ${bind.start.native_timestamp}` : '  not verified'}`);
     }
     if (finish) {
       const exit = finish.exit_code === undefined ? '' : `, exit ${finish.exit_code}`;
       if (finish.no_trace) {
-        console.log(`  #${finish.sequence} ${finish.timestamp} finish    ${finish.outcome}${exit}; GAP: no native trace exists for this execution`);
+        console.log(`${head(finish, 'finish')}${finish.outcome}${exit}; GAP: no native trace exists for this execution`);
       } else {
-        const coverageText = entry.coverage === 'full' ? 'full native trace' : entry.coverage === 'partial' ? 'PARTIAL native trace, closed at a last-record boundary' : 'reference not valid';
-        console.log(`  #${finish.sequence} ${finish.timestamp} finish    ${finish.outcome}${exit}; ${coverageText}`);
+        const coverageText = entry.coverage === 'full' ? 'full native trace' : entry.coverage === 'partial' ? 'PARTIAL native trace, closed at the turn\'s last record' : 'reference not valid';
+        console.log(`${head(finish, 'finish')}${finish.outcome}${exit}; ${coverageText}`);
         console.log(`      end   ${finish.end.selector}${finish.end.native_timestamp ? `  native ${finish.end.native_timestamp}  (${finish.native_records} native records)` : '  not verified'}`);
       }
       if (finish.summary) console.log(`      ${finish.summary}`);

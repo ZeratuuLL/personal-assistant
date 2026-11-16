@@ -42,20 +42,22 @@ const OPTIONS = {
 const NOTE_OPTIONS = ['summary', 'actor', 'session', 'node', 'model', 'effort', 'evidence'];
 // The three events that register an execution; every other event is a note.
 const INDEX_OPTIONS = {
-  dispatch: ['execution', 'from', 'to', 'role', 'after', 'summary'],
-  bind: ['execution', 'session', 'trace', 'start'],
-  finish: ['execution', 'end', 'outcome', 'exit-code', 'no-trace', 'summary'],
+  dispatch: ['execution', 'from', 'to', 'role', 'after', 'summary', 'actor'],
+  bind: ['execution', 'session', 'trace', 'start', 'actor'],
+  finish: ['execution', 'end', 'outcome', 'exit-code', 'no-trace', 'summary', 'actor'],
 };
 
 const HELP = `Usage: npm run task:log -- <task-id> <event> --summary '<text>' [options]
        npm run task:log -- <task-id> dispatch --execution X --from CLIENT:SESSION
            --to CLIENT:SESSION|CLIENT:new --role ROLE [--after X ...] --summary '<text>'
+           [--actor ROLE]
        npm run task:log -- <task-id> bind --execution X --session CLIENT:SESSION
-           --trace PATH --start SELECTOR
+           --trace PATH --start SELECTOR [--actor ROLE]
        npm run task:log -- <task-id> finish --execution X --end SELECTOR
            --outcome ${OUTCOMES.join('|')} [--exit-code N] [--summary '<text>']
+           [--actor ROLE]
        npm run task:log -- <task-id> finish --execution X --no-trace
-           --outcome failed --summary '<text>'
+           --outcome failed --summary '<text>' [--actor ROLE]
 
 Appends one JSON line to the task's log:
   <main checkout>/.dev/tasks/<task-id>/events.jsonl
@@ -96,23 +98,27 @@ CLIENT is claude or codex; SESSION is the native session ID.
               claude  --end ${SELECTOR_FORMS.claude.end}
               codex   --end ${SELECTOR_FORMS.codex.end}
             A turn with a native terminal record must end there. A failed or
-            cancelled turn without one ends at its last record and is recorded
-            as partial. --no-trace closes a failed launch that produced no
-            native record; it is recorded as a gap.
-  Each record has schema 2, timestamp (UTC, when appended), task_id, actor
-  ${DEFAULT_ACTOR}, event and execution_id; bind and finish add the identifiers,
-  position and timestamp read from the native record, never its content.
+            cancelled turn without one must end at the last record of that
+            turn, and is recorded as partial; records a later resume of the
+            session adds belong to the later turn. --no-trace closes a failed
+            launch that produced no native record; it is recorded as a gap.
+  --actor ROLE on any of the three records who wrote the row (default:
+  ${DEFAULT_ACTOR}). It is a label and grants nothing.
+  Each record has schema 2, timestamp (UTC, when appended), task_id, actor,
+  event and execution_id; bind and finish add the identifiers, position and
+  timestamp read from the native record, never its content.
   Rejected, with nothing appended: a repeated or out-of-order dispatch, bind or
   finish; --after naming an execution not yet finished; a binding that differs
   from the dispatched client or session, reuses a bound native start, or
   precedes its dispatch; a selector that is absent, not unique, in another
-  session or outside the turn. "npm run task:trace -- <task-id> --session
-  CLIENT:SESSION --trace PATH" lists the exact selectors of a session.
+  session or outside the turn; a partial end that is not the turn's last
+  record. "npm run task:trace -- <task-id> --session CLIENT:SESSION --trace
+  PATH" lists the exact selectors of a session.
 
 Values are stored exactly as given; nothing is redacted. Do not log secrets,
-credentials, raw prompts or private user data. The orchestrator is the single
-writer of a task's log and appends one record at a time; other roles report
-their context to it.
+credentials, raw prompts or private user data. A task's log has one writer at
+a time, normally the orchestrator, appending one record at a time; other roles
+report their context to the writer.
 
 Exit status: 0 appended; 1 record rejected, or the main checkout or log could
 not be resolved or written; 2 usage error.`;
@@ -161,7 +167,7 @@ function indexRecord(taskId, event, values) {
     schema: 2,
     timestamp: new Date().toISOString(),
     task_id: taskId,
-    actor: DEFAULT_ACTOR,
+    actor: requireText('actor', values.actor ?? DEFAULT_ACTOR, VALUE_LIMIT),
     event,
     execution_id: requireToken('--execution', need('execution')),
   };

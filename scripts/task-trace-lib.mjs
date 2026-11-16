@@ -314,6 +314,7 @@ function loadClaude(file) {
     return members;
   };
   const terminals = (members) => members.filter((record) => record.stop === 'end_turn' && lastOfMessage.get(record.messageId) === record);
+  const lastOf = (input, members) => members.reduce((latest, record) => (record.line > latest.line ? record : latest), input);
   const boundary = (record) => ({selector: `uuid:${record.uuid}`, uuid: record.uuid, native_timestamp: record.timestamp});
 
   return {
@@ -344,17 +345,26 @@ function loadClaude(file) {
         seen.add(cursor.uuid);
         cursor = parent;
       }
-      const finals = terminals(segment(byUuid.get(start.uuid)));
+      const input = byUuid.get(start.uuid);
+      const members = segment(input);
+      const finals = terminals(members);
       if (finals.length && !finals.includes(record)) {
         const earlier = record.messageId && finals.some((final) => final.messageId === record.messageId);
         return {problems: [`the turn has a terminal response ending at ${finals.map((final) => `uuid:${safe(final.uuid)}`).join(' or ')}; ${earlier ? `${selector} is an earlier block of that response` : 'use it as the end boundary'}`]};
+      }
+      // Without a terminal response the only honest end is the turn's last
+      // record. The turn stops at the next input, so a later resume of the
+      // session does not move it.
+      const last = lastOf(input, members);
+      if (finals.length === 0 && record !== last) {
+        return {problems: [`the turn has no terminal response, so a partial end must be its last record, uuid:${safe(last.uuid)}`]};
       }
       return {problems, info: boundary(record), terminal: finals.length > 0, records: hops + 1};
     },
     turns(sessionId) {
       return records.filter((record) => record.input && record.sessionId === sessionId).map((input) => {
         const members = segment(input);
-        const last = members.reduce((latest, record) => (record.line > latest.line ? record : latest), input);
+        const last = lastOf(input, members);
         return {
           start: {...boundary(input), ...(input.turnIndex !== null && {turn_index: input.turnIndex})},
           terminals: terminals(members).map((record) => ({...boundary(record), kind: record.kind})),
@@ -402,13 +412,16 @@ function loadCodex(file) {
   const ownStart = marked ? metas[0].historyStart : 0;
   const ownTurns = started.filter((record) => record.ordinal >= ownStart);
   const boundary = (record, turnId) => ({selector: undefined, turn_id: turnId, ordinal: record.ordinal, native_timestamp: record.timestamp});
-  // The records a turn can own: from its start up to the next own turn.
+  // The records a turn owns: from its start up to the next own turn, without
+  // the thread_settings_applied record a later launch writes just before its
+  // task_started. A later resume of the session therefore does not move the
+  // turn's last record.
   const extent = (start) => {
     const next = ownTurns.find((record) => record.ordinal > start.ordinal);
     const natives = completed.filter((record) => record.turnId === start.turn_id && record.ordinal > start.ordinal);
-    let last = start.ordinal;
-    for (const ordinal of byOrdinal.keys()) if (ordinal > last && (!next || ordinal < next.ordinal)) last = ordinal;
-    return {natives, last};
+    const owned = [...byOrdinal.keys()].filter((ordinal) => ordinal >= start.ordinal && (!next || ordinal < next.ordinal));
+    while (owned.length > 1 && byOrdinal.get(owned.at(-1)).kind === 'event_msg/thread_settings_applied') owned.pop();
+    return {natives, last: owned.at(-1)};
   };
 
   return {
@@ -444,8 +457,8 @@ function loadCodex(file) {
       if (natives.length === 1 && natives[0].ordinal !== ordinal) {
         return {problems: [`the turn's task_complete is ordinal:${natives[0].ordinal}; use it as the end boundary`]};
       }
-      if (natives.length === 0 && (ordinal < start.ordinal || ordinal > last)) {
-        return {problems: [`ordinal ${ordinal} is outside the turn, which spans ordinals ${start.ordinal}-${last}`]};
+      if (natives.length === 0 && ordinal !== last) {
+        return {problems: [`the turn has no task_complete, so a partial end must be its last record, ordinal:${last}`]};
       }
       return {problems: [], info: {...boundary(record, start.turn_id), selector}, terminal: natives.length === 1, records: ordinal - start.ordinal + 1};
     },
