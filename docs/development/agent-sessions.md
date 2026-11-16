@@ -94,11 +94,15 @@ Boundaries that hold on every route:
   reviewer for the effort and return every later round to the same IDs. For a
   delegated Codex role, resume the same parent and ask it to continue the same
   named agent. Whether a client restores a delegated subagent's own context
-  after its parent is resumed has not been established here; when a round shows
-  that context was lost, record it and supply the working plan and prior
-  findings again instead of assuming continuity. A resumed session keeps its
-  identity, not necessarily its launch permissions: check the mode and grants
-  it reports, as described under
+  after its parent is resumed has not been established here, so do not assume
+  continuity. Supplying more context to the same real session is fine. If the
+  original delegated mentor cannot actually be resumed, record that and follow
+  the other-mentor or blockage
+  [fallback](acceptance-and-review.md#success-criteria-and-mentors); do not
+  silently recreate it, and do not treat re-supplied plan text as a substitute
+  for the same session. A resumed session keeps its
+  identity, not necessarily its launch permissions: check the mode it reports
+  and the available permission evidence, as described under
   [generic CLI sessions](#generic-cli-sessions).
 - **Nesting.** Do not launch a nested `claude` process from a Claude Code
   session; delegate to the named subagent instead.
@@ -140,9 +144,11 @@ Before accepting the result, confirm from the output or saved transcript that
 the named agent actually ran. If the parent answered itself, the session is
 generic: record it as such and relaunch.
 
-The [availability fallback](acceptance-and-review.md#success-criteria-and-mentors)
-uses these same routes: the available client launches the missing role through
-that client's own definition of it.
+When a mentor is unavailable, do not launch a new session for the missing role.
+Under the
+[availability fallback](acceptance-and-review.md#success-criteria-and-mentors),
+the other established mentor performs both responsibilities in its existing
+session and role.
 
 ## Generic CLI sessions
 
@@ -301,12 +307,11 @@ described in the [mentor policy](acceptance-and-review.md#success-criteria-and-m
 
 Choose these mode flags at initialization; authorized test execution uses a
 separate worker. Do not assume that a launch's permission mode or its
-`--allowedTools` grants persist into a resumed turn. Claude Code sessions
-launched with `acceptEdits` and scoped `--allowedTools` have been observed to
-resume in the `default` mode without those grants, so that edits were refused
-and nothing was changed. After each resume, read the startup mode and grants the
-session actually reported, and never claim that a resumed session kept Plan mode
-because it was launched in it.
+`--allowedTools` grants persist into a resumed turn; a resume may start in the
+client's default mode without them. After each resume, inspect the startup mode
+the session reported and whatever permission evidence is available, such as
+reported denials. Grants the client does not report are unknown. Never claim
+that a resumed session kept Plan mode because it was launched in it.
 
 When the client did not keep them, resume again repeating the same flags the
 session was originally authorized with: the same permission mode and the same
