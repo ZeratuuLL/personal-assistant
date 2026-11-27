@@ -73,23 +73,30 @@ rules or a demonstrated discovery failure; do not duplicate policy into them.
    branch directly into the feature branch in dependency order; these internal
    merges do not require pull requests.
 
-   Select worker model and effort according to ambiguity, risk, and the result of
-   earlier attempts. Use Opus for Claude Code coordination and Fable at extra-high
-   effort for implementation and end-to-end work under principles 4 and 5.
-   The persistent mentor roles and availability fallback are defined below.
-   Select the model directly; a separate agent definition is unnecessary for model
-   selection alone. Codex Astra at extra-high effort may also provide additional
-   worker capacity when more than three workers would otherwise run in parallel;
-   implementation workers are separate from the mentor sessions.
-   A failed attempt is evidence: diagnose it, sharpen
-   the assignment or DAG, and, when the task still appears feasible, retry along
-   this ladder: Claude at a stronger model or effort, then Codex Sol, then Codex
-   Astra at extra-high effort. After
-   repeated execution failures or evidence that the decomposition is wrong, pause
-   affected execution and return to the same mentors. The planning mentor revises
-   the approach to pass the unchanged acceptance tests; the review mentor checks
-   that approach before nodes are reassigned. Do not count fixed retry limits or
-   unexamined repeated attempts as progress.
+   Use Opus for Claude Code coordination. The orchestrator subjectively rates each
+   implementation or fresh end-to-end worker task as low, medium or high from its
+   ambiguity, risk, and the result of earlier attempts, then assigns that tier's
+   model and effort. The persistent mentor roles and availability fallback are
+   defined below. Select the model directly; a separate agent definition is
+   unnecessary for model selection alone. Implementation workers are separate from
+   the mentor sessions.
+
+   | Task rating | Claude (primary) | Codex (only when Claude is unavailable) |
+   | --- | --- | --- |
+   | Low | Sonnet, high effort | Sol, high effort |
+   | Medium | Opus, high effort | Astra, medium effort |
+   | High | Fable, high effort | Astra, high effort |
+
+   Stay on the Claude ladder unless Claude is unavailable; then use the Codex ladder
+   for the same ratings. When Claude becomes available again, later assignments
+   return to the Claude ladder at their current tier. A failed attempt is evidence:
+   diagnose it, sharpen the assignment, and, when the task still appears feasible,
+   retry it one tier higher on the ladder in use. After the top tier fails, or on
+   evidence that the decomposition is wrong, pause affected execution for diagnosis
+   and return to the same mentors. The planning mentor revises the approach to pass
+   the unchanged acceptance tests; the review mentor checks that approach before nodes are
+   reassigned. Do not count fixed retry limits or unexamined repeated attempts as
+   progress.
 
    Assign review of the integrated diff to the persistent review mentor, which
    must not implement the change. The orchestrator may triage
