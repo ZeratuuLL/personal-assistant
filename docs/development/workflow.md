@@ -55,18 +55,21 @@ development role.
 
 ## Choose the change process
 
-The main agent chooses one:
+The main agent chooses by the kind of change. Documentation work stays with the
+agent talking to the human; the heavier process applies to code changes.
 
-- **Simple, low-risk implementation:** work directly on a separate branch or
+- **Documentation only:** the agent talking to the human edits directly on a
+  separate branch or in the existing feature checkout. This includes development
+  guidance and instruction documents such as skills and role personas. Check the
+  diff, links, and consistency; regenerate and check derived files when applicable.
+  No formal plan, DAG, orchestrator, delegated worker, mentor discussion,
+  independent review, separate worktree, or fresh end-to-end task is required.
+  See [documentation checks](acceptance-and-review.md#documentation-checks).
+  If the task also changes executable code, use the appropriate code process.
+- **Simple, low-risk code changes:** work directly on a separate branch or
   worktree. Do not add a formal plan or separate review merely for ceremony.
   Before filing a PR, complete [fresh end-to-end validation](acceptance-and-review.md#fresh-e2e-task).
-- **Documentation only:** explanatory or development guidance changes that do
-  not change executable behavior or task-execution instructions such as skills.
-  Edit directly on a separate branch; check the diff, links, and consistency.
-  Obtain [documentation review](acceptance-and-review.md#documentation-only-review).
-  No formal plan, DAG, delegated implementation, separate worktree, or fresh
-  end-to-end task is required.
-- **Complex implementation:** the main agent supervises. It hands the human's
+- **Complex code changes:** the main agent supervises. It hands the human's
   goal and constraints to the orchestrator and does not coordinate specialists,
   implement, or review; the [execution flow](execution-flow.md) explains the
   roles and how they communicate. Before implementation, the two sequential
@@ -120,15 +123,16 @@ worker its exact checkout and scope. For other working folders, follow the
 
 ## Integrate and open the pull request
 
-After each implementation node passes its acceptance checks, merge its subtask
-branch directly into the feature branch in dependency order; internal merges do
+For complex code changes, after each implementation node passes its acceptance
+checks, merge its subtask branch directly into the feature branch in dependency order; internal merges do
 not require pull requests. Remove merged subtask branches and worktrees as their
 nodes finish.
 
-After all nodes are integrated, require the fixed acceptance tests to pass,
+For those complex changes, after all nodes are integrated, require the fixed acceptance tests to pass,
 [independent review](acceptance-and-review.md#integrated-review) to approve, and
 [fresh end-to-end validation](acceptance-and-review.md#fresh-e2e-task) to complete.
-Open a pull request from the feature branch to `main`. Leave it open for the human
+For any change, complete the checks required by its chosen process before opening
+a pull request from the feature branch to `main`. Leave it open for the human
 to merge after required checks and approvals pass. Remove the feature worktree
 and branch after merge. Follow [plan and evidence cleanup](working-plans.md#retire-working-records),
 which keeps the task event log.

@@ -27,8 +27,10 @@ Audience: contributors designing or changing this repository.
 4. **Match orchestration to task complexity.** Use the simplest process that
    provides the required evidence. See [change workflow](workflow.md#choose-the-change-process).
 
-5. **Validate independently.** Implementation and its own assertions do not
-   establish task completion. See [acceptance and review](acceptance-and-review.md).
+5. **Match validation to the change.** Use the checks required by the
+   [change workflow](workflow.md#choose-the-change-process). Code changes require
+   independent evidence; documentation changes use direct
+   [documentation checks](acceptance-and-review.md#documentation-checks).
 
 6. **Never create or use temporary folders.** Use ordinary working folders for
    development, testing, and debugging under the active development checkout's

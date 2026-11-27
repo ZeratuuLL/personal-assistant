@@ -363,10 +363,9 @@ The templates in this section create generic sessions: the flags choose the
 model, effort, and mode, and no role definition is loaded. They are the
 reference for run directories, background wrappers, completion markers, session
 IDs, resume, and model checks, which role launches share. They use the filters
-from [Session traces](#session-traces). Use them directly for
-[documentation-only review](acceptance-and-review.md#documentation-only-review)
-and other sessions that need no role; for a planner or reviewer in complex
-implementation, use [Launch a role](#launch-a-role).
+from [Session traces](#session-traces). Use them directly for sessions that need
+no role; for a planner or reviewer in complex implementation, use
+[Launch a role](#launch-a-role).
 
 ### Planning and review sessions
 
@@ -388,14 +387,13 @@ mkdir "$dev_run_dir"
 ```
 
 Write `brief.md` using the current stage's
-[mentor-discussion instructions](acceptance-and-review.md#run-the-mentor-discussions)
-or [documentation-only review instructions](acceptance-and-review.md#documentation-only-review).
+[mentor-discussion instructions](acceptance-and-review.md#run-the-mentor-discussions).
 Every brief requests planning or review only, without implementation.
 Use the role, model, effort, persistence, and availability requirements in
 [acceptance and review](acceptance-and-review.md#success-criteria-and-mentors).
-Launch the mentors in the order that stage requires; documentation-only reviews
-may run concurrently. When only one mentor is available, run and validate only
-that mentor's commands. These standalone Claude commands are for Codex or a human
+Launch the mentors in the order that stage requires. When only one mentor is
+available, run and validate only that mentor's commands. These standalone Claude
+commands are for Codex or a human
 shell; from a Claude Code orchestrator, use and resume a persistent Fable mentor
 rather than launching a nested Claude process.
 

@@ -98,7 +98,7 @@ alone is not a blocking finding. A concern outside the baseline is a proposed
 change for the human, not an extra acceptance gate. Review fixes and later
 changes in the same mentor sessions against the same baseline and record the
 exact reviewed head and verdict. For documentation-only work, use
-[documentation-only review](#documentation-only-review).
+[documentation checks](#documentation-checks).
 
 ## Run the mentor discussions
 
@@ -132,15 +132,13 @@ leave responses in the native sessions as the
 Follow the session guide's completion, model, and prompt-audit checks before
 accepting a session or continuing. A new round uses the existing mentor IDs.
 
-## Documentation-only review
+## Documentation checks
 
-Edit directly, then request review of the human's requested changes and the
-consistency of affected guidance from both mentors when available, or the
-available mentor otherwise. Reviews may run concurrently. Initialize a mentor
-only when the effort has no accepted session for that model; reuse those same
-sessions for fixes and follow-ups. The
-[documentation-only workflow](workflow.md#choose-the-change-process) defines the exemptions.
-Use the [session commands and checks](agent-sessions.md#planning-and-review-sessions).
+The agent talking to the human checks its own documentation changes against the
+request: read the diff, verify affected links and consistency with related
+instructions, and check generated definitions when their sources change. The
+[documentation-only workflow](workflow.md#choose-the-change-process) defines the
+direct process; these checks do not require another agent or a mentor session.
 
 ## Integrated review
 
@@ -166,7 +164,7 @@ It must discover the applicable instructions and complete the task against real
 behavior. Mocked, blocked, skipped, or unfinished work does not pass. A clear
 login-required result validates the fallback boundary but is not task completion;
 after human login, repeat the same fresh task. Documentation-only changes use
-[documentation review](#documentation-only-review) instead.
+[documentation checks](#documentation-checks) instead.
 
 Run exactly one fresh worker per attempt. Rate the task and take the provider,
 model, and effort from
