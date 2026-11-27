@@ -168,12 +168,14 @@ login-required result validates the fallback boundary but is not task completion
 after human login, repeat the same fresh task. Documentation-only changes use
 [documentation review](#documentation-only-review) instead.
 
-Use Fable at extra-high effort for Claude end-to-end work. The Codex launch below
-is an alternative execution route; these examples do not add a requirement to run
-both clients.
+Run exactly one fresh worker per attempt. Rate the task and take the provider,
+model, and effort from
+[worker selection and retries](coordination.md#worker-selection-and-retries):
+Claude is the default, and Codex is used only when Claude is unavailable. Do not
+run both.
 
-From the active development checkout's root, create a new private run directory,
-even in the same shell:
+From the active development checkout's root, create a new private run directory
+for each attempt, even in the same shell:
 
 ```bash
 umask 077
@@ -188,61 +190,89 @@ keep only filtered metadata of the client's output, using the `codex_meta` and
 `claude_meta` filters that the session guide defines and owns under
 [session traces](agent-sessions.md#session-traces); in complex implementation
 the orchestrator also
-[registers the turn](agent-sessions.md#register-each-turn). Start a new session,
-without resume or fork:
+[registers the turn](agent-sessions.md#register-each-turn). Start one new
+session, without resume or fork, from one of the two alternatives below. Both
+write the same file names, because only one of them runs in an attempt.
+
+### Alternative A: Claude worker (primary)
+
+Set `claude_model` and `claude_effort` to the rated tier's values. Add only the
+narrowly scoped `--allowedTools` required by the realistic task. When launching
+below the repository root, add the root explicitly so Claude can complete
+repository-wide edits. Keep prompts, reviewer packets, session notes, and
+metadata files in the ignored development run directory; the response stays in
+the native session. If the task must invoke a reviewer, allow the commands
+needed to create a restricted subdirectory there and start that reviewer. The
+standalone command is preferred. From a Claude Code orchestrator, pass the
+unchanged realistic request to a fresh, non-fork worker at the rated model and
+effort and apply the same acceptance checks; do not add implementation hints to
+make it delegate successfully.
 
 ```bash
+repo_root=$(git rev-parse --show-toplevel)
+claude_model=replace-with-rated-model
+claude_effort=replace-with-rated-effort
 (
-  codex exec --approve-for-me --model gpt-6-astra \
-    -c 'model_reasoning_effort="medium"' --json - < "$dev_run_dir/task.md"
+  claude -p --model "$claude_model" --effort "$claude_effort" \
+    --permission-mode acceptEdits \
+    --add-dir "$repo_root" --add-dir "$dev_run_dir" \
+    --output-format stream-json --verbose < "$dev_run_dir/task.md"
+  printf '%s\n' "$?" > "$dev_run_dir/e2e-1.status"
+) | jq -cR --unbuffered "$claude_meta" > "$dev_run_dir/e2e-1.meta.jsonl"
+mv "$dev_run_dir/e2e-1.status" "$dev_run_dir/e2e-1.exit"
+
+jq -r 'select(.session_id) | .session_id' "$dev_run_dir/e2e-1.meta.jsonl" \
+  | head -n 1 > "$dev_run_dir/e2e.id"
+```
+
+After the non-interactive process finishes, a human can continue the saved
+conversation from its recorded workspace:
+
+```bash
+claude --resume "$(cat "$dev_run_dir/e2e.id")"
+```
+
+### Alternative B: Codex worker (only when Claude is unavailable)
+
+Set `codex_model` and `codex_effort` to the rated tier's values on the Codex
+ladder.
+
+```bash
+codex_model=replace-with-rated-model
+codex_effort=replace-with-rated-effort
+(
+  codex exec --approve-for-me --model "$codex_model" \
+    -c "model_reasoning_effort=\"$codex_effort\"" --json - < "$dev_run_dir/task.md"
   printf '%s\n' "$?" > "$dev_run_dir/e2e-1.status"
 ) | jq -cR --unbuffered "$codex_meta" > "$dev_run_dir/e2e-1.meta.jsonl"
 mv "$dev_run_dir/e2e-1.status" "$dev_run_dir/e2e-1.exit"
-```
 
-```bash
 jq -r 'select(.thread_id) | .thread_id' "$dev_run_dir/e2e-1.meta.jsonl" \
   | head -n 1 > "$dev_run_dir/e2e.id"
 ```
 
-For a Claude execution of the independent task, add only the narrowly scoped
-`--allowedTools` required by that realistic task. When launching below the
-repository root, add the root explicitly so Claude can complete repository-wide
-edits. Keep prompts, reviewer packets, session notes, and metadata files in the
-ignored development run directory; the response stays in the native session. If the task must invoke a reviewer, allow the
-commands needed to create a restricted subdirectory there and start that reviewer.
-The standalone command is preferred. From a Claude Code orchestrator, pass the
-unchanged realistic request to a fresh, non-fork Fable worker at extra-high effort
-and apply the same acceptance checks; do not add implementation hints to make it
-delegate successfully.
-
-```bash
-repo_root=$(git rev-parse --show-toplevel)
-(
-  claude -p --model fable --effort xhigh --permission-mode acceptEdits \
-    --add-dir "$repo_root" --add-dir "$dev_run_dir" \
-    --output-format stream-json --verbose < "$dev_run_dir/task.md"
-  printf '%s\n' "$?" > "$dev_run_dir/claude-e2e-1.status"
-) | jq -cR --unbuffered "$claude_meta" > "$dev_run_dir/claude-e2e-1.meta.jsonl"
-mv "$dev_run_dir/claude-e2e-1.status" "$dev_run_dir/claude-e2e-1.exit"
-
-jq -r 'select(.session_id) | .session_id' "$dev_run_dir/claude-e2e-1.meta.jsonl" \
-  | head -n 1 > "$dev_run_dir/claude-e2e.id"
-```
-
-`--approve-for-me` retains automatic approval review with a workspace-write sandbox.
-Arrange required account access and execution permissions; never bypass approvals
-to obtain a passing test. Resolve sandbox or network restrictions before judging
-the feature. Before reading the answer in the native session, run the first-message comparison from
-[prompt channel and stdin isolation](agent-sessions.md#prompt-channel-and-stdin-isolation) for each
-session. Record the observed result; a blocked task is not a pass, and neither is a
-session whose first message is not the task alone. After fixes, repeat with another
-fresh session.
-
-After the non-interactive process finishes, a human can continue either saved
+After the non-interactive process finishes, a human can continue the saved
 conversation from its recorded workspace:
 
 ```bash
 codex resume "$(cat "$dev_run_dir/e2e.id")"
-claude --resume "$(cat "$dev_run_dir/claude-e2e.id")"
 ```
+
+### Accepting the run
+
+`--approve-for-me` in alternative B retains automatic approval review with a
+workspace-write sandbox. For either alternative, arrange required account access
+and execution permissions; never bypass approvals to obtain a passing test.
+Resolve sandbox or network restrictions before judging the feature. Require the
+completion marker, and read the exit status and the metadata file, before
+accepting the session. Before reading the answer in the native session, run the
+first-message comparison from
+[prompt channel and stdin isolation](agent-sessions.md#prompt-channel-and-stdin-isolation)
+for the session, using the audit that matches the client that ran. Record the
+observed result with the selected and the observed model and effort; a blocked
+task is not a pass, and neither is a session whose first message is not the task
+alone. After a failed run, diagnose it, fix the change or its guidance as
+needed, and repeat with a fresh worker one tier higher on the ladder in use.
+After the top tier fails, return to diagnosis and the same mentors, as
+[worker selection and retries](coordination.md#worker-selection-and-retries)
+describes.

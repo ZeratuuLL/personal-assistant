@@ -68,34 +68,52 @@ completes nothing across several reports needs orchestrator review.
 
 ## Worker selection and retries
 
-Select worker model and effort according to ambiguity, risk, and the result of
-earlier attempts. Use Opus for Claude Code coordination and Fable at extra-high
-effort for implementation. End-to-end execution is covered by
-[acceptance and review](acceptance-and-review.md#fresh-e2e-task).
-For persistent mentor roles and availability fallback, see
+Use Opus for Claude Code coordination. The orchestrator subjectively rates each
+implementation or fresh end-to-end worker task as low, medium or high from its
+ambiguity, risk, and the result of earlier attempts, then assigns that tier's
+model and effort:
+
+| Task rating | Claude (primary) | Codex (only when Claude is unavailable) |
+| --- | --- | --- |
+| Low | Sonnet (`sonnet`), high effort | Sol (`gpt-5.6-sol`), high effort |
+| Medium | Opus (`opus`), high effort | Astra (`gpt-6-astra`), medium effort |
+| High | Fable (`fable`), high effort | Astra (`gpt-6-astra`), high effort |
+
+This is the only copy of the table; other guidance links here. Use a Codex model
+version the installed Codex CLI and account support.
+
+The rating governs an implementer's first launch as well as a retry. The
+implementer role definition carries the persona and sets no model or effort, so
+every launch selects the rated tier directly, as
+[Launch a role](agent-sessions.md#launch-a-role) describes; do not add an agent
+definition for model selection alone. Implementation workers are separate from
+the mentor sessions, whose roles, fixed model and effort, and availability
+fallback are in
 [acceptance and review](acceptance-and-review.md#success-criteria-and-mentors).
-Each role source records that role's default model and effort for each client.
-Select a different model or effort directly for a retry; do not add an agent
-definition for model selection alone. Codex Astra at extra-high effort may also provide additional
-worker capacity when more than three workers would otherwise run in parallel;
-implementation workers are separate from the mentor sessions.
+The fresh end-to-end worker is launched as
+[acceptance and review](acceptance-and-review.md#fresh-e2e-task) describes.
+
+Stay on the Claude ladder unless Claude is unavailable; then use the Codex ladder
+for the same ratings. When Claude becomes available again, later assignments
+return to the Claude ladder at their current tier.
 Return review findings and further work on a node to the implementer session that
 owns it while that session can continue; when a retry moves the node to another
 model, record the new session and the reason.
 A failed attempt is evidence: diagnose it, sharpen
-the assignment or DAG, and, when the task still appears feasible, retry along
-this ladder: Claude at a stronger model or effort, then Codex Sol, then Codex
-Astra at extra-high effort. After
-repeated execution failures or evidence that the decomposition is wrong, pause
-affected execution and return to the same mentors. The planning mentor revises
+the assignment, and, when the task still appears feasible, retry it one tier
+higher on the ladder in use. After the top tier fails, or on
+evidence that the decomposition is wrong, pause
+affected execution for diagnosis and return to the same mentors. The planning mentor revises
 the approach to pass the unchanged acceptance tests; the review mentor checks
 that approach before nodes are reassigned. Do not count fixed retry limits or
 unexamined repeated attempts as progress.
 
 ## Claude Code sessions
 
-The role sources set each role's Claude Code model and effort. Use the rolling
-`opus` and `fable` aliases rather than pinning release names.
+The orchestrator, planner, and reviewer sources set those roles' Claude Code
+model and effort; implementers and fresh end-to-end workers take theirs from
+[worker selection](#worker-selection-and-retries). Use the rolling
+`sonnet`, `opus` and `fable` aliases rather than pinning release names.
 Normal alias resolution to the current model is expected, not an unexpected model
 substitution.
 

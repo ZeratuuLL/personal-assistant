@@ -263,14 +263,27 @@ separate steps, and only the second loads the persona.
 
 Boundaries that hold on every route:
 
-- **Model and effort** default to the definition's settings for that client.
-  Launch planner and reviewer mentors on those defaults, and never change an
-  established mentor's model or effort. An implementer retry may select a
-  different model or effort under
-  [worker selection and retries](coordination.md#worker-selection-and-retries):
-  apply it with a control the client supports while still loading the
-  implementer definition, so the persona is retained, and record both the
-  selected and the observed configuration. A launch that changes the model by
+- **Model and effort** come from the definition where it sets them. The planner
+  and reviewer definitions do: launch the mentors on those settings, and never
+  change an established mentor's model or effort. The implementer definition
+  sets neither, because every implementer launch, the first as well as a retry,
+  takes the model and effort that
+  [worker selection and retries](coordination.md#worker-selection-and-retries)
+  gives for the task's rating. Select them with a control the client supports
+  while still loading the implementer definition, so the persona is retained:
+  - from a shell or from Codex,
+    `claude --agent implementer --model MODEL --effort EFFORT`;
+  - from inside a Claude Code session, the model and effort named in the
+    delegation, where the host's delegation tool accepts them;
+  - for Codex, a parent session started with the rated `--model` and
+    `model_reasoning_effort` that delegates to the `implementer` agent by name.
+    Whether a delegated agent whose definition sets no model then runs on its
+    parent's settings has not been established here.
+
+  Record both the selected and the observed configuration. When the observed
+  model or effort differs from the selection, the selection did not take
+  effect: record that and correct the launch instead of reporting the rated
+  tier. A launch that changes the model by
   dropping the definition is a generic session, not the role. Verify the model
   the session actually reported, as described under
   [generic CLI sessions](#generic-cli-sessions); an unobserved value is unknown.
@@ -313,8 +326,9 @@ Claude Code:
 ) 2> "$dev_run_dir/planner-1.stderr" &
 ```
 
-For Codex, start a parent session and put the delegation in its prompt. The
-parent's model flags do not apply to the role; the definition's settings do.
+For Codex, start a parent session and put the delegation in its prompt. For a
+role whose definition sets a model, such as the reviewer here, the parent's
+model flags do not apply to the role; the definition's settings do.
 Begin `brief.md` with the request, followed by the brief itself:
 
 ```text
@@ -554,13 +568,15 @@ transcript has been compared with the intended request. A new session ID, the
 expected argv or the task file's digest alone is insufficient: they show what was
 sent, not what the session received. Compare the texts, allowing only a final
 newline. The examples below use the task and ID files created by the
-[fresh E2E procedure](acceptance-and-review.md#fresh-e2e-task); for mentor sessions,
+[fresh E2E procedure](acceptance-and-review.md#fresh-e2e-task), which runs one
+client per attempt and saves that session's ID as `e2e.id`; run only the audit
+for the client that ran. For mentor sessions,
 substitute the current brief and mentor ID. For Claude, locate the transcript by session ID and read the first
 string-content user record:
 
 ```bash
 claude_transcript=$(find "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects" -type f \
-  -name "$(cat "$dev_run_dir/claude-e2e.id").jsonl" -print -quit)
+  -name "$(cat "$dev_run_dir/e2e.id").jsonl" -print -quit)
 test -n "$claude_transcript" || { echo "Claude transcript not found" >&2; exit 1; }
 jq --rawfile task "$dev_run_dir/task.md" -c \
   'select(.type == "user" and (.message.content | type) == "string")
