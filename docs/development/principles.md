@@ -25,10 +25,9 @@ Audience: contributors designing or changing this repository.
    acceptance are separate claims.
 
 4. **Match orchestration to task complexity.** Use the simplest process that
-   provides the required evidence. Agents own routine decisions and bring reviewed
-   recommendations to the human, not unresolved option lists. See
-   [decision recommendations](acceptance-and-review.md#decision-recommendations)
-   and [change workflow](workflow.md#choose-the-change-process).
+   provides the required evidence. Bring reviewed
+   [recommendations](acceptance-and-review.md#decision-recommendations) to the human.
+   See [change workflow](workflow.md#choose-the-change-process).
 
 5. **Match validation to the change.** Use the checks required by the
    [change workflow](workflow.md#choose-the-change-process). Code changes require
