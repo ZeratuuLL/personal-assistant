@@ -2,30 +2,40 @@
 
     uv run --frozen python packages/agent/tests/e2e_seed.py [--port P] [--root DIR] [--check]
 
-It starts the real server from ``kit`` with the stub runtimes (the ``WIDE`` set, so
-``stub-two`` offers efforts ``stub-one`` does not) on its own storage under the
-ignored ``.dev/agent-web-e2e/``, fills it with the conversations below, restarts the
-server once so everything shown comes from saved files, prints the address and the
-folders, and then stays up until Ctrl-C. Nothing here reaches a real runtime, a
-login or the default storage folder.
+It starts the real server from ``kit`` with the ``SEED`` stand-ins on its own
+storage under the ignored ``.dev/agent-web-e2e/``, fills it with the conversations
+below, restarts the server once so everything shown comes from saved files, prints
+the address and the folders, and then stays up until Ctrl-C. Nothing here reaches a
+real runtime, a login or the default storage folder.
+
+Every model offered is synthetic (``kit.SEED_MODELS``): each has its own effort
+list, one has unknown efforts, and its label, ID and resolved ID share no words.
+``stub-one`` declares that catalog. ``stub-two``'s is read by the server's catalog
+driver from the stub executable, so rewriting ``catalog-stub-two.json`` in the stub
+folder and refreshing in the page shows an outage, an empty list or other models.
+``stub-missing`` is not installed.
 
 Conversations, by the name used in the manifest:
 
 - ``legacy``    written before the server starts, byte for byte in the format saved
                 before the web interface existed (``kit.legacy_conversation``), with
-                the stub session it resumes: completed, failed and interrupted turns
+                the stub session it resumes: completed, failed and interrupted turns.
+                Its saved model, ``model-legacy``, is in no catalog.
+- ``missing``   written the same way, on the runtime that is not installed; its one
+                turn never launched
 - ``alpha``     ``stub-one``; remembers a word; a reply of several lines
 - ``beta``      ``stub-two``; its model and effort changed between turns
 - ``terminal``  created and used through the terminal client
 - ``troubled``  a failed turn and a cancelled turn still showing, and one failed
                 turn already dismissed
-- ``missing``   on the runtime that is not installed; its turn never launched
 - ``scroll``    enough turns to need scrolling
+- ``badges``    five turns whose settings ran A, A, B, B, A
 - ``empty``     created and never used
 
 ``seed.json`` in the root is the manifest: address, folders, process IDs, the
-runtimes as served and each conversation's ID, settings, preview and stub session.
-It is written once the app is ready and again after each restart.
+runtimes and each runtime's catalog as served, and each conversation's ID, settings,
+preview and stub session. It is written once the app is ready and again after each
+restart.
 
 A file dropped in the root's ``control`` folder steers the running seed, which
 removes the file when it has acted: ``restart`` stops the server as Ctrl-C would and
@@ -42,7 +52,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from kit import REPO, Server, Workspace, legacy_conversation, terminal_chat, wait_until
+from kit import REPO, SEED_MODELS, Server, Workspace, legacy_conversation, terminal_chat, wait_until
 
 E2E_ROOT = REPO / ".dev" / "agent-web-e2e"
 
@@ -67,12 +77,18 @@ class Seed:
         self.ws.install_stub("stub-two")
         self.fixtures: dict[str, dict] = {}
         self.restarts = 0
-        # Before the server exists: a conversation from before the web interface.
+        self.ws.catalog("stub-two", SEED_MODELS[:6], SEED_MODELS[6:])  # two pages, read by the catalog driver
+        # Before the server exists: conversations from before the web interface, whose models no catalog lists.
         legacy = legacy_conversation(self.ws, "stub-one", "model-legacy", "high", LEGACY_TURNS)
-        self.server = Server(self.ws, wide=True, port=port).start()
+        missing = legacy_conversation(self.ws, "stub-missing", "model-absent", "low", [
+            {"text": "Is anyone there? say:never final", "status": "failed", "error_code": "runtime_not_installed",
+             "launched": False}], created_at="2026-10-06T08:15:00.000000+00:00")
+        self.server = Server(self.ws, runtimes="seed", port=port).start()
         self.server.fixed_port = self.server.port  # every restart returns to the same address
-        self.note("legacy", legacy["id"], "files written in the pre-upgrade format before the server started",
-                  "completed, failed and interrupted turns; its stub session remembers 'quartz'")
+        written = "files written in the pre-upgrade format before the server started"
+        self.note("legacy", legacy["id"], written, "completed, failed and interrupted turns; its stub session "
+                                                   "remembers 'quartz'; its saved model is in no catalog")
+        self.note("missing", missing["id"], written, "on the runtime that is not installed: one turn that never launched")
 
     def note(self, name: str, conversation_id: str, created_by: str, about: str) -> str:
         self.fixtures[name] = {"id": conversation_id, "created_by": created_by, "about": about}
@@ -89,19 +105,19 @@ class Seed:
     def fill(self) -> None:
         server, http = self.server, "the HTTP interface, as the page uses it"
 
-        alpha = self.note("alpha", server.create("stub-one", "model-alpha", "low"), http,
+        alpha = self.note("alpha", server.create("stub-one", "nova-small", "low"), http,
                           "its stub session remembers 'cobalt'; the second reply has three lines")
         self.say(alpha, "Remember the word cobalt. remember:cobalt text:I_will_remember_cobalt. final")
         self.say(alpha, "Give me three short lines. text:First_line. nl text:Second_line. nl text:Third_line. final")
 
-        beta = self.note("beta", server.create("stub-two", "model-beta", "high"), http,
-                         "turn 1 ran as model-beta/high, turn 2 as model-gamma/medium; now model-gamma/max")
-        self.say(beta, "Beta opens with model-beta at high effort. text:Opened_at_high_effort. final")
-        self.change(beta, "model-gamma", "medium")
+        beta = self.note("beta", server.create("stub-two", "nova-large", "high"), http,
+                         "turn 1 ran as nova-large/high, turn 2 as quill/high; now nova-large/max")
+        self.say(beta, "Beta opens with nova-large at high effort. text:Opened_at_high_effort. final")
+        self.change(beta, "quill", "high")
         self.say(beta, "Now answer after the change. text:Answered_after_the_change. final")
-        self.change(beta, "model-gamma", "max")
+        self.change(beta, "nova-large", "max")
 
-        started = terminal_chat(server, "--runtime", "stub-two", "--model", "model-terminal", "--effort", "max", lines=(
+        started = terminal_chat(server, "--runtime", "stub-two", "--model", "nova-large", "--effort", "max", lines=(
             "Hello from the terminal client. remember:terminal-word text:Hello_from_the_stub. final",))
         assert started.returncode == 0 and "New chat started." in started.stdout, started
         known = {fixture["id"] for fixture in self.fixtures.values()}
@@ -109,7 +125,7 @@ class Seed:
         self.note("terminal", terminal, "the terminal client, bin/agent chat",
                   "one completed turn typed in the terminal; its stub session remembers 'terminal-word'")
 
-        troubled = self.note("troubled", server.create("stub-one", "model-delta", "low"), http,
+        troubled = self.note("troubled", server.create("stub-one", "nova-small", "low"), http,
                              "turn 2 failed and turn 3 was cancelled, both still showing; turn 4 failed and is "
                              "dismissed; turns 1 and 5 completed")
         self.say(troubled, "Troubled starts well. text:A_good_first_answer. final")
@@ -123,17 +139,21 @@ class Seed:
         assert server.dismiss(troubled, 4).status_code == 200
         self.say(troubled, "And it recovers. text:Back_to_normal. final")
 
-        missing = self.note("missing", server.create("stub-missing", "model-absent", "low"), http,
-                            "on the runtime that is not installed: one turn that never launched")
-        self.say(missing, "Is anyone there? say:never final", "turn_failed")
-
-        scroll = self.note("scroll", server.create("stub-two", "model-scroll", "low"), http,
+        scroll = self.note("scroll", server.create("stub-two", "nova-small", "low"), http,
                            "fourteen completed turns with replies of several lines")
         for number in range(1, 15):
             self.say(scroll, f"Scroll question {number:02d} of 14. text:Answer_{number:02d},_line_one. nl "
                              f"text:Line_two_of_answer_{number:02d}. nl text:Line_three. final")
 
-        self.note("empty", server.create("stub-one", "model-empty", "high"), http, "created and never used")
+        badges = self.note("badges", server.create("stub-one", "nova-small", "low"), http,
+                           "five turns run as A, A, B, B, A: nova-small/low twice, nova-large/high twice, "
+                           "nova-small/low once; the settings change at turns 3 and 5")
+        for number, settings in enumerate([None, None, ("nova-large", "high"), None, ("nova-small", "low")], 1):
+            if settings:
+                self.change(badges, *settings)
+            self.say(badges, f"Badge sequence turn {number} of 5. text:Reply_{number}_of_the_badge_sequence. final")
+
+        self.note("empty", server.create("stub-one", "quill", "high"), http, "created and never used")
 
     def describe(self) -> None:
         """Complete each fixture's entry from what the server and the saved files now say."""
@@ -144,7 +164,9 @@ class Seed:
             fixture["native_session"] = self.ws.meta(fixture["id"])["native"].get("session")
 
     def write_manifest(self) -> dict:
+        runtimes = self.server.get("/v1/runtimes").json()["runtimes"]
         manifest = {
+            "catalogs": {runtime["name"]: self.server.models(runtime["name"]).json() for runtime in runtimes},
             "ready": True, "url": self.server.url + "/", "port": self.server.port, "restarts": self.restarts,
             "seed_pid": os.getpid(), "server_pid": self.server.proc.pid, "root": str(self.ws.root),
             "storage": str(self.ws.home), "stub_dir": str(self.ws.stub_dir), "log": str(self.ws.log),

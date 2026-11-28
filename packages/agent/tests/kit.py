@@ -109,17 +109,94 @@ class StubRuntime:
         return "runtime_failed"
 
 
-NEUTRAL = (StubRuntime("stub-one", "stub-one"), StubRuntime("stub-two", "stub-two"),
-           StubRuntime("stub-missing", "stub-never-installed"))
+def model(id_: str, label: str | None = None, resolved_id: str | None = None, efforts=("low", "high"),
+          default_effort: str | None = "low") -> dict:
+    """One catalog entry in the server's wording; ``efforts=None`` is a model whose efforts are unknown."""
+    return {"id": id_, "label": label or id_, "resolved_id": resolved_id or id_,
+            "efforts": None if efforts is None else list(efforts), "default_effort": default_effort}
 
 
-class WideStubRuntime(StubRuntime):
+# Every model name the suites written before catalogs create a conversation with. The neutral stand-ins
+# declare exactly these, each with the runtime's own efforts, so those suites still choose a listed model.
+KIT_MODEL_IDS = ("model-x", "model-y", "model-z", "m", "m2", "model-new", "model-old", "model-a", "model-a2",
+                 "model-b", "model-b2", "model-c", "model-d", "model-m", "model-n", "model-o", "model-w",
+                 "old-model", "new-model", "legacy-model", "upgraded-model", "term-model", "web-model",
+                 *(f"model-{runtime}-{effort}" for runtime in ("stub-one", "stub-two") for effort in ("low", "high")))
+
+# A small catalog with a different effort list per model, a label, an ID and a resolved ID that share
+# no words, and one model whose efforts the runtime does not tell.
+SYNTHETIC = (
+    model("nova-large", "Nova Large", "nvl-20260115", ("low", "medium", "high", "max"), "medium"),
+    model("nova-small", "Nova Small", "nvs-20260115", ("low", "high"), "low"),
+    model("quill", "Quill Fast", "qf-3-turbo", ("high",), "high"),
+    model("ember", "Ember Preview", "ember-0", None, None),
+)
+
+
+class FixedStubRuntime(StubRuntime):
+    """A stand-in that declares its catalog outright: nothing is probed, installed or not."""
+
+    def __init__(self, name: str, executable: str, models=None, efforts=None):
+        super().__init__(name, executable)
+        if efforts:
+            self.efforts = tuple(efforts)
+        self.models = [dict(entry) for entry in models] if models is not None else [
+            model(id_, efforts=self.efforts, default_effort=self.efforts[0]) for id_ in KIT_MODEL_IDS]
+
+
+class ProbedStubRuntime(StubRuntime):
+    """A stand-in whose catalog the server's own catalog driver reads from ``stub_runtime.py --catalog``.
+
+    The stub's wire format is spelled out here once (``catalog_argv``, ``catalog_request``,
+    ``catalog_page``); the methods the server's runtime protocol names for a probe are thin wrappers
+    over these three.
+    """
     efforts = ("low", "medium", "high", "max")
 
+    def catalog_argv(self) -> list[str]:
+        return ["--catalog"]
 
-# The neutral names again, ``stub-two`` taking efforts that ``stub-one`` does not.
-WIDE = (NEUTRAL[0], WideStubRuntime("stub-two", "stub-two"), NEUTRAL[2])
-WIDE_SETTING = "PA_AGENT_KIT_WIDE"
+    @staticmethod
+    def catalog_request(cursor: str | None) -> str:
+        return json.dumps({"catalog": cursor})
+
+    @staticmethod
+    def catalog_page(line: str) -> tuple[list[dict], str | None]:
+        """One answer line as ``(entries in the server's wording, next cursor)``; ``ValueError`` when it is not one."""
+        data = json.loads(line)
+        if not isinstance(data, dict) or not isinstance(data.get("models"), list):
+            raise ValueError("not a catalog page")
+        return [model(entry["name"], entry.get("title"), entry.get("resolves_to"), entry.get("efforts"),
+                      entry.get("default")) for entry in data["models"]], data.get("next")
+
+
+NEUTRAL = (FixedStubRuntime("stub-one", "stub-one"), FixedStubRuntime("stub-two", "stub-two"),
+           FixedStubRuntime("stub-missing", "stub-never-installed"))
+# The neutral names again, ``stub-two`` and its models taking efforts that ``stub-one`` does not.
+WIDE = (NEUTRAL[0], FixedStubRuntime("stub-two", "stub-two", efforts=("low", "medium", "high", "max")), NEUTRAL[2])
+# For catalog checks: a declared catalog with a per-model effort matrix, two runtimes probed through the
+# stub executable, one probed runtime that is not installed, and one that offers no catalog at all.
+# The seeded app's catalog: SYNTHETIC, then an exact ID ("nova") listed after two IDs it is the start of,
+# and ten look-alikes, so a typed query can match more models than a picker shows at once.
+SEED_MODELS = (*SYNTHETIC, model("nova", "Nova Base", "nvb-1", ("low", "medium"), "low"),
+               *(model(f"atlas-{n}", f"Atlas {n}", f"at-{n}00", ("low", "high"), "low") for n in range(1, 11)))
+# ``stub-one`` declares it; ``stub-two`` is read from the stub by the server's catalog driver, so its
+# fixture can be changed under a running page; ``stub-missing`` is probed and not installed.
+SEED = (FixedStubRuntime("stub-one", "stub-one", SEED_MODELS, ("low", "medium", "high", "max")),
+        ProbedStubRuntime("stub-two", "stub-two"), ProbedStubRuntime("stub-missing", "stub-never-installed"))
+CATALOG = (FixedStubRuntime("stub-one", "stub-one", SYNTHETIC, ("low", "medium", "high", "max")),
+           ProbedStubRuntime("stub-probe", "stub-probe"), ProbedStubRuntime("stub-probe-two", "stub-probe-two"),
+           ProbedStubRuntime("stub-missing", "stub-never-installed"), StubRuntime("stub-bare", "stub-bare"))
+SETS = {"neutral": NEUTRAL, "wide": WIDE, "catalog": CATALOG, "seed": SEED}
+SET_SETTING = "PA_AGENT_KIT_SET"
+# JSON object of attributes to set on the server's catalog module before it serves, such as a shorter deadline.
+CATALOG_TUNING_SETTING = "PA_AGENT_KIT_CATALOG_TUNING"
+
+
+def stub_model(entry: dict) -> dict:
+    """A catalog entry in ``stub_runtime.py``'s own wording, for a fixture page."""
+    return {"name": entry["id"], "title": entry["label"], "resolves_to": entry["resolved_id"],
+            "efforts": entry["efforts"], "default": entry["default_effort"]}
 
 
 def wait_until(predicate, what: str, timeout: float = WAIT_SECONDS):
@@ -186,6 +263,28 @@ class Workspace:
                 {key: value for key, value in record.items() if key not in ("seq", "turn")}
                 for record in self.records(conversation_id) if record["turn"] == number]
 
+    def catalog(self, name: str, *pages, **options) -> None:
+        """Set what ``<name> --catalog`` answers from now on: pages of server-worded entries, plus stub options."""
+        fixture = {"pages": [[stub_model(entry) for entry in page] for page in pages], **options}
+        (self.stub_dir / f"catalog-{name}.json").write_text(json.dumps(fixture))
+
+    def _lines(self, file: str, name: str) -> list[dict]:
+        path = self.stub_dir / file
+        lines = [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+        return [line for line in lines if line["name"] == name]
+
+    def catalog_starts(self, name: str) -> list[dict]:
+        """One record per time the stub was started to list models for ``name``."""
+        return self._lines("catalog-invocations.jsonl", name)
+
+    def catalog_requests(self, name: str) -> list[dict]:
+        return self._lines("catalog-requests.jsonl", name)
+
+    def hang_pids(self, name: str) -> list[int]:
+        """The hung catalog stub and its child, once it hangs."""
+        path = self.stub_dir / f"catalog-hang-{name}.pids"
+        return [int(pid) for pid in wait_until(lambda: path.exists() and path.read_text(), f"{name} to hang").split()]
+
     def hold_pid(self, name: str) -> int:
         path = self.stub_dir / f"hold-{name}.pid"
         return int(wait_until(lambda: path.exists() and path.read_text(), f"stub hold {name}"))
@@ -200,10 +299,11 @@ class Workspace:
 class Server:
     def __init__(self, workspace: Workspace, neutral: bool = True, env: dict | None = None,
                  home: Path | None = None, args: list[str] | None = None, wide: bool = False,
-                 port: int | None = None):
+                 port: int | None = None, runtimes: str | None = None, tuning: dict | None = None):
         self.workspace, self.neutral, self.extra_env = workspace, neutral, dict(env or {})
-        if wide:
-            self.extra_env[WIDE_SETTING] = "1"
+        self.extra_env[SET_SETTING] = runtimes or ("wide" if wide else "neutral")
+        if tuning:
+            self.extra_env[CATALOG_TUNING_SETTING] = json.dumps(tuning)
         self.home = home or workspace.home
         self.args = list(args or [])
         self.fixed_port = port
@@ -276,6 +376,12 @@ class Server:
     def settings(self, conversation_id: str, model: str, effort: str, **extra) -> httpx.Response:
         return self.post(f"/v1/conversations/{conversation_id}/settings",
                          {"model": model, "effort": effort, **extra})
+
+    def models(self, runtime: str, refresh: bool = False, timeout: float = 4 * WAIT_SECONDS) -> httpx.Response:
+        """A runtime's model catalog as served; ``refresh`` asks the server to read it again."""
+        path = f"{self.url}/v1/runtimes/{runtime}/models"
+        return self.client.post(path + "/refresh", json={}, timeout=timeout) if refresh else \
+            self.client.get(path, timeout=timeout)
 
     def dismiss(self, conversation_id: str, turn: int) -> httpx.Response:
         return self.post(f"/v1/conversations/{conversation_id}/dismiss", {"turn": turn})
@@ -429,5 +535,12 @@ def terminal_chat(server: Server, *args: str, lines: tuple[str, ...] = ()) -> su
 
 if __name__ == "__main__":
     from packages.agent import cli, runtimes
-    runtimes.use(*(WIDE if os.environ.get(WIDE_SETTING) else NEUTRAL))
+    runtimes.use(*SETS[os.environ.get(SET_SETTING, "neutral")])
+    tuning = json.loads(os.environ.get(CATALOG_TUNING_SETTING, "{}"))
+    if tuning:  # only a test shortens the catalog driver's deadline or cache times, and only by name
+        from packages.agent import model_catalog
+        for attribute, value in tuning.items():
+            if not hasattr(model_catalog, attribute):
+                raise SystemExit(f"model_catalog has no setting named {attribute}")
+            setattr(model_catalog, attribute, value)
     sys.exit(cli.main(sys.argv[1:]))

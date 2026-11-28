@@ -26,22 +26,91 @@ which native session was continued. A resumed session whose file is gone prints
 ``session not found`` and exits 3. Only the names of environment variables are
 recorded, plus any values of ``OPENAI_API_KEY`` and ``ANTHROPIC_API_KEY``, so a
 test can show that neither arrived.
+
+Invoked as ``<name> --catalog`` it lists models instead and takes no prompt. It
+appends one line per start to ``$STUB_DIR/catalog-invocations.jsonl`` (the same
+environment facts, its PID and process group) and plays
+``$STUB_DIR/catalog-<name>.json``:
+
+    {"pages": [[MODEL, ...], ...], "behavior": null, "delay": 0, "stderr": "...", "extra": {...}}
+
+Each request is one stdin line ``{"catalog": CURSOR}``, ``CURSOR`` null for the
+first page, logged to ``catalog-requests.jsonl``. The answer is one line
+``{"models": PAGE, "next": CURSOR-or-null}`` plus the ``extra`` fields, after
+``delay`` seconds; it exits 0 when stdin closes. A ``MODEL`` is in the stub's own
+wording, not the server's: ``{"name", "title", "resolves_to", "efforts", "default"}``.
+``stderr`` is written at the start. ``behavior`` makes it misbehave:
+
+- ``exit``              exit with ``status`` (default 7) before reading anything
+- ``hang``              never answer: start a ``sleep`` child in its own group, write
+                        both PIDs to ``catalog-hang-<name>.pids`` and ignore SIGTERM
+- ``hang_after_first``  answer the first page, then hang the same way
+- ``exit_after_first``  answer the first page, then exit 5
+- ``malformed``         answer with a line that is not JSON
+- ``wrong_shape``       answer with JSON that holds no model list
+
+With no fixture file it prints ``no catalog fixture`` and exits 4.
 """
 import json
 import os
+import signal
+import subprocess
 import sys
 import time
 import uuid
 from pathlib import Path
+
+KEY_NAMES = ("OPENAI_API_KEY", "ANTHROPIC_API_KEY")
 
 
 def emit(**line) -> None:
     print(json.dumps(line), flush=True)
 
 
+def catalog(stub_dir: Path, name: str, args: list[str]) -> int:
+    with open(stub_dir / "catalog-invocations.jsonl", "a", encoding="utf-8") as log:
+        log.write(json.dumps({"name": name, "argv": args, "pid": os.getpid(), "pgid": os.getpgid(0),
+                              "cwd": os.getcwd(), "env_names": sorted(os.environ),
+                              "api_key_env": {key: os.environ[key] for key in KEY_NAMES if key in os.environ}}) + "\n")
+    fixture_path = stub_dir / f"catalog-{name}.json"
+    if not fixture_path.exists():
+        print("no catalog fixture", file=sys.stderr)
+        return 4
+    fixture = json.loads(fixture_path.read_text())
+    behavior, pages = fixture.get("behavior"), fixture.get("pages", [])
+    if fixture.get("stderr"):
+        print(fixture["stderr"], file=sys.stderr, flush=True)
+    if behavior == "exit":
+        return fixture.get("status", 7)
+    for line in sys.stdin:
+        cursor = json.loads(line).get("catalog")
+        index = 0 if cursor is None else int(str(cursor).rpartition("-")[2])
+        with open(stub_dir / "catalog-requests.jsonl", "a", encoding="utf-8") as log:
+            log.write(json.dumps({"name": name, "pid": os.getpid(), "cursor": cursor}) + "\n")
+        time.sleep(fixture.get("delay", 0))
+        if behavior == "hang" or (behavior == "hang_after_first" and index):
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            child = subprocess.Popen(["sleep", "300"])  # stays in this process group
+            (stub_dir / f"catalog-hang-{name}.pids").write_text(f"{os.getpid()} {child.pid}")
+            while True:
+                time.sleep(1)
+        if behavior == "exit_after_first" and index:
+            return 5
+        if behavior == "malformed":
+            print('{"models": [not json', flush=True)
+        elif behavior == "wrong_shape":
+            emit(models="none", next=None)
+        else:
+            more = f"page-{index + 1}" if index + 1 < len(pages) else None
+            emit(models=pages[index] if index < len(pages) else [], next=more, **fixture.get("extra", {}))
+    return 0
+
+
 def main() -> int:
     stub_dir = Path(os.environ["STUB_DIR"])
     name, args = sys.argv[1], sys.argv[2:]
+    if args[:1] == ["--catalog"]:
+        return catalog(stub_dir, name, args)
     prompt = sys.stdin.read()
     resumed = "--resume" in args
     session = args[args.index("--resume") + 1] if resumed else uuid.uuid4().hex
@@ -49,8 +118,7 @@ def main() -> int:
         log.write(json.dumps({
             "name": name, "argv": args, "prompt": prompt, "session": session, "pid": os.getpid(),
             "cwd": os.getcwd(), "env_names": sorted(os.environ),
-            "api_key_env": {key: os.environ[key] for key in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY")
-                            if key in os.environ},
+            "api_key_env": {key: os.environ[key] for key in KEY_NAMES if key in os.environ},
         }) + "\n")
 
     sessions = stub_dir / "sessions"
