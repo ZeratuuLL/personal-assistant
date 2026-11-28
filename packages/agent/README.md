@@ -274,6 +274,11 @@ With Tailscale connected on your phone, open:
 https://your-mac.your-tailnet.ts.net:8443/
 ```
 
+Bookmark this address. Restarting the agent server keeps the same phone address
+when you use the same hostname, server port and Serve mapping. Restart with the
+same `--allow-host` value; the forwarding rule does not need to be recreated for
+an ordinary agent server restart.
+
 The phone sees the same sessions as the laptop. This access uses your tailnet;
 any tailnet access rules also apply. The app adds no separate login. Use private
 Serve, not public Funnel. The underlying agent server remains on loopback and
