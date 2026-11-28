@@ -91,7 +91,7 @@ if (typeof document !== 'undefined') (() => {
     creating: false,
   };
 
-  const notes = { create: createNotes(ui.setupNotes), settings: createNotes(ui.settingsNotes) };
+  const notes = { create: createNotes(ui.setupNotes, ui.setup), settings: createNotes(ui.settingsNotes, ui.settings) };
   const pickers = {
     create: createPicker({
       input: ui.model, button: ui.modelBrowse, list: ui.modelList,
@@ -339,13 +339,17 @@ if (typeof document !== 'undefined') (() => {
   // ---------- model catalogs ----------
 
   // Read (or refresh) one runtime's catalog. Each call takes the runtime's next sequence
-  // number, and a response is used only if no later call was made for that runtime.
+  // number, and a response is used only if no later call was made for that runtime. A list
+  // already on screen stays usable while it is read again, so reopening shows no loading state.
   async function loadCatalog(runtime, { refresh = false } = {}) {
     if (!runtime) return;
     const previous = catalogOf(runtime);
     const seq = (previous ? previous.seq : 0) + 1;
-    state.catalogs.set(runtime, { status: 'loading', reason: null, models: [], seq });
-    catalogChanged(runtime);
+    const kept = !refresh && previous && previous.status === 'ok';
+    state.catalogs.set(runtime, kept
+      ? { ...previous, seq, busy: true }
+      : { status: 'loading', reason: null, models: [], seq, busy: true });
+    if (!kept) catalogChanged(runtime);
     let result;
     try {
       const path = `v1/runtimes/${encodeURIComponent(runtime)}/models${refresh ? '/refresh' : ''}`;
@@ -366,14 +370,18 @@ if (typeof document !== 'undefined') (() => {
     }
     const current = catalogOf(runtime);
     if (!current || current.seq !== seq) return;
-    state.catalogs.set(runtime, { ...result, seq });
-    catalogChanged(runtime);
+    state.catalogs.set(runtime, { ...result, seq, busy: false });
+    const same = kept && result.status === 'ok' && JSON.stringify(result.models) === JSON.stringify(previous.models);
+    if (!same) catalogChanged(runtime);
   }
 
-  // Catalogs load lazily: only for the runtime whose controls are on screen.
+  // Catalogs load lazily, for the runtime whose controls come on screen: opening the new-chat
+  // form, choosing a backend, opening a chat. Each such opening asks the server again, so the
+  // server's own cache decides how fresh the list is; nothing here polls. A failed load is
+  // recovered with Retry, which uses the explicit refresh route.
   function ensureCatalog(runtime) {
     const catalog = catalogOf(runtime);
-    if (!catalog || catalog.status === 'unavailable') loadCatalog(runtime);
+    if (!catalog || !catalog.busy) loadCatalog(runtime);
   }
 
   function catalogChanged(runtime) {
@@ -393,8 +401,6 @@ if (typeof document !== 'undefined') (() => {
     if (!runtime) return 'Choose a backend to see its models.';
     const name = backendLabel(runtime);
     if (!catalog || catalog.status === 'loading') return `Loading ${name} models…`;
-    const count = catalog.models.length;
-    if (catalog.status === 'ok' && count) return `${count} ${name} ${count === 1 ? 'model' : 'models'} listed.`;
     const effect = context === 'create'
       ? 'A new chat needs a model from the list.'
       : 'Model and effort cannot be changed without the list. You can still send with the saved settings.';
@@ -409,39 +415,43 @@ if (typeof document !== 'undefined') (() => {
     return `${why} ${effect}`;
   }
 
-  // The lines under a model picker: catalog state with its refresh, the saved-model
-  // marker and the effort adjustment. They exist only in the panel that is on screen.
-  function createNotes(box) {
+  // The lines under a model picker, each present only when it has something to say: the
+  // catalog state while it is not a usable list (loading, failed, unsupported, empty), with
+  // Retry only after a failed load; the saved-model marker; and the effort adjustment. A
+  // usable list shows nothing here. They exist only in the panel that is on screen, and the
+  // panel's `data-catalog` carries the state without any visible element.
+  function createNotes(box, panel) {
     const status = el('span', { class: 'catalog-status', testid: 'catalog-status', role: 'status' });
-    const refresh = el('button', { type: 'button', class: 'button subtle', testid: 'catalog-refresh' });
-    const line = el('div', { class: 'catalog-line' }, status, refresh);
+    const retry = el('button', { type: 'button', class: 'button subtle', testid: 'catalog-refresh' }, 'Retry');
+    const line = el('div', { class: 'catalog-line' }, status);
     const legacy = el('p', { class: 'note legacy', testid: 'model-legacy' });
     const adjusted = el('p', { class: 'note adjusted', testid: 'effort-adjusted', role: 'status' });
     const notes = { runtime: '' };
-    const place = (node, present) => {
-      if (present && node.parentNode !== box) box.append(node);
-      else if (!present && node.parentNode === box) node.remove();
+    const place = (parent, node, present) => {
+      if (present && node.parentNode !== parent) parent.append(node);
+      else if (!present && node.parentNode === parent) node.remove();
     };
-    refresh.addEventListener('click', () => loadCatalog(notes.runtime, { refresh: true }));
+    retry.addEventListener('click', () => loadCatalog(notes.runtime, { refresh: true }));
     notes.clear = () => box.replaceChildren();
     notes.render = ({ runtime, context, legacyId, note }) => {
       const catalog = catalogOf(runtime);
-      const state_ = !runtime ? 'none' : catalog ? catalog.status : 'loading';
+      let state_ = !runtime ? 'none' : catalog ? catalog.status : 'loading';
+      if (state_ === 'ok' && !catalog.models.length) state_ = 'empty';
       notes.runtime = runtime;
-      status.textContent = catalogText(runtime, catalog, context);
+      panel.dataset.catalog = state_;
+      status.textContent = state_ === 'ok' ? '' : catalogText(runtime, catalog, context);
       status.dataset.status = state_;
       if (catalog && catalog.reason) status.dataset.reason = catalog.reason;
       else delete status.dataset.reason;
-      refresh.textContent = state_ === 'ok' ? 'Refresh models' : 'Retry';
-      refresh.disabled = state_ === 'loading' || state_ === 'none';
       legacy.textContent = legacyId
         ? `“${legacyId}” is not in the current model list. It stays as saved and you can keep sending with it. Choose a listed model to change the model or effort.`
         : '';
       if (legacyId) legacy.dataset.value = legacyId;
       adjusted.textContent = note || '';
-      place(line, true);
-      place(legacy, !!legacyId);
-      place(adjusted, !!note);
+      place(line, retry, state_ === 'unavailable');
+      place(box, line, state_ !== 'ok');
+      place(box, legacy, !!legacyId);
+      place(box, adjusted, !!note);
     };
     return notes;
   }
