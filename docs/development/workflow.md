@@ -4,7 +4,15 @@ Audience: the user-facing agent investigating or changing this repository.
 
 ## Main agent or assigned role
 
-The main agent talks to the human and chooses the process below. An assigned
+The main agent talks to the human and chooses the process below. Code work and
+substantive debugging go through the orchestrator, including bug reports,
+investigations and follow-up changes after an initial delivery. Main gathers the
+user's observations, scope and constraints, then hands them over rather than
+investigating or editing code itself. Reuse the effort's existing orchestrator
+and specialist sessions where available; delivery does not reset role ownership.
+Documentation-only changes remain with main.
+
+An assigned
 specialist follows its role and assignment; it does not restart this setup or
 launch another orchestrator. Read only the relevant plan section, applicable
 local instructions and affected component guides. Shared procedure details are
@@ -32,9 +40,11 @@ Investigate failures through the ordinary flow before adding diagnostic tooling.
   instructions. Check diff, links and consistency; regenerate derived files when
   applicable. No plan, DAG, orchestrator, worker, mentor review, separate worktree
   or E2E run is required. See [documentation checks](acceptance-and-review.md#documentation-checks).
-- **Simple code changes:** work directly on an isolated branch/worktree. Avoid
-  formal planning or review ceremony; complete [fresh E2E](acceptance-and-review.md#fresh-e2e-task)
-  before opening a PR.
+- **Simple code changes or bounded debugging:** main hands the request to the
+  [orchestrator](../../agents/orchestrator.md), which assigns a scoped implementer
+  on an isolated branch/worktree and observes the result. Avoid formal planning
+  or review ceremony; code changes still require
+  [fresh E2E](acceptance-and-review.md#fresh-e2e-task) before opening a PR.
 - **Complex code changes:** main hands the goal and constraints to the
   [orchestrator](../../agents/orchestrator.md), which owns execution. Follow the
   [acceptance/planning stages](acceptance-and-review.md#success-criteria-and-mentors),

@@ -1,9 +1,11 @@
 # Execution flow
 
-Audience: the main assistant and development roles coordinating complex code changes.
+Audience: the main assistant and development roles coordinating code work and debugging.
 
-Documentation and simple code changes follow the direct paths in
-[workflow](workflow.md#choose-the-change-process). For complex code changes:
+Documentation stays with main. All code work and substantive debugging, including
+post-delivery follow-ups, use main → orchestrator → specialists. Simple work uses
+the lighter [workflow](workflow.md#choose-the-change-process); the full planning
+and review flow below applies to complex changes.
 
 ```mermaid
 flowchart LR
