@@ -19,10 +19,12 @@ probe it owns the process and its limits:
 
 - the runtime starts in its own process group with the server's environment minus
   the API keys (``procs.clean_env``), so it uses its native login;
-- one deadline (``DEADLINE_SECONDS``) covers the whole exchange, and output beyond
+- one deadline (``DEADLINE_SECONDS``) covers the whole exchange, what is written
+  to the process as much as what is read from it, and output beyond
   ``MAX_OUTPUT_CHARS`` ends it;
-- stdin stays open until the probe has its result; then the process group is
-  ended, whatever the outcome, before the answer is returned;
+- stdin stays open until the probe has its result; then every process in the
+  group is ended, whatever the outcome and whether or not its leader is still
+  there, before the answer is returned (``_end_group``);
 - one probe per runtime runs at a time: requests arriving meanwhile wait for it
   and share its answer;
 - an ``ok`` answer is kept in memory for ``FRESH_SECONDS`` and a failed one for
@@ -34,8 +36,9 @@ refused whole, and a failure is reported only as one of the fixed ``REASONS``.
 """
 import os
 import queue
+import select
 import shutil
-import subprocess
+import signal
 import threading
 import time
 import unicodedata
@@ -148,13 +151,63 @@ def _keep_tail(stream, tail: list[str]) -> None:
         pass
 
 
-def _write(proc, lines) -> None:
+def _send(descriptor: int, lines, ends_at: float) -> bool:
+    """Write lines to the process's stdin before the deadline; False when it ran out first.
+
+    The descriptor is non-blocking and each wait for room in the pipe is bounded by
+    the time left, so a process that stops reading cannot hold the exchange past its
+    deadline however much there is to write. Output keeps being read meanwhile, by
+    its own thread. A process that has closed its stdin is no failure here: the end
+    of its output decides the answer.
+    """
+    pending = memoryview("".join(line + "\n" for line in lines).encode("utf-8", "replace"))
+    while pending:
+        left = ends_at - time.monotonic()
+        if left <= 0:
+            return False
+        try:
+            if not select.select([], [descriptor], [], left)[1]:
+                return False
+            pending = pending[os.write(descriptor, pending):]
+        except BlockingIOError:
+            continue
+        except (OSError, ValueError):
+            return True
+    return True
+
+
+def _signal_group(pgid: int, sig) -> bool:
+    """Signal a process group; False when no process is left in it that could run."""
     try:
-        for line in lines:
-            proc.stdin.write(line + "\n")
-        proc.stdin.flush()
-    except (OSError, ValueError):
-        pass  # the process stopped reading; the end of its output decides the answer
+        os.killpg(pgid, sig)
+    except (ProcessLookupError, PermissionError):  # gone, or only entries waiting to be cleared away
+        return False
+    return True
+
+
+def _end_group(proc) -> int | None:
+    """End every process in the probe's group and return the leader's exit code.
+
+    ``procs.spawn`` makes the child the leader of its own group, so the group id is
+    its pid. The whole group gets SIGTERM, and whatever is still there after
+    ``procs.TERM_WAIT_SECONDS`` gets SIGKILL: a member that outlives the leader is
+    ended like the leader itself. The group id cannot pass to another process while
+    the leader is unreaped or a member lives, and nothing is signalled once the
+    group is seen empty.
+    """
+    pgid = proc.pid
+    _signal_group(pgid, signal.SIGTERM)
+    for sig, patience in ((signal.SIGKILL, procs.TERM_WAIT_SECONDS), (None, REAP_SECONDS)):
+        ends_at = time.monotonic() + patience
+        while True:
+            if proc.poll() is not None and not _signal_group(pgid, 0):
+                return proc.returncode
+            if time.monotonic() >= ends_at:
+                break
+            time.sleep(0.01)
+        if sig is not None:
+            _signal_group(pgid, sig)
+    return proc.poll()
 
 
 class _Flight:
@@ -205,7 +258,8 @@ class Catalogs:
             if leads:
                 flight = self._flights[runtime.name] = _Flight()
         if not leads:
-            flight.done.wait(self.deadline + procs.TERM_WAIT_SECONDS + 2 * REAP_SECONDS)
+            # Longer than the leading request can take: its deadline, then ending the group and its readers.
+            flight.done.wait(self.deadline + procs.TERM_WAIT_SECONDS + 4 * REAP_SECONDS)
             return flight.answer or _unavailable(runtime.name, "catalog_timeout")
         answer = _unavailable(runtime.name, "catalog_failed")
         try:
@@ -225,7 +279,7 @@ class Catalogs:
             self._closed = True
             running = list(self._procs)
         for proc in running:
-            procs.terminate(proc)
+            _end_group(proc)
 
     def _probe(self, runtime, factory) -> dict:
         executable = shutil.which(runtime.executable)
@@ -248,19 +302,38 @@ class Catalogs:
                    threading.Thread(target=_keep_tail, args=(proc.stderr, stderr_tail), daemon=True)]
         for thread in threads:
             thread.start()
+        answer = None
         try:
-            return self._exchange(runtime.name, probe, proc, lines, stderr_tail, ends_at)
+            answer = self._exchange(runtime.name, probe, proc, lines, ends_at)
         except CatalogFailed as failure:
-            return _unavailable(runtime.name, failure.reason if failure.reason in CATALOG_PROBE_REASONS
-                                else "catalog_failed")
+            answer = _unavailable(runtime.name, failure.reason if failure.reason in CATALOG_PROBE_REASONS
+                                  else "catalog_failed")
         except Exception:
-            return _unavailable(runtime.name, "catalog_failed")  # the probe could not read what it was given
+            answer = _unavailable(runtime.name, "catalog_failed")  # the probe could not read what it was given
         finally:
-            self._end(proc, threads)
+            exit_code = self._end(proc, threads)
+        if answer is None:
+            # The output ended without a result. The process is over and its stderr read to the end,
+            # so the description can now say why from how it ended.
+            try:
+                reason = probe.failure(exit_code, "".join(stderr_tail))
+            except Exception:
+                reason = "catalog_failed"
+            answer = _unavailable(runtime.name, reason if reason in CATALOG_PROBE_REASONS else "catalog_failed")
+        return answer
 
-    def _exchange(self, name: str, probe, proc, lines: queue.Queue, stderr_tail: list[str], ends_at: float) -> dict:
-        _write(proc, probe.open())
+    def _exchange(self, name: str, probe, proc, lines: queue.Queue, ends_at: float) -> dict | None:
+        """Talk to the process until the probe has its result; None when the output ended first.
+
+        Reading and writing share the one deadline: nothing here waits on the process
+        beyond ``ends_at``.
+        """
+        stdin = proc.stdin.fileno()
+        os.set_blocking(stdin, False)
+        outgoing = probe.open()
         while True:
+            if not _send(stdin, outgoing, ends_at):
+                return _unavailable(name, "catalog_timeout")
             models = probe.result()
             if models is not None:
                 return _answer(name, "ok", models=_clean(models))
@@ -273,26 +346,21 @@ class Catalogs:
                 return _unavailable(name, "catalog_timeout")
             if line is _OVERFLOW:
                 return _unavailable(name, "catalog_failed")
-            if line is None:  # the output ended without a result; how the process ended names the reason
-                try:
-                    exit_code = proc.wait(timeout=max(0.0, min(REAP_SECONDS, ends_at - time.monotonic())))
-                except subprocess.TimeoutExpired:
-                    exit_code = None
-                reason = probe.failure(exit_code, "".join(stderr_tail))
-                return _unavailable(name, reason if reason in CATALOG_PROBE_REASONS else "catalog_failed")
-            _write(proc, probe.read(line.rstrip("\r\n")))
+            if line is None:
+                return None
+            outgoing = probe.read(line.rstrip("\r\n"))
 
-    def _end(self, proc, threads) -> None:
-        """Close the exchange and end the whole process group before the answer goes out."""
+    def _end(self, proc, threads) -> int | None:
+        """Close the exchange and end the whole process group before the answer goes out.
+
+        Returns the leader's exit code. The leader is not reaped before this, so its
+        group id stays its own while the group is signalled.
+        """
         try:
-            proc.stdin.close()
+            proc.stdin.close()  # nothing is buffered here: every write went straight to the descriptor
         except (OSError, ValueError):
             pass
-        procs.terminate(proc)
-        try:
-            proc.wait(timeout=REAP_SECONDS)
-        except subprocess.TimeoutExpired:
-            pass
+        exit_code = _end_group(proc)
         for thread, stream in zip(threads, (proc.stdout, proc.stderr)):
             thread.join(REAP_SECONDS)
             if thread.is_alive():
@@ -303,3 +371,4 @@ class Catalogs:
                 pass
         with self._guard:
             self._procs.discard(proc)
+        return exit_code
