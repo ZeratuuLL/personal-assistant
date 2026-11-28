@@ -1,0 +1,40 @@
+{
+  "note": "Synthetic. What the stand-in codex answers as `codex app-server` when asked for its models: made-up models in the shape of Codex's own messages (codex-cli 0.153.4), one JSON message per line. `model/list` answers `page_size` models at a time and names a `nextCursor` until the last page. The models are exactly those test_codex_local.py selects, each with its own efforts, plus one hidden model that must never be listed.",
+  "initialize": {"userAgent": "codex_cli_rs/0.0.0-stand-in"},
+  "page_size": 2,
+  "models": [
+    {
+      "id": "model-low", "model": "model-low", "displayName": "Model Low", "description": "Synthetic model.",
+      "hidden": false, "isDefault": true, "defaultReasoningEffort": "low",
+      "supportedReasoningEfforts": [
+        {"reasoningEffort": "low", "description": "Synthetic."},
+        {"reasoningEffort": "medium", "description": "Synthetic."}
+      ]
+    },
+    {
+      "id": "model-high", "model": "model-high", "displayName": "Model High", "description": "Synthetic model.",
+      "hidden": false, "isDefault": false, "defaultReasoningEffort": "medium",
+      "supportedReasoningEfforts": [
+        {"reasoningEffort": "medium", "description": "Synthetic."},
+        {"reasoningEffort": "high", "description": "Synthetic."}
+      ]
+    },
+    {
+      "id": "model-hidden", "model": "model-hidden", "displayName": "Model Hidden", "description": "Synthetic model.",
+      "hidden": true, "isDefault": false, "defaultReasoningEffort": "low",
+      "supportedReasoningEfforts": [
+        {"reasoningEffort": "low", "description": "Synthetic."}
+      ]
+    },
+    {
+      "id": "model-x", "model": "model-x", "displayName": "Model X", "description": "Synthetic model.",
+      "hidden": false, "isDefault": false, "defaultReasoningEffort": "medium",
+      "supportedReasoningEfforts": [
+        {"reasoningEffort": "low", "description": "Synthetic."},
+        {"reasoningEffort": "medium", "description": "Synthetic."},
+        {"reasoningEffort": "high", "description": "Synthetic."},
+        {"reasoningEffort": "xhigh", "description": "Synthetic."}
+      ]
+    }
+  ]
+}
