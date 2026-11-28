@@ -136,6 +136,27 @@ async function slowSaves(id, ms, refuse) {
       : route.fulfill({response})).catch(() => {});  // the page may have moved on
   });
 }
+// A save whose answer is lost: the server applies it, the page never hears. Until the page has read the
+// chat again it cannot know which settings are saved, so it must say so and lock Send and the settings.
+const chatRoute = id => `**/v1/conversations/${id}`;  // the chat's own read; not its settings or turns
+const saveState = () => page.locator('#settings').getAttribute('data-save-state');
+const loseSaveAnswer = id => page.route(settingsRoute(id), async route => {
+  await route.fetch().catch(() => {}); await route.abort('failed').catch(() => {});
+});
+const onReads = (id, act) => page.route(chatRoute(id), route => route.request().method() === 'GET' ? act(route) : route.continue());
+async function lockedWhileUnknown(why) {
+  const state = await saveState(), status = (await T('settings-status').innerText().catch(() => '')).trim();
+  assert.ok(!['idle', 'saved'].includes(state), `${why}: the panel says "${state}", as if the save were settled`);
+  assert.ok(await T('send').isDisabled() && await T('settings-model').isDisabled() && await T('settings-effort').isDisabled(),
+    `${why}: Send, model and effort are locked`);
+  assert.ok(status && await T('settings-status').isVisible(), `${why}: the panel says what is going on`);
+  return status;
+}
+// A real attempt to send, by pointer and by keyboard, whatever the controls look like.
+async function tryToSend() {
+  await T('send').click({force: true, timeout: 1000}).catch(() => {});
+  await T('composer').press('Enter', {timeout: 1000}).catch(() => {});
+}
 // The stub-two catalog is read from a fixture file by the server's own catalog driver: rewrite it, then
 // refresh in the page. `change` gets the fixture ({pages: [[{name, title, resolves_to, efforts, default}]]}).
 const fixturePath = () => path.join(manifest.stub_dir, 'catalog-stub-two.json');
@@ -460,7 +481,9 @@ try {
       await T('composer').fill(`${u} must not launch on a refused save. say:no final`);
       await press(T('settings-model')); await press(option('quill'));
       if (await T('send').isEnabled()) await T('send').click({timeout: 1000}).catch(() => {});  // Send pressed while the save is on its way
-      await until(() => page.getByRole('alert').filter({hasText: /\S/}).first().isVisible(), 'the failure to be shown');
+      // The page reports a refused save on the settings panel itself (#settings[data-save-state], settings-status).
+      await until(async () => (await saveState()) === 'failed' && (await T('settings-status').isVisible()) &&
+        (await T('settings-status').innerText()).trim(), 'the failed save to be shown');
       await until(async () => (await committed('settings-model')) === saved.model && (await T('settings-effort').inputValue()) === saved.effort,
         'the controls to show the saved settings, not the refused choice');
       await shot('A5-refused-save'); await sleep(1500);
@@ -472,6 +495,62 @@ try {
     assert.equal(invocations().filter(one => one.prompt.startsWith(u)).length, 0, 'the message typed during the refusal was never launched');
     await page.reload(); await compare(c.id, key(c));
   });
+
+  // Regressions for a save the server applied but whose answer never reached the page. The page used to
+  // show the old settings and free Send before it had read the chat again, so a message could run with
+  // settings other than the ones on screen. A6 and A7 use one chat (stub-one, nova-small/low at first).
+  const launchesOf = marker => invocations().filter(one => one.prompt.startsWith(marker));
+  await check('A6 a save whose answer is lost locks Send and settings until the chat is read again, then shows and uses what was saved', async () => {
+    const chat = fx.troubled, id = chat.id, session = meta(id).native.session, u = uid();
+    const text = `${u} sent only once the saved settings are known. text:Known_${u}. final`;
+    await openSession(id, key(chat)); await catalogIs('ok');
+    await loseSaveAnswer(id); await onReads(id, async route => { await sleep(4000); await route.continue().catch(() => {}); });
+    try {
+      await T('composer').fill(text);
+      await press(T('settings-model')); await press(option('quill'));
+      await until(() => meta(id).model === 'quill' && meta(id).effort === 'high', 'the save to be applied on the server');
+      await sleep(400);  // the page has found the answer missing; its read of the chat is held back
+      const status = await lockedWhileUnknown('while the read is on its way'); await shot('A6-answer-lost');
+      await tryToSend(); await sleep(600);
+      assert.equal(launchesOf(u).length, 0, 'an attempt to send meanwhile launches nothing');
+      await lockedWhileUnknown('after the attempt to send');
+      console.log(`        status shown while the saved settings were unknown: "${status}"`);
+      await until(async () => (await committed('settings-model')) === 'quill' && (await T('settings-effort').inputValue()) === 'high' &&
+        (await T('settings-model').isEnabled()) && (await T('settings-effort').isEnabled()), 'the saved pair to be shown and the controls freed once the chat is read');
+    } finally { await page.unroute(settingsRoute(id)); await page.unroute(chatRoute(id)); }
+    await sleep(500);
+    assert.equal(launchesOf(u).length, 0, 'the earlier attempt is not carried out afterwards either');
+    await send(text); await until(shows(`Known ${u}.`), 'the reply'); await idle();
+    assert.deepEqual(launchesOf(u).map(one => one.argv), [['--model', 'quill', '--effort', 'high', '--resume', session]], 'one launch, with the pair that was really saved');
+    await shot('A6-read-again'); await page.reload(); await compare(id, key(chat));
+  });
+
+  for (const [recover, chosen, effort] of [['opening another chat and coming back', 'nova-small', 'high'], ['reloading the page', 'nova', 'low']]) {
+    await check(`A7 when the chat cannot be read after a lost answer it stays locked and says so; ${recover} shows and uses what was saved`, async () => {
+      const chat = fx.troubled, id = chat.id, session = meta(id).native.session, u = uid();
+      const text = `${u} after ${recover}. text:Recovered_${u}. final`;
+      await openSession(id, key(chat)); await catalogIs('ok');
+      await loseSaveAnswer(id); await onReads(id, route => route.abort('failed'));
+      try {
+        await T('composer').fill(text);
+        await press(T('settings-model')); await press(option(chosen));
+        await until(() => meta(id).model === chosen && meta(id).effort === effort, 'the save to be applied on the server');
+        await sleep(1500);  // the page's read of the chat has failed by now
+        await lockedWhileUnknown('after the read failed'); await tryToSend(); await sleep(1500);
+        assert.equal(launchesOf(u).length, 0, 'an attempt to send while unresolved launches nothing');
+        await lockedWhileUnknown('later, still unread'); await shot(`A7-unresolved-${chosen}`);
+      } finally { await page.unroute(settingsRoute(id)); await page.unroute(chatRoute(id)); }
+      // No special control: the ordinary ways of reading the chat again settle it.
+      if (recover.startsWith('reloading')) await page.reload(); else await openSession(fx.alpha.id, key(fx.alpha));
+      await openSession(id, key(chat));
+      assert.deepEqual([await committed('settings-model'), await T('settings-effort').inputValue(), await T('settings-model').isEnabled()],
+        [chosen, effort, true], 'the pair that was really saved is shown and can be changed again');
+      assert.equal(launchesOf(u).length, 0, 'the earlier attempt was not carried out by recovering');
+      await send(text); await until(shows(`Recovered ${u}.`), 'the reply'); await idle();
+      assert.deepEqual(launchesOf(u).map(one => one.argv), [['--model', chosen, '--effort', effort, '--resume', session]], 'one launch, with the saved pair');
+      await shot(`A7-recovered-${chosen}`);
+    });
+  }
 
   // Superseded: choices used to wait for Save, so this step checked a pending choice being adjusted by a
   // refresh and then discarded. Each choice is now saved at once; the same effort rules are checked on
