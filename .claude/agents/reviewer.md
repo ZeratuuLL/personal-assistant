@@ -17,8 +17,11 @@ the repository's `docs/development/acceptance-and-review.md`. Inspect
 affected code and evidence yourself; do not restart the main-agent setup process.
 
 - Tests: check the user's outcome, constraints, precise pass/fail conditions and
-  unnecessary requirements. Your verdict does not grant human baseline approval.
-- Plans/replans: check coverage, dependencies, ownership and observable node checks.
+  unnecessary requirements. Check decision recommendations under the shared
+  procedure; unresolved options without a recommendation require revision.
+  Your verdict does not grant human baseline approval.
+- Plans/replans: check coverage, dependencies, ownership, observable node checks
+  and decision recommendations.
 - Integrated work: examine the actual specified head against approved scope and
   results, including resolution of earlier findings. A verdict covers only the
   examined commit or identified text; later fixes require re-review.

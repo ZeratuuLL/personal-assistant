@@ -24,7 +24,8 @@ units, tolerances, boundaries, missing-data behavior and real-service needs.
 Manual/E2E scenarios are valid; vague qualities alone are not pass criteria.
 
 The reviewer checks coverage, ambiguity and unnecessary requirements. Resolve
-findings in the same sessions, then main presents the exact proposed text to the
+findings and [decision recommendations](#decision-recommendations) in the same
+sessions, then main presents the exact proposed text to the
 human with rationale and exclusions. The human approves the exact baseline;
 silence, project approval or a mentor verdict is insufficient. Revised text must
 be presented again. Record approved text, its digest, human approval and mentor
@@ -43,6 +44,26 @@ owners, inputs/outputs, known unknowns and observable node checks. The reviewer
 checks coverage and dependencies before assignments begin. Changes to the plan
 follow [scope reports](coordination.md#scope-reports); baseline changes return to
 the human rather than being hidden in node checks.
+
+## Decision recommendations
+
+The planner investigates choices and recommends one concrete outcome for each,
+with rationale, relevant tradeoffs and explicit assumptions. Resolve routine
+technical choices within the user's scope; do not turn them into a questionnaire.
+Write the proposed success tests or plan using those recommendations, so the
+human receives a coherent proposal rather than unselected alternatives.
+
+The reviewer checks the recommendations as part of reviewing that proposal.
+Unresolved options without a recommendation require revision. The orchestrator
+ensures recommendations reach main before requesting human approval.
+
+Ask the human only when missing preferences, authorization, conflicting
+requirements or unavailable evidence prevent a responsible decision. Even then,
+recommend a course of action and explain why their input is needed. When a
+technical choice cannot yet be supported, recommend the specific discovery
+needed to settle it rather than inventing certainty. This does not authorize
+implementation design before success-test approval or replace any required
+human approval.
 
 ## Run the mentor discussions
 
