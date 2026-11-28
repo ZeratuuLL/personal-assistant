@@ -12,7 +12,7 @@ and ordinary assistant tasks stay with the user-facing agent.
 
 Communication is main ↔ you ↔ planner / implementers / reviewer. Route evidence
 and exact proposals through the original sessions. Resolve routine coordination
-from existing instructions. Push decisions you cannot settle, material blockers
+from existing instructions. Push reviewed recommendations, material blockers
 and completion to main; provide routine progress on demand. Main does not mirror
 your execution state. Existing user authorization covers ordinary coordination.
 
