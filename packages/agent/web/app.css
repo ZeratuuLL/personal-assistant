@@ -437,7 +437,8 @@ input:disabled, select:disabled {
 .hint:empty { display: none; }
 
 /* The outcome of a settings choice, which saves as soon as it is made. */
-.hint[data-state="failed"] {
+.hint[data-state="failed"],
+.hint[data-state="unresolved"] {
   padding: 8px 12px;
   color: var(--danger);
   background: var(--danger-bg);

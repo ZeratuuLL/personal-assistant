@@ -80,7 +80,8 @@ if (typeof document !== 'undefined') (() => {
     conv: null,           // the open conversation as last read
     base: null,           // {id, model, effort} the server last confirmed for the open conversation
     edit: null,           // {model, effort, note} shown in the settings controls; differs from base only while saving
-    saving: new Set(),    // ids of conversations with a settings save in flight (one each at most)
+    saving: new Set(),    // ids of conversations whose settings are locked by a save not yet settled (one each at most)
+    unknown: new Map(),   // id -> {model, effort, epoch, message}: a save that got no usable answer; stays in `saving`
     saved: { id: '', state: 'idle', message: '' },  // outcome of the open conversation's last save
     settingsEpoch: 0,     // bumps when a save finishes; reads begun before it carry older settings
     draft: { runtime: '', model: '', effort: '', note: '', seeded: false },  // the new-chat choices
@@ -665,6 +666,12 @@ if (typeof document !== 'undefined') (() => {
       data = await api(`v1/conversations/${id}`);
     } catch (error) {
       if (token !== state.token) return;
+      if (state.unknown.has(id)) {
+        // Still unknown whether the save landed: stay locked until a read of this chat succeeds.
+        state.saved = { id, state: 'unresolved', message: '' };
+        renderSettings();
+        updateComposer();
+      }
       if (error.status === 404) {
         showBanner('This chat no longer exists.');
         return;
@@ -676,13 +683,32 @@ if (typeof document !== 'undefined') (() => {
       }
       return;
     }
-    if (token !== state.token) return;
+    // A save that got no answer is settled only by a read begun after it: that read says
+    // what the server holds now, whichever way the save went. Until then the chat stays locked.
+    const unknown = state.unknown.get(id);
+    const settled = unknown && epoch >= unknown.epoch ? unknown : null;
+    if (settled) {
+      state.unknown.delete(id);
+      state.saving.delete(id);
+      mergeListItem(data);
+    }
+    if (token !== state.token) {
+      if (settled) {
+        renderList();
+        updateComposer();
+      }
+      return;
+    }
     const fresh = !state.conv || state.conv.id !== id || !state.base || state.base.id !== id;
-    if (state.conv && state.conv.id === id && (epoch !== state.settingsEpoch || state.saving.has(id))) {
+    if (!settled && state.conv && state.conv.id === id && (epoch !== state.settingsEpoch || state.saving.has(id))) {
       // This read overlapped a settings save, so its model and effort may be on either side
       // of it. The values confirmed on this page stand until the save itself answers.
       data.model = state.conv.model;
       data.effort = state.conv.effort;
+    }
+    if (settled) {
+      const landed = data.model === settled.model && data.effort === settled.effort;
+      state.saved = { id, state: landed ? 'saved' : 'failed', message: landed ? '' : settled.message };
     }
     state.conv = data;
     mergeListItem(data);
@@ -837,8 +863,9 @@ if (typeof document !== 'undefined') (() => {
   // The controls show `state.edit`, which differs from it only while that save is in flight.
   // During it the controls and Send are locked, so a conversation has one save at a time and
   // no turn can launch between a choice and its confirmation. A refused save puts the
-  // confirmed values back and says so; choosing again is the retry. Typing in the picker,
-  // opening a chat and refreshing a catalog never save anything.
+  // confirmed values back and says so; choosing again is the retry. A save with no usable
+  // answer keeps the lock until a later read of the chat shows what the server holds.
+  // Typing in the picker, opening a chat and refreshing a catalog never save anything.
 
   function syncSettings(conv) {
     const kept = state.edit && state.base && state.base.id === conv.id
@@ -870,8 +897,26 @@ if (typeof document !== 'undefined') (() => {
     } catch (error) {
       failure = error;
     }
-    state.saving.delete(id);
     state.settingsEpoch += 1;
+    // Only a refusal the server answered is certain to have changed nothing. No answer, a
+    // broken answer or a server fault leaves it unknown whether the change was committed,
+    // so the chat stays locked (still in `saving`) and shows neither pair as settled until
+    // a fresh read of it says what the server holds; `loadConversation` settles it.
+    const refused = failure instanceof ApiError
+      && ((failure.status >= 400 && failure.status < 500) || failure.code === 'catalog_unavailable');
+    if (failure && !refused) {
+      state.unknown.set(id, { model, effort, epoch: state.settingsEpoch, message: failure.message });
+      if (viewing(id)) {
+        state.saved = { id, state: 'checking', message: '' };
+        renderSettings();
+        loadConversation(id, state.token, { quiet: true });
+      } else {
+        showBanner('A model or effort change in another chat could not be confirmed. Open that chat to check it.');
+      }
+      updateComposer();
+      return;
+    }
+    state.saving.delete(id);
     if (meta) mergeListItem(meta);
     if (viewing(id) && state.conv && state.conv.id === id) {
       if (meta) {
@@ -881,8 +926,7 @@ if (typeof document !== 'undefined') (() => {
       syncSettings(state.conv);
       state.saved = { id, state: meta ? 'saved' : 'failed', message: meta ? '' : failure.message };
       renderSettings();
-      // After a refusal, read what the server really holds rather than assume.
-      if (failure) loadConversation(id, state.token, { quiet: true });
+      if (failure && failure.code === 'turn_in_progress') loadConversation(id, state.token, { quiet: true });
     } else if (failure) {
       showBanner(`A model or effort change in another chat was not saved. ${failure.message}`);
     }
@@ -909,9 +953,14 @@ if (typeof document !== 'undefined') (() => {
     renderEffort(ui.settingsEffort, { model, value: edit.effort, disabled: locked, empty: 'Unknown' });
     notes.settings.render({ runtime: conv.runtime, context: 'settings', legacyId: legacy ? edit.model : '', note: edit.note });
     const saved = state.saved.id === conv.id ? state.saved : { state: 'idle', message: '' };
-    const phase = saving ? 'saving' : saved.state === 'saving' ? 'idle' : saved.state;
+    let phase = 'idle';
+    if (state.unknown.has(conv.id)) phase = saved.state === 'unresolved' ? 'unresolved' : 'checking';
+    else if (saving) phase = 'saving';
+    else if (saved.state === 'saved' || saved.state === 'failed') phase = saved.state;
     let hint = '';
     if (phase === 'saving') hint = 'Saving…';
+    else if (phase === 'checking') hint = 'The save got no answer. Checking what the server holds…';
+    else if (phase === 'unresolved') hint = 'Could not confirm whether this change was saved. Model, effort and Send stay locked until this chat can be read again: reopen it or reload the page.';
     else if (phase === 'failed') hint = `Not saved. ${saved.message} Still using ${base.model} · ${base.effort} effort. Choose again to retry.`;
     else if (isRunning(conv)) hint = 'Model and effort are locked while a reply is running.';
     else if (phase === 'saved') hint = 'Saved. Your next message uses these settings.';
