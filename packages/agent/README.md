@@ -92,10 +92,11 @@ The conversation shows a settings label on its first turn and when model or
 effort changes, rather than repeating it on consecutive turns with the same
 settings. Every turn's original settings are still saved.
 
-Use Save to apply settings before a turn; Send also saves changed settings before
-launching. Settings cannot change while that session has a running turn. Stop
-cancels the running turn. On desktop, Enter sends and Shift+Enter adds a newline;
-on touch devices, Enter adds a newline. Ctrl/Cmd+Enter also sends.
+Selecting a model or effort saves it automatically for the next turn. Typing in
+the model search does not change the saved selection. Settings cannot change
+while that session has a running turn. Stop cancels the running turn. On desktop,
+Enter sends and Shift+Enter adds a newline; on touch devices, Enter adds a newline.
+Ctrl/Cmd+Enter also sends.
 
 Failed and cancelled turns have a dismissible notice. Dismissing hides that
 exchange from the browser conversation, while the backend keeps its saved record.
