@@ -9,12 +9,20 @@ executable name.
 Run as a script, this module serves the neutral ``StubRuntime`` descriptions
 instead of the real ones: ``python kit.py serve --port P``. ``Server(neutral=False)``
 starts the ordinary command, for suites that test a real description against a
-stub executable.
+stub executable. ``Server(wide=True)`` serves ``WIDE`` instead, the same three
+names with a longer effort list for ``stub-two``, so a check can tell one
+runtime's efforts from another's. ``Server(args=[...])`` adds ``serve`` options
+and ``Server(port=P)`` keeps one port across restarts.
+
+``legacy_conversation`` writes a conversation exactly as the server saved it
+before the web interface existed, with the stub session it resumes, and
+``terminal_chat`` runs the terminal client with typed lines on its input.
 
 ``asked``, ``replied`` and ``saved_turn`` spell out what a read and a turn log must
 hold for a turn's outcome, with the approved reasons written out in ``REASONS``
 rather than taken from the server.
 """
+import http.client
 import json
 import os
 import shutil
@@ -105,6 +113,15 @@ NEUTRAL = (StubRuntime("stub-one", "stub-one"), StubRuntime("stub-two", "stub-tw
            StubRuntime("stub-missing", "stub-never-installed"))
 
 
+class WideStubRuntime(StubRuntime):
+    efforts = ("low", "medium", "high", "max")
+
+
+# The neutral names again, ``stub-two`` taking efforts that ``stub-one`` does not.
+WIDE = (NEUTRAL[0], WideStubRuntime("stub-two", "stub-two"), NEUTRAL[2])
+WIDE_SETTING = "PA_AGENT_KIT_WIDE"
+
+
 def wait_until(predicate, what: str, timeout: float = WAIT_SECONDS):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -130,8 +147,8 @@ def free_port() -> int:
 
 
 class Workspace:
-    def __init__(self):
-        self.root = WORK_ROOT / uuid.uuid4().hex
+    def __init__(self, root: Path | None = None):
+        self.root = Path(root) if root else WORK_ROOT / uuid.uuid4().hex
         self.home, self.stub_dir, self.bin = self.root / "home", self.root / "stub", self.root / "bin"
         for folder in (self.stub_dir, self.bin):
             folder.mkdir(parents=True)
@@ -150,6 +167,18 @@ class Workspace:
     def records(self, conversation_id: str) -> list[dict]:
         path = self.home / "conversations" / conversation_id / "turns.jsonl"
         return [json.loads(line) for line in path.read_text().splitlines()]
+
+    def meta(self, conversation_id: str) -> dict:
+        return json.loads((self.home / "conversations" / conversation_id / "meta.json").read_text())
+
+    def saved(self, conversation_id: str) -> tuple[bytes, bytes]:
+        """The exact bytes of a conversation's two files: metadata, then turn log."""
+        folder = self.home / "conversations" / conversation_id
+        return (folder / "meta.json").read_bytes(), (folder / "turns.jsonl").read_bytes()
+
+    def session(self, native_session: str) -> dict:
+        """The stub's own context for one of its sessions."""
+        return json.loads((self.stub_dir / "sessions" / f"{native_session}.json").read_text())
 
     def turn_log(self, conversation_id: str, number: int) -> list[dict]:
         """One turn's saved records in order, without ``seq`` and ``turn``; a launch only as its type."""
@@ -170,9 +199,14 @@ class Workspace:
 
 class Server:
     def __init__(self, workspace: Workspace, neutral: bool = True, env: dict | None = None,
-                 home: Path | None = None):
-        self.workspace, self.neutral, self.extra_env = workspace, neutral, env or {}
+                 home: Path | None = None, args: list[str] | None = None, wide: bool = False,
+                 port: int | None = None):
+        self.workspace, self.neutral, self.extra_env = workspace, neutral, dict(env or {})
+        if wide:
+            self.extra_env[WIDE_SETTING] = "1"
         self.home = home or workspace.home
+        self.args = list(args or [])
+        self.fixed_port = port
         self.proc = None
         self.port = None
         self.client = httpx.Client(trust_env=False, timeout=WAIT_SECONDS)
@@ -183,13 +217,13 @@ class Server:
 
     def launch(self) -> subprocess.Popen:
         """Start the server process without waiting for it to listen."""
-        self.port = free_port()
+        self.port = self.fixed_port or free_port()
         env = {**os.environ, **self.extra_env, "PA_AGENT_HOME": str(self.home),
                "STUB_DIR": str(self.workspace.stub_dir),
                "PATH": f"{self.workspace.bin}{os.pathsep}{os.environ['PATH']}"}
         entry = [str(Path(__file__).resolve())] if self.neutral else ["-m", "packages.agent.cli"]
         with open(self.workspace.log, "ab") as log:
-            self.proc = subprocess.Popen([sys.executable, *entry, "serve", "--port", str(self.port)],
+            self.proc = subprocess.Popen([sys.executable, *entry, "serve", "--port", str(self.port), *self.args],
                                          cwd=REPO, env=env, stdout=log, stderr=log)
         return self.proc
 
@@ -221,6 +255,36 @@ class Server:
     def post(self, path: str, body=None, **kwargs) -> httpx.Response:
         return self.client.post(self.url + path, json={} if body is None else body, **kwargs)
 
+    def raw(self, method: str, target: str, headers: dict | None = None, body: bytes | None = None,
+            host: str | None = None) -> "RawResponse":
+        """One request sent as written: ``target`` is not normalised and ``host`` is the Host header."""
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=WAIT_SECONDS)
+        try:
+            connection.putrequest(method, target, skip_host=True, skip_accept_encoding=True)
+            connection.putheader("Host", f"127.0.0.1:{self.port}" if host is None else host)
+            for name, value in (headers or {}).items():
+                connection.putheader(name, value)
+            if body is not None:
+                connection.putheader("Content-Length", str(len(body)))
+            connection.endheaders(body)
+            response = connection.getresponse()
+            return RawResponse(response.status, {name.lower(): value for name, value in response.getheaders()},
+                               response.read())
+        finally:
+            connection.close()
+
+    def settings(self, conversation_id: str, model: str, effort: str, **extra) -> httpx.Response:
+        return self.post(f"/v1/conversations/{conversation_id}/settings",
+                         {"model": model, "effort": effort, **extra})
+
+    def dismiss(self, conversation_id: str, turn: int) -> httpx.Response:
+        return self.post(f"/v1/conversations/{conversation_id}/dismiss", {"turn": turn})
+
+    def listed(self) -> list[dict]:
+        response = self.get("/v1/conversations")
+        assert response.status_code == 200, response.text
+        return response.json()["conversations"]
+
     def create(self, runtime: str = "stub-one", model: str = "model-x", effort: str = "low") -> str:
         response = self.post("/v1/conversations", {"runtime": runtime, "model": model, "effort": effort})
         assert response.status_code == 201, response.text
@@ -241,6 +305,18 @@ class Server:
         return self.stream(conversation_id, text).finish()
 
 
+class RawResponse:
+    def __init__(self, status: int, headers: dict, body: bytes):
+        self.status, self.headers, self.body = status, headers, body
+
+    def code(self) -> str | None:
+        """The error code of a refusal, or None when the body is not one."""
+        try:
+            return json.loads(self.body)["error"]["code"]
+        except (ValueError, KeyError, TypeError):
+            return None
+
+
 class Stream(threading.Thread):
     """One turn request; collects ``(event, data)`` pairs as they arrive."""
 
@@ -248,6 +324,7 @@ class Stream(threading.Thread):
         super().__init__(daemon=True)
         self.request = (f"{url}/v1/conversations/{conversation_id}/turns", {"text": text})
         self.status = None
+        self.headers = None
         self.rejection = None
         self.events: list[tuple[str, dict]] = []
         self.broken = None
@@ -257,6 +334,7 @@ class Stream(threading.Thread):
         try:
             with httpx.Client(trust_env=False, timeout=None) as client, \
                     client.stream("POST", url, json=body) as response:
+                self.headers = {name.lower(): value for name, value in response.headers.items()}
                 self.status = response.status_code
                 if self.status != 200:
                     self.rejection = json.loads(response.read())
@@ -286,7 +364,70 @@ class Stream(threading.Thread):
         return self
 
 
+def legacy_conversation(workspace: Workspace, runtime: str, model: str, effort: str, turns: list[dict],
+                        created_at: str = "2026-10-05T14:30:07.482913+00:00") -> dict:
+    """Write a conversation as the server saved it before the web interface existed; return its metadata.
+
+    Nothing here goes through the server, which must not be running on this storage: the files are the
+    pre-upgrade format itself. ``meta.json`` holds ``id``, ``runtime``, ``model``, ``effort``,
+    ``created_at`` and ``native`` and nothing else, and every ``launch`` record carries the one model and
+    effort the conversation was created with, as each launch did then.
+
+    Each turn is ``{"text", "status"}`` with ``reply`` for a completed turn, ``error_code`` for a failed
+    one and ``remember`` for words the stub session keeps. Unless ``launched`` is false, a turn started
+    the stub, so the matching session file under the stub folder counts it: a later ``recall`` or
+    ``count`` in this conversation answers from that pre-upgrade context.
+    """
+    conversation_id, session = uuid.uuid4().hex, uuid.uuid4().hex
+    executable = str(workspace.bin / runtime)
+    records, memory, launches = [], [], 0
+
+    def add(turn: int, type_: str, **fields) -> None:
+        records.append({"seq": len(records) + 1, "turn": turn, "type": type_, **fields})
+
+    for number, turn in enumerate(turns, 1):
+        add(number, "user", text=turn["text"], next_actor="agent")
+        if turn.get("launched", True):
+            resume = ["--resume", session] if launches else []
+            add(number, "launch", argv=[executable, "--model", model, "--effort", effort, *resume],
+                model=model, effort=effort,
+                child={"pid": 40000 + number, "pgid": 40000 + number, "start_sec": 1759674607 + 60 * number,
+                       "start_usec": 250000 + number})
+            launches += 1
+            memory.extend(turn.get("remember", []))
+        end = _outcome(turn["status"], turn.get("error_code"))
+        if turn["status"] == "completed":
+            end["reply"] = turn["reply"]
+        add(number, "end", **end, next_actor="user" if turn["status"] == "completed" else "agent")
+
+    meta = {"id": conversation_id, "runtime": runtime, "model": model, "effort": effort,
+            "created_at": created_at, "native": {"session": session} if launches else {}}
+    folder = workspace.home / "conversations" / conversation_id
+    folder.mkdir(parents=True, mode=0o700)
+    for path in (workspace.home, folder.parent, folder):
+        path.chmod(0o700)
+    log = "".join(json.dumps(record, ensure_ascii=False) + "\n" for record in records)
+    for name, text in (("meta.json", json.dumps(meta)), ("turns.jsonl", log)):
+        (folder / name).write_text(text, encoding="utf-8")
+        (folder / name).chmod(0o600)
+    if launches:
+        sessions = workspace.stub_dir / "sessions"
+        sessions.mkdir(exist_ok=True)
+        (sessions / f"{session}.json").write_text(json.dumps({"turns": launches, "memory": memory}))
+    return meta
+
+
+def terminal_chat(server: Server, *args: str, lines: tuple[str, ...] = ()) -> subprocess.CompletedProcess:
+    """Run the terminal client against ``server`` with ``lines`` typed, then end of input."""
+    home = server.workspace.root / "chat-home"
+    home.mkdir(exist_ok=True)
+    return subprocess.run([sys.executable, "-m", "packages.agent.cli", "chat", "--port", str(server.port), *args],
+                          cwd=REPO, env={**os.environ, "HOME": str(home)},
+                          input="".join(f"{line}\n" for line in lines),
+                          capture_output=True, text=True, timeout=4 * WAIT_SECONDS)
+
+
 if __name__ == "__main__":
     from packages.agent import cli, runtimes
-    runtimes.use(*NEUTRAL)
+    runtimes.use(*(WIDE if os.environ.get(WIDE_SETTING) else NEUTRAL))
     sys.exit(cli.main(sys.argv[1:]))
