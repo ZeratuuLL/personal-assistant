@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="color-scheme" content="light dark">
+  <meta name="referrer" content="no-referrer">
+  <title>Agent</title>
+  <link rel="stylesheet" href="ui/app.css">
+  <script src="ui/app.js" defer></script>
+</head>
+<body>
+  <div class="app" id="app" data-route="home">
+    <aside class="sidebar" aria-label="Chats">
+      <header class="sidebar-head">
+        <h1 class="brand">Chats</h1>
+        <button type="button" class="button primary" id="new-chat" data-testid="new-chat">New chat</button>
+      </header>
+      <ul class="session-list" id="session-list" data-testid="session-list" aria-label="Saved chats"></ul>
+      <p class="session-empty" id="session-empty" hidden>No chats yet. Start one with New chat.</p>
+    </aside>
+
+    <main class="main" id="main">
+      <header class="main-head">
+        <a class="back" id="back" href="#/">
+          <span aria-hidden="true">‹</span>
+          <span>Chats</span>
+        </a>
+        <div class="main-title">
+          <h2 id="main-title">New chat</h2>
+          <p class="main-sub" id="main-sub"></p>
+        </div>
+      </header>
+
+      <section class="panel setup" id="setup" aria-label="New chat settings" hidden>
+        <div class="field">
+          <label class="label" for="runtime-select">Backend</label>
+          <select id="runtime-select" data-testid="runtime-select"></select>
+        </div>
+        <div class="field grow">
+          <label class="label" for="model-input">Model</label>
+          <input id="model-input" data-testid="model-input" type="text" placeholder="Model name"
+                 autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+        </div>
+        <div class="field">
+          <label class="label" for="effort-select">Effort</label>
+          <select id="effort-select" data-testid="effort-select"></select>
+        </div>
+        <p class="hint wide">The backend is fixed once the chat starts. Model and effort can be changed between messages.</p>
+      </section>
+
+      <section class="panel settings" id="settings" aria-label="Chat settings" hidden>
+        <div class="field">
+          <span class="label" id="settings-backend-label">Backend</span>
+          <span class="backend-value" id="settings-backend" aria-labelledby="settings-backend-label"></span>
+        </div>
+        <div class="field grow">
+          <label class="label" for="settings-model">Model</label>
+          <input id="settings-model" data-testid="settings-model" type="text"
+                 autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+        </div>
+        <div class="field">
+          <label class="label" for="settings-effort">Effort</label>
+          <select id="settings-effort" data-testid="settings-effort"></select>
+        </div>
+        <button type="button" class="button" id="settings-save" data-testid="settings-save">Save</button>
+        <p class="hint wide" id="settings-hint" aria-live="polite"></p>
+      </section>
+
+      <div class="banner" id="banner" role="alert" hidden>
+        <span class="banner-text" id="banner-text"></span>
+        <button type="button" class="icon-button" id="banner-close" aria-label="Close message">×</button>
+      </div>
+
+      <div class="thread" id="thread" aria-live="polite"></div>
+
+      <form class="composer" id="composer-form" autocomplete="off">
+        <label class="sr-only" for="composer">Message</label>
+        <textarea id="composer" data-testid="composer" rows="1" placeholder="Message"></textarea>
+        <button type="submit" class="button primary send" id="send" data-testid="send">Send</button>
+      </form>
+    </main>
+  </div>
+</body>
+</html>
