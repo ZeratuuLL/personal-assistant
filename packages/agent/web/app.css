@@ -436,6 +436,16 @@ input:disabled, select:disabled {
 
 .hint:empty { display: none; }
 
+/* The outcome of a settings choice, which saves as soon as it is made. */
+.hint[data-state="failed"] {
+  padding: 8px 12px;
+  color: var(--danger);
+  background: var(--danger-bg);
+  border: 1px solid var(--danger-border);
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+}
+
 /* ---------- session list ---------- */
 
 .session-list {
@@ -700,10 +710,6 @@ input:disabled, select:disabled {
   .panel .field:not(.grow) { flex: 1 1 120px; }
 
   .panel .field.grow { order: 1; flex: 1 1 100%; }
-
-  .settings .field.grow { flex: 1 1 160px; }
-
-  .settings .button { order: 2; flex: none; }
 
   .panel .notes { order: 3; }
 

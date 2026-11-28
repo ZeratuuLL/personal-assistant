@@ -59,7 +59,7 @@
         <p class="hint wide">The backend is fixed once the chat starts. Model and effort can be changed between messages.</p>
       </section>
 
-      <section class="panel settings" id="settings" aria-label="Chat settings" hidden>
+      <section class="panel settings" id="settings" aria-label="Chat settings" data-save-state="idle" hidden>
         <div class="field">
           <span class="label" id="settings-backend-label">Backend</span>
           <span class="backend-value" id="settings-backend" aria-labelledby="settings-backend-label"></span>
@@ -82,10 +82,8 @@
           <label class="label" for="settings-effort">Effort</label>
           <select id="settings-effort" data-testid="settings-effort"></select>
         </div>
-        <button type="button" class="button" id="settings-save" data-testid="settings-save">Save</button>
-        <button type="button" class="button subtle" id="settings-discard" data-testid="settings-discard" hidden>Discard</button>
         <div class="notes wide" id="settings-notes"></div>
-        <p class="hint wide" id="settings-hint" aria-live="polite"></p>
+        <p class="hint wide" id="settings-hint" data-testid="settings-status" data-state="idle" role="status" aria-live="polite"></p>
       </section>
 
       <div class="banner" id="banner" role="alert" hidden>

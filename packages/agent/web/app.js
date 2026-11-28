@@ -65,7 +65,7 @@ if (typeof document !== 'undefined') (() => {
     modelBrowse: $('model-browse'), modelList: $('model-list'), setupNotes: $('setup-notes'),
     settings: $('settings'), backend: $('settings-backend'), settingsModel: $('settings-model'),
     settingsBrowse: $('settings-model-browse'), settingsList: $('settings-model-list'),
-    settingsEffort: $('settings-effort'), settingsSave: $('settings-save'), settingsDiscard: $('settings-discard'),
+    settingsEffort: $('settings-effort'),
     settingsNotes: $('settings-notes'), settingsHint: $('settings-hint'),
     banner: $('banner'), bannerText: $('banner-text'), bannerClose: $('banner-close'),
     thread: $('thread'), form: $('composer-form'), composer: $('composer'), send: $('send'),
@@ -78,15 +78,16 @@ if (typeof document !== 'undefined') (() => {
     route: { name: 'home' },
     token: 0,             // bumps on every navigation; stale async results are dropped
     conv: null,           // the open conversation as last read
-    base: null,           // {id, model, effort} as saved for the open conversation
-    edit: null,           // {model, effort, note} chosen in the settings controls, not yet saved
+    base: null,           // {id, model, effort} the server last confirmed for the open conversation
+    edit: null,           // {model, effort, note} shown in the settings controls; differs from base only while saving
+    saving: new Set(),    // ids of conversations with a settings save in flight (one each at most)
+    saved: { id: '', state: 'idle', message: '' },  // outcome of the open conversation's last save
+    settingsEpoch: 0,     // bumps when a save finishes; reads begun before it carry older settings
     draft: { runtime: '', model: '', effort: '', note: '', seeded: false },  // the new-chat choices
     catalogs: new Map(),  // runtime name -> {status, reason, models, seq}
     streams: new Map(),   // conversation id -> {turn, userText, text, model, effort}
     pollTimer: 0,
     creating: false,
-    saving: false,
-    hintTimer: 0,
   };
 
   const notes = { create: createNotes(ui.setupNotes), settings: createNotes(ui.settingsNotes) };
@@ -112,16 +113,13 @@ if (typeof document !== 'undefined') (() => {
         const base = state.base;
         const edit = state.edit;
         if (!base || !edit) return;
-        // Choosing the saved model again while nothing else changed is not a change.
-        if (model.id !== base.model || edit.effort !== base.effort) applyModel(edit, model);
-        else edit.model = model.id;
-        renderSettings();
-        updateComposer();
+        // Choosing the saved model again is not a change, even if its saved effort is unlisted.
+        if (model.id !== base.model) applyModel(edit, model);
+        persistSettings();
       },
       onEnter: (event) => {
-        if (ui.settingsSave.disabled) return;
         event.preventDefault();
-        saveSettings();
+        ui.composer.focus();
       },
     }),
   };
@@ -381,7 +379,6 @@ if (typeof document !== 'undefined') (() => {
     const route = state.route.name;
     if (route === 'conv') {
       if (!state.conv || state.conv.runtime !== runtime) return;
-      reconcileEdit();
       renderSettings();
     } else {
       if (state.draft.runtime !== runtime) return;
@@ -634,8 +631,11 @@ if (typeof document !== 'undefined') (() => {
   }
 
   async function refreshList() {
+    const epoch = state.settingsEpoch;
     try {
       const body = await api('v1/conversations');
+      // A list read from before a settings save finished may still carry the old values.
+      if (epoch !== state.settingsEpoch) return refreshList();
       state.conversations = Array.isArray(body.conversations) ? body.conversations : [];
       renderList();
     } catch (error) {
@@ -659,6 +659,7 @@ if (typeof document !== 'undefined') (() => {
 
   async function loadConversation(id, token = state.token, { quiet = false } = {}) {
     const wasRunning = isRunning(state.conv);
+    const epoch = state.settingsEpoch;
     let data;
     try {
       data = await api(`v1/conversations/${id}`);
@@ -677,6 +678,12 @@ if (typeof document !== 'undefined') (() => {
     }
     if (token !== state.token) return;
     const fresh = !state.conv || state.conv.id !== id || !state.base || state.base.id !== id;
+    if (state.conv && state.conv.id === id && (epoch !== state.settingsEpoch || state.saving.has(id))) {
+      // This read overlapped a settings save, so its model and effort may be on either side
+      // of it. The values confirmed on this page stand until the save itself answers.
+      data.model = state.conv.model;
+      data.effort = state.conv.effort;
+    }
     state.conv = data;
     mergeListItem(data);
     if (fresh) ensureCatalog(data.runtime);
@@ -698,9 +705,9 @@ if (typeof document !== 'undefined') (() => {
       return !state.creating && !!runtime && runtime.installed && selectable(model) && model.efforts.includes(draft.effort);
     }
     const conv = state.conv;
-    if (!conv || isRunning(conv) || state.saving) return false;
-    // Saved settings always continue as they are; a pending change must be one that can be saved.
-    return !settingsDirty() || canSaveSettings();
+    // A turn launches with the server's saved settings, so it waits for a save in flight:
+    // once that answers, the controls show exactly what the next turn will use.
+    return !!conv && !isRunning(conv) && !state.saving.has(conv.id);
   }
 
   async function submit() {
@@ -708,10 +715,7 @@ if (typeof document !== 'undefined') (() => {
     hideBanner();
     const text = ui.composer.value;
     if (state.route.name === 'conv') {
-      const conv = state.conv;
-      if (settingsDirty() && !(await saveSettings())) return;
-      if (!viewing(conv.id) || isRunning(state.conv)) return;
-      startTurn(conv.id, text);
+      startTurn(state.conv.id, text);
       return;
     }
     const { runtime, model, effort } = state.draft;
@@ -747,6 +751,7 @@ if (typeof document !== 'undefined') (() => {
     };
     state.streams.set(id, stream);
     stopPoll();
+    if (state.saved.id === id) state.saved = { id: '', state: 'idle', message: '' };
     ui.composer.value = '';
     autoGrow();
     if (viewing(id)) renderMain({ scroll: true });
@@ -827,114 +832,91 @@ if (typeof document !== 'undefined') (() => {
 
   // ---------- settings ----------
 
-  // The saved model and effort (`state.base`) change only through a successful save. The
-  // controls show `state.edit`, which starts equal to the saved values; opening a chat or
-  // refreshing a catalog never makes the two differ.
-
-  function settingsDirty() {
-    const base = state.base;
-    const edit = state.edit;
-    if (!base || !edit || !state.conv || base.id !== state.conv.id) return false;
-    return edit.model !== base.model || edit.effort !== base.effort;
-  }
-
-  function canSaveSettings() {
-    const conv = state.conv;
-    const edit = state.edit;
-    if (!conv || !edit) return false;
-    const model = findModel(conv.runtime, edit.model);
-    return selectable(model) && model.efforts.includes(edit.effort);
-  }
+  // Choosing a listed model or one of its efforts saves at once; there is no save button.
+  // `state.base` is what the server last confirmed and changes only when a save succeeds.
+  // The controls show `state.edit`, which differs from it only while that save is in flight.
+  // During it the controls and Send are locked, so a conversation has one save at a time and
+  // no turn can launch between a choice and its confirmation. A refused save puts the
+  // confirmed values back and says so; choosing again is the retry. Typing in the picker,
+  // opening a chat and refreshing a catalog never save anything.
 
   function syncSettings(conv) {
+    const kept = state.edit && state.base && state.base.id === conv.id
+      && state.edit.model === (conv.model || '') && state.edit.effort === (conv.effort || '');
     state.base = { id: conv.id, model: conv.model || '', effort: conv.effort || '' };
-    state.edit = { model: state.base.model, effort: state.base.effort, note: '' };
+    state.edit = { model: state.base.model, effort: state.base.effort, note: kept ? state.edit.note : '' };
   }
 
-  function discardSettings() {
-    if (!state.base) return;
-    state.edit = { model: state.base.model, effort: state.base.effort, note: '' };
+  async function persistSettings() {
+    const conv = state.conv;
+    const base = state.base;
+    const edit = state.edit;
+    if (!conv || !base || !edit || state.saving.has(conv.id)) return;
+    const { id, runtime } = conv;
+    const { model, effort } = edit;
+    if (model === base.model && effort === base.effort) {
+      state.saved = { id, state: 'idle', message: '' };
+      renderSettings();
+      return;
+    }
+    state.saving.add(id);
+    state.saved = { id, state: 'saving', message: '' };
     renderSettings();
     updateComposer();
-  }
-
-  // After a catalog arrives: a pending change must still name a listed model and one of
-  // its efforts. Unchanged saved values are left alone, listed or not.
-  function reconcileEdit() {
-    const conv = state.conv;
-    if (!conv || !settingsDirty() || !listedModels(conv.runtime)) return;
-    const model = findModel(conv.runtime, state.edit.model);
-    if (!selectable(model)) {
-      state.edit = { model: state.base.model, effort: state.base.effort, note: '' };
-    } else if (!model.efforts.includes(state.edit.effort)) {
-      applyModel(state.edit, model);
-    }
-  }
-
-  async function saveSettings() {
-    const conv = state.conv;
-    if (!canSaveSettings()) return false;
-    const { model, effort } = state.edit;
-    state.saving = true;
-    renderSettings();
+    let meta = null;
+    let failure = null;
     try {
-      const meta = await api(`v1/conversations/${conv.id}/settings`, { model, effort });
-      mergeListItem(meta);
-      if (state.conv && state.conv.id === conv.id) {
+      meta = await api(`v1/conversations/${id}/settings`, { model, effort });
+    } catch (error) {
+      failure = error;
+    }
+    state.saving.delete(id);
+    state.settingsEpoch += 1;
+    if (meta) mergeListItem(meta);
+    if (viewing(id) && state.conv && state.conv.id === id) {
+      if (meta) {
         state.conv.model = meta.model;
         state.conv.effort = meta.effort;
-        syncSettings(state.conv);
-        flashHint('Saved. Your next message uses these settings.');
       }
-      renderList();
-      return true;
-    } catch (error) {
-      showBanner(error.message);
-      if (error.code === 'turn_in_progress' && viewing(conv.id)) loadConversation(conv.id);
-      if (CATALOG_REFUSALS.includes(error.code)) loadCatalog(conv.runtime);
-      return false;
-    } finally {
-      state.saving = false;
+      syncSettings(state.conv);
+      state.saved = { id, state: meta ? 'saved' : 'failed', message: meta ? '' : failure.message };
       renderSettings();
-      updateComposer();
+      // After a refusal, read what the server really holds rather than assume.
+      if (failure) loadConversation(id, state.token, { quiet: true });
+    } else if (failure) {
+      showBanner(`A model or effort change in another chat was not saved. ${failure.message}`);
     }
-  }
-
-  function flashHint(text) {
-    clearTimeout(state.hintTimer);
-    ui.settingsHint.dataset.flash = text;
-    renderSettings();
-    state.hintTimer = setTimeout(() => {
-      delete ui.settingsHint.dataset.flash;
-      renderSettings();
-    }, 4000);
+    if (failure && CATALOG_REFUSALS.includes(failure.code)) loadCatalog(runtime);
+    renderList();
+    updateComposer();
   }
 
   function renderSettings() {
     const conv = state.conv;
     const edit = state.edit;
-    if (!conv || !edit || state.route.name !== 'conv') return;
+    const base = state.base;
+    if (!conv || !edit || !base || state.route.name !== 'conv') return;
     const models = listedModels(conv.runtime);
     const model = findModel(conv.runtime, edit.model);
     const legacy = !!models && !model;
-    const locked = isRunning(conv) || state.saving;
-    const dirty = settingsDirty();
-    const savable = canSaveSettings();
+    const saving = state.saving.has(conv.id);
+    const locked = isRunning(conv) || saving;
     pickers.settings.setModels(models || []);
     pickers.settings.set(edit.model, model ? model.label : edit.model, legacy);
     pickers.settings.setDisabled(locked || !models);
     ui.settingsModel.placeholder = models ? 'Search models' : '';
     // Effort follows the chosen catalog model, so a saved model outside the catalog fixes it.
     renderEffort(ui.settingsEffort, { model, value: edit.effort, disabled: locked, empty: 'Unknown' });
-    ui.settingsSave.disabled = locked || !dirty || !savable;
-    ui.settingsDiscard.hidden = !dirty;
-    ui.settingsDiscard.disabled = locked;
     notes.settings.render({ runtime: conv.runtime, context: 'settings', legacyId: legacy ? edit.model : '', note: edit.note });
+    const saved = state.saved.id === conv.id ? state.saved : { state: 'idle', message: '' };
+    const phase = saving ? 'saving' : saved.state === 'saving' ? 'idle' : saved.state;
     let hint = '';
-    if (isRunning(conv)) hint = 'Model and effort are locked while a reply is running.';
-    else if (dirty && savable) hint = 'Unsaved changes apply to your next message. Save now, or they are saved when you send.';
-    else if (dirty) hint = 'This change cannot be saved without the model list. Discard it to keep sending with the saved settings.';
-    else if (ui.settingsHint.dataset.flash) hint = ui.settingsHint.dataset.flash;
+    if (phase === 'saving') hint = 'Saving…';
+    else if (phase === 'failed') hint = `Not saved. ${saved.message} Still using ${base.model} · ${base.effort} effort. Choose again to retry.`;
+    else if (isRunning(conv)) hint = 'Model and effort are locked while a reply is running.';
+    else if (phase === 'saved') hint = 'Saved. Your next message uses these settings.';
+    ui.settings.dataset.saveState = phase;
+    ui.settingsHint.dataset.state = phase;
     ui.settingsHint.textContent = hint;
   }
 
@@ -1052,7 +1034,7 @@ if (typeof document !== 'undefined') (() => {
     ui.title.textContent = backendLabel(conv.runtime);
     ui.sub.textContent = `Started ${formatTime(conv.created_at)}`;
     ui.backend.textContent = backendLabel(conv.runtime);
-    if (resetSettings || !settingsDirty()) syncSettings(conv);
+    if (resetSettings || !state.saving.has(conv.id)) syncSettings(conv);
     renderThread(conv, resetSettings || scroll);
     renderSettings();
     updateComposer();
@@ -1220,9 +1202,8 @@ if (typeof document !== 'undefined') (() => {
       }
       if (previous.name !== 'conv' || previous.id !== route.id) {
         hideBanner();
-        // "Saved" belongs to the chat it was said in.
-        clearTimeout(state.hintTimer);
-        delete ui.settingsHint.dataset.flash;
+        // "Saved" and "Not saved" belong to the visit they were said in.
+        state.saved = { id: '', state: 'idle', message: '' };
       }
       renderMain({ resetSettings: true });
       loadConversation(route.id, state.token);
@@ -1230,6 +1211,7 @@ if (typeof document !== 'undefined') (() => {
       state.conv = null;
       state.base = null;
       state.edit = null;
+      state.saved = { id: '', state: 'idle', message: '' };
       // On a phone the home route shows only the chat list, so its catalog can wait.
       if (route.name === 'new' || ui.main.offsetParent !== null) ensureCatalog(state.draft.runtime);
       reconcileDraft();
@@ -1286,11 +1268,8 @@ if (typeof document !== 'undefined') (() => {
       if (!state.edit) return;
       state.edit.effort = ui.settingsEffort.value;
       state.edit.note = '';
-      renderSettings();
-      updateComposer();
+      persistSettings();
     });
-    ui.settingsSave.addEventListener('click', () => saveSettings());
-    ui.settingsDiscard.addEventListener('click', discardSettings);
     ui.bannerClose.addEventListener('click', hideBanner);
     window.addEventListener('hashchange', onRoute);
     document.addEventListener('visibilitychange', () => {
