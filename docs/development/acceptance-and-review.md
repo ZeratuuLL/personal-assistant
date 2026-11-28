@@ -1,0 +1,143 @@
+# Acceptance and review
+
+Audience: agents establishing success, planning complex code work or checking results.
+
+## Success criteria and mentors
+
+Complex code work has two sequential discussions: Fable/xhigh plans and
+Astra/xhigh reviews each proposal. The orchestrator routes exchanges; mentors
+do not implement. Reuse the same accepted sessions for all stages, fixes and
+follow-ups; never fork, reset or replace one for a new round.
+
+If one model is unavailable, record why and let the other existing mentor cover
+both roles, disclosing self-review and never claiming the absent model's verdict.
+Resume the established session when it returns. If it cannot resume, use the other
+mentor; if neither can continue, report the blocker and retain work. This fallback
+does not grant human approval. Explicit task waivers take precedence over stages.
+
+### 1. Discuss, obtain human approval, and freeze the success tests
+
+Before solution design, the planner proposes only tests derived from the user's
+outcome and constraints. Each has a stable ID, setup/inputs, action, expected
+observable result, pass/fail conditions and retained evidence. Specify relevant
+units, tolerances, boundaries, missing-data behavior and real-service needs.
+Manual/E2E scenarios are valid; vague qualities alone are not pass criteria.
+
+The reviewer checks coverage, ambiguity and unnecessary requirements. Resolve
+findings in the same sessions, then main presents the exact proposed text to the
+human with rationale and exclusions. The human approves the exact baseline;
+silence, project approval or a mentor verdict is insufficient. Revised text must
+be presented again. Record approved text, its digest, human approval and mentor
+outcome in the working plan before task breakdown or implementation.
+
+Adding/removing/changing any required test, inputs, expectations, thresholds or
+pass/fail meaning requires renewed human approval, even when a test seems wrong
+or infeasible. Keep the baseline unchanged meanwhile. Additional implementation
+checks may diagnose work but cannot create new acceptance gates.
+
+### 2. Discuss the backward task breakdown
+
+From the frozen tests, derive features/functions, approach, numbered tasks and an
+acyclic dependency DAG. Map tests to work and nodes to test IDs; identify files,
+owners, inputs/outputs, known unknowns and observable node checks. The reviewer
+checks coverage and dependencies before assignments begin. Changes to the plan
+follow [scope reports](coordination.md#scope-reports); baseline changes return to
+the human rather than being hidden in node checks.
+
+## Run the mentor discussions
+
+Keep a private numbered brief per turn in the existing run folder. For stage 1,
+supply outcome/constraints and ask only for tests; for stage 2, supply the frozen
+baseline and ask for the backward plan. For replanning/review, supply relevant
+test IDs, current plan, actual base/head/diff, observed results and open failures.
+Request an explicit verdict; identify exact proposed text by digest.
+
+Use [role launches and session checks](agent-sessions.md#planning-and-review-sessions).
+Briefs stay ignored, responses stay native, and subsequent rounds reuse mentor IDs.
+
+## Documentation checks
+
+The agent talking to the human checks its own documentation diff, affected links
+and consistency. Regenerate/check native definitions when personas change.
+No mentor or delegated work is required; follow [workflow](workflow.md#choose-the-change-process).
+
+## Integrated review
+
+The persistent reviewer examines the actual integrated head against approved
+scope, baseline and waivers. Blocking findings identify the test/scope item,
+expected behavior, actual defect and reproducible evidence. Suggestions and
+out-of-scope concerns are separate proposals, not new gates.
+
+The orchestrator returns fixes to their original implementer and obtains review
+of affected later changes in the same reviewer session. A verdict covers only its
+identified head. Record findings, disposition and verdict in the PR. The
+orchestrator directly observes final acceptance results; worker claims alone do
+not establish completion.
+
+## Fresh E2E task
+
+Before a code-change PR, after required acceptance/review, give one fresh
+general-purpose worker a realistic user task with no inherited conversation,
+implementation context, plan, commands, tools or skill hints. Use exactly one
+provider per attempt under [worker selection](coordination.md#worker-selection-and-retries).
+Documentation-only work uses the checks above.
+
+Create a new private run folder for each attempt and write only the request to
+`task.md`. Define the metadata filters from [session traces](agent-sessions.md#session-traces)
+and register complex-work turns under [turn registration](agent-sessions.md#register-each-turn).
+
+```bash
+umask 077
+dev_run_dir=".dev/task-name/e2e-1"
+mkdir -p "$(dirname "$dev_run_dir")"
+mkdir "$dev_run_dir"
+```
+
+### Alternative A: Claude worker (primary)
+
+Choose `claude_model`/`claude_effort` from the rated tier. Add only task-required
+`--allowedTools`; `acceptEdits` alone does not grant shell commands. From Claude
+Code, delegate natively to a fresh, non-fork worker with the unchanged task rather
+than launching a nested CLI.
+
+```bash
+repo_root=$(git rev-parse --show-toplevel)
+(
+  claude -p --model "$claude_model" --effort "$claude_effort" \
+    --permission-mode acceptEdits --add-dir "$repo_root" --add-dir "$dev_run_dir" \
+    --output-format stream-json --verbose < "$dev_run_dir/task.md"
+  printf '%s\n' "$?" > "$dev_run_dir/e2e-1.status"
+) | jq -cR --unbuffered "$claude_meta" > "$dev_run_dir/e2e-1.meta.jsonl"
+mv "$dev_run_dir/e2e-1.status" "$dev_run_dir/e2e-1.exit"
+jq -r 'select(.session_id) | .session_id' "$dev_run_dir/e2e-1.meta.jsonl" \
+  | head -n 1 > "$dev_run_dir/e2e.id"
+```
+
+### Alternative B: Codex worker (only when Claude is unavailable)
+
+Choose `codex_model`/`codex_effort` from the rated fallback tier:
+
+```bash
+(
+  codex exec --approve-for-me --model "$codex_model" \
+    -c "model_reasoning_effort=\"$codex_effort\"" --json - < "$dev_run_dir/task.md"
+  printf '%s\n' "$?" > "$dev_run_dir/e2e-1.status"
+) | jq -cR --unbuffered "$codex_meta" > "$dev_run_dir/e2e-1.meta.jsonl"
+mv "$dev_run_dir/e2e-1.status" "$dev_run_dir/e2e-1.exit"
+jq -r 'select(.thread_id) | .thread_id' "$dev_run_dir/e2e-1.meta.jsonl" \
+  | head -n 1 > "$dev_run_dir/e2e.id"
+```
+
+### Accepting the run
+
+Require the completion marker, actual exit status, native final result and
+[first-message audit](agent-sessions.md#prompt-channel-and-stdin-isolation).
+Record observed models/effort and what the worker actually accomplished. Mocked,
+blocked, skipped or unfinished work is not a pass; login-required is a boundary
+result, not task completion. Arrange access through normal approvals, never bypass
+them to pass. Diagnose failures, fix code/guidance, and retry with a fresh worker
+one tier higher; top-tier failure returns to the same mentors.
+
+After the run ends, a human may continue it from the recorded workspace using
+`claude --resume "$(cat "$dev_run_dir/e2e.id")"` or
+`codex resume "$(cat "$dev_run_dir/e2e.id")"`, for the client that ran.

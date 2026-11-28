@@ -270,7 +270,7 @@ United search (D15-R1a, extension 0.6.10) uses the same account connection and
 background owned tab. It supports one-adult cash round trips, precise native fare
 products, named-outbound returns, local filters and account-bound cache reuse. See
 [the flight skill](../../skills/flight-search/SKILL.md) for the ordinary interface and
-[development practices](../../docs/development.md#principles) for E2E acceptance requirements.
+[development practices](../../docs/development/acceptance-and-review.md#fresh-e2e-task) for E2E acceptance requirements.
 Packaged tests and anonymous DOM contracts passed; live authenticated acceptance
 is pending. No new login or extension installation is required per account alias.
 
@@ -280,7 +280,7 @@ First experience products and named-outbound returns. Initial prices are startin
 round-trip USD totals per person; return prices are full trip totals. Delta's
 trip-wide experience warning is mandatory. Public scope rejects unsupported queries
 before authentication. See the flight skill for inputs and
-[development practices](../../docs/development.md#principles)
+[development practices](../../docs/development/acceptance-and-review.md#fresh-e2e-task)
 for E2E acceptance requirements. Packaged tests, anonymous DOM reads and fresh
 consumer acceptance passed; live bound-account acceptance is still pending.
 

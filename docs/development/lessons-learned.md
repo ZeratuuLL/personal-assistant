@@ -1,5 +1,7 @@
 # Lessons learned
 
+Audience: contributors investigating or changing this repository.
+
 Keep lessons that prevent recurring mistakes or improve future decisions.
 Detailed implementation history remains in Git.
 
@@ -15,7 +17,7 @@ behavior and fresh consumer acceptance; fixtures alone cannot prove live support
 Checkout-local profiles forced repeated setup across worktrees. Connections now
 live in device storage, with verified migration and preserved originals. Branch
 changes should not reset an account or choose between conflicting saved identities.
-See [saved state](device-local-state.md).
+See [saved state](../device-local-state.md).
 
 ## Check the account at each boundary
 
@@ -46,14 +48,14 @@ Interactive Keychain approval succeeded while later background access was still
 denied. Rebuilding the helper also disrupted its trusted identity. Preserve a
 stable signed helper across routine worker updates, and verify background access
 from a separate noninteractive process before reporting success.
-See [credential helper design](../packages/credential-accessor/README.md).
+See [credential helper design](../../packages/credential-accessor/README.md).
 
 The same rule applies to nested development CLIs: an outer sandbox can hide a
 valid host login without invalidating the account or saved session. Start with the
 sandbox, compare authentication through approved host execution when necessary,
 and preserve the session ID. Do not copy credentials, change authentication
 methods, or bypass the sandbox as an automatic recovery step.
-See [Claude authentication guidance](development-cli.md#claude-authentication-from-codex).
+See [Claude authentication guidance](agent-sessions.md#claude-authentication-from-codex).
 
 ## Measure complete outcomes
 

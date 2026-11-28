@@ -1,0 +1,75 @@
+# Development workflow
+
+Audience: the user-facing agent investigating or changing this repository.
+
+## Main agent or assigned role
+
+The main agent talks to the human and chooses the process below. An assigned
+specialist follows its role and assignment; it does not restart this setup or
+launch another orchestrator. Read only the relevant plan section, applicable
+local instructions and affected component guides. Shared procedure details are
+loaded when the assignment needs them.
+
+## Before editing
+
+Read root instructions, [principles](principles.md), relevant
+[lessons](lessons-learned.md) and existing working context. For retained files or
+documentation changes, follow [ownership and retention](documentation.md). For
+skills or utilities, also read [skill design](skill-design.md) and the affected
+integration/storage guide. Read [role generation](agent-sessions.md#role-definitions)
+when changing personas.
+
+Local instructions may specialize repository rules only where permitted. Surface
+contradictions. An explicit human task override, including a waived stage, takes
+precedence: record it in existing working context and do not reinstate it under
+another name. A task waiver does not change standing policy for later work.
+Investigate failures through the ordinary flow before adding diagnostic tooling.
+
+## Choose the change process
+
+- **Documentation only:** the agent talking to the human edits directly on a
+  separate branch or existing feature checkout. This includes skills and persona
+  instructions. Check diff, links and consistency; regenerate derived files when
+  applicable. No plan, DAG, orchestrator, worker, mentor review, separate worktree
+  or E2E run is required. See [documentation checks](acceptance-and-review.md#documentation-checks).
+- **Simple code changes:** work directly on an isolated branch/worktree. Avoid
+  formal planning or review ceremony; complete [fresh E2E](acceptance-and-review.md#fresh-e2e-task)
+  before opening a PR.
+- **Complex code changes:** main hands the goal and constraints to the
+  [orchestrator](../../agents/orchestrator.md), which owns execution. Follow the
+  [acceptance/planning stages](acceptance-and-review.md#success-criteria-and-mentors),
+  [coordination](coordination.md) and one [working plan](working-plans.md).
+  Main registers its handoff under [orchestrator startup](agent-sessions.md#orchestrator-startup).
+
+Mixed code/documentation tasks use the appropriate code process. The
+[execution flow](execution-flow.md) shows role connections and recovery loops.
+
+## Branch or worktree
+
+Simple work may use `git switch -c topic-name`. For a separate checkout:
+
+```bash
+main_checkout=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")
+cd "$main_checkout"
+integration_dir=".dev/worktrees/topic-name"
+mkdir -p "$(dirname "$integration_dir")"
+git worktree add -b topic-name "$integration_dir"
+cd "$integration_dir"
+```
+
+Complex code work uses this integration worktree plus sibling worktrees per
+implementation node, created after dependencies land. Keep all checkouts under
+the main checkout's ignored `.dev/worktrees/`; other working folders follow
+[principles](principles.md).
+
+## Integrate and open the pull request
+
+For complex code changes, integrate accepted nodes into the feature branch in
+dependency order, remove completed subtask branches/worktrees, and require the
+fixed acceptance tests, [independent review](acceptance-and-review.md#integrated-review)
+and fresh E2E before publication. Recognized failure cancels affected work; retain
+only what diagnosis needs and never merge failed work into main.
+
+For any change, complete its chosen checks and open one PR to main. Leave merging
+to the human. Retire the feature checkout and [working records](working-plans.md#retire-working-records)
+after merge; preserve the task log and native sessions.

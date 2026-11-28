@@ -14,6 +14,10 @@
     "build:credential-worker": "node packages/credential-worker/build.mjs",
     "setup": "node scripts/setup.mjs",
     "setup:credentials": "node scripts/setup.mjs --credentials",
+    "agents:generate": "node scripts/generate-agents.mjs generate",
+    "agents:check": "node scripts/generate-agents.mjs check",
+    "task:log": "node scripts/task-log.mjs",
+    "task:trace": "node scripts/task-trace.mjs",
     "browser": "tsx packages/browser-extension/src/cli.ts",
     "build:hotel-browser-extension": "node packages/browser-extension/build-hotel.mjs",
     "build:browser-extension": "node packages/browser-extension/build.mjs",
@@ -34,7 +38,9 @@
     "@types/ws": "^8.18.1",
     "esbuild": "^0.28.2",
     "jsdom": "26.1.0",
+    "smol-toml": "1.9.1",
     "tsx": "^4.20.5",
-    "typescript": "^5.9.2"
+    "typescript": "^5.9.2",
+    "yaml": "2.9.1"
   }
 }

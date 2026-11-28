@@ -1,7 +1,8 @@
 # Skill-design practices
 
-Guidance for designing skills and the utilities they use. Development workflow
-belongs in [development practices](development.md).
+Audience: contributors designing skills and their supporting utilities.
+
+Development workflow belongs in [development practices](workflow.md).
 
 - **Keep interfaces simple.** Use explicit inputs, useful defaults, consistent
   results, and actionable errors. Skills express the task; utilities own provider
