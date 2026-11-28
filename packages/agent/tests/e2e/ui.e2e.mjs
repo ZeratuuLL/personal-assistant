@@ -661,7 +661,8 @@ try {
       assert.deepEqual([await efforts('effort-select'), await T('effort-select').inputValue()], [['high'], 'high']); await shot('F5-recovered-by-retry');
       // An empty list did load: nothing can be chosen, and there is nothing to retry.
       assert.equal(await recatalog(() => ({pages: []})), 'ok');
-      await page.reload(); await T('new-chat').click(); await T('runtime-select').selectOption('stub-two'); await catalogIs('ok');
+      // The page marks a list that loaded with no models as 'empty' on catalog-status, and keeps that row visible.
+      await page.reload(); await T('new-chat').click(); await T('runtime-select').selectOption('stub-two'); await catalogIs('empty');
       await T('composer').fill(`${u} no new chat. say:no final`);
       assert.ok((await T('catalog-status').innerText()).includes('no models')); await blocked('no new chat when no model is listed');
       await noRetry('for an empty list'); await shot('F5-empty');
