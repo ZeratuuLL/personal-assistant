@@ -3,10 +3,55 @@
 // Every request is a relative URL on the address the page was opened from. All text
 // from the server is written with textContent or text nodes, never parsed as markup.
 // A message is sent at most once: nothing here retries a turn request.
+//
+// A model is always one exact id from the backend's catalog, chosen in a searchable
+// picker. What is typed there is only a search query: it is never created, saved or sent.
 'use strict';
 
-(() => {
+// Pure: the catalog models matching a typed query, best first.
+//
+// A model matches through its label, id or resolved id, case-insensitively, and ranks by
+// its best field: exact, then prefix, then substring, then subsequence (the query's
+// characters in order, spaces ignored). Equal ranks keep catalog order. An empty query
+// returns the whole catalog in order; otherwise at most `limit` models are returned.
+function rankModels(models, query, limit = 8) {
+  const catalog = Array.isArray(models) ? models : [];
+  const needle = String(query ?? '').trim().toLowerCase();
+  if (!needle) return catalog.slice();
+  const letters = needle.replace(/\s+/g, '');
+  const inOrder = (text) => {
+    let at = 0;
+    for (const letter of letters) {
+      at = text.indexOf(letter, at);
+      if (at < 0) return false;
+      at += 1;
+    }
+    return true;
+  };
+  const ranked = [];
+  catalog.forEach((model, index) => {
+    let best = 4;
+    for (const field of [model.label, model.id, model.resolved_id]) {
+      if (typeof field !== 'string' || !field) continue;
+      const text = field.toLowerCase();
+      const rank = text === needle ? 0 : text.startsWith(needle) ? 1 : text.includes(needle) ? 2 : inOrder(text) ? 3 : 4;
+      if (rank < best) best = rank;
+    }
+    if (best < 4) ranked.push({ model, index, rank: best });
+  });
+  ranked.sort((a, b) => a.rank - b.rank || a.index - b.index);
+  return ranked.slice(0, limit).map((entry) => entry.model);
+}
+
+globalThis.rankModels = rankModels;
+if (typeof module === 'object' && module && module.exports) module.exports = { rankModels };
+
+if (typeof document !== 'undefined') (() => {
   const POLL_MS = 2000;
+  const MATCH_LIMIT = 8;
+  const CATALOG_STATUSES = ['ok', 'unavailable', 'unsupported'];
+  // Refusals that mean this page's copy of a catalog is out of date.
+  const CATALOG_REFUSALS = ['catalog_unavailable', 'model_not_in_catalog', 'effort_invalid'];
   const PREFS_KEY = 'agent-ui.new-chat';
   const BACKEND_LABELS = { 'claude-code-local': 'Claude Code', 'codex-local': 'Codex' };
   const ENDED = { failed: 'Failed', cancelled: 'Cancelled', interrupted: 'Interrupted' };
@@ -14,11 +59,14 @@
 
   const $ = (id) => document.getElementById(id);
   const ui = {
-    app: $('app'), sessionList: $('session-list'), sessionEmpty: $('session-empty'),
+    app: $('app'), main: $('main'), sessionList: $('session-list'), sessionEmpty: $('session-empty'),
     newChat: $('new-chat'), title: $('main-title'), sub: $('main-sub'),
     setup: $('setup'), runtime: $('runtime-select'), model: $('model-input'), effort: $('effort-select'),
+    modelBrowse: $('model-browse'), modelList: $('model-list'), setupNotes: $('setup-notes'),
     settings: $('settings'), backend: $('settings-backend'), settingsModel: $('settings-model'),
-    settingsEffort: $('settings-effort'), settingsSave: $('settings-save'), settingsHint: $('settings-hint'),
+    settingsBrowse: $('settings-model-browse'), settingsList: $('settings-model-list'),
+    settingsEffort: $('settings-effort'), settingsSave: $('settings-save'), settingsDiscard: $('settings-discard'),
+    settingsNotes: $('settings-notes'), settingsHint: $('settings-hint'),
     banner: $('banner'), bannerText: $('banner-text'), bannerClose: $('banner-close'),
     thread: $('thread'), form: $('composer-form'), composer: $('composer'), send: $('send'),
   };
@@ -30,12 +78,52 @@
     route: { name: 'home' },
     token: 0,             // bumps on every navigation; stale async results are dropped
     conv: null,           // the open conversation as last read
-    base: null,           // {id, model, effort} last written into the settings fields
+    base: null,           // {id, model, effort} as saved for the open conversation
+    edit: null,           // {model, effort, note} chosen in the settings controls, not yet saved
+    draft: { runtime: '', model: '', effort: '', note: '', seeded: false },  // the new-chat choices
+    catalogs: new Map(),  // runtime name -> {status, reason, models, seq}
     streams: new Map(),   // conversation id -> {turn, userText, text, model, effort}
     pollTimer: 0,
     creating: false,
     saving: false,
     hintTimer: 0,
+  };
+
+  const notes = { create: createNotes(ui.setupNotes), settings: createNotes(ui.settingsNotes) };
+  const pickers = {
+    create: createPicker({
+      input: ui.model, button: ui.modelBrowse, list: ui.modelList,
+      onCommit: (model) => {
+        const draft = state.draft;
+        const liked = (loadPrefs().efforts || {})[draft.runtime];
+        if (!draft.effort && model.efforts.includes(liked)) draft.effort = liked;
+        applyModel(draft, model);
+        renderSetup();
+        updateComposer();
+      },
+      onEnter: (event) => {
+        event.preventDefault();
+        ui.composer.focus();
+      },
+    }),
+    settings: createPicker({
+      input: ui.settingsModel, button: ui.settingsBrowse, list: ui.settingsList,
+      onCommit: (model) => {
+        const base = state.base;
+        const edit = state.edit;
+        if (!base || !edit) return;
+        // Choosing the saved model again while nothing else changed is not a change.
+        if (model.id !== base.model || edit.effort !== base.effort) applyModel(edit, model);
+        else edit.model = model.id;
+        renderSettings();
+        updateComposer();
+      },
+      onEnter: (event) => {
+        if (ui.settingsSave.disabled) return;
+        event.preventDefault();
+        saveSettings();
+      },
+    }),
   };
 
   // ---------- helpers ----------
@@ -95,9 +183,72 @@
     try { localStorage.setItem(PREFS_KEY, JSON.stringify(prefs)); } catch { /* storage unavailable */ }
   }
 
-  function fillSelect(select, values, labelOf, selected) {
-    select.replaceChildren(...values.map((value) => el('option', { value }, labelOf ? labelOf(value) : value)));
-    if (values.includes(selected)) select.value = selected;
+  // ---------- models and efforts ----------
+
+  function catalogOf(runtime) {
+    return state.catalogs.get(runtime) || null;
+  }
+
+  function listedModels(runtime) {
+    const catalog = catalogOf(runtime);
+    return catalog && catalog.status === 'ok' ? catalog.models : null;
+  }
+
+  function findModel(runtime, id) {
+    const models = listedModels(runtime);
+    return (models && id && models.find((model) => model.id === id)) || null;
+  }
+
+  // A model can be chosen only when the catalog says which efforts it takes.
+  function selectable(model) {
+    return !!model && Array.isArray(model.efforts) && model.efforts.length > 0;
+  }
+
+  // The effort to use with a model: the wanted one if the model supports it, else the
+  // model's default, else its first. Empty when the model's efforts are unknown.
+  function effortFor(model, wanted) {
+    if (!selectable(model)) return '';
+    if (model.efforts.includes(wanted)) return wanted;
+    return model.efforts.includes(model.default_effort) ? model.default_effort : model.efforts[0];
+  }
+
+  // Move a choice ({model, effort, note}) onto a model, saying so when the effort had to change.
+  function applyModel(choice, model) {
+    const effort = effortFor(model, choice.effort);
+    choice.note = choice.effort && effort && effort !== choice.effort
+      ? `Effort changed from ${choice.effort} to ${effort}: ${model.label} does not support ${choice.effort}.`
+      : '';
+    choice.model = model.id;
+    choice.effort = effort;
+  }
+
+  function renderEffort(select, { model, value, disabled, empty }) {
+    const efforts = selectable(model) ? model.efforts : [];
+    const options = efforts.map((effort) => el('option', { value: effort }, effort));
+    if (value && !efforts.includes(value)) {
+      options.push(el('option', { value, disabled: true }, efforts.length ? `${value} (not supported by this model)` : value));
+    }
+    if (!options.length) options.push(el('option', { value: '', disabled: true }, empty));
+    select.replaceChildren(...options);
+    select.value = value || '';
+    select.disabled = disabled || !efforts.length;
+  }
+
+  function normalizeModels(raw) {
+    const seen = new Set();
+    const models = [];
+    for (const item of Array.isArray(raw) ? raw : []) {
+      if (!item || typeof item.id !== 'string' || !item.id || seen.has(item.id)) continue;
+      seen.add(item.id);
+      models.push({
+        id: item.id,
+        label: typeof item.label === 'string' && item.label ? item.label : item.id,
+        resolved_id: typeof item.resolved_id === 'string' && item.resolved_id ? item.resolved_id : null,
+        efforts: Array.isArray(item.efforts) ? item.efforts.filter((effort) => typeof effort === 'string' && effort) : null,
+        default_effort: typeof item.default_effort === 'string' ? item.default_effort : null,
+      });
+    }
+    return models;
   }
 
   // ---------- server ----------
@@ -186,6 +337,281 @@
     ui.bannerText.textContent = '';
   }
 
+  // ---------- model catalogs ----------
+
+  // Read (or refresh) one runtime's catalog. Each call takes the runtime's next sequence
+  // number, and a response is used only if no later call was made for that runtime.
+  async function loadCatalog(runtime, { refresh = false } = {}) {
+    if (!runtime) return;
+    const previous = catalogOf(runtime);
+    const seq = (previous ? previous.seq : 0) + 1;
+    state.catalogs.set(runtime, { status: 'loading', reason: null, models: [], seq });
+    catalogChanged(runtime);
+    let result;
+    try {
+      const path = `v1/runtimes/${encodeURIComponent(runtime)}/models${refresh ? '/refresh' : ''}`;
+      const response = await request(path, refresh ? {} : undefined);
+      let body = null;
+      try { body = await response.json(); } catch { /* not JSON */ }
+      if (body && CATALOG_STATUSES.includes(body.status)) {
+        result = {
+          status: body.status,
+          reason: typeof body.reason === 'string' ? body.reason : null,
+          models: body.status === 'ok' ? normalizeModels(body.models) : [],
+        };
+      } else {
+        result = { status: 'unavailable', reason: 'catalog_failed', models: [] };
+      }
+    } catch {
+      result = { status: 'unavailable', reason: 'network', models: [] };
+    }
+    const current = catalogOf(runtime);
+    if (!current || current.seq !== seq) return;
+    state.catalogs.set(runtime, { ...result, seq });
+    catalogChanged(runtime);
+  }
+
+  // Catalogs load lazily: only for the runtime whose controls are on screen.
+  function ensureCatalog(runtime) {
+    const catalog = catalogOf(runtime);
+    if (!catalog || catalog.status === 'unavailable') loadCatalog(runtime);
+  }
+
+  function catalogChanged(runtime) {
+    const route = state.route.name;
+    if (route === 'conv') {
+      if (!state.conv || state.conv.runtime !== runtime) return;
+      reconcileEdit();
+      renderSettings();
+    } else {
+      if (state.draft.runtime !== runtime) return;
+      reconcileDraft();
+      renderSetup();
+    }
+    updateComposer();
+  }
+
+  function catalogText(runtime, catalog, context) {
+    if (!runtime) return 'Choose a backend to see its models.';
+    const name = backendLabel(runtime);
+    if (!catalog || catalog.status === 'loading') return `Loading ${name} models…`;
+    const count = catalog.models.length;
+    if (catalog.status === 'ok' && count) return `${count} ${name} ${count === 1 ? 'model' : 'models'} listed.`;
+    const effect = context === 'create'
+      ? 'A new chat needs a model from the list.'
+      : 'Model and effort cannot be changed without the list. You can still send with the saved settings.';
+    if (catalog.status === 'ok') return `${name} listed no models. ${effect}`;
+    if (catalog.status === 'unsupported') return `${name} does not provide a model list. ${effect}`;
+    const why = {
+      runtime_not_installed: `${name} is not installed.`,
+      runtime_not_logged_in: `${name} is not logged in. Log in with its own command-line tool, then retry.`,
+      catalog_timeout: `The ${name} model list took too long to load.`,
+      network: 'Cannot reach the agent server.',
+    }[catalog.reason] || `The ${name} model list could not be loaded.`;
+    return `${why} ${effect}`;
+  }
+
+  // The lines under a model picker: catalog state with its refresh, the saved-model
+  // marker and the effort adjustment. They exist only in the panel that is on screen.
+  function createNotes(box) {
+    const status = el('span', { class: 'catalog-status', testid: 'catalog-status', role: 'status' });
+    const refresh = el('button', { type: 'button', class: 'button subtle', testid: 'catalog-refresh' });
+    const line = el('div', { class: 'catalog-line' }, status, refresh);
+    const legacy = el('p', { class: 'note legacy', testid: 'model-legacy' });
+    const adjusted = el('p', { class: 'note adjusted', testid: 'effort-adjusted', role: 'status' });
+    const notes = { runtime: '' };
+    const place = (node, present) => {
+      if (present && node.parentNode !== box) box.append(node);
+      else if (!present && node.parentNode === box) node.remove();
+    };
+    refresh.addEventListener('click', () => loadCatalog(notes.runtime, { refresh: true }));
+    notes.clear = () => box.replaceChildren();
+    notes.render = ({ runtime, context, legacyId, note }) => {
+      const catalog = catalogOf(runtime);
+      const state_ = !runtime ? 'none' : catalog ? catalog.status : 'loading';
+      notes.runtime = runtime;
+      status.textContent = catalogText(runtime, catalog, context);
+      status.dataset.status = state_;
+      if (catalog && catalog.reason) status.dataset.reason = catalog.reason;
+      else delete status.dataset.reason;
+      refresh.textContent = state_ === 'ok' ? 'Refresh models' : 'Retry';
+      refresh.disabled = state_ === 'loading' || state_ === 'none';
+      legacy.textContent = legacyId
+        ? `“${legacyId}” is not in the current model list. It stays as saved and you can keep sending with it. Choose a listed model to change the model or effort.`
+        : '';
+      if (legacyId) legacy.dataset.value = legacyId;
+      adjusted.textContent = note || '';
+      place(line, true);
+      place(legacy, !!legacyId);
+      place(adjusted, !!note);
+    };
+    return notes;
+  }
+
+  // ---------- model picker ----------
+
+  // One searchable combobox over a catalog. It holds a committed catalog id, shown as the
+  // model's label, apart from whatever is typed: typing only filters the list, and leaving
+  // the field or pressing Escape puts the committed choice back. Only an option can commit.
+  function createPicker({ input, button, list, onCommit, onEnter }) {
+    const picker = { models: [], committed: '', text: '', open: false, typed: false, shown: [], active: -1 };
+
+    function render() {
+      const query = picker.typed ? input.value : '';
+      const all = picker.open ? rankModels(picker.models, query, Infinity) : [];
+      picker.shown = query.trim() ? all.slice(0, MATCH_LIMIT) : all;
+      if (picker.active >= picker.shown.length) picker.active = picker.shown.length - 1;
+      const nodes = picker.shown.map((model, index) => {
+        const active = index === picker.active;
+        const detail = [
+          model.id !== model.label ? model.id : null,
+          model.resolved_id && model.resolved_id !== model.id && model.resolved_id !== model.label ? `→ ${model.resolved_id}` : null,
+          selectable(model) ? null : '(effort options unknown, cannot be chosen)',
+        ].filter(Boolean).join(' ');
+        return el('li', {
+          role: 'option', id: `${list.id}-option-${index}`, testid: 'model-option', 'data-value': model.id,
+          class: active ? 'picker-option active' : 'picker-option',
+          'aria-selected': String(active), 'aria-disabled': selectable(model) ? null : 'true',
+          'data-current': model.id === picker.committed,
+        },
+        el('span', { class: 'picker-option-label', text: model.label }),
+        detail ? el('span', { class: 'picker-option-detail', text: detail }) : null);
+      });
+      if (picker.open && !nodes.length) {
+        nodes.push(el('li', {
+          role: 'presentation', class: 'picker-empty',
+          text: picker.models.length ? 'No listed model matches. Only listed models can be used.' : 'No models are listed.',
+        }));
+      } else if (all.length > picker.shown.length) {
+        nodes.push(el('li', {
+          role: 'presentation', class: 'picker-empty',
+          text: `${all.length - picker.shown.length} more match. Keep typing to narrow the list.`,
+        }));
+      }
+      list.replaceChildren(...nodes);
+      list.hidden = !picker.open;
+      input.setAttribute('aria-expanded', String(picker.open));
+      button.setAttribute('aria-expanded', String(picker.open));
+      if (picker.open && picker.active >= 0) {
+        input.setAttribute('aria-activedescendant', `${list.id}-option-${picker.active}`);
+        list.children[picker.active].scrollIntoView({ block: 'nearest' });
+      } else {
+        input.removeAttribute('aria-activedescendant');
+      }
+    }
+
+    function firstSelectable(from, step) {
+      const count = picker.shown.length;
+      for (let tried = 0, index = from; tried < count; tried += 1, index += step) {
+        const at = ((index % count) + count) % count;
+        if (selectable(picker.shown[at])) return at;
+      }
+      return -1;
+    }
+
+    function browse(step = 1) {
+      picker.open = true;
+      picker.typed = false;
+      picker.active = -1;
+      render();
+      const current = picker.shown.findIndex((model) => model.id === picker.committed);
+      picker.active = current >= 0 ? current : firstSelectable(step > 0 ? 0 : -1, step);
+      render();
+    }
+
+    function close() {
+      const changed = picker.open || picker.typed || input.value !== picker.text;
+      picker.open = false;
+      picker.typed = false;
+      picker.active = -1;
+      input.value = picker.text;
+      if (changed) render();
+    }
+
+    function commit(model) {
+      if (!selectable(model)) return;
+      picker.committed = model.id;
+      picker.text = model.label;
+      input.dataset.value = model.id;
+      close();
+      onCommit(model);
+    }
+
+    input.addEventListener('input', () => {
+      picker.open = true;
+      picker.typed = true;
+      picker.active = -1;
+      render();
+      picker.active = input.value.trim() ? firstSelectable(0, 1) : -1;
+      render();
+    });
+    input.addEventListener('click', () => {
+      if (!picker.open) browse();
+    });
+    input.addEventListener('keydown', (event) => {
+      if (event.isComposing || event.keyCode === 229) return;
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        const step = event.key === 'ArrowDown' ? 1 : -1;
+        event.preventDefault();
+        if (!picker.open) {
+          browse(step);
+        } else if (picker.shown.length) {
+          picker.active = firstSelectable(picker.active < 0 && step < 0 ? -1 : picker.active + step, step);
+          render();
+        }
+      } else if (event.key === 'Enter') {
+        if (picker.open) {
+          event.preventDefault();
+          if (picker.active >= 0) commit(picker.shown[picker.active]);
+        } else if (onEnter) {
+          onEnter(event);
+        }
+      } else if (event.key === 'Escape') {
+        if (picker.open || input.value !== picker.text) {
+          event.preventDefault();
+          close();
+        }
+      }
+    });
+    input.addEventListener('blur', close);
+    // Pressing on the list or the button must not take focus from the field, or the blur
+    // above would close the list before the press lands.
+    list.addEventListener('mousedown', (event) => event.preventDefault());
+    button.addEventListener('mousedown', (event) => event.preventDefault());
+    list.addEventListener('click', (event) => {
+      const option = event.target.closest('[role="option"]');
+      const model = option && picker.shown.find((item) => item.id === option.dataset.value);
+      if (model) commit(model);
+    });
+    button.addEventListener('click', () => {
+      if (picker.open) {
+        close();
+      } else {
+        input.focus();
+        browse();
+      }
+    });
+
+    picker.setModels = (models) => {
+      picker.models = models;
+      if (picker.open) render();
+    };
+    // Show a committed id with its display text; `legacy` marks a saved id outside the catalog.
+    picker.set = (id, text, legacy = false) => {
+      picker.committed = id || '';
+      picker.text = text || '';
+      input.dataset.value = picker.committed;
+      input.classList.toggle('legacy', legacy);
+      if (!picker.typed) input.value = picker.text;
+    };
+    picker.setDisabled = (disabled) => {
+      if (disabled) close();
+      input.disabled = disabled;
+      button.disabled = disabled;
+    };
+    return picker;
+  }
+
   // ---------- conversation state ----------
 
   function isRunning(conv) {
@@ -253,6 +679,7 @@
     const fresh = !state.conv || state.conv.id !== id || !state.base || state.base.id !== id;
     state.conv = data;
     mergeListItem(data);
+    if (fresh) ensureCatalog(data.runtime);
     renderMain({ resetSettings: fresh });
     renderList();
     if (wasRunning && !isRunning(data)) refreshList();
@@ -265,12 +692,15 @@
     if (!ui.composer.value.trim()) return false;
     const route = state.route.name;
     if (route === 'home' || route === 'new') {
-      const runtime = runtimeInfo(ui.runtime.value);
-      return !state.creating && !!runtime && runtime.installed && !!ui.model.value.trim() && !!ui.effort.value;
+      const draft = state.draft;
+      const runtime = runtimeInfo(draft.runtime);
+      const model = findModel(draft.runtime, draft.model);
+      return !state.creating && !!runtime && runtime.installed && selectable(model) && model.efforts.includes(draft.effort);
     }
     const conv = state.conv;
     if (!conv || isRunning(conv) || state.saving) return false;
-    return !!ui.settingsModel.value.trim();
+    // Saved settings always continue as they are; a pending change must be one that can be saved.
+    return !settingsDirty() || canSaveSettings();
   }
 
   async function submit() {
@@ -284,25 +714,27 @@
       startTurn(conv.id, text);
       return;
     }
-    const runtime = ui.runtime.value;
-    const model = ui.model.value.trim();
-    const effort = ui.effort.value;
+    const { runtime, model, effort } = state.draft;
     state.creating = true;
+    renderSetup();
     updateComposer();
     let meta;
     try {
       meta = await api('v1/conversations', { runtime, model, effort });
     } catch (error) {
       showBanner(error.message);
+      if (CATALOG_REFUSALS.includes(error.code)) loadCatalog(runtime);
       return;
     } finally {
       state.creating = false;
+      renderSetup();
       updateComposer();
     }
     savePrefs(runtime, model, effort);
     mergeListItem(meta);
     state.conv = { ...meta, next_actor: 'user', messages: [], turns: [] };
     state.base = null;
+    state.edit = null;
     startTurn(meta.id, text);
     location.hash = `#/c/${meta.id}`;
   }
@@ -395,40 +827,63 @@
 
   // ---------- settings ----------
 
+  // The saved model and effort (`state.base`) change only through a successful save. The
+  // controls show `state.edit`, which starts equal to the saved values; opening a chat or
+  // refreshing a catalog never makes the two differ.
+
   function settingsDirty() {
     const base = state.base;
-    if (!base || !state.conv || base.id !== state.conv.id) return false;
-    return ui.settingsModel.value.trim() !== base.model || ui.settingsEffort.value !== base.effort;
+    const edit = state.edit;
+    if (!base || !edit || !state.conv || base.id !== state.conv.id) return false;
+    return edit.model !== base.model || edit.effort !== base.effort;
+  }
+
+  function canSaveSettings() {
+    const conv = state.conv;
+    const edit = state.edit;
+    if (!conv || !edit) return false;
+    const model = findModel(conv.runtime, edit.model);
+    return selectable(model) && model.efforts.includes(edit.effort);
   }
 
   function syncSettings(conv) {
-    const runtime = runtimeInfo(conv.runtime);
-    const efforts = runtime ? [...runtime.efforts] : [];
-    if (conv.effort && !efforts.includes(conv.effort)) efforts.push(conv.effort);
-    fillSelect(ui.settingsEffort, efforts, null, conv.effort);
-    ui.settingsModel.value = conv.model || '';
     state.base = { id: conv.id, model: conv.model || '', effort: conv.effort || '' };
+    state.edit = { model: state.base.model, effort: state.base.effort, note: '' };
+  }
+
+  function discardSettings() {
+    if (!state.base) return;
+    state.edit = { model: state.base.model, effort: state.base.effort, note: '' };
+    renderSettings();
+    updateComposer();
+  }
+
+  // After a catalog arrives: a pending change must still name a listed model and one of
+  // its efforts. Unchanged saved values are left alone, listed or not.
+  function reconcileEdit() {
+    const conv = state.conv;
+    if (!conv || !settingsDirty() || !listedModels(conv.runtime)) return;
+    const model = findModel(conv.runtime, state.edit.model);
+    if (!selectable(model)) {
+      state.edit = { model: state.base.model, effort: state.base.effort, note: '' };
+    } else if (!model.efforts.includes(state.edit.effort)) {
+      applyModel(state.edit, model);
+    }
   }
 
   async function saveSettings() {
     const conv = state.conv;
-    const model = ui.settingsModel.value.trim();
-    const effort = ui.settingsEffort.value;
-    if (!model) {
-      showBanner('Enter a model name.');
-      return false;
-    }
+    if (!canSaveSettings()) return false;
+    const { model, effort } = state.edit;
     state.saving = true;
-    updateSettings();
+    renderSettings();
     try {
       const meta = await api(`v1/conversations/${conv.id}/settings`, { model, effort });
       mergeListItem(meta);
       if (state.conv && state.conv.id === conv.id) {
         state.conv.model = meta.model;
         state.conv.effort = meta.effort;
-        state.base = { id: conv.id, model: meta.model, effort: meta.effort };
-        ui.settingsModel.value = meta.model;
-        ui.settingsEffort.value = meta.effort;
+        syncSettings(state.conv);
         flashHint('Saved. Your next message uses these settings.');
       }
       renderList();
@@ -436,10 +891,11 @@
     } catch (error) {
       showBanner(error.message);
       if (error.code === 'turn_in_progress' && viewing(conv.id)) loadConversation(conv.id);
+      if (CATALOG_REFUSALS.includes(error.code)) loadCatalog(conv.runtime);
       return false;
     } finally {
       state.saving = false;
-      updateSettings();
+      renderSettings();
       updateComposer();
     }
   }
@@ -447,24 +903,37 @@
   function flashHint(text) {
     clearTimeout(state.hintTimer);
     ui.settingsHint.dataset.flash = text;
-    updateSettings();
+    renderSettings();
     state.hintTimer = setTimeout(() => {
       delete ui.settingsHint.dataset.flash;
-      updateSettings();
+      renderSettings();
     }, 4000);
   }
 
-  function updateSettings() {
+  function renderSettings() {
     const conv = state.conv;
-    if (!conv) return;
-    const running = isRunning(conv);
+    const edit = state.edit;
+    if (!conv || !edit || state.route.name !== 'conv') return;
+    const models = listedModels(conv.runtime);
+    const model = findModel(conv.runtime, edit.model);
+    const legacy = !!models && !model;
+    const locked = isRunning(conv) || state.saving;
     const dirty = settingsDirty();
-    ui.settingsModel.disabled = running || state.saving;
-    ui.settingsEffort.disabled = running || state.saving;
-    ui.settingsSave.disabled = running || state.saving || !dirty || !ui.settingsModel.value.trim();
+    const savable = canSaveSettings();
+    pickers.settings.setModels(models || []);
+    pickers.settings.set(edit.model, model ? model.label : edit.model, legacy);
+    pickers.settings.setDisabled(locked || !models);
+    ui.settingsModel.placeholder = models ? 'Search models' : '';
+    // Effort follows the chosen catalog model, so a saved model outside the catalog fixes it.
+    renderEffort(ui.settingsEffort, { model, value: edit.effort, disabled: locked, empty: 'Unknown' });
+    ui.settingsSave.disabled = locked || !dirty || !savable;
+    ui.settingsDiscard.hidden = !dirty;
+    ui.settingsDiscard.disabled = locked;
+    notes.settings.render({ runtime: conv.runtime, context: 'settings', legacyId: legacy ? edit.model : '', note: edit.note });
     let hint = '';
-    if (running) hint = 'Model and effort are locked while a reply is running.';
-    else if (dirty) hint = 'Unsaved changes apply to your next message. Save now, or they are saved when you send.';
+    if (isRunning(conv)) hint = 'Model and effort are locked while a reply is running.';
+    else if (dirty && savable) hint = 'Unsaved changes apply to your next message. Save now, or they are saved when you send.';
+    else if (dirty) hint = 'This change cannot be saved without the model list. Discard it to keep sending with the saved settings.';
     else if (ui.settingsHint.dataset.flash) hint = ui.settingsHint.dataset.flash;
     ui.settingsHint.textContent = hint;
   }
@@ -480,19 +949,57 @@
     const chosen = installed.find((runtime) => runtime.name === prefs.runtime) || installed[0];
     if (chosen) ui.runtime.value = chosen.name;
     else ui.runtime.selectedIndex = -1;
-    onRuntimeChange();
+    state.draft = { runtime: chosen ? chosen.name : '', model: '', effort: '', note: '', seeded: false };
   }
 
   function onRuntimeChange() {
-    const prefs = loadPrefs();
-    const runtime = runtimeInfo(ui.runtime.value);
-    const efforts = runtime ? [...runtime.efforts] : [];
-    const previous = ui.effort.value;
-    const wanted = [(prefs.efforts || {})[ui.runtime.value], previous, 'medium', efforts[0]]
-      .find((value) => efforts.includes(value));
-    fillSelect(ui.effort, efforts, null, wanted);
-    ui.model.value = runtime ? ((prefs.models || {})[runtime.name] || '') : '';
+    state.draft = { runtime: ui.runtime.value, model: '', effort: '', note: '', seeded: false };
+    ensureCatalog(state.draft.runtime);
+    reconcileDraft();
+    renderSetup();
     updateComposer();
+  }
+
+  // After a catalog arrives: start from the last model used with this backend if it is
+  // still listed, and keep a chosen model only while it is listed with a supported effort.
+  function reconcileDraft() {
+    const draft = state.draft;
+    if (!listedModels(draft.runtime)) return;
+    if (!draft.seeded) {
+      draft.seeded = true;
+      const prefs = loadPrefs();
+      const last = findModel(draft.runtime, (prefs.models || {})[draft.runtime]);
+      if (!draft.model && selectable(last)) {
+        draft.model = last.id;
+        draft.effort = effortFor(last, (prefs.efforts || {})[draft.runtime]);
+      }
+    }
+    if (!draft.model) return;
+    const model = findModel(draft.runtime, draft.model);
+    if (!selectable(model)) {
+      draft.model = '';
+      draft.effort = '';
+      draft.note = '';
+    } else if (!model.efforts.includes(draft.effort)) {
+      applyModel(draft, model);
+    }
+  }
+
+  function renderSetup() {
+    const route = state.route.name;
+    if (route !== 'home' && route !== 'new') return;
+    const draft = state.draft;
+    const catalog = catalogOf(draft.runtime);
+    const models = listedModels(draft.runtime);
+    const model = findModel(draft.runtime, draft.model);
+    pickers.create.setModels(models || []);
+    pickers.create.set(draft.model, model ? model.label : '');
+    pickers.create.setDisabled(state.creating || !models || !models.length);
+    ui.model.placeholder = models
+      ? (models.length ? 'Search models' : 'No models listed')
+      : (catalog && catalog.status !== 'loading' ? 'Models unavailable' : 'Loading models…');
+    renderEffort(ui.effort, { model, value: model ? draft.effort : '', disabled: state.creating, empty: 'Pick a model' });
+    notes.create.render({ runtime: draft.runtime, context: 'create', legacyId: '', note: draft.note });
   }
 
   // ---------- rendering ----------
@@ -524,13 +1031,16 @@
     ui.settings.hidden = isNew || !state.conv;
     ui.newChat.setAttribute('aria-pressed', String(route === 'new'));
     if (isNew) {
+      notes.settings.clear();
       ui.title.textContent = 'New chat';
       ui.sub.textContent = 'Choose a backend, model and effort, then send your first message.';
       ui.thread.replaceChildren(el('div', { class: 'empty' },
         el('p', { text: 'Your conversation will appear here.' })));
+      renderSetup();
       updateComposer();
       return;
     }
+    notes.create.clear();
     const conv = state.conv;
     if (!conv) {
       ui.title.textContent = 'Loading…';
@@ -544,7 +1054,7 @@
     ui.backend.textContent = backendLabel(conv.runtime);
     if (resetSettings || !settingsDirty()) syncSettings(conv);
     renderThread(conv, resetSettings || scroll);
-    updateSettings();
+    renderSettings();
     updateComposer();
   }
 
@@ -584,21 +1094,31 @@
       ui.thread.replaceChildren(el('div', { class: 'empty' }, el('p', { text: 'No messages yet. Say hello.' })));
       return;
     }
+    markBadges(exchanges);
     ui.thread.replaceChildren(...exchanges.map((exchange) => renderExchange(conv, exchange)));
     if (stick) scrollToBottom();
   }
 
-  function settingsLabel(exchange) {
+  // The model and effort a turn ran with, or null for a turn that never launched.
+  function turnSettings(exchange) {
     const info = exchange.info;
-    let model = info ? info.model : null;
-    let effort = info ? info.effort : null;
-    if (!model && !effort && exchange.live) {
-      model = exchange.live.model;
-      effort = exchange.live.effort;
+    if (info && (info.model || info.effort)) return { model: info.model || '', effort: info.effort || '' };
+    const live = exchange.live;
+    if (live && (live.model || live.effort)) return { model: live.model || '', effort: live.effort || '' };
+    return null;
+  }
+
+  // Every exchange keeps its own settings, but only a change is announced: the first
+  // launched turn on screen gets a badge, and after it each launched turn whose model or
+  // effort differs from the launched turn shown before it.
+  function markBadges(exchanges) {
+    let previous = null;
+    for (const exchange of exchanges) {
+      const settings = turnSettings(exchange);
+      exchange.settings = settings;
+      exchange.badge = !!settings && (!previous || previous.model !== settings.model || previous.effort !== settings.effort);
+      if (settings) previous = settings;
     }
-    if (model || effort) return [model, effort ? `${effort} effort` : null].filter(Boolean).join(' · ');
-    if (info) return 'Not launched';
-    return '';
   }
 
   function message(role, text, extra) {
@@ -609,9 +1129,17 @@
 
   function renderExchange(conv, exchange) {
     const status = exchange.user.status;
-    const node = el('article', { class: 'exchange', 'data-turn': exchange.turn ?? 'pending', 'data-status': status });
-    const label = settingsLabel(exchange);
-    node.append(el('p', { class: 'turn-settings', testid: 'turn-settings', text: label }));
+    const settings = exchange.settings;
+    const node = el('article', {
+      class: 'exchange', 'data-turn': exchange.turn ?? 'pending', 'data-status': status,
+      'data-model': settings ? settings.model : null, 'data-effort': settings ? settings.effort : null,
+    });
+    if (exchange.badge) {
+      node.append(el('p', {
+        class: 'turn-settings', testid: 'turn-settings',
+        text: [settings.model, settings.effort ? `${settings.effort} effort` : null].filter(Boolean).join(' · '),
+      }));
+    }
     node.append(message('user', exchange.user.text));
     if (exchange.assistant) {
       node.append(message('assistant', exchange.assistant.text));
@@ -688,19 +1216,29 @@
       if (!state.conv || state.conv.id !== route.id) {
         state.conv = null;
         state.base = null;
+        state.edit = null;
       }
-      if (previous.name !== 'conv' || previous.id !== route.id) hideBanner();
+      if (previous.name !== 'conv' || previous.id !== route.id) {
+        hideBanner();
+        // "Saved" belongs to the chat it was said in.
+        clearTimeout(state.hintTimer);
+        delete ui.settingsHint.dataset.flash;
+      }
       renderMain({ resetSettings: true });
       loadConversation(route.id, state.token);
     } else {
       state.conv = null;
       state.base = null;
+      state.edit = null;
+      // On a phone the home route shows only the chat list, so its catalog can wait.
+      if (route.name === 'new' || ui.main.offsetParent !== null) ensureCatalog(state.draft.runtime);
+      reconcileDraft();
       renderMain();
       if (route.name === 'home') refreshList();
     }
     renderList();
     if (!coarse.matches) {
-      if (route.name === 'new' && !ui.model.value.trim()) ui.model.focus();
+      if (route.name === 'new' && !state.draft.model && !ui.model.disabled) ui.model.focus();
       else if (route.name !== 'home') ui.composer.focus();
     }
   }
@@ -738,31 +1276,21 @@
       else location.hash = '#/new';
     });
     ui.runtime.addEventListener('change', onRuntimeChange);
-    ui.model.addEventListener('keydown', (event) => {
-      if (event.key === 'Enter' && !event.isComposing) {
-        event.preventDefault();
-        ui.composer.focus();
-      }
+    ui.effort.addEventListener('change', () => {
+      state.draft.effort = ui.effort.value;
+      state.draft.note = '';
+      renderSetup();
+      updateComposer();
     });
-    for (const control of [ui.model, ui.effort]) {
-      control.addEventListener('input', updateComposer);
-      control.addEventListener('change', updateComposer);
-    }
-    for (const control of [ui.settingsModel, ui.settingsEffort]) {
-      const refresh = () => {
-        updateSettings();
-        updateComposer();
-      };
-      control.addEventListener('input', refresh);
-      control.addEventListener('change', refresh);
-    }
-    ui.settingsModel.addEventListener('keydown', (event) => {
-      if (event.key === 'Enter' && !ui.settingsSave.disabled) {
-        event.preventDefault();
-        saveSettings();
-      }
+    ui.settingsEffort.addEventListener('change', () => {
+      if (!state.edit) return;
+      state.edit.effort = ui.settingsEffort.value;
+      state.edit.note = '';
+      renderSettings();
+      updateComposer();
     });
     ui.settingsSave.addEventListener('click', () => saveSettings());
+    ui.settingsDiscard.addEventListener('click', discardSettings);
     ui.bannerClose.addEventListener('click', hideBanner);
     window.addEventListener('hashchange', onRoute);
     document.addEventListener('visibilitychange', () => {
@@ -782,7 +1310,6 @@
       const body = await api('v1/runtimes');
       state.runtimes = (Array.isArray(body.runtimes) ? body.runtimes : []).map((runtime) => ({
         name: String(runtime.name),
-        efforts: Array.isArray(runtime.efforts) ? runtime.efforts.map(String) : [],
         installed: runtime.installed === true,
       }));
     } catch (error) {

@@ -38,14 +38,24 @@
           <select id="runtime-select" data-testid="runtime-select"></select>
         </div>
         <div class="field grow">
-          <label class="label" for="model-input">Model</label>
-          <input id="model-input" data-testid="model-input" type="text" placeholder="Model name"
-                 autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+          <label class="label" for="model-input" id="model-input-label">Model</label>
+          <div class="picker">
+            <input id="model-input" data-testid="model-input" data-value="" type="text" role="combobox"
+                   aria-autocomplete="list" aria-haspopup="listbox" aria-expanded="false" aria-controls="model-list"
+                   placeholder="Search models"
+                   autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+            <button type="button" class="picker-browse" id="model-browse" data-testid="model-browse" tabindex="-1"
+                    aria-label="Browse all models" aria-expanded="false" aria-controls="model-list">
+              <span aria-hidden="true">▾</span>
+            </button>
+            <ul class="picker-list" id="model-list" role="listbox" aria-labelledby="model-input-label" hidden></ul>
+          </div>
         </div>
         <div class="field">
           <label class="label" for="effort-select">Effort</label>
           <select id="effort-select" data-testid="effort-select"></select>
         </div>
+        <div class="notes wide" id="setup-notes"></div>
         <p class="hint wide">The backend is fixed once the chat starts. Model and effort can be changed between messages.</p>
       </section>
 
@@ -55,15 +65,26 @@
           <span class="backend-value" id="settings-backend" aria-labelledby="settings-backend-label"></span>
         </div>
         <div class="field grow">
-          <label class="label" for="settings-model">Model</label>
-          <input id="settings-model" data-testid="settings-model" type="text"
-                 autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+          <label class="label" for="settings-model" id="settings-model-label">Model</label>
+          <div class="picker">
+            <input id="settings-model" data-testid="settings-model" data-value="" type="text" role="combobox"
+                   aria-autocomplete="list" aria-haspopup="listbox" aria-expanded="false" aria-controls="settings-model-list"
+                   placeholder="Search models"
+                   autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+            <button type="button" class="picker-browse" id="settings-model-browse" data-testid="settings-model-browse" tabindex="-1"
+                    aria-label="Browse all models" aria-expanded="false" aria-controls="settings-model-list">
+              <span aria-hidden="true">▾</span>
+            </button>
+            <ul class="picker-list" id="settings-model-list" role="listbox" aria-labelledby="settings-model-label" hidden></ul>
+          </div>
         </div>
         <div class="field">
           <label class="label" for="settings-effort">Effort</label>
           <select id="settings-effort" data-testid="settings-effort"></select>
         </div>
         <button type="button" class="button" id="settings-save" data-testid="settings-save">Save</button>
+        <button type="button" class="button subtle" id="settings-discard" data-testid="settings-discard" hidden>Discard</button>
+        <div class="notes wide" id="settings-notes"></div>
         <p class="hint wide" id="settings-hint" aria-live="polite"></p>
       </section>
 
