@@ -1,29 +1,53 @@
-"""Loopback HTTP interface and server lifecycle.
+"""Loopback HTTP interface, the browser UI's files and server lifecycle.
 
 Routes (JSON bodies; errors are ``{"error": {"code", "message"}}``):
 
+- ``GET /`` -> the browser UI, ``web/index.html``; ``GET /ui/<name>`` -> a file beside it
 - ``GET /v1/runtimes`` -> ``{"runtimes": [{name, efforts, installed}]}``
 - ``POST /v1/conversations`` ``{runtime, model, effort}`` -> 201 metadata
-- ``GET /v1/conversations`` -> ``{"conversations": [metadata]}``
-- ``GET /v1/conversations/{id}`` -> metadata plus ``next_actor`` and ``messages``
+- ``GET /v1/conversations`` -> ``{"conversations": [metadata plus preview]}``
+- ``GET /v1/conversations/{id}`` -> metadata plus ``next_actor``, ``messages`` and ``turns``
 - ``POST /v1/conversations/{id}/turns`` ``{text}`` -> ``text/event-stream``
+- ``POST /v1/conversations/{id}/settings`` ``{model, effort}`` -> 200 metadata
+- ``POST /v1/conversations/{id}/dismiss`` ``{turn}`` -> 200 ``{turn, dismissed}``
 - ``POST /v1/conversations/{id}/cancel`` -> 200 once the final record is written
 
-A read returns the saved messages in order and ``next_actor``, the saved owner of
-the next turn: ``user`` or ``agent``. Each user message carries its turn's
-``status`` and, when the turn did not complete, the ``error_code`` and ``reason``;
-an assistant message exists only for a completed turn (see ``store.messages``).
+Metadata is ``{id, runtime, model, effort, created_at}``; ``model`` and ``effort``
+are the conversation's current settings, and ``preview`` is the start of its first
+user message. A read returns the saved messages in order and ``next_actor``, the
+saved owner of the next turn: ``user`` or ``agent``. Each user message carries its
+turn's ``status`` and, when the turn did not complete, the ``error_code`` and
+``reason``; an assistant message exists only for a completed turn (see
+``store.messages``). ``turns`` lists, per turn, the model and effort that turn was
+launched with (null when it never launched) and whether it was dismissed.
+
+Settings change the model and effort the next turn launches with, in the same
+native runtime session; the runtime is fixed for the life of a conversation. Both
+values are required and checked as at creation. A refused change saves nothing:
+``runtime_fixed`` for a ``runtime`` field, ``invalid_request`` for a blank model,
+``effort_invalid``, and 409 ``turn_in_progress`` while a turn runs, so a running
+turn keeps what it was launched with. A turn request itself never carries settings
+(``config_immutable``).
+
+Dismiss marks a failed, cancelled or interrupted turn as hidden for the browser
+UI. Nothing is removed: the turn's records and its place in ``messages`` stay.
 
 A turn stream carries ``turn_started``, ``text`` events, then one of
 ``turn_completed``, ``turn_failed`` or ``turn_cancelled``. ``text`` events are the
 reply as it arrives and are saved only if the turn completes; the final event
 carries the saved ``next_actor`` and, for a failed turn, ``error_code`` and
-``reason``. Closing the stream does not cancel the turn. The listener binds
-127.0.0.1 only; a request is served only for a loopback ``Host`` name, and a POST
-only as ``application/json``, so a web page in a browser on this Mac cannot drive
-the service.
+``reason``. Closing the stream does not cancel the turn.
+
+The listener binds 127.0.0.1 only. A request is served only when its ``Host`` names
+a loopback name or the one name given with ``serve --allow-host`` (any port), which
+is how a private proxy on this Mac reaches it; forwarded headers are never read.
+An ``Origin`` header must name one of the same hosts, ``OPTIONS`` is always
+refused, no response carries a cross-origin grant, and a POST is accepted only as
+``application/json``, so a page from another site cannot drive the service or read
+from it. Every response forbids caching, framing and content loaded from elsewhere.
 """
 import json
+import re
 import shutil
 import signal
 import sys
@@ -44,6 +68,16 @@ MAX_BODY_BYTES = 1 << 20
 # The repository checkout this server runs from; runtimes work here so they find its skills.
 SKILL_CHECKOUT = Path(__file__).resolve().parents[2]
 CONFIG_FIELDS = ("runtime", "model", "effort")
+# Sent with every response, whatever its status or type.
+RESPONSE_HEADERS = (("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'"),
+                    ("X-Content-Type-Options", "nosniff"), ("Cache-Control", "no-store"))
+# The browser UI: one flat folder of files, served by name.
+WEB_DIR = Path(__file__).resolve().parent / "web"
+WEB_INDEX = "index.html"
+WEB_TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
+             ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png",
+             ".ico": "image/x-icon"}
+_WEB_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
 
 class _Reply(Exception):
@@ -56,6 +90,23 @@ def _public(meta: dict) -> dict:
     return {key: meta[key] for key in ("id", "runtime", "model", "effort", "created_at")}
 
 
+def _hostname(url: str) -> str | None:
+    """The lower-cased host name of ``url`` without its port; None when it has none."""
+    try:
+        return urlsplit(url).hostname
+    except ValueError:
+        return None
+
+
+def _model_and_effort(runtime, body: dict) -> tuple[str, str]:
+    """The model and effort a request gives, checked against the runtime's documented efforts."""
+    if body.get("effort") not in runtime.efforts:
+        raise _Reply(400, "effort_invalid", f"Effort must be one of: {', '.join(runtime.efforts)}.")
+    if not isinstance(body.get("model"), str) or not body["model"].strip():
+        raise _Reply(400, "invalid_request", "A model name is required.")
+    return body["model"], body["effort"]
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "pa-agent"
 
@@ -64,6 +115,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         self._handle("POST")
+
+    def do_OPTIONS(self):
+        self._handle("OPTIONS")
+
+    def end_headers(self):
+        for name, value in RESPONSE_HEADERS:
+            self.send_header(name, value)
+        super().end_headers()
 
     def _handle(self, method: str) -> None:
         try:
@@ -97,20 +156,30 @@ class Handler(BaseHTTPRequestHandler):
         return body
 
     def _route(self, method: str) -> None:
-        hostname = urlsplit("//" + self.headers.get("Host", "")).hostname
-        if hostname not in ALLOWED_HOSTNAMES:
-            raise _Reply(403, "host_not_allowed", "This service answers only on 127.0.0.1 or localhost.")
+        hostnames = self.server.hostnames
+        if _hostname("//" + self.headers.get("Host", "")) not in hostnames:
+            raise _Reply(403, "host_not_allowed", "This service does not answer requests addressed to that host.")
+        origin = self.headers.get("Origin")
+        if origin is not None and _hostname(origin) not in hostnames:
+            raise _Reply(403, "origin_not_allowed", "This service does not answer requests from that origin.")
+        if method == "OPTIONS":
+            raise _Reply(403, "cors_not_allowed", "This service grants no cross-origin access.")
         if method == "POST" and self.headers.get_content_type() != "application/json":
             raise _Reply(415, "content_type_invalid", "POST requests must be application/json.")
         parts = [part for part in urlsplit(self.path).path.split("/") if part]
         store, turns = self.server.store, self.server.turns
+        if method == "GET" and not parts:
+            return self._static(WEB_INDEX)
+        if method == "GET" and len(parts) == 2 and parts[0] == "ui":
+            return self._static(parts[1])
         if (method, parts) == ("GET", ["v1", "runtimes"]):
             return self._json(200, {"runtimes": [
                 {"name": runtime.name, "efforts": list(runtime.efforts),
                  "installed": shutil.which(runtime.executable) is not None}
                 for runtime in runtimes.available()]})
         if (method, parts) == ("GET", ["v1", "conversations"]):
-            return self._json(200, {"conversations": [_public(meta) for meta in store.all()]})
+            return self._json(200, {"conversations": [
+                {**_public(meta), "preview": store.preview(meta["id"])} for meta in store.all()]})
         if (method, parts) == ("POST", ["v1", "conversations"]):
             return self._create(self._body())
         if parts[:2] == ["v1", "conversations"] and len(parts) in (3, 4):
@@ -121,9 +190,14 @@ class Handler(BaseHTTPRequestHandler):
             if method == "GET" and len(parts) == 3:
                 records = store.records(meta["id"])
                 return self._json(200, {**_public(meta), "next_actor": storage.next_actor(records),
-                                        "messages": storage.messages(records)})
+                                        "messages": storage.messages(records),
+                                        "turns": storage.turns(records, meta.get("dismissed", ()))})
             if method == "POST" and parts[3:] == ["turns"]:
                 return self._turn(meta["id"], self._body())
+            if method == "POST" and parts[3:] == ["settings"]:
+                return self._settings(meta, self._body())
+            if method == "POST" and parts[3:] == ["dismiss"]:
+                return self._dismiss(meta["id"], self._body())
             if method == "POST" and parts[3:] == ["cancel"]:
                 if not turns.cancel(meta["id"]):
                     raise _Reply(409, "not_running", "This conversation has no turn in progress.")
@@ -134,16 +208,53 @@ class Handler(BaseHTTPRequestHandler):
         runtime = runtimes.get(body.get("runtime")) if isinstance(body.get("runtime"), str) else None
         if runtime is None:
             raise _Reply(400, "runtime_unknown", "Unknown runtime; see GET /v1/runtimes.")
-        if body.get("effort") not in runtime.efforts:
-            raise _Reply(400, "effort_invalid", f"Effort must be one of: {', '.join(runtime.efforts)}.")
-        if not isinstance(body.get("model"), str) or not body["model"].strip():
-            raise _Reply(400, "invalid_request", "A model name is required.")
-        self._json(201, _public(self.server.store.create(runtime.name, body["model"], body["effort"])))
+        model, effort = _model_and_effort(runtime, body)
+        self._json(201, _public(self.server.store.create(runtime.name, model, effort)))
+
+    def _static(self, name: str) -> None:
+        path = WEB_DIR / name
+        content_type = WEB_TYPES.get(path.suffix)
+        if not _WEB_NAME.fullmatch(name) or content_type is None or not path.is_file():
+            raise _Reply(404, "not_found", "No such page.")
+        data = path.read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _settings(self, meta: dict, body: dict) -> None:
+        if "runtime" in body:
+            raise _Reply(400, "runtime_fixed", "A conversation keeps its runtime; start a new one for another runtime.")
+        runtime = runtimes.get(meta["runtime"])
+        if runtime is None:
+            raise _Reply(400, "runtime_unknown", "This server no longer offers the conversation's runtime.")
+        model, effort = _model_and_effort(runtime, body)
+        store, conversation_id = self.server.store, meta["id"]
+        try:
+            saved = self.server.turns.when_idle(
+                conversation_id, lambda: store.set_settings(conversation_id, model, effort))
+        except Busy:
+            raise _Reply(409, "turn_in_progress",
+                         "Settings cannot change while this conversation has a turn in progress.") from None
+        self._json(200, _public(saved))
+
+    def _dismiss(self, conversation_id: str, body: dict) -> None:
+        turn = body.get("turn")
+        if type(turn) is not int:
+            raise _Reply(400, "invalid_request", "A turn number is required.")
+        status = storage.status(self.server.store.records(conversation_id), turn)
+        if status is None:
+            raise _Reply(404, "not_found", "No such turn.")
+        if status not in storage.DISMISSIBLE:
+            raise _Reply(409, "not_dismissible", "Only a failed, cancelled or interrupted turn can be dismissed.")
+        self.server.store.dismiss(conversation_id, turn)
+        self._json(200, {"turn": turn, "dismissed": True})
 
     def _turn(self, conversation_id: str, body: dict) -> None:
         if any(field in body for field in CONFIG_FIELDS):
             raise _Reply(400, "config_immutable",
-                         "Runtime, model and effort are fixed when a conversation is created.")
+                         "A turn cannot set runtime, model or effort; it runs with the conversation's saved settings.")
         if not isinstance(body.get("text"), str) or not body["text"]:
             raise _Reply(400, "invalid_request", "A turn needs non-empty text.")
         try:
@@ -152,7 +263,6 @@ class Handler(BaseHTTPRequestHandler):
             raise _Reply(409, "turn_in_progress", "This conversation already has a turn in progress.") from None
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
-        self.send_header("Cache-Control", "no-cache")
         self.end_headers()
         while (event := events.get()) is not None:
             name, data = event
@@ -166,12 +276,14 @@ class Handler(BaseHTTPRequestHandler):
 class Server(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, port: int, store: storage.Store, turns: Turns):
+    def __init__(self, port: int, store: storage.Store, turns: Turns, allow_host: str | None = None):
         self.store, self.turns = store, turns
+        # Host names this server answers for, on any port; the listener itself stays on loopback.
+        self.hostnames = ALLOWED_HOSTNAMES + ((allow_host.lower(),) if allow_host else ())
         super().__init__((HOST, port), Handler)
 
 
-def serve(port: int = DEFAULT_PORT) -> int:
+def serve(port: int = DEFAULT_PORT, allow_host: str | None = None) -> int:
     store = storage.Store(storage.home())
     lock = FileLock(str(store.lock_path), mode=0o600)
     try:
@@ -183,7 +295,7 @@ def serve(port: int = DEFAULT_PORT) -> int:
         recover(store)
         turns = Turns(store, str(SKILL_CHECKOUT), runtimes.get)
         try:
-            httpd = Server(port, store, turns)
+            httpd = Server(port, store, turns, allow_host)
         except OSError as error:
             print(f"Cannot listen on {HOST}:{port}: {error.strerror or error}", file=sys.stderr)
             return 1
@@ -191,6 +303,9 @@ def serve(port: int = DEFAULT_PORT) -> int:
             signal.signal(signum, lambda *_: threading.Thread(target=httpd.shutdown, daemon=True).start())
         print(f"Agent server listening on http://{HOST}:{httpd.server_address[1]} (storage: {store.root})",
               file=sys.stderr, flush=True)
+        if allow_host:
+            print(f"Also answering requests a proxy on this Mac forwards for the host name {allow_host.lower()}.",
+                  file=sys.stderr, flush=True)
         httpd.serve_forever()
         turns.shutdown()
         httpd.server_close()
