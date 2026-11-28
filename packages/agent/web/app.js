@@ -53,6 +53,7 @@ if (typeof document !== 'undefined') (() => {
   // Refusals that mean this page's copy of a catalog is out of date.
   const CATALOG_REFUSALS = ['catalog_unavailable', 'model_not_in_catalog', 'effort_invalid'];
   const PREFS_KEY = 'agent-ui.new-chat';
+  const UNCONFIRMED_KEY = 'agent-ui.unconfirmed-settings';
   const BACKEND_LABELS = { 'claude-code-local': 'Claude Code', 'codex-local': 'Codex' };
   const ENDED = { failed: 'Failed', cancelled: 'Cancelled', interrupted: 'Interrupted' };
   const ID = /^[0-9a-f]{32}$/;
@@ -172,6 +173,25 @@ if (typeof document !== 'undefined') (() => {
     } catch {
       return {};
     }
+  }
+
+  // Settings saves not yet confirmed, as {conversation id: {model, effort}}, kept for this tab
+  // so that navigating or reloading cannot forget one. A pair is written before its request
+  // and removed only when the server confirms it or answers with a refusal.
+  function storedUnconfirmed() {
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(UNCONFIRMED_KEY) || '{}');
+      return saved && typeof saved === 'object' ? saved : {};
+    } catch {
+      return {};
+    }
+  }
+
+  function storeUnconfirmed(id, pair) {
+    const all = storedUnconfirmed();
+    if (pair) all[id] = pair;
+    else delete all[id];
+    try { sessionStorage.setItem(UNCONFIRMED_KEY, JSON.stringify(all)); } catch { /* storage unavailable */ }
   }
 
   function savePrefs(runtime, model, effort) {
@@ -693,33 +713,33 @@ if (typeof document !== 'undefined') (() => {
       }
       return;
     }
-    // A save that got no answer is settled only by a read begun after it: that read says
-    // what the server holds now, whichever way the save went. Until then the chat stays locked.
+    // A save that got no answer is confirmed only by a read, begun after it, that shows the
+    // attempted pair. A read showing anything else proves nothing, because the server may
+    // still commit the save later, so the chat stays locked and unresolved.
     const unknown = state.unknown.get(id);
-    const settled = unknown && epoch >= unknown.epoch ? unknown : null;
-    if (settled) {
+    const after = !!unknown && epoch >= unknown.epoch;
+    const landed = after && data.model === unknown.model && data.effort === unknown.effort;
+    if (landed) {
       state.unknown.delete(id);
       state.saving.delete(id);
+      storeUnconfirmed(id, null);
       mergeListItem(data);
     }
     if (token !== state.token) {
-      if (settled) {
+      if (landed) {
         renderList();
         updateComposer();
       }
       return;
     }
     const fresh = !state.conv || state.conv.id !== id || !state.base || state.base.id !== id;
-    if (!settled && state.conv && state.conv.id === id && (epoch !== state.settingsEpoch || state.saving.has(id))) {
+    if (!after && state.conv && state.conv.id === id && (epoch !== state.settingsEpoch || state.saving.has(id))) {
       // This read overlapped a settings save, so its model and effort may be on either side
       // of it. The values confirmed on this page stand until the save itself answers.
       data.model = state.conv.model;
       data.effort = state.conv.effort;
     }
-    if (settled) {
-      const landed = data.model === settled.model && data.effort === settled.effort;
-      state.saved = { id, state: landed ? 'saved' : 'failed', message: landed ? '' : settled.message };
-    }
+    if (after) state.saved = { id, state: landed ? 'saved' : 'unresolved', message: '' };
     state.conv = data;
     mergeListItem(data);
     if (fresh) ensureCatalog(data.runtime);
@@ -874,7 +894,7 @@ if (typeof document !== 'undefined') (() => {
   // During it the controls and Send are locked, so a conversation has one save at a time and
   // no turn can launch between a choice and its confirmation. A refused save puts the
   // confirmed values back and says so; choosing again is the retry. A save with no usable
-  // answer keeps the lock until a later read of the chat shows what the server holds.
+  // answer keeps the lock, across navigation and reloads, until a read shows the attempted pair.
   // Typing in the picker, opening a chat and refreshing a catalog never save anything.
 
   function syncSettings(conv) {
@@ -898,6 +918,8 @@ if (typeof document !== 'undefined') (() => {
     }
     state.saving.add(id);
     state.saved = { id, state: 'saving', message: '' };
+    // Recorded before the request, so a reload in the middle of it still knows what was attempted.
+    storeUnconfirmed(id, { model, effort });
     renderSettings();
     updateComposer();
     let meta = null;
@@ -909,9 +931,9 @@ if (typeof document !== 'undefined') (() => {
     }
     state.settingsEpoch += 1;
     // Only a refusal the server answered is certain to have changed nothing. No answer, a
-    // broken answer or a server fault leaves it unknown whether the change was committed,
-    // so the chat stays locked (still in `saving`) and shows neither pair as settled until
-    // a fresh read of it says what the server holds; `loadConversation` settles it.
+    // broken answer or a server fault leaves it unknown whether the change was, or will yet
+    // be, committed. The chat then stays locked (still in `saving`), in this tab and across
+    // reloads, until a read of it shows the attempted pair; `loadConversation` confirms it.
     const refused = failure instanceof ApiError
       && ((failure.status >= 400 && failure.status < 500) || failure.code === 'catalog_unavailable');
     if (failure && !refused) {
@@ -927,6 +949,7 @@ if (typeof document !== 'undefined') (() => {
       return;
     }
     state.saving.delete(id);
+    storeUnconfirmed(id, null);
     if (meta) mergeListItem(meta);
     if (viewing(id) && state.conv && state.conv.id === id) {
       if (meta) {
@@ -947,9 +970,12 @@ if (typeof document !== 'undefined') (() => {
 
   function renderSettings() {
     const conv = state.conv;
-    const edit = state.edit;
     const base = state.base;
-    if (!conv || !edit || !base || state.route.name !== 'conv') return;
+    if (!conv || !state.edit || !base || state.route.name !== 'conv') return;
+    // While a save is unconfirmed the locked controls keep showing the attempted pair,
+    // whatever a read has shown since; the status line says which is which.
+    const attempt = state.unknown.get(conv.id);
+    const edit = attempt ? { model: attempt.model, effort: attempt.effort, note: '' } : state.edit;
     const models = listedModels(conv.runtime);
     const model = findModel(conv.runtime, edit.model);
     const legacy = !!models && !model;
@@ -964,14 +990,18 @@ if (typeof document !== 'undefined') (() => {
     notes.settings.render({ runtime: conv.runtime, context: 'settings', legacyId: legacy ? edit.model : '', note: edit.note });
     const saved = state.saved.id === conv.id ? state.saved : { state: 'idle', message: '' };
     let phase = 'idle';
-    if (state.unknown.has(conv.id)) phase = saved.state === 'unresolved' ? 'unresolved' : 'checking';
+    if (attempt) phase = saved.state === 'unresolved' ? 'unresolved' : 'checking';
     else if (saving) phase = 'saving';
     else if (saved.state === 'saved' || saved.state === 'failed') phase = saved.state;
     let hint = '';
     if (phase === 'saving') hint = 'Saving…';
-    else if (phase === 'checking') hint = 'The save got no answer. Checking what the server holds…';
-    else if (phase === 'unresolved') hint = 'Could not confirm whether this change was saved. Model, effort and Send stay locked until this chat can be read again: reopen it or reload the page.';
-    else if (phase === 'failed') hint = `Not saved. ${saved.message} Still using ${base.model} · ${base.effort} effort. Choose again to retry.`;
+    else if (phase === 'checking') hint = `Checking whether the change to ${attempt.model} · ${attempt.effort} effort was saved…`;
+    else if (phase === 'unresolved') {
+      const differs = base.model !== attempt.model || base.effort !== attempt.effort;
+      hint = `Unconfirmed: the change to ${attempt.model} · ${attempt.effort} effort got no answer and may still be applied.`
+        + (differs ? ` The server last showed ${base.model} · ${base.effort} effort.` : '')
+        + ' Model, effort and Send stay locked until this chat shows the change. Reopening the chat or reloading checks again.';
+    } else if (phase === 'failed') hint = `Not saved. ${saved.message} Still using ${base.model} · ${base.effort} effort. Choose again to retry.`;
     else if (isRunning(conv)) hint = 'Model and effort are locked while a reply is running.';
     else if (phase === 'saved') hint = 'Saved. Your next message uses these settings.';
     ui.settings.dataset.saveState = phase;
@@ -1093,7 +1123,7 @@ if (typeof document !== 'undefined') (() => {
     ui.title.textContent = backendLabel(conv.runtime);
     ui.sub.textContent = `Started ${formatTime(conv.created_at)}`;
     ui.backend.textContent = backendLabel(conv.runtime);
-    if (resetSettings || !state.saving.has(conv.id)) syncSettings(conv);
+    if (resetSettings || !state.saving.has(conv.id) || state.unknown.has(conv.id)) syncSettings(conv);
     renderThread(conv, resetSettings || scroll);
     renderSettings();
     updateComposer();
@@ -1344,6 +1374,12 @@ if (typeof document !== 'undefined') (() => {
 
   async function start() {
     wire();
+    // Saves this tab never saw confirmed, including one cut off by a reload, stay locked.
+    for (const [id, pair] of Object.entries(storedUnconfirmed())) {
+      if (!ID.test(id) || !pair || typeof pair.model !== 'string' || typeof pair.effort !== 'string') continue;
+      state.unknown.set(id, { model: pair.model, effort: pair.effort, epoch: 0, message: '' });
+      state.saving.add(id);
+    }
     try {
       const body = await api('v1/runtimes');
       state.runtimes = (Array.isArray(body.runtimes) ? body.runtimes : []).map((runtime) => ({
