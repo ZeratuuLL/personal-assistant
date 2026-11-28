@@ -79,8 +79,8 @@ Create a chat by choosing its backend, model and effort. Open the model picker t
 browse, or type part of a name or ID to see the closest matches. Select a result
 to use its exact model ID; typing a search alone does not select an arbitrary
 model. Effort choices follow the selected model's supported levels.
-The catalog comes from the installed runtime. Use Refresh if its available models
-change or loading fails. A catalog failure blocks new model selections, but an
+The catalog comes from the installed runtime and loads automatically. If loading
+fails, use Retry. A catalog failure blocks new model selections, but an
 existing session can continue with its unchanged saved settings. A saved model
 outside the current catalog remains visible; choose a listed model before
 changing its effort.
