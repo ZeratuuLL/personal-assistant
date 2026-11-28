@@ -3,7 +3,8 @@
 //   node packages/agent/tests/e2e/ui.e2e.mjs [--manifest SEED_JSON] [--url URL] [--out DIR] [--repo DIR] [--headed]
 // Without --manifest it starts its own seed and stops it at the end; with it, it drives a seed that is
 // already running (its seed.json names the address, the folders and the control folder). The page is
-// driven only through the C7 data-testid hooks, and each step is judged against what the server saved
+// driven through its data-testid hooks; a model is only ever chosen by committing a model-option of the
+// picker, read back from the field's data-value. Each step is judged against what the server saved
 // (turns.jsonl, meta.json) and what the stub recorded (invocations.jsonl). Screenshots, two videos and
 // results.json go to .dev/agent-web-e2e/run-<time>/evidence/. Exit status 1 when any step failed.
 import assert from 'node:assert/strict';
@@ -58,7 +59,11 @@ const key = fixture => fixture.preview ? fixture.preview.slice(0, 24) : fixture.
 // The page.
 const chrome = process.env.PA_E2E_CHROME ?? process.env.FLIGHT_TEST_CHROME ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const browser = await chromium.launch({executablePath: fs.existsSync(chrome) ? chrome : chromium.executablePath(), headless: !arg('headed')});
-let page; const foreign = [], pageErrors = [], results = [];
+let page, touch = false; const foreign = [], pageErrors = [], results = [], posted = [];
+const stopAt = Date.now() + (Number(arg('max-seconds')) || 900) * 1000;  // later steps are not started after this
+const originalCatalog = fs.readFileSync(path.join(manifest.stub_dir, 'catalog-stub-two.json'), 'utf8');
+const catalog = runtime => manifest.catalogs[runtime].models, listedModel = (runtime, id) => catalog(runtime).find(one => one.id === id);
+const metaText = id => fs.readFileSync(path.join(manifest.storage, 'conversations', id, 'meta.json'), 'utf8');
 const T = hook => page.getByTestId(hook);
 const texts = () => T('message').allInnerTexts();
 const shows = text => async () => (await texts()).some(shown => shown.includes(text));
@@ -69,7 +74,12 @@ async function newPage(name, options) {
   const context = await browser.newContext({...options, recordVideo: {dir: path.join(out, `video-${name}`)}});
   page = await context.newPage();
   page.setDefaultTimeout(5000);
-  page.on('request', request => { if (!request.url().startsWith(base + '/')) foreign.push(request.url()); });
+  page.on('request', request => {
+    if (!request.url().startsWith(base + '/')) foreign.push(request.url());
+    if (request.method() === 'POST' && /\/v1\/conversations(\/[0-9a-f]+\/settings)?$/.test(request.url())) {
+      try { posted.push(request.postDataJSON()); } catch { posted.push({model: request.postData()}); }  // whatever was sent as a selection
+    }
+  });
   page.on('pageerror', error => pageErrors.push(String(error)));
   await page.goto(base + '/');
   return context;
@@ -79,15 +89,44 @@ async function openSession(id, pick) {
   const item = T('session-item').filter({hasText: pick});
   await until(async () => (await item.count()) === 1, `exactly one list item for "${pick}"`);
   await item.click();
-  await until(async () => (await T('settings-model').inputValue()) === meta(id).model, `the conversation "${pick}" to open`);
+  // Open means this conversation's own thread is on screen: seeded chats share models, so the committed
+  // model alone would also match the conversation that was open before.
+  const saved = await read(id), gone = new Set(saved.turns.filter(turn => turn.dismissed).map(turn => turn.turn));
+  const first = saved.messages.find(message => !gone.has(message.turn));
+  await until(async () => (await page.evaluate(() => location.hash)).endsWith(id) && (await committed('settings-model')) === meta(id).model &&
+    (first ? (await texts())[0]?.includes(first.text) : (await T('message').count()) === 0), `the conversation "${pick}" to open`);
 }
 async function send(text) { await T('composer').fill(text); await T('send').click(); }
+// A model is chosen only by committing one of the picker's options; nothing is typed in as a model.
+const press = locator => touch ? locator.tap() : locator.click();
+const option = id => page.locator(`[data-testid="model-option"][data-value="${id}"]`);
+const offered = () => T('model-option').evaluateAll(all => all.map(one => one.dataset.value));
+const committed = hook => T(hook).getAttribute('data-value');
+const efforts = hook => T(hook).locator('option').evaluateAll(all => all.map(one => one.value).filter(Boolean));
+const catalogIs = (status, reason) => until(async () => (await T('catalog-status').getAttribute('data-status')) === status &&
+  (!reason || (await T('catalog-status').getAttribute('data-reason')) === reason), `the catalog to be ${reason ?? status}`);
+async function pick(hook, id, effort) {
+  await press(T(hook));  // opens the whole catalog
+  if (touch) assert.ok((await option(id).boundingBox()).height >= 43.5, 'a model option is a 44 px touch target');
+  await press(option(id));
+  await until(async () => (await committed(hook)) === id, `${id} to be committed in ${hook}`);
+  if (effort) await T(hook === 'model-input' ? 'effort-select' : 'settings-effort').selectOption(effort);
+}
 async function changeSettings(id, model, effort) {
-  await T('settings-model').fill(model); await T('settings-effort').selectOption(effort); await T('settings-save').click();
+  await pick('settings-model', model, effort); await T('settings-save').click();
   await until(() => meta(id).model === model && meta(id).effort === effort, `settings ${model}/${effort} to be saved`);
 }
+// The stub-two catalog is read from a fixture file by the server's own catalog driver: rewrite it, then
+// refresh in the page. `change` gets the fixture ({pages: [[{name, title, resolves_to, efforts, default}]]}).
+const fixturePath = () => path.join(manifest.stub_dir, 'catalog-stub-two.json');
+async function recatalog(change, status, reason) {
+  const fixture = JSON.parse(originalCatalog);
+  fs.writeFileSync(fixturePath(), JSON.stringify(change(fixture) ?? fixture));
+  await T('catalog-refresh').click(); await catalogIs(status, reason);
+}
 // The open conversation against its saved read: messages in order, a reason per unfinished turn that
-// is not dismissed, nothing of a dismissed turn, and each launched turn labelled with its own settings.
+// is not dismissed, nothing of a dismissed turn, every launched turn carrying its own settings, and a
+// settings badge only on the first launched turn shown and on each one whose settings differ from the last.
 async function compare(id, pick) {
   await openSession(id, pick);
   const saved = await read(id), hidden = new Set(saved.turns.filter(turn => turn.dismissed).map(turn => turn.turn));
@@ -108,16 +147,22 @@ async function compare(id, pick) {
     for (const part of [message.status, reason]) assert.ok(notices[index].toLowerCase().includes(part.toLowerCase()),
       `${pick}: notice ${index + 1} ("${notices[index].split('\n')[0]}") lacks "${part}"`);
   });
-  const labels = await T('turn-settings').allInnerTexts(); at = 0;
-  for (const turn of saved.turns.filter(turn => turn.model && !hidden.has(turn.turn))) {
-    const found = labels.findIndex((label, index) => index >= at && label.includes(turn.model) && label.includes(turn.effort));
-    assert.ok(found >= 0, `${pick}: turn ${turn.turn} is not labelled ${turn.model}/${turn.effort}`);
-    at = found + 1;
-  }
+  const launched = saved.turns.filter(turn => turn.model && !hidden.has(turn.turn));
+  const expected = launched.map((turn, index) => ({turn: String(turn.turn), model: turn.model, effort: turn.effort,
+    badge: index === 0 || turn.model !== launched[index - 1].model || turn.effort !== launched[index - 1].effort}));
+  assert.deepEqual((await turnsShown()).filter(shown => shown.model), expected, `${pick}: per-turn settings and badges`);
+  const badges = await T('turn-settings').allInnerTexts(), changes = expected.filter(turn => turn.badge);
+  assert.equal(badges.length, changes.length, `${pick}: one badge per change of settings`);
+  changes.forEach((turn, index) => assert.ok(badges[index].includes(turn.model) && badges[index].includes(turn.effort),
+    `${pick}: badge ${index + 1} ("${badges[index]}") is not ${turn.model}/${turn.effort}`));
 }
+// Each exchange on screen: its turn, the settings it carries and whether it shows a settings badge.
+const turnsShown = () => page.locator('article.exchange').evaluateAll(all => all.map(one => ({
+  turn: one.dataset.turn, model: one.dataset.model ?? null, effort: one.dataset.effort ?? null,
+  badge: !!one.querySelector('[data-testid="turn-settings"]')})));
 async function check(name, step) {
   let result = {name, status: 'passed'};
-  try { await step(); } catch (error) {
+  try { if (Date.now() > stopAt) throw new Error('not run: the time allowed for this run was used up'); await step(); } catch (error) {
     result = {name, status: 'failed', detail: String(error.message ?? error)};
     await shot(`FAILED-${name.split(' ')[0].replace(/\W/g, '-')}`).catch(() => {});
   }
@@ -146,21 +191,24 @@ try {
 
   await check('T2 create a session; its message is saved and launched exactly once', async () => {
     const known = new Set((await listed()).map(item => item.id)), u = uid();
-    const text = `${u} hello from the browser. text:Hello_back_${u}. final`, efforts = manifest.runtimes.find(r => r.name === 'stub-two').efforts;
+    const text = `${u} hello from the browser. text:Hello_back_${u}. final`;
     const options = hook => T(hook).locator('option').evaluateAll(all => all.map(o => ({value: o.value, off: o.disabled})));
     await T('new-chat').click();
     for (const runtime of manifest.runtimes) assert.equal((await options('runtime-select')).find(o => o.value === runtime.name)?.off, !runtime.installed, `${runtime.name} offered, disabled only when not installed`);
-    await T('runtime-select').selectOption('stub-two');
-    await until(async () => (await options('effort-select')).map(o => o.value).filter(Boolean).join() === efforts.join(), `efforts ${efforts} offered for stub-two`);
-    await T('model-input').fill('model-browser'); await T('effort-select').selectOption('max'); await shot('04-new-chat');
+    await T('runtime-select').selectOption('stub-two'); await catalogIs('ok');
+    // The model is a committed catalog option (it used to be typed), and the efforts offered are that
+    // model's own (they used to be the runtime's whole list).
+    await pick('model-input', 'nova-large');
+    assert.deepEqual(await efforts('effort-select'), listedModel('stub-two', 'nova-large').efforts, 'the efforts of the chosen model');
+    await T('effort-select').selectOption('max'); await shot('04-new-chat');
     await send(text);
     await until(shows(`Hello back ${u}.`), 'the reply'); await idle();
     const added = (await listed()).filter(item => !known.has(item.id));
-    assert.deepEqual(added.map(item => [item.runtime, item.model, item.effort]), [['stub-two', 'model-browser', 'max']], 'one conversation with the chosen settings');
+    assert.deepEqual(added.map(item => [item.runtime, item.model, item.effort]), [['stub-two', 'nova-large', 'max']], 'one conversation with the chosen settings');
     fresh = {id: added[0].id, pick: text.slice(0, 24)};
     assert.equal(records(fresh.id).filter(record => record.type === 'user' && record.text === text).length, 1, 'one saved user record');
     const launched = invocations().filter(invocation => invocation.prompt === text);
-    assert.deepEqual(launched.map(invocation => invocation.argv), [['--model', 'model-browser', '--effort', 'max']], 'one launch with the exact text');
+    assert.deepEqual(launched.map(invocation => invocation.argv), [['--model', 'nova-large', '--effort', 'max']], 'one launch with the exact text');
     assert.equal((await texts()).filter(shown => shown.includes(text)).length, 1, 'the message is shown once');
     await shot('05-created');
   });
@@ -188,7 +236,73 @@ try {
     assert.equal(await page.evaluate(() => window.__pa_ran), undefined, 'the markup did not run'); await shot('07b-markup');
   });
 
-  for (const [name, model, effort, word] of [['alpha', 'model-alpha-2', 'high', 'cobalt'], ['legacy', 'model-legacy-2', 'low', 'quartz']]) {
+  await check('F4 the model picker: browse, ranked search of label, ID and resolved ID, keyboard, and typed text is never a model', async () => {
+    const before = (await listed()).length, ids = catalog('stub-one').map(one => one.id), u = uid(), input = T('model-input');
+    const search = async query => { await input.fill(query); return offered(); };
+    await T('new-chat').click(); await T('runtime-select').selectOption('stub-one'); await catalogIs('ok');
+    await T('model-browse').click();
+    assert.deepEqual(await offered(), ids, 'browsing lists the whole catalog in its order');
+    assert.equal(await input.getAttribute('aria-expanded'), 'true');
+    assert.equal(await option('ember').getAttribute('aria-disabled'), 'true', 'a model of unknown efforts is listed as not choosable');
+    await option('ember').click({force: true});
+    assert.equal(await committed('model-input'), '', 'pressing it commits nothing');
+    for (const [query, expected, why] of [
+      ['nova', ['nova', 'nova-large', 'nova-small'], 'an exact ID comes before the IDs it starts'],
+      ['Quill Fast', ['quill'], 'a label'], ['qf-3', ['quill'], 'a resolved ID'], ['large', ['nova-large'], 'part of a name'],
+      ['nvlg', ['nova-large'], 'letters in order'], ['at-1', ['atlas-1', 'atlas-10'], 'equal ranks keep catalog order'],
+      ['atlas', ids.filter(id => id.startsWith('atlas-')).slice(0, 8), 'the best eight of ten matches']]) {
+      assert.deepEqual(await search(query), expected, `"${query}": ${why}`);
+    }
+    assert.ok((await page.locator('[role="listbox"]:not([hidden])').innerText()).includes('2 more match'), 'the rest are counted, not listed');
+    await shot('F4-top-matches');
+    // A typed name that is no option cannot be committed, created or sent.
+    await T('composer').fill(`${u} must never be sent. say:no final`);
+    assert.deepEqual(await search('nova-medium'), [], 'an unlisted name matches nothing');
+    assert.ok(await T('send').isDisabled(), 'nothing can be sent without a committed model');
+    await input.press('Enter'); await sleep(300);
+    assert.deepEqual([await committed('model-input'), (await listed()).length], ['', before], 'Enter on typed text commits and creates nothing');
+    await input.press('Escape');
+    assert.equal(await input.inputValue(), '', 'Escape puts back the committed choice, here none');
+    // Arrow keys and Enter commit an option; Escape and leaving the field restore it afterwards.
+    await search('nova'); await input.press('ArrowDown');
+    const active = page.locator('[role="option"][aria-selected="true"]');
+    assert.deepEqual([await active.getAttribute('data-value'), await input.getAttribute('aria-activedescendant')], ['nova-large', await active.getAttribute('id')]);
+    await input.press('Enter');
+    assert.deepEqual([await committed('model-input'), await input.inputValue(), await input.getAttribute('aria-expanded')], ['nova-large', 'Nova Large', 'false']);
+    assert.deepEqual([await efforts('effort-select'), await T('effort-select').inputValue()], [listedModel('stub-one', 'nova-large').efforts, 'medium'], 'its efforts, starting at its default');
+    await search('zzz'); await input.press('Escape');
+    assert.deepEqual([await input.inputValue(), await committed('model-input')], ['Nova Large', 'nova-large'], 'Escape restores the committed model');
+    await search('qu'); await T('composer').click();
+    assert.deepEqual([await input.inputValue(), await committed('model-input')], ['Nova Large', 'nova-large'], 'leaving the field restores it too');
+    await send(`${u} picked by keyboard. text:Picked_${u}. final`); await until(shows(`Picked ${u}.`), 'the reply'); await idle();
+    const created = (await listed()).find(item => item.preview?.startsWith(u));
+    assert.deepEqual([created.runtime, created.model, created.effort], ['stub-one', 'nova-large', 'medium']);
+    assert.deepEqual(invocations().filter(one => one.prompt.startsWith(u)).map(one => one.argv), [['--model', 'nova-large', '--effort', 'medium']], 'one launch, with the committed ID');
+    const known = new Set(Object.values(manifest.catalogs).flatMap(one => one.models.map(entry => entry.id)));
+    assert.deepEqual(posted.filter(body => body && 'model' in body && !known.has(body.model)), [], 'every model the page posted is a catalog ID');
+    await shot('F4-created');
+  });
+
+  await check('F6 a saved model outside the catalog is marked, still sends as saved and is never rewritten', async () => {
+    const legacy = fx.legacy, before = metaText(legacy.id), u = uid();
+    await openSession(legacy.id, key(legacy)); await catalogIs('ok');
+    assert.equal(await T('model-legacy').getAttribute('data-value'), 'model-legacy', 'the saved model is marked as not listed');
+    assert.ok((await T('model-legacy').innerText()).includes('model-legacy'));
+    assert.deepEqual([await committed('settings-model'), await T('settings-effort').isDisabled(), await T('settings-save').isDisabled()],
+      ['model-legacy', true, true], 'its effort cannot be edited until a listed model is chosen');
+    await T('catalog-refresh').click(); await catalogIs('ok'); await shot('F6-legacy-marked');
+    await send(`${u} is the old session still here? recall final`);
+    await until(async () => (await texts()).at(-1)?.includes('quartz'), 'a reply from the saved session'); await idle();
+    assert.deepEqual(invocations().filter(one => one.prompt.startsWith(u)).map(one => one.argv),
+      [['--model', 'model-legacy', '--effort', 'high', '--resume', JSON.parse(before).native.session]], 'sent with the saved model and effort');
+    await page.reload(); await compare(legacy.id, key(legacy));
+    assert.equal(await T('model-legacy').getAttribute('data-value'), 'model-legacy');
+    assert.equal(metaText(legacy.id), before, 'opening, refreshing, sending and reloading rewrote nothing');
+    assert.equal(posted.filter(body => body?.model === 'model-legacy').length, 0, 'the saved model was never posted as a selection');
+  });
+
+  // Superseded: the new model used to be typed; it is now a listed model committed in the picker.
+  for (const [name, model, effort, word] of [['alpha', 'nova-large', 'high', 'cobalt'], ['legacy', 'nova-small', 'low', 'quartz']]) {
     await check(`T5/T6 ${name}: changed settings, same native session, earlier context and records kept`, async () => {
       const fixture = fx[name], before = meta(fixture.id), saved = log(fixture.id), launches = invocations().length, u = uid();
       await openSession(fixture.id, key(fixture)); await changeSettings(fixture.id, model, effort);
@@ -204,6 +318,14 @@ try {
     });
   }
 
+  await check('F7 a settings badge marks only the first turn and each change; every turn keeps its own settings', async () => {
+    await compare(fx.badges.id, key(fx.badges));  // seeded as A, A, B, B, A
+    assert.deepEqual(await turnsShown(), [['1', 'nova-small', 'low', true], ['2', 'nova-small', 'low', false], ['3', 'nova-large', 'high', true],
+      ['4', 'nova-large', 'high', false], ['5', 'nova-small', 'low', true]].map(([turn, model, effort, badge]) => ({turn, model, effort, badge})));
+    assert.deepEqual(await T('turn-settings').allInnerTexts(), ['nova-small · low effort', 'nova-large · high effort', 'nova-small · low effort']);
+    await shot('F7-badges');
+  });
+
   await check('T8 A stays running and refuses changes while B completes', async () => {
     const a = fx.beta, b = fx.terminal, u = uid(), v = uid(), before = meta(a.id);
     await openSession(a.id, key(a));
@@ -216,7 +338,7 @@ try {
     await openSession(a.id, key(a));
     await until(() => T('running').isVisible(), 'A shown as running');
     assert.ok(await T('settings-model').isDisabled() && await T('settings-effort').isDisabled(), 'settings controls disabled while A runs');
-    assert.equal((await api(`/v1/conversations/${a.id}/settings`, {model: 'model-mid-turn', effort: 'low'})).status, 409);
+    assert.equal((await api(`/v1/conversations/${a.id}/settings`, {model: 'nova-small', effort: 'low'})).status, 409);
     await T('composer').fill(`${u} duplicate. say:no final`).catch(() => {});  // a second send must not launch
     if (await T('send').isEnabled()) { await T('send').click().catch(() => {}); await sleep(500); }
     assert.equal(invocations().filter(invocation => invocation.prompt.startsWith(u)).length, 1, 'no second launch in A');
@@ -246,22 +368,60 @@ try {
     await page.reload(); await compare(fresh.id, fresh.pick);
     await send(`${n} again. text:Recovered_${n}. final`); await until(shows(`Recovered ${n}.`), 'the next message to complete');
   });
+  await check('F5 efforts follow the chosen model; a refresh adjusts a pending choice; an outage or empty list blocks new choices only', async () => {
+    try {
+      const before = metaText(fresh.id), session = JSON.parse(before).native.session, u = uid();  // stub-two, nova-large/max
+      await openSession(fresh.id, fresh.pick); await catalogIs('ok');
+      await pick('settings-model', 'nova-small');  // takes low and high, not max
+      assert.deepEqual([await efforts('settings-effort'), await T('settings-effort').inputValue()], [['low', 'high'], 'low']);
+      const note = await T('effort-adjusted').innerText();
+      assert.ok(note.includes('max') && note.includes('low'), `the adjustment is shown: ${note}`); await shot('F5-effort-adjusted');
+      await pick('settings-model', 'nova-large');  // low is one of its efforts: kept, and nothing to announce
+      assert.deepEqual([await T('settings-effort').inputValue(), await T('effort-adjusted').count()], ['low', 0], 'a supported effort is kept');
+      await T('settings-effort').selectOption('medium');
+      // The runtime now lists nova-large with low and high only: the pending choice moves, the saved one stays.
+      await recatalog(fixture => { Object.assign(fixture.pages[0][0], {efforts: ['low', 'high'], default: 'high'}); }, 'ok');
+      await until(async () => (await T('settings-effort').inputValue()) === 'high', 'the pending effort to move to the new default');
+      assert.ok((await T('effort-adjusted').innerText()).includes('medium'), 'the refresh adjustment is shown');
+      assert.equal(metaText(fresh.id), before, 'a refresh saved nothing'); await shot('F5-refresh-adjusted');
+      // The catalog cannot be read: no change can be saved, the reason is fixed, and the saved chat still sends.
+      await recatalog(fixture => ({...fixture, behavior: 'exit', stderr: 'fatal: token=sk-synthetic-e2e-41c7'}), 'unavailable', 'catalog_failed');
+      assert.ok(await T('settings-model').isDisabled() && await T('settings-save').isDisabled(), 'no change of settings without the list');
+      assert.ok(!(await page.locator('body').innerText()).includes('sk-synthetic'), 'nothing the runtime printed is shown'); await shot('F5-outage');
+      if (await T('settings-discard').isVisible()) await T('settings-discard').click();
+      await send(`${u} during the outage. text:Still_here_${u}. final`); await until(shows(`Still here ${u}.`), 'the reply during the outage'); await idle();
+      assert.deepEqual(invocations().filter(one => one.prompt.startsWith(u)).map(one => one.argv), [['--model', 'nova-large', '--effort', 'max', '--resume', session]]);
+      assert.equal(metaText(fresh.id), before, 'the saved settings are as they were');
+      const blocked = async why => assert.ok(await T('model-input').isDisabled() && await T('send').isDisabled(), why);
+      await T('new-chat').click(); await T('runtime-select').selectOption('stub-two'); await catalogIs('unavailable');
+      await T('composer').fill(`${u} no new chat. say:no final`); await blocked('no new chat while the list is unavailable');
+      await recatalog(() => ({pages: []}), 'ok');
+      assert.ok((await T('catalog-status').innerText()).includes('no models')); await blocked('no new chat when no model is listed'); await shot('F5-empty');
+      await recatalog(() => undefined, 'ok');  // back to the seeded catalog
+      await pick('model-input', 'quill');
+      assert.deepEqual([await efforts('effort-select'), await T('effort-select').inputValue()], [['high'], 'high']);
+      assert.equal(invocations().filter(one => one.prompt.startsWith(u)).length, 1, 'nothing else was launched');
+    } finally { fs.writeFileSync(fixturePath(), originalCatalog); }
+  });
   await fits('at 1280 px at the end');
   await desktop.close();
 
   const phone = await newPage('phone', {viewport: {width: 390, height: 844}, hasTouch: true, isMobile: true, deviceScaleFactor: 2});
+  touch = true;  // from here a model option is tapped, not clicked
   await check('T14 (emulated 390 px) browse, create, send and change settings by touch without sideways scrolling', async () => {
     await T('session-list').waitFor(); await fits('on the list'); await shot('13-phone-list');
     await openSession(fx.scroll.id, key(fx.scroll)); await fits('in a long conversation');
     const box = await T('composer').boundingBox();
     assert.ok(box && box.y >= 0 && box.y + box.height <= 844, 'composer stays on screen in a long conversation'); await shot('14-phone-conversation');
     await page.goto(base + '/'); await T('new-chat').tap();
-    await T('runtime-select').selectOption('stub-one'); await T('model-input').fill('model-phone'); await T('effort-select').selectOption('high');
+    await T('runtime-select').selectOption('stub-one'); await catalogIs('ok');
+    await pick('model-input', 'quill', 'high'); await fits('with a model chosen by touch');
     const u = uid(), text = `${u} from the phone. text:Phone_reply_${u}. final`;
     await T('composer').fill(text); await T('send').tap();
     await until(shows(`Phone reply ${u}.`), 'the reply'); await idle(); await fits('after sending');
     const created = (await listed()).find(item => item.preview?.startsWith(u));
-    await changeSettings(created.id, 'model-phone-2', 'low'); await fits('after changing settings');
+    assert.deepEqual([created.model, created.effort], ['quill', 'high']);
+    await changeSettings(created.id, 'nova-small', 'low'); await fits('after changing settings');
     assert.equal(invocations().filter(invocation => invocation.prompt === text).length, 1, 'one launch for the phone message');
     for (const hook of ['new-chat', 'send', 'composer', 'settings-model', 'settings-effort', 'settings-save', 'session-item']) {
       const size = await T(hook).first().boundingBox().catch(() => null);
