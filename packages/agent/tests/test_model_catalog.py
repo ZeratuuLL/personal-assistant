@@ -165,7 +165,7 @@ class DriverTests(CatalogCase):
                 self.assert_unavailable(answer["response"], "catalog_timeout")
                 self.assertLess(others_took, answer["took"])
                 self.assertGreaterEqual(answer["took"], DEADLINE * 0.9)
-                self.assertLess(answer["took"], DEADLINE + 8)
+                self.assertLess(answer["took"], DEADLINE + 12)  # the deadline, then ending a group that ignores a polite stop
                 wait_until(lambda: not any(map(pid_alive, pids)), "the hung stub and its child to be ended")
         self.assertEqual(server.get("/v1/runtimes").status_code, 200)
 

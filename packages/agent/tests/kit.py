@@ -41,7 +41,7 @@ REPO = Path(__file__).resolve().parents[3]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
-from packages.agent.runtimes.base import Final, Native, Text  # noqa: E402
+from packages.agent.runtimes.base import CatalogModel, Final, Native, Text  # noqa: E402
 
 WORK_ROOT = REPO / ".dev" / "agent-tests"
 STUB_SCRIPT = Path(__file__).with_name("stub_runtime.py")
@@ -142,18 +142,54 @@ class FixedStubRuntime(StubRuntime):
             self.efforts = tuple(efforts)
         self.models = [dict(entry) for entry in models] if models is not None else [
             model(id_, efforts=self.efforts, default_effort=self.efforts[0]) for id_ in KIT_MODEL_IDS]
+        self.catalog = _declared(self.models)  # the name the server's catalog driver looks for
+
+
+def _declared(entries) -> tuple[CatalogModel, ...]:
+    """Server-worded entries as the runtime protocol's catalog models."""
+    return tuple(CatalogModel(entry["id"], entry["label"], entry["resolved_id"],
+                              None if entry["efforts"] is None else tuple(entry["efforts"]), entry["default_effort"])
+                 for entry in entries)
+
+
+class _StubProbe:
+    """One exchange with ``stub_runtime.py --catalog`` for the server's catalog driver (``CatalogProbe``)."""
+
+    def __init__(self):
+        self.found, self.complete = [], False
+
+    def argv(self) -> list[str]:
+        return ProbedStubRuntime.catalog_argv()
+
+    def open(self) -> list[str]:
+        return [ProbedStubRuntime.catalog_request(None)]
+
+    def read(self, line: str) -> list[str]:
+        page, more = ProbedStubRuntime.catalog_page(line)  # a line that is no page raises: the catalog failed
+        self.found += page
+        self.complete = more is None
+        return [] if self.complete else [ProbedStubRuntime.catalog_request(more)]
+
+    def result(self):
+        return _declared(self.found) if self.complete else None  # never a catalog missing its later pages
+
+    def failure(self, exit_code, stderr: str) -> str:
+        return "runtime_not_logged_in" if "not logged in" in stderr else "catalog_failed"
 
 
 class ProbedStubRuntime(StubRuntime):
     """A stand-in whose catalog the server's own catalog driver reads from ``stub_runtime.py --catalog``.
 
     The stub's wire format is spelled out here once (``catalog_argv``, ``catalog_request``,
-    ``catalog_page``); the methods the server's runtime protocol names for a probe are thin wrappers
-    over these three.
+    ``catalog_page``); ``catalog_probe`` hands the driver a probe built on these three.
     """
     efforts = ("low", "medium", "high", "max")
 
-    def catalog_argv(self) -> list[str]:
+    def catalog_probe(self) -> _StubProbe:
+        return _StubProbe()
+
+    @staticmethod
+    def catalog_argv() -> list[str]:
         return ["--catalog"]
 
     @staticmethod
