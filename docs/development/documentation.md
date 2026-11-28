@@ -2,6 +2,15 @@
 
 Audience: contributors maintaining repository documentation and retained artifacts.
 
+## Documentation changes
+
+One agent owns the affected document set end to end: the agent talking to the
+user. Before writing, locate existing owners below and read related instructions.
+Update those owners, remove stale duplicates, and check the combined reading path.
+Other agents contribute findings or proposals through that owner rather than
+independently adding overlapping guidance. Keep role personas actionable; shared
+procedures belong in their designated guides and are read only when needed.
+
 ## Information ownership
 
 Each rule, public contract, durable decision, and current fact has one authoritative
@@ -73,20 +82,6 @@ Keep README to an introduction and three links; keep agent entry files brief.
 Describe each generic capability in about 20 plain-language words, then list
 supported providers. Update descriptions when behavior changes.
 
-**Good — Flight search**
-
-> Search and compare flight information across airline providers, including schedules,
-> fares, connections, and options matching your travel dates and preferences.
->
-> Supported airlines:
->
-> - Alaska Airlines
-> - Delta Air Lines
-> - United Airlines
-
-**Bad — Delta browser adapter**
-
-> Use the flight-search tool to launch Firefox, verify account bindings, parse
-> fare panels, apply local filters, and reuse cached results.
+Describe the user's outcome, not adapter internals or tool sequences.
 
 For capability implementation advice, see [skill-design practices](skill-design.md).
