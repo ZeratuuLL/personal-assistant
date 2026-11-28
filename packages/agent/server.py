@@ -4,6 +4,8 @@ Routes (JSON bodies; errors are ``{"error": {"code", "message"}}``):
 
 - ``GET /`` -> the browser UI, ``web/index.html``; ``GET /ui/<name>`` -> a file beside it
 - ``GET /v1/runtimes`` -> ``{"runtimes": [{name, efforts, installed}]}``
+- ``GET /v1/runtimes/{name}/models`` -> ``{runtime, status, reason, models}``
+- ``POST /v1/runtimes/{name}/models/refresh`` -> the same, asked of the runtime again
 - ``POST /v1/conversations`` ``{runtime, model, effort}`` -> 201 metadata
 - ``GET /v1/conversations`` -> ``{"conversations": [metadata plus preview]}``
 - ``GET /v1/conversations/{id}`` -> metadata plus ``next_actor``, ``messages`` and ``turns``
@@ -21,13 +23,35 @@ turn's ``status`` and, when the turn did not complete, the ``error_code`` and
 ``store.messages``). ``turns`` lists, per turn, the model and effort that turn was
 launched with (null when it never launched) and whether it was dismissed.
 
+A runtime's models are its catalog (see ``model_catalog``), read from the runtime
+only when asked for, never as part of ``GET /v1/runtimes``. ``status`` is ``ok``,
+``unavailable`` (``reason`` then says why: ``runtime_not_installed``,
+``runtime_not_logged_in``, ``catalog_timeout`` or ``catalog_failed``) or
+``unsupported`` for a runtime that lists no models; ``reason`` is null otherwise.
+Each model is ``{id, label, resolved_id, efforts, default_effort}``, with
+``efforts`` null when the runtime does not say which efforts the model takes. An
+unknown runtime name is 404 ``not_found``.
+
+A model and effort are selected when a conversation is created and when its
+settings change, and every selection is checked against the catalog
+(``_selection``): the model must be exactly a listed id and the effort one that
+model lists. Nothing in a request turns this off and no runtime-wide effort list
+stands in for a model's own. Refusals: 400 ``invalid_request`` for a blank model,
+503 ``catalog_unavailable`` when the catalog is not ``ok``, 400
+``model_not_in_catalog``, and 400 ``effort_invalid`` for an effort the model does
+not list or a model whose efforts are unknown. A refusal saves and launches
+nothing. The ``efforts`` in ``GET /v1/runtimes`` are every documented value and
+decide nothing.
+
 Settings change the model and effort the next turn launches with, in the same
 native runtime session; the runtime is fixed for the life of a conversation. Both
-values are required and checked as at creation. A refused change saves nothing:
-``runtime_fixed`` for a ``runtime`` field, ``invalid_request`` for a blank model,
-``effort_invalid``, and 409 ``turn_in_progress`` while a turn runs, so a running
-turn keeps what it was launched with. A turn request itself never carries settings
-(``config_immutable``).
+values are required and are a new selection even when they repeat the saved ones.
+A refused change saves nothing: ``runtime_fixed`` for a ``runtime`` field, the
+selection refusals above, and 409 ``turn_in_progress`` while a turn runs, so a
+running turn keeps what it was launched with. A turn request itself never carries
+settings (``config_immutable``) and is not a selection: a saved conversation goes
+on with its saved model and effort unchanged, whether or not the catalog still
+lists them, and nothing rewrites them.
 
 Dismiss marks a failed, cancelled or interrupted turn as hidden for the browser
 UI. Nothing is removed: the turn's records and its place in ``messages`` stay.
@@ -59,6 +83,7 @@ from urllib.parse import urlsplit
 from filelock import FileLock, Timeout
 
 from . import runtimes, store as storage
+from .model_catalog import Catalogs
 from .runner import Busy, Turns, recover
 
 HOST = "127.0.0.1"
@@ -98,13 +123,31 @@ def _hostname(url: str) -> str | None:
         return None
 
 
-def _model_and_effort(runtime, body: dict) -> tuple[str, str]:
-    """The model and effort a request gives, checked against the runtime's documented efforts."""
-    if body.get("effort") not in runtime.efforts:
-        raise _Reply(400, "effort_invalid", f"Effort must be one of: {', '.join(runtime.efforts)}.")
-    if not isinstance(body.get("model"), str) or not body["model"].strip():
+def _selection(catalogs: Catalogs, runtime, body: dict) -> tuple[str, str]:
+    """The model and effort a request newly selects, checked against the runtime's catalog.
+
+    Every create and every settings change passes through here and nothing in a
+    request can skip it. The model must be exactly an id the catalog lists and the
+    effort one that model lists; a catalog that cannot be read, or a model whose
+    efforts are unknown, refuses the selection rather than being guessed around.
+    """
+    model, effort = body.get("model"), body.get("effort")
+    if not isinstance(model, str) or not model.strip():
         raise _Reply(400, "invalid_request", "A model name is required.")
-    return body["model"], body["effort"]
+    catalog = catalogs.get(runtime.name)
+    if catalog is None or catalog["status"] != "ok":
+        why = (catalog or {}).get("reason") or "this runtime lists no models"
+        raise _Reply(503, "catalog_unavailable",
+                     f"The runtime's model catalog is not available ({why}), so no model can be selected.")
+    listed = next((entry for entry in catalog["models"] if entry["id"] == model), None)
+    if listed is None:
+        raise _Reply(400, "model_not_in_catalog", "The model is not in the runtime's catalog.")
+    efforts = listed["efforts"]
+    if efforts is None:
+        raise _Reply(400, "effort_invalid", "The runtime does not say which efforts this model takes.")
+    if not isinstance(effort, str) or effort not in efforts:
+        raise _Reply(400, "effort_invalid", f"Effort for this model must be one of: {', '.join(efforts) or '(none)'}.")
+    return model, effort
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -177,6 +220,12 @@ class Handler(BaseHTTPRequestHandler):
                 {"name": runtime.name, "efforts": list(runtime.efforts),
                  "installed": shutil.which(runtime.executable) is not None}
                 for runtime in runtimes.available()]})
+        if parts[:2] == ["v1", "runtimes"] and parts[3:4] == ["models"] and (
+                (method, parts[4:]) in (("GET", []), ("POST", ["refresh"]))):
+            catalog = self.server.catalogs.get(parts[2], refresh=method == "POST")
+            if catalog is None:
+                raise _Reply(404, "not_found", "No such runtime.")
+            return self._json(200, catalog)
         if (method, parts) == ("GET", ["v1", "conversations"]):
             return self._json(200, {"conversations": [
                 {**_public(meta), "preview": store.preview(meta["id"])} for meta in store.all()]})
@@ -208,7 +257,7 @@ class Handler(BaseHTTPRequestHandler):
         runtime = runtimes.get(body.get("runtime")) if isinstance(body.get("runtime"), str) else None
         if runtime is None:
             raise _Reply(400, "runtime_unknown", "Unknown runtime; see GET /v1/runtimes.")
-        model, effort = _model_and_effort(runtime, body)
+        model, effort = _selection(self.server.catalogs, runtime, body)
         self._json(201, _public(self.server.store.create(runtime.name, model, effort)))
 
     def _static(self, name: str) -> None:
@@ -229,7 +278,7 @@ class Handler(BaseHTTPRequestHandler):
         runtime = runtimes.get(meta["runtime"])
         if runtime is None:
             raise _Reply(400, "runtime_unknown", "This server no longer offers the conversation's runtime.")
-        model, effort = _model_and_effort(runtime, body)
+        model, effort = _selection(self.server.catalogs, runtime, body)
         store, conversation_id = self.server.store, meta["id"]
         try:
             saved = self.server.turns.when_idle(
@@ -276,8 +325,11 @@ class Handler(BaseHTTPRequestHandler):
 class Server(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, port: int, store: storage.Store, turns: Turns, allow_host: str | None = None):
+    def __init__(self, port: int, store: storage.Store, turns: Turns, allow_host: str | None = None,
+                 catalogs: Catalogs | None = None):
         self.store, self.turns = store, turns
+        # Probed runtimes start where their turns run, so both see the same configuration.
+        self.catalogs = catalogs or Catalogs(turns.lookup, turns.cwd)
         # Host names this server answers for, on any port; the listener itself stays on loopback.
         self.hostnames = ALLOWED_HOSTNAMES + ((allow_host.lower(),) if allow_host else ())
         super().__init__((HOST, port), Handler)
@@ -308,6 +360,7 @@ def serve(port: int = DEFAULT_PORT, allow_host: str | None = None) -> int:
                   file=sys.stderr, flush=True)
         httpd.serve_forever()
         turns.shutdown()
+        httpd.catalogs.shutdown()
         httpd.server_close()
         return 0
     finally:
