@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Browser run of the agent web UI on the seeded stub app (../e2e_seed.py); no real runtime is involved.
-//   node packages/agent/tests/e2e/ui.e2e.mjs [--manifest SEED_JSON] [--url URL] [--out DIR] [--headed]
+//   node packages/agent/tests/e2e/ui.e2e.mjs [--manifest SEED_JSON] [--url URL] [--out DIR] [--repo DIR] [--headed]
 // Without --manifest it starts its own seed and stops it at the end; with it, it drives a seed that is
 // already running (its seed.json names the address, the folders and the control folder). The page is
 // driven only through the C7 data-testid hooks, and each step is judged against what the server saved
@@ -13,8 +13,9 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {chromium} from 'playwright-core';
 
-const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..');
 const arg = name => { const at = process.argv.indexOf(`--${name}`); return at < 0 ? undefined : process.argv[at + 1] ?? true; };
+// The checkout whose app is seeded and whose .dev/ takes the evidence: this file's own, or --repo DIR.
+const REPO = path.resolve(arg('repo') ?? path.join(path.dirname(fileURLToPath(import.meta.url)), '../../../..'));
 const run = path.join(REPO, '.dev/agent-web-e2e', `run-${new Date().toISOString().replace(/[:.]/g, '-')}`);
 const out = path.resolve(arg('out') ?? path.join(run, 'evidence'));
 fs.mkdirSync(out, {recursive: true});
@@ -101,8 +102,12 @@ async function compare(id, pick) {
   }
   const open = saved.messages.filter(message => unfinished(message) && !hidden.has(message.turn)), notices = await T('notice').allInnerTexts();
   assert.equal(notices.length, open.length, `${pick}: one notice per unfinished turn`);
-  open.forEach((message, index) => assert.ok(notices[index].toLowerCase().includes((message.reason ?? message.status).toLowerCase()),
-    `${pick}: notice ${index + 1} lacks "${message.reason ?? message.status}"`));
+  // A notice names the saved outcome, and the saved reason unless that only repeats it ("turn interrupted").
+  open.forEach((message, index) => {
+    const reason = message.reason && message.reason.toLowerCase() !== `turn ${message.status}` ? message.reason : '';
+    for (const part of [message.status, reason]) assert.ok(notices[index].toLowerCase().includes(part.toLowerCase()),
+      `${pick}: notice ${index + 1} ("${notices[index].split('\n')[0]}") lacks "${part}"`);
+  });
   const labels = await T('turn-settings').allInnerTexts(); at = 0;
   for (const turn of saved.turns.filter(turn => turn.model && !hidden.has(turn.turn))) {
     const found = labels.findIndex((label, index) => index >= at && label.includes(turn.model) && label.includes(turn.effort));
@@ -172,6 +177,17 @@ try {
     assert.equal(records(fresh.id).at(-1).reply, `First part ${u} then the rest ${u}.`, 'saved reply'); await shot('07-streaming-done');
   });
 
+  await check('T10 markup in a message and in its reply is shown as text and never runs', async () => {
+    await openSession(fresh.id, fresh.pick);
+    const text = `${uid()} <img src=x onerror="window.__pa_ran=1"> <script>window.__pa_ran=2</script> <b>bold</b> echo final`;
+    await send(text);  // the stub's echo step replies with the whole prompt
+    await until(async () => (await texts()).filter(shown => shown.includes(text)).length === 2, 'the message and its reply shown literally'); await idle();
+    await page.reload(); await compare(fresh.id, fresh.pick); await sleep(300);
+    assert.equal((await texts()).filter(shown => shown.includes(text)).length, 2, 'both still literal after a reload');
+    assert.equal(await T('message').locator('img, script, b').count(), 0, 'no element was made from the markup');
+    assert.equal(await page.evaluate(() => window.__pa_ran), undefined, 'the markup did not run'); await shot('07b-markup');
+  });
+
   for (const [name, model, effort, word] of [['alpha', 'model-alpha-2', 'high', 'cobalt'], ['legacy', 'model-legacy-2', 'low', 'quartz']]) {
     await check(`T5/T6 ${name}: changed settings, same native session, earlier context and records kept`, async () => {
       const fixture = fx[name], before = meta(fixture.id), saved = log(fixture.id), launches = invocations().length, u = uid();
@@ -191,7 +207,8 @@ try {
   await check('T8 A stays running and refuses changes while B completes', async () => {
     const a = fx.beta, b = fx.terminal, u = uid(), v = uid(), before = meta(a.id);
     await openSession(a.id, key(a));
-    await send(`${u} hold A. text:A_first_${u} hold:${u} text:_A_rest_${u}. final`); await held(u);
+    // Plain words in a prompt must not be stub steps: a bare "hold" would park the stub under an empty name.
+    await send(`${u} keep A waiting. text:A_first_${u} hold:${u} text:_A_rest_${u}. final`); await held(u);
     await openSession(b.id, key(b));
     await send(`${v} B while A runs. text:B_done_${v}. final`);
     await until(shows(`B done ${v}.`), "B's reply"); await shot('09-b-done-a-running');
@@ -200,7 +217,8 @@ try {
     await until(() => T('running').isVisible(), 'A shown as running');
     assert.ok(await T('settings-model').isDisabled() && await T('settings-effort').isDisabled(), 'settings controls disabled while A runs');
     assert.equal((await api(`/v1/conversations/${a.id}/settings`, {model: 'model-mid-turn', effort: 'low'})).status, 409);
-    if (await T('send').isEnabled()) { await send(`${u} duplicate. say:no final`).catch(() => {}); await sleep(500); }
+    await T('composer').fill(`${u} duplicate. say:no final`).catch(() => {});  // a second send must not launch
+    if (await T('send').isEnabled()) { await T('send').click().catch(() => {}); await sleep(500); }
     assert.equal(invocations().filter(invocation => invocation.prompt.startsWith(u)).length, 1, 'no second launch in A');
     assert.deepEqual([meta(a.id).model, meta(a.id).effort, records(a.id).at(-1).model], [before.model, before.effort, before.model]);
     await shot('10-a-still-running'); release(u);
@@ -264,6 +282,6 @@ try {
   }
 }
 const failed = results.filter(result => result.status === 'failed');
-console.log(`\n${results.length - failed.length} passed, ${failed.length} failed. Not covered here: T7/T10/T11 (API tests), T12 restart-interrupt, T13, T15, real phone.`);
+console.log(`\n${results.length - failed.length} passed, ${failed.length} failed. Not covered here: T7/T11 and T10 Host/Origin (API tests), T12 restart-interrupt, T13, T15, real phone.`);
 console.log(`Evidence (screenshots, video-desktop/, video-phone/, results.json): ${out}\nSaved records: ${manifest.storage}\nStub records: ${manifest.stub_dir}`);
 process.exit(failed.length ? 1 : 0);
