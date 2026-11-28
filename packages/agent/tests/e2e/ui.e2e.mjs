@@ -109,8 +109,15 @@ const option = id => page.locator(`[data-testid="model-option"][data-value="${id
 const offered = () => T('model-option').evaluateAll(all => all.map(one => one.dataset.value));
 const committed = hook => T(hook).getAttribute('data-value');
 const efforts = hook => T(hook).locator('option').evaluateAll(all => all.map(one => one.value).filter(Boolean));
-const catalogIs = (status, reason) => until(async () => (await T('catalog-status').getAttribute('data-status')) === status &&
-  (!reason || (await T('catalog-status').getAttribute('data-reason')) === reason), `the catalog to be ${reason ?? status}`);
+// A loaded list may show no status line at all; then a usable model field is what says it loaded.
+const catalogIs = (status, reason) => until(async () => {
+  if (status === 'ok' && !(await T('catalog-status').count())) {
+    const field = (await T('settings-model').isVisible()) ? T('settings-model') : T('model-input');
+    return (await field.isVisible()) && (await field.isEnabled());
+  }
+  return (await T('catalog-status').getAttribute('data-status')) === status &&
+    (!reason || (await T('catalog-status').getAttribute('data-reason')) === reason);
+}, `the catalog to be ${reason ?? status}`);
 async function pick(hook, id, effort) {
   await press(T(hook));  // opens the whole catalog
   if (touch) assert.ok((await option(id).boundingBox()).height >= 43.5, 'a model option is a 44 px touch target');
@@ -157,14 +164,20 @@ async function tryToSend() {
   await T('send').click({force: true, timeout: 1000}).catch(() => {});
   await T('composer').press('Enter', {timeout: 1000}).catch(() => {});
 }
-// The stub-two catalog is read from a fixture file by the server's own catalog driver: rewrite it, then
-// refresh in the page. `change` gets the fixture ({pages: [[{name, title, resolves_to, efforts, default}]]}).
+// The stub-two catalog is read from a fixture file by the server's own catalog driver. A page whose list
+// loaded has no refresh control (superseded: these steps used to press one), so a changed catalog is
+// brought in as deliberate test setup: rewrite the fixture, have the server's own refresh route read it,
+// then open the page afresh, which loads the list by itself. `change` gets the fixture
+// ({pages: [[{name, title, resolves_to, efforts, default}]]}); the result is the catalog's new status.
 const fixturePath = () => path.join(manifest.stub_dir, 'catalog-stub-two.json');
-async function recatalog(change, status, reason) {
-  const fixture = JSON.parse(originalCatalog);
-  fs.writeFileSync(fixturePath(), JSON.stringify(change(fixture) ?? fixture));
-  await T('catalog-refresh').click(); await catalogIs(status, reason);
+const setCatalog = change => { const fixture = JSON.parse(originalCatalog); fs.writeFileSync(fixturePath(), JSON.stringify(change(fixture) ?? fixture)); };
+async function recatalog(change) {
+  setCatalog(change);
+  return (await api('/v1/runtimes/stub-two/models/refresh', {})).json.status;
 }
+// The one catalog control is Retry (catalog-refresh), and only while the list has failed to load.
+const retryShown = async () => (await T('catalog-refresh').count()) > 0 && await T('catalog-refresh').first().isVisible();
+const noRetry = async where => assert.equal(await retryShown(), false, `a refresh or retry control is shown ${where}, although the list loaded`);
 // The open conversation against its saved read: messages in order, a reason per unfinished turn that
 // is not dismissed, nothing of a dismissed turn, every launched turn carrying its own settings, and a
 // settings badge only on the first launched turn shown and on each one whose settings differ from the last.
@@ -237,6 +250,7 @@ try {
     await T('new-chat').click();
     for (const runtime of manifest.runtimes) assert.equal((await options('runtime-select')).find(o => o.value === runtime.name)?.off, !runtime.installed, `${runtime.name} offered, disabled only when not installed`);
     await T('runtime-select').selectOption('stub-two'); await catalogIs('ok');
+    await noRetry('in a new chat');  // the list loaded by itself on choosing the backend
     // The model is a committed catalog option (it used to be typed), and the efforts offered are that
     // model's own (they used to be the runtime's whole list).
     await pick('model-input', 'nova-large');
@@ -331,7 +345,12 @@ try {
     assert.ok((await T('model-legacy').innerText()).includes('model-legacy'));
     assert.deepEqual([await committed('settings-model'), await T('settings-effort').isDisabled()],
       ['model-legacy', true], 'its effort cannot be edited until a listed model is chosen');
-    await T('catalog-refresh').click(); await catalogIs('ok'); await shot('F6-legacy-marked');
+    // Superseded: a Refresh button used to be pressed here. The list loads by itself and offers no such
+    // control; the catalog is read again through the server's refresh route and a normal reload instead.
+    await noRetry('in a saved chat');
+    await api('/v1/runtimes/stub-one/models/refresh', {}); await page.reload(); await openSession(legacy.id, key(legacy)); await catalogIs('ok');
+    assert.equal(await T('model-legacy').getAttribute('data-value'), 'model-legacy', 'still marked after the catalog is read again');
+    await shot('F6-legacy-marked');
     await send(`${u} is the old session still here? recall final`);
     await until(async () => (await texts()).at(-1)?.includes('quartz'), 'a reply from the saved session'); await idle();
     assert.deepEqual(invocations().filter(one => one.prompt.startsWith(u)).map(one => one.argv),
@@ -415,6 +434,7 @@ try {
   await check('A1 a chosen model or effort is saved at once, with no Save step, before any message and across a reload', async () => {
     const id = fx.empty.id, launches = invocations().length;
     await openSession(id, 'empty'); await catalogIs('ok');
+    await noRetry('in a saved chat');  // the list loaded by itself on opening the chat
     assert.deepEqual([await T('settings-save').count(), await T('settings-discard').count()], [0, 0], 'there is no Save or Discard control');
     await pick('settings-model', 'nova-large'); await savedAs(id, 'nova-large', 'high');  // high is one of its efforts: kept
     await T('settings-effort').selectOption('max'); await savedAs(id, 'nova-large', 'max');
@@ -569,16 +589,20 @@ try {
       assert.equal(await T('effort-adjusted').count(), 0, 'a supported effort is kept without a note');
       await T('settings-effort').selectOption('medium'); await savedAs(id, 'nova-large', 'medium');
       assert.deepEqual(savesOf(id).slice(-3), ['nova-small/low', 'nova-large/low', 'nova-large/medium'], 'each choice was saved once, as chosen');
-      // The runtime now lists nova-large with low and high only. Refreshing is not a choice: nothing is saved.
+      // The runtime now lists nova-large with low and high only. Reading the catalog again is not a choice:
+      // nothing is saved. (Superseded: the changed catalog used to arrive by pressing Refresh in the page.)
       const kept = metaText(id), count = saves.length;
-      await recatalog(fixture => { Object.assign(fixture.pages[0][0], {efforts: ['low', 'high'], default: 'high'}); }, 'ok');
-      await sleep(500);
-      assert.deepEqual([metaText(id), saves.length], [kept, count], 'a refresh saved nothing'); await shot('F5-after-refresh');
+      await noRetry('in a saved chat');
+      assert.equal(await recatalog(fixture => { Object.assign(fixture.pages[0][0], {efforts: ['low', 'high'], default: 'high'}); }), 'ok');
+      await page.reload(); await openSession(id, fresh.pick); await catalogIs('ok'); await sleep(500);
+      assert.deepEqual([metaText(id), saves.length], [kept, count], 'reading the changed catalog saved nothing'); await shot('F5-changed-catalog');
       await T('settings-effort').selectOption('high'); await savedAs(id, 'nova-large', 'high');  // an effort it still takes
-      // The catalog cannot be read: no choice can be made, the reason is fixed, and the saved chat still sends.
+      // The catalog cannot be read: no choice can be made, the reason is fixed, Retry appears, and the saved chat still sends.
       const before = metaText(id);
-      await recatalog(fixture => ({...fixture, behavior: 'exit', stderr: 'fatal: token=sk-synthetic-e2e-41c7'}), 'unavailable', 'catalog_failed');
+      assert.equal(await recatalog(fixture => ({...fixture, behavior: 'exit', stderr: 'fatal: token=sk-synthetic-e2e-41c7'})), 'unavailable');
+      await page.reload(); await openSession(id, fresh.pick); await catalogIs('unavailable', 'catalog_failed');
       assert.ok(await T('settings-model').isDisabled() && await T('settings-effort').isDisabled(), 'no change of settings without the list');
+      assert.ok(await retryShown(), 'Retry is offered, because the list failed to load');
       assert.ok(!(await page.locator('body').innerText()).includes('sk-synthetic'), 'nothing the runtime printed is shown'); await shot('F5-outage');
       await send(`${u} during the outage. text:Still_here_${u}. final`); await until(shows(`Still here ${u}.`), 'the reply during the outage'); await idle();
       assert.deepEqual(invocations().filter(one => one.prompt.startsWith(u)).map(one => one.argv), [['--model', 'nova-large', '--effort', 'high', '--resume', session]]);
@@ -586,11 +610,20 @@ try {
       const blocked = async why => assert.ok(await T('model-input').isDisabled() && await T('send').isDisabled(), why);
       await T('new-chat').click(); await T('runtime-select').selectOption('stub-two'); await catalogIs('unavailable');
       await T('composer').fill(`${u} no new chat. say:no final`); await blocked('no new chat while the list is unavailable');
-      await recatalog(() => ({pages: []}), 'ok');
-      assert.ok((await T('catalog-status').innerText()).includes('no models')); await blocked('no new chat when no model is listed'); await shot('F5-empty');
-      await recatalog(() => undefined, 'ok');  // back to the seeded catalog
+      assert.ok(await retryShown(), 'Retry is offered in a new chat too'); await shot('F5-outage-new-chat');
+      // The runtime answers again: Retry reads the list, the control goes, and a model can be chosen.
+      setCatalog(() => undefined);
+      await T('catalog-refresh').click(); await catalogIs('ok');
+      await until(async () => !(await retryShown()), 'Retry to go once the list has loaded');
       await pick('model-input', 'quill');
-      assert.deepEqual([await efforts('effort-select'), await T('effort-select').inputValue()], [['high'], 'high']);
+      assert.deepEqual([await efforts('effort-select'), await T('effort-select').inputValue()], [['high'], 'high']); await shot('F5-recovered-by-retry');
+      // An empty list did load: nothing can be chosen, and there is nothing to retry.
+      assert.equal(await recatalog(() => ({pages: []})), 'ok');
+      await page.reload(); await T('new-chat').click(); await T('runtime-select').selectOption('stub-two'); await catalogIs('ok');
+      await T('composer').fill(`${u} no new chat. say:no final`);
+      assert.ok((await T('catalog-status').innerText()).includes('no models')); await blocked('no new chat when no model is listed');
+      await noRetry('for an empty list'); await shot('F5-empty');
+      assert.equal(await recatalog(() => undefined), 'ok');  // back to the seeded catalog
       assert.equal(invocations().filter(one => one.prompt.startsWith(u)).length, 1, 'nothing else was launched');
     } finally { fs.writeFileSync(fixturePath(), originalCatalog); }
   });
@@ -606,6 +639,7 @@ try {
     assert.ok(box && box.y >= 0 && box.y + box.height <= 844, 'composer stays on screen in a long conversation'); await shot('14-phone-conversation');
     await page.goto(base + '/'); await T('new-chat').tap();
     await T('runtime-select').selectOption('stub-one'); await catalogIs('ok');
+    await noRetry('in a new chat on the phone');
     await pick('model-input', 'quill', 'high'); await fits('with a model chosen by touch');
     const u = uid(), text = `${u} from the phone. text:Phone_reply_${u}. final`;
     await T('composer').fill(text); await T('send').tap();
@@ -614,6 +648,7 @@ try {
     assert.deepEqual([created.model, created.effort], ['quill', 'high']);
     // Tapping a model and choosing an effort is the whole change: no Save to tap (superseded), and it is saved.
     await changeSettings(created.id, 'nova-small', 'low'); await fits('after changing settings');
+    await noRetry('in a saved chat on the phone');
     assert.deepEqual([savesOf(created.id).at(-1), await T('settings-save').count()], ['nova-small/low', 0], 'saved by the choice alone');
     assert.equal(invocations().filter(invocation => invocation.prompt === text).length, 1, 'one launch for the phone message');
     for (const hook of ['new-chat', 'send', 'composer', 'settings-model', 'settings-effort', 'session-item']) {
