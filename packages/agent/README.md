@@ -75,11 +75,22 @@ Leave shell A running.
 Open <http://127.0.0.1:8377/> on your Mac. The server serves the UI directly;
 there is no separate frontend process to start.
 
-Create a chat by choosing its backend, entering a model name and selecting effort.
+Create a chat by choosing its backend, model and effort. Open the model picker to
+browse, or type part of a name or ID to see the closest matches. Select a result
+to use its exact model ID; typing a search alone does not select an arbitrary
+model. Effort choices follow the selected model's supported levels.
+The catalog comes from the installed runtime. Use Refresh if its available models
+change or loading fails. A catalog failure blocks new model selections, but an
+existing session can continue with its unchanged saved settings. A saved model
+outside the current catalog remains visible; choose a listed model before
+changing its effort.
 Send a message to see the reply as it arrives. Use the session list to open saved
 history or continue a conversation. A session's backend stays fixed. Between
 turns, change its model and effort in the session controls; those choices apply
 to the next turn, while earlier turns retain their original settings.
+The conversation shows a settings label on its first turn and when model or
+effort changes, rather than repeating it on consecutive turns with the same
+settings. Every turn's original settings are still saved.
 
 Use Save to apply settings before a turn; Send also saves changed settings before
 launching. Settings cannot change while that session has a running turn. Stop
@@ -121,14 +132,13 @@ Substitute a model your own CLI supports if these names are not available to you
 
 - **Runtime:** `codex-local` or `claude-code-local`. The chat lists them and marks
   one `(not installed)` if its command is not on the server's `PATH`.
-- **Model:** a model name your installed CLI accepts. It is passed to the CLI
-  unchanged, so use a name you already use there. A name the CLI refuses ends the turn with
-  `[turn 1: model or effort rejected]`.
-- **Effort:** Codex takes `none`, `minimal`, `low`, `medium`, `high`, `xhigh`,
-  `max` or `ultra`; Claude Code takes `low`, `medium`, `high`, `xhigh` or `max`.
-  Anything else is refused when the chat is created. Whether the chosen model
-  takes a listed value is up to the runtime; Codex reports one it does not take
-  on the first turn as `model or effort rejected`.
+- **Model:** choose one the installed runtime reports. The server checks new
+  selections against that catalog and passes the selected ID to the CLI. Provider
+  availability can still change; a later runtime refusal is reported as
+  `model or effort rejected`.
+- **Effort:** use a level supported by the selected model. The browser offers
+  that model's levels, and the server checks the pair before accepting a new chat
+  or settings change.
 
 The runtime is fixed for that chat. You can change model and effort between turns
 in the browser UI. A terminal continuation uses the session's current settings;
