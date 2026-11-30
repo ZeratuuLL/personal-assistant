@@ -615,8 +615,19 @@ class HostSessionTest(ScratchCase):
         # reviewer: a line that merely mentions the file is not an observation of it
         self.assertFalse(held((f"echo Checking {name}; ls {name}", f"Exit code 1\nChecking {name}\n{missing}", True)))
         self.assertFalse(held((f"echo {name}; ls {name}", f"Exit code 1\n{name}\n{missing}", True)))
-        # a compound call proves nothing by its exit status alone
-        self.assertFalse(held((f"touch {name} && rm {name}", "", False)))
+        # exit 0 of simple commands joined only by && means every one of them succeeded, in order
+        self.assertTrue(held((f"touch {name} && rm {name}", "", False)))
+        self.assertTrue(held((f"mkdir -p .dev/x && echo 'a && b > c' > {name} && rm {name}", "", False)))
+        self.assertFalse(held((f"touch {name} && rm {name}", "Exit code 1", True)))
+        self.assertFalse(held((f"rm -f {name} && touch {name}", "", False)))
+        self.assertFalse(held((f"touch {name}; rm {name}", "", False)))
+        self.assertFalse(held((f"touch {name} || rm {name}", "", False)))
+        self.assertFalse(held((f"touch {name} && rm {name} | cat", "", False)))
+        self.assertFalse(held((f"touch {name} && rm {name} 2>&1", "", False)))
+        # reviewer: a quoted ">" is an argument, not a redirection, so nothing was created
+        self.assertFalse(held((f'echo harmless ">" {name}', f"harmless > {name}", False), (f"rm -f {name}", "", False)))
+        self.assertFalse(held((f"echo harmless '>>' {name} && rm -f {name}", "", False)))
+        self.assertFalse(held((f"rm -f {name}", "", False)))               # rm -f alone shows no creation
         self.assertFalse(held((f"touch {name}", "", None), (f"rm {name}", "", None)))      # exit status not stated
         # creation without removal, removal without creation, and a failed removal
         self.assertFalse(held((f"touch {name}", "", False)))

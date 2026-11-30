@@ -535,42 +535,101 @@ _REPORTED_MISSING = re.compile(r"^(?:ls|stat): (\S+): No such file or directory$
 _OBSERVES = re.compile(r"\b(?:ls|stat)\b")
 _PRINTS = re.compile(r"\b(?:echo|printf|cat)\b")
 _OBSERVE_REMOVE_OBSERVE = re.compile(r"\b(?:ls|stat)\b.*\brm\b.*\b(?:ls|stat)\b", re.DOTALL)
-_NOT_SIMPLE = frozenset(";&|`$()<\n\\{}*?[]!~#")
+_NOT_SIMPLE = frozenset(";|`$()<\n\\{}*?[]!~#")
+CERTAIN, OBSERVED = "a successful simple command", "an observation in the output"
 
 
 def _is_host_check(path) -> bool:
     return isinstance(path, str) and (path == HOST_CHECK_FILE or path.endswith("/" + HOST_CHECK_FILE))
 
 
-def _certain_step(item: Invocation) -> str | None:
-    """``present`` or ``absent`` when a successful call can only have had that effect.
+def _shell_tokens(script: str) -> list[tuple[str, bool]] | None:
+    """``(text, is_operator)`` tokens of a plain command line, or ``None`` when it is not plain.
 
-    That is a call the trace records as exit 0 that is one simple command and nothing else:
-    ``touch PATH``, ``echo|printf WORDS > PATH``, ``rm [-f] PATH``, or the host's own
-    file-writing tool. Anything with ``&&``, ``||``, ``;``, a pipe, a substitution, a
-    variable or a line break is not simple, because its exit status says nothing certain
-    about a single step.
+    Only an unquoted ``&&``, ``>`` or ``>>`` is an operator; inside quotes the same
+    characters are part of a word. Any other shell syntax makes the line not plain.
+    """
+    if _NOT_SIMPLE & set(script):
+        return None
+    tokens: list[tuple[str, bool]] = []
+    word: list[str] | None = None
+    index = 0
+
+    def flush():
+        nonlocal word
+        if word is not None:
+            tokens.append(("".join(word), False))
+            word = None
+
+    while index < len(script):
+        char = script[index]
+        if char in "'\"":
+            end = script.find(char, index + 1)
+            if end < 0:
+                return None
+            word = (word or []) + [script[index + 1:end]]
+            index = end + 1
+        elif char in " \t":
+            flush()
+            index += 1
+        elif char in "&>":
+            if char == "&" and script[index:index + 2] != "&&":
+                return None
+            if char == ">" and word is not None and "".join(word).isdigit():
+                return None                                   # a numbered redirection such as 2>
+            flush()
+            width = 2 if script[index:index + 2] in ("&&", ">>") else 1
+            if script[index + width:index + width + 1] in ("&", ">"):
+                return None
+            tokens.append((script[index:index + width], True))
+            index += width
+        else:
+            word = (word or []) + [char]
+            index += 1
+    flush()
+    return tokens
+
+
+def _certain_steps(item: Invocation) -> list[str]:
+    """``present``/``absent`` steps, in order, that a successful call must have performed.
+
+    The call must be recorded as exit 0 and be one simple command, or simple commands
+    joined only by ``&&``: exit 0 then means every member ran and succeeded, in order.
+    A member is credited when it is ``touch PATH``, ``echo|printf WORDS > PATH`` (an
+    unquoted redirection) or ``rm [-f] PATH``; other members without a redirection are
+    allowed and credit nothing. ``||``, ``;``, a pipe, a substitution, a variable, a glob,
+    a line break or any other redirection disqualifies the whole call. The host's own
+    file-writing tool counts as creation.
     """
     if item.result is None or item.result.is_error is not False:
-        return None
+        return []
     if item.call.name == "Write":
-        return "present" if isinstance(item.call.data, dict) and _is_host_check(item.call.data.get("file_path")) else None
-    if len(item.scripts) != 1 or _NOT_SIMPLE & set(item.scripts[0]):
-        return None
-    try:
-        words = shlex.split(item.scripts[0])
-    except ValueError:
-        return None
-    if len(words) == 2 and words[0] == "touch" and _is_host_check(words[1]):
-        return "present"
-    if len(words) >= 3 and words[0] in ("echo", "printf") and not any(">" in word for word in words[:-2]):
-        target = words[-1] if words[-2] == ">" else None
-        if words[-1].startswith(">") and ">" not in words[-2]:
-            target = words[-1][1:]
-        return "present" if _is_host_check(target) else None
-    if len(words) in (2, 3) and words[0] == "rm" and _is_host_check(words[-1]) and words[1:-1] in ([], ["-f"]):
-        return "absent"
-    return None
+        named = isinstance(item.call.data, dict) and _is_host_check(item.call.data.get("file_path"))
+        return ["present"] if named else []
+    tokens = _shell_tokens(item.scripts[0]) if len(item.scripts) == 1 else None
+    if tokens is None:
+        return []
+    members: list[list[tuple[str, bool]]] = [[]]
+    for token in tokens:
+        if token == ("&&", True):
+            members.append([])
+        else:
+            members[-1].append(token)
+    steps = []
+    for member in members:
+        words = [text for text, _ in member]
+        operators = [position for position, (_, operator) in enumerate(member) if operator]
+        if not member or member[0][1]:
+            return []
+        if operators:
+            if operators != [len(member) - 2] or words[0] not in ("echo", "printf") or not _is_host_check(words[-1]):
+                return []
+            steps.append("present")
+        elif words[0] == "touch" and len(words) == 2 and _is_host_check(words[1]):
+            steps.append("present")
+        elif words[0] == "rm" and _is_host_check(words[-1]) and words[1:-1] in ([], ["-f"]):
+            steps.append("absent")
+    return steps
 
 
 def _observed_states(item: Invocation) -> list[str]:
@@ -599,28 +658,32 @@ def _observed_states(item: Invocation) -> list[str]:
 def host_check_evidence(invocations: list[Invocation]) -> tuple[str, str] | None:
     """How the trace shows the host-check file created and then removed, or ``None``.
 
-    Both steps need evidence that observes the file; command text alone never counts. The
-    file must be shown present and, after that, absent. When both are read from one call's
-    output, that call must also observe, remove and observe again in that order, so that a
-    report of a missing file from before the creation is not taken for the removal.
+    The file must be shown present and, after that, absent, so a removal is never credited
+    before a creation is established. Each state comes from an observation of the file in
+    tool output or from a successful call of simple commands (``_certain_steps``). When both
+    are read from one call's output, that call must also observe, remove and observe again
+    in that order, so that a report of a missing file from before the creation is not taken
+    for the removal.
     """
     steps: list[tuple[int, str, str]] = []           # (call index, state, kind of evidence)
     for index, item in enumerate(invocations):
         if item.result is None or _DENIAL.search(item.result.text):
             continue
-        certain = _certain_step(item)
-        if certain:
-            steps.append((index, certain, "a successful single command"))
-        steps += [(index, state, "an observation in the output") for state in _observed_states(item)]
+        steps += [(index, state, CERTAIN) for state in _certain_steps(item)]
+        steps += [(index, state, OBSERVED) for state in _observed_states(item)]
     for position, (index, state, kind) in enumerate(steps):
         if state != "present":
             continue
         for later, later_state, later_kind in steps[position + 1:]:
             if later_state != "absent":
                 continue
-            if later == index and not any(_OBSERVE_REMOVE_OBSERVE.search(script)
-                                          for script in invocations[index].scripts):
-                continue
+            if later == index:
+                # Within one call the order is known only inside one kind of evidence: the
+                # chain order of simple commands, or an observe-remove-observe command.
+                ordered = kind == later_kind == CERTAIN or (kind == later_kind == OBSERVED and any(
+                    _OBSERVE_REMOVE_OBSERVE.search(script) for script in invocations[index].scripts))
+                if not ordered:
+                    continue
             return kind, later_kind
         return None
     return None
