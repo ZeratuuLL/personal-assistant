@@ -231,6 +231,118 @@ class DirectCliTests(unittest.TestCase):
         self.assertEqual({"keeps order", "nested one", "test_cli.Cases.test_x.test_x",
                           "test_cli.Cases.test_y.test_y"}, direct_cli.failed_tests(output))
 
+    def test_a1_rename_is_an_update_not_a_removal(self):
+        # Recorded sample: the exact A1 rename in connector-operation.test.ts.
+        path = "packages/hotel-harness/test/connector-operation.test.ts"
+        base = "test('G4 human progress shares one absolute fifteen-minute window', async t => {});\ntest('other', () => {});"
+        head = "test('G4 human progress shares one absolute ten-minute window', async t => {});\ntest('other', () => {});"
+        removals, updates = direct_cli.changed_test_file(path, base, head)
+        self.assertEqual([], removals)
+        self.assertEqual([f"{path}: test 'G4 human progress shares one absolute fifteen-minute window' renamed to "
+                          "'G4 human progress shares one absolute ten-minute window' (A1 limit or timeout-message update)"],
+                         updates)
+
+    def test_a1_update_in_place_is_reported(self):
+        path = "packages/hotel-harness/test/connector-recovery.test.ts"
+        text = "for (const fault of x) test(`human ${fault} stays terminal and never grants another submission or wait`, t => {});"
+        removals, updates = direct_cli.changed_test_file(path, text, text.replace("x)", "y)"))
+        self.assertEqual([], removals)
+        self.assertEqual(1, len(updates))
+        self.assertIn("updated (A1", updates[0])
+
+    def test_other_removals_still_fail(self):
+        path = "packages/hotel-harness/test/connector-operation.test.ts"
+        base = "test('G4 human progress shares one absolute fifteen-minute window', t => {});\ntest('kept', t => {});"
+        head = "test('G4 human progress shares one absolute ten-minute window', t => {});"
+        removals, updates = direct_cli.changed_test_file(path, base, head)
+        self.assertEqual([f"{path}: test 'kept' removed"], removals)
+        self.assertEqual(1, len(updates))
+        # An undeclared rename, or a rename to another name than declared, is a removal.
+        wrong = "test('G4 human progress shares one absolute five-minute window', t => {});\ntest('kept', t => {});"
+        removals, updates = direct_cli.changed_test_file(path, base, wrong)
+        self.assertEqual([f"{path}: test 'G4 human progress shares one absolute fifteen-minute window' removed"], removals)
+        self.assertEqual([], updates)
+        removals, _ = direct_cli.changed_test_file("packages/x.test.ts", "test('a', t => {});", "")
+        self.assertEqual(["packages/x.test.ts: test 'a' removed"], removals)
+
+    def test_listed_test_absent_at_head_fails(self):
+        declared = {("a.test.ts", "old"): "new", ("b.test.ts", "kept"): "kept"}
+        failures = direct_cli.declared_absent({"a.test.ts": "test('new', t => {});", "b.test.ts": ""}, declared)
+        self.assertEqual(["b.test.ts: listed A1-updated test 'kept' absent at head"], failures)
+
+    def test_declared_list_holds_the_five_a1_updates(self):
+        self.assertEqual(5, len(direct_cli.A1_UPDATED_TESTS))
+        renamed = {k[1]: v for k, v in direct_cli.A1_UPDATED_TESTS.items() if k[1] != v}
+        self.assertEqual({"G4 human progress shares one absolute fifteen-minute window":
+                          "G4 human progress shares one absolute ten-minute window"}, renamed)
+
+    def make_record(self, name, base_commit="ceeafae", manifest=True, drop_exit=None, log_text=None):
+        import shutil
+        folder = REPO_ROOT / ".dev" / "test-acceptance-audits" / name
+        shutil.rmtree(folder, ignore_errors=True)
+        (folder / "base").mkdir(parents=True)
+        self.addCleanup(shutil.rmtree, folder, True)
+        base = {}
+        for label in self.labels:
+            failing = label == "npm test"
+            summary = ["ℹ tests 2305", "ℹ fail 11"] if failing else (["Ran 3 tests", "OK"] if label.startswith("python") else [])
+            base[label] = {"exit": 1 if failing else 0, "passed": not failing, "summary": summary,
+                           "failed_tests": ["old"] if failing else []}
+            (folder / "base" / direct_cli.log_name(label)).write_text(
+                log_text if log_text is not None else "output\n" + "\n".join(summary) + "\n", encoding="utf-8")
+        if drop_exit:
+            del base[drop_exit]["exit"]
+        (folder / "result.json").write_text(json.dumps({"test": "T20", "base": base}), encoding="utf-8")
+        if manifest:
+            (folder / "record.json").write_text(json.dumps({"base_commit": base_commit, "run": "T20 at head 1e65b9e"}),
+                                                encoding="utf-8")
+        return folder
+
+    labels = ["python packages/slack", "python packages/weather/tests", "npm run check", "npm test"]
+
+    def test_base_record_reused(self):
+        folder = self.make_record("accepted")
+        base, source = direct_cli.load_base_record(folder, self.labels)
+        self.assertEqual(set(self.labels), set(base))
+        self.assertFalse(base["npm test"]["passed"])
+        self.assertEqual({"reused": True, "path": str(folder.resolve()), "run": "T20 at head 1e65b9e",
+                          "base_commit": "ceeafae"}, source)
+        # The same suite gate applies to the reused base.
+        head = {label: {"exit": 0, "passed": True} for label in self.labels}
+        head["python packages/slack"] = {"exit": 1, "passed": False}
+        self.assertEqual(["suite python packages/slack: passes at base, exit 1 at head"],
+                         direct_cli.compare_suites(base, head))
+        # A full commit id in result.json names the base too.
+        folder = self.make_record("full-id", manifest=False)
+        result = json.loads((folder / "result.json").read_text())
+        result.update(base_commit="ceeafaeb7c8ca853c753b19cc36d563a80786353", head_commit="1e65b9e")
+        (folder / "result.json").write_text(json.dumps(result))
+        self.assertEqual("T20 at head 1e65b9e", direct_cli.load_base_record(folder, self.labels)[1]["run"])
+
+    def test_base_record_for_another_base_refused(self):
+        with self.assertRaisesRegex(direct_cli.RecordRefused, "names base 'd876a03'"):
+            direct_cli.load_base_record(self.make_record("other-base", base_commit="d876a03"), self.labels)
+        with self.assertRaisesRegex(direct_cli.RecordRefused, "names base None"):
+            direct_cli.load_base_record(self.make_record("unnamed", manifest=False), self.labels)
+
+    def test_base_record_with_missing_exit_refused(self):
+        with self.assertRaisesRegex(direct_cli.RecordRefused, "'npm run check' has no recorded exit status"):
+            direct_cli.load_base_record(self.make_record("no-exit", drop_exit="npm run check"), self.labels)
+        with self.assertRaisesRegex(direct_cli.RecordRefused, "'python packages/agent/tests' has no recorded exit"):
+            direct_cli.load_base_record(self.make_record("missing-suite"), self.labels + ["python packages/agent/tests"])
+
+    def test_base_record_with_incomplete_logs_refused(self):
+        with self.assertRaisesRegex(direct_cli.RecordRefused, "log missing or empty"):
+            direct_cli.load_base_record(self.make_record("empty-log", log_text=""), self.labels)
+        with self.assertRaisesRegex(direct_cli.RecordRefused, "lacks its recorded summary"):
+            direct_cli.load_base_record(self.make_record("truncated-log", log_text="partial\n"), self.labels)
+
+    def test_base_suite_labels_from_git(self):
+        labels = direct_cli.base_suite_labels(REPO_ROOT)
+        self.assertIn("python packages/weather/tests", labels)
+        self.assertNotIn("python packages/run_cli/tests", labels)
+        self.assertEqual(["npm run check", "npm test", "npm run test:google", "npm run test:notion"], labels[-4:])
+
     def test_python_suites_cover_each_test_folder(self):
         labels = [label for label, _ in direct_cli.python_suites(REPO_ROOT)]
         self.assertIn("python packages/weather/tests", labels)
