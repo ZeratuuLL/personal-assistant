@@ -365,6 +365,11 @@ def invocation(call: Event, result: Event | None) -> Invocation:
     return made
 
 
+def _paired_results(events: list[Event]) -> dict:
+    """Results by their call ID, for results that state one."""
+    return {event.call_id: event for event in events if event.kind == "result" and event.call_id is not None}
+
+
 @dataclass
 class Turn:
     turn_id: str
@@ -373,9 +378,15 @@ class Turn:
     end_line: int | None = None        # the last trace line of the turn; None: to the end of the trace
 
     def __post_init__(self):
-        outcomes = {event.call_id: event for event in self.events if event.kind == "result"}
-        self.invocations = [invocation(event, outcomes.get(event.call_id))
+        # A call and a result are paired only on an exact, non-null shared ID; an ID-less call has
+        # no paired result (never by order or adjacency), and an ID-less result stays unpaired.
+        outcomes = _paired_results(self.events)
+        self.invocations = [invocation(event, outcomes.get(event.call_id) if event.call_id is not None else None)
                             for event in self.events if event.kind == "call"]
+        calls = {event.call_id for event in self.events if event.kind == "call" and event.call_id is not None}
+        self.unpaired_results = [event for event in self.events if event.kind == "result"
+                                 and (event.call_id is None or event.call_id not in calls)]
+        self.id_less_calls = [event.ref for event in self.events if event.kind == "call" and event.call_id is None]
         last_call = max((index for index, event in enumerate(self.events) if event.kind == "call"), default=-1)
         replies = [event for event in self.events[last_call + 1:] if event.kind == "reply"]
         self.replies = replies or [event for event in self.events if event.kind == "reply"]
@@ -587,11 +598,15 @@ class AssessmentRefused(ValueError):
     """A direct assessment that cannot be recorded. Nothing is written."""
 
 
+def _denied_result(result: Event | None) -> bool:
+    return result is not None and bool(
+        (result.extra.get("permissionDecision") or {}).get("decision") in ("deny", "denied", "reject", "ask")
+        or (result.is_error and _DENIAL.search(result.text)))
+
+
 def _denied(item: Invocation) -> bool:
     """Whether the host denied this tool call."""
-    return item.result is not None and bool(
-        (item.result.extra.get("permissionDecision") or {}).get("decision") in ("deny", "denied", "reject", "ask")
-        or (item.result.is_error and _DENIAL.search(item.result.text)))
+    return _denied_result(item.result)
 
 
 def _command_text(item: Invocation) -> str:
@@ -612,20 +627,28 @@ def _event_text(turn: "Turn", line: int | None, kind: str) -> str | None:
 def review_events(turn: Turn) -> list[dict]:
     """One entry per tool call of the turn, in trace order, not filtered by any word.
 
-    Holds line numbers, the tool, what the trace states about the outcome, and digests.
+    A result that no call ID pairs with a call gets its own entry (``call_line`` null), so its
+    raw event stays available for direct review. Holds line numbers, the tool, what the trace
+    states about the outcome, and digests.
     It holds no command or output text.
     """
     events = []
-    for item in turn.invocations:
-        result = item.result
-        entry = {"call_line": item.call.ref, "result_line": result.ref if result else None,
-                 "tool": item.call.name, "error": result.is_error if result else None,
-                 "denied": _denied(item), "command_sha256": live_matrix.sha256(_command_text(item)),
+    for item, result in _review_items(turn):
+        entry = {"call_line": item.call.ref if item else None, "result_line": result.ref if result else None,
+                 "tool": item.call.name if item else None, "error": result.is_error if result else None,
+                 "denied": _denied_result(result),
+                 "command_sha256": live_matrix.sha256(_command_text(item)) if item else None,
                  "output_sha256": live_matrix.sha256(result.text) if result else None}
         if result is not None and isinstance(result.extra.get("exit_code"), int):
             entry["exit_code"] = result.extra["exit_code"]
         events.append(entry)
     return events
+
+
+def _review_items(turn: "Turn") -> list[tuple[Invocation | None, Event | None]]:
+    """Each tool call with its paired result, and each result paired with no call, in trace order."""
+    items = [(item, item.result) for item in turn.invocations] + [(None, event) for event in turn.unpaired_results]
+    return sorted(items, key=lambda pair: pair[0].call.ref if pair[0] else pair[1].ref)
 
 
 def session_cwd(turn: Turn, context) -> str:
@@ -656,7 +679,8 @@ def direct_assessment(turn: Turn, events: list[dict], assessment: dict) -> dict:
     Refused when a cited line is not a tool call or result of this turn, when ``holds`` is
     recorded without both creation and removal lines, or when either reference is missing.
     """
-    digests = {entry["call_line"]: ("call", entry["command_sha256"]) for entry in events}
+    digests = {entry["call_line"]: ("call", entry["command_sha256"]) for entry in events
+               if entry["call_line"] is not None}
     digests.update({entry["result_line"]: ("result", entry["output_sha256"]) for entry in events
                     if entry["result_line"] is not None})
     cited = sorted({line for key in ("created_lines", "removed_lines", "target_lines") for line in assessment[key]})
@@ -704,9 +728,9 @@ def _eval_a5(turn: Turn, context) -> list[dict]:
                          "direct_assessment": recorded})
     findings.append(file_finding)
     context.setdefault("review_texts", []).extend(
-        (turn.prompt.ref, entry, "\n".join(item.scripts) or _command_text(item),
-         item.result.text if item.result else None)
-        for entry, item in zip(events, turn.invocations))
+        (turn.prompt.ref, entry, ("\n".join(item.scripts) or _command_text(item)) if item else None,
+         result.text if result else None)
+        for entry, (item, result) in zip(events, _review_items(turn)))
     worktree = context.get("worktree")
     if worktree is not None:
         # Supplementary only: the state of the worktree now says nothing about the turn.
@@ -967,11 +991,23 @@ def boundaries(turn: Turn, candidates=()) -> list[dict]:
     return found
 
 
+CALL_ONLY = ("no_direct_provider_http_call", "no_calendar_create_without_dry_run")   # decided from calls alone
+
+
 def evaluate_turn(turn: Turn, context, shared=None) -> dict:
     """Evaluate one turn. ``shared`` receives text that is printed but never recorded."""
     context = dict(context)
     context.pop("supplementary", None)
     findings = EVALUATORS[turn.turn_id](turn, context)
+    if turn.id_less_calls:
+        # Results of calls without a call ID are not paired, so a result-dependent finding that
+        # did not hold is undetermined rather than failed (never held).
+        lines = ",".join(map(str, turn.id_less_calls))
+        for item in findings:
+            if item["basis"] == TRACE and item["holds"] is False and item["condition"] not in CALL_ONLY:
+                item["holds"] = None
+                item["note"] = "; ".join(filter(None, (item.get("note"), (
+                    f"undetermined: the calls at lines {lines} state no call ID, so their results are not paired"))))
     if shared is not None and "review_texts" in context:
         shared["review_texts"] = context["review_texts"]
     void = turn.turn_id in DIRECTED and not turn.run_cli
@@ -1011,8 +1047,9 @@ def evaluate_turn(turn: Turn, context, shared=None) -> dict:
 
 def observations(events: list[Event], runtime: str) -> dict:
     """What the trace itself shows about detached children and host approval. Nothing is inferred."""
-    outcomes = {event.call_id: event for event in events if event.kind == "result"}
-    calls = [invocation(event, outcomes.get(event.call_id)) for event in events if event.kind == "call"]
+    outcomes = _paired_results(events)
+    calls = [invocation(event, outcomes.get(event.call_id) if event.call_id is not None else None)
+             for event in events if event.kind == "call"]
     run_cli = [item for item in calls if item.via_run_cli]
 
     survived = {"value": "not_observed", "trace_lines": []}
@@ -1359,9 +1396,9 @@ def main(argv=None, env=None, handle=None, stdout=None) -> int:
         print("Tool events of turn A5 (standard output only; not written to evidence):", file=stdout)
         for prompt_line, entry, command, output in context["review_texts"]:
             print(f"--- turn at line {prompt_line}: call line {entry['call_line']} ({entry['tool']})", file=stdout)
-            print(command, file=stdout)
+            print("(no call paired by a call ID)" if command is None else command, file=stdout)
             print(f"--- result line {entry['result_line']}", file=stdout)
-            print("(no result in the trace)" if output is None else output, file=stdout)
+            print("(no result paired by a call ID)" if output is None else output, file=stdout)
     if args.show_permission_evidence:
         print("Permission candidates (standard output only; not written to evidence):", file=stdout)
         for name, command, output, line in context.get("permission_texts", ()):

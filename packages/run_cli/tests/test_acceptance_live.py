@@ -1244,17 +1244,43 @@ class HostSessionTest(ScratchCase):
         entries = (("call", None, self.y1_command(), False, *self.SANDBOX_FAILURE),       # 2, 3
                    ("call", None, self.y1_command(), True, *self.PROBE_DONE))             # 4, 5
         code, _, _, turn, _ = self.codex_turn("B1", *entries)
-        self.assertEqual((code, [(entry["id"], entry["line"], entry["call_line"], entry["status"])
-                                 for entry in turn["permission_candidates"]]),
-                         (3, [("B1-P1", 3, None, "needs_direct_review")]))
-        code, _, _, turn, _ = self.codex_turn("B1", *entries, extra=self.resolve("B1-P1", "2,3,4,5"))
-        self.assertEqual((code, turn["permission_candidates"][0]["status"]), (0, "resolved"))
+        self.assertEqual([(entry["id"], entry["line"], entry["call_line"], entry["status"])
+                          for entry in turn["permission_candidates"]], [("B1-P1", 3, None, "needs_direct_review")])
+        # nothing is paired without IDs: the Y1 finding is undetermined, never held
+        self.assertEqual((code, turn["findings"][0]["holds"]), (1, None))
+        # the assessment rests on the cited lines alone, not on pairing
+        code, _, _, assessed, _ = self.codex_turn("B1", *entries, extra=self.resolve("B1-P1", "2,3,4,5"))
+        self.assertEqual((code, assessed["permission_candidates"][0]["status"], assessed["permission_review"]),
+                         (1, "resolved", []))
+        self.assertEqual(assessed["findings"], turn["findings"])
         # the later call and result must both be cited and after the candidate
         for cites in ("2,3,4", "2,3,5", "2,3"):
             with self.subTest(cites=cites):
                 code, _, text, _, stderr = self.codex_turn("B1", *entries, extra=self.resolve("B1-P1", cites))
                 self.assertEqual((code, text), (2, None))
                 self.assertIn("later call and its result", stderr)
+
+    def test_id_less_calls_are_never_paired_with_a_result(self):
+        """reviewer-44: an ID-less result must not be credited to another ID-less call."""
+        search = self.A5_SEARCH[0]
+        code, printed, _, turn, _ = self.codex_turn(
+            "A5", ("call", None, search, False, "error: weather search failed\n", 1),     # 2, 3
+            ("call", None, "cat saved-search.json", False, *self.SEARCH_DONE),            # 4, 5
+            extra=["--show-review-events"])
+        found = turn["findings"][0]
+        self.assertEqual(found["condition"], "direct_command_returned_weather_search_v1_with_exit_0")
+        self.assertIsNone(found["holds"])
+        self.assertIn("lines 2,4 state no call ID", found["note"])
+        # the raw events stay available for direct review, each on its own
+        self.assertEqual([(entry["call_line"], entry["result_line"]) for entry in self.file_finding(turn)["review_events"]],
+                         [(2, None), (None, 3), (4, None), (None, 5)])
+        self.assertIn("(no result paired by a call ID)", printed)
+        self.assertEqual(code, 1)
+        # with IDs the same calls pair exactly, and the search failed
+        code, _, _, turn, _ = self.codex_turn(
+            "A5", ("call", "c1", search, False, "error: weather search failed\n", 1),
+            ("call", "c2", "cat saved-search.json", False, *self.SEARCH_DONE))
+        self.assertEqual((turn["findings"][0]["holds"], turn["findings"][0]["trace_lines"]), (False, [2, 3]))
 
     def test_permission_evidence_keeps_no_text(self):
         code, printed, text, _, _ = self.codex_turn("B1", *self.b1_retry(), extra=["--show-permission-evidence"])
