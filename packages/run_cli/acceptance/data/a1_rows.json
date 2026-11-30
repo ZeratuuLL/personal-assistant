@@ -1,0 +1,61 @@
+{
+ "source": "addition-a1-r3.md (r8 addition A1, blob c185ada2bb4c710608fee44485876c341dc28600), sections 1, 3 and 4 (T25, T26)",
+ "sentence": "Human login is still needed. This attempt timed out after 10 minutes. Make sure the person is available to sign in before calling this tool again.",
+ "t25": {
+  "note": "Each stub prints that tool's A1 section 3 output on that tool's stream and exits with that tool's code. {S} is the sentence; {DIAG} is a path inside the probe copy.",
+  "requests": [
+   {"id": "F-10[alaska]", "inventory_id": "F-10", "command": "npm run flight -- auth login --source alaska --profile pa_probe",
+    "target": "packages/flight-harness/src/cli.ts", "exit_code": 57, "stream": "stderr",
+    "text": "Profile 'pa_probe' could not complete auth-login with source 'alaska'. LOGIN_TIMEOUT: {S} Logs saved at {DIAG}\n"},
+   {"id": "F-10[delta]", "inventory_id": "F-10", "command": "npm run flight -- auth login --source delta --profile pa_probe --interactive",
+    "target": "packages/flight-harness/src/cli.ts", "exit_code": 57, "stream": "stderr",
+    "text": "Profile 'pa_probe' could not complete auth-login with source 'delta'. LOGIN_TIMEOUT: {S} Logs saved at {DIAG}\n"},
+   {"id": "F-10[united]", "inventory_id": "F-10", "command": "npm run flight -- auth login --source united --profile pa_probe",
+    "target": "packages/flight-harness/src/cli.ts", "exit_code": 57, "stream": "stderr",
+    "text": "Profile 'pa_probe' could not complete auth-login with source 'united'. LOGIN_TIMEOUT: {S} Logs saved at {DIAG}\n"},
+   {"id": "H-8[ihg]", "inventory_id": "H-8", "command": "npm run hotel -- search --source ihg --profile pa_probe --destination 'Miami, FL, USA' --check-in 2027-03-10 --check-out 2027-03-13 --adults 2",
+    "target": "packages/hotel-harness/src/cli.ts", "exit_code": 1, "stream": "stdout",
+    "text": "## IHG (profile pa_probe)\nLOGIN_TIMEOUT: {S}\n\n"},
+   {"id": "H-8[hilton,marriott]", "inventory_id": "H-8", "command": "npm run hotel -- search --source hilton --source marriott --profile pa_probe --destination 'Miami, FL, USA' --check-in 2027-03-10 --check-out 2027-03-13 --adults 2",
+    "target": "packages/hotel-harness/src/cli.ts", "exit_code": 1, "stream": "stdout",
+    "text": "## Hilton (profile pa_probe)\nLOGIN_TIMEOUT: {S}\n\n## Marriott (profile pa_probe)\nLOGIN_TIMEOUT: {S}\n\n", "occurrences": 2},
+   {"id": "H-8[ihg]--json", "inventory_id": "H-8", "command": "npm run hotel -- search --source ihg --profile pa_probe --destination 'Miami, FL, USA' --check-in 2027-03-10 --check-out 2027-03-13 --adults 2 --json",
+    "target": "packages/hotel-harness/src/cli.ts", "exit_code": 1, "stream": "stdout",
+    "text": "{\n  \"command\": \"search\",\n  \"sections\": [\n    {\n      \"source\": \"ihg\",\n      \"profile\": \"pa_probe\",\n      \"parts\": [],\n      \"notRun\": [],\n      \"failure\": {\n        \"code\": \"LOGIN_TIMEOUT\",\n        \"message\": \"{S}\"\n      }\n    }\n  ],\n  \"retry\": [],\n  \"next\": []\n}\n"},
+   {"id": "G-5", "inventory_id": "G-5", "command": "./bin/google auth login --source google --profile pa_probe",
+    "target": "bin/google", "exit_code": 1, "stream": "stderr",
+    "text": "Google | profile: pa_probe | LOGIN_TIMEOUT: {S}\n{\n  \"nextStep\": \"./bin/google auth login --source google --profile pa_probe\"\n}\n"},
+   {"id": "G-5--json", "inventory_id": "G-5", "command": "./bin/google auth login --source google --profile pa_probe --json",
+    "target": "bin/google", "exit_code": 1, "stream": "stderr",
+    "text": "{\n  \"source\": \"google\",\n  \"profile\": \"pa_probe\",\n  \"error\": {\n    \"code\": \"LOGIN_TIMEOUT\",\n    \"message\": \"{S}\",\n    \"details\": {\n      \"nextStep\": \"./bin/google auth login --source google --profile pa_probe\"\n    }\n  }\n}\n"},
+   {"id": "S-3", "inventory_id": "S-3", "command": "./bin/slack login",
+    "target": "bin/slack", "exit_code": 1, "stream": "stderr",
+    "text": "LOGIN_TIMEOUT: {S}\n"},
+   {"id": "N-4", "inventory_id": "N-4", "command": "./bin/notion auth login --source notion --profile pa_probe --workspace second --email user@example.com --workspace-id 00000000-0000-0000-0000-000000000000",
+    "target": "bin/notion", "exit_code": 1, "stream": "stdout",
+    "text": "Notion | profile: pa_probe | workspace: second | error\nLOGIN_TIMEOUT: {S} No content operation was performed.\n"}
+  ],
+  "status_requests": 5
+ },
+ "t26": {
+  "files": [
+   "skills/flight-search/SKILL.md",
+   "skills/flight-search/references/keychain.md",
+   "skills/hotel-search/SKILL.md",
+   "skills/gmail-reading/SKILL.md",
+   "skills/calendar-events/SKILL.md",
+   "skills/meeting-scheduling/SKILL.md",
+   "skills/slack/SKILL.md",
+   "skills/slack/references/setup.md",
+   "skills/notion/SKILL.md"
+  ],
+  "guides": [
+   "docs/notion.md",
+   "docs/google-workspace.md",
+   "docs/device-local-state.md",
+   "packages/hotel-harness/src/connector/README.md",
+   "packages/browser-extension/README.md",
+   "packages/browser-extension/src/hotel/connector/transport/README.md"
+  ]
+ }
+}

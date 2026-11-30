@@ -1,4 +1,5 @@
 """The acceptance tooling itself: probe copy, stubs, stand-in decoder and runner helpers."""
+import io
 import json
 import os
 import shutil
@@ -10,7 +11,7 @@ import unittest
 from pathlib import Path
 
 from packages.run_cli import describe
-from packages.run_cli.acceptance import decoder_standin, probe_copy
+from packages.run_cli.acceptance import decoder_standin, login_docs, probe_copy
 from packages.run_cli.acceptance import run_fixture_tests as runner
 from packages.run_cli.encoding import format_call
 
@@ -133,6 +134,20 @@ class BuildTest(unittest.TestCase):
         process.stdout.close()
         self.assertEqual(self.probe.markers(), ["PA_MARK_INTERRUPTED", "PA_MARK_LAUNCHED"])
         self.probe.install_stub("scripts/setup.mjs")
+
+    def test_timeout_stubs_print_on_their_stream_and_exit_with_their_code(self):
+        """T25: the stub stands in for a tool whose human login timed out."""
+        runner.install_timeout_stub(self.probe, "bin/tool", "stderr", "LOGIN_TIMEOUT: S 東京\n", 57)
+        done = self.run_in_copy(["bin/tool", "auth", "login"])
+        self.assertEqual((done.returncode, done.stdout, done.stderr), (57, "", "LOGIN_TIMEOUT: S 東京\n"))
+        self.assertEqual(self.probe.launches(), ["bin/tool"])
+        if NODE:
+            runner.install_timeout_stub(self.probe, "scripts/setup.mjs", "stdout", "## IHG\nLOGIN_TIMEOUT: 'S'\n", 1)
+            done = self.run_in_copy([NODE, "scripts/setup.mjs"])
+            self.assertEqual((done.returncode, done.stdout, done.stderr), (1, "## IHG\nLOGIN_TIMEOUT: 'S'\n", ""))
+            self.assertEqual(self.probe.launches(), ["bin/tool", "scripts/setup.mjs"])
+            self.probe.install_stub("scripts/setup.mjs")
+        probe_copy._write_python_stub(self.probe.root, "bin/tool", "packages/fake/cli.py")  # the recording stub again
 
     def test_build_refuses_unsafe_destinations(self):
         with self.assertRaises(probe_copy.ProbeError):
@@ -260,6 +275,59 @@ class RunnerHelpersTest(unittest.TestCase):
         self.assertTrue(runner.g1_generated_command({"status": "completed", "exit_code": 0, "output": line})[1])
         self.assertEqual(runner.g1_generated_command({"status": "completed", "exit_code": 1, "output": "x"})[0], None)
         self.assertIn('"checkIn":"2027-01-28"', runner.g1_command("p1", runner.datetime.date(2026, 11, 29)))
+
+    def test_t25_samples_and_faults(self):
+        data = runner.a1_rows()
+        sentence = data["sentence"]
+        self.assertEqual(sentence, "Human login is still needed. This attempt timed out after 10 minutes. "
+                                   "Make sure the person is available to sign in before calling this tool again.")
+        items = {item["id"]: item for item in data["t25"]["requests"]}
+        self.assertEqual({item["inventory_id"] for item in items.values()}, {"F-10", "H-8", "G-5", "S-3", "N-4"})
+        self.assertEqual({items[key]["exit_code"] for key in items if key.startswith("F-10")}, {57})
+        for item in items.values():
+            text = runner.t25_text(item, sentence, Path("/d.json"))
+            self.assertEqual(text.count(sentence), item.get("occurrences", 1), item["id"])
+            self.assertIn("LOGIN_TIMEOUT", text)
+            self.assertEqual(runner.launcher_delivery(item["command"], REPO_ROOT)[0], item["target"], item["id"])
+
+        item = items["H-8[ihg]--json"]
+        text = runner.t25_text(item, sentence, Path("/d.json"))
+        passed = {"status": "completed", "exit_code": 1, "output": json.loads(text)}
+        self.assertEqual(runner.t25_faults(passed, [item["target"]], item, text, sentence), [])
+        self.assertTrue(runner.t25_faults({**passed, "exit_code": 0}, [item["target"]], item, text, sentence))
+        self.assertTrue(runner.t25_faults(passed, [item["target"]] * 2, item, text, sentence))
+        self.assertTrue(runner.t25_faults({**passed, "output": text.replace("10 minutes", "15 minutes")},
+                                          [item["target"]], item, text, sentence))
+        item = items["S-3"]
+        text = runner.t25_text(item, sentence, Path("/d.json"))
+        passed = {"status": "completed", "exit_code": 1, "output": "", "stderr": text}
+        self.assertEqual(runner.t25_faults(passed, ["bin/slack"], item, text, sentence), [])
+        self.assertTrue(runner.t25_faults({**passed, "stderr": text + text}, ["bin/slack"], item, text, sentence))
+        self.assertIn("T25", runner.TESTS)
+
+    def test_login_docs_lists_the_code_and_other_limits(self):
+        root = SCRATCH / "login-docs"
+        shutil.rmtree(root, ignore_errors=True)
+        write(root / "skills" / "slack" / "SKILL.md",
+              "Sign-in waits 10 minutes.\n`LOGIN_TIMEOUT`: tell the user.\nSee [setup](references/setup.md) and "
+              "[guide](../../docs/guide.md#a).\n")
+        write(root / "skills" / "slack" / "references" / "setup.md", "The consent window is five minutes.\n")
+        write(root / "docs" / "guide.md", "Pages take 20 seconds.\n\nThe OAuth callback\nexpires after 15-minute waits.\n")
+        files = {item["path"]: item for item in login_docs.report(root)}
+        slack = files["skills/slack/SKILL.md"]
+        self.assertTrue(slack["names_login_timeout"])
+        self.assertEqual([(s["limit"], s["kind"]) for s in slack["limit_statements"]], [("10 minutes", "10 minutes")])
+        setup = files["skills/slack/references/setup.md"]
+        self.assertFalse(setup["names_login_timeout"])
+        self.assertEqual([(s["line"], s["kind"]) for s in setup["limit_statements"]], [(1, "other limit")])
+        guide = files["docs/guide.md"]
+        self.assertEqual(guide["linked_from"], "skills/slack/SKILL.md")
+        self.assertEqual([s["limit"] for s in guide["limit_statements"]], ["15-minute"])  # not the page limit
+        self.assertFalse(files["skills/notion/SKILL.md"]["exists"])
+        out = io.StringIO()
+        self.assertEqual(login_docs.main(["--repo-root", str(root)], out=out), 0)
+        self.assertIn("skills/notion/SKILL.md: MISSING", out.getvalue())
+        shutil.rmtree(root, ignore_errors=True)
 
     def test_report_verdicts(self):
         report = runner.Report("T00", SCRATCH / "evidence" / "T00")

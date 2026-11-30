@@ -22,8 +22,9 @@ provider rule, a follow-up whose first row did not pass) has no result class and
 as not run. Only ``Passed`` counts as passed.
 
 **Provider rules.** After a provider reports an access refusal or challenge, or a sign-in
-that was cancelled, unconfirmed or needs verification, no further command naming that
-provider is sent in the run. Repeating is the human's choice: start another run.
+that was cancelled, unconfirmed, timed out (``LOGIN_TIMEOUT``, addition A1) or needs
+verification, no further command naming that provider is sent in the run. Repeating is the
+human's choice: start another run.
 
 **Evidence.** One JSON file under ``.dev/controlled-command-skills/acceptance/T14/``. It
 holds request templates (aliases as ``<profile>``/``<alias>``), digests, statuses, exit
@@ -177,7 +178,7 @@ BLOCKING_CODES = {
         SIGN_IN: ("VERIFICATION_REQUIRED", "LOGIN_CANCELLED", "SESSION_UNCONFIRMED", "LOGIN_INCOMPLETE",
                   "LOGIN_FLOW_FAILED", "RECOVERY_FAILED", "BACKGROUND_LOGIN_UNAVAILABLE", "AUTH_FAILED",
                   "CREDENTIAL_REJECTED", "CREDENTIAL_FIELD_UNUSABLE", "TERMINAL_REQUIRED",
-                  "ACCOUNT_VERIFICATION_REQUIRED"),
+                  "ACCOUNT_VERIFICATION_REQUIRED", "LOGIN_TIMEOUT"),
         DEVICE_SETUP: ("KEYCHAIN_SETUP_REQUIRED", "KEYCHAIN_LOCKED", "KEYCHAIN_ACCESS_DENIED",
                        "KEYCHAIN_RECOVERY_UNAVAILABLE", "KEYCHAIN_ACCESSOR_UPDATE_REQUIRED",
                        "KEYCHAIN_AUTHORIZATION_INCOMPLETE", "KEYCHAIN_INVALID_PAYLOAD",
@@ -192,7 +193,7 @@ BLOCKING_CODES = {
     "hotel": {
         ACCESS: ("ACCESS_DENIED", "HOTEL_LOCAL_ACCESS_DENIED"),
         SIGN_IN: ("LOGIN_UNCONFIRMED", "VERIFICATION_REQUIRED", "SIGNED_OUT", "LOGIN_CANCELLED",
-                  "CREDENTIAL_REJECTED"),
+                  "CREDENTIAL_REJECTED", "LOGIN_TIMEOUT"),
         DEVICE_SETUP: ("CREDENTIAL_SETUP_REQUIRED", "CREDENTIAL_LOCKED", "CREDENTIAL_ACCESS_DENIED",
                        "CREDENTIAL_WORKER_UPDATE_REQUIRED", "KEYCHAIN_ACCESSOR_UPDATE_REQUIRED",
                        "CREDENTIAL_MIGRATION_REQUIRED", "CREDENTIAL_MIGRATION_INCOMPLETE",
@@ -225,7 +226,7 @@ BLOCKING_CODES = {
     "slack": {
         ACCESS: ("slack:access_rejected", "slack:authorization_declined", "slack:http_401", "slack:http_403"),
         SIGN_IN: ("slack:authorization_expired", "slack:sign_in_required", "slack:sign_in_expired",
-                  "slack:sign_in_cancelled"),
+                  "slack:sign_in_cancelled", "LOGIN_TIMEOUT"),
         DEVICE_SETUP: ("slack:setup_incomplete",),
         RATE_LIMIT: ("slack:http_429",),
         AVAILABILITY: ("slack:connection_failed", "slack:http_5xx"),
@@ -243,13 +244,14 @@ BLOCKING_CODES = {
 HOLD_CODES = {
     "flight": {"ACCESS_CHALLENGE", "AUTH_INTERACTION_REQUIRED", "PAGE_DATA_UNAVAILABLE", "VERIFICATION_REQUIRED",
                "LOGIN_CANCELLED", "SESSION_UNCONFIRMED", "LOGIN_INCOMPLETE", "LOGIN_FLOW_FAILED",
-               "RECOVERY_FAILED", "ACCOUNT_VERIFICATION_REQUIRED"},
-    "hotel": {"ACCESS_DENIED", "LOGIN_UNCONFIRMED", "VERIFICATION_REQUIRED", "SIGNED_OUT", "LOGIN_CANCELLED"},
+               "RECOVERY_FAILED", "ACCOUNT_VERIFICATION_REQUIRED", "LOGIN_TIMEOUT"},
+    "hotel": {"ACCESS_DENIED", "LOGIN_UNCONFIRMED", "VERIFICATION_REQUIRED", "SIGNED_OUT", "LOGIN_CANCELLED",
+              "LOGIN_TIMEOUT"},
     "google": {"ACCESS_DENIED", "LOGIN_DENIED", "LOGIN_CANCELLED", "LOGIN_TIMEOUT", "LOGIN_FAILED",
                "OAUTH_RETRY_BLOCKED"},
     "notion": {"ACCESS_DENIED", "CONSENT_DENIED", "LOGIN_TIMEOUT", "CANCELLED"},
     "slack": {"slack:access_rejected", "slack:authorization_declined", "slack:http_401", "slack:http_403",
-              "slack:sign_in_cancelled", "slack:sign_in_expired"},
+              "slack:sign_in_cancelled", "slack:sign_in_expired", "LOGIN_TIMEOUT"},
     "maps": {"invalid_key", "access_denied"},
 }
 
@@ -262,6 +264,7 @@ _SLACK_TEXT = (
     ("Slack sign-in expired", "slack:sign_in_expired"),
     ("Slack sign-in cancelled", "slack:sign_in_cancelled"),
     ("Slack connection failed", "slack:connection_failed"),
+    ("LOGIN_TIMEOUT: ", "LOGIN_TIMEOUT"),  # addition A1: Slack prints this code itself
 )
 _CODE_LINE = re.compile(r"(?m)(?:^|\| |^(?:IHG|Hilton|Marriott|Hotel) )([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+): ")
 _SECTION_CODE = re.compile(r"(?m)^([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+): ")
@@ -488,6 +491,16 @@ def hotel_sections(text: str) -> dict[str, str]:
         elif current is not None:
             current.append(line)
     return {name: "\n".join(lines) for name, lines in sections.items()}
+
+
+def hotel_json_codes(document: dict, provider: str) -> list[str] | None:
+    """The failure code of ``provider``'s section in a hotel ``--json`` document; ``None`` without a section."""
+    sections = [section for section in document.get("sections") or []
+                if isinstance(section, dict) and section.get("source") == provider]
+    if not sections:
+        return None
+    return [section["failure"]["code"] for section in sections
+            if isinstance(section.get("failure"), dict) and isinstance(section["failure"].get("code"), str)]
 
 
 def generated_commands(result) -> list[tuple[str, str, str]]:
@@ -929,7 +942,8 @@ class Runner:
 
     def _hotel_unit(self, row_id, provider, exchange, needles, names):
         section = hotel_sections(exchange.text()).get(provider)
-        codes = _SECTION_CODE.findall(section) if section is not None else None
+        codes = (_SECTION_CODE.findall(section) if section is not None
+                 else hotel_json_codes(exchange.document(), provider))
         conditions = {"section_present": section is not None}
         conditions.update({name: needle in (section or "") for name, needle in zip(names, needles)})
         if row_id == "A11":
