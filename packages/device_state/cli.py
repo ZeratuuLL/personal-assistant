@@ -43,10 +43,15 @@ def status(repository=ROOT, root=None):
             'legacy_locations': legacy, 'legacy_discovery': discovery.report(), 'live_access_verified': False}
 
 
-def main(argv=None):
+def build_parser():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=['status', 'migrate-slack', 'archive-legacy'])
     parser.add_argument('--from', dest='old_checkout', type=Path)
+    return parser
+
+
+def main(argv=None):
+    parser = build_parser()
     args = parser.parse_args(argv)
     try:
         if args.action == 'status':

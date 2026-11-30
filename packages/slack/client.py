@@ -276,25 +276,34 @@ def configure(client_id, redirect_uri):
 
 
 def read_arguments(path):
+    from_stdin = str(path) == '-'
+    where = 'standard input' if from_stdin else f'file at {path.resolve()}'
     try:
-        arguments = json.loads(path.read_text())
+        arguments = json.loads(sys.stdin.read() if from_stdin else path.read_text())
     except (OSError, UnicodeError):
+        if from_stdin:
+            raise SlackError('Cannot read Slack arguments from standard input. Supply a JSON object on standard input.') from None
         raise SlackError(f'Cannot read Slack argument file at {path.resolve()}. Supply a readable JSON file; relative paths use the invoking directory.') from None
     except ValueError:
-        raise SlackError(f'Slack argument file at {path.resolve()} is not valid JSON. Correct the file before retrying.') from None
+        raise SlackError(f'Slack arguments from {where} are not valid JSON. Correct the input before retrying.' if from_stdin else f'Slack argument file at {path.resolve()} is not valid JSON. Correct the file before retrying.') from None
     if not isinstance(arguments, dict):
-        raise SlackError(f'Slack argument file at {path.resolve()} must contain a JSON object.')
+        raise SlackError('Slack arguments from standard input must be a JSON object.' if from_stdin else f'Slack argument file at {path.resolve()} must contain a JSON object.')
     return arguments
 
 
-def main():
-    logging.disable(logging.CRITICAL)  # SDK/HTTP debug logs can include OAuth parameters.
+def build_parser():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=['configure', 'status', 'ensure', 'login', 'manifest', 'tools', 'call', 'serve'])
     parser.add_argument('tool', nargs='?')
     parser.add_argument('--client-id')
     parser.add_argument('--redirect-uri', default=DEFAULT_CALLBACK)
-    parser.add_argument('--arguments-file', type=Path)
+    parser.add_argument('--arguments-file', type=Path, help="JSON object file for call, or '-' to read it from standard input")
+    return parser
+
+
+def main():
+    logging.disable(logging.CRITICAL)  # SDK/HTTP debug logs can include OAuth parameters.
+    parser = build_parser()
     args = parser.parse_args()
     try:
         if args.action == 'configure':
