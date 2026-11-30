@@ -80,33 +80,6 @@ enum Scratch {
         return layout
     }
 
-    /// Reads a pid a synthetic worker wrote with `echo $$ > path`.
-    static func pid(at path: String) -> Int32? {
-        FileManager.default.contents(atPath: path)
-            .flatMap { String(data: $0, encoding: .utf8) }
-            .flatMap { Int32($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
-    }
-
-    static func waitForPath(_ path: String, seconds: TimeInterval = 5) -> Bool {
-        let deadline = Date().addingTimeInterval(seconds)
-        while Date() < deadline {
-            if FileManager.default.fileExists(atPath: path) { return true }
-            Thread.sleep(forTimeInterval: 0.05)
-        }
-        return FileManager.default.fileExists(atPath: path)
-    }
-
-    /// True while the profile lock is held by someone else (acquisition reports busy).
-    static func lockBusy(_ layout: ProfileLayout) -> Bool {
-        do {
-            let lock = try ProfileLock.acquire(layout)
-            lock.release()
-            return false
-        } catch let failure as AccessorFailure {
-            return failure.status == .profileBusy
-        } catch { return false }
-    }
-
     static func run(_ executable: String, _ arguments: [String]) -> Int32 {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)

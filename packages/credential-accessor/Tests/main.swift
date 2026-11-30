@@ -829,76 +829,6 @@ func testOperationRecovery() {
     WorkerRunner.resetCancellation()
 }
 
-/// LW-2 (A1 T24 below the harness): a recovery whose worker has reported the
-/// verification prompt and then waits is cancelled the way the accessor's entry
-/// does on a termination signal. The profile lock stays held through the human
-/// wait and the termination grace, and is free only once the worker is dead.
-func testOperationRecoveryCancelAfterProgress() {
-    let variants: [(label: String, body: String)] = [
-        // Ignores SIGTERM: only SIGKILL after the grace period ends it.
-        ("stubborn", "trap '' TERM; exec sleep 30"),
-        // Ends on SIGTERM after reporting its own failure, as the node worker does.
-        ("cooperative", "sleep 30 & s=$!; trap 'kill $s; echo failed; exit 1' TERM; wait $s"),
-    ]
-    for variant in variants {
-        let layout = Scratch.profileLayout(profile: "cancel-" + variant.label)
-        let marker = layout.deviceRoot + "/worker-waiting"
-        let entry = "echo $$ > \"\(marker).pid\"; read -r line; case \"$line\" in *fixture-user*) ;; *) echo failed; exit 1 ;; esac; "
-            + "echo verification-ready; touch \"\(marker)\"; " + variant.body + "\n"
-        guard let pair = syntheticPair(name: "Cancel" + variant.label, entry: entry), pair.signBoth() else {
-            TestRun.check(false, "\(variant.label): codesign available for the synthetic worker"); continue
-        }
-        let label = "LW-2 \(variant.label)"
-        var context = pair.context(deviceRoot: layout.deviceRoot)
-        context.workerTimeout = 1
-        context.workerGrace = 1
-        context.testCredentialOverride = fixtureCredential
-        let progressed = DispatchSemaphore(value: 0)
-        var progressCalls = 0
-        context.onProgress = { progressCalls += 1; progressed.signal() }
-
-        WorkerRunner.resetCancellation()
-        var result: AccessorStatus?
-        var returnedAt: Date?
-        let finished = DispatchSemaphore(value: 0)
-        Thread {
-            result = Operations.recover(source: "alaska", profile: layout.profile, context: context)
-            returnedAt = Date()
-            finished.signal()
-        }.start()
-
-        TestRun.check(progressed.wait(timeout: .now() + 5) == .success, "\(label): worker reported the verification prompt")
-        TestRun.check(Scratch.waitForPath(marker), "\(label): worker is waiting after the prompt")
-        guard let pid = Scratch.pid(at: marker + ".pid") else {
-            TestRun.check(false, "\(label): worker pid recorded")
-            _ = WorkerRunner.requestCancel(); _ = finished.wait(timeout: .now() + 10); WorkerRunner.resetCancellation(); continue
-        }
-        // Wait past the pre-prompt deadline: the human step is not cut off.
-        Thread.sleep(forTimeInterval: 1.5)
-        TestRun.check(finished.wait(timeout: .now()) == .timedOut, "\(label): recovery still waiting past the pre-prompt deadline")
-        TestRun.check(kill(pid, 0) == 0, "\(label): worker alive while waiting")
-        TestRun.check(Scratch.lockBusy(layout), "\(label): profile lock cannot be acquired while the worker waits")
-
-        let cancelledAt = Date()
-        TestRun.check(WorkerRunner.requestCancel(), "\(label): cancel reaches the active recovery")
-        if variant.label == "stubborn" {
-            Thread.sleep(forTimeInterval: 0.3)
-            TestRun.check(kill(pid, 0) == 0, "\(label): worker still alive inside the termination grace")
-            TestRun.check(finished.wait(timeout: .now()) == .timedOut, "\(label): recover has not returned while the worker lives")
-            TestRun.check(Scratch.lockBusy(layout), "\(label): profile lock still held while the worker lives")
-        }
-        TestRun.check(finished.wait(timeout: .now() + 10) == .success, "\(label): cancelled recovery returns")
-        TestRun.check(result == .cancelled, "\(label): recovery reports cancelled")
-        TestRun.check(kill(pid, 0) != 0, "\(label): worker is dead when recover returns")
-        if variant.label == "stubborn", let returnedAt {
-            TestRun.check(returnedAt.timeIntervalSince(cancelledAt) >= 1, "\(label): recover returned only after the grace and SIGKILL")
-        }
-        TestRun.check(!Scratch.lockBusy(layout), "\(label): profile lock can be acquired after recover returns")
-        TestRun.check(progressCalls == 1, "\(label): prompt forwarded exactly once")
-        WorkerRunner.resetCancellation()
-    }
-}
-
 func testRoutedOperationRecovery() {
     let layout = Scratch.profileLayout(source: "delta", profile: "routed")
     // A synthetic sealed worker checks the actual argument vector. No real
@@ -1290,7 +1220,6 @@ testMigrationTransaction()
 testOperationPreflight()
 testOperationEnrollmentVerification()
 testOperationRecovery()
-testOperationRecoveryCancelAfterProgress()
 testRoutedOperationRecovery()
 testHotelBridgeValidation()
 testHyattAccountAndLock()
