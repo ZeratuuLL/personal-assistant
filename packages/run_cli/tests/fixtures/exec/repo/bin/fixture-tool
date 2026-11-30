@@ -1,0 +1,51 @@
+#!/usr/bin/env python3
+"""Fixture launcher for the run_cli execution tests. It never touches a real service.
+
+Every start appends one JSON line to $PA_FIXTURE_OUT/launches.jsonl with the arguments,
+the whole standard input, the working directory, the process id and the session id.
+
+  record|call|--help ...                       print {"probe":true}
+  emit [--stdout T] [--stderr T] [--exit N]    write the texts as given, exit N
+  slow --seconds N [--ignore-interrupt] [--ignore-terminate]
+        print a PA_READY line, sleep, then print {"probe":true}. An interrupt creates
+        $PA_FIXTURE_OUT/interrupted and exits 130 unless ignored.
+"""
+import json
+import os
+import signal
+import sys
+import time
+from pathlib import Path
+
+out = Path(os.environ["PA_FIXTURE_OUT"])
+args = sys.argv[1:]
+
+
+def value(name, default=None):
+    return args[args.index(name) + 1] if name in args else default
+
+
+def interrupted(_signal, _frame):
+    (out / "interrupted").touch()
+    sys.exit(130)
+
+
+if args[:1] == ["slow"]:
+    signal.signal(signal.SIGINT, signal.SIG_IGN if "--ignore-interrupt" in args else interrupted)
+    if "--ignore-terminate" in args:
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+
+with open(out / "launches.jsonl", "a", encoding="utf-8") as handle:
+    handle.write(json.dumps({"argv": args, "stdin": sys.stdin.read(), "cwd": os.getcwd(),
+                             "pid": os.getpid(), "sid": os.getsid(0)}) + "\n")
+
+if args[:1] == ["emit"]:
+    sys.stdout.write(value("--stdout", ""))
+    sys.stderr.write(value("--stderr", ""))
+    sys.exit(int(value("--exit", "0")))
+if args[:1] == ["slow"]:
+    print("PA_READY sign in in the opened tab", flush=True)
+    deadline = time.monotonic() + float(value("--seconds"))
+    while time.monotonic() < deadline:
+        time.sleep(0.05)
+print('{"probe":true}')

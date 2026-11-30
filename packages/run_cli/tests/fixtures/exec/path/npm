@@ -1,0 +1,19 @@
+#!/usr/bin/env python3
+"""Stand-in for npm in the run_cli execution tests.
+
+Appends its arguments as one JSON line to $PA_FIXTURE_OUT/npm.jsonl, then runs the
+fixture package's script the way `npm run --silent SCRIPT -- ARGS` would: both scripts
+are bin/fixture-tool in the working directory, and `fixture-npm:alt` supplies `record`.
+"""
+import json
+import os
+import sys
+from pathlib import Path
+
+args = sys.argv[1:]
+with open(Path(os.environ["PA_FIXTURE_OUT"]) / "npm.jsonl", "a", encoding="utf-8") as handle:
+    handle.write(json.dumps(args) + "\n")
+if args[:2] != ["run", "--silent"] or len(args) < 3 or (len(args) > 3 and args[3] != "--"):
+    sys.exit(64)
+supplied = {"fixture-npm": [], "fixture-npm:alt": ["record"]}[args[2]]
+os.execv("bin/fixture-tool", ["bin/fixture-tool", *supplied, *args[4:]])
