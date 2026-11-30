@@ -129,7 +129,7 @@ for (const [fault, modify] of Object.entries(invalidReceipts))
 
 // Human lifecycle failures stay terminal across stays: the latched outcome stops a later stay
 // before admission even when called outside the command's own stop.
-for (const [fault, code] of [['human-timeout', 'HOTEL_SEARCH_TIMEOUT'], ['cancel', 'LOGIN_CANCELLED'], ['cleanup', 'HOTEL_CLEANUP_FAILED']] as const)
+for (const [fault, code] of [['human-timeout', 'LOGIN_TIMEOUT'], ['cancel', 'LOGIN_CANCELLED'], ['cleanup', 'HOTEL_CLEANUP_FAILED']] as const)
     test(`marriott: human ${fault} stays terminal for the invocation, with no second wait`, async t => {
         const f = await localFixture(t, 'marriott'), controller = new AbortController();
         const {ConnectorError} = await import('../src/connector/client.js');

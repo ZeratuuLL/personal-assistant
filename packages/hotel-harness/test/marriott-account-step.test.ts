@@ -94,7 +94,7 @@ test('a human wait that times out names the wait, the last http class and the id
   const dispatch = f.site.dispatch.bind(f.site);
   f.site.dispatch = async (method, params) => { if (method === 'human.wait') throw Object.assign(new Error('timeout'), { code: 'timeout' }); return dispatch(method, params); };
  } });
- assert.equal(error.code, 'HOTEL_SEARCH_TIMEOUT');
+ assert.equal(error.code, 'LOGIN_TIMEOUT');
  assert.match(error.step!, /^marriott-account-human-wait-at-human-wait-code-timeout-http-2xx-identity-other-member-[a-z]+$/);
  assert.ok(marriottErrorDisplay(error.step).includes('Stage: human-wait'));
  assert.deepEqual(progress, ['human']);

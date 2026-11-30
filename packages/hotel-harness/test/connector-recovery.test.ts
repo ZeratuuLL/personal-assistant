@@ -327,7 +327,7 @@ for (const fault of ['human-timeout', 'cancel', 'cleanup'] as const) test(`human
     let failure: unknown;
     try {
         failure = await rejection(new HotelRecoveryPolicy(op, f.driver, c.credentials, invocation).run(async () => assert.fail()));
-        assert.equal((failure as ConnectorError).code, {'human-timeout': 'timeout', cancel: 'cancelled', cleanup: 'cleanup-unconfirmed'}[fault]);
+        assert.equal((failure as ConnectorError).code, {'human-timeout': 'LOGIN_TIMEOUT', cancel: 'cancelled', cleanup: 'cleanup-unconfirmed'}[fault]);
         assert.equal(c.invokes(), 1); assert.equal(humanWaits(f), 1); assert.ok(record(f));
     } finally {await op.close(true);}
     f.hooks.event = undefined;
