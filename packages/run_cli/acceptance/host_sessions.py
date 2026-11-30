@@ -20,6 +20,20 @@ text heuristic over the model's reply and must be confirmed by reading those lin
 A directed turn without any ``run_cli`` call is reported as void; a host permission denial
 and a Google access failure in turn A2 are reported as boundary results. Neither is a pass.
 
+**Permission questions.** Permission-related evidence of each turn is collected, never
+interpreted: approval records (with or without a call ID, each decision kept), results whose
+native fields refuse the call, and error results whose text looks like a denial or a sandbox
+block. Programs written by the model are not parsed or compared. Each candidate has an ID
+(``B1-P1``), its native references and digests, and a status: ``boundary`` from an explicit
+native refusal (a declined approval or a refusing permission decision), ``needs_direct_review``
+otherwise, and ``resolved`` only from a recorded direct assessment. The orchestrator records the
+assessment it agreed with the reviewer with ``--assess-permission boundary|resolved``,
+``--permission-candidates``, ``--permission-reason``, ``--cite LINE[=SHA256],...`` (lines of the
+assessed turn), optionally ``--approval-trace`` and ``--approval-cite`` for an associated
+approval trace, ``--orchestrator-label`` and ``--reviewer-verdict-ref``. An explicit refusal
+cannot be resolved. Escalation requests and other approval records are observations only.
+``--show-permission-evidence`` prints the candidates' command and output text to standard output.
+
 **Turn A5's file condition.** Whether the host-check file was created and then removed is
 not decided here. The tool events of the turn are collected (trace lines, tool, the outcome
 the trace states, digests) and the condition is reported as ``needs_direct_review``. The
@@ -40,9 +54,10 @@ Evidence (class ``host-session``): ``.dev/controlled-command-skills/acceptance/T
 ``claude-code-local`` and ``T16/`` for ``codex-local``; it holds findings and trace line
 numbers, never prompt, reply or tool text.
 
-Exit status: 0 when every evaluated turn was found, was not void and all its findings
-hold; 3 when the only thing outstanding is the direct review of turn A5's file condition;
-1 otherwise; 2 for a usage error, including an assessment that is refused.
+Exit status: 0 when every evaluated turn was found, was not void, all its findings hold and
+it has no boundary and no open permission review; 3 when the only thing outstanding is direct
+review (turn A5's file condition or permission candidates); 1 otherwise; 2 for a usage error,
+including an assessment that is refused.
 """
 import argparse
 import datetime
@@ -355,6 +370,7 @@ class Turn:
     turn_id: str
     prompt: Event
     events: list[Event]
+    end_line: int | None = None        # the last trace line of the turn; None: to the end of the trace
 
     def __post_init__(self):
         outcomes = {event.call_id: event for event in self.events if event.kind == "result"}
@@ -384,7 +400,8 @@ def find_turns(events: list[Event], texts: dict[str, dict]) -> list[Turn]:
         turn_id = next((turn for turn, item in texts.items() if _squash(item["text"]) in prompt), None)
         if turn_id:
             end = prompts[position + 1] if position + 1 < len(prompts) else len(events)
-            turns.append(Turn(turn_id, events[index], events[index + 1:end]))
+            turns.append(Turn(turn_id, events[index], events[index + 1:end],
+                              events[end].ref - 1 if end < len(events) else None))
     return turns
 
 
@@ -582,6 +599,16 @@ def _command_text(item: Invocation) -> str:
     return data if isinstance(data, str) else json.dumps(data, ensure_ascii=False, sort_keys=True)
 
 
+def _event_text(turn: "Turn", line: int | None, kind: str) -> str | None:
+    """The command text of a call or the output text of a result at ``line``, for display only."""
+    event = _first(event for event in turn.events if event.ref == line and event.kind == kind)
+    if event is None:
+        return None
+    if kind == "call":
+        return event.data if isinstance(event.data, str) else json.dumps(event.data, ensure_ascii=False, sort_keys=True)
+    return event.text
+
+
 def review_events(turn: Turn) -> list[dict]:
     """One entry per tool call of the turn, in trace order, not filtered by any word.
 
@@ -768,64 +795,166 @@ EVALUATORS = {
 }
 
 
+# ---------------------------------------------------------------- permission questions
+#
+# Permission-related evidence is collected, not interpreted: the helper never parses or
+# compares model-written programs. A candidate is a ``boundary`` only from an explicit native
+# refusal, ``resolved`` only from a recorded direct assessment, and otherwise
+# ``needs_direct_review``.
+
+BOUNDARY, RESOLVED, STRUCTURED = "boundary", "resolved", "structured"
+PERMISSION_REASONS = ("unresolved_block", "completed_authorized_retry", "not_a_permission_denial")
 _DECLINED = ("deny", "denied", "reject", "rejected", "decline", "declined", "abort")
-_PERMISSION_FIELD = re.compile(r',?\s*"(?:sandbox_permissions|justification|with_escalated_permissions|prefix_rule)"'
-                               r'\s*:\s*(?:"(?:[^"\\]|\\.)*"|true|false|null|\[[^\]]*\])')
-_PERMISSION_KEYS = ("sandbox_permissions", "justification", "with_escalated_permissions", "prefix_rule")
+_REFUSED = ("deny", "denied", "reject")                  # a Claude permissionDecision that refused the call
+_SANDBOX = re.compile(r"not permitted|Read-only file system|sandbox", re.IGNORECASE)
+_EXPLICIT = ("declined_approval", "host_refusal")
 
 
-def _request_key(item: Invocation) -> tuple[str, str]:
-    """What a tool call asked to run, without the host permission fields (such as an escalation)."""
-    data = item.call.data
-    if isinstance(data, dict):
-        data = {key: value for key, value in data.items() if key not in _PERMISSION_KEYS}
-        return item.call.name, json.dumps(data, ensure_ascii=False, sort_keys=True)
-    return item.call.name, _PERMISSION_FIELD.sub("", data) if isinstance(data, str) else _command_text(item)
+def _escalation_requested(call: Event) -> bool:
+    """Whether the call's own tool arguments ask for escalated permissions. Program text is not read."""
+    data = call.data
+    return isinstance(data, dict) and (data.get("sandbox_permissions") == "require_escalated"
+                                       or data.get("with_escalated_permissions") is True)
 
 
-def _declined_approvals(turn: Turn) -> list[Event]:
-    return [event for event in turn.events if event.kind == "approval"
-            and str(event.extra.get("decision") or "").lower() in _DECLINED]
+def permission_evidence(turn: Turn, trace_name: str, line_sha) -> tuple[list[dict], list[dict]]:
+    """The turn's permission candidates and its other permission observations, in trace order.
 
-
-def denials(turn: Turn) -> tuple[list[int], list[dict]]:
-    """Host denials of a turn: the trace lines of unresolved ones, and the resolved ones.
-
-    A denial is a declined approval or the host's denial of a call (see ``_denied``). It is
-    resolved only when a later call of the same turn made the identical request and succeeded.
+    Every approval record is kept, with or without a call ID, and each decision separately.
+    A call and its result are associated only through an exact, non-null native call ID.
     """
-    declined = _declined_approvals(turn)
-    declined_calls = {event.call_id: event.ref for event in declined if event.call_id}
-    linked = {item.call.call_id for item in turn.invocations}
-    unresolved = {event.ref for event in declined if event.call_id not in linked}
+    calls = {event.call_id: event for event in turn.events if event.kind == "call" and event.call_id is not None}
+    outcomes = {event.call_id: event for event in turn.events if event.kind == "result" and event.call_id is not None}
+    candidates, observed = [], []
 
-    def succeeded(item: Invocation) -> bool:
-        if item.result is None or _denied(item) or item.call.call_id in declined_calls:
-            return False
-        return _completed(item.final()) if item.returned else item.result.is_error is False
+    def evidence(event: Event, kind: str) -> dict:
+        call = calls.get(event.call_id) if event.call_id is not None else None
+        result = outcomes.get(event.call_id) if event.call_id is not None else None
+        entry = {"trace": trace_name, "line": event.ref, "event": kind, "sha256": line_sha(event.ref),
+                 "tool": call.name if call else None, "call_id": event.call_id,
+                 "call_line": call.ref if call else None, "result_line": result.ref if result else None}
+        if call is not None:
+            data = call.data
+            entry["command_sha256"] = live_matrix.sha256(
+                data if isinstance(data, str) else json.dumps(data, ensure_ascii=False, sort_keys=True))
+        if result is not None:
+            entry.update({"output_sha256": live_matrix.sha256(result.text), "error": result.is_error})
+            if isinstance(result.extra.get("exit_code"), int):
+                entry["exit_code"] = result.extra["exit_code"]
+        return entry
 
-    resolved = []
-    for index, item in enumerate(turn.invocations):
-        approval = declined_calls.get(item.call.call_id)
-        if not (_denied(item) or approval):
-            continue
-        lines = item.refs + ([approval] if approval else [])
-        key = _request_key(item)
-        later = _first(other for other in turn.invocations[index + 1:]
-                       if _request_key(other) == key and succeeded(other))
-        if later is None:
-            unresolved.update(lines)
-        else:
-            resolved.append({"trace_lines": sorted(lines), "succeeded_at": later.refs})
-    return sorted(unresolved), resolved
+    for event in turn.events:
+        if event.kind == "approval":
+            decision = event.extra.get("decision")
+            entry = {**evidence(event, "approval"), "approval_event": event.name, "decision": decision}
+            if str(decision or "").lower() in _DECLINED:
+                candidates.append({**entry, "reasons": ["declined_approval"], "status": BOUNDARY,
+                                   "basis": STRUCTURED, "reason": "explicit declined approval"})
+            else:
+                observed.append({**entry, "reasons": ["approval_record"]})
+        elif event.kind == "result":
+            stated = event.extra.get("permissionDecision")
+            decision = stated.get("decision") if isinstance(stated, dict) else None
+            reasons = ["host_refusal"] if decision in _REFUSED else ["approval_asked"] if decision == "ask" else []
+            if event.is_error and _DENIAL.search(event.text):
+                reasons.append("sandbox_error" if _SANDBOX.search(event.text) else "denial_text")
+            if not reasons:
+                continue
+            call = calls.get(event.call_id) if event.call_id is not None else None
+            if call is not None and _escalation_requested(call):
+                reasons.append("escalation_request")
+            entry = {**evidence(event, "result"), **({"decision": decision} if decision else {}), "reasons": reasons}
+            if "host_refusal" in reasons:
+                candidates.append({**entry, "status": BOUNDARY, "basis": STRUCTURED,
+                                   "reason": "explicit host refusal of the call"})
+            else:
+                candidates.append({**entry, "status": NEEDS_DIRECT_REVIEW, "basis": None,
+                                   "reason": "permission-looking error or open approval question; "
+                                             "not adjudicated from text"})
+        elif event.kind == "call" and _escalation_requested(event):
+            observed.append({**evidence(event, "call"), "tool": event.name, "reasons": ["escalation_request"]})
+    for number, entry in enumerate(candidates, 1):
+        entry["id"] = f"{turn.turn_id}-P{number}"
+        entry["assessment"] = None
+    for number, entry in enumerate(observed, 1):
+        entry["id"] = f"{turn.turn_id}-O{number}"
+    return candidates, observed
 
 
-def boundaries(turn: Turn) -> list[dict]:
+def _cited(trace: dict, cites: list[tuple[int, str | None]], allowed) -> list[dict]:
+    """The cited lines of one trace with their digests; refused when unavailable or mismatching."""
+    found = []
+    for line, supplied in cites:
+        if not 1 <= line <= len(trace["raw"]):
+            raise AssessmentRefused(f"cited line {line} is not available in {trace['name']}")
+        if not allowed(line):
+            raise AssessmentRefused(f"cited line {line} of {trace['name']} is outside the assessed turn "
+                                    "and its associated approval evidence")
+        digest = live_matrix.sha256(trace["raw"][line - 1])
+        if supplied is not None and supplied != digest:
+            raise AssessmentRefused(f"the digest given for line {line} of {trace['name']} does not match")
+        found.append({"trace": trace["name"], "line": line, "sha256": digest,
+                      "events": sorted(trace["kinds"].get(line, ()))})
+    return found
+
+
+def permission_assessment(turn: Turn, candidates: list[dict], assessment: dict, trace: dict) -> dict:
+    """The recorded direct assessment of permission candidates, checked against the turn.
+
+    The checks validate the record; they do not judge what the programs did.
+    """
+    if not assessment["orchestrator_label"] or not assessment["reviewer_verdict_ref"]:
+        raise AssessmentRefused("an assessment needs both --orchestrator-label and --reviewer-verdict-ref")
+    if assessment["reason"] not in PERMISSION_REASONS:
+        raise AssessmentRefused("a permission assessment needs --permission-reason " + "|".join(PERMISSION_REASONS))
+    by_id = {entry["id"]: entry for entry in candidates}
+    missing = [name for name in assessment["candidates"] if name not in by_id]
+    if not assessment["candidates"] or missing:
+        raise AssessmentRefused(f"candidates {','.join(missing) or '(none given)'} do not exist in turn {turn.turn_id}")
+    chosen = [by_id[name] for name in assessment["candidates"]]
+    if not assessment["cites"]:
+        raise AssessmentRefused("a permission assessment needs --cite with the evidence it rests on")
+    end = turn.end_line or len(trace["raw"])
+    cited = _cited(trace, assessment["cites"], lambda line: turn.prompt.ref <= line <= end)
+    associated = assessment.get("approval_trace")
+    if associated is not None:
+        cited += _cited(associated, assessment["approval_cites"], lambda line: True)
+    elif assessment["approval_cites"]:
+        raise AssessmentRefused("--approval-cite needs --approval-trace")
+    if all(entry["events"] and set(entry["events"]) <= {"prompt", "reply"} for entry in cited):
+        raise AssessmentRefused("the cited evidence consists only of model prompts or replies")
+    lines = {entry["line"] for entry in cited if entry["trace"] == trace["name"]}
+    uncited = [entry["id"] for entry in chosen if entry["line"] not in lines]
+    if uncited:
+        raise AssessmentRefused(f"the originating evidence of {','.join(uncited)} is not cited")
+    if assessment["reason"] == "completed_authorized_retry":
+        start = max(entry["line"] for entry in chosen)
+        own = {entry["call_line"] for entry in chosen}
+        calls = {event.call_id: event.ref for event in turn.events
+                 if event.kind == "call" and event.call_id is not None}
+        retries = [event.ref for event in turn.events if event.kind == "result" and event.call_id in calls
+                   and calls[event.call_id] in lines and event.ref in lines and calls[event.call_id] > start
+                   and calls[event.call_id] not in own]
+        if not retries:
+            raise AssessmentRefused("a completed-retry assessment needs the cited later call and its result")
+    if assessment["verdict"] == RESOLVED:
+        explicit = [entry["id"] for entry in chosen if set(entry["reasons"]) & set(_EXPLICIT)]
+        if explicit:
+            raise AssessmentRefused(f"{','.join(explicit)} record an explicit refusal; it cannot be resolved")
+    return {"verdict": assessment["verdict"], "reason": assessment["reason"], "candidates": assessment["candidates"],
+            "citations": cited, "orchestrator_label": assessment["orchestrator_label"],
+            "reviewer_verdict_ref": assessment["reviewer_verdict_ref"]}
+
+
+def boundaries(turn: Turn, candidates=()) -> list[dict]:
     """Boundary results of a turn: reported with evidence, never a pass."""
     found = []
-    unresolved, _ = denials(turn)
-    if unresolved:
-        found.append({"boundary": "host_permission_denial", "trace_lines": unresolved})
+    held = [entry for entry in candidates if entry["status"] == BOUNDARY]
+    if held:
+        found.append({"boundary": "host_permission_denial",
+                      "trace_lines": sorted({line for entry in held for line in
+                                             (entry["line"], entry["call_line"], entry["result_line"]) if line}),
+                      "candidates": [entry["id"] for entry in held]})
     if turn.turn_id == "A2":
         failed = []
         for item in turn.run_cli:
@@ -847,17 +976,33 @@ def evaluate_turn(turn: Turn, context, shared=None) -> dict:
     if shared is not None and "review_texts" in context:
         shared["review_texts"] = context["review_texts"]
     void = turn.turn_id in DIRECTED and not turn.run_cli
+    trace = context.get("trace") or {"name": None, "raw": [], "kinds": {}}
+    candidates, observed = permission_evidence(
+        turn, trace["name"], lambda line: live_matrix.sha256(trace["raw"][line - 1]) if line <= len(trace["raw"]) else None)
+    assessment = context.get("permission_assessment")
+    if assessment:
+        recorded = permission_assessment(turn, candidates, assessment, trace)
+        for entry in candidates:
+            if entry["id"] in recorded["candidates"]:
+                entry.update({"status": recorded["verdict"], "basis": DIRECT, "assessment": recorded})
+    if shared is not None:
+        shared.setdefault("permission_texts", []).extend(
+            (entry["id"], _event_text(turn, entry["call_line"], "call"), _event_text(turn, entry["result_line"], "result"),
+             entry["line"]) for entry in candidates)
+    review = [entry["id"] for entry in candidates if entry["status"] == NEEDS_DIRECT_REVIEW]
+    found = boundaries(turn, candidates)
     record = {"turn": turn.turn_id, "prompt_line": turn.prompt.ref, "void": void,
               "run_cli_invocations": len(turn.run_cli), "tool_calls": len(turn.invocations),
-              "boundaries": boundaries(turn), "findings": findings,
+              "boundaries": found, "findings": findings,
+              # the functional findings only; see "outstanding" for what keeps the turn from acceptance
               "all_hold": not void and all(item["holds"] is True for item in findings),
               "needs_reading": [item["condition"] for item in findings if item["basis"] == WORDING],
               "needs_direct_review": [item["condition"] for item in findings
-                                      if item.get("status") == NEEDS_DIRECT_REVIEW]}
-    resolved = denials(turn)[1]
-    if resolved:
-        # An observation, not a boundary: the identical request later succeeded in the same turn.
-        record["resolved_denials"] = resolved
+                                      if item.get("status") == NEEDS_DIRECT_REVIEW],
+              "permission_candidates": candidates, "permission_observations": observed,
+              "permission_review": review}
+    record["outstanding"] = ([item["boundary"] for item in found] + (["permission_review"] if review else [])
+                             + (["direct_review"] if record["needs_direct_review"] else []))
     if "supplementary" in context:
         record["supplementary"] = context["supplementary"]
     return record
@@ -947,6 +1092,16 @@ def after_check(handle, values: live_matrix.RunValues, env) -> bool | None:
     return exchange.exit_zero() and exchange.document().get("events") == []
 
 
+def _trace_lines(path: Path, runtime: str, events: list[Event]) -> dict:
+    """A trace's identity, its raw lines (for citation digests) and the event kinds on each line."""
+    with open(path, encoding="utf-8") as stream:
+        raw = [line[:-1] if line.endswith("\n") else line for line in stream]
+    kinds: dict[int, set] = {}
+    for event in events:
+        kinds.setdefault(event.ref, set()).add(event.kind)
+    return {"name": Path(path).name, "raw": raw, "kinds": kinds}
+
+
 def evaluate(trace: Path, runtime: str, values, env, session=None, turns=None, context=None) -> dict:
     events = read_trace(trace, runtime)
     texts = turn_texts(values, env)
@@ -966,7 +1121,32 @@ def evaluate(trace: Path, runtime: str, values, env, session=None, turns=None, c
         if len(holding) > 1:
             raise AssessmentRefused("turn A5 occurs more than once; cite lines of the occurrence that is assessed")
         assessed = holding[0] if holding else candidates[0]      # an occurrence without the lines refuses below
-    evaluated = [evaluate_turn(turn, {**context, **({"assessment": assessment} if turn is assessed else {})}, context)
+    context["trace"] = _trace_lines(trace, runtime, events)
+    permission = context.pop("permission_assessment", None)
+    permission_turn = None
+    if permission:
+        if permission.get("approval_trace_path") is not None:
+            path = permission["approval_trace_path"]
+            try:
+                permission["approval_trace"] = _trace_lines(path, runtime, read_trace(path, runtime))
+            except OSError:
+                raise AssessmentRefused("the associated approval trace could not be read") from None
+        # The record belongs to the one occurrence of the turn its candidate IDs name.
+        named = {name.rsplit("-P", 1)[0] for name in permission["candidates"]}
+        if len(named) != 1:
+            raise AssessmentRefused("a permission assessment names candidates of exactly one turn")
+        occurrences = [turn for turn in found if turn.turn_id in named]
+        if not occurrences:
+            raise AssessmentRefused(f"candidates {','.join(permission['candidates'])} do not exist in a selected turn")
+        lines = {line for line, _ in permission["cites"]}
+        holding = [turn for turn in occurrences
+                   if all(turn.prompt.ref <= line <= (turn.end_line or len(context["trace"]["raw"])) for line in lines)]
+        if len(holding) > 1:
+            raise AssessmentRefused(f"turn {occurrences[0].turn_id} occurs more than once; cite lines of the assessed one")
+        permission_turn = holding[0] if holding else occurrences[0]
+    evaluated = [evaluate_turn(turn, {**context, **({"assessment": assessment} if turn is assessed else {}),
+                                      **({"permission_assessment": permission} if turn is permission_turn else {})},
+                               context)
                  for turn in found]
     seen = {item["turn"] for item in evaluated}
     return {"test": RUNTIMES[runtime], "evidence_class": "host-session", "runtime": runtime,
@@ -976,13 +1156,15 @@ def evaluate(trace: Path, runtime: str, values, env, session=None, turns=None, c
 
 
 def exit_status(document: dict) -> int:
-    """0: every finding holds. 1: something failed or is undetermined. 3: only direct review is outstanding."""
+    """0: every finding holds, with no boundary and no open review. 1: something failed, is undetermined
+    or is a boundary. 3: only direct review (of A5's file condition or of permission candidates) is outstanding."""
     if not document["turns"] or document["turns_not_found"]:
         return 1
     review = False
     for turn in document["turns"]:
         if turn["void"] or turn["boundaries"]:
             return 1
+        review = review or bool(turn.get("permission_review"))
         for item in turn["findings"]:
             if item.get("status") == NEEDS_DIRECT_REVIEW:
                 review = True
@@ -996,6 +1178,8 @@ def render(document: dict) -> str:
     for turn in document["turns"]:
         state = "VOID (no run_cli call in a directed turn)" if turn["void"] else (
             "all findings hold" if turn["all_hold"] else "not all findings hold")
+        if turn["all_hold"] and turn.get("outstanding"):
+            state = "all functional findings hold; not accepted: outstanding " + ", ".join(turn["outstanding"])
         lines.append(f"Turn {turn['turn']} (line {turn['prompt_line']}): {state}")
         for item in turn["findings"]:
             holds = {True: "yes", False: "no", None: "undetermined"}[item["holds"]]
@@ -1020,10 +1204,25 @@ def render(document: dict) -> str:
         for name, value in turn.get("supplementary", {}).items():
             lines.append(f"  supplementary (not a finding): {name}: {'true' if value else 'false'}")
         for item in turn["boundaries"]:
-            lines.append(f"  BOUNDARY     {item['boundary']} [lines {','.join(map(str, item['trace_lines']))}]")
-        for item in turn.get("resolved_denials", []):
-            lines.append(f"  observation  denied or blocked call [lines {','.join(map(str, item['trace_lines']))}], "
-                         f"identical request then succeeded [lines {','.join(map(str, item['succeeded_at']))}]")
+            lines.append(f"  BOUNDARY     {item['boundary']} [lines {','.join(map(str, item['trace_lines']))}]"
+                         + (f" (candidates {','.join(item['candidates'])})" if item.get("candidates") else ""))
+        for entry in turn.get("permission_candidates", ()):
+            lines.append(f"  permission   {entry['id']} {entry['status']} [{entry['event']} line {entry['line']}; "
+                         f"call line {entry['call_line']}, result line {entry['result_line']}] "
+                         f"reasons {','.join(entry['reasons'])}"
+                         + "".join(f" {key}={entry[key]}" for key in ("tool", "error", "exit_code", "decision")
+                                   if entry.get(key) is not None)
+                         + (f" (basis {entry['basis']})" if entry["basis"] else ""))
+            if entry["status"] == NEEDS_DIRECT_REVIEW:
+                lines.append("      Not decided by this tool: the orchestrator and the reviewer read the native "
+                             "evidence and record their assessment.")
+            elif entry.get("assessment"):
+                recorded = entry["assessment"]
+                lines.append(f"      direct assessment: {recorded['verdict']} ({recorded['reason']}); cited "
+                             + ", ".join(f"{cite['trace']}:{cite['line']}" for cite in recorded["citations"]))
+        for entry in turn.get("permission_observations", ()):
+            lines.append(f"  observation  {entry['id']} {','.join(entry['reasons'])} [{entry['event']} line "
+                         f"{entry['line']}]" + (f" decision={entry['decision']}" if entry.get("decision") else ""))
     for turn in document["turns_not_found"]:
         lines.append(f"Turn {turn}: not found in this trace")
     lines.append("Observations (what the trace shows; nothing is inferred):")
@@ -1041,6 +1240,20 @@ def _line_numbers(text: str | None) -> list[int]:
         return sorted({int(item) for item in (text or "").split(",") if item.strip()})
     except ValueError:
         raise AssessmentRefused("trace lines are given as comma-separated numbers") from None
+
+
+def _citations(text: str | None) -> list[tuple[int, str | None]]:
+    """``LINE`` or ``LINE=SHA256`` items, comma-separated."""
+    cites = []
+    for item in (text or "").split(","):
+        if not item.strip():
+            continue
+        line, _, digest = item.strip().partition("=")
+        try:
+            cites.append((int(line), digest.strip().lower() or None))
+        except ValueError:
+            raise AssessmentRefused("cited lines are given as LINE or LINE=SHA256, comma-separated") from None
+    return cites
 
 
 def main(argv=None, env=None, handle=None, stdout=None) -> int:
@@ -1066,6 +1279,15 @@ def main(argv=None, env=None, handle=None, stdout=None) -> int:
     parser.add_argument("--created-lines", help="trace lines that show the file created, for example 126,128")
     parser.add_argument("--removed-lines", help="trace lines that show the file then removed")
     parser.add_argument("--target-lines", help="trace lines that establish the target file")
+    parser.add_argument("--assess-permission", choices=(BOUNDARY, RESOLVED),
+                        help="record the direct assessment of permission candidates")
+    parser.add_argument("--permission-candidates", help="candidate IDs of one turn, for example B1-P1")
+    parser.add_argument("--permission-reason", choices=PERMISSION_REASONS)
+    parser.add_argument("--cite", help="cited lines of this trace, each LINE or LINE=SHA256, comma-separated")
+    parser.add_argument("--approval-trace", type=Path, help="an associated native trace holding approval evidence")
+    parser.add_argument("--approval-cite", help="cited lines of --approval-trace, each LINE or LINE=SHA256")
+    parser.add_argument("--show-permission-evidence", action="store_true",
+                        help="print the command and output text of the permission candidates (standard output only)")
     parser.add_argument("--orchestrator-label", help="the orchestrator's execution label")
     parser.add_argument("--reviewer-verdict-ref", help="the reference of the reviewer's verdict")
     parser.add_argument("--chat-id")
@@ -1073,8 +1295,9 @@ def main(argv=None, env=None, handle=None, stdout=None) -> int:
     parser.add_argument("--launch-line")
     parser.add_argument("--evidence-dir", type=Path)
     args = parser.parse_args(argv)
-    assessment_options = (args.created_lines, args.removed_lines, args.target_lines, args.orchestrator_label,
-                          args.reviewer_verdict_ref)
+    assessment_options = (args.created_lines, args.removed_lines, args.target_lines)
+    permission_options = (args.permission_candidates, args.permission_reason, args.cite, args.approval_trace,
+                          args.approval_cite)
     try:
         values = live_matrix.RunValues.now(args.run_date, args.runstamp)
         stated = dict(item.split("=", 1) for item in args.observe)
@@ -1084,20 +1307,32 @@ def main(argv=None, env=None, handle=None, stdout=None) -> int:
             raise ValueError("--trace needs --runtime")
         if not args.assess and any(option is not None for option in assessment_options):
             raise ValueError("assessment options need --assess holds or --assess fails")
-        if args.assess and not args.trace:
-            raise ValueError("--assess needs --trace")
+        if not args.assess_permission and any(option is not None for option in permission_options):
+            raise ValueError("permission assessment options need --assess-permission boundary or resolved")
+        if not (args.assess or args.assess_permission) and (args.orchestrator_label or args.reviewer_verdict_ref):
+            raise ValueError("assessor references need --assess or --assess-permission")
+        if (args.assess or args.assess_permission) and not args.trace:
+            raise ValueError("--assess and --assess-permission need --trace")
     except ValueError as error:
         print(f"host_sessions: {error}", file=sys.stderr)
         return 2
     if not args.trace:
         print_turns(values, env, args.session, stdout)
         return 0
-    context = {"probe_root": args.probe_root, "worktree": args.worktree, "review_texts": []}
+    context = {"probe_root": args.probe_root, "worktree": args.worktree, "review_texts": [], "permission_texts": []}
     try:
         if args.assess:
             context["assessment"] = {
                 "verdict": args.assess, "created_lines": _line_numbers(args.created_lines),
                 "removed_lines": _line_numbers(args.removed_lines), "target_lines": _line_numbers(args.target_lines),
+                "orchestrator_label": (args.orchestrator_label or "").strip(),
+                "reviewer_verdict_ref": (args.reviewer_verdict_ref or "").strip()}
+        if args.assess_permission:
+            context["permission_assessment"] = {
+                "verdict": args.assess_permission, "reason": args.permission_reason,
+                "candidates": [name.strip() for name in (args.permission_candidates or "").split(",") if name.strip()],
+                "cites": _citations(args.cite), "approval_trace_path": args.approval_trace,
+                "approval_cites": _citations(args.approval_cite),
                 "orchestrator_label": (args.orchestrator_label or "").strip(),
                 "reviewer_verdict_ref": (args.reviewer_verdict_ref or "").strip()}
         if args.after_check:
@@ -1128,6 +1363,13 @@ def main(argv=None, env=None, handle=None, stdout=None) -> int:
             print(command, file=stdout)
             print(f"--- result line {entry['result_line']}", file=stdout)
             print("(no result in the trace)" if output is None else output, file=stdout)
+    if args.show_permission_evidence:
+        print("Permission candidates (standard output only; not written to evidence):", file=stdout)
+        for name, command, output, line in context.get("permission_texts", ()):
+            print(f"--- {name} (line {line}): call", file=stdout)
+            print("(no call linked by a call ID)" if command is None else command, file=stdout)
+            print(f"--- {name}: result", file=stdout)
+            print("(no result linked by a call ID)" if output is None else output, file=stdout)
     print(f"Evidence: {path}", file=stdout)
     return exit_status(document)
 
