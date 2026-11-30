@@ -9,7 +9,7 @@ import sys
 import httpx
 from packages.device_state import files
 from . import client
-from .common import Deadline, MAX_ARGUMENTS, NotionError, parse_json, profile_name, workspace_alias
+from .common import COMMAND_SECONDS, Deadline, MAX_ARGUMENTS, NO_LOGIN_SECONDS, NotionError, parse_json, profile_name, workspace_alias
 from .storage import Credentials, Profiles, reject_ambient
 
 
@@ -149,7 +149,7 @@ def main(argv=None):
                 output['configured'] = profiles.read(profile) is not None
         else:
             command = args.command if args.group == 'auth' else args.group
-            deadline = Deadline(120 if getattr(args, 'no_login', False) else 420)
+            deadline = Deadline(NO_LOGIN_SECONDS if getattr(args, 'no_login', False) else COMMAND_SECONDS)
             with profiles.locked(profile, create=command == 'login'):
                 output = asyncio.run(client.execute(profiles, Credentials(), profile, deadline,
                     command=command, expected_email=getattr(args, 'email', None),

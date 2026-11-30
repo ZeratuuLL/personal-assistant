@@ -8,6 +8,15 @@ ENDPOINT = 'https://mcp.notion.com/mcp'
 MAX_SECRET = 128 * 1024
 MAX_ARGUMENTS = 1024 * 1024
 MAX_RESULT = 8 * 1024 * 1024
+# A human consent step gets this long from its prompt. The step's time does not
+# count against the command's working time (see Deadline.extend).
+LOGIN_WINDOW = 600
+COMMAND_SECONDS = 420
+NO_LOGIN_SECONDS = 120
+LOGIN_TIMEOUT_MESSAGE = ('Human login is still needed. This attempt timed out after 10 minutes. '
+                         'Make sure the person is available to sign in before calling this tool again.')
+# Monotonic clock; equals the asyncio event loop's clock in production.
+clock = time.monotonic
 
 
 class NotionError(Exception):
@@ -18,10 +27,20 @@ class NotionError(Exception):
 
 class Deadline:
     def __init__(self, seconds=120):
-        self.ends = time.monotonic() + seconds
+        self.ends = clock() + seconds
+        self.timer = None
+
+    def bind(self, timer):
+        """Let extensions move the running command's asyncio timeout."""
+        self.timer = timer
+
+    def extend(self, seconds):
+        self.ends += seconds
+        if self.timer is not None:
+            self.timer.reschedule(self.ends)
 
     def remaining(self):
-        value = self.ends - time.monotonic()
+        value = self.ends - clock()
         if value <= 0:
             raise NotionError('TIMEOUT', 'Notion request timed out; no automatic retry was made.')
         return value
