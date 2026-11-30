@@ -231,6 +231,51 @@ class DirectCliTests(unittest.TestCase):
         self.assertEqual({"keeps order", "nested one", "test_cli.Cases.test_x.test_x",
                           "test_cli.Cases.test_y.test_y"}, direct_cli.failed_tests(output))
 
+    def test_a1_rename_is_an_update_not_a_removal(self):
+        # Recorded sample: the exact A1 rename in connector-operation.test.ts.
+        path = "packages/hotel-harness/test/connector-operation.test.ts"
+        base = "test('G4 human progress shares one absolute fifteen-minute window', async t => {});\ntest('other', () => {});"
+        head = "test('G4 human progress shares one absolute ten-minute window', async t => {});\ntest('other', () => {});"
+        removals, updates = direct_cli.changed_test_file(path, base, head)
+        self.assertEqual([], removals)
+        self.assertEqual([f"{path}: test 'G4 human progress shares one absolute fifteen-minute window' renamed to "
+                          "'G4 human progress shares one absolute ten-minute window' (A1 limit or timeout-message update)"],
+                         updates)
+
+    def test_a1_update_in_place_is_reported(self):
+        path = "packages/hotel-harness/test/connector-recovery.test.ts"
+        text = "for (const fault of x) test(`human ${fault} stays terminal and never grants another submission or wait`, t => {});"
+        removals, updates = direct_cli.changed_test_file(path, text, text.replace("x)", "y)"))
+        self.assertEqual([], removals)
+        self.assertEqual(1, len(updates))
+        self.assertIn("updated (A1", updates[0])
+
+    def test_other_removals_still_fail(self):
+        path = "packages/hotel-harness/test/connector-operation.test.ts"
+        base = "test('G4 human progress shares one absolute fifteen-minute window', t => {});\ntest('kept', t => {});"
+        head = "test('G4 human progress shares one absolute ten-minute window', t => {});"
+        removals, updates = direct_cli.changed_test_file(path, base, head)
+        self.assertEqual([f"{path}: test 'kept' removed"], removals)
+        self.assertEqual(1, len(updates))
+        # An undeclared rename, or a rename to another name than declared, is a removal.
+        wrong = "test('G4 human progress shares one absolute five-minute window', t => {});\ntest('kept', t => {});"
+        removals, updates = direct_cli.changed_test_file(path, base, wrong)
+        self.assertEqual([f"{path}: test 'G4 human progress shares one absolute fifteen-minute window' removed"], removals)
+        self.assertEqual([], updates)
+        removals, _ = direct_cli.changed_test_file("packages/x.test.ts", "test('a', t => {});", "")
+        self.assertEqual(["packages/x.test.ts: test 'a' removed"], removals)
+
+    def test_listed_test_absent_at_head_fails(self):
+        declared = {("a.test.ts", "old"): "new", ("b.test.ts", "kept"): "kept"}
+        failures = direct_cli.declared_absent({"a.test.ts": "test('new', t => {});", "b.test.ts": ""}, declared)
+        self.assertEqual(["b.test.ts: listed A1-updated test 'kept' absent at head"], failures)
+
+    def test_declared_list_holds_the_five_a1_updates(self):
+        self.assertEqual(5, len(direct_cli.A1_UPDATED_TESTS))
+        renamed = {k[1]: v for k, v in direct_cli.A1_UPDATED_TESTS.items() if k[1] != v}
+        self.assertEqual({"G4 human progress shares one absolute fifteen-minute window":
+                          "G4 human progress shares one absolute ten-minute window"}, renamed)
+
     def test_python_suites_cover_each_test_folder(self):
         labels = [label for label, _ in direct_cli.python_suites(REPO_ROOT)]
         self.assertIn("python packages/weather/tests", labels)

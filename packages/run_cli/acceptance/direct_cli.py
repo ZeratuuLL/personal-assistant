@@ -14,7 +14,11 @@ Run: ``uv run --frozen python -m packages.run_cli.acceptance.direct_cli [--base-
    created under the main checkout's ``.dev/worktrees/`` with locked dependencies
    (``npm ci``, ``uv run --frozen``) and removed afterwards unless ``--keep-base``.
 3. ``git diff ceeafae..HEAD`` of test files: a deleted test file or a test name present at
-   base and absent at head is a removal; deleted assertion lines are listed for review.
+   base and absent at head is a removal; deleted assertion lines are listed for review. The
+   existing tests an approved A1 node updated to the A1 limits or timeout messages
+   (``A1_UPDATED_TESTS``, base name to head name) are not removals: each changed or renamed
+   as declared is reported as ``A1-UPDATE`` (``a1_updated_tests``) for reviewers to confirm,
+   and a listed test whose head name is absent at head fails.
 
 Passes when every A12 command meets its expectation, every suite that passes at base passes
 at head, and no existing test was removed. Base failures are reported explicitly. For a
@@ -61,6 +65,28 @@ TS_TEST_NAME = re.compile(r"""\b(?:test|it)\(\s*(['"`])(.+?)\1""")
 ASSERTION = re.compile(r"\bassert\w*\b|\bexpect\(")
 NODE_FAILED = re.compile(r"^\s*\u2716 (.+?) \(\d[\d.]*m?s\)\s*$", re.M)
 UNITTEST_FAILED = re.compile(r"^(?:FAIL|ERROR): (\S+) \(([^)\s]+)\)", re.M)
+# Existing tests an approved A1 node updated to the A1 limits or timeout messages (A1 r3 section 6:
+# "may be updated to the A1 values. That is not weakening"). Keyed by file and the base name as
+# written in the source (template names unexpanded); the value is the head name. Each is reported
+# as ``A1-UPDATE`` for reviewers to confirm; any other removed test still fails, and so does a
+# listed test whose head name is absent at head.
+A1_UPDATED_TESTS = {
+    ("packages/hotel-harness/test/connector-operation.test.ts",
+     "G4 human progress shares one absolute fifteen-minute window"):
+        "G4 human progress shares one absolute ten-minute window",
+    ("packages/hotel-harness/test/connector-commands.test.ts",
+     "the reopened authentication operation inherits the remaining original budget, not a fresh one"):
+        "the reopened authentication operation inherits the remaining original budget, not a fresh one",
+    ("packages/hotel-harness/test/connector-invocation-composition.test.ts",
+     "marriott: human ${fault} stays terminal for the invocation, with no second wait"):
+        "marriott: human ${fault} stays terminal for the invocation, with no second wait",
+    ("packages/hotel-harness/test/connector-recovery.test.ts",
+     "human ${fault} stays terminal and never grants another submission or wait"):
+        "human ${fault} stays terminal and never grants another submission or wait",
+    ("packages/hotel-harness/test/marriott-account-step.test.ts",
+     "a human wait that times out names the wait, the last http class and the identity classes"):
+        "a human wait that times out names the wait, the last http class and the identity classes",
+}
 
 
 def evidence_dir(repo_root: Path = REPO_ROOT) -> Path:
@@ -150,11 +176,46 @@ def test_names(text: str, path: str) -> set[str]:
     return {name for _, name in TS_TEST_NAME.findall(text)}
 
 
-def removed_tests(repo_root: Path, base: str = BASE) -> tuple[list[str], list[str]]:
-    """``(removals, review)``: deleted test files or test names; deleted assertion lines per file."""
+def changed_test_file(path: str, base_text: str, head_text: str,
+                      declared: dict = A1_UPDATED_TESTS) -> tuple[list[str], list[str]]:
+    """``(removals, a1_updates)`` for one test file changed between base and head.
+
+    A test name present at base and absent at head is a removal unless ``declared`` maps it to a
+    head name that is present at head (an A1 rename). A declared test kept under its name is an
+    A1 update. Both are reported as ``A1-UPDATE`` lines, never as removals.
+    """
+    base_names, head_names = test_names(base_text, path), test_names(head_text, path)
+    removals, updates = [], []
+    for (file, base_name), head_name in sorted(declared.items()):
+        if file != path or base_name not in base_names or head_name not in head_names:
+            continue
+        if base_name == head_name:
+            updates.append(f"{path}: test {base_name!r} updated (A1 limit or timeout-message update)")
+        else:
+            updates.append(f"{path}: test {base_name!r} renamed to {head_name!r} (A1 limit or timeout-message update)")
+            base_names = base_names - {base_name}
+    removals += [f"{path}: test {name!r} removed" for name in sorted(base_names - head_names)]
+    return removals, updates
+
+
+def declared_absent(head_texts: dict, declared: dict = A1_UPDATED_TESTS) -> list[str]:
+    """Failures for listed A1-updated tests whose head name is absent at head (``{path: text}``)."""
+    return [f"{path}: listed A1-updated test {head_name!r} absent at head"
+            for (path, _), head_name in sorted(declared.items())
+            if head_name not in test_names(head_texts.get(path, ""), path)]
+
+
+def removed_tests(repo_root: Path, base: str = BASE) -> tuple[list[str], list[str], list[str]]:
+    """``(removals, review, a1_updates)``: deleted test files or test names (A1-declared updates
+    excepted); deleted assertion lines per file; the A1 updates for reviewers to confirm."""
     changed = subprocess.run(["git", "diff", "--name-status", "--no-renames", f"{base}..HEAD"], cwd=repo_root,
                              capture_output=True, text=True, check=True).stdout.splitlines()
-    removals, review = [], []
+
+    def show(rev, path):
+        done = subprocess.run(["git", "show", f"{rev}:{path}"], cwd=repo_root, capture_output=True, text=True)
+        return done.stdout if done.returncode == 0 else ""
+
+    removals, review, updates = [], [], []
     for line in changed:
         status, path = line.split("\t", 1)
         if not TEST_FILE.search(path) or "fixtures/" in path:
@@ -164,17 +225,17 @@ def removed_tests(repo_root: Path, base: str = BASE) -> tuple[list[str], list[st
             continue
         if status != "M":
             continue
-        show = lambda rev: subprocess.run(["git", "show", f"{rev}:{path}"], cwd=repo_root, capture_output=True,
-                                          text=True, check=True).stdout
-        missing = test_names(show(base), path) - test_names(show("HEAD"), path)
-        removals.extend(f"{path}: test {name!r} removed" for name in sorted(missing))
+        found, updated = changed_test_file(path, show(base, path), show("HEAD", path))
+        removals += found
+        updates += updated
         diff = subprocess.run(["git", "diff", f"{base}..HEAD", "--", path], cwd=repo_root, capture_output=True,
                               text=True, check=True).stdout
         deleted = [l for l in diff.splitlines() if l.startswith("-") and not l.startswith("---") and ASSERTION.search(l)]
         added = [l for l in diff.splitlines() if l.startswith("+") and not l.startswith("+++") and ASSERTION.search(l)]
         if deleted:
             review.append(f"{path}: {len(deleted)} assertion line(s) deleted, {len(added)} added (review)")
-    return removals, review
+    removals += declared_absent({path: show("HEAD", path) for path, _ in A1_UPDATED_TESTS})
+    return removals, review, updates
 
 
 def main_checkout(repo_root: Path) -> Path:
@@ -211,10 +272,12 @@ def main(argv=None) -> int:
         if not record["passed"]:
             failures.append(f"A12 {record['command']}: exit {record['exit']}, conditions {record['conditions']}")
 
-    removals, review = removed_tests(REPO_ROOT)
+    removals, review, a1_updates = removed_tests(REPO_ROOT)
     failures += removals
     for line in removals + review:
         print(("FAIL " if line in removals else "NOTE ") + line)
+    for line in a1_updates:
+        print(f"A1-UPDATE {line}")
 
     head = run_suites(REPO_ROOT, evidence / "head")
     base_root = args.base_root or make_base(REPO_ROOT)
@@ -234,6 +297,7 @@ def main(argv=None) -> int:
     (evidence / "result.json").write_text(json.dumps(
         {"test": TEST_ID, "evidence_class": "offline-utility", "a12": a12, "head": head, "base": base,
          "base_failures": base_failures, "removed_tests": removals, "assertion_review": review,
+         "a1_updated_tests": a1_updates,
          "diagnostic_new_test_failures": diagnostics,
          "failures": failures, "passed": not failures}, indent=1) + "\n", encoding="utf-8")
     for line in failures:
