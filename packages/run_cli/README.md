@@ -155,6 +155,7 @@ execution-result envelopes.
 `--check` reports interface drift in plain text. It exits 0 when consistent,
 1 on divergence, and 2 when the check could not run. The library entry is
 `uv run --frozen python -m packages.run_cli.check`.
+The check needs Node and the dependencies installed by `npm ci`.
 
 [`catalog/`](catalog/) contains one JSON declaration per launcher. Declarations
 cover aliases, command words, parameters, payloads, conditional requirements,
@@ -223,8 +224,16 @@ boundary when it exposes this interface as its only execution path.
 uv run --frozen python -m unittest discover -s packages/run_cli/tests -t .
 bin/run_cli --check
 uv run --frozen python -m packages.run_cli.acceptance.skills_examples
+uv run --frozen python -m packages.run_cli.acceptance.run_fixture_tests --only T02
 ```
 
 Recording probes verify dispatch and literal arguments. Offline utility checks,
 native-host sessions, and live provider reads are separate evidence; successful
 delivery to a recording stub does not establish provider access or completion.
+
+The fixture runner reports groups and rows that were not run; inspect these
+alongside its exit code. For live verification, `live_matrix --list-env` prints
+the profile-selection environment variables, and `live_matrix --dry-run` checks
+planned inputs without calling providers. Invoke both as Python modules under
+`packages.run_cli.acceptance`, as above. A dry run exits 1 and never counts as
+passed. Exit 0 from a selected subset establishes only that subset's result.

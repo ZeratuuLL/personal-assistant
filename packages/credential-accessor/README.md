@@ -4,10 +4,6 @@ Audience: developers maintaining the native credential accessor, its worker,
 client and the device-local state it reads. Task agents follow the relevant
 skill; hotel developers start from the [hotel component guide](../hotel-harness/README.md).
 
-Assistant-facing setup and enrollment command inputs use
-[`run_cli`](../run_cli/README.md#assistant-use). The developer packaging and
-verification commands below continue to use the native coding tools.
-
 `PersonalAssistantKeychainAccessor.app` is the single signed macOS application
 that owns Personal Assistant credential access. Credentials remain separate
 generic-password records in the login Keychain:
