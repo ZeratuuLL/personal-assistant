@@ -23,6 +23,9 @@ DEPENDENCY = json.loads(Path(__file__).with_name('dependency.json').read_text())
 ENDPOINT = DEPENDENCY['url']
 SCOPES = DEPENDENCY['scopes']
 DEFAULT_CALLBACK = 'http://127.0.0.1:3119/callback/slack'
+LOGIN_WINDOW = 600  # seconds, counted from the moment the sign-in link is shown
+LOGIN_TIMEOUT = ('LOGIN_TIMEOUT: Human login is still needed. This attempt timed out after 10 minutes. '
+                 'Make sure the person is available to sign in before calling this tool again.')
 
 
 def private_write(path, data):
@@ -130,6 +133,7 @@ class Callback:
         self.future = None
         self.state = None
         self.started = False
+        self.deadline = None
 
     async def redirect(self, url):
         if self.consent_block:
@@ -141,6 +145,7 @@ class Callback:
         callback = urlsplit(self.config['redirect_uri'])
         self.future = asyncio.get_running_loop().create_future()
         self.server = await asyncio.start_server(self.handle, '127.0.0.1', callback.port)
+        self.deadline = asyncio.get_running_loop().time() + LOGIN_WINDOW
         print('Register this exact Redirect URL in the Slack app and save it:\n' + self.config['redirect_uri'], file=sys.stderr)
         print('\nOpen this Slack sign-in link (not the callback address):\n' + url, file=sys.stderr, flush=True)
         await asyncio.to_thread(webbrowser.open, url)
@@ -170,9 +175,9 @@ class Callback:
 
     async def receive(self):
         try:
-            return await asyncio.wait_for(self.future, 300)
+            return await asyncio.wait_for(self.future, max(0, self.deadline - asyncio.get_running_loop().time()))
         except asyncio.TimeoutError as error:
-            raise SlackError('Slack sign-in expired. Run login again for a fresh link; the registered callback stays the same.') from error
+            raise SlackError(LOGIN_TIMEOUT) from error
         finally:
             await self.close()
 
