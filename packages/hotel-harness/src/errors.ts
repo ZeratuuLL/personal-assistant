@@ -41,6 +41,7 @@ const explanations = {
   CREDENTIAL_REJECTED:'The hotel provider rejected the saved credential. Update it through the native enrollment dialog; no automatic password retry was made.',
   CREDENTIAL_RECOVERY_UNAVAILABLE:'The installed worker does not support recovery for this source yet. Run npm run setup:credentials after building a worker with recovery for this source.',
   CREDENTIAL_WORKER_UPDATE_REQUIRED:'The installed credential worker does not support the required hotel recovery protocol; the old recovery worker was not invoked. When the native Keychain Accessor also predates that protocol, routine npm run setup:credentials refuses it: perform the deliberate --upgrade-accessor installation described in packages/credential-accessor/README.md (macOS may ask once per saved account to allow Keychain access). Otherwise update the signed worker with npm run setup:credentials. Then repeat this command.',
+  LOGIN_TIMEOUT:'Human login is still needed. This attempt timed out after 10 minutes. Make sure the person is available to sign in before calling this tool again.',
   LOGIN_CANCELLED:'Login or enrollment was cancelled; saved state was preserved.',
   UNEXPECTED_RESPONSE:'The hotel operation returned an unexpected response. No successful login or search is claimed; inspect the diagnostic for the failing component.',
   DESTINATION_AMBIGUOUS: 'Use the exact provider destination suggestion, including city, state and country. No alternative destination was selected.',
