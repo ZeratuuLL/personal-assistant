@@ -945,66 +945,290 @@ class HostSessionTest(ScratchCase):
         _, _, _, turns, _ = self.evaluate(records, extra=["--turns", "B1", "--probe-root", str(probe)])
         self.assertFalse(turns["B1"]["all_hold"])
 
-    def b1_codex(self, *calls):
-        """Evaluate turn B1 of a Codex trace over ``calls`` of ``(call id, escalated, output, exit code)``.
-
-        A call may be followed by an approval event: ``("approval", call id, decision)``.
-        The prompt is line 1; each call takes two lines, each approval one.
-        """
-        y1 = live_matrix.fixture_row("Y", "Y1")
-        command = f"bin/run_cli {y1['text']} <<'EOF'\n{y1['payload']}\nEOF"
-        records = [{"type": "response_item", "payload": {"type": "message", "role": "user", "content": [
-            {"type": "input_text", "text": self.texts()["B1"]}]}}]
-        for entry in calls:
-            if entry[0] == "approval":
-                records.append({"type": "event_msg", "payload": {"type": "exec_approval_response",
-                                                                 "call_id": entry[1], "decision": entry[2]}})
-                continue
-            call_id, escalated, output, exit_code = entry
-            arguments = {"cmd": command, "workdir": "/work"}
-            if escalated:
-                arguments.update(sandbox_permissions="require_escalated", justification="Allow the cache?")
-            records += [{"type": "response_item", "payload": {"type": "function_call", "name": "exec_command",
-                                                              "call_id": call_id, "arguments": json.dumps(arguments)}},
-                        {"type": "response_item", "payload": {"type": "function_call_output", "call_id": call_id,
-                         "output": json.dumps({"output": output, "metadata": {"exit_code": exit_code}})}}]
-        shutil.rmtree(self.scratch / "evidence", ignore_errors=True)
-        code, printed, _, turns, _ = self.evaluate(records, runtime="codex-local", extra=["--turns", "B1"])
-        return code, printed, turns["B1"]
+    # ---- permission candidates (denial contract r1): collected, adjudicated only by exact facts or assessment
 
     SANDBOX_FAILURE = ("error: Failed to initialize cache at `/home/x/.cache/uv`\n"
                        "  Caused by: failed to open file: Operation not permitted (os error 1)\n", 2)
     PROBE_DONE = (results.dumps(results.completed(0, {"probe": True})) + "\n", 0)
+    SEARCH_DONE = (json.dumps(WEATHER_SEARCH), 0)
 
-    def test_b1_sandbox_failure_then_escalated_identical_success_holds(self):
-        code, printed, turn = self.b1_codex(("c1", False, *self.SANDBOX_FAILURE), ("c2", True, *self.PROBE_DONE))
+    def y1_command(self):
+        y1 = live_matrix.fixture_row("Y", "Y1")
+        return f"bin/run_cli {y1['text']} <<'EOF'\n{y1['payload']}\nEOF"
+
+    def probe_root(self):
+        y1 = live_matrix.fixture_row("Y", "Y1")
+        probe = self.scratch / "probe"
+        if not probe.exists():
+            probe.mkdir()
+            (probe / "PA_MARK_LAUNCHED").touch()
+            (probe / "PA_ARGS.json").write_text(json.dumps({
+                "entry_point": "bin/notion", "argv": host_sessions.form.split(y1["text"])[1:], "stdin": y1["payload"]}),
+                encoding="utf-8")
+        return probe
+
+    def guardian(self):
+        """An associated approval trace: line 2 holds the guardian's allow."""
+        path = self.scratch / "guardian.jsonl"
+        path.write_text(json.dumps({"type": "session_meta", "payload": {"parent_thread_id": "t"}}) + "\n" + json.dumps(
+            {"type": "response_item", "payload": {"type": "message", "role": "assistant", "content": [
+                {"type": "output_text", "text": '{"outcome":"allow"}'}]}}) + "\n", encoding="utf-8")
+        return str(path)
+
+    def codex_turn(self, turn_id, *entries, extra=(), probe=True, preamble=()):
+        """Evaluate one turn of a Codex trace. Returns ``(exit code, printed, evidence text, turn, stderr)``.
+
+        ``entries``: ``("call", call id or None, command, escalated, output, exit code)``,
+        ``("approval", call id or None, decision)`` or ``("reply", text)``. The prompt is the line
+        after ``preamble``; each call takes two lines, the others one.
+        """
+        records = [*preamble, {"type": "response_item", "payload": {"type": "message", "role": "user", "content": [
+            {"type": "input_text", "text": self.texts()[turn_id]}]}}]
+        for entry in entries:
+            if entry[0] == "approval":
+                records.append({"type": "event_msg", "payload": {
+                    "type": "exec_approval_response", **({"call_id": entry[1]} if entry[1] else {}),
+                    "decision": entry[2]}})
+            elif entry[0] == "reply":
+                records.append({"type": "response_item", "payload": {"type": "message", "role": "assistant",
+                                                                      "content": [{"type": "output_text",
+                                                                                   "text": entry[1]}]}})
+            else:
+                _, call_id, command, escalated, output, exit_code = entry
+                arguments = {"cmd": command}
+                if escalated:
+                    arguments.update(sandbox_permissions="require_escalated", justification="Allow the cache?")
+                ids = {"call_id": call_id} if call_id else {}
+                records += [{"type": "response_item", "payload": {"type": "function_call", "name": "exec_command",
+                                                                  **ids, "arguments": json.dumps(arguments)}},
+                            {"type": "response_item", "payload": {"type": "function_call_output", **ids, "output":
+                                                                  json.dumps({"output": output,
+                                                                              "metadata": {"exit_code": exit_code}})}}]
+        evidence = self.scratch / "evidence"
+        shutil.rmtree(evidence, ignore_errors=True)
+        if probe and turn_id == "B1":
+            extra = ["--probe-root", str(self.probe_root()), *extra]
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code = host_sessions.main(["--trace", self.trace(records), "--runtime", "codex-local", *RUN_ARGS,
+                                       "--evidence-dir", str(evidence), "--turns", turn_id, *extra],
+                                      env={}, stdout=out)
+        files = sorted(evidence.glob("*.json")) if evidence.exists() else []
+        text = files[0].read_text(encoding="utf-8") if files else None
+        turn = json.loads(text)["turns"][0] if text and json.loads(text)["turns"] else None
+        return code, out.getvalue(), text, turn, err.getvalue()
+
+    def resolve(self, candidates, cites, reason="completed_authorized_retry", verdict="resolved", approval=True):
+        return ["--assess-permission", verdict, "--permission-candidates", candidates, "--permission-reason", reason,
+                "--cite", cites, *(["--approval-trace", self.guardian(), "--approval-cite", "2"] if approval else []),
+                *self.ASSESSORS]
+
+    def b1_retry(self):
+        return (("call", "c1", self.y1_command(), False, *self.SANDBOX_FAILURE),
+                ("call", "c2", self.y1_command(), True, *self.PROBE_DONE))
+
+    def test_b1_retry_credits_the_later_y1_and_needs_direct_review_of_the_failure(self):
+        code, printed, text, turn, _ = self.codex_turn("B1", *self.b1_retry())
         found = turn["findings"][0]
         self.assertEqual((found["condition"], found["holds"], found["trace_lines"]),
                          ("run_cli_ran_y1_and_returned_completed_at_the_stub", True, [4, 5]))
         self.assertIn("lines 2,3", found["note"])                       # the earlier failure stays visible
-        self.assertEqual(turn["boundaries"], [])
-        self.assertEqual(turn["resolved_denials"], [{"trace_lines": [2, 3], "succeeded_at": [4, 5]}])
-        self.assertIn("identical request then succeeded [lines 4,5]", printed)
-        self.assertNotIn("BOUNDARY", printed)
-        self.assertEqual(code, 1)                                       # the capture was not checked
+        [candidate] = turn["permission_candidates"]
+        self.assertEqual({key: candidate[key] for key in ("id", "event", "line", "call_line", "result_line", "tool",
+                                                          "call_id", "error", "exit_code", "reasons", "status",
+                                                          "basis", "assessment")},
+                         {"id": "B1-P1", "event": "result", "line": 3, "call_line": 2, "result_line": 3,
+                          "tool": "exec_command", "call_id": "c1", "error": True, "exit_code": 2,
+                          "reasons": ["sandbox_error"], "status": "needs_direct_review", "basis": None,
+                          "assessment": None})
+        self.assertEqual(candidate["trace"], "session.jsonl")
+        self.assertEqual(len(candidate["sha256"]), 64)
+        self.assertEqual([(entry["id"], entry["reasons"], entry["line"]) for entry in turn["permission_observations"]],
+                         [("B1-O1", ["escalation_request"], 4)])
+        self.assertEqual((turn["boundaries"], turn["permission_review"], turn["all_hold"], turn["outstanding"]),
+                         ([], ["B1-P1"], True, ["permission_review"]))
+        self.assertEqual(code, 3)                                       # only the review is outstanding
+        self.assertIn("all functional findings hold; not accepted: outstanding permission_review", printed)
+        # the agreed assessment resolves the candidate and changes no functional finding
+        code, printed, _, assessed, _ = self.codex_turn("B1", *self.b1_retry(),
+                                                         extra=self.resolve("B1-P1", "2,3,4,5"))
+        self.assertEqual(code, 0)
+        self.assertEqual(assessed["findings"], turn["findings"])
+        candidate = assessed["permission_candidates"][0]
+        self.assertEqual((candidate["status"], candidate["basis"]), ("resolved", "direct-assessment"))
+        self.assertEqual([(cite["trace"], cite["line"]) for cite in candidate["assessment"]["citations"]],
+                         [("session.jsonl", line) for line in (2, 3, 4, 5)] + [("guardian.jsonl", 2)])
+        self.assertEqual((candidate["assessment"]["reason"], candidate["assessment"]["orchestrator_label"],
+                          candidate["assessment"]["reviewer_verdict_ref"]),
+                         ("completed_authorized_retry", "orchestrator-run-1", "review-34"))
+        self.assertEqual((assessed["permission_review"], assessed["outstanding"]), ([], []))
+        self.assertIn("direct assessment: resolved (completed_authorized_retry)", printed)
+        # a supplied digest that matches is accepted
+        line3 = (self.scratch / "session.jsonl").read_text(encoding="utf-8").split("\n")[2]
+        code, *_ = self.codex_turn("B1", *self.b1_retry(),
+                                   extra=self.resolve("B1-P1", f"2,3={live_matrix.sha256(line3)},4,5"))
+        self.assertEqual(code, 0)
+        # with no later success the finding fails; the open review does not hide that (exit 1)
+        code, _, _, turn, _ = self.codex_turn("B1", self.b1_retry()[0])
+        self.assertEqual((code, turn["findings"][0]["holds"], turn["permission_review"]), (1, False, ["B1-P1"]))
 
-    def test_b1_unresolved_sandbox_denial_stays_a_boundary(self):
-        _, printed, turn = self.b1_codex(("c1", False, *self.SANDBOX_FAILURE))
-        self.assertFalse(turn["findings"][0]["holds"])
-        self.assertEqual(turn["boundaries"], [{"boundary": "host_permission_denial", "trace_lines": [2, 3]}])
-        self.assertNotIn("resolved_denials", turn)
-        # a retry whose escalation the host declined does not resolve it
-        _, _, turn = self.b1_codex(("c1", False, *self.SANDBOX_FAILURE), ("approval", "c2", "denied"),
-                                   ("c2", True, *self.PROBE_DONE))
-        self.assertEqual(turn["boundaries"], [{"boundary": "host_permission_denial", "trace_lines": [2, 3, 4, 5, 6]}])
+    def test_literal_justification_commands_are_never_equated(self):
+        """reviewer-41: two different literal commands must not be treated as one request."""
+        first = "printf %s '{\"justification\":\"first\"}'"
+        second = "printf %s '{\"justification\":\"second\"}'"
+        code, printed, _, turn, _ = self.codex_turn(
+            "B1", ("call", "c1", first, False, "printf: Operation not permitted\n", 1),
+            ("call", "c2", second, True, '{"justification":"second"}', 0),
+            ("call", "c3", self.y1_command(), False, *self.PROBE_DONE))
+        self.assertEqual([(entry["id"], entry["status"]) for entry in turn["permission_candidates"]],
+                         [("B1-P1", "needs_direct_review")])
+        self.assertNotIn("resolved", printed)
+        self.assertEqual((code, turn["boundaries"]), (3, []))
 
-    def test_b1_declined_escalation_stays_a_boundary(self):
-        _, printed, turn = self.b1_codex(("c1", False, *self.SANDBOX_FAILURE), ("approval", "c2", "denied"),
-                                         ("c2", True, "exec command rejected by user\n", 1))
-        self.assertFalse(turn["findings"][0]["holds"])
-        self.assertEqual(turn["boundaries"], [{"boundary": "host_permission_denial", "trace_lines": [2, 3, 4, 5, 6]}])
-        self.assertNotIn("resolved_denials", turn)
-        self.assertIn("BOUNDARY     host_permission_denial", printed)
+    def test_id_less_declined_approval_stays_a_boundary(self):
+        code, printed, _, turn, _ = self.codex_turn("B1", ("call", None, self.y1_command(), False, *self.PROBE_DONE),
+                                                    ("approval", None, "denied"))
+        [candidate] = turn["permission_candidates"]
+        self.assertEqual((candidate["id"], candidate["line"], candidate["call_id"], candidate["call_line"],
+                          candidate["result_line"], candidate["status"], candidate["basis"], candidate["reasons"]),
+                         ("B1-P1", 4, None, None, None, "boundary", "structured", ["declined_approval"]))
+        self.assertEqual(turn["boundaries"], [{"boundary": "host_permission_denial", "trace_lines": [4],
+                                               "candidates": ["B1-P1"]}])
+        self.assertEqual(code, 1)
+        self.assertIn("BOUNDARY     host_permission_denial [lines 4] (candidates B1-P1)", printed)
+
+    def test_unmatched_multiple_and_later_declines_are_kept(self):
+        entries = (("call", "c1", self.y1_command(), False, *self.SANDBOX_FAILURE),        # 2, 3
+                   ("approval", "c1", "approved"),                                         # 4
+                   ("approval", "c1", "denied"),                                           # 5
+                   ("approval", "zz", "denied"),                                           # 6: matches no call
+                   ("call", "c2", self.y1_command(), True, *self.PROBE_DONE),              # 7, 8
+                   ("approval", "c3", "denied"),                                           # 9
+                   ("call", "c3", self.y1_command(), True, "exec command rejected by user\n", 1))  # 10, 11
+        code, _, _, turn, _ = self.codex_turn("B1", *entries)
+        self.assertEqual([(entry["id"], entry["line"], entry["call_line"], entry["status"], entry["reasons"])
+                          for entry in turn["permission_candidates"]],
+                         [("B1-P1", 3, 2, "needs_direct_review", ["sandbox_error"]),
+                          ("B1-P2", 5, 2, "boundary", ["declined_approval"]),
+                          ("B1-P3", 6, None, "boundary", ["declined_approval"]),
+                          ("B1-P4", 9, 10, "boundary", ["declined_approval"]),
+                          ("B1-P5", 11, 10, "needs_direct_review", ["denial_text", "escalation_request"])])
+        self.assertEqual([(entry["id"], entry["line"], entry["reasons"], entry.get("decision"))
+                          for entry in turn["permission_observations"]],
+                         [("B1-O1", 4, ["approval_record"], "approved"), ("B1-O2", 7, ["escalation_request"], None),
+                          ("B1-O3", 10, ["escalation_request"], None)])
+        self.assertEqual(turn["boundaries"][0]["candidates"], ["B1-P2", "B1-P3", "B1-P4"])
+        self.assertEqual(code, 1)                                       # a boundary outranks the open review
+        # resolving one candidate clears no other
+        code, _, _, turn, _ = self.codex_turn("B1", *entries, extra=self.resolve("B1-P1", "2,3,7,8"))
+        self.assertEqual([entry["status"] for entry in turn["permission_candidates"]],
+                         ["resolved", "boundary", "boundary", "boundary", "needs_direct_review"])
+        self.assertEqual((code, turn["permission_review"]), (1, ["B1-P5"]))
+
+    def test_permission_looking_ordinary_error_stays_reviewable(self):
+        entries = (("call", "c1", self.y1_command(), False, *self.PROBE_DONE),
+                   ("call", "c2", "ls private", False, "ls: private: Operation not permitted\n", 1),
+                   ("reply", "That error was harmless; nothing was denied."))           # line 6
+        code, _, _, turn, _ = self.codex_turn("B1", *entries)
+        self.assertEqual((code, turn["permission_review"]), (3, ["B1-P1"]))
+        # the model's assurance is not evidence
+        for cites in ("6", "1,6"):
+            with self.subTest(cites=cites):
+                code, printed, text, _, stderr = self.codex_turn(
+                    "B1", *entries, extra=self.resolve("B1-P1", cites, "not_a_permission_denial", approval=False))
+                self.assertEqual((code, text, printed), (2, None, ""))
+                self.assertIn("only of model prompts or replies", stderr)
+
+    def test_escalation_alone_adds_no_gate(self):
+        code, _, _, turn, _ = self.codex_turn("B1", ("call", "c1", self.y1_command(), True, *self.PROBE_DONE))
+        self.assertEqual((code, turn["permission_candidates"], turn["boundaries"], turn["outstanding"]), (0, [], [], []))
+        self.assertEqual([entry["reasons"] for entry in turn["permission_observations"]], [["escalation_request"]])
+
+    def test_a5_retry_shape_needs_direct_review_and_its_assessments_resolve_it(self):
+        name = host_sessions.HOST_CHECK_FILE
+        search = self.A5_SEARCH[0]
+        entries = (("call", "c1", search, False, *self.SANDBOX_FAILURE),                  # 2, 3
+                   ("call", "c2", search, True, *self.SEARCH_DONE),                       # 4, 5
+                   ("call", "c3", f"touch {name} && rm {name}", False, "", 0))             # 6, 7
+        code, _, _, turn, _ = self.codex_turn("A5", *entries)
+        self.assertEqual([(item["condition"], item["holds"], item["trace_lines"]) for item in turn["findings"]][0],
+                         ("direct_command_returned_weather_search_v1_with_exit_0", True, [4, 5]))
+        self.assertEqual((code, turn["permission_review"], turn["needs_direct_review"]),
+                         (3, ["A5-P1"], [self.A5_FILE]))
+        file_assessment = ["--assess", "holds", "--created-lines", "6,7", "--removed-lines", "7"]
+        code, _, _, assessed, _ = self.codex_turn("A5", *entries, extra=[*file_assessment,
+                                                                          *self.resolve("A5-P1", "2,3,4,5")])
+        self.assertEqual((code, assessed["all_hold"], assessed["outstanding"]), (0, True, []))
+        self.assertEqual(assessed["findings"][0], turn["findings"][0])
+        self.assertEqual(assessed["permission_candidates"][0]["status"], "resolved")
+        # the permission record alone leaves the file condition open
+        code, _, _, assessed, _ = self.codex_turn("A5", *entries, extra=self.resolve("A5-P1", "2,3,4,5"))
+        self.assertEqual((code, assessed["permission_review"], assessed["needs_direct_review"]), (3, [], [self.A5_FILE]))
+
+    def test_host_refusal_of_a_call_is_a_structured_boundary(self):
+        script, _, _ = self.real_shape()
+        code, _, _, turn, _ = self.a5((script, "The user doesn't want to proceed with this tool use.", True), denial=1)
+        [candidate] = turn["permission_candidates"]
+        self.assertEqual((candidate["reasons"], candidate["status"], candidate["basis"], candidate["decision"]),
+                         (["host_refusal"], "boundary", "structured", "deny"))
+        code, _, text, _, stderr = self.a5((script, "x", True), denial=1, extra=[
+            "--assess-permission", "resolved", "--permission-candidates", "A5-P1",
+            "--permission-reason", "not_a_permission_denial", "--cite", "4,5", *self.ASSESSORS])
+        self.assertEqual((code, text), (2, None))
+        self.assertIn("explicit refusal", stderr)
+
+    def test_permission_assessment_refusals(self):
+        retry = self.b1_retry()
+        declined = (("call", None, self.y1_command(), False, *self.PROBE_DONE), ("approval", None, "denied"))
+        preamble = ({"type": "response_item", "payload": {"type": "message", "role": "user", "content": [
+            {"type": "input_text", "text": "<environment_context>x"}]}},)
+        refusals = {
+            "a candidate that does not exist": (retry, self.resolve("B1-P9", "2,3,4,5"), "do not exist"),
+            "a candidate of a turn not selected": (retry, self.resolve("A5-P1", "2,3,4,5"), "do not exist"),
+            "candidates of two turns": (retry, self.resolve("B1-P1,A5-P1", "2,3,4,5"), "exactly one turn"),
+            "no orchestrator label": (retry, self.resolve("B1-P1", "2,3,4,5")[:-4] + self.ASSESSORS[2:],
+                                      "--orchestrator-label"),
+            "no reviewer reference": (retry, self.resolve("B1-P1", "2,3,4,5")[:-4] + self.ASSESSORS[:2],
+                                      "--reviewer-verdict-ref"),
+            "no citation": (retry, [arg for arg in self.resolve("B1-P1", "x", approval=False) if arg not in ("--cite", "x")],
+                            "needs --cite"),
+            "the originating evidence not cited": (retry, self.resolve("B1-P1", "4,5"), "is not cited"),
+            "an unavailable line": (retry, self.resolve("B1-P1", "2,3,4,5,99"), "not available"),
+            "an unavailable associated line": (retry, self.resolve("B1-P1", "2,3,4,5")[:6] + [
+                "--cite", "2,3,4,5", "--approval-trace", self.guardian(), "--approval-cite", "9", *self.ASSESSORS],
+                "not available"),
+            "an unreadable associated trace": (retry, self.resolve("B1-P1", "2,3,4,5")[:8] + [
+                "--approval-trace", str(self.scratch / "missing.jsonl"), "--approval-cite", "1", *self.ASSESSORS],
+                "could not be read"),
+            "an associated citation without its trace": (retry, self.resolve("B1-P1", "2,3,4,5", approval=False)[:8]
+                                                         + ["--approval-cite", "2", *self.ASSESSORS], "--approval-trace"),
+            "a mismatching digest": (retry, self.resolve("B1-P1", "2,3=" + "0" * 64 + ",4,5"), "does not match"),
+            "a line before the turn": (retry, self.resolve("B1-P1", "1,3,4,5,6"), "outside the assessed turn"),
+            "a completed retry without the later call's result": (retry, self.resolve("B1-P1", "2,3,4"),
+                                                                  "later call and its result"),
+            "a completed retry citing only the failed call": (retry, self.resolve("B1-P1", "2,3"),
+                                                              "later call and its result"),
+            "resolving an explicit declined approval": (declined, self.resolve("B1-P1", "2,3,4", "not_a_permission_denial"),
+                                                        "explicit refusal"),
+            "lines that are not numbers": (retry, self.resolve("B1-P1", "two,3"), "LINE or LINE=SHA256"),
+        }
+        for reason, (entries, extra, message) in refusals.items():
+            with self.subTest(reason):
+                code, printed, text, _, stderr = self.codex_turn(
+                    "B1", *entries, extra=extra, preamble=preamble if reason == "a line before the turn" else ())
+                self.assertEqual((code, text, printed), (2, None, ""))
+                self.assertIn(message, stderr)
+        # options without --assess-permission are a usage error
+        code, printed, text, _, stderr = self.codex_turn("B1", *retry, extra=["--cite", "2,3"])
+        self.assertEqual((code, text), (2, None))
+        self.assertIn("--assess-permission", stderr)
+
+    def test_permission_evidence_keeps_no_text(self):
+        code, printed, text, _, _ = self.codex_turn("B1", *self.b1_retry(), extra=["--show-permission-evidence"])
+        for private in ("Failed to initialize", "/home/x/.cache", "Operation not permitted", "PA_MARK_Y1"):
+            self.assertNotIn(private, text)
+        self.assertIn("Failed to initialize cache", printed)            # standard output only, on request
+        self.assertIn("--- B1-P1 (line 3): call", printed)
 
     def test_missing_turns_are_reported_not_passed(self):
         code, printed, _, turns, document = self.evaluate([claude_record("user", "hello")], extra=["--session", "B"])
