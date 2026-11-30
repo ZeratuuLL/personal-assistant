@@ -600,8 +600,16 @@ class HostSessionTest(ScratchCase):
         self.assertTrue(held(script, f"Exit code 1\n-rw------- 1 u s 11 {name}\nls: {name}: No such file or directory",
                              True))
         self.assertFalse(held(script, f"Exit code 1\nrm: {name}: Permission denied", True))
+        self.assertFalse(held(script, f"Exit code 1\n-rw------- 1 u s 11 {name}\nrm: {name}: Permission denied", True))
         self.assertFalse(held(f"ls {name} 2>&1; rm {name}", "", False))          # never created
         self.assertFalse(held(f"touch {name}", "", False))                       # never removed
+        self.assertTrue(held(f"touch {name} && rm {name}", "", False))           # a successful call is evidence
+        # command text alone is never evidence: nothing after `false &&` ran
+        self.assertFalse(held(f"false && touch {name} && rm {name}", "Exit code 1", True))
+        self.assertFalse(held(f"touch {name} && rm {name}", "", None))           # exit status not stated
+        # the file was missing before anything was created: that is not a removal
+        self.assertFalse(held(f"ls {name}; touch {name}; false", f"Exit code 1\nls: {name}: No such file or directory",
+                              True))
 
     def test_codex_job_turn_and_observations(self):
         texts = self.texts()

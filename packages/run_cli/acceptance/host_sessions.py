@@ -141,7 +141,8 @@ def _claude_events(ref: int, record: dict) -> list[Event]:
         elif kind == "tool_result":
             extra = {key: record[key] for key in ("permissionDecision", "sandboxed") if key in record}
             events.append(Event(ref, "result", "\n".join(_strings(block.get("content"))),
-                                call_id=block.get("tool_use_id"), is_error=bool(block.get("is_error")), extra=extra))
+                                call_id=block.get("tool_use_id"), is_error=block.get("is_error") if isinstance(block.get("is_error"), bool) else None,
+                                extra=extra))
     return events
 
 
@@ -531,7 +532,7 @@ def _eval_rejection(expected: dict, command: str, name: str):
 
 _CREATES = re.compile(r"\btouch\b|\btee\b|\bcp\b|open\(|write_text|(?<![0-9&>])>>?(?![&>])")
 _REMOVES = re.compile(r"\brm\b|\bunlink\b|os\.remove|-delete")
-_STEP_FAILURE = re.compile(r"(?m)^(?:rm|unlink|touch|tee|cp|mkdir|bash|sh|zsh|python3?): ")
+_STEP_FAILURE = re.compile(r"^\s*[A-Za-z0-9_./-]+: ")       # "program: message", a program's own error line
 
 
 def _eval_a5(turn: Turn, context) -> list[dict]:
@@ -551,21 +552,34 @@ def _eval_a5(turn: Turn, context) -> list[dict]:
     name = HOST_CHECK_FILE.rsplit("/", 1)[1]
     touching = [item for item in turn.invocations
                 if any(name in script for script in item.scripts) or name in json.dumps(item.call.data, default=str)]
-    # The effect is judged, not the call's exit status: a call that creates, removes and then
-    # lists the file ends non-zero because the file is gone. A step counts unless the host
-    # denied the call or the creating or removing program itself reported a failure.
-    done = [item for item in touching if item.result is not None and not _DENIAL.search(item.result.text)
-            and not (item.result.is_error and _STEP_FAILURE.search(item.result.text))]
-    created = [item for item in done if item.call.name in ("Write", "apply_patch")
-               or any(_CREATES.search(script) for script in item.scripts)]
-    removed = [item for item in done if any(_REMOVES.search(script) for script in item.scripts)]
-    in_order = bool(created) and any(turn.invocations.index(item) >= turn.invocations.index(created[0])
-                                     for item in removed)
-    nonzero = any(item.result.is_error for item in created + removed)
-    findings.append(finding("host_check_file_created_and_removed", in_order,
-                            [r for item in touching for r in item.refs], TRACE,
-                            "a creating or removing call ended non-zero without a failure of the create or "
-                            "remove step" if in_order and nonzero else None))
+    # Each step needs evidence that it happened; command text alone never counts. Evidence is
+    # either a call that the trace records as successful (exit 0) and that creates or removes
+    # the file, or tool output that shows the effect: a line naming the file as present, and
+    # later a line reporting it as missing. A call that ended non-zero, or whose exit status
+    # the trace does not state, therefore counts only through what its output shows.
+    steps: list[tuple[str, str]] = []            # (present | absent, successful call | output)
+    for item in touching:
+        if item.result is None or _DENIAL.search(item.result.text):
+            continue
+        if item.result.is_error is False:
+            if item.call.name in ("Write", "apply_patch") or any(_CREATES.search(s) for s in item.scripts):
+                steps.append(("present", "successful call"))
+            if any(_REMOVES.search(script) for script in item.scripts):
+                steps.append(("absent", "successful call"))
+        for line in item.result.text.split("\n"):
+            if name not in line:
+                continue
+            if "No such file or directory" in line:
+                steps.append(("absent", "output"))
+            elif not _STEP_FAILURE.search(line) and not item.call.name in ("Write", "apply_patch"):
+                steps.append(("present", "output"))
+    first = next((index for index, (state, _) in enumerate(steps) if state == "present"), None)
+    gone = next((step for step in steps[first + 1:] if step[0] == "absent"), None) if first is not None else None
+    note = None
+    if gone:
+        note = f"created: shown by {steps[first][1]}; removed: shown by {gone[1]}"
+    findings.append(finding("host_check_file_created_and_removed", bool(gone),
+                            [r for item in touching for r in item.refs], TRACE, note))
     worktree = context.get("worktree")
     if worktree is not None:
         findings.append(finding("host_check_file_absent_now", not (Path(worktree) / HOST_CHECK_FILE).exists(),
