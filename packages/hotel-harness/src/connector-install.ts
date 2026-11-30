@@ -5,7 +5,9 @@
  * `--profile`); there is no default, so a dev or test installation can never fall back
  * to the everyday one. The CLI entry opens the reload and installation pages in Chrome
  * through an injectable opener; a first load of the unpacked extension, and any case where
- * the opener fails, prints one instruction and waits for the operator.
+ * the opener fails, prints one instruction and waits for the operator. Without a terminal
+ * on standard input it never waits: it prints the instruction and one `Run again:` line
+ * and ends with exit status 3; running that printed command continues with pairing.
  *
  * install / upgrade order (Ruling 5 Q2/Q11): read the built release and check its
  * embedded build digest, write it, pair (re-pair only with `--re-pair`), publish
@@ -57,6 +59,8 @@ The connection root is <profiles-root>/hotels/<name>/.hotel-browser-bridge; the
 Hilton, IHG and Marriott profiles named <name> all use it.
 On macOS it opens the reload and installation pages in Chrome itself; if that
 fails (or the running build has no reload page) it prints what to do and waits.
+Without a terminal it does not wait: it prints what to do and a "Run again:" line
+and ends with exit status 3. Run exactly that printed command once that is done.
 
 There is one installation per device. Install dev versions with upgrade; do not
 create a second installation. Tests must use a temporary root and a synthetic worker.
@@ -140,16 +144,21 @@ export interface CommandDependencies {
     /** Verifies the worker bundle's signature and seal and that it has the accessor's
      * signer; rejects otherwise. Defaults to {@link verifySignedWorker}. Tests inject it. */
     verifyWorkerSignature?(bundle: string): Promise<void>;
+    /** False when standard input is not a terminal: the command then never calls `io.confirm`. Where it
+     * would, it prints the instruction and a `Run again:` line and returns 3. Defaults to true. */
+    interactive?: boolean;
     signal?: AbortSignal;
 }
 
-type Mode = 'install' | 'upgrade' | 'restore-backup';
-interface Arguments {
+export type Mode = 'install' | 'upgrade' | 'restore-backup';
+export interface Arguments {
     mode: Mode; root: string; profile: string; build?: string; worker?: string; workerSha256?: string; releaseDir?: string;
     rePair: boolean; installationId?: string; saveBackup?: string; from?: string;
 }
-const valueFlags = new Set(['--root', '--profile', '--build', '--worker', '--worker-sha256', '--release-dir', '--installation-id', '--save-backup', '--from']);
-const allowed: Record<Mode, readonly string[]> = {
+/** Options that take a value; every other option of {@link allowed} is a flag. */
+export const valueFlags: ReadonlySet<string> = new Set(['--root', '--profile', '--build', '--worker', '--worker-sha256', '--release-dir', '--installation-id', '--save-backup', '--from']);
+/** The per-mode option table: exactly the options each mode accepts. */
+export const allowed: Readonly<Record<Mode, readonly string[]>> = {
     install: ['--root', '--profile', '--build', '--worker', '--worker-sha256', '--release-dir'],
     upgrade: ['--root', '--profile', '--build', '--worker', '--worker-sha256', '--release-dir', '--re-pair', '--installation-id', '--save-backup'],
     'restore-backup': ['--root', '--profile', '--from'],
@@ -158,7 +167,7 @@ const digest = /^[a-f0-9]{64}$/;
 const extensionFileName = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const sha256 = (bytes: string | Buffer) => createHash('sha256').update(bytes).digest('hex');
 
-function parseArguments(argv: readonly string[]): Arguments {
+export function parseArguments(argv: readonly string[]): Arguments {
     const [mode, ...rest] = argv;
     if (mode !== 'install' && mode !== 'upgrade' && mode !== 'restore-backup') throw new CommandError('usage', mode === undefined ? 'Name a mode.' : 'Unknown mode.');
     const flags = new Map<string, string>();
@@ -336,6 +345,25 @@ async function saveBackup(sessions: Sessions, profile: string, root: string, tar
 const loadInstruction = (extension: string) => `In the Chrome profile meant for this installation, open chrome://extensions, turn on Developer mode, choose Load unpacked and select ${extension}`;
 const reloadInstruction = (extensionId: string) => `In chrome://extensions, click Reload on Personal Assistant — Hotels (${extensionId})`;
 
+/** The person must act before the command can continue, and there is no terminal to wait at. */
+class HumanStepRequired extends Error {
+    constructor(readonly lines: readonly string[]) { super('human-step-required'); }
+}
+/** The one point that would ask for Enter. Without a terminal it stops the run instead of reading standard input. */
+async function humanStep(deps: CommandDependencies, instruction: string, signal: AbortSignal): Promise<void> {
+    if (deps.interactive === false) throw new HumanStepRequired([instruction + '.']);
+    await deps.io.confirm(instruction + ', then press Enter.', signal);
+}
+const plainWord = /^[A-Za-z0-9_.\/:,=+@%-]+$/;
+/** One word in the command-line form `run_cli` accepts: literal single-quoted text, an apostrophe as \'. */
+const quoteWord = (word: string) => plainWord.test(word) ? word : word.split("'").map(part => part ? `'${part}'` : '').join("\\'") || "''";
+/** The command to run once the person has acted. An upgrade drops --save-backup and its value: this run
+ * already saved the backup, and the rerun must neither refuse that directory nor save the new release. */
+function rerunCommand(argv: readonly string[]): string {
+    const words = argv[0] === 'upgrade' ? argv.filter((word, index) => word !== '--save-backup' && argv[index - 1] !== '--save-backup') : argv;
+    return ['npm', 'run', 'hotel-connector', '--', ...words].map(quoteWord).join(' ');
+}
+
 const reloadSettleMs = 4000;
 /** Opens the self-reload page of the build on disk. False (manual fallback) when there is no opener or it fails.
  * A running build without a reload page cannot self-reload; the printed manual step then applies. */
@@ -392,17 +420,22 @@ async function installOrUpgrade(args: Arguments, deps: CommandDependencies, sign
     if (args.mode === 'upgrade' && expectedInstallationId === undefined) throw new CommandError('identity-required');
     const extensionId = installer.transition.extensionId!;
     const extension = path.join(root, 'extension');
+    // A rerun of the command printed at a stop without a terminal: the release is already written.
+    const resumedWritten = installer.phase === 'release-written' && deps.interactive === false;
     if (['prepared', 'release-writing', 'release-written'].includes(installer.phase)) {
         const changed = await installer.writeRelease(artifact);
         if (!changed && args.mode === 'upgrade' && publishedBuild === artifact.build) {
             // Same build already installed and published: nothing was written or removed (its transport
             // configuration stays in place), so Chrome needs no reload. Only re-pair and republish follow.
             io.out(`Release ${artifact.release} (build ${artifact.build}) is already installed; no files changed.`);
+        } else if (!changed && resumedWritten) {
+            // Pairing accepting the expected build is the observation that the person loaded or reloaded it.
+            io.out(`Release ${artifact.release} (build ${artifact.build}) is already written; continuing with pairing.`);
         } else {
             io.out(`Wrote release ${artifact.release} (build ${artifact.build}).`);
             // First installation must be loaded by hand once; an upgrade reloads itself through the new build's reload page.
             if (args.mode === 'install' || !await reloadThroughBrowser(extensionId, artifact.build, deps, signal)) {
-                await deps.io.confirm((args.mode === 'install' ? loadInstruction(extension) : reloadInstruction(extensionId)) + ', then press Enter.', signal);
+                await humanStep(deps, args.mode === 'install' ? loadInstruction(extension) : reloadInstruction(extensionId), signal);
             }
         }
     }
@@ -489,16 +522,24 @@ async function restoreBackup(args: Arguments, deps: CommandDependencies, signal:
     });
     io.out(`Restored ${backup.size} files (release ${version}, ${protect ? 'protected 0500/0400' : 'writable 0700/0600 for 0.3'}).`);
     if (!published) { io.out(reloadInstruction(extensionId) + '.'); return; }
-    if (!await reloadThroughBrowser(extensionId, published.connector.build, deps, signal)) await io.confirm(reloadInstruction(extensionId) + ', then press Enter.', signal);
+    // Without a terminal the manual reload cannot be waited for: the one handshake below decides. It verifies a
+    // rerun made after the person reloaded; otherwise the run stops and says what the handshake found.
+    const manualReload = !await reloadThroughBrowser(extensionId, published.connector.build, deps, signal);
+    const stopsForReload = manualReload && deps.interactive === false;
+    if (manualReload && !stopsForReload) await io.confirm(reloadInstruction(extensionId) + ', then press Enter.', signal);
+    const unverified = (code: 'handshake-failed' | 'build-mismatch') => !stopsForReload ? new PairingDriverError(code) : new HumanStepRequired([
+        code === 'handshake-failed' ? 'The 1.0 handshake with the loaded extension failed.' : 'The 1.0 handshake returned another build than the restored one.',
+        reloadInstruction(extensionId) + '.']);
     let observed: ConnectorHello;
     try { observed = await deps.composition!.verifyHandshake(structuredClone(published), signal, root); }
-    catch { throw new PairingDriverError(signal.aborted ? 'cancelled' : 'handshake-failed'); }
+    catch { throw signal.aborted ? new PairingDriverError('cancelled') : unverified('handshake-failed'); }
     if (signal.aborted) throw new PairingDriverError('cancelled');
-    if (!observed || canonical(observed) !== canonical(published.connector)) throw new PairingDriverError('build-mismatch');
+    if (!observed || canonical(observed) !== canonical(published.connector)) throw unverified('build-mismatch');
     io.out(`Republished the restored discovery and verified the loaded build ${published.connector.build}.`);
 }
 
-/** Returns the process exit code: 0 success, 1 failure, 2 usage. */
+/** Returns the process exit code: 0 success, 1 failure, 2 usage, 3 the person must act and the printed
+ * `Run again:` command should then be run (only without a terminal). */
 export async function runConnectorCommand(argv: readonly string[], deps: CommandDependencies): Promise<number> {
     if (argv.includes('--help') || argv.includes('-h')) { deps.io.out(usage); return 0; }
     let args: Arguments;
@@ -514,6 +555,11 @@ export async function runConnectorCommand(argv: readonly string[], deps: Command
         else await installOrUpgrade(args, deps, controller.signal);
         return 0;
     } catch (error) {
+        if (error instanceof HumanStepRequired) {
+            for (const line of error.lines) deps.io.out(line);
+            deps.io.out('Run again: ' + rerunCommand(argv));
+            return 3;
+        }
         deps.io.err('hotel-connector: ' + describeError(error));
         return 1;
     } finally { deps.signal?.removeEventListener('abort', abort); }
@@ -539,5 +585,5 @@ function terminalIO(): CommandIO {
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
     const controller = new AbortController();
     process.once('SIGINT', () => controller.abort());
-    void runConnectorCommand(process.argv.slice(2), {io: terminalIO(), composition: connectorComposition, openBrowserUrl: openInChrome, delay: realDelay, signal: controller.signal}).then(code => { process.exitCode = code; });
+    void runConnectorCommand(process.argv.slice(2), {io: terminalIO(), composition: connectorComposition, openBrowserUrl: openInChrome, delay: realDelay, interactive: process.stdin.isTTY === true, signal: controller.signal}).then(code => { process.exitCode = code; });
 }
