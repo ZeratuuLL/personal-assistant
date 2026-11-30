@@ -1,9 +1,9 @@
-import {profiles} from '../profile.js';
+import {profiles,type ProfileStore} from '../profile.js';
 import {accountMatches,readAccountBinding} from '../account-binding.js';
 import {readAlaskaIdentity} from './alaska-identity.js';
 import type {LoginOptions} from './airline-session.js';
 import { recoverCredentials } from '../credential-accessor.js';
-import { airlineSession, verifyAirlineSession } from './airline-session.js';
+import { airlineSession, verifyAirlineSession, type AirlineSession } from './airline-session.js';
 import { diagnosticStep } from '../diagnostics.js';
 import { parseAlaskaReturns, parseAlaskaResponse } from "./alaska-response.js";
 import { displayDate } from "../validation.js";
@@ -35,18 +35,27 @@ export async function checkAlaskaAuthentication(profile: string): Promise<void> 
 
 // Routine login reuses/renews the session, then recovers through the native
 // Keychain helper. A visible browser is the final verification fallback or explicit interactive mode.
-const manualAlaska = airlineSession({source: 'alaska', origin: 'https://www.alaskaair.com',
-  recover: (profile, options) => recoverCredentials('alaska',profile,{allowEnrollment:options.allowEnrollment,onEnrollmentReady:options.onCredentialEnrollmentReady,onVerificationReady:options.onVerificationReady??options.onManualLoginReady,onEvidence:options.onRecoveryEvidence}),
-  loginUrl: LOGIN_URL, checkUrl: SEARCH_URL, inspect: inspectSession}).login;
-export async function loginAlaska(profile:string,options:LoginOptions={}):Promise<void> {
-  if(options.interactive&&!readAccountBinding(profiles.require('alaska',profile),'alaska',profile))throw new IdentityRequiredError();
-  if(options.interactive){await manualAlaska(profile,options);await checkAlaskaAuthentication(profile);return;}
-  try {await checkAlaskaAuthentication(profile);diagnosticStep('saved-session-reused');return;}
-  catch(error){if(!(error instanceof SignedOutError||error instanceof IdentityRequiredError))throw error;}
-  const result=await recoverCredentials('alaska',profile,{allowEnrollment:options.allowEnrollment,onEnrollmentReady:options.onCredentialEnrollmentReady,onVerificationReady:options.onVerificationReady??options.onManualLoginReady,onEvidence:options.onRecoveryEvidence});
-  if(result!=='authenticated')throw new FlightError('VERIFICATION_REQUIRED');
-  diagnosticStep('session-reopen');await checkAlaskaAuthentication(profile);
+// Dependencies are library seams for controlled tests, never CLI options.
+export interface AlaskaLoginDependencies {
+  store?:ProfileStore; browser?:typeof withBrowser; inspect?:AirlineSession['inspect'];
+  check?:(profile:string)=>Promise<void>; recover?:typeof recoverCredentials;
 }
+export function alaskaLogin(dependencies:AlaskaLoginDependencies={}) {
+  const store=dependencies.store??profiles,check=dependencies.check??checkAlaskaAuthentication,recover=dependencies.recover??recoverCredentials;
+  const recovery=(profile:string,options:LoginOptions)=>recover('alaska',profile,{allowEnrollment:options.allowEnrollment,onEnrollmentReady:options.onCredentialEnrollmentReady,onVerificationReady:options.onVerificationReady??options.onManualLoginReady,onEvidence:options.onRecoveryEvidence});
+  const manual=airlineSession({source: 'alaska', origin: 'https://www.alaskaair.com', recover: recovery,
+    loginUrl: LOGIN_URL, checkUrl: SEARCH_URL, inspect: dependencies.inspect??inspectSession}, store, dependencies.browser??withBrowser).login;
+  return async(profile:string,options:LoginOptions={}):Promise<void>=>{
+    if(options.interactive&&!readAccountBinding(store.require('alaska',profile),'alaska',profile))throw new IdentityRequiredError();
+    if(options.interactive){await manual(profile,options);await check(profile);return;}
+    try {await check(profile);diagnosticStep('saved-session-reused');return;}
+    catch(error){if(!(error instanceof SignedOutError||error instanceof IdentityRequiredError))throw error;}
+    const result=await recovery(profile,options);
+    if(result!=='authenticated')throw new FlightError('VERIFICATION_REQUIRED');
+    diagnosticStep('session-reopen');await check(profile);
+  };
+}
+export const loginAlaska=alaskaLogin();
 export async function searchAlaska(search: FlightSearch): Promise<SearchResult> {
   if(!readAccountBinding(profiles.require('alaska',search.profile),'alaska',search.profile))throw new IdentityRequiredError();
   return withBrowser("alaska", search.profile, true, async page => {

@@ -8,7 +8,7 @@ import { profiles, type ProfileStore } from '../profile.js';
 import type { Page } from 'playwright-core';
 import { navigate, withBrowser, type BrowserEngine } from '../browser.js';
 import { diagnosticStep } from '../diagnostics.js';
-import { FlightError, SignedOutError } from '../errors.js';
+import { FlightError, SignedOutError, humanLoginWindowMs } from '../errors.js';
 import type { SourceName } from '../sources.js';
 
 export interface AirlineSession {
@@ -35,12 +35,16 @@ export async function waitForAuthentication(page: Page,
   inspect: (page: Page) => Promise<AirlineSessionState>, options: SessionWaitOptions = {}): Promise<void> {
   const now = options.now ?? Date.now;
   const pause = options.pause ?? (ms => new Promise(resolve => setTimeout(resolve, ms)));
-  const deadline = now() + (options.manual ? Infinity : options.timeoutMs ?? 10_000);
+  const interval = options.intervalMs ?? 500;
+  // A manual wait is one human-login window. It starts with the prompt the caller
+  // has just shown, and no page change, form error or repeated poll extends it.
+  const deadline = now() + (options.timeoutMs ?? (options.manual ? humanLoginWindowMs : 10_000));
   let previous: AirlineSessionState = 'unknown';
   let stable = 0;
   let state: AirlineSessionState = 'unknown';
   diagnosticStep('session-check');
-  while (now() < deadline) {
+  for (;;) {
+    if (!options.manual && now() >= deadline) break;
     if (page.isClosed()) throw new FlightError('BROWSER_CLOSED');
     const states: AirlineSessionState[] = [];
     // A restored signed-in tab must not falsely confirm this login flow.
@@ -71,12 +75,16 @@ export async function waitForAuthentication(page: Page,
       diagnosticStep('session-challenge');
       throw new FlightError('ACCESS_CHALLENGE');
     }
-    // Manual MFA and sign-in are deliberately unbounded. Closing this tab cancels.
+    // Manual MFA and sign-in last the whole window; closing this tab cancels. The
+    // page is still read at the end of the window, and a sign-in already visible
+    // then is confirmed rather than cut off.
+    if (options.manual && now() >= deadline && state !== 'authenticated') break;
     // During checks, even a signed-out control gets the full hydration interval.
-    await pause(options.intervalMs ?? 500);
+    await pause(options.manual && now() < deadline ? Math.min(interval, deadline - now()) : interval);
   }
   if (page.isClosed()) throw new FlightError('BROWSER_CLOSED');
   diagnosticStep(`session-${state}`);
+  if (options.manual) throw new FlightError('LOGIN_TIMEOUT');
   if (state === 'signed-out' && stable >= 3) throw new SignedOutError();
   if(state==='unknown' && hasBlockedPageData(page)) throw new FlightError('PAGE_DATA_UNAVAILABLE');
   throw new FlightError('SITE_CHANGED');

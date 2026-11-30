@@ -4,7 +4,7 @@ import {AccessorOutput as SharedAccessorOutput,parseAccessorResult as parseResul
 import type {RecoveryOutcome as RoutedOutcome,Reason} from './provider-routes.js';
 import fs from 'node:fs';
 import path from 'node:path';
-import {FlightError} from './errors.js';
+import {FlightError,humanLoginWindowMs} from './errors.js';
 import {diagnosticStep} from './diagnostics.js';
 import {validateProfileName, profiles} from './profile.js';
 import type {SourceName} from './sources.js';
@@ -74,10 +74,28 @@ export async function enrollCredentials(source:SourceName,profile:string):Promis
 export async function recoverCredentials(source:SourceName,profile:string,prompts:RecoveryPrompts={},
   invoke:typeof callCredentialAccessor=callCredentialAccessor):Promise<'authenticated'|'verification-required'> {
   diagnosticStep('credential-recovery');
-  const onVerificationReady=prompts.onVerificationReady??(()=>console.log(`Complete login or verification for profile '${profile}' with ${source} in the browser page. This request will resume automatically; close the tab to cancel.`));
+  const relay=prompts.onVerificationReady??(()=>console.log(`Complete login or verification for profile '${profile}' with ${source} in the browser page. This request will resume automatically; close the tab to cancel.`));
+  // Alaska's verification wait lives in the signed worker and has no limit there.
+  // Its human-login window is kept here: it starts at the first prompt, a repeated
+  // prompt never restarts it, and it ends the helper through its cancel signal.
+  // Delta and United keep their window in the extension; only the prompt is noted.
+  const window=new AbortController();let prompted=false,timedOut=false;let timer:ReturnType<typeof setTimeout>|undefined;
+  const onVerificationReady=()=>{
+    if(!prompted){prompted=true;if(source==='alaska')timer=setTimeout(()=>{timedOut=true;window.abort();},humanLoginWindowMs);}
+    relay();
+  };
+  const recover=async():Promise<AccessorResult>=>{
+    try{
+      const result=await invoke('recover',source,profile,onVerificationReady,evidence,source==='alaska'?{signal:window.signal}:{});
+      // A login the helper completed as the window closed is still a login.
+      if(timedOut&&result!=='authenticated')throw new FlightError('LOGIN_TIMEOUT');
+      return result;
+    }catch(error){if(timedOut)throw new FlightError('LOGIN_TIMEOUT');throw error;}
+  };
   let mismatch=false;let extensionFailure:RecoveryEvent|undefined;
   const evidence=(events:RecoveryEvent[])=>{mismatch=events.includes('account-mismatch');extensionFailure=events.find(e=>['extension-cancelled','extension-browser-required','extension-connection-required','extension-reload-required','extension-busy','extension-contract-unobserved','extension-flow-timeout','extension-credential-field-unusable'].includes(e));prompts.onEvidence?.(events);};
-  let result=await invoke('recover',source,profile,onVerificationReady,evidence);
+  try{
+  let result=await recover();
   if(result==='not-enrolled') {
     diagnosticStep('credential-missing');
     if(prompts.allowEnrollment===false) throw new FlightError('KEYCHAIN_SETUP_REQUIRED');
@@ -85,20 +103,21 @@ export async function recoverCredentials(source:SourceName,profile:string,prompt
     diagnosticStep('credential-enrollment');
     const enrolled=await invoke('enroll',source,profile);
     if(enrolled!=='enrolled')fail(enrolled);
-    result=await invoke('recover',source,profile,onVerificationReady,evidence);
+    result=await recover();
   }
   if(result==='authenticated'||result==='verification-required')return result;
   if(mismatch)throw new FlightError('IDENTITY_MISMATCH');
   if(extensionFailure){
    if(extensionFailure==='extension-credential-field-unusable')throw new FlightError('CREDENTIAL_FIELD_UNUSABLE');
    if(extensionFailure==='extension-cancelled')throw new FlightError('LOGIN_CANCELLED');
-   if(extensionFailure==='extension-flow-timeout')throw new FlightError('LOGIN_INCOMPLETE');
+   if(extensionFailure==='extension-flow-timeout')throw new FlightError(prompted?'LOGIN_TIMEOUT':'LOGIN_INCOMPLETE');
    if(extensionFailure==='extension-reload-required')throw new FlightError('EXTENSION_UPDATE_REQUIRED');
    if(extensionFailure==='extension-busy')throw new FlightError('PROFILE_BUSY');
    if(extensionFailure==='extension-contract-unobserved')throw new FlightError('SOURCE_CONTRACT_UNOBSERVED');
    throw new FlightError('BROWSER_CONNECTION_REQUIRED');
   }
   return fail(result);
+  }finally{clearTimeout(timer);}
 }
 
 export async function migrateCredentials(source:SourceName,profile:string):Promise<void> {
@@ -121,7 +140,8 @@ export async function recoverRoutedCredentials(source:'delta'|'united',profile:s
  context:{signal:AbortSignal;onVerificationReady?:()=>void;onRecoveryEvidence?:(events:RecoveryEvent[])=>void;allowEnrollment?:boolean},invoke:typeof callCredentialAccessor=callCredentialAccessor):Promise<RoutedOutcome> {
  let outcome:WorkerRecoveryOutcome|undefined;
  const unavailable=(reason:Reason):RoutedOutcome=>({kind:'failure',reason,evidence:'unverified',passwordSubmission:'unknown',cleanup:'unknown',human:'none',eligibility:'terminal'});
- const verification=context.onVerificationReady??(()=>console.log(`Complete login or verification for profile '${profile}' with ${source} in the browser page. This request will resume automatically; close the tab to cancel.`));
+ const relay=context.onVerificationReady??(()=>console.log(`Complete login or verification for profile '${profile}' with ${source} in the browser page. This request will resume automatically; close the tab to cancel.`));
+ let prompted=false;const verification=()=>{prompted=true;relay();};
  const options:AccessorInvocationOptions={route,signal:context.signal,onOutcome:value=>{outcome=value;}};
  try{
   diagnosticStep('credential-recovery');
@@ -141,6 +161,12 @@ export async function recoverRoutedCredentials(source:'delta'|'united',profile:s
   }
   const reason=outcome.disposition==='authenticated'?'none':outcome.disposition;
   context.onRecoveryEvidence?.(outcome.events);
+  // The extension owns the human-login window. A validated receipt whose human
+  // step is still incomplete after the prompt is that window ending without login;
+  // a closed tab, a wrong account and a rejected credential have their own receipts.
+  if(prompted&&result==='failed'&&outcome.disposition==='human-incomplete'&&outcome.human==='incomplete'){
+   return {kind:'failure',reason:'login-timeout',evidence:'validated-v2',passwordSubmission:outcome.passwordSubmission,cleanup:outcome.cleanup,human:outcome.human,eligibility:'terminal'};
+  }
   const eligible=['browser-unavailable','setup-missing','provider-failure','network-failure'].includes(reason);
   return {kind:result==='authenticated'?'authenticated':'failure',reason,evidence:'validated-v2',passwordSubmission:outcome.passwordSubmission,
    cleanup:outcome.cleanup,human:outcome.human,eligibility:eligible?'next-route':'terminal'};

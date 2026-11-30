@@ -66,10 +66,10 @@ export function routedSession(source:AccountSource,store:Pick<ProfileStore,'requ
       }
       if(manual){
        if(signal.aborted)throw new FlightError('LOGIN_CANCELLED');
-       progress.manualDispatched=true;
-       const result=await host.run({action:'manual',source,profile,expected:proofs.expected},signal,undefined,()=>{step('manual-browser-ready');onReady();});
+       progress.manualDispatched=true;let prompted=false;
+       const result=await host.run({action:'manual',source,profile,expected:proofs.expected},signal,undefined,()=>{prompted=true;step('manual-browser-ready');onReady();});
        if(!validAccountCheck(result))throw new FlightError('UNEXPECTED_RESPONSE');
-       if(result.status!=='authenticated')throw accountRouteFailure(result);
+       if(result.status!=='authenticated')throw accountRouteFailure(result,prompted);
        const final=await check();
        if(final.status!=='authenticated')throw accountRouteFailure(final);
       }

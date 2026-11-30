@@ -22,7 +22,8 @@ export function mapExtensionTransport(error:unknown):never {
  }
  throw new FlightError('UNEXPECTED_RESPONSE');
 }
-export function requireVerifiedAccount(result:AccountCheck):void {
+// `prompted`: the person was asked to act, so a flow timeout is the login window ending.
+export function requireVerifiedAccount(result:AccountCheck,prompted=false):void {
  if(result.status==='authenticated'){diagnosticStep('account-verified');return;}
  diagnosticStep(`extension-${result.stage}-${result.status}`);
  diagnosticStep(`extension-page-${result.lastPageState}`);
@@ -31,7 +32,7 @@ export function requireVerifiedAccount(result:AccountCheck):void {
  const codes:Partial<Record<AccountCheck['status'],ErrorCode>>={
   'identity-mismatch':'IDENTITY_MISMATCH','verification-required':'VERIFICATION_REQUIRED','credential-rejected':'CREDENTIAL_REJECTED','credential-field-unusable':'CREDENTIAL_FIELD_UNUSABLE',
   'login-required':'SESSION_UNCONFIRMED','site-error':'LOGIN_FLOW_FAILED','contract-unobserved':'SOURCE_CONTRACT_UNOBSERVED','network-error':'NETWORK_ERROR',
-  'ready-timeout':'NETWORK_ERROR','flow-timeout':'LOGIN_INCOMPLETE','injection-failed':'NETWORK_ERROR','permission-required':'BROWSER_CONNECTION_REQUIRED','cancelled':'LOGIN_CANCELLED','browser-required':'BROWSER_CONNECTION_REQUIRED',
+  'ready-timeout':'NETWORK_ERROR','flow-timeout':prompted?'LOGIN_TIMEOUT':'LOGIN_INCOMPLETE','injection-failed':'NETWORK_ERROR','permission-required':'BROWSER_CONNECTION_REQUIRED','cancelled':'LOGIN_CANCELLED','browser-required':'BROWSER_CONNECTION_REQUIRED',
  };
  throw new FlightError(codes[result.status]??'UNEXPECTED_RESPONSE');
 }
@@ -51,12 +52,12 @@ export function extensionSession(source:AccountSource,store:ProfileStore=profile
    if(!binding)throw new IdentityRequiredError();
    const controller=new AbortController();const cancel=()=>controller.abort();
    process.once('SIGTERM',cancel);process.once('SIGINT',cancel);
-   let host:Awaited<ReturnType<typeof createAccountHost>>|undefined;
+   let host:Awaited<ReturnType<typeof createAccountHost>>|undefined,prompted=false;
    try {
     host=await createAccountHost(connection,accountHostOptions(connection,'headed',controller.signal));await host.wait(controller.signal);
-    const result=await host.run({action,source,profile,expected:{salt:binding.salt,identityDigest:binding.identityDigest}},controller.signal,accountBrowser(connection)==='firefox'&&source==='delta'&&action==='check'?null:undefined,onReady);
+    const result=await host.run({action,source,profile,expected:{salt:binding.salt,identityDigest:binding.identityDigest}},controller.signal,accountBrowser(connection)==='firefox'&&source==='delta'&&action==='check'?null:undefined,onReady&&(()=>{prompted=true;onReady();}));
     // The transport enforces the check-only response schema, which excludes IDs.
-    requireVerifiedAccount(result as AccountCheck);
+    requireVerifiedAccount(result as AccountCheck,prompted);
    }finally {await host?.close();process.off('SIGTERM',cancel);process.off('SIGINT',cancel);}
   });}catch(error){mapExtensionTransport(error);}
  };
