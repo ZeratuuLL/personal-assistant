@@ -130,14 +130,21 @@ class StaticTests(WebCase):
         self.assertIn("text/html", page.headers["content-type"])
         # With nosniff, a script or style sheet is used only under its own content type.
         kinds = {".html": "text/html", ".js": "javascript", ".css": "text/css"}
-        files = [path for path in WEB.iterdir() if path.is_file()]
-        self.assertGreaterEqual({path.name for path in files}, {"index.html", "app.js", "app.css"})
+        # Every page, script and style sheet in the folder is served whole, under its own type.
+        files = [path for path in WEB.iterdir() if path.is_file() and path.suffix in kinds]
+        self.assertGreaterEqual({path.name for path in files}, {"index.html", "app.js", "app.css", "commonmark.min.js"})
         for path in files:
             with self.subTest(path.name):
                 served = server.raw("GET", f"/ui/{path.name}")
                 self.assertEqual((served.status, served.body), (200, path.read_bytes()))
-                if path.suffix in kinds:
-                    self.assertIn(kinds[path.suffix], served.headers["content-type"])
+                self.assertIn(kinds[path.suffix], served.headers["content-type"])
+        # The parser's licence text is kept beside it but is not a page asset: a file of a type the
+        # server does not serve is not found, and none of its text is returned.
+        licence = WEB / "commonmark.LICENSE"
+        self.assertTrue(licence.is_file())
+        refused = server.raw("GET", f"/ui/{licence.name}")
+        self.assertEqual((refused.status, refused.code()), (404, "not_found"))
+        self.assertNotIn(licence.read_bytes()[:200], refused.body)
 
     def test_nothing_outside_the_flat_web_folder_is_served(self):
         server = self.serve()

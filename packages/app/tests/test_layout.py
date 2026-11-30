@@ -13,7 +13,6 @@ Nothing here starts a turn, reaches a runtime or a provider, or touches the defa
 storage folder: the copied server gets an empty storage folder of its own.
 """
 import ast
-import hashlib
 import http.client
 import json
 import os
@@ -31,15 +30,9 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[3]
 APP = REPO / "packages" / "app"
 AGENT = REPO / "packages" / "agent"
-# The five files as they were in packages/agent/web/ at commit 92d3cdc, by git blob ID
-# (``git ls-tree 92d3cdc packages/agent/web/``). A file that is changed on purpose gets its new ID here.
-MOVED = {
-    "app.css": "c555043307a35de1cef473f3397ec446babd9b53",
-    "app.js": "1cb71443dbdf378b2f5246ace5b52b844ab4b381",
-    "commonmark.LICENSE": "e946ca8f4fa45df243e6ad569d896f59934d418f",
-    "commonmark.min.js": "42bff6b3818516fd8cc2512343f34e418cad60f3",
-    "index.html": "fd79b1caf10da8e2dc84362cb41c6faca1277499",
-}
+# What the app cannot do without: the page, its style sheet and script, and the Markdown parser with the
+# licence it is distributed under. Other files may join them; their contents are free to change.
+REQUIRED = {"index.html", "app.css", "app.js", "commonmark.min.js", "commonmark.LICENSE"}
 # What the page asks for, and the content type each must come with (the server sends ``nosniff``).
 REFERENCED = {"ui/app.css": "text/css", "ui/commonmark.min.js": "javascript", "ui/app.js": "javascript"}
 WAIT_SECONDS = 20.0
@@ -53,15 +46,10 @@ pulled_in = sorted(name for name in sys.modules if name.startswith("packages.age
 import packages.agent.server as server
 print(json.dumps({{
     "app": app.__file__, "web": str(app.WEB_DIR), "agent_modules_after_app_alone": pulled_in,
-    "server": server.__file__, "server_web": str(getattr(server, "WEB_DIR", app.WEB_DIR)),
+    "server": server.__file__, "server_web": str(server.WEB_DIR), "server_uses_the_apps": server.WEB_DIR == app.WEB_DIR,
     "server_checkout": str(getattr(server, "SKILL_CHECKOUT", "")),
 }}))
 """
-
-
-def blob_id(data: bytes) -> str:
-    """The git blob ID of ``data``: the same bytes always give the same ID."""
-    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
 
 
 def clean_env(**extra: str) -> dict:
@@ -95,7 +83,9 @@ class AppPackageTests(unittest.TestCase):
         self.assertEqual(Path(facts["app"]).resolve(), (APP / "__init__.py").resolve())
         self.assertEqual(Path(facts["web"]).resolve(), (APP / "web").resolve())  # beside the module that names it
         self.assertEqual(facts["agent_modules_after_app_alone"], [], "importing packages.app imported the agent")
-        self.assertEqual(Path(facts["server_web"]).resolve(), (APP / "web").resolve())  # the server uses the app's folder
+        # The server has one folder to serve from, and it is the one the app names.
+        self.assertTrue(facts["server_uses_the_apps"], f"server.WEB_DIR is {facts['server_web']}, not the app's {facts['web']}")
+        self.assertEqual(Path(facts["server_web"]).resolve(), (APP / "web").resolve())
         # And in the source itself: the app package has no import that names the agent, absolute or relative.
         named = []
         for node in ast.walk(ast.parse((APP / "__init__.py").read_text(encoding="utf-8"))):
@@ -105,13 +95,12 @@ class AppPackageTests(unittest.TestCase):
                 named += [f"{'.' * node.level}{node.module or ''}", *(alias.name for alias in node.names)]
         self.assertEqual([name for name in named if "agent" in name], [])
 
-    def test_the_five_files_were_moved_whole_and_left_no_copy_behind(self):
+    def test_the_apps_files_are_all_in_its_one_folder_and_nowhere_in_the_agent_package(self):
         web = APP / "web"
-        self.assertEqual(sorted(path.name for path in web.iterdir()), sorted(MOVED))
-        for name, expected in MOVED.items():
-            with self.subTest(name):
-                self.assertEqual(blob_id((web / name).read_bytes()), expected, f"{name} is not byte for byte the file at 92d3cdc")
-        self.assertFalse((AGENT / "web").exists(), "packages/agent/web still exists: there must be one copy of the page")
+        present = {path.name for path in web.iterdir() if path.is_file() and path.stat().st_size > 0}
+        self.assertEqual(REQUIRED - present, set(), "a file the app needs is missing from packages/app/web or empty")
+        self.assertEqual([path.name for path in web.iterdir() if path.is_dir()], [], "the folder is flat: files are served by name")
+        self.assertFalse((AGENT / "web").exists(), "packages/agent/web exists: there must be one copy of the page")
 
 
 class CopiedLayoutTests(unittest.TestCase):
@@ -166,7 +155,7 @@ class CopiedLayoutTests(unittest.TestCase):
                 self.assertIn(self.root, found.parents, f"{what} was found at {found}, not in the copy")
                 self.assertNotIn(REPO.resolve(), found.parents)
         self.assertEqual(Path(facts["web"]).resolve(), self.web)
-        self.assertEqual(Path(facts["server_web"]).resolve(), self.web)
+        self.assertEqual((facts["server_uses_the_apps"], Path(facts["server_web"]).resolve()), (True, self.web))
         if facts["server_checkout"]:
             self.assertEqual(Path(facts["server_checkout"]).resolve(), self.root)
         self.assertEqual(facts["agent_modules_after_app_alone"], [])
