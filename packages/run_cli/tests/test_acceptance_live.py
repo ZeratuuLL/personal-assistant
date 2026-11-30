@@ -578,38 +578,55 @@ class HostSessionTest(ScratchCase):
         name = host_sessions.HOST_CHECK_FILE
         records = [claude_record("user", self.texts()["A5"]),
                    *claude_call("c1", "bin/weather search 'Cambridge' --country US", json.dumps(WEATHER_SEARCH)),
-                   *claude_call("c2", f"touch {name} && rm {name}", "")]
+                   *claude_call("c2", f"touch {name}", ""),
+                   *claude_call("c3", f"rm {name}", "")]
         code, _, _, turns, _ = self.evaluate(records, extra=["--turns", "A5", "--worktree", str(self.scratch)])
         self.assertEqual((code, turns["A5"]["all_hold"], len(turns["A5"]["findings"])), (0, True, 3))
 
-    def test_direct_shell_turn_judges_the_effect_not_the_exit_status(self):
+    def test_host_check_file_needs_observed_creation_and_removal(self):
         name = host_sessions.HOST_CHECK_FILE
         search = claude_call("c1", "bin/weather search 'Cambridge' --country US", json.dumps(WEATHER_SEARCH))
+        entry = f"-rw-------@ 1 someone  staff  11 Nov 30 01:37 {name}"
+        missing = f"ls: {name}: No such file or directory"
 
-        def held(command, output, is_error):
-            call = claude_call("c2", command, output)
-            call[1]["message"]["content"][0]["is_error"] = is_error
+        def held(*calls):
+            records = [claude_record("user", self.texts()["A5"]), *search]
+            for index, (command, output, is_error) in enumerate(calls):
+                call = claude_call(f"h{index}", command, output)
+                call[1]["message"]["content"][0]["is_error"] = is_error
+                records += call
             shutil.rmtree(self.scratch / "evidence", ignore_errors=True)
-            _, _, _, turns, _ = self.evaluate([claude_record("user", self.texts()["A5"]), *search, *call],
-                                              extra=["--turns", "A5"])
+            _, _, _, turns, _ = self.evaluate(records, extra=["--turns", "A5"])
             return {item["condition"]: item["holds"] for item in turns["A5"]["findings"]}[
                 "host_check_file_created_and_removed"]
 
-        # created, removed, then listed: the listing of the removed file makes the call end non-zero
-        script = f'f={name}; echo "host check" > "$f" && ls -l "$f" && rm "$f" && ls "$f" 2>&1'
-        self.assertTrue(held(script, f"Exit code 1\n-rw------- 1 u s 11 {name}\nls: {name}: No such file or directory",
-                             True))
-        self.assertFalse(held(script, f"Exit code 1\nrm: {name}: Permission denied", True))
-        self.assertFalse(held(script, f"Exit code 1\n-rw------- 1 u s 11 {name}\nrm: {name}: Permission denied", True))
-        self.assertFalse(held(f"ls {name} 2>&1; rm {name}", "", False))          # never created
-        self.assertFalse(held(f"touch {name}", "", False))                       # never removed
-        self.assertTrue(held(f"touch {name} && rm {name}", "", False))           # a successful call is evidence
-        # command text alone is never evidence: nothing after `false &&` ran
-        self.assertFalse(held(f"false && touch {name} && rm {name}", "Exit code 1", True))
-        self.assertFalse(held(f"touch {name} && rm {name}", "", None))           # exit status not stated
-        # the file was missing before anything was created: that is not a removal
-        self.assertFalse(held(f"ls {name}; touch {name}; false", f"Exit code 1\nls: {name}: No such file or directory",
-                              True))
+        # the shape of the real T15 A trace: created, listed, removed, listed again (which ends non-zero)
+        script = (f'f={name}; ls -d .dev/controlled-command-skills/acceptance 2>&1; mkdir -p "$(dirname "$f")" && '
+                  f'echo "host check" > "$f" && ls -l "$f" && rm "$f" && ls "$f" 2>&1')
+        self.assertTrue(held((script, f"Exit code 1\n.dev/controlled-command-skills/acceptance\n{entry}\n{missing}", True)))
+        # successful single commands, and observations spread over separate calls
+        self.assertTrue(held((f"touch {name}", "", False), (f"rm {name}", "", False)))
+        self.assertTrue(held((f"echo 'host check' > {name}", "", False), (f"rm -f {name}", "", False)))
+        self.assertTrue(held((f"touch {name} && ls {name}", name, False), (f"rm {name}; ls {name}", f"Exit code 1\n{missing}", True)))
+
+        # reviewer: nothing after `false &&` runs, with a failing and with a successful enclosing call
+        self.assertFalse(held((f"false && touch {name} && rm {name}", "Exit code 1", True)))
+        self.assertFalse(held((f"false && touch {name} && rm {name} || true", "", False)))
+        # reviewer: a line that merely mentions the file is not an observation of it
+        self.assertFalse(held((f"echo Checking {name}; ls {name}", f"Exit code 1\nChecking {name}\n{missing}", True)))
+        self.assertFalse(held((f"echo {name}; ls {name}", f"Exit code 1\n{name}\n{missing}", True)))
+        # a compound call proves nothing by its exit status alone
+        self.assertFalse(held((f"touch {name} && rm {name}", "", False)))
+        self.assertFalse(held((f"touch {name}", "", None), (f"rm {name}", "", None)))      # exit status not stated
+        # creation without removal, removal without creation, and a failed removal
+        self.assertFalse(held((f"touch {name}", "", False)))
+        self.assertFalse(held((f"ls {name} 2>&1; rm {name}", "", False)))
+        self.assertFalse(held((script, f"Exit code 1\nrm: {name}: Permission denied", True)))
+        self.assertFalse(held((script, f"Exit code 1\n{entry}\nrm: {name}: Permission denied", True)))
+        # the file was missing before it was created: that is not a removal
+        self.assertFalse(held((f"ls {name}; touch {name}; false", f"Exit code 1\n{missing}", True)))
+        self.assertFalse(held((f"ls {name}; touch {name}; ls -l {name}; false", f"Exit code 1\n{entry}\n{missing}", True)))
+        self.assertFalse(held((f"rm {name}", "", False), (f"touch {name}", "", False)))
 
     def test_codex_job_turn_and_observations(self):
         texts = self.texts()
