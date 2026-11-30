@@ -276,6 +276,73 @@ class DirectCliTests(unittest.TestCase):
         self.assertEqual({"G4 human progress shares one absolute fifteen-minute window":
                           "G4 human progress shares one absolute ten-minute window"}, renamed)
 
+    def make_record(self, name, base_commit="ceeafae", manifest=True, drop_exit=None, log_text=None):
+        import shutil
+        folder = REPO_ROOT / ".dev" / "test-acceptance-audits" / name
+        shutil.rmtree(folder, ignore_errors=True)
+        (folder / "base").mkdir(parents=True)
+        self.addCleanup(shutil.rmtree, folder, True)
+        base = {}
+        for label in self.labels:
+            failing = label == "npm test"
+            summary = ["ℹ tests 2305", "ℹ fail 11"] if failing else (["Ran 3 tests", "OK"] if label.startswith("python") else [])
+            base[label] = {"exit": 1 if failing else 0, "passed": not failing, "summary": summary,
+                           "failed_tests": ["old"] if failing else []}
+            (folder / "base" / direct_cli.log_name(label)).write_text(
+                log_text if log_text is not None else "output\n" + "\n".join(summary) + "\n", encoding="utf-8")
+        if drop_exit:
+            del base[drop_exit]["exit"]
+        (folder / "result.json").write_text(json.dumps({"test": "T20", "base": base}), encoding="utf-8")
+        if manifest:
+            (folder / "record.json").write_text(json.dumps({"base_commit": base_commit, "run": "T20 at head 1e65b9e"}),
+                                                encoding="utf-8")
+        return folder
+
+    labels = ["python packages/slack", "python packages/weather/tests", "npm run check", "npm test"]
+
+    def test_base_record_reused(self):
+        folder = self.make_record("accepted")
+        base, source = direct_cli.load_base_record(folder, self.labels)
+        self.assertEqual(set(self.labels), set(base))
+        self.assertFalse(base["npm test"]["passed"])
+        self.assertEqual({"reused": True, "path": str(folder.resolve()), "run": "T20 at head 1e65b9e",
+                          "base_commit": "ceeafae"}, source)
+        # The same suite gate applies to the reused base.
+        head = {label: {"exit": 0, "passed": True} for label in self.labels}
+        head["python packages/slack"] = {"exit": 1, "passed": False}
+        self.assertEqual(["suite python packages/slack: passes at base, exit 1 at head"],
+                         direct_cli.compare_suites(base, head))
+        # A full commit id in result.json names the base too.
+        folder = self.make_record("full-id", manifest=False)
+        result = json.loads((folder / "result.json").read_text())
+        result.update(base_commit="ceeafaeb7c8ca853c753b19cc36d563a80786353", head_commit="1e65b9e")
+        (folder / "result.json").write_text(json.dumps(result))
+        self.assertEqual("T20 at head 1e65b9e", direct_cli.load_base_record(folder, self.labels)[1]["run"])
+
+    def test_base_record_for_another_base_refused(self):
+        with self.assertRaisesRegex(direct_cli.RecordRefused, "names base 'd876a03'"):
+            direct_cli.load_base_record(self.make_record("other-base", base_commit="d876a03"), self.labels)
+        with self.assertRaisesRegex(direct_cli.RecordRefused, "names base None"):
+            direct_cli.load_base_record(self.make_record("unnamed", manifest=False), self.labels)
+
+    def test_base_record_with_missing_exit_refused(self):
+        with self.assertRaisesRegex(direct_cli.RecordRefused, "'npm run check' has no recorded exit status"):
+            direct_cli.load_base_record(self.make_record("no-exit", drop_exit="npm run check"), self.labels)
+        with self.assertRaisesRegex(direct_cli.RecordRefused, "'python packages/agent/tests' has no recorded exit"):
+            direct_cli.load_base_record(self.make_record("missing-suite"), self.labels + ["python packages/agent/tests"])
+
+    def test_base_record_with_incomplete_logs_refused(self):
+        with self.assertRaisesRegex(direct_cli.RecordRefused, "log missing or empty"):
+            direct_cli.load_base_record(self.make_record("empty-log", log_text=""), self.labels)
+        with self.assertRaisesRegex(direct_cli.RecordRefused, "lacks its recorded summary"):
+            direct_cli.load_base_record(self.make_record("truncated-log", log_text="partial\n"), self.labels)
+
+    def test_base_suite_labels_from_git(self):
+        labels = direct_cli.base_suite_labels(REPO_ROOT)
+        self.assertIn("python packages/weather/tests", labels)
+        self.assertNotIn("python packages/run_cli/tests", labels)
+        self.assertEqual(["npm run check", "npm test", "npm run test:google", "npm run test:notion"], labels[-4:])
+
     def test_python_suites_cover_each_test_folder(self):
         labels = [label for label, _ in direct_cli.python_suites(REPO_ROOT)]
         self.assertIn("python packages/weather/tests", labels)
