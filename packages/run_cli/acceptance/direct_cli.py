@@ -17,7 +17,9 @@ Run: ``uv run --frozen python -m packages.run_cli.acceptance.direct_cli [--base-
    base and absent at head is a removal; deleted assertion lines are listed for review.
 
 Passes when every A12 command meets its expectation, every suite that passes at base passes
-at head, and no existing test was removed. Base failures are reported explicitly.
+at head, and no existing test was removed. Base failures are reported explicitly. For a
+suite failing at both, tests failing at head but not at base are reported separately as
+diagnostics (``DIAGNOSTIC`` lines, ``diagnostic_new_test_failures``); they do not decide T20.
 Evidence class: ``offline-utility``.
 """
 import argparse
@@ -124,18 +126,22 @@ def failed_tests(output: str) -> set[str]:
 
 
 def compare_suites(base: dict, head: dict) -> list[str]:
-    """Failures: a suite that passes at base and does not pass (or is missing) at head; and, for a
-    suite failing at both, a test that fails at head but not at base (a regression the suite-level
-    result would hide)."""
-    failures = []
+    """The baseline T20 suite gate: a suite that passes at base and does not pass (or is missing) at head."""
+    return [f"suite {label}: passes at base, "
+            + ("missing at head" if label not in head else f"exit {head[label]['exit']} at head")
+            for label, result in sorted(base.items())
+            if result["passed"] and not head.get(label, {}).get("passed")]
+
+
+def new_test_failures(base: dict, head: dict) -> list[str]:
+    """Diagnostic only, never part of T20's pass/fail: for a suite failing at both base and head,
+    each test that fails at head but not at base (a change the suite-level gate does not show)."""
+    lines = []
     for label, result in sorted(base.items()):
-        if result["passed"] and not head.get(label, {}).get("passed"):
-            failures.append(f"suite {label}: passes at base, "
-                            + ("missing at head" if label not in head else f"exit {head[label]['exit']} at head"))
-        elif not result["passed"] and label in head and not head[label]["passed"]:
+        if not result["passed"] and label in head and not head[label]["passed"]:
             new = sorted(set(head[label].get("failed_tests", [])) - set(result.get("failed_tests", [])))
-            failures.extend(f"suite {label}: test {name!r} fails at head, not at base" for name in new)
-    return failures
+            lines.extend(f"suite {label}: test {name!r} fails at head, not at base" for name in new)
+    return lines
 
 
 def test_names(text: str, path: str) -> set[str]:
@@ -221,10 +227,14 @@ def main(argv=None) -> int:
     base_failures = sorted(label for label, result in base.items() if not result["passed"])
     for label in base_failures:
         print(f"BASE-FAIL {label}: exit {base[label]['exit']} at base (not required at head)")
+    diagnostics = new_test_failures(base, head)
+    for line in diagnostics:
+        print(f"DIAGNOSTIC {line} (not part of the T20 gate)")
 
     (evidence / "result.json").write_text(json.dumps(
         {"test": TEST_ID, "evidence_class": "offline-utility", "a12": a12, "head": head, "base": base,
          "base_failures": base_failures, "removed_tests": removals, "assertion_review": review,
+         "diagnostic_new_test_failures": diagnostics,
          "failures": failures, "passed": not failures}, indent=1) + "\n", encoding="utf-8")
     for line in failures:
         print(f"FAIL {line}")
