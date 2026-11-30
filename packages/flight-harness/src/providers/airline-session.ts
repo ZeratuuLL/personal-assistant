@@ -43,9 +43,7 @@ export async function waitForAuthentication(page: Page,
   let stable = 0;
   let state: AirlineSessionState = 'unknown';
   diagnosticStep('session-check');
-  for (;;) {
-    if (!options.manual && now() >= deadline) break;
-    if (page.isClosed()) throw new FlightError('BROWSER_CLOSED');
+  const read = async (): Promise<AirlineSessionState[]> => {
     const states: AirlineSessionState[] = [];
     // A restored signed-in tab must not falsely confirm this login flow.
     for (const candidate of page.context().pages()) {
@@ -56,6 +54,27 @@ export async function waitForAuthentication(page: Page,
         throw error;
       }
     }
+    return states;
+  };
+  for (;;) {
+    if (!options.manual && now() >= deadline) break;
+    if (page.isClosed()) throw new FlightError('BROWSER_CLOSED');
+    let states: AirlineSessionState[];
+    if (options.manual && !options.pause) {
+      // The window is absolute. A reading still in flight when it ends is
+      // abandoned there; the caller closes the page it was reading.
+      const reading = read();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const ended = new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), Math.max(deadline - now(), 0)); });
+      let finished: AirlineSessionState[] | undefined;
+      try { finished = await Promise.race([reading, ended]); }
+      finally { clearTimeout(timer); }
+      if (!finished) { reading.catch(() => {}); break; }
+      states = finished;
+    } else states = await read();
+    // A reading that finishes after the window has ended does not count,
+    // whatever it shows, so slow readings can never extend the window.
+    if (options.manual && now() > deadline) break;
     state = states.includes('challenge') ? 'challenge' :
       states.includes('login-error') ? 'login-error' :
       states.includes('authenticated') ? 'authenticated' :
@@ -76,11 +95,11 @@ export async function waitForAuthentication(page: Page,
       throw new FlightError('ACCESS_CHALLENGE');
     }
     // Manual MFA and sign-in last the whole window; closing this tab cancels. The
-    // page is still read at the end of the window, and a sign-in already visible
-    // then is confirmed rather than cut off.
-    if (options.manual && now() >= deadline && state !== 'authenticated') break;
+    // last reading is taken at the end of the window, where a sign-in that has
+    // been visible long enough is confirmed above; nothing is read after it.
+    if (options.manual && now() >= deadline) break;
     // During checks, even a signed-out control gets the full hydration interval.
-    await pause(options.manual && now() < deadline ? Math.min(interval, deadline - now()) : interval);
+    await pause(options.manual ? Math.min(interval, deadline - now()) : interval);
   }
   if (page.isClosed()) throw new FlightError('BROWSER_CLOSED');
   diagnosticStep(`session-${state}`);

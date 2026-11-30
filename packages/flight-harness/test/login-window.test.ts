@@ -114,7 +114,7 @@ test('the timeout has its own code, exit status and the exact sentence',()=>{
 // ---------------------------------------------------------------------------
 profiles.create('alaska','fixture');fixtureAccount(profiles);
 interface Dedicated {
- state:(sincePrompt:number|undefined,f:Dedicated)=>AirlineSessionState;
+ state:(sincePrompt:number|undefined,f:Dedicated)=>AirlineSessionState|Promise<AirlineSessionState>;
  navigate?:(url:string,f:Dedicated)=>Promise<void>;
  check?:()=>Promise<void>;
  navigations:string[];launches:number;closed:number;io:number;checks:number;recoveries:number;promptAt:number|undefined;page?:{shut:boolean};
@@ -180,6 +180,31 @@ test('LW-1 T21c: polling, a challenge and a corrected form error never restart t
  assert.deepEqual([...seen],['signed-out','challenge','login-error','unknown']);
  assert.equal(polls,WINDOW/500+1,'The page is read at the normal interval for the whole window');
  assert.equal(f.launches,1);assert.equal(await lockIsFree(),'free');
+});
+test('LW-1 T21: a sign-in first seen after the window has ended does not count',async t=>{
+ // Regression. A challenge is still pending at 599 s; that reading of the page
+ // is slow and returns a signed-in state at 601 s. The window is not extended.
+ const reads:number[]=[];
+ const f=dedicated(t,{state:async since=>{
+  if(since===undefined)return 'signed-out';
+  reads.push(since);
+  if(since<WINDOW-1000)return 'challenge';
+  await sleep(2000);return 'authenticated';
+ }});
+ const r=await dedicatedRun(t,f);
+ assertTimeout(r,'auth-login','alaska');
+ assert.equal(reads.at(-1),WINDOW-1000,'Nothing is read after the window has ended');
+ assert.deepEqual(f.navigations,['https://www.alaskaair.com/account/login']);
+ assert.equal(f.launches,1);assert.equal(f.closed,1);assert.equal(f.checks,0);
+ assert.equal(await lockIsFree(),'free');
+ assert.doesNotMatch(r.out.join('\n'),/is authenticated/);
+});
+test('LW-1 T21: a sign-in seen only at the very end of the window is not yet a completed login',async t=>{
+ // Visible from 9 min 59.5 s: two readings by the deadline, where base needs three.
+ const f=dedicated(t,{state:since=>since!==undefined&&since>=WINDOW-500?'authenticated':'signed-out'});
+ const r=await dedicatedRun(t,f);
+ assertTimeout(r,'auth-login','alaska');
+ assert.equal(f.launches,1);assert.equal(f.checks,0);
 });
 test('LW-1 T23: a closed tab, a refusal, a network failure and a wrong account keep their outcomes',async t=>{
  const signedInAt=(minutes:number)=>(since:number|undefined):AirlineSessionState=>since!==undefined&&since>=minutes*MINUTE?'authenticated':'signed-out';
