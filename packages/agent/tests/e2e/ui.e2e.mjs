@@ -78,8 +78,11 @@ async function newPage(name, options) {
   // Nothing in this run leaves the machine: a request to any other address, from the page or from a tab
   // a link opens, is recorded and dropped before it is sent.
   await context.route(url => !String(url).startsWith(base + '/'), route => {
-    offsite.push({url: route.request().url(), navigation: route.request().isNavigationRequest()});
-    return route.abort();
+    const navigation = route.request().isNavigationRequest();
+    offsite.push({url: route.request().url(), navigation});
+    // A navigation is answered here with an empty local page, so the tab it opened can be looked at;
+    // anything else is simply dropped. Either way the address itself is never contacted.
+    return navigation ? route.fulfill({status: 200, contentType: 'text/html', body: '<!doctype html><title>not fetched</title>'}) : route.abort();
   });
   page = await context.newPage();
   page.setDefaultTimeout(5000);
@@ -288,13 +291,22 @@ const ink = locator => locator.evaluate(node => {
 let md;  // the chat used for Markdown replies: {id}
 const mdShown = () => until(async () => (await page.evaluate(() => location.hash)).endsWith(md.id) &&
   (await T('message').count()) === (await read(md.id)).messages.length, 'the Markdown chat to be shown with all its messages');
-// Press a link in the last reply: the new tab's one request, which never leaves this machine.
-async function follow(label) {
-  const before = offsite.length;
-  const [tab] = await Promise.all([page.context().waitForEvent('page'), press(lastReply().locator('a', {hasText: label}).first())]);
-  await until(() => offsite.length > before, `the new tab to ask for the address of "${label}"`);
-  const opener = await tab.opener(); await tab.close();
-  return {asked: offsite.slice(before), opener};
+// Press a link in a reply and say what happened, in plain values only (a Playwright page must never be
+// handed to an assertion: describing one for a failure message does not finish). Every wait is bounded.
+// `asked` is what the new tab requested, which never left this machine; `address` is where it ended up;
+// `opener` and `referrer` are what the opened document itself can see of the chat it came from.
+const within = (promise, ms, what) => Promise.race([promise,
+  new Promise((_, reject) => setTimeout(() => reject(new Error(`${what} took more than ${ms} ms`)), ms))]);
+async function follow(link, label) {
+  const before = offsite.length, opened = page.context().waitForEvent('page', {timeout: 8000});
+  await press(link);
+  const tab = await opened;
+  try {
+    await within(tab.waitForLoadState('domcontentloaded'), 8000, `the new tab for "${label}" to load`);
+    const seen = await within(tab.evaluate(() => ({opener: window.opener === null ? 'none' : 'present', referrer: document.referrer})),
+      5000, `looking inside the new tab for "${label}"`);
+    return {asked: offsite.slice(before), address: tab.url(), ...seen};
+  } finally { await within(tab.close(), 5000, 'closing the new tab').catch(() => {}); }
 }
 
 let fresh;  // the conversation created through the page: {id, pick}
@@ -401,9 +413,10 @@ try {
   await check('M2 a link in a reply opens its exact address in a new tab and leaves the chat open and unchanged', async () => {
     const here = page.url(), shown = await texts(), away = foreign.length;
     for (const [label, address] of [['NWS Seattle forecast', NWS], ['NOAA text product', NOAA]]) {
-      const {asked, opener} = await follow(label);
-      assert.deepEqual(asked, [{url: address, navigation: true}], `"${label}": one request, a navigation of the new tab to the exact address (dropped here, never sent)`);
-      assert.equal(opener, null, `"${label}": the new tab has no handle on the chat`);
+      const opened = await follow(lastReply().locator('a', {hasText: label}).first(), label);
+      assert.deepEqual(opened.asked, [{url: address, navigation: true}], `"${label}": one request, a navigation of the new tab to the exact address (answered here, never sent)`);
+      assert.equal(opened.address, address, `"${label}": the new tab is at the exact address`);
+      assert.deepEqual([opened.opener, opened.referrer], ['none', ''], `"${label}": the new tab has no handle on the chat and is not told where it came from`);
     }
     assert.deepEqual([page.url(), await texts(), foreign.length], [here, shown, away], 'the chat is still open, unchanged, and asked for nothing elsewhere');
   });
@@ -878,11 +891,9 @@ try {
     await link.scrollIntoViewIfNeeded(); await shot('17-phone-markdown');
     const box = await link.boundingBox(), size = await link.evaluate(node => parseFloat(getComputedStyle(node).fontSize));
     assert.ok(box && box.x >= 0 && box.x + box.width <= 390.5 && size >= 14, `the link is on screen in readable type (${size} px)`);
-    const before = offsite.length, here = page.url();
-    const [tab] = await Promise.all([page.context().waitForEvent('page'), link.tap()]);
-    await until(() => offsite.length > before, 'the new tab to ask for the address');
-    assert.deepEqual([offsite.slice(before), await tab.opener()], [[{url: NWS, navigation: true}], null], 'a tap opens the exact address in a new tab');
-    await tab.close();
+    const here = page.url(), opened = await follow(link, 'NWS Seattle forecast');  // by touch: `touch` is set
+    assert.deepEqual([opened.asked, opened.address, opened.opener, opened.referrer], [[{url: NWS, navigation: true}], NWS, 'none', ''],
+      'a tap opens the exact address in a new tab that has no handle on the chat');
     const typing = await T('composer').boundingBox();
     assert.ok(page.url() === here && typing && typing.y >= 0 && typing.y + typing.height <= 844 && await T('composer').isEnabled(), 'the chat is still open with its composer on screen and usable');
     await fits('after following a link');
