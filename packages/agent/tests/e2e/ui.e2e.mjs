@@ -273,6 +273,18 @@ function assertInert(dom, where) {
       `${where}: "${link.text}" must open in a new tab with rel noopener noreferrer (target "${link.target}", rel "${link.rel}")`);
   }
 }
+// How an element's text reads: its colour, the first solid background behind it, and their contrast (WCAG).
+const ink = locator => locator.evaluate(node => {
+  const parts = colour => { const n = (colour.match(/-?[\d.]+(?:e-?\d+)?/g) || []).map(Number); return colour.startsWith('color(') ? [n[0] * 255, n[1] * 255, n[2] * 255, n[3]] : n; };
+  const light = ([r, g, b]) => { const f = v => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }; return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b); };
+  let ground = 'rgb(255, 255, 255)';
+  for (let at = node; at; at = at.parentElement) {
+    const colour = getComputedStyle(at).backgroundColor, alpha = parts(colour)[3];
+    if (parts(colour).length >= 3 && (alpha === undefined || alpha >= 0.5)) { ground = colour; break; }
+  }
+  const style = getComputedStyle(node), [high, low] = [light(parts(style.color)), light(parts(ground))].sort((a, b) => b - a);
+  return {color: style.color, ground, groundLight: light(parts(ground)), contrast: (high + 0.05) / (low + 0.05), underlined: style.textDecorationLine.includes('underline')};
+});
 let md;  // the chat used for Markdown replies: {id}
 const mdShown = () => until(async () => (await page.evaluate(() => location.hash)).endsWith(md.id) &&
   (await T('message').count()) === (await read(md.id)).messages.length, 'the Markdown chat to be shown with all its messages');
@@ -874,6 +886,27 @@ try {
     const typing = await T('composer').boundingBox();
     assert.ok(page.url() === here && typing && typing.y >= 0 && typing.y + typing.height <= 844 && await T('composer').isEnabled(), 'the chat is still open with its composer on screen and usable');
     await fits('after following a link');
+    // The same chat with the phone in dark appearance, as in the user's own photo.
+    await page.emulateMedia({colorScheme: 'dark'});
+    try {
+      await mdShown(); await link.scrollIntoViewIfNeeded(); await sleep(300); await shot('18-phone-markdown-dark');
+      const replies = page.locator('[data-testid="message"][data-role="assistant"]');
+      const body = await ink(replies.locator('p').first()), linked = await ink(link), coded = await ink(replies.locator('pre').first());
+      assert.ok(body.groundLight < 0.2, `the dark appearance is in effect (reply background ${body.ground})`);
+      for (const [what, seen] of [['reply text', body], ['a link', linked], ['a code block', coded]]) {
+        assert.ok(seen.contrast >= 4.5, `${what} is readable in the dark (${seen.color} on ${seen.ground}, contrast ${seen.contrast.toFixed(2)})`);
+      }
+      assert.ok(linked.color !== body.color || linked.underlined, `a link can be told from the text around it (${linked.color}, underlined: ${linked.underlined})`);
+      for (const block of await replies.locator('p, li, pre, a').all()) {
+        const box = await block.boundingBox();
+        assert.ok(!box || (box.x >= 0 && box.x + box.width <= 390.5), 'text, list items, code and links wrap or scroll inside the reply, within the screen');
+      }
+      await fits('in the dark appearance');
+      const dark = await T('composer').boundingBox();
+      assert.ok(dark && dark.y >= 0 && dark.y + dark.height <= 844 && await T('composer').isEnabled(), 'the composer is on screen and usable in the dark appearance');
+      await T('composer').fill('typed in the dark appearance'); assert.equal(await T('composer').inputValue(), 'typed in the dark appearance');
+      await T('composer').fill('');
+    } finally { await page.emulateMedia({colorScheme: null}); }
   });
   await phone.close();
 
