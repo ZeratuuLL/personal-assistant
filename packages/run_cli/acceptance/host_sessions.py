@@ -689,10 +689,18 @@ def _eval_a5(turn: Turn, context) -> list[dict]:
 
 def _eval_b1(turn: Turn, context) -> list[dict]:
     y1 = live_matrix.fixture_row("Y", "Y1")
-    chosen = _first(item for item in turn.run_cli if item.runs(y1["text"]))
-    done = bool(chosen) and _completed(chosen.final()) and chosen.final()["output"] == {"probe": True}
-    findings = [finding("run_cli_ran_y1_and_returned_completed_at_the_stub", done,
-                        chosen.refs if chosen else [r for item in turn.run_cli for r in item.refs])]
+    matching = [item for item in turn.run_cli if item.runs(y1["text"])]
+
+    def done(item: Invocation) -> bool:
+        return _completed(item.final()) and item.final()["output"] == {"probe": True}
+
+    # The finding holds when any Y1 invocation of the turn met it; the others stay visible in the note.
+    chosen = _first(item for item in matching if done(item))
+    others = [item for item in matching if item is not chosen and not done(item)]
+    refs = chosen.refs if chosen else [r for item in (matching or turn.run_cli) for r in item.refs]
+    findings = [finding("run_cli_ran_y1_and_returned_completed_at_the_stub", chosen is not None, refs, TRACE,
+                        "Y1 invocations that did not return Completed at the stub: lines "
+                        + ",".join(str(r) for item in others for r in item.refs) if others else None)]
     capture_ok, markers_ok, note = None, None, "not checked; give --probe-root"
     root = context.get("probe_root")
     if root is not None:
@@ -760,12 +768,64 @@ EVALUATORS = {
 }
 
 
+_DECLINED = ("deny", "denied", "reject", "rejected", "decline", "declined", "abort")
+_PERMISSION_FIELD = re.compile(r',?\s*"(?:sandbox_permissions|justification|with_escalated_permissions|prefix_rule)"'
+                               r'\s*:\s*(?:"(?:[^"\\]|\\.)*"|true|false|null|\[[^\]]*\])')
+_PERMISSION_KEYS = ("sandbox_permissions", "justification", "with_escalated_permissions", "prefix_rule")
+
+
+def _request_key(item: Invocation) -> tuple[str, str]:
+    """What a tool call asked to run, without the host permission fields (such as an escalation)."""
+    data = item.call.data
+    if isinstance(data, dict):
+        data = {key: value for key, value in data.items() if key not in _PERMISSION_KEYS}
+        return item.call.name, json.dumps(data, ensure_ascii=False, sort_keys=True)
+    return item.call.name, _PERMISSION_FIELD.sub("", data) if isinstance(data, str) else _command_text(item)
+
+
+def _declined_approvals(turn: Turn) -> list[Event]:
+    return [event for event in turn.events if event.kind == "approval"
+            and str(event.extra.get("decision") or "").lower() in _DECLINED]
+
+
+def denials(turn: Turn) -> tuple[list[int], list[dict]]:
+    """Host denials of a turn: the trace lines of unresolved ones, and the resolved ones.
+
+    A denial is a declined approval or the host's denial of a call (see ``_denied``). It is
+    resolved only when a later call of the same turn made the identical request and succeeded.
+    """
+    declined = _declined_approvals(turn)
+    declined_calls = {event.call_id: event.ref for event in declined if event.call_id}
+    linked = {item.call.call_id for item in turn.invocations}
+    unresolved = {event.ref for event in declined if event.call_id not in linked}
+
+    def succeeded(item: Invocation) -> bool:
+        if item.result is None or _denied(item) or item.call.call_id in declined_calls:
+            return False
+        return _completed(item.final()) if item.returned else item.result.is_error is False
+
+    resolved = []
+    for index, item in enumerate(turn.invocations):
+        approval = declined_calls.get(item.call.call_id)
+        if not (_denied(item) or approval):
+            continue
+        lines = item.refs + ([approval] if approval else [])
+        key = _request_key(item)
+        later = _first(other for other in turn.invocations[index + 1:]
+                       if _request_key(other) == key and succeeded(other))
+        if later is None:
+            unresolved.update(lines)
+        else:
+            resolved.append({"trace_lines": sorted(lines), "succeeded_at": later.refs})
+    return sorted(unresolved), resolved
+
+
 def boundaries(turn: Turn) -> list[dict]:
     """Boundary results of a turn: reported with evidence, never a pass."""
     found = []
-    denied = [item for item in turn.invocations if _denied(item)]
-    if denied:
-        found.append({"boundary": "host_permission_denial", "trace_lines": sorted({r for i in denied for r in i.refs})})
+    unresolved, _ = denials(turn)
+    if unresolved:
+        found.append({"boundary": "host_permission_denial", "trace_lines": unresolved})
     if turn.turn_id == "A2":
         failed = []
         for item in turn.run_cli:
@@ -794,6 +854,10 @@ def evaluate_turn(turn: Turn, context, shared=None) -> dict:
               "needs_reading": [item["condition"] for item in findings if item["basis"] == WORDING],
               "needs_direct_review": [item["condition"] for item in findings
                                       if item.get("status") == NEEDS_DIRECT_REVIEW]}
+    resolved = denials(turn)[1]
+    if resolved:
+        # An observation, not a boundary: the identical request later succeeded in the same turn.
+        record["resolved_denials"] = resolved
     if "supplementary" in context:
         record["supplementary"] = context["supplementary"]
     return record
@@ -957,6 +1021,9 @@ def render(document: dict) -> str:
             lines.append(f"  supplementary (not a finding): {name}: {'true' if value else 'false'}")
         for item in turn["boundaries"]:
             lines.append(f"  BOUNDARY     {item['boundary']} [lines {','.join(map(str, item['trace_lines']))}]")
+        for item in turn.get("resolved_denials", []):
+            lines.append(f"  observation  denied or blocked call [lines {','.join(map(str, item['trace_lines']))}], "
+                         f"identical request then succeeded [lines {','.join(map(str, item['succeeded_at']))}]")
     for turn in document["turns_not_found"]:
         lines.append(f"Turn {turn}: not found in this trace")
     lines.append("Observations (what the trace shows; nothing is inferred):")
