@@ -100,12 +100,23 @@ class Report:
         self.voided: str | None = None
         self.partial = False
 
-    def row(self, row_id, request, expected, actual, evidence_class, passed, detail="") -> bool:
+    def row(self, row_id, request, expected, actual, evidence_class, passed, detail="",
+            setup_variant: str | None = None) -> bool:
+        """Record one row. ``setup_variant`` names a setup that differs from the approved one.
+
+        A variant does not change the outcome; it is shown with the row and in the summary.
+        """
         self.rows.append({"id": row_id, "request": request, "expected": expected, "actual": actual,
                           "evidence_class": evidence_class,
                           "outcome": "not-run" if passed is None else ("pass" if passed else "fail"),
                           "detail": detail})
+        if setup_variant:
+            self.rows[-1]["setup_variant"] = setup_variant
         return bool(passed)
+
+    @property
+    def setup_variants(self) -> list[dict]:
+        return [{"row": row["id"], "setup_variant": row["setup_variant"]} for row in self.rows if "setup_variant" in row]
 
     def capture(self, row_id: str, capture) -> None:
         if capture is None:
@@ -525,6 +536,14 @@ def private_job_store(repo_root: Path, name: str) -> tuple[Path | None, str]:
     return store, ""
 
 
+G2_SETUP_VARIANT = ("G2 probe copy outside .dev (private home) for profile privacy; "
+                    "differs from r8 probe-copy location; pending human decision")
+G2_SETUP_NOTE = (f"Setup variant: G2's probe copy was built in the folder named by {PRIVATE_HOME_ENV}, outside "
+                 ".dev, because the generated command carries the profile alias. r8 places the probe copy under "
+                 ".dev. G2's outcome is reported as observed and is not a conforming result until a person "
+                 "decides on this variant.")
+
+
 def run_t07_part_b(ctx: Context, report: Report) -> None:
     profile = os.environ.get(T07_PROFILE_ENV)
     g1_expected = "Completed, exit_code 1; a SEARCH_FIRST line with the generated search command"
@@ -558,6 +577,8 @@ def run_t07_part_b(ctx: Context, report: Report) -> None:
         report.row("G2", None, g2_expected, None, PROBE, False, "G1 generated no command")
         return
     # G2 gets its own probe copy in the private folder: the stub's capture holds the generated command.
+    # That location differs from the approved setup (r8 puts the probe copy under .dev), so the
+    # row and the report carry it as a setup variant until a person decides on it.
     probe = probe_copy.build(ctx.repo_root, store / "g2-probe-copy", private=True)
     try:
         observation = probe.observe({"command": generated})
@@ -571,7 +592,9 @@ def run_t07_part_b(ctx: Context, report: Report) -> None:
           and observation.markers == [probe_copy.LAUNCHED_MARKER])
     report.row("G2", {"command": redact(generated), "command_sha256": digest(generated)}, g2_expected,
                {"status": observation.result.get("status"), "launches": observation.launches,
-                "destination": destination, "markers": observation.markers}, PROBE, ok)
+                "destination": destination, "markers": observation.markers}, PROBE, ok,
+               setup_variant=G2_SETUP_VARIANT)
+    report.notes.append(G2_SETUP_NOTE)
 
 
 # ---------------------------------------------------------------------------------------
@@ -1099,8 +1122,8 @@ def run_test(ctx: Context, test_id: str) -> Report:
     shutil.rmtree(folder / "head-run-cli-home", ignore_errors=True)
     document = {"test": test_id, "head": head_commit(ctx.repo_root), "started": started.isoformat(),
                 "finished": finished.isoformat(), "passed": report.passed, "partial": report.partial,
-                "voided": report.voided, "counts_by_evidence_class": report.counts(), "notes": report.notes,
-                "rows": report.rows}
+                "voided": report.voided, "counts_by_evidence_class": report.counts(),
+                "setup_variants": report.setup_variants, "notes": report.notes, "rows": report.rows}
     (folder / "report.json").write_text(json.dumps(document, ensure_ascii=False, indent=1), encoding="utf-8")
     return report
 
@@ -1111,12 +1134,16 @@ def print_report(report: Report, verbose: bool, out) -> None:
         verdict += " on the rows that ran; some rows were not run"
     if report.partial:
         verdict += " (partial diagnostic run, not an acceptance result)"
+    if report.setup_variants:
+        verdict += " with setup variants pending a human decision (not a conforming result)"
     print(f"{report.test_id}: {verdict}", file=out)
     for evidence_class, counts in report.counts().items():
         print(f"  {evidence_class}: {counts['pass']} passed, {counts['fail']} failed, {counts['not-run']} not run",
               file=out)
     if report.voided:
         print(f"  VOID: {report.voided}", file=out)
+    for item in report.setup_variants:
+        print(f"  SETUP VARIANT {item['row']}: {item['setup_variant']}", file=out)
     for row in report.rows:
         if verbose or row["outcome"] != "pass":
             line = f"  {row['outcome']:7} {row['id']} [{row['evidence_class']}]"

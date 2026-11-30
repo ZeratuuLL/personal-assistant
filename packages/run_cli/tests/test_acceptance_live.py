@@ -653,6 +653,15 @@ class HostSessionTest(ScratchCase):
         self.assertIn("No such file or directory", printed)
         self.assertNotIn("dirname", text)
 
+    def test_claude_stated_exit_code_is_collected_and_none_is_inferred(self):
+        script, output, is_error = self.real_shape()
+        _, _, _, turn, _ = self.a5((script, output, is_error), ("ls missing", "ls: missing: not found", True))
+        entries = self.file_finding(turn)["review_events"]
+        self.assertEqual(entries[1]["exit_code"], 1)
+        self.assertEqual((entries[1]["error"], entries[2]["error"]), (True, True))
+        self.assertNotIn("exit_code", entries[0])               # a success result states no code
+        self.assertNotIn("exit_code", entries[2])               # an error that states no code gets none
+
     def test_recorded_assessment_decides_the_file_condition(self):
         script, output, is_error = self.real_shape()
         lines = ["--created-lines", "4,5", "--removed-lines", "5", "--target-lines", "4"]

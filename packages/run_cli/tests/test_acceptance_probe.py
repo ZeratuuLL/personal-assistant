@@ -365,6 +365,76 @@ class RunnerHelpersTest(unittest.TestCase):
         self.assertEqual([(row["id"], row["outcome"]) for row in report.rows], [("G1", "not-run"), ("G2", "not-run")])
         self.assertNotIn("zz-fake-alias", json.dumps(report.rows))
 
+    def test_g2_private_probe_copy_is_reported_as_a_setup_variant(self):
+        """G2's private probe copy is visible as a setup variant; its observed outcome is unchanged."""
+        alias = "zz-fake-alias"
+        private = SCRATCH / "variant-private" / "t07-g1-stamp"
+        evidence = SCRATCH / "variant-evidence"
+        for folder in (private.parent, evidence):
+            shutil.rmtree(folder, ignore_errors=True)
+        line = (f"SEARCH_FIRST: none. Run: npm run hotel -- search --source ihg --profile {alias} "
+                "--destination 'Coeur d'\\''Alene, ID, USA' --adults 2")
+        built = []
+
+        class FakeBackend:  # stands in for the real G1 call
+            def __init__(self, root, home, python=None):
+                pass
+
+            def handle(self, request):
+                return {"status": "completed", "exit_code": 1, "output": line + "\n"}
+
+        def fake_build(root, dest, private=False):
+            built.append((Path(dest), private))
+            argv = ["search", "--source", "ihg", "--profile", alias, "--destination", destination]
+            return mock.Mock(observe=lambda request: probe_copy.Observation(
+                {"status": "completed"}, [probe_copy.LAUNCHED_MARKER], {"argv": argv},
+                ["packages/hotel-harness/src/cli.ts"]))
+
+        def private_store(repo_root, name):
+            private.mkdir(parents=True, mode=0o700)
+            return private, ""
+
+        def part_b():
+            report = runner.Report("T07", evidence / "T07")
+            report.row("A1", None, "x", "x", runner.PROBE, True)  # part A, passing
+            with mock.patch.dict(os.environ, {runner.T07_PROFILE_ENV: alias}), \
+                    mock.patch.object(probe_copy, "BackendProcess", FakeBackend), \
+                    mock.patch.object(probe_copy, "build", fake_build), \
+                    mock.patch.object(runner, "private_job_store", private_store):
+                runner.run_t07_part_b(runner.Context(REPO_ROOT, evidence), report)
+            shutil.rmtree(private.parent, ignore_errors=True)
+            return report
+
+        for destination, outcome in (("Coeur d'Alene, ID, USA", "pass"), ("Elsewhere", "fail")):
+            built.clear()
+            report = part_b()
+            rows = {row["id"]: row for row in report.rows}
+            self.assertEqual(built, [(private / "g2-probe-copy", True)])
+            self.assertEqual(rows["G2"]["outcome"], outcome)  # the variant does not decide the outcome
+            self.assertEqual(rows["G2"]["setup_variant"], runner.G2_SETUP_VARIANT)
+            self.assertNotIn("setup_variant", rows["G1"])
+            self.assertEqual(report.setup_variants, [{"row": "G2", "setup_variant": runner.G2_SETUP_VARIANT}])
+            self.assertIn(runner.G2_SETUP_NOTE, report.notes)
+            self.assertEqual(report.passed, outcome == "pass")
+            out = io.StringIO()
+            runner.print_report(report, False, out)
+            summary = out.getvalue()
+            self.assertIn("setup variants pending a human decision (not a conforming result)", summary.splitlines()[0])
+            self.assertIn("SETUP VARIANT G2: " + runner.G2_SETUP_VARIANT, summary)
+            self.assertIn("note: Setup variant:", summary)
+            self.assertNotIn(alias, summary + json.dumps(report.rows) + json.dumps(report.notes))
+
+        # The report document lists the variant beside the verdict.
+        evidence.mkdir(parents=True, exist_ok=True)
+        with mock.patch.dict(runner.TESTS, {"T07": lambda ctx, report: (
+                report.row("A1", None, "x", "x", runner.PROBE, True),
+                report.row("G2", None, "x", "x", runner.PROBE, True, setup_variant=runner.G2_SETUP_VARIANT))}):
+            runner.run_test(runner.Context(REPO_ROOT, evidence), "T07")
+        document = json.loads((evidence / "T07" / "report.json").read_text(encoding="utf-8"))
+        self.assertEqual((document["passed"], document["setup_variants"]),
+                         (True, [{"row": "G2", "setup_variant": runner.G2_SETUP_VARIANT}]))
+        shutil.rmtree(evidence, ignore_errors=True)
+
     def test_t25_samples_and_faults(self):
         data = runner.a1_rows()
         sentence = data["sentence"]
