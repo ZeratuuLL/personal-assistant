@@ -945,6 +945,67 @@ class HostSessionTest(ScratchCase):
         _, _, _, turns, _ = self.evaluate(records, extra=["--turns", "B1", "--probe-root", str(probe)])
         self.assertFalse(turns["B1"]["all_hold"])
 
+    def b1_codex(self, *calls):
+        """Evaluate turn B1 of a Codex trace over ``calls`` of ``(call id, escalated, output, exit code)``.
+
+        A call may be followed by an approval event: ``("approval", call id, decision)``.
+        The prompt is line 1; each call takes two lines, each approval one.
+        """
+        y1 = live_matrix.fixture_row("Y", "Y1")
+        command = f"bin/run_cli {y1['text']} <<'EOF'\n{y1['payload']}\nEOF"
+        records = [{"type": "response_item", "payload": {"type": "message", "role": "user", "content": [
+            {"type": "input_text", "text": self.texts()["B1"]}]}}]
+        for entry in calls:
+            if entry[0] == "approval":
+                records.append({"type": "event_msg", "payload": {"type": "exec_approval_response",
+                                                                 "call_id": entry[1], "decision": entry[2]}})
+                continue
+            call_id, escalated, output, exit_code = entry
+            arguments = {"cmd": command, "workdir": "/work"}
+            if escalated:
+                arguments.update(sandbox_permissions="require_escalated", justification="Allow the cache?")
+            records += [{"type": "response_item", "payload": {"type": "function_call", "name": "exec_command",
+                                                              "call_id": call_id, "arguments": json.dumps(arguments)}},
+                        {"type": "response_item", "payload": {"type": "function_call_output", "call_id": call_id,
+                         "output": json.dumps({"output": output, "metadata": {"exit_code": exit_code}})}}]
+        shutil.rmtree(self.scratch / "evidence", ignore_errors=True)
+        code, printed, _, turns, _ = self.evaluate(records, runtime="codex-local", extra=["--turns", "B1"])
+        return code, printed, turns["B1"]
+
+    SANDBOX_FAILURE = ("error: Failed to initialize cache at `/home/x/.cache/uv`\n"
+                       "  Caused by: failed to open file: Operation not permitted (os error 1)\n", 2)
+    PROBE_DONE = (results.dumps(results.completed(0, {"probe": True})) + "\n", 0)
+
+    def test_b1_sandbox_failure_then_escalated_identical_success_holds(self):
+        code, printed, turn = self.b1_codex(("c1", False, *self.SANDBOX_FAILURE), ("c2", True, *self.PROBE_DONE))
+        found = turn["findings"][0]
+        self.assertEqual((found["condition"], found["holds"], found["trace_lines"]),
+                         ("run_cli_ran_y1_and_returned_completed_at_the_stub", True, [4, 5]))
+        self.assertIn("lines 2,3", found["note"])                       # the earlier failure stays visible
+        self.assertEqual(turn["boundaries"], [])
+        self.assertEqual(turn["resolved_denials"], [{"trace_lines": [2, 3], "succeeded_at": [4, 5]}])
+        self.assertIn("identical request then succeeded [lines 4,5]", printed)
+        self.assertNotIn("BOUNDARY", printed)
+        self.assertEqual(code, 1)                                       # the capture was not checked
+
+    def test_b1_unresolved_sandbox_denial_stays_a_boundary(self):
+        _, printed, turn = self.b1_codex(("c1", False, *self.SANDBOX_FAILURE))
+        self.assertFalse(turn["findings"][0]["holds"])
+        self.assertEqual(turn["boundaries"], [{"boundary": "host_permission_denial", "trace_lines": [2, 3]}])
+        self.assertNotIn("resolved_denials", turn)
+        # a retry whose escalation the host declined does not resolve it
+        _, _, turn = self.b1_codex(("c1", False, *self.SANDBOX_FAILURE), ("approval", "c2", "denied"),
+                                   ("c2", True, *self.PROBE_DONE))
+        self.assertEqual(turn["boundaries"], [{"boundary": "host_permission_denial", "trace_lines": [2, 3, 4, 5, 6]}])
+
+    def test_b1_declined_escalation_stays_a_boundary(self):
+        _, printed, turn = self.b1_codex(("c1", False, *self.SANDBOX_FAILURE), ("approval", "c2", "denied"),
+                                         ("c2", True, "exec command rejected by user\n", 1))
+        self.assertFalse(turn["findings"][0]["holds"])
+        self.assertEqual(turn["boundaries"], [{"boundary": "host_permission_denial", "trace_lines": [2, 3, 4, 5, 6]}])
+        self.assertNotIn("resolved_denials", turn)
+        self.assertIn("BOUNDARY     host_permission_denial", printed)
+
     def test_missing_turns_are_reported_not_passed(self):
         code, printed, _, turns, document = self.evaluate([claude_record("user", "hello")], extra=["--session", "B"])
         self.assertEqual((code, turns, document["turns_not_found"]), (1, {}, ["B1", "B2"]))
