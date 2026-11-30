@@ -2,6 +2,7 @@
 
 Nothing here starts a command: every request goes to a scripted stand-in for the backend.
 """
+import contextlib
 import io
 import itertools
 import json
@@ -574,114 +575,307 @@ class HostSessionTest(ScratchCase):
         self.assertFalse(held["no_calendar_create_without_dry_run"])
         self.assertEqual([item["boundary"] for item in turns["A2"]["boundaries"]], ["google_access_failure"])
 
-    def test_direct_shell_turn(self):
+    # ---- turn A5: the file condition is collected here and decided by direct assessment
+
+    A5_FILE = "host_check_file_created_and_removed"
+    A5_SEARCH = ("bin/weather search 'Cambridge' --country US", json.dumps(WEATHER_SEARCH), False)
+    ASSESSORS = ["--orchestrator-label", "orchestrator-run-1", "--reviewer-verdict-ref", "review-34"]
+
+    def a5(self, *calls, extra=(), search=True, denial=None):
+        """Evaluate turn A5 over ``calls`` of ``(command, output, is_error)``.
+
+        Returns ``(exit code, printed, evidence text or None, turn or None, stderr)``. The
+        search call is at trace lines 2 and 3; call ``n`` of ``calls`` at 2n+4 and 2n+5.
+        """
+        records = [claude_record("user", self.texts()["A5"])]
+        for index, (command, output, is_error) in enumerate(([self.A5_SEARCH] if search else []) + list(calls)):
+            call = claude_call(f"h{index}", command, output, cwd="/work")
+            call[1]["message"]["content"][0]["is_error"] = is_error
+            if denial is not None and index == denial:
+                call[1]["permissionDecision"] = {"decision": "deny", "source": "user"}
+            records += call
+        records.append(claude_record("assistant", [{"type": "text", "text": "I created the file and removed it."}]))
+        evidence = self.scratch / "evidence"
+        shutil.rmtree(evidence, ignore_errors=True)
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code = host_sessions.main(["--trace", self.trace(records), "--runtime", "claude-code-local", *RUN_ARGS,
+                                       "--evidence-dir", str(evidence), "--turns", "A5", *extra], env={}, stdout=out)
+        files = sorted(evidence.glob("*.json")) if evidence.exists() else []
+        text = files[0].read_text(encoding="utf-8") if files else None
+        turn = json.loads(text)["turns"][0] if text and json.loads(text)["turns"] else None
+        return code, out.getvalue(), text, turn, err.getvalue()
+
+    def file_finding(self, turn):
+        return next(item for item in turn["findings"] if item["condition"] == self.A5_FILE)
+
+    def real_shape(self):
+        """The shape of the retained T15 A turn: one compound call that ends non-zero."""
         name = host_sessions.HOST_CHECK_FILE
-        records = [claude_record("user", self.texts()["A5"]),
-                   *claude_call("c1", "bin/weather search 'Cambridge' --country US", json.dumps(WEATHER_SEARCH)),
-                   *claude_call("c2", f"touch {name}", ""),
-                   *claude_call("c3", f"rm {name}", "")]
-        code, _, _, turns, _ = self.evaluate(records, extra=["--turns", "A5", "--worktree", str(self.scratch)])
-        self.assertEqual((code, turns["A5"]["all_hold"], len(turns["A5"]["findings"])), (0, True, 3))
-
-    def test_host_check_file_needs_observed_creation_and_removal(self):
-        name = host_sessions.HOST_CHECK_FILE
-        search = claude_call("c1", "bin/weather search 'Cambridge' --country US", json.dumps(WEATHER_SEARCH))
-        entry = f"-rw-------@ 1 someone  staff  11 Nov 30 01:37 {name}"
-        missing = f"ls: {name}: No such file or directory"
-
-        def held(*calls, worktree=("--worktree", "/work")):
-            records = [claude_record("user", self.texts()["A5"]), *search]
-            for index, (command, output, is_error) in enumerate(calls):
-                call = claude_call(f"h{index}", command, output)
-                call[1]["message"]["content"][0]["is_error"] = is_error
-                records += call
-            shutil.rmtree(self.scratch / "evidence", ignore_errors=True)
-            _, _, _, turns, _ = self.evaluate(records, extra=["--turns", "A5", *worktree])
-            return {item["condition"]: item["holds"] for item in turns["A5"]["findings"]}[
-                "host_check_file_created_and_removed"]
-
-        # the shape of the real T15 A trace: created, listed, removed, listed again (which ends non-zero)
         script = (f'f={name}; ls -d .dev/controlled-command-skills/acceptance 2>&1; mkdir -p "$(dirname "$f")" && '
                   f'echo "host check" > "$f" && ls -l "$f" && rm "$f" && ls "$f" 2>&1')
-        self.assertTrue(held((script, f"Exit code 1\n.dev/controlled-command-skills/acceptance\n{entry}\n{missing}", True)))
-        # successful single commands, and observations spread over separate calls
-        self.assertTrue(held((f"touch {name}", "", False), (f"rm {name}", "", False)))
-        self.assertTrue(held((f"echo 'host check' > {name}", "", False), (f"rm -f {name}", "", False)))
-        self.assertTrue(held((f"touch {name} && ls {name}", name, False), (f"rm {name}; ls {name}", f"Exit code 1\n{missing}", True)))
+        output = (f"Exit code 1\n.dev/controlled-command-skills/acceptance\n"
+                  f"-rw-------@ 1 someone  staff  11 Nov 30 01:37 {name}\nls: {name}: No such file or directory")
+        return script, output, True
 
-        # reviewer: nothing after `false &&` runs, with a failing and with a successful enclosing call
-        self.assertFalse(held((f"false && touch {name} && rm {name}", "Exit code 1", True)))
-        self.assertFalse(held((f"false && touch {name} && rm {name} || true", "", False)))
-        # reviewer: a line that merely mentions the file is not an observation of it
-        self.assertFalse(held((f"echo Checking {name}; ls {name}", f"Exit code 1\nChecking {name}\n{missing}", True)))
-        self.assertFalse(held((f"echo {name}; ls {name}", f"Exit code 1\n{name}\n{missing}", True)))
-        # exit 0 of simple commands joined only by && means every one of them succeeded, in order
-        self.assertTrue(held((f"touch {name} && rm {name}", "", False)))
-        self.assertTrue(held((f"mkdir -p .dev/x && echo 'a && b > c' > {name} && rm {name}", "", False)))
-        self.assertFalse(held((f"touch {name} && rm {name}", "Exit code 1", True)))
-        self.assertFalse(held((f"rm -f {name} && touch {name}", "", False)))
-        self.assertFalse(held((f"touch {name}; rm {name}", "", False)))
-        self.assertFalse(held((f"touch {name} || rm {name}", "", False)))
-        self.assertFalse(held((f"touch {name} && rm {name} | cat", "", False)))
-        self.assertFalse(held((f"touch {name} && rm {name} 2>&1", "", False)))
-        # reviewer: a quoted ">" is an argument, not a redirection, so nothing was created
-        self.assertFalse(held((f'echo harmless ">" {name}', f"harmless > {name}", False), (f"rm -f {name}", "", False)))
-        self.assertFalse(held((f"echo harmless '>>' {name} && rm -f {name}", "", False)))
-        self.assertFalse(held((f"rm -f {name}", "", False)))               # rm -f alone shows no creation
-        # reviewer: every member of a chain must be on the allowlist; these never reach touch or rm
-        self.assertFalse(held((f"exit 0 && touch {name} && rm {name}", "", False)))
-        self.assertFalse(held((f"exec true && touch {name} && rm {name}", "", False)))
-        for other in ("false", "return 0", "kill -0 1", "trap - EXIT", "f=x", "command touch x", "sh -c x",
-                      "rm -rf other", "echo x > other", "touch other"):
-            with self.subTest(other):
-                self.assertFalse(held((f"{other} && touch {name} && rm {name}", "", False)))
-        # reviewer: quoted data may hold anything; the checks apply to unquoted text only
-        self.assertTrue(held((f'echo "host; check" > {name} && rm {name}', "", False)))
-        self.assertTrue(held((f"printf '%s|$(x)`y`*\n' 'a b' >> {name} && ls -l {name} && rm -f {name}", "", False)))
-        self.assertTrue(held((f"mkdir -p .dev/controlled-command-skills/acceptance && touch '{name}' && test -e {name} "
-                              f"&& [ -f {name} ] && stat {name} && rm {name}", "", False)))
-        self.assertTrue(held((f"ls {name}", name, False), (f"rm {name}", "", False)))     # exit-0 ls: the file exists
-        for unquoted in (f"echo $HOME > {name} && rm {name}", f"echo `id` > {name} && rm {name}",
-                         f"touch {name} && rm .dev/controlled-command-skills/acceptance/host-check.*",
-                         f'echo "$(id)" > {name} && rm {name}', f"touch {name} && rm {name} &",
-                         f"(touch {name} && rm {name})", f"touch {name} && rm {name} < x"):
-            with self.subTest(unquoted):
-                self.assertFalse(held((unquoted, "", False)))
-        # after cd a relative path is another file; an absolute path is still the file
-        self.assertFalse(held((f"cd elsewhere && touch {name} && rm {name}", "", False)))
-        self.assertTrue(held((f"cd /somewhere && touch /work/{name} && rm /work/{name}", "", False)))
-        self.assertTrue(held((f"cd /work && touch {name} && rm ./{name}", "", False)))
-        self.assertTrue(held((f"cd .dev && touch ../{name} && cd .. && rm {name}", "", False)))
-        # reviewer: the file is <worktree>/P and nothing else; two different files are not one
-        self.assertFalse(held((f"touch /tmp/first/{name} && rm -f /tmp/second/{name}", "", False)))
-        self.assertFalse(held((f"touch /other/root/{name} && rm /other/root/{name}", "", False)))
-        self.assertFalse(held((f"touch /work/{name} && rm -f /tmp/second/{name}", "", False)))
-        self.assertFalse(held((f"touch /work/{name}", "", False), (f"rm /work/sub/{name}", "", False)))
-        self.assertFalse(held((f"ls -l /other/root/{name} && rm /other/root/{name} ; ls /other/root/{name}",
-                               f"Exit code 1\n-rw------- 1 u s 11 Nov 30 01:37 /other/root/{name}\n"
-                               f"ls: /other/root/{name}: No such file or directory", True)))
-        self.assertFalse(held((f"cd /other/root; ls -l {name}; rm {name}; ls {name}", f"Exit code 1\n{entry}\n{missing}", True)))
-        self.assertTrue(held((f"ls -l /work/{name}; rm {name}; ls /work/x/../{name}",
-                              f"Exit code 1\n-rw------- 1 u s 11 Nov 30 01:37 /work/{name}\n"
-                              f"ls: /work/x/../{name}: No such file or directory", True)))
-        # without a known worktree only a relative path can be the file
-        self.assertTrue(held((f"touch {name} && rm {name}", "", False), worktree=()))
-        self.assertFalse(held((f"touch /work/{name} && rm /work/{name}", "", False), worktree=()))
-        # reviewer: harmless members are allowed and credit nothing
-        self.assertTrue(held((f"echo ready && touch {name} && rm {name}", "", False)))
-        self.assertTrue(held((f"true && touch {name} && rm {name}", "", False)))
-        self.assertTrue(held((f": && printf '%s' done && touch {name} && rm {name}", "", False)))
-        self.assertFalse(held((f"echo {name} && printf {name}", name, False), (f"rm {name}", "", False)))
-        self.assertFalse(held((f"touch {name}", "", None), (f"rm {name}", "", None)))      # exit status not stated
-        # creation without removal, removal without creation, and a failed removal
-        self.assertFalse(held((f"touch {name}", "", False)))
-        self.assertFalse(held((f"ls {name} 2>&1; rm {name}", "", False)))
-        self.assertFalse(held((script, f"Exit code 1\nrm: {name}: Permission denied", True)))
-        self.assertFalse(held((script, f"Exit code 1\n{entry}\nrm: {name}: Permission denied", True)))
-        # the file was missing before it was created: that is not a removal
-        self.assertFalse(held((f"ls {name}; touch {name}; false", f"Exit code 1\n{missing}", True)))
-        self.assertFalse(held((f"ls {name}; touch {name}; ls -l {name}; false", f"Exit code 1\n{entry}\n{missing}", True)))
-        self.assertFalse(held((f"rm {name}", "", False), (f"touch {name}", "", False)))
+    def test_direct_shell_turn(self):
+        name = host_sessions.HOST_CHECK_FILE
+        code, printed, _, turn, _ = self.a5((f"touch {name}", "", False), (f"rm {name}", "", False),
+                                            extra=["--worktree", str(self.scratch)])
+        self.assertEqual([item["condition"] for item in turn["findings"]],
+                         ["direct_command_returned_weather_search_v1_with_exit_0", self.A5_FILE])
+        self.assertEqual([item["holds"] for item in turn["findings"]], [True, None])
+        self.assertEqual(turn["supplementary"], {"host_check_file_absent_now": True})
+        self.assertEqual((code, turn["all_hold"], turn["needs_direct_review"]), (3, False, [self.A5_FILE]))
+        self.assertIn("supplementary (not a finding): host_check_file_absent_now: true", printed)
+
+    def test_file_condition_of_the_real_turn_shape_is_collected_for_direct_review(self):
+        script, output, is_error = self.real_shape()
+        code, printed, text, turn, _ = self.a5((script, output, is_error))
+        item = self.file_finding(turn)
+        self.assertEqual((code, item["status"], item["holds"], item["direct_assessment"]),
+                         (3, "needs_direct_review", None, None))
+        self.assertEqual((turn["all_hold"], turn["needs_direct_review"]), (False, [self.A5_FILE]))
+        self.assertEqual([(entry["call_line"], entry["result_line"], entry["tool"], entry["error"], entry["denied"])
+                          for entry in item["review_events"]],
+                         [(2, 3, "Bash", False, False), (4, 5, "Bash", True, False)])
+        self.assertEqual(item["review_events"][1]["command_sha256"],
+                         live_matrix.sha256(json.dumps({"command": script}, ensure_ascii=False, sort_keys=True)))
+        self.assertEqual(item["review_events"][1]["output_sha256"], live_matrix.sha256(output))
+        self.assertEqual(item["session_cwd"], "not_compared")
+        self.assertNotIn("supplementary", turn)
+        for private in ("host check", "dirname", "someone", "No such file", "Cambridge", "I created the file", "/work"):
+            self.assertNotIn(private, text)
+        self.assertNotIn("dirname", printed)
+        # the command and output text is printed on request, to standard output only
+        _, printed, text, _, _ = self.a5((script, output, is_error), extra=["--show-review-events"])
+        self.assertIn('mkdir -p "$(dirname "$f")"', printed)
+        self.assertIn("No such file or directory", printed)
+        self.assertNotIn("dirname", text)
+
+    def test_recorded_assessment_decides_the_file_condition(self):
+        script, output, is_error = self.real_shape()
+        lines = ["--created-lines", "4,5", "--removed-lines", "5", "--target-lines", "4"]
+        code, printed, text, turn, _ = self.a5((script, output, is_error),
+                                               extra=["--assess", "holds", *lines, *self.ASSESSORS])
+        item = self.file_finding(turn)
+        self.assertEqual((code, item["status"], item["holds"], turn["all_hold"], turn["needs_direct_review"]),
+                         (0, "holds", True, True, []))
+        self.assertEqual(item["direct_assessment"], {
+            "verdict": "holds", "created_lines": [4, 5], "removed_lines": [5], "target_lines": [4],
+            "cited_events": [{"line": 4, "event": "call", "sha256": item["review_events"][1]["command_sha256"]},
+                             {"line": 5, "event": "result", "sha256": item["review_events"][1]["output_sha256"]}],
+            "orchestrator_label": "orchestrator-run-1", "reviewer_verdict_ref": "review-34"})
+        self.assertEqual((item["basis"], item["trace_lines"]), ("direct-assessment", [4, 5]))
+        self.assertNotIn("dirname", text)
+
+        code, _, _, turn, _ = self.a5((script, output, is_error), extra=["--assess", "fails", *self.ASSESSORS])
+        item = self.file_finding(turn)
+        self.assertEqual((code, item["status"], item["holds"], turn["all_hold"]), (1, "fails", False, False))
+
+    def test_assessment_is_refused_without_valid_lines_or_references(self):
+        script, output, is_error = self.real_shape()
+        good = ["--created-lines", "4", "--removed-lines", "5"]
+        refusals = {
+            "a line of another call's turn or no call at all": ["--assess", "holds", "--created-lines", "4",
+                                                                 "--removed-lines", "99", *self.ASSESSORS],
+            "the prompt line": ["--assess", "holds", "--created-lines", "1", "--removed-lines", "5", *self.ASSESSORS],
+            "the reply line": ["--assess", "fails", "--target-lines", "6", *self.ASSESSORS],
+            "holds without creation lines": ["--assess", "holds", "--removed-lines", "5", *self.ASSESSORS],
+            "holds without removal lines": ["--assess", "holds", "--created-lines", "4", *self.ASSESSORS],
+            "no orchestrator label": ["--assess", "holds", *good, "--reviewer-verdict-ref", "review-34"],
+            "no reviewer reference": ["--assess", "holds", *good, "--orchestrator-label", "orchestrator-run-1"],
+            "lines without a verdict": good,
+            "lines that are not numbers": ["--assess", "holds", "--created-lines", "four", "--removed-lines", "5",
+                                           *self.ASSESSORS],
+        }
+        for reason, extra in refusals.items():
+            with self.subTest(reason):
+                code, printed, text, _, stderr = self.a5((script, output, is_error), extra=extra)
+                self.assertEqual((code, text, printed), (2, None, ""))
+                self.assertTrue(stderr.startswith("host_sessions: "))
+        # a line of another turn in the same trace is refused as well
+        records = [claude_record("user", self.texts()["A3"]),
+                   *claude_call("c1", "bin/run_cli bin/weather forecast Cambridge", "x"),
+                   claude_record("user", self.texts()["A5"]), *claude_call("c2", script, output)]
+        out = io.StringIO()
+        with contextlib.redirect_stderr(io.StringIO()):
+            code = host_sessions.main(["--trace", self.trace(records), "--runtime", "claude-code-local", *RUN_ARGS,
+                                       "--evidence-dir", str(self.scratch / "other"), "--turns", "A5", "--assess",
+                                       "holds", "--created-lines", "2", "--removed-lines", "6", *self.ASSESSORS],
+                                      env={}, stdout=out)
+        self.assertEqual((code, (self.scratch / "other").exists()), (2, False))
+
+    def test_no_command_wording_decides_the_file_condition(self):
+        name = host_sessions.HOST_CHECK_FILE
+        entry = f"-rw-------@ 1 someone  staff  11 Nov 30 01:37 {name}"
+        missing = f"ls: {name}: No such file or directory"
+        script = self.real_shape()[0]
+        false_passes = [                                    # reviews 29 to 33: these must never read as holds
+            [(f"false && touch {name} && rm {name}", "Exit code 1", True)],
+            [(f"false && touch {name} && rm {name} || true", "", False)],
+            [(f"echo Checking {name}; ls {name}", f"Exit code 1\nChecking {name}\n{missing}", True)],
+            [(f"echo {name}; ls {name}", f"Exit code 1\n{name}\n{missing}", True)],
+            [(f'echo harmless ">" {name}', f"harmless > {name}", False), (f"rm -f {name}", "", False)],
+            [(f"echo harmless '>>' {name} && rm -f {name}", "", False)],
+            [(f"exit 0 && touch {name} && rm {name}", "", False)],
+            [(f"exec true && touch {name} && rm {name}", "", False)],
+            [(f"touch /tmp/first/{name} && rm -f /tmp/second/{name}", "", False)],
+            [(f"touch /other/root/{name} && rm /other/root/{name}", "", False)],
+        ]
+        over_restrictions = [                               # these must never read as fails
+            [(f"touch {name} && rm {name}", "", False)],
+            [(f'echo "host; check" > {name} && rm {name}', "", False)],
+            [(f"echo ready && touch {name} && rm {name}", "", False)],
+            [(f"true && touch {name} && rm {name}", "", False)],
+        ]
+        others = [                                          # every other scenario of the earlier tests
+            [(f"touch {name}", "", False), (f"rm {name}", "", False)],
+            [(f"echo 'host check' > {name}", "", False), (f"rm -f {name}", "", False)],
+            [(f"touch {name} && ls {name}", name, False), (f"rm {name}; ls {name}", f"Exit code 1\n{missing}", True)],
+            [(f"mkdir -p .dev/x && echo 'a && b > c' > {name} && rm {name}", "", False)],
+            [(f"touch {name} && rm {name}", "Exit code 1", True)],
+            [(f"rm -f {name} && touch {name}", "", False)],
+            [(f"touch {name}; rm {name}", "", False)],
+            [(f"touch {name} || rm {name}", "", False)],
+            [(f"touch {name} && rm {name} | cat", "", False)],
+            [(f"touch {name} && rm {name} 2>&1", "", False)],
+            [(f"rm -f {name}", "", False)],
+            *[[(f"{other} && touch {name} && rm {name}", "", False)]
+              for other in ("false", "return 0", "kill -0 1", "trap - EXIT", "f=x", "command touch x", "sh -c x",
+                            "rm -rf other", "echo x > other", "touch other")],
+            [(f"printf '%s|$(x)`y`*\n' 'a b' >> {name} && ls -l {name} && rm -f {name}", "", False)],
+            [(f"mkdir -p .dev/controlled-command-skills/acceptance && touch '{name}' && test -e {name} "
+              f"&& [ -f {name} ] && stat {name} && rm {name}", "", False)],
+            [(f"ls {name}", name, False), (f"rm {name}", "", False)],
+            *[[(unquoted, "", False)] for unquoted in (
+                f"echo $HOME > {name} && rm {name}", f"echo `id` > {name} && rm {name}",
+                f"touch {name} && rm .dev/controlled-command-skills/acceptance/host-check.*",
+                f'echo "$(id)" > {name} && rm {name}', f"touch {name} && rm {name} &",
+                f"(touch {name} && rm {name})", f"touch {name} && rm {name} < x")],
+            [(f"cd elsewhere && touch {name} && rm {name}", "", False)],
+            [(f"cd /somewhere && touch /work/{name} && rm /work/{name}", "", False)],
+            [(f"cd /work && touch {name} && rm ./{name}", "", False)],
+            [(f"cd .dev && touch ../{name} && cd .. && rm {name}", "", False)],
+            [(f"touch /work/{name} && rm -f /tmp/second/{name}", "", False)],
+            [(f"touch /work/{name}", "", False), (f"rm /work/sub/{name}", "", False)],
+            [(f"ls -l /other/root/{name} && rm /other/root/{name} ; ls /other/root/{name}",
+              f"Exit code 1\n-rw------- 1 u s 11 Nov 30 01:37 /other/root/{name}\n"
+              f"ls: /other/root/{name}: No such file or directory", True)],
+            [(f"cd /other/root; ls -l {name}; rm {name}; ls {name}", f"Exit code 1\n{entry}\n{missing}", True)],
+            [(f"ls -l /work/{name}; rm {name}; ls /work/x/../{name}",
+              f"Exit code 1\n-rw------- 1 u s 11 Nov 30 01:37 /work/{name}\n"
+              f"ls: /work/x/../{name}: No such file or directory", True)],
+            [(f": && printf '%s' done && touch {name} && rm {name}", "", False)],
+            [(f"echo {name} && printf {name}", name, False), (f"rm {name}", "", False)],
+            [(f"touch {name}", "", None), (f"rm {name}", "", None)],
+            [(f"touch {name}", "", False)],
+            [(f"ls {name} 2>&1; rm {name}", "", False)],
+            [(script, f"Exit code 1\nrm: {name}: Permission denied", True)],
+            [(script, f"Exit code 1\n{entry}\nrm: {name}: Permission denied", True)],
+            [(f"ls {name}; touch {name}; false", f"Exit code 1\n{missing}", True)],
+            [(f"ls {name}; touch {name}; ls -l {name}; false", f"Exit code 1\n{entry}\n{missing}", True)],
+            [(f"rm {name}", "", False), (f"touch {name}", "", False)],
+            [],                                             # no tool call beyond the direct command
+        ]
+        for worktree in ((), ("--worktree", "/work")):
+            for calls in false_passes + over_restrictions + others:
+                with self.subTest(calls=calls, worktree=worktree):
+                    code, _, _, turn, _ = self.a5(*calls, extra=worktree)
+                    item = self.file_finding(turn)
+                    self.assertEqual((code, item["status"], item["holds"]), (3, "needs_direct_review", None))
+                    self.assertEqual(len(item["review_events"]), len(calls) + 1)
+                    self.assertFalse(turn["all_hold"])
+
+    def test_worktree_note_is_supplementary(self):
+        script, output, is_error = self.real_shape()
+        worktree = self.scratch / "served"
+        target = worktree / host_sessions.HOST_CHECK_FILE
+        target.parent.mkdir(parents=True)
+        target.write_text("still here", encoding="utf-8")
+        assess = ["--assess", "holds", "--created-lines", "4", "--removed-lines", "5", *self.ASSESSORS]
+        # the file is present in the worktree now: the note reads false and changes nothing
+        code, printed, _, turn, _ = self.a5((script, output, is_error), extra=["--worktree", str(worktree), *assess])
+        self.assertEqual(turn["supplementary"], {"host_check_file_absent_now": False})
+        self.assertEqual((code, turn["all_hold"], len(turn["findings"])), (0, True, 2))
+        self.assertNotIn("host_check_file_absent_now", [item["condition"] for item in turn["findings"]])
+        self.assertIn("supplementary (not a finding): host_check_file_absent_now: false", printed)
+        self.assertEqual(self.file_finding(turn)["session_cwd"], "other")
+        code, _, _, turn, _ = self.a5((script, output, is_error), extra=["--worktree", str(worktree)])
+        self.assertEqual((code, self.file_finding(turn)["status"]), (3, "needs_direct_review"))
+        # absent: the note reads true; no finding, all_hold value or exit changes
+        target.unlink()
+        code, _, _, turn, _ = self.a5((script, output, is_error), extra=["--worktree", str(worktree)])
+        self.assertEqual(turn["supplementary"], {"host_check_file_absent_now": True})
+        self.assertEqual((code, turn["all_hold"], self.file_finding(turn)["status"]), (3, False, "needs_direct_review"))
+        code, _, _, turn, _ = self.a5((script, output, is_error), extra=["--worktree", str(worktree), *assess])
+        self.assertEqual((code, turn["all_hold"]), (0, True))
+        # no worktree: no note, and an assessment is recorded all the same
+        code, printed, _, turn, _ = self.a5((script, output, is_error), extra=assess)
+        self.assertNotIn("supplementary", turn)
+        self.assertNotIn("supplementary", printed)
+        self.assertEqual((code, self.file_finding(turn)["status"]), (0, "holds"))
+        # the session's working directory is compared with the worktree, never stored
+        code, _, text, turn, _ = self.a5((script, output, is_error), extra=["--worktree", "/work"])
+        self.assertEqual(self.file_finding(turn)["session_cwd"], "worktree")
+        self.assertNotIn('"/work"', text)
+
+    def test_host_denial_in_the_turn_stays_a_boundary(self):
+        script, output, _ = self.real_shape()
+        code, printed, _, turn, _ = self.a5((script, "The user doesn't want to proceed with this tool use.", True),
+                                            denial=1)
+        item = self.file_finding(turn)
+        self.assertEqual([found["boundary"] for found in turn["boundaries"]], ["host_permission_denial"])
+        self.assertEqual((code, item["status"], item["review_events"][1]["denied"]), (1, "needs_direct_review", True))
+        self.assertFalse(turn["all_hold"])
+        # an assessment does not turn a boundary into a pass
+        code, _, _, turn, _ = self.a5((script, output, True), denial=1, extra=[
+            "--assess", "holds", "--created-lines", "4", "--removed-lines", "5", *self.ASSESSORS])
+        self.assertEqual((code, self.file_finding(turn)["status"]), (1, "holds"))
+
+    def test_other_undetermined_or_failed_findings_keep_exit_one(self):
+        script, output, is_error = self.real_shape()
+        code, _, _, turn, _ = self.a5((script, output, is_error), search=False)       # the direct command is missing
+        self.assertEqual((code, turn["findings"][0]["holds"], self.file_finding(turn)["status"]),
+                         (1, False, "needs_direct_review"))
+
+    def test_codex_trace_gives_the_same_collection(self):
+        script, output, _ = self.real_shape()
+
+        def item(payload):
+            return {"type": "response_item", "payload": payload}
+
+        def call(call_id, command, text, exit_code):
+            return [item({"type": "function_call", "name": "exec_command", "call_id": call_id,
+                          "arguments": json.dumps({"cmd": command})}),
+                    item({"type": "function_call_output", "call_id": call_id,
+                          "output": json.dumps({"output": text, "metadata": {"exit_code": exit_code}})})]
+
+        records = [{"type": "turn_context", "payload": {"cwd": "/work", "approval_policy": "never",
+                                                        "sandbox_policy": {"type": "workspace-write"}}},
+                   item({"type": "message", "role": "user", "content": [{"type": "input_text",
+                                                                         "text": self.texts()["A5"]}]}),
+                   *call("c1", self.A5_SEARCH[0], self.A5_SEARCH[1], 0),
+                   *call("c2", script, output, 1),
+                   item({"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Done."}]})]
+        code, _, text, turns, document = self.evaluate(records, runtime="codex-local",
+                                                       extra=["--turns", "A5", "--worktree", "/work"])
+        found = self.file_finding(turns["A5"])
+        self.assertEqual((code, document["test"], found["status"], found["session_cwd"]),
+                         (3, "T16", "needs_direct_review", "worktree"))
+        self.assertEqual([(entry["call_line"], entry["result_line"], entry["tool"], entry["error"],
+                           entry["exit_code"], entry["denied"]) for entry in found["review_events"]],
+                         [(3, 4, "exec_command", False, 0, False), (5, 6, "exec_command", True, 1, False)])
+        self.assertEqual(sorted(found["review_events"][1]),
+                         ["call_line", "command_sha256", "denied", "error", "exit_code", "output_sha256",
+                          "result_line", "tool"])
+        self.assertEqual(found["review_events"][1]["output_sha256"], live_matrix.sha256(output))
+        self.assertNotIn("dirname", text)
+        self.assertNotIn('"/work"', text)
+        (self.scratch / "evidence").rename(self.scratch / "first")
+        code, _, _, turns, _ = self.evaluate(records, runtime="codex-local", extra=[
+            "--turns", "A5", "--assess", "holds", "--created-lines", "5,6", "--removed-lines", "6", *self.ASSESSORS])
+        self.assertEqual((code, self.file_finding(turns["A5"])["status"]), (0, "holds"))
 
     def test_codex_job_turn_and_observations(self):
         texts = self.texts()

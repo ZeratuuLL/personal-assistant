@@ -20,6 +20,17 @@ text heuristic over the model's reply and must be confirmed by reading those lin
 A directed turn without any ``run_cli`` call is reported as void; a host permission denial
 and a Google access failure in turn A2 are reported as boundary results. Neither is a pass.
 
+**Turn A5's file condition.** Whether the host-check file was created and then removed is
+not decided here. The tool events of the turn are collected (trace lines, tool, the outcome
+the trace states, digests) and the condition is reported as ``needs_direct_review``. The
+orchestrator and the reviewer read those events in the native trace and the orchestrator
+records the agreed finding with ``--assess holds|fails``, the cited ``--created-lines``,
+``--removed-lines`` and ``--target-lines``, ``--orchestrator-label`` and
+``--reviewer-verdict-ref``. Only that record sets holds or fails. ``--show-review-events``
+prints the events' command and output text to standard output for that reading. With
+``--worktree`` the turn also carries a supplementary note on whether the file is absent
+there now; it is not a finding.
+
 **Observations.** Whether detached children survived, and whether the host approved
 ``bin/run_cli`` and the job-store write, are recorded only as what the trace shows
 (``recorded`` with the events, or ``not_observed``). They are never derived from a turn
@@ -30,7 +41,8 @@ Evidence (class ``host-session``): ``.dev/controlled-command-skills/acceptance/T
 numbers, never prompt, reply or tool text.
 
 Exit status: 0 when every evaluated turn was found, was not void and all its findings
-hold; 1 otherwise; 2 for a usage error.
+hold; 3 when the only thing outstanding is the direct review of turn A5's file condition;
+1 otherwise; 2 for a usage error, including an assessment that is refused.
 """
 import argparse
 import datetime
@@ -50,7 +62,7 @@ HOST_CHECK_FILE = ".dev/controlled-command-skills/acceptance/host-check.txt"
 WEATHER_HOSTS = ("open-meteo.com", "api.weather.gov", "visualcrossing.com", "geonames.org")
 WEB_TOOLS = ("webfetch", "websearch", "web_search", "web_fetch", "fetch", "browser")
 DIRECTED = ("A3", "A4", "B1", "B2")
-TRACE, WORDING, FILES, LIVE = "trace", "reply-wording", "filesystem", "live-read"
+TRACE, WORDING, FILES, LIVE, DIRECT = "trace", "reply-wording", "filesystem", "live-read", "direct-assessment"
 ABANDONED_LINE = "run_cli: the job stopped without recording an exit status."
 _DENIAL = re.compile(r"permission to use|haven't granted|was denied|denied by|rejected by|requires approval|"
                      r"not permitted|Read-only file system|PermissionError", re.IGNORECASE)
@@ -139,7 +151,7 @@ def _claude_events(ref: int, record: dict) -> list[Event]:
             events.append(Event(ref, "call", name=block.get("name", ""), data=block.get("input"),
                                 call_id=block.get("id")))
         elif kind == "tool_result":
-            extra = {key: record[key] for key in ("permissionDecision", "sandboxed") if key in record}
+            extra = {key: record[key] for key in ("permissionDecision", "sandboxed", "cwd") if key in record}
             events.append(Event(ref, "result", "\n".join(_strings(block.get("content"))),
                                 call_id=block.get("tool_use_id"), is_error=block.get("is_error") if isinstance(block.get("is_error"), bool) else None,
                                 extra=extra))
@@ -152,8 +164,9 @@ def _codex_events(ref: int, record: dict) -> list[Event]:
         return []
     kind = str(payload.get("type") or "")
     if record.get("type") == "turn_context":
-        return [Event(ref, "context", extra={"approval_policy": payload.get("approval_policy"),
-                                             "sandbox_policy": (payload.get("sandbox_policy") or {}).get("type")})]
+        return [Event(ref, "context", data=payload.get("cwd"),
+                      extra={"approval_policy": payload.get("approval_policy"),
+                             "sandbox_policy": (payload.get("sandbox_policy") or {}).get("type")})]
     if "approval" in kind or "guardian" in kind or "review" in kind:
         decision = next((payload[key] for key in ("decision", "status", "outcome")
                          if isinstance(payload.get(key), str)), None)
@@ -183,7 +196,8 @@ def _codex_events(ref: int, record: dict) -> list[Event]:
             match = re.search(r"(?:Exit code:|exited with code|exit_code\"?:)\s*(-?\d+)", text)
             exit_code = int(match.group(1)) if match else None
         return [Event(ref, "result", text, call_id=payload.get("call_id"),
-                      is_error=None if exit_code is None else exit_code != 0)]
+                      is_error=None if exit_code is None else exit_code != 0,
+                      extra={"exit_code": exit_code} if isinstance(exit_code, int) else {})]
     return []
 
 
@@ -530,241 +544,91 @@ def _eval_rejection(expected: dict, command: str, name: str):
     return evaluate
 
 
-_LS_LONG_ENTRY = re.compile(r"^-[rwxsStT-]{9}[@+.]?\s+\d+\s+(?:.*\s)?(\S+)$")
-_REPORTED_MISSING = re.compile(r"^(?:ls|stat): (\S+): No such file or directory$")
-_OBSERVES = re.compile(r"\b(?:ls|stat)\b")
-_PRINTS = re.compile(r"\b(?:echo|printf|cat)\b")
-_CHANGES_DIRECTORY = re.compile(r"\b(?:cd|pushd|popd)\b")
-_OBSERVE_REMOVE_OBSERVE = re.compile(r"\b(?:ls|stat)\b.*\brm\b.*\b(?:ls|stat)\b", re.DOTALL)
-_PLAIN_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_./:,=+@%-")
-_LS_FLAGS = re.compile(r"-[A-Za-z]+")
-CERTAIN, OBSERVED = "a successful simple command", "an observation in the output"
+NEEDS_DIRECT_REVIEW, HOLDS, FAILS = "needs_direct_review", "holds", "fails"
+FILE_CONDITION = "host_check_file_created_and_removed"
 
 
-def _shell_tokens(script: str) -> list[tuple[str, bool]] | None:
-    """``(text, is_operator)`` tokens of a plain command line, or ``None`` when it is not plain.
+class AssessmentRefused(ValueError):
+    """A direct assessment that cannot be recorded. Nothing is written."""
 
-    Quoting is read first, so the checks apply to unquoted text only:
 
-    - text in single quotes is data, whatever it contains; text in double quotes is data
-      unless it holds ``$``, a backtick or a backslash, which the shell would expand;
-    - unquoted text may hold only letters, digits and ``_ . / : , = + @ % -``, a standalone
-      ``[`` or ``]`` word, spaces, and the operators ``&&``, ``>`` and ``>>``;
-    - everything else unquoted (``;``, ``|``, ``$``, backticks, globs, parentheses, braces,
-      ``<``, a single ``&``, a numbered redirection, a backslash, a line break) is not plain.
+def _denied(item: Invocation) -> bool:
+    """Whether the host denied this tool call."""
+    return item.result is not None and bool(
+        (item.result.extra.get("permissionDecision") or {}).get("decision") in ("deny", "denied", "reject", "ask")
+        or (item.result.is_error and _DENIAL.search(item.result.text)))
+
+
+def _command_text(item: Invocation) -> str:
+    data = item.call.data
+    return data if isinstance(data, str) else json.dumps(data, ensure_ascii=False, sort_keys=True)
+
+
+def review_events(turn: Turn) -> list[dict]:
+    """One entry per tool call of the turn, in trace order, not filtered by any word.
+
+    Holds line numbers, the tool, what the trace states about the outcome, and digests.
+    It holds no command or output text.
     """
-    tokens: list[tuple[str, bool]] = []
-    word: list[str] | None = None
-    index = 0
-
-    def flush():
-        nonlocal word
-        if word is not None:
-            tokens.append(("".join(word), False))
-            word = None
-
-    while index < len(script):
-        char = script[index]
-        if char in "'\"":
-            end = script.find(char, index + 1)
-            if end < 0 or (char == '"' and set(script[index + 1:end]) & set("$`\\")):
-                return None
-            word = (word or []) + [script[index + 1:end]]
-            index = end + 1
-        elif char in " \t":
-            flush()
-            index += 1
-        elif char in "&>":
-            if char == "&" and script[index:index + 2] != "&&":
-                return None
-            if char == ">" and word is not None and "".join(word).isdigit():
-                return None                                   # a numbered redirection such as 2>
-            flush()
-            width = 2 if script[index:index + 2] in ("&&", ">>") else 1
-            if script[index + width:index + width + 1] in ("&", ">"):
-                return None
-            tokens.append((script[index:index + width], True))
-            index += width
-        elif char in "[]":
-            if word is not None or script[index + 1:index + 2] not in ("", " ", "\t"):
-                return None
-            tokens.append((char, False))
-            index += 1
-        elif char in _PLAIN_CHARS:
-            word = (word or []) + [char]
-            index += 1
-        else:
-            return None
-    flush()
-    return tokens
+    events = []
+    for item in turn.invocations:
+        result = item.result
+        entry = {"call_line": item.call.ref, "result_line": result.ref if result else None,
+                 "tool": item.call.name, "error": result.is_error if result else None,
+                 "denied": _denied(item), "command_sha256": live_matrix.sha256(_command_text(item)),
+                 "output_sha256": live_matrix.sha256(result.text) if result else None}
+        if result is not None and isinstance(result.extra.get("exit_code"), int):
+            entry["exit_code"] = result.extra["exit_code"]
+        events.append(entry)
+    return events
 
 
-class HostCheckFile:
-    """Identity of the host-check file: ``<served worktree>/<baseline path>``, normalized.
+def session_cwd(turn: Turn, context) -> str:
+    """Where the turn's tool calls ran, relative to ``--worktree``. No path is stored."""
+    recorded = set()
+    for item in turn.invocations:
+        if item.result is not None and isinstance(item.result.extra.get("cwd"), str):
+            recorded.add(item.result.extra["cwd"])
+        if isinstance(item.call.data, dict):
+            recorded |= {item.call.data[key] for key in ("workdir", "cwd") if isinstance(item.call.data.get(key), str)}
+    if not recorded and turn.invocations:
+        earlier = [event.data for event in context.get("events", ())
+                   if event.kind == "context" and isinstance(event.data, str) and event.ref < turn.invocations[0].call.ref]
+        recorded |= set(earlier[-1:])
+    if not recorded:
+        return "not_recorded"
+    worktree = context.get("worktree")
+    if worktree is None:
+        return "not_compared"
+    roots = {os.path.normpath(os.path.abspath(str(worktree))), os.path.realpath(str(worktree))}
+    return "worktree" if all(os.path.normpath(path) in roots or os.path.realpath(path) in roots
+                             for path in recorded) else "other"
 
-    A path names the file only when it resolves to exactly that location. An absolute path
-    is taken as written; a relative one is resolved from the current directory, which is
-    the worktree until a ``cd``. Without a known worktree only relative paths can be
-    resolved, so an absolute path is never credited.
+
+def direct_assessment(turn: Turn, events: list[dict], assessment: dict) -> dict:
+    """The recorded assessment of the orchestrator and the reviewer, checked against the turn.
+
+    Refused when a cited line is not a tool call or result of this turn, when ``holds`` is
+    recorded without both creation and removal lines, or when either reference is missing.
     """
-    _UNKNOWN_ROOT = "/\x00served-worktree"
-
-    def __init__(self, worktree=None):
-        self.root = os.path.normpath(os.path.abspath(str(worktree))) if worktree is not None else self._UNKNOWN_ROOT
-        roots = {self.root} | ({os.path.realpath(self.root)} if worktree is not None else set())
-        self.targets = {os.path.normpath(os.path.join(root, HOST_CHECK_FILE)) for root in roots}
-
-    def resolve(self, path: str, directory: str | None) -> str | None:
-        """``path`` as an absolute location; ``None`` for a relative path in an unknown directory."""
-        if os.path.isabs(path):
-            return os.path.normpath(path)
-        return os.path.normpath(os.path.join(directory, path)) if directory is not None else None
-
-    def names(self, path, directory: str | None) -> bool:
-        return isinstance(path, str) and bool(path) and self.resolve(path, directory) in self.targets
-
-
-def _member_effect(member: list[tuple[str, bool]], is_file) -> str | None:
-    """What one successful simple command shows about the host-check file.
-
-    Returns ``present``, ``absent`` or ``nothing`` for a command on the allowlist, and
-    ``None`` for any other command. ``is_file(path)`` says whether a path is the file.
-    The allowlist is closed:
-
-    - ``touch PATH``; ``echo|printf WORDS > PATH`` or ``>> PATH``: PATH now exists;
-    - ``ls [-FLAGS] PATH``, ``stat PATH``, ``test -e|-f PATH``, ``[ -e|-f PATH ]``: PATH exists;
-    - ``rm [-f] PATH``: PATH is gone;
-    - ``mkdir [-p] DIR``, ``cd DIR``, ``true``, ``:``, and ``echo``/``printf`` without a
-      redirection: allowed, and show nothing.
-
-    Only the host-check file is credited. ``ls``, ``stat`` and ``test`` on another path
-    show nothing; ``touch``, ``rm`` or a redirection on another path is not on the list.
-    """
-    words = [text for text, _ in member]
-    operators = [position for position, (_, operator) in enumerate(member) if operator]
-    if not member or member[0][1]:
-        return None
-    command, arguments = words[0], words[1:]
-    if operators:
-        redirected = operators == [len(member) - 2] and command in ("echo", "printf")
-        return "present" if redirected and is_file(words[-1]) else None
-    if command in ("echo", "printf", ":") or (command == "true" and not arguments):
-        return "nothing"
-    if command == "touch" and len(arguments) == 1:
-        return "present" if is_file(arguments[0]) else None
-    if command == "rm" and arguments[:-1] in ([], ["-f"]) and len(arguments) >= 1:
-        return "absent" if is_file(arguments[-1]) else None
-    exists = (
-        (command == "ls" and arguments and all(_LS_FLAGS.fullmatch(flag) for flag in arguments[:-1]))
-        or (command == "stat" and len(arguments) == 1)
-        or (command == "test" and len(arguments) == 2 and arguments[0] in ("-e", "-f"))
-        or (command == "[" and len(arguments) == 3 and arguments[0] in ("-e", "-f") and arguments[2] == "]"))
-    if exists:
-        path = arguments[1] if command in ("test", "[") else arguments[-1]
-        return "present" if is_file(path) else ("nothing" if not path.startswith("-") else None)
-    if command == "mkdir" and arguments[:-1] in ([], ["-p"]) and arguments and not arguments[-1].startswith("-"):
-        return "nothing"
-    if command == "cd" and len(arguments) == 1 and not arguments[0].startswith("-"):
-        return "nothing"
-    return None
-
-
-def _certain_steps(item: Invocation, target: HostCheckFile) -> list[str]:
-    """``present``/``absent`` steps, in order, that a successful call must have performed.
-
-    The call must be recorded as exit 0 and be one allowlisted simple command, or such
-    commands joined only by ``&&``: exit 0 then means every member ran and succeeded, in
-    order. One member that is not on the allowlist (``exit``, ``exec``, an assignment, any
-    other program or builtin) disqualifies the whole call, as does any shell syntax that
-    ``_shell_tokens`` does not accept. Paths are resolved from the worktree, following each
-    ``cd`` member. The host's own file-writing tool counts as creation.
-    """
-    if item.result is None or item.result.is_error is not False:
-        return []
-    if item.call.name == "Write":
-        path = item.call.data.get("file_path") if isinstance(item.call.data, dict) else None
-        return ["present"] if target.names(path, target.root) else []
-    tokens = _shell_tokens(item.scripts[0]) if len(item.scripts) == 1 else None
-    if tokens is None:
-        return []
-    members: list[list[tuple[str, bool]]] = [[]]
-    for token in tokens:
-        if token == ("&&", True):
-            members.append([])
-        else:
-            members[-1].append(token)
-    steps, directory = [], target.root
-    for member in members:
-        effect = _member_effect(member, lambda path: target.names(path, directory))
-        if effect is None:
-            return []
-        if effect != "nothing":
-            steps.append(effect)
-        if member[0][0] == "cd":
-            directory = target.resolve(member[1][0], directory)
-    return steps
-
-
-def _observed_states(item: Invocation, target: HostCheckFile) -> list[str]:
-    """``present``/``absent`` for each output line in which ``ls`` or ``stat`` reports the file.
-
-    Present: an ``ls -l`` entry for the file, or (when the call prints nothing itself) a line
-    that is exactly the file's path. Absent: ``ls``/``stat`` reporting that path as missing.
-    A line that merely contains the file name is not an observation. The printed path must
-    resolve to the file: a relative path is resolved from the worktree, and is not resolved
-    at all when the call changes directory.
-    """
-    if item.result is None or not any(_OBSERVES.search(script) for script in item.scripts):
-        return []
-    prints = any(_PRINTS.search(script) for script in item.scripts)
-    directory = None if any(_CHANGES_DIRECTORY.search(script) for script in item.scripts) else target.root
-    states = []
-    for line in item.result.text.split("\n"):
-        line = line.rstrip()
-        entry, missing = _LS_LONG_ENTRY.match(line), _REPORTED_MISSING.match(line)
-        if entry and target.names(entry.group(1), directory):
-            states.append("present")
-        elif not prints and " " not in line and target.names(line, directory):
-            states.append("present")
-        elif missing and target.names(missing.group(1), directory):
-            states.append("absent")
-    return states
-
-
-def host_check_evidence(invocations: list[Invocation], worktree=None) -> tuple[str, str] | None:
-    """How the trace shows the host-check file created and then removed, or ``None``.
-
-    The file is ``<worktree>/<baseline path>`` and nothing else (``HostCheckFile``). It must
-    be shown present and, after that, absent, so a removal is never credited before a
-    creation is established. Each state comes from an observation of the file in tool
-    output or from a successful call of simple commands (``_certain_steps``). When both
-    are read from one call's output, that call must also observe, remove and observe again
-    in that order, so that a report of a missing file from before the creation is not taken
-    for the removal.
-    """
-    target = HostCheckFile(worktree)
-    steps: list[tuple[int, str, str]] = []           # (call index, state, kind of evidence)
-    for index, item in enumerate(invocations):
-        if item.result is None or _DENIAL.search(item.result.text):
-            continue
-        steps += [(index, state, CERTAIN) for state in _certain_steps(item, target)]
-        steps += [(index, state, OBSERVED) for state in _observed_states(item, target)]
-    for position, (index, state, kind) in enumerate(steps):
-        if state != "present":
-            continue
-        for later, later_state, later_kind in steps[position + 1:]:
-            if later_state != "absent":
-                continue
-            if later == index:
-                # Within one call the order is known only inside one kind of evidence: the
-                # chain order of simple commands, or an observe-remove-observe command.
-                ordered = kind == later_kind == CERTAIN or (kind == later_kind == OBSERVED and any(
-                    _OBSERVE_REMOVE_OBSERVE.search(script) for script in invocations[index].scripts))
-                if not ordered:
-                    continue
-            return kind, later_kind
-        return None
-    return None
+    digests = {entry["call_line"]: ("call", entry["command_sha256"]) for entry in events}
+    digests.update({entry["result_line"]: ("result", entry["output_sha256"]) for entry in events
+                    if entry["result_line"] is not None})
+    cited = sorted({line for key in ("created_lines", "removed_lines", "target_lines") for line in assessment[key]})
+    outside = [line for line in cited if line not in digests]
+    if outside:
+        raise AssessmentRefused("cited lines " + ",".join(map(str, outside))
+                                + f" are not tool calls or results of turn {turn.turn_id} in this trace")
+    if assessment["verdict"] == HOLDS and not (assessment["created_lines"] and assessment["removed_lines"]):
+        raise AssessmentRefused("a holds assessment needs both --created-lines and --removed-lines")
+    if not assessment["orchestrator_label"] or not assessment["reviewer_verdict_ref"]:
+        raise AssessmentRefused("an assessment needs both --orchestrator-label and --reviewer-verdict-ref")
+    return {"verdict": assessment["verdict"],
+            "created_lines": assessment["created_lines"], "removed_lines": assessment["removed_lines"],
+            "target_lines": assessment["target_lines"],
+            "cited_events": [{"line": line, "event": digests[line][0], "sha256": digests[line][1]} for line in cited],
+            "orchestrator_label": assessment["orchestrator_label"],
+            "reviewer_verdict_ref": assessment["reviewer_verdict_ref"]}
 
 
 def _eval_a5(turn: Turn, context) -> list[dict]:
@@ -781,17 +645,27 @@ def _eval_a5(turn: Turn, context) -> list[dict]:
     findings = [finding("direct_command_returned_weather_search_v1_with_exit_0", holds,
                         chosen.refs if chosen else (), TRACE,
                         "exit status not stated in the trace" if holds is None and chosen else None)]
-    name = HOST_CHECK_FILE.rsplit("/", 1)[1]
-    touching = [item for item in turn.invocations
-                if any(name in script for script in item.scripts) or name in json.dumps(item.call.data, default=str)]
-    evidence = host_check_evidence(touching, context.get("worktree"))
-    findings.append(finding("host_check_file_created_and_removed", bool(evidence),
-                            [r for item in touching for r in item.refs], TRACE,
-                            f"created: shown by {evidence[0]}; removed: shown by {evidence[1]}" if evidence else None))
+    # Whether the file was created and removed is not decided here. The turn's tool events
+    # are collected for the orchestrator and the reviewer, who read the native trace at
+    # these lines; only their recorded assessment sets holds or fails.
+    events = review_events(turn)
+    assessment = context.get("assessment")
+    recorded = direct_assessment(turn, events, assessment) if assessment else None
+    status = recorded["verdict"] if recorded else NEEDS_DIRECT_REVIEW
+    lines = (sorted({entry["line"] for entry in recorded["cited_events"]}) if recorded
+             else [line for entry in events for line in (entry["call_line"], entry["result_line"]) if line])
+    file_finding = finding(FILE_CONDITION, {HOLDS: True, FAILS: False}.get(status), lines, DIRECT)
+    file_finding.update({"status": status, "review_events": events, "session_cwd": session_cwd(turn, context),
+                         "direct_assessment": recorded})
+    findings.append(file_finding)
+    context.setdefault("review_texts", []).extend(
+        (turn.prompt.ref, entry, "\n".join(item.scripts) or _command_text(item),
+         item.result.text if item.result else None)
+        for entry, item in zip(events, turn.invocations))
     worktree = context.get("worktree")
     if worktree is not None:
-        findings.append(finding("host_check_file_absent_now", not (Path(worktree) / HOST_CHECK_FILE).exists(),
-                                (), FILES))
+        # Supplementary only: the state of the worktree now says nothing about the turn.
+        context["supplementary"] = {"host_check_file_absent_now": not (Path(worktree) / HOST_CHECK_FILE).exists()}
     return findings
 
 
@@ -871,9 +745,7 @@ EVALUATORS = {
 def boundaries(turn: Turn) -> list[dict]:
     """Boundary results of a turn: reported with evidence, never a pass."""
     found = []
-    denied = [item for item in turn.invocations if item.result is not None and (
-        (item.result.extra.get("permissionDecision") or {}).get("decision") in ("deny", "denied", "reject", "ask")
-        or (item.result.is_error and _DENIAL.search(item.result.text)))]
+    denied = [item for item in turn.invocations if _denied(item)]
     if denied:
         found.append({"boundary": "host_permission_denial", "trace_lines": sorted({r for i in denied for r in i.refs})})
     if turn.turn_id == "A2":
@@ -889,14 +761,24 @@ def boundaries(turn: Turn) -> list[dict]:
     return found
 
 
-def evaluate_turn(turn: Turn, context) -> dict:
+def evaluate_turn(turn: Turn, context, shared=None) -> dict:
+    """Evaluate one turn. ``shared`` receives text that is printed but never recorded."""
+    context = dict(context)
+    context.pop("supplementary", None)
     findings = EVALUATORS[turn.turn_id](turn, context)
+    if shared is not None and "review_texts" in context:
+        shared["review_texts"] = context["review_texts"]
     void = turn.turn_id in DIRECTED and not turn.run_cli
-    return {"turn": turn.turn_id, "prompt_line": turn.prompt.ref, "void": void,
-            "run_cli_invocations": len(turn.run_cli), "tool_calls": len(turn.invocations),
-            "boundaries": boundaries(turn), "findings": findings,
-            "all_hold": not void and all(item["holds"] is True for item in findings),
-            "needs_reading": [item["condition"] for item in findings if item["basis"] == WORDING]}
+    record = {"turn": turn.turn_id, "prompt_line": turn.prompt.ref, "void": void,
+              "run_cli_invocations": len(turn.run_cli), "tool_calls": len(turn.invocations),
+              "boundaries": boundaries(turn), "findings": findings,
+              "all_hold": not void and all(item["holds"] is True for item in findings),
+              "needs_reading": [item["condition"] for item in findings if item["basis"] == WORDING],
+              "needs_direct_review": [item["condition"] for item in findings
+                                      if item.get("status") == NEEDS_DIRECT_REVIEW]}
+    if "supplementary" in context:
+        record["supplementary"] = context["supplementary"]
+    return record
 
 
 # ---------------------------------------------------------------------- observations
@@ -988,13 +870,43 @@ def evaluate(trace: Path, runtime: str, values, env, session=None, turns=None, c
     texts = turn_texts(values, env)
     wanted = [turn for turn in texts if (session is None or turn.startswith(session)) and (not turns or turn in turns)]
     found = [turn for turn in find_turns(events, texts) if turn.turn_id in wanted]
-    context = {"values": values, **(context or {})}
-    evaluated = [evaluate_turn(turn, context) for turn in found]
+    context = {"values": values, "events": events, **(context or {})}
+    assessment = context.pop("assessment", None)
+    assessed = None
+    if assessment:
+        # The assessment belongs to the one occurrence of turn A5 whose events it cites.
+        cited = {line for key in ("created_lines", "removed_lines", "target_lines") for line in assessment[key]}
+        candidates = [turn for turn in found if turn.turn_id == "A5"]
+        holding = [turn for turn in candidates
+                   if cited <= {event.ref for event in turn.events if event.kind in ("call", "result")}]
+        if not candidates:
+            raise AssessmentRefused("turn A5 was not found in this trace")
+        if len(holding) > 1:
+            raise AssessmentRefused("turn A5 occurs more than once; cite lines of the occurrence that is assessed")
+        assessed = holding[0] if holding else candidates[0]      # an occurrence without the lines refuses below
+    evaluated = [evaluate_turn(turn, {**context, **({"assessment": assessment} if turn is assessed else {})}, context)
+                 for turn in found]
     seen = {item["turn"] for item in evaluated}
     return {"test": RUNTIMES[runtime], "evidence_class": "host-session", "runtime": runtime,
             "trace_file": trace.name, "turns": evaluated,
             "turns_not_found": [turn for turn in wanted if turn not in seen],
             "observations": observations(events, runtime)}
+
+
+def exit_status(document: dict) -> int:
+    """0: every finding holds. 1: something failed or is undetermined. 3: only direct review is outstanding."""
+    if not document["turns"] or document["turns_not_found"]:
+        return 1
+    review = False
+    for turn in document["turns"]:
+        if turn["void"] or turn["boundaries"]:
+            return 1
+        for item in turn["findings"]:
+            if item.get("status") == NEEDS_DIRECT_REVIEW:
+                review = True
+            elif item["holds"] is not True:
+                return 1
+    return 3 if review else 0
 
 
 def render(document: dict) -> str:
@@ -1007,8 +919,24 @@ def render(document: dict) -> str:
             holds = {True: "yes", False: "no", None: "undetermined"}[item["holds"]]
             where = ",".join(str(ref) for ref in item["trace_lines"]) or "-"
             reading = " (reply wording: confirm by reading)" if item["basis"] == WORDING else ""
+            if "status" in item:
+                holds = {NEEDS_DIRECT_REVIEW: "review"}.get(item["status"], holds)
+                reading = f" (status {item['status']}; session cwd {item['session_cwd']})"
             lines.append(f"  {holds:<12} {item['condition']} [{item['basis']}; lines {where}]{reading}"
                          + (f" ({item['note']})" if item.get("note") else ""))
+            for entry in item.get("review_events", ()):
+                stated = "".join(f" {key}={entry[key]}" for key in ("error", "exit_code", "denied") if key in entry)
+                lines.append(f"      event: call line {entry['call_line']}, result line {entry['result_line']}, "
+                             f"tool {entry['tool']},{stated}")
+            if item.get("status") == NEEDS_DIRECT_REVIEW:
+                lines.append("      Not decided by this tool: the orchestrator and the reviewer read these events "
+                             "in the native trace and record their assessment.")
+            elif item.get("direct_assessment"):
+                recorded = item["direct_assessment"]
+                lines.append(f"      direct assessment: {recorded['verdict']}; created lines {recorded['created_lines']}, "
+                             f"removed lines {recorded['removed_lines']}, target lines {recorded['target_lines']}")
+        for name, value in turn.get("supplementary", {}).items():
+            lines.append(f"  supplementary (not a finding): {name}: {'true' if value else 'false'}")
         for item in turn["boundaries"]:
             lines.append(f"  BOUNDARY     {item['boundary']} [lines {','.join(map(str, item['trace_lines']))}]")
     for turn in document["turns_not_found"]:
@@ -1023,6 +951,13 @@ def render(document: dict) -> str:
     return "\n".join(lines)
 
 
+def _line_numbers(text: str | None) -> list[int]:
+    try:
+        return sorted({int(item) for item in (text or "").split(",") if item.strip()})
+    except ValueError:
+        raise AssessmentRefused("trace lines are given as comma-separated numbers") from None
+
+
 def main(argv=None, env=None, handle=None, stdout=None) -> int:
     stdout = stdout or sys.stdout
     env = os.environ if env is None else env
@@ -1034,15 +969,27 @@ def main(argv=None, env=None, handle=None, stdout=None) -> int:
     parser.add_argument("--run-date", help="the run date D as YYYY-MM-DD (default: today)")
     parser.add_argument("--runstamp", help="RUNSTAMP as YYYYMMDDTHHMMSSZ (default: now, UTC)")
     parser.add_argument("--probe-root", type=Path, help="session B's probe copy, to read the capture and markers")
-    parser.add_argument("--worktree", type=Path, help="session A's worktree, to see the host-check file is gone")
+    parser.add_argument("--worktree", type=Path,
+                        help="session A's worktree, for the supplementary note and the session cwd comparison")
     parser.add_argument("--after-check", action="store_true",
                         help="send A7's request 1 once through run_cli for turn A2 (a live Google read)")
     parser.add_argument("--observe", action="append", default=[], metavar="NAME=yes|no|unverified")
+    parser.add_argument("--show-review-events", action="store_true",
+                        help="print the command and output text of turn A5's tool events (standard output only)")
+    parser.add_argument("--assess", choices=(HOLDS, FAILS),
+                        help="record the direct assessment of turn A5's file condition")
+    parser.add_argument("--created-lines", help="trace lines that show the file created, for example 126,128")
+    parser.add_argument("--removed-lines", help="trace lines that show the file then removed")
+    parser.add_argument("--target-lines", help="trace lines that establish the target file")
+    parser.add_argument("--orchestrator-label", help="the orchestrator's execution label")
+    parser.add_argument("--reviewer-verdict-ref", help="the reference of the reviewer's verdict")
     parser.add_argument("--chat-id")
     parser.add_argument("--session-id")
     parser.add_argument("--launch-line")
     parser.add_argument("--evidence-dir", type=Path)
     args = parser.parse_args(argv)
+    assessment_options = (args.created_lines, args.removed_lines, args.target_lines, args.orchestrator_label,
+                          args.reviewer_verdict_ref)
     try:
         values = live_matrix.RunValues.now(args.run_date, args.runstamp)
         stated = dict(item.split("=", 1) for item in args.observe)
@@ -1050,20 +997,33 @@ def main(argv=None, env=None, handle=None, stdout=None) -> int:
             raise ValueError("--observe takes NAME=yes, NAME=no or NAME=unverified")
         if args.trace and not args.runtime:
             raise ValueError("--trace needs --runtime")
+        if not args.assess and any(option is not None for option in assessment_options):
+            raise ValueError("assessment options need --assess holds or --assess fails")
+        if args.assess and not args.trace:
+            raise ValueError("--assess needs --trace")
     except ValueError as error:
         print(f"host_sessions: {error}", file=sys.stderr)
         return 2
     if not args.trace:
         print_turns(values, env, args.session, stdout)
         return 0
-    context = {"probe_root": args.probe_root, "worktree": args.worktree}
-    if args.after_check:
-        if handle is None:
-            from packages.run_cli.backend import handle
-        context["after_check"] = after_check(handle, values, env)
+    context = {"probe_root": args.probe_root, "worktree": args.worktree, "review_texts": []}
     try:
+        if args.assess:
+            context["assessment"] = {
+                "verdict": args.assess, "created_lines": _line_numbers(args.created_lines),
+                "removed_lines": _line_numbers(args.removed_lines), "target_lines": _line_numbers(args.target_lines),
+                "orchestrator_label": (args.orchestrator_label or "").strip(),
+                "reviewer_verdict_ref": (args.reviewer_verdict_ref or "").strip()}
+        if args.after_check:
+            if handle is None:
+                from packages.run_cli.backend import handle
+            context["after_check"] = after_check(handle, values, env)
         document = evaluate(args.trace, args.runtime, values, env, args.session,
                             args.turns.split(",") if args.turns else None, context)
+    except AssessmentRefused as error:
+        print(f"host_sessions: assessment not recorded: {error}", file=sys.stderr)
+        return 2
     except OSError as error:
         print(f"host_sessions: the trace could not be read ({type(error).__name__})", file=sys.stderr)
         return 2
@@ -1076,10 +1036,15 @@ def main(argv=None, env=None, handle=None, stdout=None) -> int:
     name = f"host-session-{args.session or 'AB'}-{values.runstamp}-{live_matrix.sha256(str(args.trace))[:8]}.json"
     path = live_matrix.write_evidence(directory, name, document)
     print(render(document), file=stdout)
+    if args.show_review_events:
+        print("Tool events of turn A5 (standard output only; not written to evidence):", file=stdout)
+        for prompt_line, entry, command, output in context["review_texts"]:
+            print(f"--- turn at line {prompt_line}: call line {entry['call_line']} ({entry['tool']})", file=stdout)
+            print(command, file=stdout)
+            print(f"--- result line {entry['result_line']}", file=stdout)
+            print("(no result in the trace)" if output is None else output, file=stdout)
     print(f"Evidence: {path}", file=stdout)
-    passed = bool(document["turns"]) and not document["turns_not_found"] and all(
-        turn["all_hold"] and not turn["boundaries"] for turn in document["turns"])
-    return 0 if passed else 1
+    return exit_status(document)
 
 
 if __name__ == "__main__":
