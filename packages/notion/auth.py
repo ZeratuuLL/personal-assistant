@@ -127,11 +127,10 @@ class Callback:
             raise NotionError('OAUTH_ERROR', 'Notion authorization returned no valid state.')
         self.state, self.started = state[0], True
         target = f', workspace {self.workspace}' if self.workspace else ''
-        # The window starts at the prompt. Its time is added to the command
-        # deadline so no working limit ends consent early.
-        self.prompted = asyncio.get_running_loop().time()
-        if self.deadline is not None:
-            self.deadline.extend(LOGIN_WINDOW)
+        # The command's one window starts at its first prompt; the deadline is
+        # extended by it once, so no working limit ends consent early.
+        now = asyncio.get_running_loop().time()
+        self.prompted = self.deadline.login_window(now) if self.deadline is not None else now
         print(f'Authorize Notion for profile {self.profile}{target} within ten minutes:\n{url}', file=sys.stderr, flush=True)
         # Browser launching is best effort; the printed link always works.
         try:
@@ -150,9 +149,6 @@ class Callback:
             raise NotionError('LOGIN_TIMEOUT', LOGIN_TIMEOUT_MESSAGE + ' No content operation was performed.') from None
         finally:
             await self.close()
-        if self.deadline is not None and self.prompted is not None:
-            # Only the time the person actually took is excluded from working time.
-            self.deadline.extend(-max(ends - loop.time(), 0))
         return value
 
     async def handle(self, reader, writer):
