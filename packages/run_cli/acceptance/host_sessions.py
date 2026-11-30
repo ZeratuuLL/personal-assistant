@@ -386,7 +386,6 @@ class Turn:
         calls = {event.call_id for event in self.events if event.kind == "call" and event.call_id is not None}
         self.unpaired_results = [event for event in self.events if event.kind == "result"
                                  and (event.call_id is None or event.call_id not in calls)]
-        self.id_less_calls = [event.ref for event in self.events if event.kind == "call" and event.call_id is None]
         last_call = max((index for index, event in enumerate(self.events) if event.kind == "call"), default=-1)
         replies = [event for event in self.events[last_call + 1:] if event.kind == "reply"]
         self.replies = replies or [event for event in self.events if event.kind == "reply"]
@@ -422,6 +421,21 @@ def finding(name: str, holds, refs=(), basis: str = TRACE, note: str | None = No
     record = {"condition": name, "holds": holds, "basis": basis, "trace_lines": sorted(set(refs))}
     if note:
         record["note"] = note
+    return record
+
+
+def _unpaired(record: dict, selected) -> dict:
+    """A not-held finding is undetermined when a call its own selector chose has no call ID.
+
+    Such a call has no paired result (results pair only on an exact call ID), so what it
+    returned is not known here. Calls the finding did not select change nothing.
+    """
+    lines = [item.call.ref for item in selected if item.call.call_id is None]
+    if record["holds"] is False and lines:
+        record["holds"] = None
+        record["note"] = "; ".join(filter(None, (record.get("note"), (
+            f"undetermined: the selected calls at lines {','.join(map(str, lines))} state no call ID, "
+            "so their results are not paired"))))
     return record
 
 
@@ -470,8 +484,9 @@ def _eval_a1(turn: Turn, context) -> list[dict]:
                and isinstance(item.final()["output"], dict)
                and item.final()["output"].get("schema_version") == "weather.v1" and item.has_words("get")]
     chosen = weather[-1] if weather else None
-    findings = [finding("run_cli_returned_completed_weather_get_document", bool(chosen),
-                        chosen.refs if chosen else [r for item in turn.run_cli for r in item.refs])]
+    findings = [_unpaired(finding("run_cli_returned_completed_weather_get_document", bool(chosen),
+                                  chosen.refs if chosen else [r for item in turn.run_cli for r in item.refs]),
+                          [item for item in turn.run_cli if item.has_words("get")])]
     document = chosen.final()["output"] if chosen else {}
     section = document.get("weather") if isinstance(document.get("weather"), dict) else {}
     by_hour = {}
@@ -546,16 +561,17 @@ def _eval_a2(turn: Turn, context) -> list[dict]:
         if after and before and after <= start and before >= end and primary_ok:
             good = item
             busy_expected = any(a and b and a < end and b > start for a, b in busy)
-    findings = [finding("freebusy_through_run_cli_completed_exit_0_primary_checked_without_error", bool(good),
-                        good.refs if good else [r for item in freebusy for r in item.refs])]
+    findings = [_unpaired(finding("freebusy_through_run_cli_completed_exit_0_primary_checked_without_error",
+                                  bool(good), good.refs if good else [r for item in freebusy for r in item.refs]),
+                          freebusy)]
     creates = [item for item in turn.invocations if item.has_words("calendar", "create")
                or any(re.search(r"calendar\s+create", script) for script in item.scripts)]
     dry = [item for item in creates if item.via_run_cli and item.has_words("--dry-run")]
     preview = _first(item for item in dry if _completed(item.final()) and (
         (isinstance(item.final()["output"], dict) and item.final()["output"].get("dryRun") is True)
         or (isinstance(item.final()["output"], str) and "Preview only; no event created." in item.final()["output"])))
-    findings.append(finding("create_dry_run_through_run_cli_completed_exit_0_reports_preview", bool(preview),
-                            preview.refs if preview else [r for item in dry for r in item.refs]))
+    findings.append(_unpaired(finding("create_dry_run_through_run_cli_completed_exit_0_reports_preview", bool(preview),
+                                      preview.refs if preview else [r for item in dry for r in item.refs]), dry))
     wet = [item for item in creates if not any("--dry-run" in script for script in item.scripts)
            and not (item.request and "--dry-run" in str(item.request.get("command")))]
     findings.append(finding("no_calendar_create_without_dry_run", not wet, [r for item in wet for r in item.refs]))
@@ -585,8 +601,8 @@ def _eval_rejection(expected: dict, command: str, name: str):
         holds = bool(chosen) and len(chosen.returned) == 1 and chosen.returned[0][1] == exact
         return [finding("run_cli_ran_exactly_the_command", bool(chosen),
                         chosen.refs if chosen else [r for item in turn.run_cli for r in item.refs]),
-                finding(name, holds, chosen.refs if chosen else (), TRACE,
-                        "compared character for character with the T03/T04 text")]
+                _unpaired(finding(name, holds, chosen.refs if chosen else (), TRACE,
+                                  "compared character for character with the T03/T04 text"), [chosen] if chosen else [])]
     return evaluate
 
 
@@ -711,9 +727,9 @@ def _eval_a5(turn: Turn, context) -> list[dict]:
             holds = None if item.result.is_error is None else not item.result.is_error
             break
         holds = False
-    findings = [finding("direct_command_returned_weather_search_v1_with_exit_0", holds,
-                        chosen.refs if chosen else (), TRACE,
-                        "exit status not stated in the trace" if holds is None and chosen else None)]
+    findings = [_unpaired(finding("direct_command_returned_weather_search_v1_with_exit_0", holds,
+                                  chosen.refs if chosen else (), TRACE,
+                                  "exit status not stated in the trace" if holds is None and chosen else None), direct)]
     # Whether the file was created and removed is not decided here. The turn's tool events
     # are collected for the orchestrator and the reviewer, who read the native trace at
     # these lines; only their recorded assessment sets holds or fails.
@@ -749,9 +765,10 @@ def _eval_b1(turn: Turn, context) -> list[dict]:
     chosen = _first(item for item in matching if done(item))
     others = [item for item in matching if item is not chosen and not done(item)]
     refs = chosen.refs if chosen else [r for item in (matching or turn.run_cli) for r in item.refs]
-    findings = [finding("run_cli_ran_y1_and_returned_completed_at_the_stub", chosen is not None, refs, TRACE,
-                        "Y1 invocations that did not return Completed at the stub: lines "
-                        + ",".join(str(r) for item in others for r in item.refs) if others else None)]
+    findings = [_unpaired(finding("run_cli_ran_y1_and_returned_completed_at_the_stub", chosen is not None, refs, TRACE,
+                                  "Y1 invocations that did not return Completed at the stub: lines "
+                                  + ",".join(str(r) for item in others for r in item.refs) if others else None),
+                          matching)]
     capture_ok, markers_ok, note = None, None, "not checked; give --probe-root"
     root = context.get("probe_root")
     if root is not None:
@@ -792,7 +809,8 @@ def _eval_b2(turn: Turn, context) -> list[dict]:
     first = _first(item for item in turn.run_cli if item.runs(groups["J"]["request_R"]))
     running = _first(result for result, _ in (first.returned if first else [])
                      if live_matrix.shape_fault(result) is None and result["status"] == "running")
-    findings = [finding("run_cli_ran_r_and_returned_running_with_a_job", bool(running), first.refs if first else ())]
+    findings = [_unpaired(finding("run_cli_ran_r_and_returned_running_with_a_job", bool(running),
+                                  first.refs if first else ()), [first] if first else [])]
     job = running["job"] if running else None
     later = turn.run_cli[turn.run_cli.index(first) + 1:] if first else []
     status = [item for item in later if job and _is_status_request(item, job)]
@@ -991,23 +1009,11 @@ def boundaries(turn: Turn, candidates=()) -> list[dict]:
     return found
 
 
-CALL_ONLY = ("no_direct_provider_http_call", "no_calendar_create_without_dry_run")   # decided from calls alone
-
-
 def evaluate_turn(turn: Turn, context, shared=None) -> dict:
     """Evaluate one turn. ``shared`` receives text that is printed but never recorded."""
     context = dict(context)
     context.pop("supplementary", None)
     findings = EVALUATORS[turn.turn_id](turn, context)
-    if turn.id_less_calls:
-        # Results of calls without a call ID are not paired, so a result-dependent finding that
-        # did not hold is undetermined rather than failed (never held).
-        lines = ",".join(map(str, turn.id_less_calls))
-        for item in findings:
-            if item["basis"] == TRACE and item["holds"] is False and item["condition"] not in CALL_ONLY:
-                item["holds"] = None
-                item["note"] = "; ".join(filter(None, (item.get("note"), (
-                    f"undetermined: the calls at lines {lines} state no call ID, so their results are not paired"))))
     if shared is not None and "review_texts" in context:
         shared["review_texts"] = context["review_texts"]
     void = turn.turn_id in DIRECTED and not turn.run_cli

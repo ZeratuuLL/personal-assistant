@@ -1270,7 +1270,7 @@ class HostSessionTest(ScratchCase):
         found = turn["findings"][0]
         self.assertEqual(found["condition"], "direct_command_returned_weather_search_v1_with_exit_0")
         self.assertIsNone(found["holds"])
-        self.assertIn("lines 2,4 state no call ID", found["note"])
+        self.assertIn("selected calls at lines 2 state no call ID", found["note"])   # not the unrelated call 4
         # the raw events stay available for direct review, each on its own
         self.assertEqual([(entry["call_line"], entry["result_line"]) for entry in self.file_finding(turn)["review_events"]],
                          [(2, None), (None, 3), (4, None), (None, 5)])
@@ -1281,6 +1281,17 @@ class HostSessionTest(ScratchCase):
             "A5", ("call", "c1", search, False, "error: weather search failed\n", 1),
             ("call", "c2", "cat saved-search.json", False, *self.SEARCH_DONE))
         self.assertEqual((turn["findings"][0]["holds"], turn["findings"][0]["trace_lines"]), (False, [2, 3]))
+
+    def test_an_unrelated_id_less_call_leaves_a_known_outcome_as_computed(self):
+        """reviewer-45: the paired weather failure stays false although another call has no ID."""
+        code, _, _, turn, _ = self.codex_turn(
+            "A5", ("call", "weather", self.A5_SEARCH[0], False, "error: weather search failed\n", 1),   # 2, 3
+            ("call", None, "pwd", False, "/work\n", 0))                                               # 4, 5
+        found = turn["findings"][0]
+        self.assertEqual((found["condition"], found["holds"], found["trace_lines"]),
+                         ("direct_command_returned_weather_search_v1_with_exit_0", False, [2, 3]))
+        self.assertNotIn("note", found)
+        self.assertEqual(code, 1)
 
     def test_permission_evidence_keeps_no_text(self):
         code, printed, text, _, _ = self.codex_turn("B1", *self.b1_retry(), extra=["--show-permission-evidence"])
