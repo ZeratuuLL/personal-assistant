@@ -1002,8 +1002,9 @@ class HostSessionTest(ScratchCase):
                 records += [{"type": "response_item", "payload": {"type": "function_call", "name": "exec_command",
                                                                   **ids, "arguments": json.dumps(arguments)}},
                             {"type": "response_item", "payload": {"type": "function_call_output", **ids, "output":
-                                                                  json.dumps({"output": output,
-                                                                              "metadata": {"exit_code": exit_code}})}}]
+                                                                  json.dumps({"output": output, **(
+                                                                      {} if exit_code is None else
+                                                                      {"metadata": {"exit_code": exit_code}})})}}]
         evidence = self.scratch / "evidence"
         shutil.rmtree(evidence, ignore_errors=True)
         if probe and turn_id == "B1":
@@ -1222,6 +1223,38 @@ class HostSessionTest(ScratchCase):
         code, printed, text, _, stderr = self.codex_turn("B1", *retry, extra=["--cite", "2,3"])
         self.assertEqual((code, text), (2, None))
         self.assertIn("--assess-permission", stderr)
+
+    def test_denial_text_with_an_unstated_error_flag_is_collected_for_review(self):
+        """reviewer-43: the A1-only trace's uv failure states no error flag and was missed."""
+        failure = ("call", "c1", self.y1_command(), False, self.SANDBOX_FAILURE[0], None)
+        code, _, _, turn, _ = self.codex_turn("B1", failure, ("call", "c2", self.y1_command(), True, *self.PROBE_DONE))
+        [candidate] = turn["permission_candidates"]
+        self.assertEqual((candidate["id"], candidate["line"], candidate["error"], candidate["reasons"],
+                          candidate["status"], "exit_code" in candidate),
+                         ("B1-P1", 3, None, ["sandbox_error"], "needs_direct_review", False))
+        self.assertEqual((code, turn["boundaries"]), (3, []))
+        # text in a result the trace states succeeded is not collected
+        stated_success = ("call", "c1", self.y1_command(), False, "note: Operation not permitted is expected\n", 0)
+        _, _, _, turn, _ = self.codex_turn("B1", stated_success, ("call", "c2", self.y1_command(), False,
+                                                                  *self.PROBE_DONE))
+        self.assertEqual(turn["permission_candidates"], [])
+
+    def test_completed_retry_assessment_needs_no_call_ids(self):
+        """reviewer-43: a retry whose call and result carry no IDs can be cited."""
+        entries = (("call", None, self.y1_command(), False, *self.SANDBOX_FAILURE),       # 2, 3
+                   ("call", None, self.y1_command(), True, *self.PROBE_DONE))             # 4, 5
+        code, _, _, turn, _ = self.codex_turn("B1", *entries)
+        self.assertEqual((code, [(entry["id"], entry["line"], entry["call_line"], entry["status"])
+                                 for entry in turn["permission_candidates"]]),
+                         (3, [("B1-P1", 3, None, "needs_direct_review")]))
+        code, _, _, turn, _ = self.codex_turn("B1", *entries, extra=self.resolve("B1-P1", "2,3,4,5"))
+        self.assertEqual((code, turn["permission_candidates"][0]["status"]), (0, "resolved"))
+        # the later call and result must both be cited and after the candidate
+        for cites in ("2,3,4", "2,3,5", "2,3"):
+            with self.subTest(cites=cites):
+                code, _, text, _, stderr = self.codex_turn("B1", *entries, extra=self.resolve("B1-P1", cites))
+                self.assertEqual((code, text), (2, None))
+                self.assertIn("later call and its result", stderr)
 
     def test_permission_evidence_keeps_no_text(self):
         code, printed, text, _, _ = self.codex_turn("B1", *self.b1_retry(), extra=["--show-permission-evidence"])

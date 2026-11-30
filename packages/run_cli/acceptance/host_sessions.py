@@ -856,7 +856,8 @@ def permission_evidence(turn: Turn, trace_name: str, line_sha) -> tuple[list[dic
             stated = event.extra.get("permissionDecision")
             decision = stated.get("decision") if isinstance(stated, dict) else None
             reasons = ["host_refusal"] if decision in _REFUSED else ["approval_asked"] if decision == "ask" else []
-            if event.is_error and _DENIAL.search(event.text):
+            # Collected when the error flag is true or unstated; never adjudicated from this text.
+            if event.is_error is not False and _DENIAL.search(event.text):
                 reasons.append("sandbox_error" if _SANDBOX.search(event.text) else "denial_text")
             if not reasons:
                 continue
@@ -928,14 +929,12 @@ def permission_assessment(turn: Turn, candidates: list[dict], assessment: dict, 
     if uncited:
         raise AssessmentRefused(f"the originating evidence of {','.join(uncited)} is not cited")
     if assessment["reason"] == "completed_authorized_retry":
+        # A later tool call and a tool result, both cited and both after the candidate; the
+        # assessors established that they are the retry by reading them, not by a call ID.
         start = max(entry["line"] for entry in chosen)
-        own = {entry["call_line"] for entry in chosen}
-        calls = {event.call_id: event.ref for event in turn.events
-                 if event.kind == "call" and event.call_id is not None}
-        retries = [event.ref for event in turn.events if event.kind == "result" and event.call_id in calls
-                   and calls[event.call_id] in lines and event.ref in lines and calls[event.call_id] > start
-                   and calls[event.call_id] not in own]
-        if not retries:
+        later = {event.kind for event in turn.events
+                 if event.kind in ("call", "result") and event.ref in lines and event.ref > start}
+        if later != {"call", "result"}:
             raise AssessmentRefused("a completed-retry assessment needs the cited later call and its result")
     if assessment["verdict"] == RESOLVED:
         explicit = [entry["id"] for entry in chosen if set(entry["reasons"]) & set(_EXPLICIT)]
