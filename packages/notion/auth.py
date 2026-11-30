@@ -8,7 +8,7 @@ import webbrowser
 import httpx
 from mcp.client.auth import OAuthClientProvider
 
-from .common import NotionError, login_required, parse_json
+from .common import LOGIN_TIMEOUT_MESSAGE, LOGIN_WINDOW, NotionError, login_required, parse_json
 
 
 def official_url(url):
@@ -105,9 +105,9 @@ def callback_result(method, target, host, expected_host, expected_state):
 
 
 class Callback:
-    def __init__(self, profile, workspace=None):
+    def __init__(self, profile, workspace=None, deadline=None):
         self.profile, self.server, self.future, self.state = profile, None, None, None
-        self.workspace = workspace
+        self.workspace, self.deadline, self.prompted = workspace, deadline, None
         self.started = False
         self.uri = None
 
@@ -127,7 +127,12 @@ class Callback:
             raise NotionError('OAUTH_ERROR', 'Notion authorization returned no valid state.')
         self.state, self.started = state[0], True
         target = f', workspace {self.workspace}' if self.workspace else ''
-        print(f'Authorize Notion for profile {self.profile}{target} within five minutes:\n{url}', file=sys.stderr, flush=True)
+        # The window starts at the prompt. Its time is added to the command
+        # deadline so no working limit ends consent early.
+        self.prompted = asyncio.get_running_loop().time()
+        if self.deadline is not None:
+            self.deadline.extend(LOGIN_WINDOW)
+        print(f'Authorize Notion for profile {self.profile}{target} within ten minutes:\n{url}', file=sys.stderr, flush=True)
         # Browser launching is best effort; the printed link always works.
         try:
             webbrowser.open(url)
@@ -137,12 +142,18 @@ class Callback:
     async def receive(self):
         if not self.future:
             raise login_required(self.profile)
+        loop = asyncio.get_running_loop()
+        ends = (self.prompted if self.prompted is not None else loop.time()) + LOGIN_WINDOW
         try:
-            return await asyncio.wait_for(self.future, 300)
+            value = await asyncio.wait_for(self.future, max(ends - loop.time(), 0))
         except asyncio.TimeoutError:
-            raise NotionError('LOGIN_TIMEOUT', 'Notion consent expired; repeat the same command for a new sign-in link. No content operation was performed.') from None
+            raise NotionError('LOGIN_TIMEOUT', LOGIN_TIMEOUT_MESSAGE + ' No content operation was performed.') from None
         finally:
             await self.close()
+        if self.deadline is not None and self.prompted is not None:
+            # Only the time the person actually took is excluded from working time.
+            self.deadline.extend(-max(ends - loop.time(), 0))
+        return value
 
     async def handle(self, reader, writer):
         status, message = '400 Bad Request', 'Invalid authorization callback.'
