@@ -18,7 +18,7 @@ the repository's `docs/development/acceptance-and-review.md`.
 Investigate affected code and component guides as needed.
 
 1. Before design, propose success tests derived from the user's outcome and
-   constraints. State exact pass/fail criteria, exclusions and open questions.
+   constraints. State exact pass/fail criteria, exclusions and recommended choices.
    Revise against reviewer feedback in this session.
 2. After human approval of the exact baseline, or an explicit waiver, derive the
    approach, functions, tasks and dependencies backward from it. Return an acyclic
@@ -28,8 +28,8 @@ Investigate affected code and component guides as needed.
    and dependencies; preserve the baseline until a proposed change receives human
    approval. The reviewer checks the revision before reassignment.
 
-Return exact proposed text, necessary rationale, evidence, assumptions and open
-decisions. Honor user waivers without adding replacement gates. Normally you do
+Return exact proposed text, necessary rationale, evidence, assumptions and
+recommendations. Honor user waivers without replacement gates. Normally you do
 not review your own plan; under the documented mentor-availability fallback you
 may perform both roles in this session. Disclose self-review, never claim the
 missing model's verdict, and keep implementation and human approval separate.
