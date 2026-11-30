@@ -1,0 +1,58 @@
+{
+  "launcher": {
+    "kind": "npm",
+    "script": "setup",
+    "aliases": [
+      {
+        "script": "setup:credentials",
+        "supplies": [
+          "--credentials"
+        ]
+      }
+    ]
+  },
+  "entry_point": "scripts/setup.mjs",
+  "help": false,
+  "diagnostics": [
+    {
+      "marker": "Setup log: ",
+      "streams": [
+        "stdout"
+      ]
+    },
+    {
+      "marker": "Details saved at ",
+      "streams": [
+        "stderr"
+      ]
+    }
+  ],
+  "excluded": [],
+  "commands": [
+    {
+      "id": "SU-1",
+      "words": [],
+      "class": "L",
+      "tags": [
+        "J",
+        "D"
+      ],
+      "providers": [],
+      "options": []
+    },
+    {
+      "id": "SU-2",
+      "words": [
+        "--credentials"
+      ],
+      "class": "A",
+      "tags": [
+        "J",
+        "H",
+        "D"
+      ],
+      "providers": [],
+      "options": []
+    }
+  ]
+}

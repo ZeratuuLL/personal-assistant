@@ -1,0 +1,573 @@
+{
+  "launcher": {
+    "kind": "npm",
+    "script": "hotel"
+  },
+  "entry_point": "packages/hotel-harness/src/cli.ts",
+  "help": true,
+  "diagnostics": [
+    {
+      "marker": "Diagnostic: ",
+      "streams": [
+        "stderr"
+      ]
+    },
+    {
+      "marker": "Debug log: ",
+      "streams": [
+        "stdout",
+        "stderr"
+      ]
+    }
+  ],
+  "excluded": [],
+  "commands": [
+    {
+      "id": "H-1",
+      "words": [
+        "sources"
+      ],
+      "class": "N",
+      "tags": [],
+      "providers": [],
+      "options": []
+    },
+    {
+      "id": "H-2",
+      "words": [
+        "profiles"
+      ],
+      "class": "N",
+      "tags": [],
+      "providers": [
+        "ihg",
+        "hilton",
+        "marriott"
+      ],
+      "options": [
+        {
+          "name": "--source",
+          "kind": "value",
+          "required": true,
+          "conditional": true,
+          "reason": "hotel's option table has no requirements; cli.ts and layers/request.ts enforce it after parsing",
+          "enum": [
+            "ihg",
+            "hilton",
+            "marriott"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "H-3",
+      "words": [
+        "profile",
+        "add"
+      ],
+      "class": "L",
+      "tags": [],
+      "providers": [
+        "ihg",
+        "hilton",
+        "marriott"
+      ],
+      "options": [
+        {
+          "name": "--source",
+          "kind": "value",
+          "required": true,
+          "conditional": true,
+          "reason": "hotel's option table has no requirements; cli.ts and layers/request.ts enforce it after parsing",
+          "enum": [
+            "ihg",
+            "hilton",
+            "marriott"
+          ]
+        },
+        {
+          "name": "--profile",
+          "kind": "value",
+          "required": true,
+          "conditional": true,
+          "reason": "hotel's option table has no requirements; cli.ts and layers/request.ts enforce it after parsing"
+        }
+      ]
+    },
+    {
+      "id": "H-4",
+      "words": [
+        "browser",
+        "setup"
+      ],
+      "class": "N",
+      "tags": [],
+      "providers": [],
+      "options": [
+        {
+          "name": "--profile",
+          "kind": "value",
+          "required": true,
+          "conditional": true,
+          "reason": "hotel's option table has no requirements; cli.ts and layers/request.ts enforce it after parsing"
+        }
+      ]
+    },
+    {
+      "id": "H-5",
+      "words": [
+        "auth",
+        "status"
+      ],
+      "class": "N",
+      "tags": [],
+      "providers": [
+        "ihg",
+        "hilton",
+        "marriott"
+      ],
+      "options": [
+        {
+          "name": "--source",
+          "kind": "value",
+          "required": true,
+          "conditional": true,
+          "reason": "hotel's option table has no requirements; cli.ts and layers/request.ts enforce it after parsing",
+          "enum": [
+            "ihg",
+            "hilton",
+            "marriott"
+          ]
+        },
+        {
+          "name": "--profile",
+          "kind": "value",
+          "required": true,
+          "conditional": true,
+          "reason": "hotel's option table has no requirements; cli.ts and layers/request.ts enforce it after parsing"
+        },
+        {
+          "name": "--verify-access",
+          "kind": "flag"
+        }
+      ]
+    },
+    {
+      "id": "H-6",
+      "words": [
+        "auth",
+        "enroll"
+      ],
+      "class": "A",
+      "tags": [
+        "J",
+        "H"
+      ],
+      "providers": [
+        "ihg",
+        "hilton",
+        "marriott"
+      ],
+      "options": [
+        {
+          "name": "--source",
+          "kind": "value",
+          "required": true,
+          "conditional": true,
+          "reason": "hotel's option table has no requirements; cli.ts and layers/request.ts enforce it after parsing",
+          "enum": [
+            "ihg",
+            "hilton",
+            "marriott"
+          ]
+        },
+        {
+          "name": "--profile",
+          "kind": "value",
+          "required": true,
+          "conditional": true,
+          "reason": "hotel's option table has no requirements; cli.ts and layers/request.ts enforce it after parsing"
+        }
+      ]
+    },
+    {
+      "id": "H-7",
+      "words": [
+        "auth",
+        "migrate"
+      ],
+      "class": "A",
+      "tags": [
+        "J",
+        "H"
+      ],
+      "providers": [
+        "ihg",
+        "hilton",
+        "marriott"
+      ],
+      "options": [
+        {
+          "name": "--source",
+          "kind": "value",
+          "required": true,
+          "conditional": true,
+          "reason": "hotel's option table has no requirements; cli.ts and layers/request.ts enforce it after parsing",
+          "enum": [
+            "ihg",
+            "hilton",
+            "marriott"
+          ]
+        },
+        {
+          "name": "--profile",
+          "kind": "value",
+          "required": true,
+          "conditional": true,
+          "reason": "hotel's option table has no requirements; cli.ts and layers/request.ts enforce it after parsing"
+        }
+      ]
+    },
+    {
+      "id": "H-8",
+      "words": [
+        "search"
+      ],
+      "class": "R",
+      "tags": [
+        "J",
+        "H",
+        "D"
+      ],
+      "providers": [
+        "ihg",
+        "hilton",
+        "marriott"
+      ],
+      "options": [
+        {
+          "name": "--source",
+          "kind": "value",
+          "required": true,
+          "conditional": true,
+          "reason": "hotel's option table has no requirements; cli.ts and layers/request.ts enforce it after parsing",
+          "repeatable": true,
+          "enum": [
+            "ihg",
+            "hilton",
+            "marriott"
+          ]
+        },
+        {
+          "name": "--profile",
+          "kind": "value",
+          "required": true,
+          "conditional": true,
+          "reason": "hotel's option table has no requirements; cli.ts and layers/request.ts enforce it after parsing",
+          "repeatable": true
+        },
+        {
+          "name": "--json",
+          "kind": "flag"
+        },
+        {
+          "name": "--debug",
+          "kind": "flag"
+        },
+        {
+          "name": "--debug-dir",
+          "kind": "value"
+        },
+        {
+          "name": "--refresh",
+          "kind": "flag"
+        },
+        {
+          "name": "--page-timeout",
+          "kind": "value",
+          "numeric": "integer"
+        },
+        {
+          "name": "--destination",
+          "kind": "value",
+          "required": true,
+          "conditional": true,
+          "reason": "hotel's option table has no requirements; cli.ts and layers/request.ts enforce it after parsing"
+        },
+        {
+          "name": "--check-in",
+          "kind": "value"
+        },
+        {
+          "name": "--check-out",
+          "kind": "value"
+        },
+        {
+          "name": "--arrival-from",
+          "kind": "value"
+        },
+        {
+          "name": "--arrival-through",
+          "kind": "value"
+        },
+        {
+          "name": "--nights",
+          "kind": "value",
+          "numeric": "integer"
+        },
+        {
+          "name": "--weekdays-only",
+          "kind": "flag"
+        },
+        {
+          "name": "--adults",
+          "kind": "value",
+          "required": true,
+          "conditional": true,
+          "reason": "hotel's option table has no requirements; cli.ts and layers/request.ts enforce it after parsing",
+          "numeric": "integer"
+        },
+        {
+          "name": "--currency",
+          "kind": "value"
+        },
+        {
+          "name": "--payments",
+          "kind": "value"
+        },
+        {
+          "name": "--max-distance",
+          "kind": "value",
+          "numeric": "number"
+        },
+        {
+          "name": "--distance-unit",
+          "kind": "value",
+          "enum": [
+            "mi",
+            "km"
+          ]
+        },
+        {
+          "name": "--name",
+          "kind": "value"
+        },
+        {
+          "name": "--brand",
+          "kind": "value"
+        }
+      ]
+    },
+    {
+      "id": "H-9",
+      "words": [
+        "open"
+      ],
+      "class": "R",
+      "tags": [
+        "J",
+        "H",
+        "D"
+      ],
+      "providers": [
+        "ihg",
+        "hilton",
+        "marriott"
+      ],
+      "options": [
+        {
+          "name": "--source",
+          "kind": "value",
+          "required": true,
+          "conditional": true,
+          "reason": "hotel's option table has no requirements; cli.ts and layers/request.ts enforce it after parsing",
+          "repeatable": true,
+          "enum": [
+            "ihg",
+            "hilton",
+            "marriott"
+          ]
+        },
+        {
+          "name": "--profile",
+          "kind": "value",
+          "required": true,
+          "conditional": true,
+          "reason": "hotel's option table has no requirements; cli.ts and layers/request.ts enforce it after parsing",
+          "repeatable": true
+        },
+        {
+          "name": "--json",
+          "kind": "flag"
+        },
+        {
+          "name": "--debug",
+          "kind": "flag"
+        },
+        {
+          "name": "--debug-dir",
+          "kind": "value"
+        },
+        {
+          "name": "--refresh",
+          "kind": "flag"
+        },
+        {
+          "name": "--page-timeout",
+          "kind": "value",
+          "numeric": "integer"
+        },
+        {
+          "name": "--query",
+          "kind": "value",
+          "required": true,
+          "conditional": true,
+          "reason": "hotel's option table has no requirements; cli.ts and layers/request.ts enforce it after parsing"
+        },
+        {
+          "name": "--hotels",
+          "kind": "value",
+          "required": true,
+          "conditional": true,
+          "reason": "hotel's option table has no requirements; cli.ts and layers/request.ts enforce it after parsing"
+        }
+      ]
+    },
+    {
+      "id": "H-10",
+      "words": [
+        "rooms"
+      ],
+      "class": "R",
+      "tags": [
+        "J",
+        "H",
+        "D"
+      ],
+      "providers": [
+        "ihg",
+        "hilton",
+        "marriott"
+      ],
+      "options": [
+        {
+          "name": "--source",
+          "kind": "value",
+          "required": true,
+          "conditional": true,
+          "reason": "hotel's option table has no requirements; cli.ts and layers/request.ts enforce it after parsing",
+          "repeatable": true,
+          "enum": [
+            "ihg",
+            "hilton",
+            "marriott"
+          ]
+        },
+        {
+          "name": "--profile",
+          "kind": "value",
+          "required": true,
+          "conditional": true,
+          "reason": "hotel's option table has no requirements; cli.ts and layers/request.ts enforce it after parsing",
+          "repeatable": true
+        },
+        {
+          "name": "--json",
+          "kind": "flag"
+        },
+        {
+          "name": "--debug",
+          "kind": "flag"
+        },
+        {
+          "name": "--debug-dir",
+          "kind": "value"
+        },
+        {
+          "name": "--refresh",
+          "kind": "flag"
+        },
+        {
+          "name": "--page-timeout",
+          "kind": "value",
+          "numeric": "integer"
+        },
+        {
+          "name": "--query",
+          "kind": "value",
+          "required": true,
+          "conditional": true,
+          "reason": "hotel's option table has no requirements; cli.ts and layers/request.ts enforce it after parsing"
+        },
+        {
+          "name": "--rooms",
+          "kind": "value",
+          "required": true,
+          "conditional": true,
+          "reason": "hotel's option table has no requirements; cli.ts and layers/request.ts enforce it after parsing"
+        }
+      ]
+    },
+    {
+      "id": "H-11",
+      "words": [
+        "points"
+      ],
+      "class": "R",
+      "tags": [
+        "J",
+        "H",
+        "D"
+      ],
+      "providers": [
+        "ihg",
+        "hilton",
+        "marriott"
+      ],
+      "options": [
+        {
+          "name": "--source",
+          "kind": "value",
+          "required": true,
+          "conditional": true,
+          "reason": "hotel's option table has no requirements; cli.ts and layers/request.ts enforce it after parsing",
+          "repeatable": true,
+          "enum": [
+            "ihg",
+            "hilton",
+            "marriott"
+          ]
+        },
+        {
+          "name": "--profile",
+          "kind": "value",
+          "required": true,
+          "conditional": true,
+          "reason": "hotel's option table has no requirements; cli.ts and layers/request.ts enforce it after parsing",
+          "repeatable": true
+        },
+        {
+          "name": "--json",
+          "kind": "flag"
+        },
+        {
+          "name": "--debug",
+          "kind": "flag"
+        },
+        {
+          "name": "--debug-dir",
+          "kind": "value"
+        },
+        {
+          "name": "--refresh",
+          "kind": "flag"
+        },
+        {
+          "name": "--page-timeout",
+          "kind": "value",
+          "numeric": "integer"
+        }
+      ]
+    }
+  ]
+}

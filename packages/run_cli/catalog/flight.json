@@ -1,0 +1,716 @@
+{
+  "launcher": {
+    "kind": "npm",
+    "script": "flight"
+  },
+  "entry_point": "packages/flight-harness/src/cli.ts",
+  "help": true,
+  "diagnostics": [
+    {
+      "marker": "Logs saved at ",
+      "streams": [
+        "stderr"
+      ]
+    },
+    {
+      "marker": "Setup diagnostics: ",
+      "streams": [
+        "stdout"
+      ]
+    },
+    {
+      "marker": "Enrollment diagnostics: ",
+      "streams": [
+        "stdout"
+      ]
+    },
+    {
+      "marker": "Credential migration diagnostics: ",
+      "streams": [
+        "stdout"
+      ]
+    },
+    {
+      "marker": "Login diagnostics: ",
+      "streams": [
+        "stdout"
+      ]
+    }
+  ],
+  "excluded": [
+    {
+      "words": [
+        "browser",
+        "start"
+      ],
+      "id": "EX-2"
+    },
+    {
+      "words": [
+        "browser",
+        "status"
+      ],
+      "id": "EX-2"
+    },
+    {
+      "words": [
+        "browser",
+        "inspect"
+      ],
+      "id": "EX-2"
+    },
+    {
+      "words": [
+        "browser",
+        "login"
+      ],
+      "id": "EX-2"
+    },
+    {
+      "words": [
+        "browser",
+        "open"
+      ],
+      "id": "EX-2"
+    }
+  ],
+  "commands": [
+    {
+      "id": "F-1",
+      "words": [
+        "sources"
+      ],
+      "class": "N",
+      "tags": [],
+      "providers": [],
+      "options": []
+    },
+    {
+      "id": "F-2",
+      "words": [
+        "profiles"
+      ],
+      "class": "N",
+      "tags": [],
+      "providers": [
+        "alaska",
+        "delta",
+        "united"
+      ],
+      "options": [
+        {
+          "name": "--source",
+          "kind": "value",
+          "enum": [
+            "alaska",
+            "delta",
+            "united"
+          ]
+        },
+        {
+          "name": "--provider",
+          "kind": "value",
+          "enum": [
+            "alaska",
+            "delta",
+            "united"
+          ]
+        }
+      ],
+      "required_one_of": [
+        [
+          "--source",
+          "--provider"
+        ]
+      ]
+    },
+    {
+      "id": "F-3",
+      "words": [
+        "profile",
+        "add"
+      ],
+      "class": "L",
+      "tags": [],
+      "providers": [
+        "alaska",
+        "delta",
+        "united"
+      ],
+      "options": [
+        {
+          "name": "--source",
+          "kind": "value",
+          "enum": [
+            "alaska",
+            "delta",
+            "united"
+          ]
+        },
+        {
+          "name": "--provider",
+          "kind": "value",
+          "enum": [
+            "alaska",
+            "delta",
+            "united"
+          ]
+        },
+        {
+          "name": "--profile",
+          "kind": "value",
+          "required": true,
+          "conditional": true,
+          "reason": "flight's option table has no requirements; parseArgs in args.ts enforces it after parsing"
+        }
+      ],
+      "required_one_of": [
+        [
+          "--source",
+          "--provider"
+        ]
+      ]
+    },
+    {
+      "id": "F-4",
+      "words": [
+        "profile",
+        "delete"
+      ],
+      "class": "L",
+      "tags": [],
+      "providers": [
+        "alaska",
+        "delta",
+        "united"
+      ],
+      "options": [
+        {
+          "name": "--source",
+          "kind": "value",
+          "enum": [
+            "alaska",
+            "delta",
+            "united"
+          ]
+        },
+        {
+          "name": "--provider",
+          "kind": "value",
+          "enum": [
+            "alaska",
+            "delta",
+            "united"
+          ]
+        },
+        {
+          "name": "--profile",
+          "kind": "value",
+          "required": true,
+          "conditional": true,
+          "reason": "flight's option table has no requirements; parseArgs in args.ts enforces it after parsing"
+        },
+        {
+          "name": "--confirm",
+          "kind": "flag",
+          "required": true,
+          "conditional": true,
+          "reason": "flight's option table has no requirements; parseArgs in args.ts enforces it after parsing"
+        }
+      ],
+      "required_one_of": [
+        [
+          "--source",
+          "--provider"
+        ]
+      ]
+    },
+    {
+      "id": "F-5",
+      "words": [
+        "profile",
+        "migrate"
+      ],
+      "class": "L",
+      "tags": [],
+      "providers": [
+        "alaska",
+        "delta",
+        "united"
+      ],
+      "options": [
+        {
+          "name": "--source",
+          "kind": "value",
+          "enum": [
+            "alaska",
+            "delta",
+            "united"
+          ]
+        },
+        {
+          "name": "--provider",
+          "kind": "value",
+          "enum": [
+            "alaska",
+            "delta",
+            "united"
+          ]
+        },
+        {
+          "name": "--profile",
+          "kind": "value",
+          "required": true,
+          "conditional": true,
+          "reason": "flight's option table has no requirements; parseArgs in args.ts enforces it after parsing"
+        },
+        {
+          "name": "--from",
+          "kind": "value",
+          "required": true,
+          "conditional": true,
+          "reason": "flight's option table has no requirements; parseArgs in args.ts enforces it after parsing"
+        }
+      ],
+      "required_one_of": [
+        [
+          "--source",
+          "--provider"
+        ]
+      ]
+    },
+    {
+      "id": "F-6",
+      "words": [
+        "auth",
+        "setup"
+      ],
+      "class": "A",
+      "tags": [
+        "J",
+        "H",
+        "D"
+      ],
+      "providers": [
+        "alaska",
+        "delta",
+        "united"
+      ],
+      "options": [
+        {
+          "name": "--source",
+          "kind": "value",
+          "enum": [
+            "alaska",
+            "delta",
+            "united"
+          ]
+        },
+        {
+          "name": "--provider",
+          "kind": "value",
+          "enum": [
+            "alaska",
+            "delta",
+            "united"
+          ]
+        },
+        {
+          "name": "--profile",
+          "kind": "value",
+          "required": true,
+          "conditional": true,
+          "reason": "flight's option table has no requirements; parseArgs in args.ts enforces it after parsing"
+        }
+      ],
+      "required_one_of": [
+        [
+          "--source",
+          "--provider"
+        ]
+      ]
+    },
+    {
+      "id": "F-7",
+      "words": [
+        "auth",
+        "enroll"
+      ],
+      "class": "A",
+      "tags": [
+        "J",
+        "H",
+        "D"
+      ],
+      "providers": [
+        "alaska",
+        "delta",
+        "united"
+      ],
+      "options": [
+        {
+          "name": "--source",
+          "kind": "value",
+          "enum": [
+            "alaska",
+            "delta",
+            "united"
+          ]
+        },
+        {
+          "name": "--provider",
+          "kind": "value",
+          "enum": [
+            "alaska",
+            "delta",
+            "united"
+          ]
+        },
+        {
+          "name": "--profile",
+          "kind": "value",
+          "required": true,
+          "conditional": true,
+          "reason": "flight's option table has no requirements; parseArgs in args.ts enforces it after parsing"
+        }
+      ],
+      "required_one_of": [
+        [
+          "--source",
+          "--provider"
+        ]
+      ]
+    },
+    {
+      "id": "F-8",
+      "words": [
+        "auth",
+        "migrate"
+      ],
+      "class": "A",
+      "tags": [
+        "J",
+        "H",
+        "D"
+      ],
+      "providers": [
+        "alaska",
+        "delta",
+        "united"
+      ],
+      "options": [
+        {
+          "name": "--source",
+          "kind": "value",
+          "enum": [
+            "alaska",
+            "delta",
+            "united"
+          ]
+        },
+        {
+          "name": "--provider",
+          "kind": "value",
+          "enum": [
+            "alaska",
+            "delta",
+            "united"
+          ]
+        },
+        {
+          "name": "--profile",
+          "kind": "value",
+          "required": true,
+          "conditional": true,
+          "reason": "flight's option table has no requirements; parseArgs in args.ts enforces it after parsing"
+        }
+      ],
+      "required_one_of": [
+        [
+          "--source",
+          "--provider"
+        ]
+      ]
+    },
+    {
+      "id": "F-9",
+      "words": [
+        "auth",
+        "check"
+      ],
+      "class": "R",
+      "tags": [
+        "D"
+      ],
+      "providers": [
+        "alaska",
+        "delta",
+        "united"
+      ],
+      "options": [
+        {
+          "name": "--source",
+          "kind": "value",
+          "enum": [
+            "alaska",
+            "delta",
+            "united"
+          ]
+        },
+        {
+          "name": "--provider",
+          "kind": "value",
+          "enum": [
+            "alaska",
+            "delta",
+            "united"
+          ]
+        },
+        {
+          "name": "--profile",
+          "kind": "value",
+          "required": true,
+          "conditional": true,
+          "reason": "flight's option table has no requirements; parseArgs in args.ts enforces it after parsing"
+        }
+      ],
+      "required_one_of": [
+        [
+          "--source",
+          "--provider"
+        ]
+      ]
+    },
+    {
+      "id": "F-10",
+      "words": [
+        "auth",
+        "login"
+      ],
+      "class": "A",
+      "tags": [
+        "J",
+        "H",
+        "D"
+      ],
+      "providers": [
+        "alaska",
+        "delta",
+        "united"
+      ],
+      "options": [
+        {
+          "name": "--source",
+          "kind": "value",
+          "enum": [
+            "alaska",
+            "delta",
+            "united"
+          ]
+        },
+        {
+          "name": "--provider",
+          "kind": "value",
+          "enum": [
+            "alaska",
+            "delta",
+            "united"
+          ]
+        },
+        {
+          "name": "--profile",
+          "kind": "value",
+          "required": true,
+          "conditional": true,
+          "reason": "flight's option table has no requirements; parseArgs in args.ts enforces it after parsing"
+        },
+        {
+          "name": "--interactive",
+          "kind": "flag"
+        }
+      ],
+      "required_one_of": [
+        [
+          "--source",
+          "--provider"
+        ]
+      ]
+    },
+    {
+      "id": "F-11",
+      "words": [
+        "search"
+      ],
+      "class": "R",
+      "tags": [
+        "J",
+        "H",
+        "D"
+      ],
+      "providers": [
+        "alaska",
+        "delta",
+        "united"
+      ],
+      "options": [
+        {
+          "name": "--source",
+          "kind": "value",
+          "enum": [
+            "alaska",
+            "delta",
+            "united"
+          ]
+        },
+        {
+          "name": "--provider",
+          "kind": "value",
+          "enum": [
+            "alaska",
+            "delta",
+            "united"
+          ]
+        },
+        {
+          "name": "--profile",
+          "kind": "value",
+          "required": true,
+          "conditional": true,
+          "reason": "flight's option table has no requirements; parseArgs in args.ts enforces it after parsing"
+        },
+        {
+          "name": "--origin",
+          "kind": "value",
+          "required": true,
+          "conditional": true,
+          "reason": "flight's option table has no requirements; parseArgs in args.ts enforces it after parsing"
+        },
+        {
+          "name": "--destination",
+          "kind": "value",
+          "required": true,
+          "conditional": true,
+          "reason": "flight's option table has no requirements; parseArgs in args.ts enforces it after parsing"
+        },
+        {
+          "name": "--depart",
+          "kind": "value",
+          "required": true,
+          "conditional": true,
+          "reason": "flight's option table has no requirements; parseArgs in args.ts enforces it after parsing"
+        },
+        {
+          "name": "--return",
+          "kind": "value"
+        },
+        {
+          "name": "--adults",
+          "kind": "value",
+          "numeric": "integer"
+        },
+        {
+          "name": "--children",
+          "kind": "value",
+          "numeric": "integer"
+        },
+        {
+          "name": "--points",
+          "kind": "flag"
+        },
+        {
+          "name": "--refresh",
+          "kind": "flag"
+        },
+        {
+          "name": "--outbound-flight",
+          "kind": "value"
+        },
+        {
+          "name": "--outbound-fare",
+          "kind": "value"
+        },
+        {
+          "name": "--stops",
+          "kind": "value"
+        },
+        {
+          "name": "--cabin",
+          "kind": "value"
+        },
+        {
+          "name": "--outbound-departure",
+          "kind": "value"
+        },
+        {
+          "name": "--outbound-arrival",
+          "kind": "value"
+        },
+        {
+          "name": "--return-departure",
+          "kind": "value"
+        },
+        {
+          "name": "--return-arrival",
+          "kind": "value"
+        },
+        {
+          "name": "--max-price",
+          "kind": "value",
+          "numeric": "number"
+        },
+        {
+          "name": "--max-points",
+          "kind": "value",
+          "numeric": "number"
+        },
+        {
+          "name": "--currency",
+          "kind": "value"
+        },
+        {
+          "name": "--max-duration",
+          "kind": "value",
+          "numeric": "number"
+        },
+        {
+          "name": "--min-layover",
+          "kind": "value",
+          "numeric": "number"
+        },
+        {
+          "name": "--max-layover",
+          "kind": "value",
+          "numeric": "number"
+        },
+        {
+          "name": "--exclude-connections",
+          "kind": "value"
+        },
+        {
+          "name": "--airlines",
+          "kind": "value"
+        },
+        {
+          "name": "--sort",
+          "kind": "value",
+          "enum": [
+            "price",
+            "departure",
+            "duration"
+          ]
+        },
+        {
+          "name": "--limit",
+          "kind": "value",
+          "numeric": "number"
+        }
+      ],
+      "required_one_of": [
+        [
+          "--source",
+          "--provider"
+        ]
+      ]
+    }
+  ]
+}
