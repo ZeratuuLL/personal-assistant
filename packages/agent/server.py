@@ -2,7 +2,7 @@
 
 Routes (JSON bodies; errors are ``{"error": {"code", "message"}}``):
 
-- ``GET /`` -> the browser UI, ``web/index.html``; ``GET /ui/<name>`` -> a file beside it
+- ``GET /`` -> the browser UI, ``packages/app``'s ``web/index.html``; ``GET /ui/<name>`` -> a file beside it
 - ``GET /v1/runtimes`` -> ``{"runtimes": [{name, efforts, installed}]}``
 - ``GET /v1/runtimes/{name}/models`` -> ``{runtime, status, reason, models}``
 - ``POST /v1/runtimes/{name}/models/refresh`` -> the same, asked of the runtime again
@@ -82,6 +82,7 @@ from urllib.parse import urlsplit
 
 from filelock import FileLock, Timeout
 
+from ..app import WEB_DIR
 from . import runtimes, store as storage
 from .model_catalog import Catalogs
 from .runner import Busy, Turns, recover
@@ -96,8 +97,8 @@ CONFIG_FIELDS = ("runtime", "model", "effort")
 # Sent with every response, whatever its status or type.
 RESPONSE_HEADERS = (("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'"),
                     ("X-Content-Type-Options", "nosniff"), ("Cache-Control", "no-store"))
-# The browser UI: one flat folder of files, served by name.
-WEB_DIR = Path(__file__).resolve().parent / "web"
+# The browser UI: one flat folder of files, served by name. The files belong to the sibling
+# ``packages/app``, which says where they are (``WEB_DIR``); this server only serves them.
 WEB_INDEX = "index.html"
 WEB_TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
              ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png",

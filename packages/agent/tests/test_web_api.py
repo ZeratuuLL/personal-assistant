@@ -7,7 +7,7 @@ stub recorded about each launch. Run from the repository root:
 
     uv run --frozen python -m unittest discover -s packages/agent/tests -p "test_web_api.py" -v
 
-The browser side of the same behaviour is ``e2e/ui.e2e.mjs`` on ``e2e_seed.py``.
+The browser side of the same behaviour is ``packages/app/tests/e2e/ui.e2e.mjs`` on ``e2e_seed.py``.
 """
 import json
 import os
@@ -21,7 +21,7 @@ from urllib.parse import quote
 from kit import (REPO, Server, Workspace, asked, legacy_conversation, pid_alive, replied, saved_turn, terminal_chat,
                  wait_until)
 
-WEB = REPO / "packages" / "agent" / "web"
+WEB = REPO / "packages" / "app" / "web"
 # What every response carries, whatever its route or status.
 HEADERS = {"content-security-policy": "default-src 'self'; frame-ancestors 'none'",
            "x-content-type-options": "nosniff", "cache-control": "no-store"}
@@ -122,7 +122,7 @@ class StaticTests(WebCase):
             self.assertEqual(stream.status, 200)
             self.assertEqual({name: stream.headers.get(name) for name in HEADERS}, HEADERS)
 
-    @unittest.skipUnless((WEB / "index.html").is_file(), "packages/agent/web/ is not in this checkout yet")
+    @unittest.skipUnless((WEB / "index.html").is_file(), "packages/app/web/ is not in this checkout yet")
     def test_the_page_and_its_files_come_from_the_web_folder(self):
         server = self.serve()
         page = server.raw("GET", "/")

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Browser run of the agent web UI on the seeded stub app (../e2e_seed.py); no real runtime is involved.
-//   node packages/agent/tests/e2e/ui.e2e.mjs [--manifest SEED_JSON] [--url URL] [--out DIR] [--repo DIR] [--headed]
+// Browser run of the agent web UI on the seeded stub app (packages/agent/tests/e2e_seed.py); no real runtime is involved.
+//   node packages/app/tests/e2e/ui.e2e.mjs [--manifest SEED_JSON] [--url URL] [--out DIR] [--repo DIR] [--headed]
 // Without --manifest it starts its own seed and stops it at the end; with it, it drives a seed that is
 // already running (its seed.json names the address, the folders and the control folder). The page is
 // driven through its data-testid hooks; a model is only ever chosen by committing a model-option of the

@@ -29,7 +29,8 @@
     "test:notion": "uv run --frozen python -m unittest discover -s packages/notion -p \"test_*.py\"",
     "test:agent-web": "uv run --frozen python -m unittest discover -s packages/agent/tests -p \"test_web_api.py\"",
     "agent:seed": "uv run --frozen python packages/agent/tests/e2e_seed.py",
-    "test:agent-ui": "node packages/agent/tests/e2e/ui.e2e.mjs"
+    "test:agent-ui": "node packages/app/tests/e2e/ui.e2e.mjs",
+    "test:app-ui": "node packages/app/tests/e2e/ui.e2e.mjs"
   },
   "dependencies": {
     "playwright-core": "^1.55.0",
