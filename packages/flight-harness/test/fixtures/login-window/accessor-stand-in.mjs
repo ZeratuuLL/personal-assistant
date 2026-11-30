@@ -21,6 +21,9 @@ function act(command){
   fs.writeFileSync(temporary,command.record.content,{mode:0o600});fs.renameSync(temporary,command.record.file);
  }
  if(command.stdout)process.stdout.write(command.stdout);
+ // A note on standard error: the only other thing the accessor may write while it
+ // waits. The client does not read it.
+ if(command.note)process.stderr.write(command.note,()=>say({noted:true}));
  if(Number.isInteger(command.exit))leave(command.exit);
 }
 let buffer='';

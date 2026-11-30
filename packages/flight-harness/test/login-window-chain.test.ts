@@ -316,12 +316,16 @@ test("LW-3 chain A control: before any prompt the host's 75 s limit is in effect
 // Chain B. Command -> harness recovery -> real accessor client -> stand-in
 // process speaking the accessor's output protocol.
 // ---------------------------------------------------------------------------
-interface StandIn {pid:number;argv:string[];helloAt:number;signals:{signal:string;at:number}[];tell(command:Record<string,unknown>):void}
+interface StandIn {pid:number;argv:string[];helloAt:number;signals:{signal:string;at:number}[];noted:number[];tell(command:Record<string,unknown>):void}
 interface Plan {
  onTerminate?:'ignore';
  // Simulated milliseconds after the accessor starts.
  promptAfter?:number;
  finish?:{after:number;result:AccessorResult;exit:number;record?:Partial<RoutedRecoveryOutcome>};
+ // Standard-error notes the accessor writes while it waits, at these times.
+ notes?:number[];
+ // A second `verification-ready` line, which the accessor's protocol does not allow.
+ secondPromptAfter?:number;
  // When the client is expected to send its termination, if at all.
  terminationAt?(scene:Scene):number|undefined;
 }
@@ -337,15 +341,18 @@ const control=net.createServer(socket=>{
  socket.on('data',chunk=>{
   buffer+=String(chunk);
   for(let end=buffer.indexOf('\n');end>=0;end=buffer.indexOf('\n')){
-   const message=JSON.parse(buffer.slice(0,end)) as {hello?:{pid:number;argv:string[]};signal?:string};buffer=buffer.slice(end+1);
+   const message=JSON.parse(buffer.slice(0,end)) as {hello?:{pid:number;argv:string[]};signal?:string;noted?:boolean};buffer=buffer.slice(end+1);
    if(!current)continue;
+   if(message.noted&&standIn)standIn.noted.push(Date.now());
    if(message.signal&&standIn)standIn.signals.push({signal:message.signal,at:Date.now()});
    if(!message.hello)continue;
    // The clock stood still while the process started: this is the start time.
-   const started:StandIn={...message.hello,helloAt:Date.now(),signals:[],tell:command=>{socket.write(JSON.stringify(command)+'\n');}};
+   const started:StandIn={...message.hello,helloAt:Date.now(),signals:[],noted:[],tell:command=>{socket.write(JSON.stringify(command)+'\n');}};
    standIn=started;current.standIns.push(started);everyStandIn.push(started.pid);
    const {plan}=current;
    if(plan.promptAfter!==undefined)setTimeout(()=>{current.awaiting=()=>current.promptAt===undefined;started.tell({stdout:'verification-ready\n'});},plan.promptAfter);
+   for(const at of plan.notes??[])setTimeout(()=>{const noted=started.noted.length;current.awaiting=()=>started.noted.length===noted;started.tell({note:'synthetic accessor note\n'});},at);
+   if(plan.secondPromptAfter!==undefined)setTimeout(()=>{const returned=current.returned;current.awaiting=()=>current.returned===returned;started.tell({stdout:'verification-ready\n'});},plan.secondPromptAfter);
    if(plan.finish){const finish=plan.finish;setTimeout(()=>{
     let record:{file:string;content:string}|undefined;
     if(finish.record){
@@ -436,6 +443,33 @@ test('LW-2 chain B alaska T21b, T22, T24: the window ends the accessor through i
  assert.equal(process.listenerCount('SIGTERM')+process.listenerCount('SIGINT'),listeners,'The client released its signal handlers');
  assert.equal(await lockIsFree('alaska'),'free');
 });
+// T21c in chain B. Neither the harness nor the client polls during the accessor
+// call, and the accessor's output protocol allows nothing between
+// `verification-ready` and the result. What the accessor may still do while it
+// waits is write notes on standard error; they neither restart nor extend the window.
+const everyMinute=Array.from({length:9},(_,index)=>100*SECOND+(index+1)*MINUTE);
+test("LW-2 chain B alaska T21c: the accessor's activity while it waits never restarts the window",async t=>{
+ const s=alaska(t,{promptAfter:100*SECOND,notes:everyMinute,terminationAt:windowEnd});
+ const r=await runB(t,s);
+ assertTimeout(r,'alaska');
+ const standIn=assertOneAccessorCall(s,['recover','alaska','fixture']);
+ assert.equal(r.promptAt,s.promptAt);assert.equal(r.promptAt!-r.startedAt,EARLIER);
+ assert.deepEqual(standIn.noted.map(at=>at-s.promptAt!),everyMinute.map(at=>at-100*SECOND),'Nine notes, one a minute after the prompt');
+ assert.deepEqual(standIn.signals,[{signal:'SIGTERM',at:s.promptAt!+WINDOW}],'One termination, ten minutes after the first prompt');
+ await assertGone(s);assert.equal(s.checks,1);
+});
+test('LW-2 chain B alaska T21c evidence: the client refuses a second verification-ready, so a repeated prompt cannot reach the harness here',async t=>{
+ const again=100*SECOND+2*MINUTE;
+ const s=alaska(t,{promptAfter:100*SECOND,secondPromptAfter:again,terminationAt:each=>each.standIns[0]?each.standIns[0].helloAt+again:undefined});
+ const r=await runB(t,s);
+ // Base behavior of the unchanged client: a protocol violation ends the call at once.
+ assert.equal(r.exit,exitCodes.UNEXPECTED_RESPONSE,r.err.join('\n'));assertNoTimeoutReported(r);
+ assert.equal(r.prompts,1,'The second line never becomes a prompt');
+ assert.equal(r.endedAt-r.promptAt!,2*MINUTE,'The call ends when the line arrives; the window is neither restarted nor extended');
+ const standIn=assertOneAccessorCall(s,['recover','alaska','fixture']);
+ assert.deepEqual(standIn.signals,[{signal:'SIGTERM',at:s.promptAt!+2*MINUTE}]);
+ await assertGone(s);assert.equal(s.checks,1);
+});
 test("LW-2 chain B alaska: an accessor still busy 15 s after the termination is killed; the outcome is still LOGIN_TIMEOUT",async t=>{
  // The accessor allows its worker 5 s, kills it, allows 5 s more and then up to 6 s
  // for its own threads: at worst a second longer than the client's 15 s.
@@ -500,6 +534,17 @@ for(const source of ['delta','united'] as const){
   assert.equal(r.promptAt,s.promptAt);assert.equal(r.promptAt!-r.startedAt,EARLIER);
   assert.deepEqual(standIn.signals,[],'The harness does not end this call: the extension owns the window');
   assert.equal(s.requests.length,s.requestsAtPrompt,'No account check, route or search follows the timeout');
+  await assertGone(s);assert.equal(await lockIsFree(source),'free');
+ });
+ test(`LW-3 chain B ${source} fallback T21c: the accessor's activity while it waits never restarts the window`,async t=>{
+  const {result,...record}=timeoutRecord;
+  const s=fallback(t,source,{promptAfter:100*SECOND,notes:everyMinute,finish:{after:100*SECOND+WINDOW,result,exit:1,record:{result,...record,events:[...record.events]}}});
+  const r=await runB(t,s);
+  assertTimeout(r,source);
+  const standIn=assertOneAccessorCall(s,argv);
+  assert.equal(r.promptAt,s.promptAt);assert.equal(r.promptAt!-r.startedAt,EARLIER);
+  assert.deepEqual(standIn.noted.map(at=>at-s.promptAt!),everyMinute.map(at=>at-100*SECOND));
+  assert.deepEqual(standIn.signals,[]);assert.equal(s.requests.length,s.requestsAtPrompt);
   await assertGone(s);assert.equal(await lockIsFree(source),'free');
  });
 }
