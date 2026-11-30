@@ -209,7 +209,25 @@ def read_trace(path: Path, runtime: str) -> list[Event]:
             record = live_matrix._json_or_none(line)
             if isinstance(record, dict):
                 events += parse(ref, record)
+    if runtime == "claude-code-local":
+        _claude_bash_exit_codes(events)
     return events
+
+
+_CLAUDE_EXIT_CODE = re.compile(r"Exit code (-?\d+)(?:\n|$)")
+
+
+def _claude_bash_exit_codes(events: list[Event]) -> None:
+    """Record the exit code a Claude Bash result states on its leading ``Exit code N`` line.
+
+    Nothing is inferred when the result states none.
+    """
+    bash_calls = {event.call_id for event in events if event.kind == "call" and event.name == "Bash"}
+    for event in events:
+        if event.kind == "result" and event.call_id is not None and event.call_id in bash_calls:
+            match = _CLAUDE_EXIT_CODE.match(event.text)
+            if match:
+                event.extra["exit_code"] = int(match.group(1))
 
 
 # ----------------------------------------------------------------------- invocations
