@@ -194,15 +194,26 @@ class ProbeCopy:
         return found
 
 
-def build(repo_root: Path, dest: Path) -> ProbeCopy:
+def inside_checkout(path: Path) -> bool:
+    """Whether ``path`` (which need not exist yet) lies in a git checkout."""
+    path = Path(path).resolve()
+    return any((folder / ".git").exists() for folder in (path, *path.parents))
+
+
+def build(repo_root: Path, dest: Path, private: bool = False) -> ProbeCopy:
     """Create the probe copy of ``repo_root`` under ``dest`` and return it.
 
-    ``dest`` must be inside a ``.dev`` folder. An earlier probe copy at ``dest`` is replaced;
-    any other existing content there is refused.
+    ``dest`` must be inside a ``.dev`` folder. With ``private``, for a request that names a
+    real profile, it must instead be outside every checkout, so the capture and the copy's job
+    store never enter one. An earlier probe copy at ``dest`` is replaced; any other existing
+    content there is refused.
     """
     repo_root = Path(repo_root).resolve()
     dest = Path(dest).resolve()
-    if ".dev" not in dest.parts:
+    if private:
+        if inside_checkout(dest):
+            raise ProbeError("a private probe copy must be outside every checkout")
+    elif ".dev" not in dest.parts:
         raise ProbeError(f"a probe copy must be under a .dev folder: {dest}")
     if dest.exists():
         if not (dest / SENTINEL).is_file() and any(dest.iterdir()):
