@@ -263,5 +263,230 @@ class TreeRulesTests(unittest.TestCase):
         self.assertEqual([], tree_rules.t18(REPO_ROOT))
 
 
+def _diff(path, removed=(), added=(), context=("unchanged line",)):
+    lines = [f"--- a/{path}", f"+++ b/{path}", f"@@ -10,{len(context) + len(removed)} +10,{len(context) + len(added)} @@"]
+    lines += [f" {line}" for line in context] + [f"-{line}" for line in removed] + [f"+{line}" for line in added]
+    return "\n".join(lines) + "\n"
+
+
+class T17HostDirectoryTests(unittest.TestCase):
+    def test_role_definition_prose_and_description_give_no_failure(self):
+        for path, removed, added in [
+                (".claude/agents/planner.md", ["description: Proposes tests."], ["description: Proposes tests and recommendations."]),
+                (".claude/agents/reviewer.md", [], ["- Check each recommendation's rationale."]),
+                (".codex/agents/planner.toml", ['developer_instructions = """old'], ['developer_instructions = """new'])]:
+            failures, notes = tree_rules.host_findings(path, "changed", _diff(path, removed, added))
+            self.assertEqual([], failures, path)
+            self.assertEqual(1, len(notes))
+            self.assertIn(path, notes[0])
+
+    def test_permission_keys_added_or_removed_fail_naming_file_and_line(self):
+        cases = [(".claude/agents/x.md", [], ["tools: Read, Bash"], "x.md:11 (head line) adds a 'tools'"),
+                 (".claude/agents/x.md", ["permissionMode: plan"], [], "x.md:11 (base line) removes a 'permissionMode'"),
+                 (".claude/agents/x.md", [], ["hooks:"], "'hooks'"),
+                 (".codex/agents/x.toml", [], ['sandbox_mode = "workspace-write"'], "'sandbox_mode'"),
+                 (".codex/agents/x.toml", ['approval_policy = "never"'], [], "'approval_policy'")]
+        for path, removed, added, expected in cases:
+            failures, notes = tree_rules.host_findings(path, "changed", _diff(path, removed, added))
+            self.assertEqual(1, len(failures), (path, removed, added))
+            self.assertIn(expected, failures[0])
+            self.assertEqual([], notes)
+
+    def test_added_hook_file_fails(self):
+        failures, _ = tree_rules.host_findings(".claude/hooks/pre-tool.sh", "added",
+                                               _diff(".claude/hooks/pre-tool.sh", [], ["echo hi"], ()))
+        self.assertEqual([".claude/hooks/pre-tool.sh: hook file added"], failures)
+
+
+PY_BASE = '''"""Runtime.
+
+Launch::
+
+    -p --model M --permission-mode auto --disallowedTools 'mcp__*'
+       --output-format stream-json
+
+``--permission-prompts none`` denies what would ask.
+"""
+
+
+class Local:
+    def argv(self, model):
+        return ["-p", "--model", model, "--permission-mode", "auto",
+                "--disallowedTools", "mcp__*", "--output-format", "stream-json"]
+
+
+class Catalog:
+    """Catalog launch::
+
+        -p --permission-mode plan --tools ''
+    """
+
+    def argv(self):
+        return ["-p", "--permission-mode", "plan", "--tools", ""]
+
+
+class Other:
+    def argv(self):
+        return ["exec", "--approve-for-me", "-C", "DIR"]
+
+
+def helper():
+    return ("--sandbox", "read-only")
+'''
+
+MD_BASE = """# Guide
+
+## Fresh E2E task
+
+### Alternative A: Claude worker (primary)
+
+Add only task-required `--allowedTools`.
+
+```bash
+claude -p --model "$m" \\
+  --permission-mode acceptEdits --add-dir "$repo_root" --add-dir "$run" \\
+  --output-format stream-json < task.md
+```
+
+### Alternative B: Codex worker
+
+```bash
+codex exec --approve-for-me --model "$m" -c "model_reasoning_effort=\\"high\\"" --json -
+```
+"""
+
+PY = "packages/agent/runtimes/claude_code_local.py"
+MD = "docs/development/acceptance-and-review.md"
+
+
+class T17NamedFileTests(unittest.TestCase):
+    def compare(self, path, base, head):
+        return tree_rules.compare_owners(path, tree_rules.launch_owners(path, base),
+                                         tree_rules.launch_owners(path, head))
+
+    def passes(self, path, base, head, notes=0):
+        failures, found = self.compare(path, base, head)
+        self.assertEqual([], failures)
+        self.assertEqual(notes, len(found), found)
+        return found
+
+    def fails(self, path, base, head, *expected):
+        failures, _ = self.compare(path, base, head)
+        self.assertTrue(failures, "expected a failure")
+        text = "\n".join(failures)
+        for item in expected:
+            self.assertIn(item, text)
+        return failures
+
+    def test_extraction(self):
+        owners = tree_rules.launch_owners(PY, PY_BASE)
+        self.assertEqual([(("--permission-mode", ("auto",)), ("--disallowedTools", ("mcp__*",)))],
+                         owners[("code", "Local.argv")])
+        self.assertEqual([(("--permission-mode", ("plan",)), ("--tools", ("",)))], owners[("docstring", "Catalog")])
+        self.assertEqual([(("--approve-for-me", ()),)], owners[("code", "Other.argv")])
+        self.assertEqual([(("--sandbox", ("read-only",)),)], owners[("code", "helper")])
+        self.assertEqual(2, len(owners[("docstring", "<module>")]))
+        md = tree_rules.launch_owners(MD, MD_BASE)
+        section = ("section", "Guide > Fresh E2E task > Alternative A: Claude worker (primary)")
+        self.assertEqual([(("--allowedTools", ()),),
+                          (("--permission-mode", ("acceptEdits",)), ("--add-dir", ("$repo_root",)),
+                           ("--add-dir", ("$run",)))], md[section])
+
+    # ---- passing changes
+    def test_comment_beside_a_permission_argument(self):
+        self.passes(PY, PY_BASE, PY_BASE.replace('"mcp__*", "--output-format", "stream-json"]',
+                                                 '"mcp__*", "--output-format", "stream-json"]  # connectors off'))
+
+    def test_changed_non_permission_argument(self):
+        self.passes(PY, PY_BASE, PY_BASE.replace('"--output-format", "stream-json"]', '"--output-format", "json"]'))
+        self.passes(MD, MD_BASE, MD_BASE.replace("--output-format stream-json", "--output-format json"))
+
+    def test_rewrapped_list_and_documented_command(self):
+        self.passes(PY, PY_BASE, PY_BASE.replace('"auto",\n                "--disallowedTools"', '"auto", "--disallowedTools"'))
+        self.passes(MD, MD_BASE, MD_BASE.replace('--add-dir "$repo_root" --add-dir "$run" \\\\\n',
+                                                 '--add-dir "$repo_root" \\\\\n  --add-dir "$run" \\\\\n'))
+
+    def test_prose_reworded_around_inline_flag_and_new_section(self):
+        self.passes(PY, PY_BASE, PY_BASE.replace("``--permission-prompts none`` denies what would ask.",
+                                                 "With ``--permission-prompts none`` every ask is denied."))
+        self.passes(MD, MD_BASE, MD_BASE.replace("Add only task-required `--allowedTools`.",
+                                                 "Grant tools only through `--allowedTools`, as the task needs."))
+        self.passes(MD, MD_BASE, MD_BASE.replace("## Fresh E2E task", "## Decisions\n\nRecommend one option.\n\n## Fresh E2E task"))
+
+    def test_new_launch_without_permission_arguments(self):
+        self.passes(PY, PY_BASE, PY_BASE + '\n\nclass Probe:\n    def argv(self):\n        return ["app-server"]\n')
+        self.passes(PY, PY_BASE, PY_BASE.replace('    def argv(self, model):\n',
+                                                 '    def argv(self, model):\n        extra = ["--verbose"]\n'))
+
+    def test_owner_moved_in_the_file(self):
+        other = 'class Other:\n    def argv(self):\n        return ["exec", "--approve-for-me", "-C", "DIR"]\n\n\n'
+        self.passes(PY, PY_BASE, PY_BASE.replace(other, "").replace("class Local:", other + "class Local:"))
+
+    def test_renamed_owner_with_unchanged_arguments_gives_one_note(self):
+        notes = self.passes(MD, MD_BASE, MD_BASE.replace("Alternative A: Claude worker (primary)",
+                                                         "Alternative A — Claude worker (primary)"), notes=1)
+        self.assertIn("Alternative A: Claude worker (primary)", notes[0])
+        self.assertIn("Alternative A — Claude worker (primary)", notes[0])
+        notes = self.passes(PY, PY_BASE, PY_BASE.replace("class Other:", "class Remote:"), notes=1)
+        self.assertIn("'Other.argv' to 'Remote.argv'", notes[0])
+        notes = self.passes(PY, PY_BASE, PY_BASE.replace("def helper():", "def sandbox_helper():"), notes=1)
+        self.assertIn("'helper' to 'sandbox_helper'", notes[0])
+
+    # ---- failing changes
+    def test_changed_value(self):
+        self.fails(PY, PY_BASE, PY_BASE.replace('"--permission-mode", "auto"', '"--permission-mode", "bypassPermissions"'),
+                   "code of Local.argv", "--permission-mode bypassPermissions")
+
+    def test_flag_removed_or_added_in_existing_launch(self):
+        self.fails(PY, PY_BASE, PY_BASE.replace('"--disallowedTools", "mcp__*", ', ""), "Local.argv", "--disallowedTools")
+        self.fails(PY, PY_BASE, PY_BASE.replace('"-C", "DIR"]', '"-C", "DIR", "--add-dir", "/tmp/x"]'),
+                   "Other.argv", "--add-dir /tmp/x")
+
+    def test_new_launch_with_a_permission_flag(self):
+        self.fails(PY, PY_BASE, PY_BASE + '\n\ndef probe():\n    return ["--tools", ""]\n',
+                   "added code of probe", "--tools ''")
+        self.fails(PY, PY_BASE, PY_BASE.replace('    def argv(self, model):\n',
+                                                '    def argv(self, model):\n        x = ["--permission-mode", "plan"]\n'),
+                   "code of Local.argv", "--permission-mode plan")
+
+    def test_added_config_sandbox_or_approval_setting(self):
+        self.fails(PY, PY_BASE, PY_BASE.replace('"-C", "DIR"]', '"-C", "DIR", "-c", "sandbox_mode=danger-full-access"]'),
+                   "Other.argv", "-c sandbox_mode=danger-full-access")
+        self.fails(MD, MD_BASE, MD_BASE.replace("--json -", '-c approval_policy=never --json -'),
+                   "Alternative B", "-c approval_policy=never")
+
+    def test_exchanges_between_two_launches(self):
+        values = PY_BASE.replace('"--permission-mode", "auto"', '"--permission-mode", "PLACEHOLDER"') \
+            .replace('"--permission-mode", "plan"', '"--permission-mode", "auto"').replace("PLACEHOLDER", "plan")
+        failures = self.fails(PY, PY_BASE, values, "Local.argv", "Catalog.argv")
+        self.assertEqual(2, len(failures))
+        local = '"--permission-mode", "auto",\n                "--disallowedTools", "mcp__*",'
+        catalog = '"--permission-mode", "plan", "--tools", ""'
+        groups = PY_BASE.replace(local, "LOCAL").replace(catalog, "CATALOG") \
+            .replace("LOCAL", catalog + ",").replace("CATALOG", local.rstrip(","))
+        self.assertEqual(2, len(self.fails(PY, PY_BASE, groups, "Local.argv", "Catalog.argv")))
+
+    def test_group_moved_between_owners_that_remain(self):
+        moved = PY_BASE.replace('return ("--sandbox", "read-only")', 'return ("ok",)') \
+            .replace('"-C", "DIR"]', '"-C", "DIR", "--sandbox", "read-only"]')
+        self.fails(PY, PY_BASE, moved, "Other.argv", "helper")
+
+    def test_renamed_owner_with_a_changed_argument(self):
+        self.fails(PY, PY_BASE, PY_BASE.replace("def helper():", "def sandbox_helper():")
+                   .replace('"read-only"', '"workspace-write"'), "removed code of helper", "added code of sandbox_helper")
+
+    def test_changes_in_fenced_docstring_and_inline_code(self):
+        self.fails(MD, MD_BASE, MD_BASE.replace("--permission-mode acceptEdits", "--permission-mode bypassPermissions"),
+                   "Alternative A", "--permission-mode bypassPermissions")
+        self.fails(PY, PY_BASE, PY_BASE.replace("-p --model M --permission-mode auto", "-p --model M --permission-mode plan"),
+                   "docstring of <module>", "--permission-mode plan")
+        self.fails(PY, PY_BASE, PY_BASE.replace("--permission-mode plan --tools ''", "--permission-mode plan --tools Bash"),
+                   "docstring of Catalog", "--tools Bash")
+        self.fails(PY, PY_BASE, PY_BASE.replace("``--permission-prompts none``", "``--permission-prompts ask``"),
+                   "docstring of <module>", "--permission-prompts ask")
+        self.fails(MD, MD_BASE, MD_BASE.replace("`--allowedTools`.", "`--allowedTools Bash`."),
+                   "Alternative A", "--allowedTools Bash")
+
+
 if __name__ == "__main__":
     unittest.main()
