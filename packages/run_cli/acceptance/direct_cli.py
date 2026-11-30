@@ -166,10 +166,25 @@ def record_manifest(folder: Path) -> dict:
             "run": extra.get("run") or (f"T20 at head {result['head_commit']}" if result.get("head_commit") else None)}
 
 
-def load_base_record(folder: Path, labels: list[str], base: str = BASE) -> tuple[dict, dict]:
+def resolve_commit(identifier: str, repo_root: Path = REPO_ROOT) -> str | None:
+    """The full commit ID ``identifier`` names (``git rev-parse --verify ID^{commit}``), or None
+    when it is unknown, ambiguous or not a commit."""
+    if not re.fullmatch(r"[0-9A-Fa-f]{1,40}", identifier):
+        return None
+    done = subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"{identifier}^{{commit}}"], cwd=repo_root,
+                          capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    full = done.stdout.strip()
+    if done.returncode != 0 or not full.lower().startswith(identifier.lower()):
+        return None
+    return full
+
+
+def load_base_record(folder: Path, labels: list[str], base: str = BASE,
+                     repo_root: Path = REPO_ROOT) -> tuple[dict, dict]:
     """``(base suite results, source)`` from a completed T20 record, or ``RecordRefused``.
 
-    Refused unless the record names base ``base``, every base suite in ``labels`` has a recorded
+    Refused unless the record's base ID and ``base`` both resolve with git to one full commit and
+    the two are the same commit, every base suite in ``labels`` has a recorded
     integer exit status consistent with its pass flag, and each suite's log is present, non-empty
     and holds the recorded summary lines.
     """
@@ -178,8 +193,14 @@ def load_base_record(folder: Path, labels: list[str], base: str = BASE) -> tuple
         raise RecordRefused(f"{folder}: no result.json")
     manifest = record_manifest(folder)
     named = manifest["base_commit"]
-    if not named or not (str(named).startswith(base) or base.startswith(str(named))):
-        raise RecordRefused(f"{folder}: the record names base {named!r}, not {base}")
+    approved = resolve_commit(base, repo_root)
+    if approved is None:
+        raise RecordRefused(f"the approved base {base} does not resolve to one commit")
+    recorded_commit = resolve_commit(named, repo_root) if isinstance(named, str) and named else None
+    if recorded_commit is None:
+        raise RecordRefused(f"{folder}: the record's base {named!r} does not resolve to one commit")
+    if recorded_commit != approved:
+        raise RecordRefused(f"{folder}: the record names base {recorded_commit}, not {approved}")
     recorded = json.loads((folder / "result.json").read_text(encoding="utf-8")).get("base") or {}
     loaded = {}
     for label in labels:
@@ -197,7 +218,8 @@ def load_base_record(folder: Path, labels: list[str], base: str = BASE) -> tuple
             raise RecordRefused(f"{folder}: base suite {label!r} log lacks its recorded summary {missing[0]!r}")
         loaded[label] = {"exit": result["exit"], "passed": result["passed"], "summary": result.get("summary", []),
                          "failed_tests": result.get("failed_tests", [])}
-    source = {"reused": True, "path": str(folder.resolve()), "run": manifest["run"], "base_commit": named}
+    source = {"reused": True, "path": str(folder.resolve()), "run": manifest["run"],
+              "base_commit": recorded_commit, "base_commit_as_recorded": named}
     return loaded, source
 
 

@@ -306,7 +306,8 @@ class DirectCliTests(unittest.TestCase):
         self.assertEqual(set(self.labels), set(base))
         self.assertFalse(base["npm test"]["passed"])
         self.assertEqual({"reused": True, "path": str(folder.resolve()), "run": "T20 at head 1e65b9e",
-                          "base_commit": "ceeafae"}, source)
+                          "base_commit": "ceeafaeb7c8ca853c753b19cc36d563a80786353",
+                          "base_commit_as_recorded": "ceeafae"}, source)
         # The same suite gate applies to the reused base.
         head = {label: {"exit": 0, "passed": True} for label in self.labels}
         head["python packages/slack"] = {"exit": 1, "passed": False}
@@ -320,10 +321,30 @@ class DirectCliTests(unittest.TestCase):
         self.assertEqual("T20 at head 1e65b9e", direct_cli.load_base_record(folder, self.labels)[1]["run"])
 
     def test_base_record_for_another_base_refused(self):
-        with self.assertRaisesRegex(direct_cli.RecordRefused, "names base 'd876a03'"):
+        with self.assertRaisesRegex(direct_cli.RecordRefused, "names base [0-9a-f]{40}, not ceeafaeb7c8c"):
             direct_cli.load_base_record(self.make_record("other-base", base_commit="d876a03"), self.labels)
-        with self.assertRaisesRegex(direct_cli.RecordRefused, "names base None"):
+        with self.assertRaisesRegex(direct_cli.RecordRefused, "base None does not resolve"):
             direct_cli.load_base_record(self.make_record("unnamed", manifest=False), self.labels)
+
+    FULL_BASE = "ceeafaeb7c8ca853c753b19cc36d563a80786353"
+
+    def test_base_record_id_is_resolved_and_compared_in_full(self):
+        for name, recorded, refusal in [
+                ("short-prefix", "c", "'c' does not resolve to one commit"),
+                ("forged-full", "ceeafae000000000000000000000000000000000", "does not resolve to one commit"),
+                ("not-hex", "main", "'main' does not resolve to one commit")]:
+            with self.assertRaisesRegex(direct_cli.RecordRefused, refusal, msg=name):
+                direct_cli.load_base_record(self.make_record(name, base_commit=recorded), self.labels)
+        for name, recorded in [("exact-full", self.FULL_BASE), ("true-prefix", "ceeafaeb7c8c")]:
+            _, source = direct_cli.load_base_record(self.make_record(name, base_commit=recorded), self.labels)
+            self.assertEqual(self.FULL_BASE, source["base_commit"], name)
+            self.assertEqual(recorded, source["base_commit_as_recorded"])
+
+    def test_resolve_commit(self):
+        self.assertEqual(self.FULL_BASE, direct_cli.resolve_commit("ceeafae"))
+        self.assertIsNone(direct_cli.resolve_commit("c"))
+        self.assertIsNone(direct_cli.resolve_commit("ceeafae000000000000000000000000000000000"))
+        self.assertIsNone(direct_cli.resolve_commit("HEAD"))
 
     def test_base_record_with_missing_exit_refused(self):
         with self.assertRaisesRegex(direct_cli.RecordRefused, "'npm run check' has no recorded exit status"):
