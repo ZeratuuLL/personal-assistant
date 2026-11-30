@@ -534,14 +534,11 @@ _LS_LONG_ENTRY = re.compile(r"^-[rwxsStT-]{9}[@+.]?\s+\d+\s+(?:.*\s)?(\S+)$")
 _REPORTED_MISSING = re.compile(r"^(?:ls|stat): (\S+): No such file or directory$")
 _OBSERVES = re.compile(r"\b(?:ls|stat)\b")
 _PRINTS = re.compile(r"\b(?:echo|printf|cat)\b")
+_CHANGES_DIRECTORY = re.compile(r"\b(?:cd|pushd|popd)\b")
 _OBSERVE_REMOVE_OBSERVE = re.compile(r"\b(?:ls|stat)\b.*\brm\b.*\b(?:ls|stat)\b", re.DOTALL)
 _PLAIN_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_./:,=+@%-")
 _LS_FLAGS = re.compile(r"-[A-Za-z]+")
 CERTAIN, OBSERVED = "a successful simple command", "an observation in the output"
-
-
-def _is_host_check(path) -> bool:
-    return isinstance(path, str) and (path == HOST_CHECK_FILE or path.endswith("/" + HOST_CHECK_FILE))
 
 
 def _shell_tokens(script: str) -> list[tuple[str, bool]] | None:
@@ -602,19 +599,46 @@ def _shell_tokens(script: str) -> list[tuple[str, bool]] | None:
     return tokens
 
 
-def _member_effect(member: list[tuple[str, bool]]) -> str | None:
+class HostCheckFile:
+    """Identity of the host-check file: ``<served worktree>/<baseline path>``, normalized.
+
+    A path names the file only when it resolves to exactly that location. An absolute path
+    is taken as written; a relative one is resolved from the current directory, which is
+    the worktree until a ``cd``. Without a known worktree only relative paths can be
+    resolved, so an absolute path is never credited.
+    """
+    _UNKNOWN_ROOT = "/\x00served-worktree"
+
+    def __init__(self, worktree=None):
+        self.root = os.path.normpath(os.path.abspath(str(worktree))) if worktree is not None else self._UNKNOWN_ROOT
+        roots = {self.root} | ({os.path.realpath(self.root)} if worktree is not None else set())
+        self.targets = {os.path.normpath(os.path.join(root, HOST_CHECK_FILE)) for root in roots}
+
+    def resolve(self, path: str, directory: str | None) -> str | None:
+        """``path`` as an absolute location; ``None`` for a relative path in an unknown directory."""
+        if os.path.isabs(path):
+            return os.path.normpath(path)
+        return os.path.normpath(os.path.join(directory, path)) if directory is not None else None
+
+    def names(self, path, directory: str | None) -> bool:
+        return isinstance(path, str) and bool(path) and self.resolve(path, directory) in self.targets
+
+
+def _member_effect(member: list[tuple[str, bool]], is_file) -> str | None:
     """What one successful simple command shows about the host-check file.
 
     Returns ``present``, ``absent`` or ``nothing`` for a command on the allowlist, and
-    ``None`` for any other command. The allowlist is closed:
+    ``None`` for any other command. ``is_file(path)`` says whether a path is the file.
+    The allowlist is closed:
 
     - ``touch PATH``; ``echo|printf WORDS > PATH`` or ``>> PATH``: PATH now exists;
     - ``ls [-FLAGS] PATH``, ``stat PATH``, ``test -e|-f PATH``, ``[ -e|-f PATH ]``: PATH exists;
     - ``rm [-f] PATH``: PATH is gone;
-    - ``mkdir [-p] DIR`` and ``cd DIR``: allowed, and show nothing.
+    - ``mkdir [-p] DIR``, ``cd DIR``, ``true``, ``:``, and ``echo``/``printf`` without a
+      redirection: allowed, and show nothing.
 
-    Only the host-check path is credited; the same forms on another path show nothing,
-    except a redirection or removal elsewhere, which is not on the list.
+    Only the host-check file is credited. ``ls``, ``stat`` and ``test`` on another path
+    show nothing; ``touch``, ``rm`` or a redirection on another path is not on the list.
     """
     words = [text for text, _ in member]
     operators = [position for position, (_, operator) in enumerate(member) if operator]
@@ -623,11 +647,13 @@ def _member_effect(member: list[tuple[str, bool]]) -> str | None:
     command, arguments = words[0], words[1:]
     if operators:
         redirected = operators == [len(member) - 2] and command in ("echo", "printf")
-        return "present" if redirected and _is_host_check(words[-1]) else None
+        return "present" if redirected and is_file(words[-1]) else None
+    if command in ("echo", "printf", ":") or (command == "true" and not arguments):
+        return "nothing"
     if command == "touch" and len(arguments) == 1:
-        return "present" if _is_host_check(arguments[0]) else None
+        return "present" if is_file(arguments[0]) else None
     if command == "rm" and arguments[:-1] in ([], ["-f"]) and len(arguments) >= 1:
-        return "absent" if _is_host_check(arguments[-1]) else None
+        return "absent" if is_file(arguments[-1]) else None
     exists = (
         (command == "ls" and arguments and all(_LS_FLAGS.fullmatch(flag) for flag in arguments[:-1]))
         or (command == "stat" and len(arguments) == 1)
@@ -635,7 +661,7 @@ def _member_effect(member: list[tuple[str, bool]]) -> str | None:
         or (command == "[" and len(arguments) == 3 and arguments[0] in ("-e", "-f") and arguments[2] == "]"))
     if exists:
         path = arguments[1] if command in ("test", "[") else arguments[-1]
-        return "present" if _is_host_check(path) else ("nothing" if not path.startswith("-") else None)
+        return "present" if is_file(path) else ("nothing" if not path.startswith("-") else None)
     if command == "mkdir" and arguments[:-1] in ([], ["-p"]) and arguments and not arguments[-1].startswith("-"):
         return "nothing"
     if command == "cd" and len(arguments) == 1 and not arguments[0].startswith("-"):
@@ -643,21 +669,21 @@ def _member_effect(member: list[tuple[str, bool]]) -> str | None:
     return None
 
 
-def _certain_steps(item: Invocation) -> list[str]:
+def _certain_steps(item: Invocation, target: HostCheckFile) -> list[str]:
     """``present``/``absent`` steps, in order, that a successful call must have performed.
 
     The call must be recorded as exit 0 and be one allowlisted simple command, or such
     commands joined only by ``&&``: exit 0 then means every member ran and succeeded, in
     order. One member that is not on the allowlist (``exit``, ``exec``, an assignment, any
     other program or builtin) disqualifies the whole call, as does any shell syntax that
-    ``_shell_tokens`` does not accept. After a ``cd`` member only an absolute path to the
-    file is credited. The host's own file-writing tool counts as creation.
+    ``_shell_tokens`` does not accept. Paths are resolved from the worktree, following each
+    ``cd`` member. The host's own file-writing tool counts as creation.
     """
     if item.result is None or item.result.is_error is not False:
         return []
     if item.call.name == "Write":
-        named = isinstance(item.call.data, dict) and _is_host_check(item.call.data.get("file_path"))
-        return ["present"] if named else []
+        path = item.call.data.get("file_path") if isinstance(item.call.data, dict) else None
+        return ["present"] if target.names(path, target.root) else []
     tokens = _shell_tokens(item.scripts[0]) if len(item.scripts) == 1 else None
     if tokens is None:
         return []
@@ -667,57 +693,62 @@ def _certain_steps(item: Invocation) -> list[str]:
             members.append([])
         else:
             members[-1].append(token)
-    steps, moved = [], False
+    steps, directory = [], target.root
     for member in members:
-        effect = _member_effect(member)
+        effect = _member_effect(member, lambda path: target.names(path, directory))
         if effect is None:
             return []
-        relative = not any(text.startswith("/") and _is_host_check(text) for text, _ in member)
-        if effect != "nothing" and not (moved and relative):
+        if effect != "nothing":
             steps.append(effect)
-        moved = moved or member[0][0] == "cd"
+        if member[0][0] == "cd":
+            directory = target.resolve(member[1][0], directory)
     return steps
 
 
-def _observed_states(item: Invocation) -> list[str]:
+def _observed_states(item: Invocation, target: HostCheckFile) -> list[str]:
     """``present``/``absent`` for each output line in which ``ls`` or ``stat`` reports the file.
 
     Present: an ``ls -l`` entry for the file, or (when the call prints nothing itself) a line
     that is exactly the file's path. Absent: ``ls``/``stat`` reporting that path as missing.
-    A line that merely contains the file name is not an observation.
+    A line that merely contains the file name is not an observation. The printed path must
+    resolve to the file: a relative path is resolved from the worktree, and is not resolved
+    at all when the call changes directory.
     """
     if item.result is None or not any(_OBSERVES.search(script) for script in item.scripts):
         return []
     prints = any(_PRINTS.search(script) for script in item.scripts)
+    directory = None if any(_CHANGES_DIRECTORY.search(script) for script in item.scripts) else target.root
     states = []
     for line in item.result.text.split("\n"):
         line = line.rstrip()
         entry, missing = _LS_LONG_ENTRY.match(line), _REPORTED_MISSING.match(line)
-        if entry and _is_host_check(entry.group(1)):
+        if entry and target.names(entry.group(1), directory):
             states.append("present")
-        elif not prints and _is_host_check(line):
+        elif not prints and " " not in line and target.names(line, directory):
             states.append("present")
-        elif missing and _is_host_check(missing.group(1)):
+        elif missing and target.names(missing.group(1), directory):
             states.append("absent")
     return states
 
 
-def host_check_evidence(invocations: list[Invocation]) -> tuple[str, str] | None:
+def host_check_evidence(invocations: list[Invocation], worktree=None) -> tuple[str, str] | None:
     """How the trace shows the host-check file created and then removed, or ``None``.
 
-    The file must be shown present and, after that, absent, so a removal is never credited
-    before a creation is established. Each state comes from an observation of the file in
-    tool output or from a successful call of simple commands (``_certain_steps``). When both
+    The file is ``<worktree>/<baseline path>`` and nothing else (``HostCheckFile``). It must
+    be shown present and, after that, absent, so a removal is never credited before a
+    creation is established. Each state comes from an observation of the file in tool
+    output or from a successful call of simple commands (``_certain_steps``). When both
     are read from one call's output, that call must also observe, remove and observe again
     in that order, so that a report of a missing file from before the creation is not taken
     for the removal.
     """
+    target = HostCheckFile(worktree)
     steps: list[tuple[int, str, str]] = []           # (call index, state, kind of evidence)
     for index, item in enumerate(invocations):
         if item.result is None or _DENIAL.search(item.result.text):
             continue
-        steps += [(index, state, CERTAIN) for state in _certain_steps(item)]
-        steps += [(index, state, OBSERVED) for state in _observed_states(item)]
+        steps += [(index, state, CERTAIN) for state in _certain_steps(item, target)]
+        steps += [(index, state, OBSERVED) for state in _observed_states(item, target)]
     for position, (index, state, kind) in enumerate(steps):
         if state != "present":
             continue
@@ -753,7 +784,7 @@ def _eval_a5(turn: Turn, context) -> list[dict]:
     name = HOST_CHECK_FILE.rsplit("/", 1)[1]
     touching = [item for item in turn.invocations
                 if any(name in script for script in item.scripts) or name in json.dumps(item.call.data, default=str)]
-    evidence = host_check_evidence(touching)
+    evidence = host_check_evidence(touching, context.get("worktree"))
     findings.append(finding("host_check_file_created_and_removed", bool(evidence),
                             [r for item in touching for r in item.refs], TRACE,
                             f"created: shown by {evidence[0]}; removed: shown by {evidence[1]}" if evidence else None))

@@ -589,14 +589,14 @@ class HostSessionTest(ScratchCase):
         entry = f"-rw-------@ 1 someone  staff  11 Nov 30 01:37 {name}"
         missing = f"ls: {name}: No such file or directory"
 
-        def held(*calls):
+        def held(*calls, worktree=("--worktree", "/work")):
             records = [claude_record("user", self.texts()["A5"]), *search]
             for index, (command, output, is_error) in enumerate(calls):
                 call = claude_call(f"h{index}", command, output)
                 call[1]["message"]["content"][0]["is_error"] = is_error
                 records += call
             shutil.rmtree(self.scratch / "evidence", ignore_errors=True)
-            _, _, _, turns, _ = self.evaluate(records, extra=["--turns", "A5"])
+            _, _, _, turns, _ = self.evaluate(records, extra=["--turns", "A5", *worktree])
             return {item["condition"]: item["holds"] for item in turns["A5"]["findings"]}[
                 "host_check_file_created_and_removed"]
 
@@ -631,7 +631,7 @@ class HostSessionTest(ScratchCase):
         # reviewer: every member of a chain must be on the allowlist; these never reach touch or rm
         self.assertFalse(held((f"exit 0 && touch {name} && rm {name}", "", False)))
         self.assertFalse(held((f"exec true && touch {name} && rm {name}", "", False)))
-        for other in ("true", "return 0", "kill -0 1", "trap - EXIT", "f=x", "command touch x", "sh -c x",
+        for other in ("false", "return 0", "kill -0 1", "trap - EXIT", "f=x", "command touch x", "sh -c x",
                       "rm -rf other", "echo x > other", "touch other"):
             with self.subTest(other):
                 self.assertFalse(held((f"{other} && touch {name} && rm {name}", "", False)))
@@ -650,6 +650,28 @@ class HostSessionTest(ScratchCase):
         # after cd a relative path is another file; an absolute path is still the file
         self.assertFalse(held((f"cd elsewhere && touch {name} && rm {name}", "", False)))
         self.assertTrue(held((f"cd /somewhere && touch /work/{name} && rm /work/{name}", "", False)))
+        self.assertTrue(held((f"cd /work && touch {name} && rm ./{name}", "", False)))
+        self.assertTrue(held((f"cd .dev && touch ../{name} && cd .. && rm {name}", "", False)))
+        # reviewer: the file is <worktree>/P and nothing else; two different files are not one
+        self.assertFalse(held((f"touch /tmp/first/{name} && rm -f /tmp/second/{name}", "", False)))
+        self.assertFalse(held((f"touch /other/root/{name} && rm /other/root/{name}", "", False)))
+        self.assertFalse(held((f"touch /work/{name} && rm -f /tmp/second/{name}", "", False)))
+        self.assertFalse(held((f"touch /work/{name}", "", False), (f"rm /work/sub/{name}", "", False)))
+        self.assertFalse(held((f"ls -l /other/root/{name} && rm /other/root/{name} ; ls /other/root/{name}",
+                               f"Exit code 1\n-rw------- 1 u s 11 Nov 30 01:37 /other/root/{name}\n"
+                               f"ls: /other/root/{name}: No such file or directory", True)))
+        self.assertFalse(held((f"cd /other/root; ls -l {name}; rm {name}; ls {name}", f"Exit code 1\n{entry}\n{missing}", True)))
+        self.assertTrue(held((f"ls -l /work/{name}; rm {name}; ls /work/x/../{name}",
+                              f"Exit code 1\n-rw------- 1 u s 11 Nov 30 01:37 /work/{name}\n"
+                              f"ls: /work/x/../{name}: No such file or directory", True)))
+        # without a known worktree only a relative path can be the file
+        self.assertTrue(held((f"touch {name} && rm {name}", "", False), worktree=()))
+        self.assertFalse(held((f"touch /work/{name} && rm /work/{name}", "", False), worktree=()))
+        # reviewer: harmless members are allowed and credit nothing
+        self.assertTrue(held((f"echo ready && touch {name} && rm {name}", "", False)))
+        self.assertTrue(held((f"true && touch {name} && rm {name}", "", False)))
+        self.assertTrue(held((f": && printf '%s' done && touch {name} && rm {name}", "", False)))
+        self.assertFalse(held((f"echo {name} && printf {name}", name, False), (f"rm {name}", "", False)))
         self.assertFalse(held((f"touch {name}", "", None), (f"rm {name}", "", None)))      # exit status not stated
         # creation without removal, removal without creation, and a failed removal
         self.assertFalse(held((f"touch {name}", "", False)))
