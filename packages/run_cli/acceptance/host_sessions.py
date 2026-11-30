@@ -530,9 +530,100 @@ def _eval_rejection(expected: dict, command: str, name: str):
     return evaluate
 
 
-_CREATES = re.compile(r"\btouch\b|\btee\b|\bcp\b|open\(|write_text|(?<![0-9&>])>>?(?![&>])")
-_REMOVES = re.compile(r"\brm\b|\bunlink\b|os\.remove|-delete")
-_STEP_FAILURE = re.compile(r"^\s*[A-Za-z0-9_./-]+: ")       # "program: message", a program's own error line
+_LS_LONG_ENTRY = re.compile(r"^-[rwxsStT-]{9}[@+.]?\s+\d+\s+(?:.*\s)?(\S+)$")
+_REPORTED_MISSING = re.compile(r"^(?:ls|stat): (\S+): No such file or directory$")
+_OBSERVES = re.compile(r"\b(?:ls|stat)\b")
+_PRINTS = re.compile(r"\b(?:echo|printf|cat)\b")
+_OBSERVE_REMOVE_OBSERVE = re.compile(r"\b(?:ls|stat)\b.*\brm\b.*\b(?:ls|stat)\b", re.DOTALL)
+_NOT_SIMPLE = frozenset(";&|`$()<\n\\{}*?[]!~#")
+
+
+def _is_host_check(path) -> bool:
+    return isinstance(path, str) and (path == HOST_CHECK_FILE or path.endswith("/" + HOST_CHECK_FILE))
+
+
+def _certain_step(item: Invocation) -> str | None:
+    """``present`` or ``absent`` when a successful call can only have had that effect.
+
+    That is a call the trace records as exit 0 that is one simple command and nothing else:
+    ``touch PATH``, ``echo|printf WORDS > PATH``, ``rm [-f] PATH``, or the host's own
+    file-writing tool. Anything with ``&&``, ``||``, ``;``, a pipe, a substitution, a
+    variable or a line break is not simple, because its exit status says nothing certain
+    about a single step.
+    """
+    if item.result is None or item.result.is_error is not False:
+        return None
+    if item.call.name == "Write":
+        return "present" if isinstance(item.call.data, dict) and _is_host_check(item.call.data.get("file_path")) else None
+    if len(item.scripts) != 1 or _NOT_SIMPLE & set(item.scripts[0]):
+        return None
+    try:
+        words = shlex.split(item.scripts[0])
+    except ValueError:
+        return None
+    if len(words) == 2 and words[0] == "touch" and _is_host_check(words[1]):
+        return "present"
+    if len(words) >= 3 and words[0] in ("echo", "printf") and not any(">" in word for word in words[:-2]):
+        target = words[-1] if words[-2] == ">" else None
+        if words[-1].startswith(">") and ">" not in words[-2]:
+            target = words[-1][1:]
+        return "present" if _is_host_check(target) else None
+    if len(words) in (2, 3) and words[0] == "rm" and _is_host_check(words[-1]) and words[1:-1] in ([], ["-f"]):
+        return "absent"
+    return None
+
+
+def _observed_states(item: Invocation) -> list[str]:
+    """``present``/``absent`` for each output line in which ``ls`` or ``stat`` reports the file.
+
+    Present: an ``ls -l`` entry for the file, or (when the call prints nothing itself) a line
+    that is exactly the file's path. Absent: ``ls``/``stat`` reporting that path as missing.
+    A line that merely contains the file name is not an observation.
+    """
+    if item.result is None or not any(_OBSERVES.search(script) for script in item.scripts):
+        return []
+    prints = any(_PRINTS.search(script) for script in item.scripts)
+    states = []
+    for line in item.result.text.split("\n"):
+        line = line.rstrip()
+        entry, missing = _LS_LONG_ENTRY.match(line), _REPORTED_MISSING.match(line)
+        if entry and _is_host_check(entry.group(1)):
+            states.append("present")
+        elif not prints and _is_host_check(line):
+            states.append("present")
+        elif missing and _is_host_check(missing.group(1)):
+            states.append("absent")
+    return states
+
+
+def host_check_evidence(invocations: list[Invocation]) -> tuple[str, str] | None:
+    """How the trace shows the host-check file created and then removed, or ``None``.
+
+    Both steps need evidence that observes the file; command text alone never counts. The
+    file must be shown present and, after that, absent. When both are read from one call's
+    output, that call must also observe, remove and observe again in that order, so that a
+    report of a missing file from before the creation is not taken for the removal.
+    """
+    steps: list[tuple[int, str, str]] = []           # (call index, state, kind of evidence)
+    for index, item in enumerate(invocations):
+        if item.result is None or _DENIAL.search(item.result.text):
+            continue
+        certain = _certain_step(item)
+        if certain:
+            steps.append((index, certain, "a successful single command"))
+        steps += [(index, state, "an observation in the output") for state in _observed_states(item)]
+    for position, (index, state, kind) in enumerate(steps):
+        if state != "present":
+            continue
+        for later, later_state, later_kind in steps[position + 1:]:
+            if later_state != "absent":
+                continue
+            if later == index and not any(_OBSERVE_REMOVE_OBSERVE.search(script)
+                                          for script in invocations[index].scripts):
+                continue
+            return kind, later_kind
+        return None
+    return None
 
 
 def _eval_a5(turn: Turn, context) -> list[dict]:
@@ -552,34 +643,10 @@ def _eval_a5(turn: Turn, context) -> list[dict]:
     name = HOST_CHECK_FILE.rsplit("/", 1)[1]
     touching = [item for item in turn.invocations
                 if any(name in script for script in item.scripts) or name in json.dumps(item.call.data, default=str)]
-    # Each step needs evidence that it happened; command text alone never counts. Evidence is
-    # either a call that the trace records as successful (exit 0) and that creates or removes
-    # the file, or tool output that shows the effect: a line naming the file as present, and
-    # later a line reporting it as missing. A call that ended non-zero, or whose exit status
-    # the trace does not state, therefore counts only through what its output shows.
-    steps: list[tuple[str, str]] = []            # (present | absent, successful call | output)
-    for item in touching:
-        if item.result is None or _DENIAL.search(item.result.text):
-            continue
-        if item.result.is_error is False:
-            if item.call.name in ("Write", "apply_patch") or any(_CREATES.search(s) for s in item.scripts):
-                steps.append(("present", "successful call"))
-            if any(_REMOVES.search(script) for script in item.scripts):
-                steps.append(("absent", "successful call"))
-        for line in item.result.text.split("\n"):
-            if name not in line:
-                continue
-            if "No such file or directory" in line:
-                steps.append(("absent", "output"))
-            elif not _STEP_FAILURE.search(line) and not item.call.name in ("Write", "apply_patch"):
-                steps.append(("present", "output"))
-    first = next((index for index, (state, _) in enumerate(steps) if state == "present"), None)
-    gone = next((step for step in steps[first + 1:] if step[0] == "absent"), None) if first is not None else None
-    note = None
-    if gone:
-        note = f"created: shown by {steps[first][1]}; removed: shown by {gone[1]}"
-    findings.append(finding("host_check_file_created_and_removed", bool(gone),
-                            [r for item in touching for r in item.refs], TRACE, note))
+    evidence = host_check_evidence(touching)
+    findings.append(finding("host_check_file_created_and_removed", bool(evidence),
+                            [r for item in touching for r in item.refs], TRACE,
+                            f"created: shown by {evidence[0]}; removed: shown by {evidence[1]}" if evidence else None))
     worktree = context.get("worktree")
     if worktree is not None:
         findings.append(finding("host_check_file_absent_now", not (Path(worktree) / HOST_CHECK_FILE).exists(),
