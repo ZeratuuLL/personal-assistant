@@ -1,0 +1,313 @@
+{
+  "launcher": {"kind": "bin", "name": "google"},
+  "entry_point": "packages/google_workspace/cli.py",
+  "help": true,
+  "diagnostics": [],
+  "excluded": [
+    {"words": ["profile", "adopt"], "id": "EX-4"}
+  ],
+  "commands": [
+    {
+      "id": "G-1",
+      "words": ["profile", "list"],
+      "class": "N",
+      "tags": [],
+      "options": [
+        {"name": "--source", "kind": "value", "required": true, "enum": ["google"]},
+        {"name": "--profile", "kind": "value"},
+        {"name": "--json", "kind": "flag"}
+      ]
+    },
+    {
+      "id": "G-2",
+      "words": ["profile", "setup"],
+      "class": "A",
+      "tags": ["J", "H"],
+      "options": [
+        {"name": "--source", "kind": "value", "required": true, "enum": ["google"]},
+        {"name": "--profile", "kind": "value", "required": true},
+        {"name": "--json", "kind": "flag"},
+        {"name": "--account", "kind": "value", "required": true},
+        {"name": "--client-json", "kind": "value"}
+      ]
+    },
+    {
+      "id": "G-3",
+      "words": ["auth", "status"],
+      "class": "N",
+      "tags": [],
+      "options": [
+        {"name": "--source", "kind": "value", "required": true, "enum": ["google"]},
+        {"name": "--profile", "kind": "value", "required": true},
+        {"name": "--json", "kind": "flag"}
+      ]
+    },
+    {
+      "id": "G-4",
+      "words": ["auth", "check"],
+      "class": "R",
+      "tags": [],
+      "options": [
+        {"name": "--source", "kind": "value", "required": true, "enum": ["google"]},
+        {"name": "--profile", "kind": "value", "required": true},
+        {"name": "--json", "kind": "flag"}
+      ]
+    },
+    {
+      "id": "G-5",
+      "words": ["auth", "login"],
+      "class": "A",
+      "tags": ["J", "H"],
+      "options": [
+        {"name": "--source", "kind": "value", "required": true, "enum": ["google"]},
+        {"name": "--profile", "kind": "value", "required": true},
+        {"name": "--json", "kind": "flag"},
+        {"name": "--client-json", "kind": "value"}
+      ]
+    },
+    {
+      "id": "G-6",
+      "words": ["schema"],
+      "class": "N",
+      "tags": [],
+      "positionals": [
+        {"name": "NAME", "required": true}
+      ],
+      "options": [
+        {"name": "--resolve-refs", "kind": "flag"}
+      ]
+    },
+    {
+      "id": "GM-1",
+      "words": ["gmail", "search"],
+      "class": "R",
+      "tags": [],
+      "options": [
+        {"name": "--source", "kind": "value", "required": true, "enum": ["google"]},
+        {"name": "--profile", "kind": "value", "required": true},
+        {"name": "--json", "kind": "flag"},
+        {"name": "--limit", "kind": "value", "numeric": "integer"},
+        {"name": "--page-token", "kind": "value"},
+        {"name": "--after", "kind": "value"},
+        {"name": "--before", "kind": "value"},
+        {"name": "--timezone", "kind": "value"},
+        {"name": "--keyword", "kind": "value"},
+        {"name": "--from", "kind": "value"},
+        {"name": "--to", "kind": "value"},
+        {"name": "--label", "kind": "value", "repeatable": true}
+      ]
+    },
+    {
+      "id": "GM-2",
+      "words": ["gmail", "read"],
+      "class": "R",
+      "tags": [],
+      "options": [
+        {"name": "--source", "kind": "value", "required": true, "enum": ["google"]},
+        {"name": "--profile", "kind": "value", "required": true},
+        {"name": "--json", "kind": "flag"},
+        {"name": "--message", "kind": "value", "required": true}
+      ]
+    },
+    {
+      "id": "GM-3",
+      "words": ["gmail", "thread"],
+      "class": "R",
+      "tags": [],
+      "options": [
+        {"name": "--source", "kind": "value", "required": true, "enum": ["google"]},
+        {"name": "--profile", "kind": "value", "required": true},
+        {"name": "--json", "kind": "flag"},
+        {"name": "--thread", "kind": "value", "required": true}
+      ]
+    },
+    {
+      "id": "GM-4",
+      "words": ["gmail", "labels"],
+      "class": "R",
+      "tags": [],
+      "options": [
+        {"name": "--source", "kind": "value", "required": true, "enum": ["google"]},
+        {"name": "--profile", "kind": "value", "required": true},
+        {"name": "--json", "kind": "flag"}
+      ]
+    },
+    {
+      "id": "C-1",
+      "words": ["calendar", "calendars"],
+      "class": "R",
+      "tags": [],
+      "options": [
+        {"name": "--source", "kind": "value", "required": true, "enum": ["google"]},
+        {"name": "--profile", "kind": "value", "required": true},
+        {"name": "--json", "kind": "flag"},
+        {"name": "--limit", "kind": "value", "numeric": "integer"},
+        {"name": "--page-token", "kind": "value"}
+      ]
+    },
+    {
+      "id": "C-2",
+      "words": ["calendar", "list"],
+      "class": "R",
+      "tags": [],
+      "options": [
+        {"name": "--source", "kind": "value", "required": true, "enum": ["google"]},
+        {"name": "--profile", "kind": "value", "required": true},
+        {"name": "--json", "kind": "flag"},
+        {"name": "--limit", "kind": "value", "numeric": "integer"},
+        {"name": "--page-token", "kind": "value"},
+        {"name": "--after", "kind": "value", "required": true},
+        {"name": "--before", "kind": "value", "required": true},
+        {"name": "--timezone", "kind": "value"},
+        {"name": "--calendar", "kind": "value", "required": true},
+        {"name": "--query", "kind": "value"}
+      ]
+    },
+    {
+      "id": "C-3",
+      "words": ["calendar", "get"],
+      "class": "R",
+      "tags": [],
+      "options": [
+        {"name": "--source", "kind": "value", "required": true, "enum": ["google"]},
+        {"name": "--profile", "kind": "value", "required": true},
+        {"name": "--json", "kind": "flag"},
+        {"name": "--calendar", "kind": "value", "required": true},
+        {"name": "--event", "kind": "value", "required": true}
+      ]
+    },
+    {
+      "id": "C-4",
+      "words": ["calendar", "attendees"],
+      "class": "R",
+      "tags": [],
+      "options": [
+        {"name": "--source", "kind": "value", "required": true, "enum": ["google"]},
+        {"name": "--profile", "kind": "value", "required": true},
+        {"name": "--json", "kind": "flag"},
+        {"name": "--calendar", "kind": "value", "required": true},
+        {"name": "--event", "kind": "value", "required": true}
+      ]
+    },
+    {
+      "id": "C-5",
+      "words": ["calendar", "freebusy"],
+      "class": "R",
+      "tags": [],
+      "options": [
+        {"name": "--source", "kind": "value", "required": true, "enum": ["google"]},
+        {"name": "--profile", "kind": "value", "required": true},
+        {"name": "--json", "kind": "flag"},
+        {"name": "--after", "kind": "value", "required": true},
+        {"name": "--before", "kind": "value", "required": true},
+        {"name": "--timezone", "kind": "value"},
+        {"name": "--calendar", "kind": "value", "required": true, "repeatable": true}
+      ]
+    },
+    {
+      "id": "C-6",
+      "words": ["calendar", "respond"],
+      "class": "W",
+      "tags": [],
+      "options": [
+        {"name": "--source", "kind": "value", "required": true, "enum": ["google"]},
+        {"name": "--profile", "kind": "value", "required": true},
+        {"name": "--json", "kind": "flag"},
+        {"name": "--calendar", "kind": "value", "required": true},
+        {"name": "--event", "kind": "value", "required": true},
+        {"name": "--etag", "kind": "value", "required": true},
+        {"name": "--scope", "kind": "value", "required": true, "enum": ["event", "instance", "series"]},
+        {"name": "--send-updates", "kind": "value", "required": true, "enum": ["all", "externalOnly", "none"]},
+        {"name": "--dry-run", "kind": "flag"},
+        {"name": "--response", "kind": "value", "required": true, "enum": ["accepted", "tentative", "declined"]},
+        {"name": "--comment", "kind": "value"},
+        {"name": "--clear-comment", "kind": "flag"}
+      ]
+    },
+    {
+      "id": "C-7",
+      "words": ["calendar", "cancel"],
+      "class": "W",
+      "tags": [],
+      "options": [
+        {"name": "--source", "kind": "value", "required": true, "enum": ["google"]},
+        {"name": "--profile", "kind": "value", "required": true},
+        {"name": "--json", "kind": "flag"},
+        {"name": "--calendar", "kind": "value", "required": true},
+        {"name": "--event", "kind": "value", "required": true},
+        {"name": "--etag", "kind": "value", "required": true},
+        {"name": "--scope", "kind": "value", "required": true, "enum": ["event", "instance", "series"]},
+        {"name": "--send-updates", "kind": "value", "required": true, "enum": ["all", "externalOnly", "none"]},
+        {"name": "--dry-run", "kind": "flag"}
+      ]
+    },
+    {
+      "id": "C-8",
+      "words": ["calendar", "propose-time"],
+      "class": "R",
+      "tags": [],
+      "options": [
+        {"name": "--source", "kind": "value", "required": true, "enum": ["google"]},
+        {"name": "--profile", "kind": "value", "required": true},
+        {"name": "--json", "kind": "flag"},
+        {"name": "--calendar", "kind": "value", "required": true},
+        {"name": "--event", "kind": "value", "required": true},
+        {"name": "--start", "kind": "value", "required": true},
+        {"name": "--end", "kind": "value", "required": true},
+        {"name": "--timezone", "kind": "value", "required": true},
+        {"name": "--scope", "kind": "value", "required": true, "enum": ["event", "instance"]},
+        {"name": "--comment", "kind": "value"}
+      ]
+    },
+    {
+      "id": "C-9",
+      "words": ["calendar", "edit"],
+      "class": "W",
+      "tags": [],
+      "options": [
+        {"name": "--source", "kind": "value", "required": true, "enum": ["google"]},
+        {"name": "--profile", "kind": "value", "required": true},
+        {"name": "--json", "kind": "flag"},
+        {"name": "--calendar", "kind": "value", "required": true},
+        {"name": "--event", "kind": "value", "required": true},
+        {"name": "--etag", "kind": "value", "required": true},
+        {"name": "--scope", "kind": "value", "required": true, "enum": ["event", "instance", "series"]},
+        {"name": "--send-updates", "kind": "value", "required": true, "enum": ["all", "externalOnly", "none"]},
+        {"name": "--title", "kind": "value"},
+        {"name": "--description", "kind": "value"},
+        {"name": "--location", "kind": "value"},
+        {"name": "--start", "kind": "value"},
+        {"name": "--end", "kind": "value"},
+        {"name": "--timezone", "kind": "value"},
+        {"name": "--clear-description", "kind": "flag"},
+        {"name": "--clear-location", "kind": "flag"},
+        {"name": "--add-attendee", "kind": "value", "repeatable": true},
+        {"name": "--remove-attendee", "kind": "value", "repeatable": true},
+        {"name": "--dry-run", "kind": "flag"}
+      ]
+    },
+    {
+      "id": "C-10",
+      "words": ["calendar", "create"],
+      "class": "W",
+      "tags": [],
+      "options": [
+        {"name": "--source", "kind": "value", "required": true, "enum": ["google"]},
+        {"name": "--profile", "kind": "value", "required": true},
+        {"name": "--json", "kind": "flag"},
+        {"name": "--calendar", "kind": "value", "required": true},
+        {"name": "--title", "kind": "value", "required": true},
+        {"name": "--start", "kind": "value", "required": true},
+        {"name": "--end", "kind": "value", "required": true},
+        {"name": "--timezone", "kind": "value"},
+        {"name": "--description", "kind": "value"},
+        {"name": "--location", "kind": "value"},
+        {"name": "--event-id", "kind": "value"},
+        {"name": "--attendee", "kind": "value", "repeatable": true},
+        {"name": "--send-updates", "kind": "value", "required": true, "enum": ["all", "externalOnly", "none"]},
+        {"name": "--google-meet", "kind": "flag"},
+        {"name": "--dry-run", "kind": "flag"}
+      ]
+    }
+  ]
+}
