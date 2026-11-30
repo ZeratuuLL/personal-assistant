@@ -48,6 +48,10 @@ network failure, or inaccessible content. Use `./bin/slack login` when renewed
 consent is needed; do not loop through login for unrelated failures. Resolve an
 ambiguous workspace before content operations; never substitute another identity.
 
+`LOGIN_TIMEOUT`: tell the user human login is still needed and this attempt timed
+out after 10 minutes. Do not call this tool again automatically. Call it again only
+once the user says they are available to sign in.
+
 ## Search and read
 
 Inspect the connected tools' schemas rather than assume specific tool names.

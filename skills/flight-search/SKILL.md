@@ -248,9 +248,14 @@ A log marked running is its last checkpoint; use job status for current liveness
 
 Delta/United final human fallback keeps the original request pending. Relay its
 actual readiness message and follow that job while the human finishes login or
-verification; close the tab to cancel (15-minute limit). The tool verifies the
+verification; close the tab to cancel. The tool verifies the
 selected profile before resuming, allowing the human to correct a wrong account.
 Never request codes in chat, assemble an agent login loop, or start another attempt.
+
+All airline human login and verification steps have a 10-minute window from their
+first prompt. `LOGIN_TIMEOUT`: tell the user human login is still needed and this
+attempt timed out after 10 minutes. Do not call this tool again automatically.
+Call it again only once the user says they are available to sign in.
 A locked Keychain or initial recognized verification uses a fresh manual page for
 an already-bound alias; a closed challenge cannot be resumed. Missing enrollment,
 invalid bindings, permission/connection failures and unknown pages remain actionable

@@ -353,7 +353,10 @@ only forgets metadata (an unproven old tab may remain beside the new anchor, and
 nothing cleans it up); confirmed closure is the only path that marks a tab closed.
 Records without document evidence, including those stranded by the earlier rule,
 are abandoned, never recovered. Price pages cannot be presented through
-the sign-in path; its persisted 15-minute maximum is never renewed by reconnect.
+the sign-in path; its persisted 10-minute maximum is never renewed by reconnect.
+Rebuild and reload the installed flight extension through the existing setup flow
+for account-flow changes to take effect; installed code keeps its previous
+behavior until activation.
 
 Run these synthetic lifecycle and property-cleanup tests from the root:
 

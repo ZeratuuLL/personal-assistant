@@ -64,6 +64,10 @@ fresh consent. Tokens are refreshed when supported; provider expiry or revocatio
 can still require consent. A shared device lock prevents concurrent token refreshes;
 retry a busy connection after the other operation finishes.
 
+Human consent has a 10-minute window from the first prompt. For `LOGIN_TIMEOUT`,
+follow the [Slack skill](../SKILL.md#connection-and-tools); do not start another
+attempt automatically.
+
 ## Calling from any harness
 
 The shared skill uses `run_cli`. Supply the discovered tool's arguments as a JSON

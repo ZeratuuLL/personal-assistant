@@ -70,7 +70,8 @@ For an unrelated old clone or deliberate maintenance:
 The first command reuses existing Slack consent and keeps verified original files
 in a private external archive. A shared device lock prevents simultaneous token
 refreshes. Busy calls return immediately, including while another operation waits
-for consent (up to five minutes); let that operation finish before retrying.
+for consent (up to 10 minutes); let that operation finish before retrying. A
+`LOGIN_TIMEOUT` follows the [Slack recovery workflow](../skills/slack/SKILL.md#connection-and-tools).
 Different saved connections cause an explicit conflict, including two
 different tokens for the same app. Preserve both and resolve the intended account;
 never choose by timestamp or reset authentication to get past the error.

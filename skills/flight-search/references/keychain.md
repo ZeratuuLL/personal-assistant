@@ -51,7 +51,9 @@ Only the verified provider identity can establish or match the selected alias.
 
 Delta/United recognized verification, login errors and stalled login forms may
 show the same owned page for human completion, then verify the account and resume.
-Closing the tab cancels; the human step allows 15 minutes. Relay the actual readiness
+Closing the tab cancels; the human step allows 10 minutes from its first prompt.
+For `LOGIN_TIMEOUT`, follow the [flight skill](../SKILL.md#profiles-and-session-checks).
+Relay the actual readiness
 message and follow the existing job. Do not start another login or ask for a code
 in chat. Before-password fallback requires a previously verified account binding.
 `auth login --source SOURCE --profile NAME --interactive` uses manual login;

@@ -52,9 +52,10 @@ For new Desktop client configuration:
 Explicit setup/login prints the consent URL and expiry and opens external Google
 Chrome on macOS when available, otherwise the default browser. The user chooses
 the bound account and approves consent. No extension or embedded browser is
-required. The localhost callback has a 20-minute consent window; after callback,
+required. The localhost callback has a 10-minute consent window; after callback,
 verification has its own bounded allowance. The browser's callback message means
 verification is pending, not that credentials have already been saved.
+For `LOGIN_TIMEOUT`, follow the [Gmail setup and failures workflow](../skills/gmail-reading/SKILL.md#setup-and-failures).
 
 Requested grants are Gmail readonly, Calendar readonly and Calendar events.
 The tool verifies actual grants (or supported broader equivalents) and the primary

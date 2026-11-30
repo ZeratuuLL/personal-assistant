@@ -100,8 +100,13 @@ For an unbound profile, `LOGIN_REQUIRED` supplies the one-time setup command. Re
 [setup and recovery](../../docs/notion.md) only when needed. Resolve the intended
 account/workspace, then run initial login; the human completes consent. An existing
 workspace connection's expired or missing credentials trigger consent inside the ordinary
-call, before content dispatch. If consent times out, repeat the original command
-when the user is ready. Never ask for tokens in chat. Wrong identity, busy state,
+call, before content dispatch.
+
+`LOGIN_TIMEOUT`: tell the user human login is still needed and this attempt timed
+out after 10 minutes. Do not call this tool again automatically. Call it again only
+once the user says they are available to sign in.
+
+Never ask for tokens in chat. Wrong identity, busy state,
 plan limits and network failures are different failures; don't substitute another
 profile/workspace or repeatedly reauthorize for an unrelated error. Building or checking
 this integration does not authorize test comments or edits to unrelated pages.

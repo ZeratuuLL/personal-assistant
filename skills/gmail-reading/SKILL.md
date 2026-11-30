@@ -60,7 +60,12 @@ Use the exact profile-specific instruction in the error. `LOGIN_REQUIRED` or
 `REAUTHORIZATION_REQUIRED` needs
 one explicit `./bin/google auth login --source google --profile NAME`; the user
 completes consent in external Chrome or the default browser. The printed URL is
-available for 20 minutes. Repeat the original read after successful login.
+available for 10 minutes. Repeat the original read after successful login.
+
+`LOGIN_TIMEOUT`: tell the user human login is still needed and this attempt timed
+out after 10 minutes. Do not call this tool again automatically. Call it again only
+once the user says they are available to sign in.
+
 A missing Google profile needs the expected primary Google email:
 
 ```text

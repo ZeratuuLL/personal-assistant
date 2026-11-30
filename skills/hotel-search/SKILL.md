@@ -197,6 +197,10 @@ a command reports that the user needs to sign in in the Chrome tab it opened, te
 the user and wait: keep the same job running and follow its status. It continues
 once the sign-in is done. Never ask for passwords in chat or pass them as arguments.
 
+- `LOGIN_TIMEOUT`: tell the user human login is still needed and this attempt timed
+  out after 10 minutes. Do not call this tool again automatically. Call it again
+  only once the user says they are available to sign in. Each provider's window
+  starts at its first human-login prompt and is not renewed by polling.
 - `LOGIN_UNCONFIRMED`, `VERIFICATION_REQUIRED`, `SIGNED_OUT`, `LOGIN_CANCELLED`:
   that provider's part has no result. Tell the user; repeating the command is their
   choice, never reissue it automatically.

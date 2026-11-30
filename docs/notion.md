@@ -31,8 +31,8 @@ workspace and authorize Personal Assistant Notion. The email and workspace ID
 must match the provider's verified self response. A workspace ID is the workspace's
 UUID, **not a page ID**; an existing trusted Notion connection's self response can
 provide it. Ask for the missing identity if it isn't established; don't guess.
-Consent links expire after five minutes. If opening a browser fails, open the
-printed sign-in link while the command is running. Never paste tokens into chat.
+Consent waits last 10 minutes from the first prompt. If opening a browser fails,
+open the printed sign-in link while the command is running. Never paste tokens into chat.
 
 The profile identifies an account. To add another workspace for the same account:
 
@@ -72,7 +72,8 @@ which identity to verify. `--no-login` on `tools`, `call` or `auth check` disabl
 interactive recovery when running unattended; it returns `LOGIN_REQUIRED` instead.
 Local profile list/status and workspace list never open a browser, contact Notion or read Keychain,
 and does not prove live access. Ordinary permission/network/rate-limit failures do
-not trigger a fresh login. If consent times out, repeat the same command when ready.
+not trigger a fresh login. For `LOGIN_TIMEOUT`, follow the
+[Notion connection workflow](../skills/notion/SKILL.md#connection-problems).
 
 ## Use the tools
 
@@ -118,9 +119,9 @@ check, preserving credentials and any refreshed token. Local listing alone does
 not perform migration and reports its name/UUID as unknown until verified. Adding
 a workspace to legacy metadata internally verifies/upgrades the existing connection
 first. An expired legacy connection may need its own consent before the new workspace
-consent, both under the same overall deadline. If enrollment then fails, the valid
-upgrade and existing connection remain. If that deadline expires during the second
-consent, repeat the same login command; the completed upgrade is reused.
+consent. Both share the command's non-renewing human-login window. If enrollment
+then fails, the valid upgrade and existing connection remain. A completed upgrade
+is reused when the user is available to repeat a timed-out login command.
 Older v1-only clients reject upgraded state;
 do not manually downgrade or delete it.
 
@@ -141,6 +142,9 @@ if authentication fails during that operation or cleanup.
 
 The SDK may buffer a response before the client checks its 8 MiB result limit;
 this limit is a post-parse limit, not a streaming memory guarantee. Requests have
-a 420-second overall deadline (120 seconds with `--no-login`), a five-minute consent
-window, and bounded discovery/arguments. Provider async work may continue
-after the command ends; consult its returned task ID/status without resubmitting.
+bounded discovery and arguments. The command deadline is 420 seconds (120 with
+`--no-login`); the first consent prompt adds one 600-second allowance. All consent
+prompts in that command share the 10-minute window from the first prompt. The
+consent connection's read timeout allows that window in full. Provider async work
+may continue after the command ends; consult its returned task ID/status without
+resubmitting.
