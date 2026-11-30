@@ -285,7 +285,7 @@ export async function performAccount(request:AccountRequest,api:TabsApi,signal:A
       return readAccountIdentity(owned,request.source);
      },
      wait:()=>pause(1000,signal),
-    },signal,15*60*1000,expected??undefined,request.action==='recover'?request.secondaryExpected:undefined);
+    },signal,humanLoginWindowMs,expected??undefined,request.action==='recover'?request.secondaryExpected:undefined);
    }:undefined,
    wait:async()=>{await pause(400,signal);await owned.ready(10000);},
   };
@@ -305,7 +305,10 @@ export async function performAccount(request:AccountRequest,api:TabsApi,signal:A
  return routed?{...result,...recoveryMetadata(progress,cleanup)}:result;
 }
 
-export async function waitForHumanVerification(driver:{ready():Promise<boolean>;inspect():Promise<PageState>;identity:AccountDriver['identity'];wait():Promise<void>},signal:AbortSignal,timeout=15*60*1000,expected?:AccountProof,secondaryExpected?:AccountProof):Promise<{state:'authenticated';identity:string}> {
+// One human login or verification step: 10 minutes from the moment the owned
+// tab is shown to the person. Polling and page changes never extend it.
+export const humanLoginWindowMs=10*60*1000;
+export async function waitForHumanVerification(driver:{ready():Promise<boolean>;inspect():Promise<PageState>;identity:AccountDriver['identity'];wait():Promise<void>},signal:AbortSignal,timeout=humanLoginWindowMs,expected?:AccountProof,secondaryExpected?:AccountProof):Promise<{state:'authenticated';identity:string}> {
  const deadline=Date.now()+timeout;let mismatch=false;
  while(Date.now()<deadline){
   if(signal.aborted)throw new AccountTabError('cancelled');

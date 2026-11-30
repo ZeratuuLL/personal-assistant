@@ -1,8 +1,9 @@
-import test from 'node:test';
+import test,{type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import {AccountTab,AccountTabError,type TabsApi} from '../src/account-tabs.js';
-import {runAccountFlow,performAccount,initialAccountIdentity,restoreDeltaAccountEntry,diagnoseAccount,waitForHumanVerification,type AccountDriver} from '../src/account-flow.js';
-import {validAccountDiagnostic,validAccountRequest,validAccountResult} from '../src/account-protocol.js';
+import {runAccountFlow,performAccount,initialAccountIdentity,restoreDeltaAccountEntry,diagnoseAccount,waitForHumanVerification,humanLoginWindowMs,type AccountDriver} from '../src/account-flow.js';
+import {validAccountDiagnostic,validAccountRequest,validAccountResult,type AccountRequest,type PageState} from '../src/account-protocol.js';
 function fakeBrowser() {
  let removed=0,created=0,documentId='document-a';
  const targets:(string[]|undefined)[]=[];
@@ -518,3 +519,137 @@ test('late Delta account evidence wins before unavailable-entry recovery classif
  const result=await runAccountFlow({action:'check',source:'delta',profile:'fixture',expected:null},driver,new AbortController().signal);
  assert.equal(result.status,'account-unbound');
 });
+
+// A1 LW-3: the 10-minute human login window at the extension account operation.
+// Entry is performAccount with its real AccountTab, flow deadline and polling,
+// a fake tab interface and a mocked clock (setTimeout and Date). No browser,
+// provider, account or real password; each case runs in well under a second.
+const windowMs=10*60*1000,earlierWorkMs=3*60*1000;
+const windowIdentity='SYNTHETIC_ACCOUNT',windowSalt='f'.repeat(64);
+const windowProof={salt:windowSalt,identityDigest:createHash('sha256').update(windowSalt+'\0'+windowIdentity).digest('hex')};
+type WindowCase='complete'|'never'|'changes'|'closed'|'interrupted'|'network'|'wrong';
+type WindowAction='manual'|'recover';
+function windowRequest(source:'delta'|'united',action:WindowAction):Exclude<AccountRequest,{action:'diagnose'|'check'}> {
+ return action==='manual'?{action,source,profile:'synthetic',expected:windowProof}:
+  {action,source,profile:'synthetic',expected:windowProof,credential:{username:'synthetic@example.invalid',password:'SYNTHETIC_PASSWORD'},humanPolicy:'allow'};
+}
+function windowBrowser(t:{mock:{timers:{tick(ms:number):void}}},source:'delta'|'united',mode:WindowCase,controller:AbortController) {
+ const home=source==='delta'?'https://www.delta.com/':'https://www.united.com/en/us/myunited';
+ let promptAt:number|undefined,removedAt:number|undefined,listener:unknown,listenerRemoved=0,prompts=0,focus=0,scripts=0;
+ const inspections:{at:number;state:PageState}[]=[],formActions:string[]=[];
+ const elapsed=()=>promptAt===undefined?-1:Date.now()-promptAt;
+ // Case c: a verification challenge, a corrected form error, a repeated
+ // sign-in prompt, then the challenge again. Each phase is a new document.
+ const phase=()=>mode==='changes'?Math.min(3,Math.floor(Math.max(0,elapsed())/120000)):0;
+ const pageState=():PageState=>promptAt===undefined?'verification-required':mode==='wrong'&&elapsed()>=60000||mode==='complete'&&elapsed()>=windowMs-1000?'signed-in':(['verification-required','credential-rejected','identifier','verification-required'] as const)[phase()]!;
+ const identityNow=()=>{
+  const e=elapsed();
+  if(mode==='complete'&&e>=windowMs-1000)return {state:'authenticated',identity:windowIdentity};
+  if(mode==='wrong'&&e>=60000)return {state:'authenticated',identity:'SYNTHETIC_OTHER_ACCOUNT'};
+  return {state:'unavailable'};
+ };
+ const api:TabsApi={
+  permissions:{contains:async()=>true},
+  windows:{getAll:async()=>[{id:1,type:'normal'}],update:async()=>{focus++;return {};}},
+  tabs:{
+   onUpdated:{addListener:l=>{listener=l;},removeListener:l=>{if(listener===l){listener=undefined;listenerRemoved++;}}},
+   // Earlier work in the same command: 3 simulated minutes before the prompt.
+   create:async()=>{t.mock.timers.tick(earlierWorkMs);return {id:2};},
+   update:async()=>({id:2}),
+   get:async()=>{
+    if(removedAt!==undefined)throw Error('PRIVATE_TAB_GONE');
+    if(mode==='closed'&&elapsed()>=300000)throw Error('PRIVATE_TAB_CLOSED_BY_PERSON');
+    if(mode==='interrupted'&&elapsed()>=300000&&!controller.signal.aborted)controller.abort();
+    return {id:2,windowId:1,status:'complete',url:mode==='network'&&elapsed()>=300000?'chrome-error://chromewebdata/':home};
+   },
+   remove:async()=>{removedAt=Date.now();},
+  },
+  scripting:{executeScript:async<T>(o:Parameters<TabsApi['scripting']['executeScript']>[0])=>{
+   scripts++;const documentId=`synthetic-document-${phase()}`;let result:unknown;
+   const name=o.func.name;
+   if(name==='documentReadiness')result='ready';
+   else if(name==='airlineIdentity')result=o.args[1]==='install'?'installed':identityNow();
+   else if(name==='unitedAccountSummaryIdentity')result=identityNow();
+   else if(name==='deltaLoginEntryUnavailable')result=false;
+   else if(name==='accountPage'){
+    const action=o.args[1];
+    if(action==='inspect-shape')result={state:pageState(),formShape:null};
+    else if(action==='inspect'){result=pageState();if(promptAt!==undefined)inspections.push({at:elapsed(),state:result as PageState});}
+    else{formActions.push(String(action));throw Error('form action forbidden in this fixture');}
+   }else throw Error(`unexpected script ${name}`);
+   return [{documentId,result:result as T}];
+  }},
+ };
+ return {api,onPrompt:()=>{prompts++;promptAt=Date.now();},
+  state:()=>({promptAt,removedAt,inspections,formActions,listener,listenerRemoved,prompts,focus,scripts})};
+}
+// Advances the mocked clock in small steps, draining real microtasks and
+// immediates between steps, until the operation settles.
+async function settleOnMockedClock<T>(t:{mock:{timers:{tick(ms:number):void}}},operation:Promise<T>,limitMs=20*60*1000):Promise<{value:T;at:number}> {
+ let done=false,value:T|undefined,failure:unknown,at=0;
+ operation.then(v=>{done=true;value=v;at=Date.now();},e=>{done=true;failure=e;at=Date.now();});
+ const start=Date.now();
+ while(!done&&Date.now()-start<limitMs){await new Promise(r=>setImmediate(r));if(!done)t.mock.timers.tick(200);}
+ for(let i=0;i<5;i++)await new Promise(r=>setImmediate(r));
+ if(!done)throw Error('operation did not settle on the mocked clock');
+ if(failure)throw failure;
+ return {value:value as T,at};
+}
+async function runWindow(t:TestContext,source:'delta'|'united',action:WindowAction,mode:WindowCase) {
+ t.mock.timers.enable({apis:['setTimeout','Date'],now:0});
+ const controller=new AbortController(),f=windowBrowser(t,source,mode,controller),request=windowRequest(source,action);
+ const {value,at}=await settleOnMockedClock(t,performAccount(request,f.api,controller.signal,f.onPrompt));
+ const s=f.state();assert.ok(s.promptAt!==undefined,'the person was asked to act');
+ // T24: nothing runs in the owned tab after the operation has returned.
+ const scripts=s.scripts;t.mock.timers.tick(60000);for(let i=0;i<5;i++)await new Promise(r=>setImmediate(r));
+ assert.equal(f.state().scripts,scripts);
+ t.diagnostic(`simulated: prompt ${s.promptAt} ms after operation start; result ${at-s.promptAt!} ms after prompt; tab closed ${s.removedAt===undefined?'never':`${s.removedAt-s.promptAt!} ms`} after prompt`);
+ return {result:value as Record<string,unknown>,after:at-s.promptAt!,request,...s};
+}
+const windowStatus=(r:Record<string,unknown>)=>r.status;
+
+test('A1 LW-3 window constant is 10 minutes',()=>{assert.equal(humanLoginWindowMs,windowMs);});
+
+for(const source of ['delta','united'] as const)for(const action of ['manual','recover'] as const){
+ test(`A1 T21a ${source} ${action}: sign-in at 9:59 after the prompt is accepted past every surrounding limit`,async t=>{
+  const r=await runWindow(t,source,action,'complete');
+  assert.ok(r.promptAt!>=earlierWorkMs,'earlier work preceded the prompt');
+  assert.equal(windowStatus(r.result),'authenticated');
+  if(action==='recover')assert.equal(r.result.human,'completed');
+  assert.ok(r.after>=windowMs-1000&&r.after<windowMs,`accepted at ${r.after} ms after the prompt`);
+  assert.equal(r.prompts,1);assert.deepEqual(r.formActions,[]);
+ });
+ test(`A1 T21b/T24 ${source} ${action}: no sign-in ends at 10 minutes after the prompt, closes the tab, sends nothing`,async t=>{
+  const r=await runWindow(t,source,action,'never');
+  assert.equal(windowStatus(r.result),'flow-timeout');assert.equal(r.result.stage,'identity');
+  assert.ok(r.after>=windowMs&&r.after<windowMs+2000,`ended at ${r.after} ms after the prompt`);
+  assert.ok(r.inspections.some(i=>i.at>=windowMs-1000-200),'still waiting at 9:59');
+  assert.equal(r.removedAt,r.promptAt!+r.after,'owned tab closed before the result returned');
+  assert.equal(r.listener,undefined);assert.equal(r.listenerRemoved,1);
+  assert.equal(r.prompts,1);assert.equal(r.focus,1);assert.deepEqual(r.formActions,[]);
+  if(action==='recover'){assert.equal(r.result.human,'incomplete');assert.equal(r.result.cleanup,'confirmed');assert.equal(r.result.passwordSubmission,false);
+   assert.deepEqual((r.request as {credential:unknown}).credential,{username:'',password:''});}
+ });
+ test(`A1 T21c ${source} ${action}: polling and page changes never restart the window`,async t=>{
+  const r=await runWindow(t,source,action,'changes');
+  assert.equal(windowStatus(r.result),'flow-timeout');
+  assert.ok(r.after>=windowMs&&r.after<windowMs+2000,`ended at ${r.after} ms after the first prompt`);
+  const states=r.inspections.map(i=>i.state).filter((s,i,a)=>i===0||a[i-1]!==s);
+  assert.deepEqual(states,['verification-required','credential-rejected','identifier','verification-required']);
+  // The normal one-second poll continues through every change.
+  assert.ok(r.inspections.length>=550,`${r.inspections.length} polls`);
+  // United's identity read inspects again within the same poll (gap 0).
+  const gaps=r.inspections.slice(1).map((v,i)=>v.at-r.inspections[i]!.at).filter(g=>g>0);
+  assert.ok(gaps.every(g=>g>=1000&&g<=1400),'polled at the normal interval');
+  assert.equal(r.prompts,1);assert.deepEqual(r.formActions,[]);
+ });
+ for(const [mode,status] of [['closed','cancelled'],['interrupted','cancelled'],['network','network-error'],['wrong','identity-mismatch']] as const)
+  test(`A1 T23 ${source} ${action}: ${mode} keeps its own outcome`,async t=>{
+   const r=await runWindow(t,source,action,mode);
+   assert.equal(windowStatus(r.result),status);
+   if(mode==='wrong')assert.ok(r.after>=windowMs&&r.after<windowMs+2000,'wrong account is reported when the window ends');
+   else assert.ok(r.after>=300000&&r.after<302000,`ended at ${r.after} ms after the prompt`);
+   assert.ok(r.removedAt!==undefined,'owned tab closed');assert.deepEqual(r.formActions,[]);
+   assert.doesNotMatch(JSON.stringify(r.result),/PRIVATE|SYNTHETIC_OTHER|LOGIN_TIMEOUT/);
+  });
+}
