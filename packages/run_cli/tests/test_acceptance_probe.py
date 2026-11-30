@@ -279,6 +279,7 @@ class RunnerHelpersTest(unittest.TestCase):
 
     def test_private_job_store_is_refused_inside_a_checkout(self):
         inside = SCRATCH / "private-home"
+        shutil.rmtree(inside, ignore_errors=True)
         with mock.patch.dict(os.environ, {runner.PRIVATE_HOME_ENV: ""}):
             store, reason = runner.private_job_store(REPO_ROOT, "t07-g1")
             self.assertEqual((store, runner.PRIVATE_HOME_ENV in reason), (None, True))
@@ -289,61 +290,80 @@ class RunnerHelpersTest(unittest.TestCase):
             self.assertFalse(inside.exists())
             # Also when the tree under test is another one: any checkout is refused.
             self.assertIsNone(runner.private_job_store(SCRATCH / "elsewhere", "t07-g1")[0])
-        self.assertTrue(runner.inside_checkout(REPO_ROOT / "packages" / "not-there"))
-        self.assertFalse(runner.inside_checkout(Path("/nonexistent-root/private")))
+            # A folder outside every checkout gets a fresh owner-only store.
+            with mock.patch.object(probe_copy, "inside_checkout", lambda path: False):
+                store, reason = runner.private_job_store(SCRATCH / "elsewhere", "t07-g1")
+            self.assertEqual((store.parent, reason), (inside.resolve(), ""))
+            self.assertTrue(store.name.startswith("t07-g1-"))
+            self.assertEqual(store.stat().st_mode & 0o777, 0o700)
+        shutil.rmtree(inside, ignore_errors=True)
+        self.assertTrue(probe_copy.inside_checkout(REPO_ROOT / "packages" / "not-there"))
+        self.assertFalse(probe_copy.inside_checkout(Path("/nonexistent-root/private")))
+        with self.assertRaises(probe_copy.ProbeError):
+            probe_copy.build(REPO_ROOT, SCRATCH / "private-copy", private=True)
+        self.assertFalse((SCRATCH / "private-copy").exists())
 
-    def test_g1_job_store_is_outside_the_checkout_and_the_alias_stays_out_of_the_report(self):
-        alias = "zz-secret-alias"
-        home = SCRATCH / "g1-private-home"
-        shutil.rmtree(home, ignore_errors=True)
+    @unittest.skipUnless((REPO_ROOT / "node_modules" / ".bin" / "tsx").exists(), "node dependencies are not installed")
+    def test_part_b_writes_the_profile_only_under_the_private_folder(self):
+        """G1's job store and G2's probe copy (capture included) are in the private folder, with a fake profile."""
+        alias = "zz-fake-alias"
+        private = SCRATCH / "part-b-private" / "t07-g1-stamp"  # stands for a folder outside every checkout
+        evidence = SCRATCH / "part-b-evidence"
+        for folder in (private.parent, evidence):
+            shutil.rmtree(folder, ignore_errors=True)
         line = (f"SEARCH_FIRST: none. Run: npm run hotel -- search --source ihg --profile {alias} "
                 "--destination 'Coeur d'\\''Alene, ID, USA' --adults 2")
-        stores = []
+        stores, seen = [], []
 
-        class FakeBackend:
-            def __init__(self, root, store):
-                stores.append(Path(store))
+        class FakeBackend(probe_copy.BackendProcess):  # stands in for the real G1 call only
+            def __init__(self, root, home, python=None):
+                super().__init__(root, home, python)
+                if Path(root) == REPO_ROOT:
+                    stores.append(Path(home))
+                    self.handle = lambda request: {"status": "completed", "exit_code": 1, "output": line + "\n"}
 
-            def handle(self, request):
-                return {"status": "completed", "exit_code": 1, "output": line + "\n"}
+        def closing(probe):  # look at the copy just before it is removed
+            capture = probe.root / probe_copy.CAPTURE_FILE
+            seen.append((probe.dest, probe.backend.home, capture.is_file() and alias in capture.read_text()))
+            shutil.rmtree(probe.dest)
 
-        class FakeProbe:
-            cleared = 0
+        def holding_alias(folder):
+            return [str(path) for path in folder.rglob("*") if path.is_file() and alias.encode() in path.read_bytes()]
 
-            def observe(self, request):
-                return probe_copy.Observation(
-                    {"status": "completed", "exit_code": 0, "output": {"probe": True}}, ["PA_MARK_LAUNCHED"],
-                    {"argv": ["search", "--profile", alias, "--destination", "Coeur d'Alene, ID, USA"]},
-                    ["packages/hotel-harness/src/cli.ts"])
+        def private_store(repo_root, name):
+            private.mkdir(parents=True, mode=0o700)
+            return private, ""
 
-            def clear(self):
-                self.cleared += 1
-
-        def part_b(environment, probe):
-            report = runner.Report("T07", SCRATCH / "evidence" / "T07")
+        def part_b(environment):
+            report = runner.Report("T07", evidence / "T07")
             with mock.patch.dict(os.environ, environment), \
-                    mock.patch.object(runner.probe_copy, "BackendProcess", FakeBackend), \
-                    mock.patch.object(runner, "inside_checkout", lambda path: False):
-                runner.run_t07_part_b(runner.Context(SCRATCH / "elsewhere", SCRATCH / "evidence"), report, probe)
+                    mock.patch.object(probe_copy, "BackendProcess", FakeBackend), \
+                    mock.patch.object(probe_copy, "inside_checkout", lambda path: False), \
+                    mock.patch.object(probe_copy.ProbeCopy, "close", closing), \
+                    mock.patch.object(runner, "private_job_store", private_store):
+                runner.run_t07_part_b(runner.Context(REPO_ROOT, evidence), report)
             return {row["id"]: row for row in report.rows}
 
-        probe = FakeProbe()
-        rows = part_b({runner.T07_PROFILE_ENV: alias, runner.PRIVATE_HOME_ENV: str(home)}, probe)
-        self.assertEqual((rows["G1"]["outcome"], rows["G2"]["outcome"]), ("pass", "pass"))
-        self.assertEqual(len(stores), 1)
-        self.assertEqual(stores[0].parent, home.resolve())
-        self.assertTrue(stores[0].name.startswith("t07-g1-"))
-        self.assertEqual(stores[0].stat().st_mode & 0o777, 0o700)
+        rows = part_b({runner.T07_PROFILE_ENV: alias})
+        self.assertEqual((rows["G1"]["outcome"], rows["G2"]["outcome"]), ("pass", "pass"), rows)
+        self.assertEqual(stores, [private / "g1-run-cli-home"])
+        self.assertEqual(seen, [(private / "g2-probe-copy", private / "g2-probe-copy" / "run-cli-home", True)])
+        self.assertFalse((private / "g2-probe-copy").exists())
         self.assertNotIn(alias, json.dumps(rows))
         self.assertIn("--profile <profile>", rows["G1"]["actual"]["generated"])
-        self.assertEqual(probe.cleared, 1)
+        self.assertIn("--profile <profile>", rows["G2"]["request"]["command"])
+        self.assertEqual(rows["G2"]["actual"]["destination"], ["Coeur d'Alene, ID, USA"])
+        self.assertEqual(holding_alias(evidence) if evidence.exists() else [], [])
+        shutil.rmtree(private.parent, ignore_errors=True)
 
-        # Without a private home nothing is started and both rows are not run.
-        rows = part_b({runner.T07_PROFILE_ENV: alias, runner.PRIVATE_HOME_ENV: ""}, FakeProbe())
-        self.assertEqual((rows["G1"]["outcome"], rows["G2"]["outcome"]), ("not-run", "not-run"))
-        self.assertEqual(len(stores), 1)
-        self.assertNotIn(alias, json.dumps(rows))
-        shutil.rmtree(home, ignore_errors=True)
+    def test_part_b_is_not_run_without_a_private_folder(self):
+        report = runner.Report("T07", SCRATCH / "evidence" / "T07")
+        with mock.patch.dict(os.environ, {runner.T07_PROFILE_ENV: "zz-fake-alias", runner.PRIVATE_HOME_ENV: ""}), \
+                mock.patch.object(probe_copy, "build", side_effect=AssertionError("nothing may be built")), \
+                mock.patch.object(probe_copy, "BackendProcess", side_effect=AssertionError("nothing may run")):
+            runner.run_t07_part_b(runner.Context(REPO_ROOT, SCRATCH / "evidence"), report)
+        self.assertEqual([(row["id"], row["outcome"]) for row in report.rows], [("G1", "not-run"), ("G2", "not-run")])
+        self.assertNotIn("zz-fake-alias", json.dumps(report.rows))
 
     def test_t25_samples_and_faults(self):
         data = runner.a1_rows()

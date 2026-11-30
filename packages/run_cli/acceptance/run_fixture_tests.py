@@ -26,8 +26,9 @@ Where things run:
 - T07 part B needs the IHG profile the human designates. It runs only when the environment
   variable ``PA_T07_IHG_PROFILE`` holds that alias; otherwise it is reported as not run and
   only part A decides the test. The alias never enters the evidence. G1 is a real account
-  call, so its job store is a fresh folder under ``PA_ACCEPT_PRIVATE_HOME``, which must be
-  outside every checkout; without such a folder G1 and G2 are reported as not run.
+  call and G2's capture repeats its generated command, so G1's job store and G2's probe copy
+  are in a fresh folder under ``PA_ACCEPT_PRIVATE_HOME``, which must be outside every
+  checkout; without such a folder G1 and G2 are reported as not run.
 - T25 (addition A1) replaces the F-10, H-8, G-5, S-3 and N-4 entry points in its probe copy by
   stubs that print that tool's ``LOGIN_TIMEOUT`` output (``data/a1_rows.json``) and exit with
   its code, then sends job-status requests to the slow stub while it waits.
@@ -479,7 +480,7 @@ def run_t07(ctx: Context, report: Report) -> None:
                         "markers": [probe_copy.LAUNCHED_MARKER]},
                        {"result": observation.result, "markers": observation.markers, "argv": argv},
                        PROBE, not faults, "; ".join(faults))
-        run_t07_part_b(ctx, report, probe)
+        run_t07_part_b(ctx, report)
     finally:
         ctx.release(probe)
 
@@ -506,12 +507,6 @@ def g1_generated_command(result: dict) -> tuple[str | None, list[str]]:
     return line.split("Run: ", 1)[1], faults
 
 
-def inside_checkout(path: Path) -> bool:
-    """Whether ``path`` (which need not exist yet) lies in a git checkout."""
-    path = Path(path).resolve()
-    return any((folder / ".git").exists() for folder in (path, *path.parents))
-
-
 def private_job_store(repo_root: Path, name: str) -> tuple[Path | None, str]:
     """A fresh owner-only job store for a real account call, outside every checkout.
 
@@ -522,7 +517,7 @@ def private_job_store(repo_root: Path, name: str) -> tuple[Path | None, str]:
     if not configured:
         return None, f"needs a job store outside every checkout in {PRIVATE_HOME_ENV}"
     home = Path(configured).resolve()
-    if home.is_relative_to(Path(repo_root).resolve()) or inside_checkout(home):
+    if home.is_relative_to(Path(repo_root).resolve()) or probe_copy.inside_checkout(home):
         return None, f"the folder in {PRIVATE_HOME_ENV} is inside a checkout"
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
     store = home / f"{name}-{stamp}"
@@ -530,14 +525,14 @@ def private_job_store(repo_root: Path, name: str) -> tuple[Path | None, str]:
     return store, ""
 
 
-def run_t07_part_b(ctx: Context, report: Report, probe) -> None:
+def run_t07_part_b(ctx: Context, report: Report) -> None:
     profile = os.environ.get(T07_PROFILE_ENV)
     g1_expected = "Completed, exit_code 1; a SEARCH_FIRST line with the generated search command"
     g2_expected = "Completed at the hotel stub; --destination delivered as Coeur d'Alene, ID, USA"
     reason = "" if profile else f"needs the designated IHG profile in {T07_PROFILE_ENV}"
     store = None
     if profile:
-        # G1's output names the profile, so its job records must not be written into a checkout.
+        # G1's output and G2's capture name the profile, so neither may be written into a checkout.
         store, reason = private_job_store(ctx.repo_root, "t07-g1")
     if store is None:
         report.row("G1", None, g1_expected, None, OFFLINE, None, reason)
@@ -552,7 +547,7 @@ def run_t07_part_b(ctx: Context, report: Report, probe) -> None:
         return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
     command = g1_command(profile, datetime.date.today())
-    result = probe_copy.BackendProcess(ctx.repo_root, store).handle({"command": command})
+    result = probe_copy.BackendProcess(ctx.repo_root, store / "g1-run-cli-home").handle({"command": command})
     generated, faults = g1_generated_command(result)
     report.row("G1", {"command": redact(command), "command_sha256": digest(command)}, g1_expected,
                {"status": result.get("status"), "exit_code": result.get("exit_code"),
@@ -562,8 +557,12 @@ def run_t07_part_b(ctx: Context, report: Report, probe) -> None:
     if generated is None:
         report.row("G2", None, g2_expected, None, PROBE, False, "G1 generated no command")
         return
-    observation = probe.observe({"command": generated})
-    probe.clear()  # the capture holds the generated command, which names the profile
+    # G2 gets its own probe copy in the private folder: the stub's capture holds the generated command.
+    probe = probe_copy.build(ctx.repo_root, store / "g2-probe-copy", private=True)
+    try:
+        observation = probe.observe({"command": generated})
+    finally:
+        probe.close()
     argv = (observation.capture or {}).get("argv") or []
     destination = [argv[index + 1] for index, word in enumerate(argv[:-1]) if word == "--destination"]
     ok = (observation.result.get("status") == "completed"
