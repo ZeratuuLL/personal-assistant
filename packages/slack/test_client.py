@@ -1,12 +1,15 @@
 import asyncio
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import asynccontextmanager, redirect_stderr, redirect_stdout
 import io
 import json
 import os
 from pathlib import Path
+import shutil
+import socket
 import tempfile
 import time
 import unittest
+import uuid
 from unittest.mock import AsyncMock, patch
 from urllib.parse import parse_qs, urlsplit
 
@@ -202,6 +205,259 @@ class OAuthTests(unittest.IsolatedAsyncioTestCase):
 
     def test_error_does_not_expose_raw_token(self):
         self.assertNotIn('secret-token', client.safe_error(ValueError('secret-token')))
+
+
+class VirtualLoop(asyncio.SelectorEventLoop):
+    """Event loop with a controlled clock: idle waits jump the clock instead of sleeping."""
+    def __init__(self):
+        super().__init__()
+        self.now = 0.0
+        loop, real = self, self._selector
+
+        class Selector:
+            def select(self, timeout=None):
+                if timeout is None:
+                    return real.select(30)
+                events = real.select(min(timeout, 0.05)) if timeout else real.select(0)
+                if events or not timeout:
+                    return events
+                loop.now += timeout
+                return []
+
+            def __getattr__(self, name):
+                return getattr(real, name)
+        self._selector = Selector()
+
+    def time(self):
+        return self.now
+
+
+ROOT = Path(__file__).resolve().parents[2]
+PROMPT_DELAY = 180  # earlier work in the same command: 3 simulated minutes
+WINDOW = 600
+SENTENCE = ('Human login is still needed. This attempt timed out after 10 minutes. '
+            'Make sure the person is available to sign in before calling this tool again.')
+
+
+def oauth_transport(requests, network_failure=False):
+    def handler(request):
+        requests.append(request)
+        if 'oauth-protected-resource' in request.url.path:
+            return httpx.Response(200, json={'resource': client.ENDPOINT,
+                'authorization_servers': ['https://slack.com'], 'scopes_supported': ['admin:write']})
+        if '.well-known' in request.url.path:
+            return httpx.Response(200, json={'issuer': 'https://slack.com',
+                'authorization_endpoint': 'https://slack.com/oauth/v2_user/authorize',
+                'token_endpoint': 'https://slack.com/api/oauth.v2.user.access',
+                'response_types_supported': ['code'], 'code_challenge_methods_supported': ['S256'],
+                'token_endpoint_auth_methods_supported': ['none']})
+        if request.url.path == '/api/oauth.v2.user.access':
+            if network_failure:
+                raise httpx.ConnectError('synthetic network failure')
+            return httpx.Response(200, json={'access_token': 'test-access', 'token_type': 'Bearer', 'expires_in': 3600})
+        if request.headers.get('Authorization') == 'Bearer test-access':
+            return httpx.Response(200, json={'ok': True})
+        return httpx.Response(401, headers={'WWW-Authenticate': 'Bearer resource_metadata="https://mcp.slack.com/.well-known/oauth-protected-resource"'})
+    return handler
+
+
+class LoginWindowTests(unittest.TestCase):
+    """A1 LW-6: T21 to T24 through client.main with a controlled clock."""
+
+    def setUp(self):
+        base = ROOT / '.dev' / 'ls-tests' / uuid.uuid4().hex
+        base.mkdir(parents=True)
+        self.addCleanup(shutil.rmtree, base, True)
+        repo = base / 'repo'
+        repo.mkdir()
+        # The scratch folder lives under the ignored .dev folder, which is inside a checkout.
+        outside = patch.object(storage, 'outside_checkout', Path)
+        outside.start()
+        self.addCleanup(outside.stop)
+        self.store = storage.DeviceStore(repo, base / 'device')
+        with self.store.open() as directory:
+            client.private_write(directory / 'config.json', CONFIG)
+
+    def run_main(self, action, events, network_failure=False):
+        """Run main(action); `events(loop, prompt_time, state)` runs once the sign-in link is shown."""
+        info = {'loop': None, 'opened': [], 'requests': [], 'list_tools': 0, 'prompt_at': None, 'clients': []}
+        ready = {}
+
+        def make_loop():
+            info['loop'] = VirtualLoop()
+            return info['loop']
+
+        def run(coro):
+            with asyncio.Runner(loop_factory=make_loop) as runner:
+                return runner.run(coro)
+
+        def browser_open(url):
+            info['opened'].append(url)
+            info['prompt_at'] = info['loop'].now
+            info['loop'].call_soon_threadsafe(ready['event'].set)
+
+        class FakeSession:
+            def __init__(self, read, write):
+                pass
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, *exc):
+                return False
+            async def initialize(self):
+                pass
+            async def list_tools(self, cursor=None):
+                info['list_tools'] += 1
+                return type('Page', (), {'tools': [], 'nextCursor': None})()
+
+        @asynccontextmanager
+        async def fake_stream(url, http_client):
+            ready['event'] = asyncio.Event()
+            await asyncio.sleep(PROMPT_DELAY)
+
+            async def drive():
+                await ready['event'].wait()
+                state = parse_qs(urlsplit(info['opened'][-1]).query)['state'][0]
+                await events(info['loop'], info['prompt_at'], state)
+            task = asyncio.ensure_future(drive())
+            try:
+                await http_client.post(client.ENDPOINT)
+                yield None, None, None
+            finally:
+                task.cancel()
+
+        real_client = httpx.AsyncClient
+
+        def make_http(**kwargs):
+            info['clients'].append(kwargs)
+            return real_client(transport=httpx.MockTransport(oauth_transport(info['requests'], network_failure)), **kwargs)
+
+        output, error = io.StringIO(), io.StringIO()
+        with patch.object(storage, 'DeviceStore', return_value=self.store), \
+             patch.object(client.sys, 'argv', ['slack', action]), \
+             patch.object(client.asyncio, 'run', run), \
+             patch.object(client.webbrowser, 'open', browser_open), \
+             patch.object(client, 'streamable_http_client', fake_stream), \
+             patch.object(client, 'ClientSession', FakeSession), \
+             patch.object(client.httpx, 'AsyncClient', make_http), \
+             redirect_stdout(output), redirect_stderr(error):
+            code = client.main()
+        info.update(code=code, out=output.getvalue(), err=error.getvalue(), end=info['loop'].now)
+        return info
+
+    @staticmethod
+    async def callback(state, query=None, path='/callback/slack'):
+        query = query if query is not None else f'state={state}&code=synthetic-code'
+        reader, writer = await asyncio.open_connection('127.0.0.1', 3119)
+        try:
+            writer.write(f'GET {path}?{query} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n'.encode())
+            await writer.drain()
+            return (await reader.readline()).decode()
+        finally:
+            writer.close()
+
+    def assert_timeout_outcome(self, info):
+        self.assertEqual(info['code'], 1)
+        self.assertTrue(info['err'].endswith('LOGIN_TIMEOUT: ' + SENTENCE + '\n'), info['err'])
+        self.assertEqual(info['err'].count(SENTENCE), 1)
+        self.assertEqual(info['err'].count('LOGIN_TIMEOUT'), 1)
+        self.assertEqual(info['out'], '')
+        for limit in ('5 minutes', 'five minutes', '15 minutes', '20 minutes', 'expired'):
+            self.assertNotIn(limit, info['err'])
+
+    def assert_port_free(self):
+        with socket.socket() as probe:
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            probe.bind(('127.0.0.1', 3119))
+
+    def test_t21a_login_accepted_at_9_59_for_login_ensure_and_tools(self):
+        for action in ('login', 'ensure', 'tools'):
+            seen = {}
+            async def events(loop, prompt, state):
+                await asyncio.sleep(WINDOW - 1)
+                seen['at'] = loop.now - prompt
+                await self.callback(state)
+            info = self.run_main(action, events)
+            self.assertEqual(seen['at'], WINDOW - 1, action)
+            self.assertEqual(info['code'], 0, (action, info['err']))
+            self.assertNotIn('LOGIN_TIMEOUT', info['err'] + info['out'])
+            self.assertEqual(info['list_tools'], 1)
+            with self.store.open() as directory:
+                self.assertTrue((directory / 'tokens.json').exists())
+                os.remove(directory / 'tokens.json')
+
+    def test_t21b_t22_t24_timeout_at_exactly_10_minutes(self):
+        for action in ('login', 'ensure', 'tools'):
+            probe = {}
+            async def events(loop, prompt, state):
+                await asyncio.sleep(WINDOW - 1)
+                probe['pending'] = loop.now - prompt
+                with socket.socket() as busy:  # listener still open before the end
+                    probe['listening'] = busy.connect_ex(('127.0.0.1', 3119)) == 0
+                await asyncio.sleep(10)
+            info = self.run_main(action, events)
+            self.assertEqual(probe['pending'], WINDOW - 1)
+            self.assertTrue(probe['listening'])
+            self.assertEqual(info['prompt_at'], PROMPT_DELAY)
+            self.assertEqual(info['end'] - info['prompt_at'], WINDOW, action)
+            self.assert_timeout_outcome(info)
+            # T24: nothing further, everything closed.
+            self.assertEqual(len(info['opened']), 1)
+            self.assertEqual(info['list_tools'], 0)
+            self.assertFalse([r for r in info['requests'] if r.url.path == '/api/oauth.v2.user.access'])
+            self.assertFalse([r for r in info['requests'] if r.headers.get('Authorization')])
+            with self.store.open() as directory:
+                self.assertFalse((directory / 'tokens.json').exists())
+            self.assert_port_free()
+            self.assertEqual(info['clients'][0]['timeout'], 60)  # the HTTP limit stays in effect
+
+    def test_t21c_polling_and_page_changes_do_not_move_the_window(self):
+        results = []
+        async def events(loop, prompt, state):
+            await asyncio.sleep(60)
+            results.append(await self.callback(state, 'state=wrong&code=c'))      # not this sign-in
+            await asyncio.sleep(120)
+            results.append(await self.callback(state, 'code=missing-state'))      # an error page
+            await asyncio.sleep(60)
+            results.append(await self.callback(state, path='/favicon.ico'))       # unrelated page
+            await asyncio.sleep(300)
+            results.append(await self.callback(state, 'state=wrong&code=again'))  # repeated, late
+            await asyncio.sleep(1000)
+        info = self.run_main('login', events)
+        self.assertEqual(len(results), 4)
+        self.assertTrue(all('400' in status for status in results), results)
+        self.assertEqual(info['end'] - info['prompt_at'], WINDOW)
+        self.assert_timeout_outcome(info)
+
+    def test_t23a_interrupt_inside_window_is_not_a_timeout(self):
+        async def events(loop, prompt, state):
+            def interrupt():
+                raise KeyboardInterrupt
+            loop.call_later(120, interrupt)
+            await asyncio.sleep(1000)
+        info = self.run_main('login', events)
+        self.assertEqual(info['code'], 130)
+        self.assertIn('Slack sign-in cancelled', info['err'])
+        self.assertNotIn('LOGIN_TIMEOUT', info['err'])
+
+    def test_t23b_declined_consent_keeps_its_message(self):
+        async def events(loop, prompt, state):
+            await asyncio.sleep(120)
+            await self.callback(state, f'state={state}&error=access_denied')
+        info = self.run_main('login', events)
+        self.assertEqual(info['code'], 1)
+        self.assertIn('Slack declined authorization', info['err'])
+        self.assertNotIn('LOGIN_TIMEOUT', info['err'])
+        self.assertNotIn(SENTENCE, info['err'])
+
+    def test_t23c_network_failure_keeps_its_message(self):
+        async def events(loop, prompt, state):
+            await asyncio.sleep(120)
+            await self.callback(state)
+        info = self.run_main('login', events, network_failure=True)
+        self.assertEqual(info['code'], 1)
+        self.assertIn('Slack connection failed', info['err'])
+        self.assertNotIn('LOGIN_TIMEOUT', info['err'])
+        self.assertNotIn(SENTENCE, info['err'])
 
 
 class LocalInterfaceTests(unittest.TestCase):
