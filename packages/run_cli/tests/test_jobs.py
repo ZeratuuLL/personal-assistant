@@ -94,6 +94,62 @@ class JobTest(ExecTestCase):
         record = store.read_exit(running["job"])
         self.assertEqual((record["exit_code"], record["cancelled"]), (128 + 9, True))
 
+    def test_escalation_reaches_group_members_that_outlive_the_command(self):
+        # Regression: the command exits on the interrupt while a process it started, in the
+        # same process group, ignores interrupt and terminate. The kill must still reach it.
+        backend = self.make_backend(cancel_wait=2, terminate_after=0.3, kill_after=0.9)
+        running = backend.handle(slow(30, "--stubborn-child"))
+        self.assertEqual(running["status"], "running")
+        stubborn = json.loads((self.out / "stubborn.json").read_text())
+        self.addCleanup(self._kill_group_of, stubborn)
+        self.assertEqual(stubborn["pgid"], self.launches()[0]["pid"])
+
+        started = time.monotonic()
+        cancelled = backend.handle({"job": running["job"], "cancel": True})
+        self.assertLess(time.monotonic() - started, 0.7)
+        self.assertEqual(cancelled, {"status": "cancelled", "job": running["job"], "output": READY})
+        record = store.read_exit(running["job"])
+        self.assertEqual((record["exit_code"], record["cancelled"]), (130, True))
+        self.assertTrue(self._alive(stubborn["pid"]))
+        self.assertFalse(store.supervisor_gone(running["job"]))
+
+        self.assertTrue(self.wait_until(lambda: not self._alive(stubborn["pid"])))
+        self.assertGreater(time.monotonic() - started, 0.8)
+        self.assertTrue(self.wait_until(lambda: store.supervisor_gone(running["job"])))
+        self.assertEqual(store.read_exit(running["job"]), record)
+        self.assertEqual(backend.handle({"job": running["job"]}), cancelled)
+
+    def test_supervisor_leaves_after_the_kill_even_if_the_group_remains(self):
+        from packages.run_cli import supervisor
+        sent = []
+        original = supervisor.os.killpg
+        supervisor.os.killpg = lambda group, number: sent.append((group, number))  # a group that never empties
+        try:
+            started = time.monotonic()
+            supervisor._finish_group(987654, started, [(0.1, 15), (0.3, 9)])
+        finally:
+            supervisor.os.killpg = original
+        self.assertLess(time.monotonic() - started, 2)
+        self.assertEqual([number for _, number in sent if number], [15, 9])
+        self.assertEqual({group for group, _ in sent}, {987654})
+
+    @staticmethod
+    def _alive(pid: int) -> bool:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        return True
+
+    @staticmethod
+    def _kill_group_of(stubborn: dict) -> None:
+        # Only this test's own group, and only while the recorded process is still in it.
+        try:
+            if os.getpgid(stubborn["pid"]) == stubborn["pgid"]:
+                os.killpg(stubborn["pgid"], 9)
+        except OSError:
+            pass
+
     def test_unknown_job_is_rejected_for_status_and_cancel(self):
         for job in ("no-such-job", "j-000000000000", "", "../../etc", "j-00000000000/", 5, None, ["j"], {}):
             with self.subTest(job=job):

@@ -16,6 +16,6 @@
      "options": [{"name": "--arguments-file", "kind": "value", "required": true, "payload": true},
                  {"name": "--intent", "kind": "value"}]},
     {"id": "FT-3", "words": ["emit"], "class": "R", "tags": ["D"], "options": [{"name": "--stdout", "kind": "value"}, {"name": "--stderr", "kind": "value"}, {"name": "--exit", "kind": "value", "numeric": "integer"}]},
-    {"id": "FT-4", "words": ["slow"], "class": "R", "tags": ["J"], "options": [{"name": "--seconds", "kind": "value", "required": true, "numeric": "number"}, {"name": "--ignore-interrupt", "kind": "flag"}, {"name": "--ignore-terminate", "kind": "flag"}]}
+    {"id": "FT-4", "words": ["slow"], "class": "R", "tags": ["J"], "options": [{"name": "--seconds", "kind": "value", "required": true, "numeric": "number"}, {"name": "--ignore-interrupt", "kind": "flag"}, {"name": "--ignore-terminate", "kind": "flag"}, {"name": "--stubborn-child", "kind": "flag"}]}
   ]
 }
