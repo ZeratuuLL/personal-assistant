@@ -9,8 +9,11 @@ import type {SearchFailure,Reason} from './provider-routes.js';
 export class RouteSearchError extends FlightError {
  constructor(code:ErrorCode,readonly failure:SearchFailure){super(code);}
 }
-export function accountRouteFailure(account:Exclude<AccountCheck,{status:'authenticated'}>):RouteSearchError {
+// `prompted` is true once the person was asked to act in this operation: a flow
+// timeout after that is the human-login window ending, not a transport failure.
+export function accountRouteFailure(account:Exclude<AccountCheck,{status:'authenticated'}>,prompted=false):RouteSearchError {
  const fail=(code:ErrorCode,reason:Reason,eligibility:SearchFailure['eligibility'])=>new RouteSearchError(code,{kind:'failure',phase:'session',reason,eligibility,cleanup:'confirmed'});
+ if(prompted&&account.status==='flow-timeout')return fail('LOGIN_TIMEOUT','login-timeout','terminal');
  switch(account.status){
   case 'signed-out':case 'account-unbound':case 'login-required':case 'identity-mismatch':case 'verification-required':
    return fail('ACCOUNT_VERIFICATION_REQUIRED','session-required','credentials');
@@ -38,6 +41,7 @@ export function classifyRouteError(error:unknown,commandStarted=false):RouteSear
    case 'BROWSER_CONNECTION_REQUIRED':case 'BROWSER_NOT_INSTALLED':reason='browser-unavailable';eligibility='next-route';break;
    case 'PROFILE_BUSY':reason='busy';break;
    case 'LOGIN_CANCELLED':reason='cancelled';break;
+   case 'LOGIN_TIMEOUT':reason='login-timeout';break;
   }
  }else if(error instanceof BridgeError){
   switch(error.code){

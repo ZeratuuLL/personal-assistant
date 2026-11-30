@@ -8,9 +8,9 @@ export type Cleanup = 'confirmed' | 'not-owned' | 'unknown';
 export type Eligibility = 'next-route' | 'credentials' | 'terminal';
 export type Phase = 'setup' | 'session' | 'search' | 'cache-guard' | 'recovery';
 export const routePolicy = {delta:['firefox','chrome'],united:['chrome']} as const;
-export const reasons = ['credential-access-denied','credential-setup-required','session-required','browser-unavailable','setup-missing','provider-failure','network-failure','identity-conflict','trust-failure','busy','locked','cancelled','cache-provenance-changed','credential-rejected','human-incomplete','recovery-unavailable','unknown-error','invalid-evidence'] as const;
+export const reasons = ['credential-access-denied','credential-setup-required','session-required','browser-unavailable','setup-missing','provider-failure','network-failure','identity-conflict','trust-failure','busy','locked','cancelled','cache-provenance-changed','credential-rejected','human-incomplete','recovery-unavailable','unknown-error','invalid-evidence','login-timeout'] as const;
 export type Reason = typeof reasons[number];
-const terminalReasons = new Set<Reason>(['credential-access-denied','credential-setup-required','identity-conflict','trust-failure','busy','locked','cancelled','cache-provenance-changed','credential-rejected','human-incomplete','recovery-unavailable','unknown-error','invalid-evidence']);
+const terminalReasons = new Set<Reason>(['credential-access-denied','credential-setup-required','identity-conflict','trust-failure','busy','locked','cancelled','cache-provenance-changed','credential-rejected','human-incomplete','recovery-unavailable','unknown-error','invalid-evidence','login-timeout']);
 export interface SearchFailure {
  kind:'failure'; phase:Exclude<Phase,'recovery'>; reason:Reason;
  eligibility:Eligibility; cleanup:Cleanup;
