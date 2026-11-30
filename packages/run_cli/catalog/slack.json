@@ -1,0 +1,68 @@
+{
+  "launcher": {"kind": "bin", "name": "slack"},
+  "entry_point": "packages/slack/client.py",
+  "help": true,
+  "diagnostics": [],
+  "excluded": [
+    {"words": ["serve"], "id": "EX-3"}
+  ],
+  "commands": [
+    {
+      "id": "S-1",
+      "words": ["status"],
+      "class": "N",
+      "tags": [],
+      "options": []
+    },
+    {
+      "id": "S-2",
+      "words": ["ensure"],
+      "class": "A",
+      "tags": ["J", "H"],
+      "options": []
+    },
+    {
+      "id": "S-3",
+      "words": ["login"],
+      "class": "A",
+      "tags": ["J", "H"],
+      "options": []
+    },
+    {
+      "id": "S-4",
+      "words": ["configure"],
+      "class": "L",
+      "tags": [],
+      "options": [
+        {"name": "--client-id", "kind": "value"},
+        {"name": "--redirect-uri", "kind": "value"}
+      ]
+    },
+    {
+      "id": "S-5",
+      "words": ["manifest"],
+      "class": "N",
+      "tags": [],
+      "options": []
+    },
+    {
+      "id": "S-6",
+      "words": ["tools"],
+      "class": "R",
+      "tags": ["J", "H"],
+      "options": []
+    },
+    {
+      "id": "S-7",
+      "words": ["call"],
+      "class": "R",
+      "tags": ["P"],
+      "positionals": [
+        {"name": "TOOL", "required": true, "conditional": true, "reason": "The Slack parser leaves TOOL optional because it is shared by every action; call requires it and the utility rejects a call without it."}
+      ],
+      "options": [
+        {"name": "--arguments-file", "kind": "value", "required": true, "payload": true, "conditional": true, "reason": "The Slack parser leaves --arguments-file optional because it is shared by every action; call requires it and the utility rejects a call without it."}
+      ]
+    }
+  ]
+}
