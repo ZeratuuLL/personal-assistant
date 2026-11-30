@@ -5,7 +5,11 @@ description: Coordinate meetings from Gmail and Google Calendar, check availabil
 
 # Meeting scheduling
 
-Run local commands from the repository root.
+Use [`run_cli`](../../packages/run_cli/README.md#assistant-use) for this skill's
+command inputs. If it is not exposed as a native tool, invoke `bin/run_cli`
+followed by the input. The guide covers JSON payloads, jobs, and diagnostics.
+
+Use the Google command inputs below from the repository root.
 
 Use explicit `--source google --profile NAME` on all Google requests, following
 the same source/profile alias concept as airlines/hotels. Resolve the intended
@@ -39,7 +43,7 @@ Calendar access errors or missing attendee calendars mean unknown availability,
 not free time. Say whose availability was checked. The tool reports each calendar's
 busy intervals and errors with explicit coverage.
 
-```bash
+```text
 ./bin/google calendar freebusy --source google --profile NAME \
   --calendar primary --calendar attendee@example.com \
   --after 2026-09-14T09:00:00-07:00 --before 2026-09-14T17:00:00-07:00 \
@@ -65,7 +69,7 @@ same meeting to avoid duplicates. Specify calendar, title, start/end, timezone,
 attendees, location, and whether invitations will be sent. Include only relevant
 email context in the description, not private thread history.
 
-```bash
+```text
 ./bin/google calendar create --source google --profile NAME --calendar primary \
   --title 'Project discussion' --start 2026-09-14T10:00:00-07:00 \
   --end 2026-09-14T10:30:00-07:00 --timezone America/Los_Angeles \

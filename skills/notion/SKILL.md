@@ -5,7 +5,11 @@ description: Search, read, edit and comment in Notion using an explicit account 
 
 # Notion
 
-Use this repository's `bin/notion` from the skill's repository root. Select an
+Use [`run_cli`](../../packages/run_cli/README.md#assistant-use) for this skill's
+command inputs. If it is not exposed as a native tool, invoke `bin/run_cli`
+followed by the input. The guide covers JSON payloads, jobs, and diagnostics.
+
+Use this repository's `bin/notion` command inputs. Select an
 explicit `--source notion --profile NAME`; the user-selected profile name is
 `lifeng_wei`. Each account profile can have several workspace connections. Each
 request opens its own connection and verifies the human account and selected
@@ -14,7 +18,7 @@ app-global connector as a substitute for the selected repository profile.
 
 ## Select a workspace
 
-```bash
+```text
 ./bin/notion workspace list --source notion --profile lifeng_wei
 ```
 
@@ -34,7 +38,7 @@ labels; UUID and account bindings govern access.
 
 ## Discover only what the task needs
 
-```bash
+```text
 ./bin/notion tools --source notion --profile lifeng_wei --workspace default
 ./bin/notion tools --source notion --profile lifeng_wei --workspace default --tool notion-fetch
 ```
@@ -45,13 +49,16 @@ arguments, which may vary with the provider. Supported operations cover search,
 fetch, page create/update, comments/replies, databases/data sources and views,
 and user/team reads. Not every workspace plan exposes every tool.
 
-Invoke one tool using stdin, or an owned private JSON file (0600):
+Invoke one tool with the command below and the following JSON object as its
+`payload`:
 
-```bash
+```text
 ./bin/notion call --source notion --profile lifeng_wei notion-fetch \
-  --workspace default --intent read --arguments-file - <<'JSON'
+  --workspace default --intent read --arguments-file -
+```
+
+```json
 {"id":"PAGE_URL_OR_ID"}
-JSON
 ```
 
 Use `--intent write` for the write tools shown by discovery. The tool validates

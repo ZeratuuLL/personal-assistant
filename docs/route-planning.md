@@ -1,5 +1,10 @@
 # Ground travel planning
 
+Audience: assistants and developers using the route utility. Assistant operations
+submit these command inputs through [`run_cli`](../packages/run_cli/README.md#assistant-use)
+and read the utility result in `output`. The hidden key-enrollment prompt remains
+a step the user performs in their own terminal.
+
 `bin/route-plan` uses Google APIs to compare driving and transit, estimate arrival
 from a departure, or recommend a checked driving departure for an arrival deadline.
 It reports actual route distance and approximate straight-line distance separately.
@@ -68,8 +73,13 @@ A precise location or entrance is preferable for airports and large venues.
 
 ## Structured requests
 
-`--request-file path.json` (or `-` for stdin) accepts this shape. Do not mix a request
-file with trip flags. `--json` works with either input style.
+For assistant calls, use this command and supply the following object as its
+`payload`. The direct CLI also accepts `--request-file path.json`. Do not mix a
+structured request with trip flags. `--json` works with either input style.
+
+```text
+bin/route-plan plan --request-file - --json
+```
 
 ```json
 {

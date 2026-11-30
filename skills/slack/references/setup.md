@@ -1,5 +1,9 @@
 # Connecting Slack
 
+Use [`run_cli`](../../../packages/run_cli/README.md#assistant-use) for the Slack
+command inputs below. Maintainer checks and deliberate legacy bridge registration
+use the native development tools.
+
 The shared CLI uses Slack's official hosted MCP server. Its endpoint and scopes
 are declared in `packages/slack/dependency.json`; Python dependencies are locked
 in `uv.lock`. All harnesses and checkouts use the same device-local connection.
@@ -62,20 +66,26 @@ retry a busy connection after the other operation finishes.
 
 ## Calling from any harness
 
-The shared skill can use the CLI directly; native MCP registration is optional:
+The shared skill uses `run_cli`. Supply the discovered tool's arguments as a JSON
+`payload`; replace `TOOL` and the example fields with the current schema:
 
-```bash
+```text
 ./bin/slack status
 ./bin/slack ensure
 ./bin/slack tools
-./bin/slack call TOOL --arguments-file /absolute/private/arguments.json
+./bin/slack call TOOL --arguments-file -
 ```
 
-For an MCP-capable harness, configure a **local stdio** server whose command is the
+```json
+{"FIELD":"VALUE"}
+```
+
+For deliberate compatibility setup in an MCP-capable harness, configure a
+**local stdio** server whose command is the
 absolute path to this checkout's `bin/slack` and whose arguments are `["serve"]`.
 The launcher resolves its own repository, so its working directory is irrelevant.
 The adapter contains no app ID or token and does not perform OAuth itself. Run
-`ensure` through the CLI before starting the bridge when consent is needed.
+`ensure` through `run_cli` before starting the bridge when consent is needed.
 Do not configure the hosted Slack URL directly in an agent.
 
 The old `bin/slack-setup` name forwards to `bin/slack`; agent-specific flags have

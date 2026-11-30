@@ -5,8 +5,12 @@ description: Search supported flight sources with explicit source and profile se
 
 # Flight Search
 
-Run `npm run flight --` from this repository's root. The harness handles browser
-navigation, parsing, local filtering, caching, and concise text rendering. Never
+Use [`run_cli`](../../packages/run_cli/README.md#assistant-use) for this skill's
+command inputs. If it is not exposed as a native tool, invoke `bin/run_cli`
+followed by the input. The guide covers JSON payloads, jobs, and diagnostics.
+
+The `npm run flight --` command owns browser navigation, parsing, local filtering,
+caching, and concise text results. Never
 inspect authenticated browser storage, credentials, page dumps, or screenshots.
 Operations use semantic controls and plain-text results. Alaska uses headless
 Chrome. Delta searches default to Firefox, with automatic Chrome fallback;
@@ -62,7 +66,8 @@ connection checks, read [the package instructions](../../packages/browser-extens
 and run `npm run browser -- check --source delta --profile NAME`. The agent handles
 build/setup and tested background code activation; the user completes Chrome
 installation on a new device.
-No airline tab is needed. Retain the process handle until it exits.
+No airline tab is needed. If the call is running, keep its job ID and follow its
+status until it completes.
 
 For a requested background authorization feasibility test, the package also exposes
 `npm run browser -- probe-session --source delta --profile NAME`. Read its package
@@ -196,7 +201,7 @@ when setup is needed. Respect the user's choice
 of Remember me; its effect on United's session persistence is not yet verified.
 Do not change it or claim it fixes persistence without a controlled comparison.
 
-```bash
+```text
 npm run flight -- profiles --source alaska
 npm run flight -- profile add --source alaska --profile lifeng_wei
 npm run flight -- auth check --source alaska --profile lifeng_wei
@@ -230,7 +235,7 @@ separate setup step; an existing profile must be reused.
 
 Run login from the repository through the agent's execution tool. No TTY is required:
 
-```bash
+```text
 npm run flight -- auth login --source alaska --profile lifeng_wei
 ```
 
@@ -238,11 +243,11 @@ The command checks the saved session and renewal first, then uses Keychain only
 after confirmed sign-out, a missing/wrong account binding, or Delta’s recognized
 unconfirmed-session login entry. Alaska can open native
 enrollment if missing; Delta/United routine login never opens enrollment.
-Keep the process handle and printed diagnostic path and poll to completion. A log
-marked running is its last checkpoint; check the process before assuming liveness.
+Keep the job ID and printed diagnostic path. Follow the existing job to completion.
+A log marked running is its last checkpoint; use job status for current liveness.
 
 Delta/United final human fallback keeps the original request pending. Relay its
-actual readiness message and poll that process while the human finishes login or
+actual readiness message and follow that job while the human finishes login or
 verification; close the tab to cancel (15-minute limit). The tool verifies the
 selected profile before resuming, allowing the human to correct a wrong account.
 Never request codes in chat, assemble an agent login loop, or start another attempt.
@@ -270,7 +275,7 @@ its own resumption; do not build an agent-level login/retry loop. Never request
 passwords or MFA codes in chat.
 
 If the user reports a website error, inspect safe diagnostics and stop the flow
-when appropriate using its process interrupt; do not send failed/cancel text or
+when appropriate by cancelling its job; do not send failed/cancel text or
 interpret the report as success. The profile is preserved. Diagnostics contain
 bounded first-party error categories without URLs, headers, bodies or identifiers.
 A network event does not prove invalid credentials or expired authentication.
@@ -285,7 +290,7 @@ retrying. Browser crashes and closures do not establish a failed password.
 On PROFILE_MIGRATION_REQUIRED, migrate the existing stopped profile rather than
 creating a replacement:
 
-```bash
+```text
 npm run flight -- profile migrate --source alaska --profile lifeng_wei \
   --from /absolute/old/checkout/.data/browser-profiles
 ```
@@ -326,7 +331,7 @@ Basic Economy from searches and recommendations**, including cheap-flight lists.
 If Main is unavailable, report it; do not substitute or quote a Saver/basic fare.
 Honor other explicit cabin choices while preserving this exclusion.
 
-```bash
+```text
 npm run flight -- search --source alaska --profile lifeng_wei \
   --origin SEA --destination SFO --depart 2026-09-06 --return 2026-09-10 \
   --stops '=0' --cabin '=Main' --outbound-departure 08:39-08:41 --limit 10
@@ -362,7 +367,9 @@ purchase, hold, cancellation, check-in, account changes, or challenge bypasses.
 ## Failed operations
 
 The CLI returns a short profile/source failure message, a concise reason for
-login/setup and common operational failures, and an absolute temporary diagnostic-log path. Read that specific log when troubleshooting: it contains an
+login/setup and common operational failures, and an absolute temporary diagnostic-log
+path. Use `run_cli` diagnostic read for that specific path when troubleshooting:
+it contains an
 error code, safe explanation, and operation steps, not raw browser state.
 An `ACCESS_CHALLENGE` means an endpoint returned HTML challenge content instead
 of flight data, even if HTTP status was 200 and login was recognized. Stop
@@ -405,7 +412,7 @@ the OS. If logging fails, the CLI says so and still preserves the error exit cod
 Alaska loads return availability after selecting an outbound flight and fare.
 First inspect the initial outbound options, then use the user's chosen outbound:
 
-```bash
+```text
 npm run flight -- search --source alaska --profile lifeng_wei \
   --origin SEA --destination SFO --depart 2026-09-06 --return 2026-09-10 \
   --outbound-flight AS725 --outbound-fare Main \

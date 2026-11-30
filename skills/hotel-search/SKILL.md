@@ -5,9 +5,13 @@ description: Browse supported hotels in layers (hotels in an area, chosen hotels
 
 # Hotels
 
-Audience: an agent driving the hotel tools for the user. Run `npm run hotel --`
-from this repository's root. Use it to find hotels for a place and stay, look into
-the ones the user cares about and read their room rates. It never books.
+Use [`run_cli`](../../packages/run_cli/README.md#assistant-use) for this skill's
+command inputs. If it is not exposed as a native tool, invoke `bin/run_cli`
+followed by the input. The guide covers JSON payloads, jobs, and diagnostics.
+
+Audience: an agent driving the hotel tools for the user. Use `npm run hotel --`
+command inputs to find hotels for a place and stay, look into the ones the user
+cares about and read their room rates. It never books.
 
 Providers: `ihg`, `hilton` and `marriott`.
 
@@ -45,7 +49,7 @@ Hotel, room and rate names below are illustrative; always copy what the tool pri
 
 Search all three providers:
 
-```bash
+```text
 npm run hotel -- search --source ihg --source hilton --source marriott --profile personal \
   --destination 'Miami, FL, USA' --check-in 2026-11-23 --check-out 2026-11-26 --adults 2
 ```
@@ -58,14 +62,14 @@ user's criteria and ask when nothing narrows the list.
 
 Open the shortlist, three providers in one command:
 
-```bash
+```text
 npm run hotel -- open --source ihg --source hilton --source marriott --profile personal --query Q \
   --hotels '[{"source":"ihg","hotel":"InterContinental Miami"},{"source":"hilton","hotel":"Hilton Miami Downtown"},{"source":"hilton","hotel":"Conrad Miami"},{"source":"marriott","hotel":"JW Marriott Marquis Miami"}]'
 ```
 
 Rooms for hotel A room X and hotel B room Y:
 
-```bash
+```text
 npm run hotel -- rooms --source ihg --source hilton --profile personal --query Q \
   --rooms '[{"source":"ihg","hotel":"InterContinental Miami","room":"1 King Classic"},{"source":"hilton","hotel":"Hilton Miami Downtown","room":"1 King Bed"}]'
 ```
@@ -76,14 +80,14 @@ as listed at …`); only the site's deeper read runs, and each `Verify LABEL:` l
 gives its evidence (Hilton: payment totals; IHG: the rate's details dialog, for cash
 rates; Marriott: Rate Details) or says why there is none:
 
-```bash
+```text
 npm run hotel -- rooms --source hilton --profile personal --query Q \
   --rooms '[{"source":"hilton","hotel":"Hilton Miami Downtown","room":"1 King Bed","verify":["Flexible Rate"]}]'
 ```
 
 Points:
 
-```bash
+```text
 npm run hotel -- points --source ihg --source hilton --source marriott --profile personal
 ```
 
@@ -124,8 +128,8 @@ yourself; the tool never compares across providers.
   Different providers may run in parallel, preferably in one command.
 - Open the shortlisted hotels in one `open` with all of them in `--hotels`,
   not one command per hotel: each command signs in again and adds page loads. It
-  takes about 20 seconds per hotel, so give the command a timeout of several minutes
-  and let it finish.
+  takes about 20 seconds per hotel. Keep the running job and follow its status
+  until it finishes; cancel that job if the user asks to stop.
 - Read the coverage lines. "Not read" (a hotel, a room, or results beyond what was
   read) differs from "no price shown" (the page showed no price); neither means
   unavailable. IHG and Marriott read only the results their pages render first; the
@@ -139,7 +143,8 @@ yourself; the tool never compares across providers.
   provider that timed out as a whole says the same in its section. Decide whether
   the longer wait is worth it; otherwise keep the default.
 - `Next:` lines are example follow-ups filled with the first names; replace the
-  lists with the user's choices.
+  lists with the user's choices. Submit printed `Next:`, `Retry:` and `Run:` command
+  inputs through `run_cli`, retaining their quoting.
 
 ## Prices
 
@@ -162,7 +167,7 @@ yourself; the tool never compares across providers.
 ## Errors
 
 Errors of `search`, `open`, `rooms` and `points` print in the provider's section;
-the command exits non-zero only when every provider failed.
+the utility's `exit_code` is non-zero only when every provider failed.
 
 - `SEARCH_FIRST`, `OPEN_FIRST`, `ROOMS_FIRST`: the parent level is not saved for
   this query (never run, older than 60 minutes, or incomplete). Run the printed
@@ -189,8 +194,8 @@ the command exits non-zero only when every provider failed.
 
 Every command signs in by itself; there is no separate sign-in step or check. When
 a command reports that the user needs to sign in in the Chrome tab it opened, tell
-the user and wait: keep the command running, and it continues once the sign-in is
-done. Never ask for passwords in chat or pass them as arguments.
+the user and wait: keep the same job running and follow its status. It continues
+once the sign-in is done. Never ask for passwords in chat or pass them as arguments.
 
 - `LOGIN_UNCONFIRMED`, `VERIFICATION_REQUIRED`, `SIGNED_OUT`, `LOGIN_CANCELLED`:
   that provider's part has no result. Tell the user; repeating the command is their
@@ -206,12 +211,18 @@ caches are device-local state outside Git; see the
 [saved-state contract](../../docs/device-local-state.md#hotel-state-contract).
 
 - `HOTEL_BROWSER_SETUP_REQUIRED`, `HOTEL_BROWSER_UPDATE_REQUIRED` or a missing
-  connector: the user deliberately runs
-  `npm run hotel-connector -- install|upgrade --root ROOT --profile NAME --build SHA256 --worker <PersonalAssistantWorker.app> --worker-sha256 <sha256 of its Contents/Resources/worker/entry.js>`.
-  On macOS it opens its reload and installation
-  pages in Chrome when possible, and prints or prompts for the manual Chrome step
-  otherwise. There is one installation per device; install a dev version with
-  `upgrade`. `restore-backup --from DIR` reinstalls a saved backup; restoring a 1.0
+  connector: run the installer through `run_cli` only on the user's explicit
+  instruction. Use `npm run hotel-connector -- install` or
+  `npm run hotel-connector -- upgrade` with
+  `--root ROOT --profile NAME --build SHA256 --worker WORKER_APP --worker-sha256 WORKER_SHA256`.
+  Use the actual signed worker app and the hash of its
+  `Contents/Resources/worker/entry.js`. On macOS it opens its reload and installation
+  pages in Chrome when possible. Without a terminal, exit 3 means the user must
+  complete the printed Chrome step. Wait until the user says it is done, then
+  submit the exact printed `Run again:` command through `run_cli`; an upgrade
+  continuation omits the already-used backup option. There is one installation
+  per device; install a dev version with `upgrade`.
+  `restore-backup --from DIR` reinstalls a saved backup; restoring a 1.0
   backup opens its reload page when possible, falls back to asking for a manual
   reload, and checks the connection before reporting success.
   `npm run hotel -- browser setup --profile NAME` is a read-only diagnostic; that

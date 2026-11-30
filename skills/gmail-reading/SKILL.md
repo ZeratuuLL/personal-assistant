@@ -5,7 +5,11 @@ description: Search and read Gmail through explicit source/profile aliases, with
 
 # Gmail reading
 
-Run `./bin/google` from the repository root. Use the same source/profile concept
+Use [`run_cli`](../../packages/run_cli/README.md#assistant-use) for this skill's
+command inputs. If it is not exposed as a native tool, invoke `bin/run_cli`
+followed by the input. The guide covers JSON payloads, jobs, and diagnostics.
+
+Use `./bin/google` command inputs. Use the same source/profile concept
 as airline and hotel tools: `--source google --profile NAME`. Select the user's
 profile explicitly from their request or established context; ask if unresolved.
 A profile alias has its own verified Google account binding; an airline account
@@ -15,7 +19,7 @@ The tool owns credentials, account verification, date filtering, pagination and
 MIME decoding. Run the requested data command directly; do not separately check
 login, decode MIME, inspect OAuth files or fall back to another account.
 
-```bash
+```text
 ./bin/google gmail search --source google --profile NAME \
   --after 2026-09-01 --before 2026-09-15 --timezone America/Los_Angeles \
   --keyword 'reservation' --from sender@example.com --to recipient@example.com --limit 20
@@ -59,7 +63,7 @@ completes consent in external Chrome or the default browser. The printed URL is
 available for 20 minutes. Repeat the original read after successful login.
 A missing Google profile needs the expected primary Google email:
 
-```bash
+```text
 ./bin/google profile list --source google
 ./bin/google profile setup --source google --profile NAME --account primary@example.com
 ```

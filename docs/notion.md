@@ -1,5 +1,10 @@
 # Notion
 
+Audience: assistants and developers connecting and using saved Notion profiles.
+For assistant operations, submit these command inputs through
+[`run_cli`](../packages/run_cli/README.md#assistant-use), with tool arguments as a
+JSON `payload`.
+
 Notion is a skill plus an on-demand command, not a persistent MCP registration.
 Only the skill's name/description participates in normal skill discovery. Its CLI
 connects to Notion's official hosted MCP for the current request and closes after
@@ -71,22 +76,26 @@ not trigger a fresh login. If consent times out, repeat the same command when re
 
 ## Use the tools
 
-```bash
+```text
 ./bin/notion tools --source notion --profile lifeng_wei --workspace default
 ./bin/notion tools --source notion --profile lifeng_wei --workspace default --tool notion-search
 ./bin/notion call --source notion --profile lifeng_wei notion-search \
-  --workspace default --intent read --arguments-file - <<'JSON'
+  --workspace default --intent read --arguments-file -
+```
+
+```json
 {"query":"project notes"}
-JSON
 ```
 
 Inspect the current schema before constructing arguments; names and supported
 fields come from Notion. Replace `default` with an alias returned by workspace list.
 `--intent` must match the tool's discovered classification.
-Use `--intent write` for an authorized edit/create/comment. Stdin avoids private
-temporary files; `--arguments-file PATH` also accepts an owned regular file with
-0600 permissions. `--json` is available on every leaf command. Provider errors
-exit nonzero and retain their returned content; failures are not empty results.
+Use `--intent write` for an authorized edit/create/comment. Assistant calls supply
+the object as `payload`; no argument file is created by the assistant. Existing
+direct CLI clients can also use `--arguments-file PATH` with an owned regular
+file and 0600 permissions. `--json` is available on every leaf command. Provider
+errors have a nonzero utility `exit_code` and retain their returned content;
+failures are not empty results.
 
 Available scope: search/fetch pages and databases/data sources, create/update pages,
 comments and replies, database/data-source creation/update/query, views, user/team

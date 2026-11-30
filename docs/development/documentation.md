@@ -35,6 +35,8 @@ history.
 | Procedure-specific commands | The document owning that procedure |
 | Cross-integration design principles | `docs/development/skill-design.md` |
 | Task execution, authorization, preferences, and task-time limits | `skills/<capability>/SKILL.md` and its references |
+| Shared assistant execution contract, backend and decoder integration, jobs and diagnostics | `packages/run_cli/README.md` |
+| Supported assistant commands and declared parameters | `packages/run_cli/catalog/*.json`; the consistency check compares these with each utility's parser or exported option tables |
 | Concise capability and provider overview | `docs/capabilities.md` |
 | Detailed setup, storage, recovery, and public utility contracts | One designated integration or storage guide |
 | Component architecture, interfaces, maintenance invariants, build, and verification | Component README; implementation-local rationale beside code |

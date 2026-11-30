@@ -5,22 +5,36 @@ description: Search and read Slack messages, threads, and canvases; send message
 
 # Slack
 
+Use [`run_cli`](../../packages/run_cli/README.md#assistant-use) for this skill's
+command inputs. If it is not exposed as a native tool, invoke `bin/run_cli`
+followed by the input. The guide covers JSON payloads, jobs, and diagnostics.
+
 Use the repository's shared Slack client for search, reading, messages, replies,
 and canvas creation/editing. Honor the user's requested workspace and destination.
 
 ## Connection and tools
 
-Run `./bin/slack ensure` from the repository root before a Slack task. It checks
+Start a Slack task with the `./bin/slack ensure` command input. It checks
 live MCP access, reuses or refreshes saved authorization, and opens browser consent
 when needed. If setup is missing, follow [setup](references/setup.md) and guide
 only the missing steps, then resume the original task. Do not ask for tokens in chat.
 
-Run `./bin/slack tools` to discover tool names and argument schemas. Invoke a tool
-with `./bin/slack call TOOL --arguments-file PATH`, using an owner-only JSON file
-in the device's Slack directory or a private OS temporary directory for arguments.
-`./bin/slack status` reports the device directory. Resolve commands relative to this skill's repo,
-even when the shell starts elsewhere. A harness may instead use the local MCP
-bridge launched by `./bin/slack serve`; it reads the same saved connection.
+Use `./bin/slack tools` to discover tool names and argument schemas. Select the
+exact returned tool and supply its arguments as a JSON `payload`, using
+`--arguments-file -`. Replace `TOOL` and the example fields with that schema:
+
+```text
+./bin/slack call TOOL --arguments-file -
+```
+
+```json
+{"FIELD":"VALUE"}
+```
+
+`./bin/slack status` reports the device directory. Resolve commands relative to
+this skill's repository even when the shell starts elsewhere. Existing local
+MCP bridge setup remains documented in [setup](references/setup.md); ordinary
+assistant operations use `run_cli`.
 
 Private settings and tokens default to the OS user's device storage, shared by all
 checkouts. Existing checkout-local authorization is migrated automatically, with

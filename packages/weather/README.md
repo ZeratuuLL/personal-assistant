@@ -4,6 +4,10 @@ Audience: agents following the [weather skill](../../skills/weather/SKILL.md) wh
 need the exact public contract (sections "Commands" through "Terms and
 attribution"), and maintainers of `packages.weather` ("Architecture" onward).
 
+Assistant calls use [`run_cli`](../run_cli/README.md#assistant-use). The command
+inputs and JSON contract below describe the underlying utility; its document is
+the execution result's `output`, and its exit code is `exit_code`.
+
 `bin/weather` returns one local day of hourly weather, modeled air quality and
 current official alerts for a point, in one versioned JSON document whose shape,
 vocabularies, units and exit codes do not depend on which backend answered. Weather

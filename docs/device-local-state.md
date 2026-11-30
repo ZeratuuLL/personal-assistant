@@ -2,6 +2,11 @@
 
 Audience: agents and developers maintaining device-local connections and recovery.
 
+Assistant operations use [`run_cli`](../packages/run_cli/README.md#assistant-use)
+for the command inputs in this guide. Its private job state uses the application
+directory's `run-cli/` folder; its component guide owns result retention and
+diagnostic access.
+
 Saved connections belong to the OS user, independently of this repository's
 branches and worktrees. Ordinary tools use device storage by default. Repository
 setup installs dependencies and builds the tools before preparing/migrating the
@@ -93,7 +98,9 @@ can create another archive for the remaining items.
 
 Directories/files holding Slack state and archives are owner-only. Slack retains
 its existing JSON token format; this location change does not introduce a new
-credential backend. Private command argument files belong in the device directory.
+credential backend. Private command argument files used by direct clients belong
+in the device directory. Assistant calls pass a JSON payload through `run_cli`
+instead of creating argument files.
 Build outputs and dependencies remain
 rebuildable checkout-local files.
 

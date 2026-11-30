@@ -1,5 +1,8 @@
 # Keychain setup and recovery
 
+Use [`run_cli`](../../../packages/run_cli/README.md#assistant-use) for the command
+inputs here, retaining the returned job while the human completes a secure step.
+
 Each source/profile pair has an independent credential entry under the shared
 service `personal-assistant.credential`; its account is `SOURCE/PROFILE`. The
 provider username/password are stored in that record's protected payload.
@@ -15,11 +18,11 @@ installed native accessor identity during routine worker updates. Users complete
 only native secure enrollment or genuine macOS/provider verification, never
 terminal commands or passwords in chat. For airline enrollment:
 
-```bash
+```text
 npm run flight -- auth enroll --source SOURCE --profile NAME
 ```
 
-Keep the process handle until completion. Enrolling updates only that source/profile
+Keep the job ID and follow its status until completion. Enrolling updates only that source/profile
 entry and does not log into the website. Reuse already enrolled credentials.
 For all three airlines, `auth setup` combines enrollment if missing with account
 verification. Ordinary search does not open credential enrollment.
@@ -27,7 +30,7 @@ verification. Ordinary search does not open credential enrollment.
 When status reports a legacy record or access needs migration, use the normal
 maintenance command for the affected source/profile:
 
-```bash
+```text
 npm run flight -- auth migrate --source SOURCE --profile NAME
 ```
 
@@ -36,7 +39,7 @@ verifies access in a separate noninteractive process. If the OS offers Always Al
 can select it for future background access. A one-time approval may fail the
 second check; relay that failure rather than claiming setup is complete or
 re-enrolling. A successful command verifies credential access, not provider login.
-Keep the process handle until it exits. No credential value is printed.
+Keep the job ID and follow its status until it exits. No credential value is printed.
 
 A normal login request verifies a reusable session, then attempts saved credentials
 once if recovery is needed, followed by a separate account check. Alaska uses its
@@ -49,7 +52,7 @@ Only the verified provider identity can establish or match the selected alias.
 Delta/United recognized verification, login errors and stalled login forms may
 show the same owned page for human completion, then verify the account and resume.
 Closing the tab cancels; the human step allows 15 minutes. Relay the actual readiness
-message and poll the existing process. Do not start another login or ask for a code
+message and follow the existing job. Do not start another login or ask for a code
 in chat. Before-password fallback requires a previously verified account binding.
 `auth login --source SOURCE --profile NAME --interactive` uses manual login;
 Delta/United require an existing binding. A missing binding needs secure initial setup.

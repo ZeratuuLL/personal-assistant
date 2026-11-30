@@ -3,6 +3,10 @@ name: place-info
 description: Retrieve Google Maps opening hours, aggregate ratings, attributed reviews, and website links for a precisely identified place.
 ---
 
+Use [`run_cli`](../../packages/run_cli/README.md#assistant-use) for this skill's
+command inputs. If it is not exposed as a native tool, invoke `bin/run_cli`
+followed by the input. The guide covers JSON payloads, jobs, and diagnostics.
+
 Use `bin/place-info get`; do not scrape Google Maps. This command shares the API key
 enrolled by `bin/route-plan auth enroll`. Read [the integration guide](../../docs/place-info.md)
 for setup, JSON fields, billing tiers, and attribution requirements.
@@ -17,7 +21,7 @@ Select only information the user requested by repeating `--include` with `hours`
 tiers. Never add reviews speculatively. Review retrieval requires `--json` because
 the terminal cannot render the author-avatar attribution required by current policy.
 
-```bash
+```text
 bin/place-info get --query 'Space Needle, Seattle, WA' --include hours --include rating --json
 bin/place-info get --place-id 'PLACE_ID' --include reviews --json
 ```

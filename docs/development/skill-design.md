@@ -4,6 +4,10 @@ Audience: contributors designing skills and their supporting utilities.
 
 Development workflow belongs in [development practices](workflow.md).
 
+- **Use the shared execution interface.** Assistant operations use
+  [`run_cli`](../../packages/run_cli/README.md) with documented command inputs and
+  JSON payloads. Utilities own provider parsing, authentication and recovery;
+  repository development retains the native coding tools and direct CLIs.
 - **Keep interfaces simple.** Use explicit inputs, useful defaults, consistent
   results, and actionable errors. Skills express the task; utilities own provider
   parsing, authentication, recovery, and diagnostics.

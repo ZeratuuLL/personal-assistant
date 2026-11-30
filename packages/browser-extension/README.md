@@ -1,5 +1,10 @@
 # Background browser extension
 
+Audience: assistants handling device setup and developers maintaining browser
+integration. Assistant setup, check and account-operation commands go through
+[`run_cli`](../run_cli/README.md#assistant-use). Maintainer build and test commands
+retain the native coding tools.
+
 This package connects the assistant to ordinary Chrome. Delta public-resource and
 authorization probes worked live. The new Delta/United account flow uses inactive
 owned tabs, private Keychain recovery and verified profile bindings; it has passed
@@ -56,8 +61,9 @@ without Reload. Connection can take up to 45 seconds; Chrome may delay its wake
 alarm. A closed browser, disabled extension, port conflict or old protocol gets
 an actionable error and a private diagnostic path. A permanently occupied local
 port currently requires its owner to release it; explicit port-rotation maintenance
-is not implemented, and normal setup will not silently change the port. The agent retains the running
-process handle and waits for the result. The tool itself shows its existing tab
+is not implemented, and normal setup will not silently change the port. The agent
+retains the `run_cli` job ID and follows its status. Read the specific diagnostic
+through `run_cli` when troubleshooting. The tool itself shows its existing tab
 only for final human login or verification.
 
 If the agent's execution environment denies local IPC/listener access before the

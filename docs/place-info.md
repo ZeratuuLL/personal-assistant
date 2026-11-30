@@ -1,5 +1,10 @@
 # Google place information
 
+Audience: assistants and developers using the place-information utility.
+Assistant operations submit the command inputs below through
+[`run_cli`](../packages/run_cli/README.md#assistant-use) and read the utility
+document from the returned `output`.
+
 `bin/place-info` retrieves explicitly requested Google Places information for one
 precisely resolved establishment. It supports current/regular opening hours,
 aggregate rating and rating count, up to five attributed reviews, and the place's

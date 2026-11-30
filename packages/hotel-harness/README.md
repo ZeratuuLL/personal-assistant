@@ -3,6 +3,10 @@
 Audience: developers maintaining the hotel CLI and its ordinary-Chrome integration.
 Task agents follow the [hotel skill](../../skills/hotel-search/SKILL.md).
 
+Assistant calls use [`run_cli`](../run_cli/README.md#assistant-use) for the existing
+hotel command inputs, including jobs and diagnostic reads. Provider execution and
+the utility's result contract remain in this component.
+
 ## Scope
 
 IHG, Hilton and Marriott; one room and one to three adults. Browse a provider's
@@ -99,6 +103,14 @@ including the signed credential worker, are in the [hotel skill](../../skills/ho
 `restore-backup` rolls back. There is one installation per device, and tool runs never pair.
 One connection, `<profiles-root>/hotels/NAME/.hotel-browser-bridge`, serves the
 Hilton, IHG and Marriott profiles named NAME directly; there are no routes.
+
+Connector maintenance through `run_cli` has no terminal confirmation. At a step
+that needs the user to load or reload the extension, the installer returns exit 3
+and a `Run again:` command. After the user completes the Chrome step, that command
+resumes the installation. Upgrade continuations remove `--save-backup` and its
+value so the original backup is preserved. The CLI retains its Enter prompts
+when its stdin is a terminal. Pairing, discovery publication and handshake
+verification keep their existing order and installation identity.
 
 Failures retain their stage as a value-free step of a closed grammar. No read retry
 repeats a click or password submission.

@@ -5,12 +5,16 @@ description: Read and manage Google Calendar events and invitations with explici
 
 # Calendar events
 
-Run `./bin/google` from the repository root with `--source google --profile NAME`.
+Use [`run_cli`](../../packages/run_cli/README.md#assistant-use) for this skill's
+command inputs. If it is not exposed as a native tool, invoke `bin/run_cli`
+followed by the input. The guide covers JSON payloads, jobs, and diagnostics.
+
+Use `./bin/google` with `--source google --profile NAME`.
 Use the same profile alias concept as airline/hotel tools. Resolve the intended
 profile from the user or established context; an alias is bound to one verified
 Google account. Every request owns authentication and account verification.
 
-```bash
+```text
 ./bin/google calendar calendars --source google --profile NAME
 ./bin/google calendar list --source google --profile NAME --calendar primary \
   --after 2026-09-14 --before 2026-09-21 --timezone America/Los_Angeles --limit 20
@@ -34,7 +38,7 @@ unknown availability. See the scheduling skill for proposals and creation.
 
 ## Attendee replies and invitation details
 
-```bash
+```text
 ./bin/google calendar attendees --source google --profile NAME \
   --calendar primary --event EVENT_ID
 ```
@@ -56,7 +60,7 @@ calendar's `self` flag identifies that calendar, not necessarily this account.
 The tool checks primary identity and the participant; do not work around failures
 with raw API calls or by changing another attendee's status.
 
-```bash
+```text
 ./bin/google calendar respond --source google --profile NAME --calendar primary \
   --event EVENT_ID --etag '"RETURNED_ETAG"' --scope event \
   --response declined --send-updates all --dry-run
@@ -77,7 +81,7 @@ below; a reply on a parent targets that parent, not an invented occurrence.
 
 ## Cancelling an organizer event
 
-```bash
+```text
 ./bin/google calendar cancel --source google --profile NAME --calendar CALENDAR_ID \
   --event EVENT_ID --etag '"RETURNED_ETAG"' --scope event \
   --send-updates all --dry-run
@@ -93,7 +97,7 @@ inventing missing fields. Already-cancelled events are refused, not replayed.
 
 ## Proposing a different time
 
-```bash
+```text
 ./bin/google calendar propose-time --source google --profile NAME --calendar primary \
   --event EVENT_ID --scope event --start 2026-10-02T10:00:00-07:00 \
   --end 2026-10-02T10:30:00-07:00 --timezone America/Los_Angeles \
@@ -120,7 +124,7 @@ authorization. Resolve the calendar, exact event/occurrence and intended change
 before writing. Use a returned event ID and the current etag from `calendar get`.
 Do not choose among ambiguous similarly named events without resolving the target.
 
-```bash
+```text
 ./bin/google calendar edit --source google --profile NAME --calendar CALENDAR_ID \
   --event EVENT_ID --etag '"RETURNED_ETAG"' --scope event --send-updates none \
   --title 'Updated title' --dry-run

@@ -3,11 +3,16 @@ name: route-planning
 description: Compare driving and public transit routes, straight-line and route distances, traffic travel time, arrival estimates, deadline feasibility, and a recommended departure for an arrive-by time. Use for ground travel planning between known places, including rail-only requests. Not for flights, bookings, live navigation or scheduling agent wakeups.
 ---
 
-Use the ordinary `bin/route-plan plan` command from this skill's repository. The
-command handles Google API calls, place resolution, traffic options, timing,
-retries, and partial results. Do not scrape a maps website or reproduce the
+Use [`run_cli`](../../packages/run_cli/README.md#assistant-use) for this skill's
+command inputs. If it is not exposed as a native tool, invoke `bin/run_cli`
+followed by the input. The guide covers JSON payloads, jobs, and diagnostics.
+
+The `bin/route-plan plan` command handles Google API calls, place resolution,
+traffic options, timing, retries, and partial results. Do not scrape a maps website or reproduce the
 routing calculations yourself. Read [the tool guide](../../docs/route-planning.md)
-for JSON inputs, setup and less common options.
+for JSON inputs, setup and less common options. For structured inputs, use
+`bin/route-plan plan --request-file - --json` with a JSON `payload`; do not create
+a request file.
 
 Resolve the user's relative date and local timezone before calling. Use an ISO
 date/time with UTC offset, or add `--time-zone` with an IANA zone. Never guess the
@@ -23,7 +28,7 @@ are returned, clarify the endpoint and repeat with its place ID; do not guess.
 
 Examples (replace future dates with the user's actual date):
 
-```bash
+```text
 bin/route-plan plan --origin-query 'Space Needle, Seattle, WA' --destination-query 'Seattle-Tacoma International Airport, SeaTac, WA' --mode drive --mode transit --depart-at '2026-10-05T08:00:00-07:00' --arrival-deadline '2026-10-05T09:15:00-07:00' --buffer-minutes 10 --time-zone America/Los_Angeles
 
 bin/route-plan plan --origin '400 Broad St, Seattle, WA 98109' --destination '17801 International Blvd, SeaTac, WA 98158' --mode drive --arrive-by '2026-10-05T09:00:00-07:00' --buffer-minutes 15 --time-zone America/Los_Angeles

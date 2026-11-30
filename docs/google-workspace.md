@@ -1,11 +1,15 @@
 # Gmail and Google Calendar with source/profile selection
 
+Audience: assistants and developers using the repository's Google profiles and
+typed Gmail/Calendar commands. Assistant operations submit the command inputs
+below through [`run_cli`](../packages/run_cli/README.md#assistant-use).
+
 Google uses the same source/profile alias concept as airlines and hotels:
 `--source google --profile NAME`. An alias is bound to one verified primary Google
 account. The same alias may be used for several sources, but each source needs its
 own verified binding. Nothing defaults to whichever browser account is signed in.
 
-Run `./bin/google` from the repository root. Locked Python/uv dependencies use
+The command inputs use `./bin/google` from the repository root. Locked Python/uv dependencies use
 Google's official auth and API client libraries: google-api-python-client 2.200.0,
 google-auth 2.58.0 and google-auth-oauthlib 1.4.1. Ordinary Gmail/Calendar requests
 need no browser or Node runtime. All schemas come from the pinned SDK locally.

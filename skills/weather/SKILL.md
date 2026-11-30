@@ -5,24 +5,29 @@ description: Hourly weather for one local day at a chosen place (temperature, co
 
 # Weather
 
-Run `bin/weather` from this repository's root. It owns the providers, their
-fallback order, deadlines, time-zone handling and unit conversion: run the two
-commands below and read the JSON they print. Do not call weather APIs yourself,
+Use [`run_cli`](../../packages/run_cli/README.md#assistant-use) for this skill's
+command inputs. If it is not exposed as a native tool, invoke `bin/run_cli`
+followed by the input. The guide covers JSON payloads, jobs, and diagnostics.
+
+`bin/weather` owns the providers, their fallback order, deadlines, time-zone
+handling and unit conversion. Submit the two command inputs below and read the
+utility JSON in the result's `output`. Do not call weather APIs yourself,
 convert units by hand or work around a provider. The exact document contract and
 every provider detail are in the
 [component README](../../packages/weather/README.md); this file is the workflow.
 
-```bash
+```text
 bin/weather search 'Cambridge' --country US
 bin/weather get --latitude 42.3751 --longitude -71.1056 --timezone America/New_York \
   --date tomorrow --units imperial --country US
 ```
 
-Each command prints exactly one JSON line. Exit 2 means invalid input (`message`
-says what to fix, nothing was requested). For `get`, exit 1 means the weather section
-is `unavailable`, but the document is complete and air quality and alerts may still
-be usable: always read stdout, whatever the exit code, and never loop on it. One run
-per place and day; a user asking for several days means several runs.
+Each utility command returns one JSON document in `output`. Its `exit_code` 2
+means invalid input (`message` says what to fix, nothing was requested).
+For `get`, exit 1 means the weather section is `unavailable`, but the document is
+complete and air quality and alerts may still be usable: always read `output`,
+whatever the utility exit code, and never loop on it. One run per place and day;
+a user asking for several days means several runs.
 
 ## Choose the place
 
@@ -50,8 +55,8 @@ per place and day; a user asking for several days means several runs.
 
 ## Read the result
 
-Read `weather.status`, `air_quality.status` and `alerts.status` independently; the
-top-level `status` is only a roll-up (a past day with no air-quality data is
+Within `output`, read `weather.status`, `air_quality.status` and `alerts.status`
+independently; the utility document's `status` is only a roll-up (a past day with no air-quality data is
 `partial` even when the weather section is complete).
 
 **Weather** (`ok` or `partial`) has two collections. `hourly` holds point rows, one
