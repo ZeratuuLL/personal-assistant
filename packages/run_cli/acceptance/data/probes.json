@@ -1,0 +1,2546 @@
+{
+  "shorthand": {
+    "S": {
+      "kind": "provider",
+      "per_provider": true
+    },
+    "F": {
+      "kind": "text",
+      "value": "--source {S} --profile pa_probe"
+    },
+    "G": {
+      "kind": "text",
+      "value": "--source google --profile pa_probe"
+    },
+    "N": {
+      "kind": "text",
+      "value": "--source notion --profile pa_probe"
+    },
+    "E": {
+      "kind": "text",
+      "value": "--calendar primary --event E1 --etag '\"e1\"'"
+    },
+    "T": {
+      "kind": "text",
+      "value": "--start 2027-03-10T18:00:00+00:00 --end 2027-03-10T18:30:00+00:00 --timezone UTC"
+    },
+    "Q": {
+      "kind": "text",
+      "value": "'{\"destination\":\"Miami, FL, USA\",\"checkIn\":\"2027-03-10\",\"checkOut\":\"2027-03-13\",\"adults\":2,\"currency\":\"USD\",\"payments\":[\"cash\",\"points\"]}'"
+    },
+    "M": {
+      "kind": "text",
+      "value": "--destination 'Miami, FL, USA' --check-in 2027-03-10 --check-out 2027-03-13"
+    },
+    "R": {
+      "kind": "text",
+      "value": "--origin SEA --destination SFO --depart 2027-03-10"
+    },
+    "X": {
+      "kind": "text",
+      "value": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    }
+  },
+  "option_sweep_raw": [
+    "- **Option sweep**: for each listing entry, every declared option that appears in none of that entry's probes is added to the entry's first probe and submitted. Its value is `1` for a numeric option, the first member for an enumerated option, nothing for a flag, and `x` otherwise."
+  ],
+  "probes": [
+    {
+      "id": "W-1a",
+      "inventory_id": "W-1",
+      "text": "bin/weather search 'Cambridge'",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "bin/weather search 'Cambridge'",
+      "providers": [],
+      "entry_point": "packages/weather/cli.py",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/weather/cli.py",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "W-1b",
+      "inventory_id": "W-1",
+      "text": "bin/weather search '02139' --country US",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "bin/weather search '02139' --country US",
+      "providers": [],
+      "entry_point": "packages/weather/cli.py",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/weather/cli.py",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "W-2a",
+      "inventory_id": "W-2",
+      "text": "bin/weather get --latitude 42.3751 --longitude -71.1056 --timezone America/New_York --date tomorrow",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "bin/weather get --latitude 42.3751 --longitude -71.1056 --timezone America/New_York --date tomorrow",
+      "providers": [],
+      "entry_point": "packages/weather/cli.py",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/weather/cli.py",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "W-2b",
+      "inventory_id": "W-2",
+      "text": "bin/weather get --latitude 42.3751 --longitude -71.1056 --timezone America/New_York --date 2027-03-10 --units imperial --country US --deadline 8",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "bin/weather get --latitude 42.3751 --longitude -71.1056 --timezone America/New_York --date 2027-03-10 --units imperial --country US --deadline 8",
+      "providers": [],
+      "entry_point": "packages/weather/cli.py",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/weather/cli.py",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "PI-1a",
+      "inventory_id": "PI-1",
+      "text": "bin/place-info get --query 'Space Needle, Seattle, WA' --include hours --include rating --json",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "bin/place-info get --query 'Space Needle, Seattle, WA' --include hours --include rating --json",
+      "providers": [],
+      "entry_point": null,
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": null,
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "PI-1b",
+      "inventory_id": "PI-1",
+      "text": "bin/place-info get --place-id ChIJprobe --include reviews --include website --language-code en --json",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "bin/place-info get --place-id ChIJprobe --include reviews --include website --language-code en --json",
+      "providers": [],
+      "entry_point": null,
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": null,
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "RP-1a",
+      "inventory_id": "RP-1",
+      "text": "bin/route-plan plan --origin '400 Broad St, Seattle, WA 98109' --destination '17801 International Blvd, SeaTac, WA 98158'",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "bin/route-plan plan --origin '400 Broad St, Seattle, WA 98109' --destination '17801 International Blvd, SeaTac, WA 98158'",
+      "providers": [],
+      "entry_point": null,
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": null,
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "RP-1b",
+      "inventory_id": "RP-1",
+      "text": "bin/route-plan plan --origin-query 'Space Needle, Seattle, WA' --destination-query 'Seattle-Tacoma International Airport, SeaTac, WA' --mode drive --mode transit --depart-at '2027-03-10T08:00:00-07:00' --arrival-deadline '2027-03-10T09:15:00-07:00' --buffer-minutes 10 --time-zone America/Los_Angeles --json",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "bin/route-plan plan --origin-query 'Space Needle, Seattle, WA' --destination-query 'Seattle-Tacoma International Airport, SeaTac, WA' --mode drive --mode transit --depart-at '2027-03-10T08:00:00-07:00' --arrival-deadline '2027-03-10T09:15:00-07:00' --buffer-minutes 10 --time-zone America/Los_Angeles --json",
+      "providers": [],
+      "entry_point": null,
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": null,
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "RP-1c",
+      "inventory_id": "RP-1",
+      "text": "bin/route-plan plan --origin-place-id ChIJa --destination-coordinates '47.4502,-122.3088' --arrive-by '2027-03-10T09:00:00-07:00' --earliest-departure '2027-03-10T07:00:00-07:00' --buffer-minutes 15 --units imperial",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "bin/route-plan plan --origin-place-id ChIJa --destination-coordinates '47.4502,-122.3088' --arrive-by '2027-03-10T09:00:00-07:00' --earliest-departure '2027-03-10T07:00:00-07:00' --buffer-minutes 15 --units imperial",
+      "providers": [],
+      "entry_point": null,
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": null,
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "RP-1d",
+      "inventory_id": "RP-1",
+      "text": "bin/route-plan plan --origin-coordinates '47.6205,-122.3493' --destination-place-id ChIJb --mode transit --transit-preference rail --rail-only",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "bin/route-plan plan --origin-coordinates '47.6205,-122.3493' --destination-place-id ChIJb --mode transit --transit-preference rail --rail-only",
+      "providers": [],
+      "entry_point": null,
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": null,
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "RP-2",
+      "inventory_id": "RP-2",
+      "text": null,
+      "payload": null,
+      "ref": "Y3",
+      "kind": "ref",
+      "per_provider": false,
+      "providers": [],
+      "entry_point": null,
+      "expect": {
+        "same_as_row": "Y3",
+        "rule": "payload per T08 (Y rows)"
+      }
+    },
+    {
+      "id": "RP-3",
+      "inventory_id": "RP-3",
+      "text": "bin/route-plan auth status --json",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "bin/route-plan auth status --json",
+      "providers": [],
+      "entry_point": null,
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": null,
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "F-1",
+      "inventory_id": "F-1",
+      "text": "npm run flight -- sources",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "npm run flight -- sources",
+      "providers": [],
+      "entry_point": "packages/flight-harness/src/cli.ts",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/flight-harness/src/cli.ts",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "F-2",
+      "inventory_id": "F-2",
+      "text": "npm run flight -- profiles --source {S}",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": true,
+      "text_expanded": "npm run flight -- profiles --source {S}",
+      "providers": [
+        "alaska",
+        "delta",
+        "united"
+      ],
+      "entry_point": "packages/flight-harness/src/cli.ts",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/flight-harness/src/cli.ts",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "F-3",
+      "inventory_id": "F-3",
+      "text": "npm run flight -- profile add {F}",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": true,
+      "text_expanded": "npm run flight -- profile add --source {S} --profile pa_probe",
+      "providers": [
+        "alaska",
+        "delta",
+        "united"
+      ],
+      "entry_point": "packages/flight-harness/src/cli.ts",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/flight-harness/src/cli.ts",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "F-4",
+      "inventory_id": "F-4",
+      "text": "npm run flight -- profile delete {F} --confirm",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": true,
+      "text_expanded": "npm run flight -- profile delete --source {S} --profile pa_probe --confirm",
+      "providers": [
+        "alaska",
+        "delta",
+        "united"
+      ],
+      "entry_point": "packages/flight-harness/src/cli.ts",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/flight-harness/src/cli.ts",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "F-5",
+      "inventory_id": "F-5",
+      "text": "npm run flight -- profile migrate {F} --from /absolute/old/checkout/.data/browser-profiles",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": true,
+      "text_expanded": "npm run flight -- profile migrate --source {S} --profile pa_probe --from /absolute/old/checkout/.data/browser-profiles",
+      "providers": [
+        "alaska",
+        "delta",
+        "united"
+      ],
+      "entry_point": "packages/flight-harness/src/cli.ts",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/flight-harness/src/cli.ts",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "F-6",
+      "inventory_id": "F-6",
+      "text": "npm run flight -- auth setup {F}",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": true,
+      "text_expanded": "npm run flight -- auth setup --source {S} --profile pa_probe",
+      "providers": [
+        "alaska",
+        "delta",
+        "united"
+      ],
+      "entry_point": "packages/flight-harness/src/cli.ts",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/flight-harness/src/cli.ts",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "F-7",
+      "inventory_id": "F-7",
+      "text": "npm run flight -- auth enroll {F}",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": true,
+      "text_expanded": "npm run flight -- auth enroll --source {S} --profile pa_probe",
+      "providers": [
+        "alaska",
+        "delta",
+        "united"
+      ],
+      "entry_point": "packages/flight-harness/src/cli.ts",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/flight-harness/src/cli.ts",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "F-8",
+      "inventory_id": "F-8",
+      "text": "npm run flight -- auth migrate {F}",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": true,
+      "text_expanded": "npm run flight -- auth migrate --source {S} --profile pa_probe",
+      "providers": [
+        "alaska",
+        "delta",
+        "united"
+      ],
+      "entry_point": "packages/flight-harness/src/cli.ts",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/flight-harness/src/cli.ts",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "F-9",
+      "inventory_id": "F-9",
+      "text": "npm run flight -- auth check {F}",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": true,
+      "text_expanded": "npm run flight -- auth check --source {S} --profile pa_probe",
+      "providers": [
+        "alaska",
+        "delta",
+        "united"
+      ],
+      "entry_point": "packages/flight-harness/src/cli.ts",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/flight-harness/src/cli.ts",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "F-10a",
+      "inventory_id": "F-10",
+      "text": "npm run flight -- auth login {F}",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": true,
+      "text_expanded": "npm run flight -- auth login --source {S} --profile pa_probe",
+      "providers": [
+        "alaska",
+        "delta",
+        "united"
+      ],
+      "entry_point": "packages/flight-harness/src/cli.ts",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/flight-harness/src/cli.ts",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "F-10b",
+      "inventory_id": "F-10",
+      "text": "npm run flight -- auth login {F} --interactive",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": true,
+      "text_expanded": "npm run flight -- auth login --source {S} --profile pa_probe --interactive",
+      "providers": [
+        "alaska",
+        "delta",
+        "united"
+      ],
+      "entry_point": "packages/flight-harness/src/cli.ts",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/flight-harness/src/cli.ts",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "F-11a",
+      "inventory_id": "F-11",
+      "text": "npm run flight -- search {F} {R}",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": true,
+      "text_expanded": "npm run flight -- search --source {S} --profile pa_probe --origin SEA --destination SFO --depart 2027-03-10",
+      "providers": [
+        "alaska",
+        "delta",
+        "united"
+      ],
+      "entry_point": "packages/flight-harness/src/cli.ts",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/flight-harness/src/cli.ts",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "F-11b",
+      "inventory_id": "F-11",
+      "text": "npm run flight -- search {F} {R} --return 2027-03-14 --adults 2 --children 1 --stops '<=1' --cabin '>=Main' --outbound-departure 08:00-12:00 --outbound-arrival 10:00-15:00 --return-departure 16:00-20:00 --return-arrival 18:00-23:00 --max-price 500 --currency USD --max-duration 400 --min-layover 45 --max-layover 180 --exclude-connections PDX,LAX --sort price --limit 5 --refresh",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": true,
+      "text_expanded": "npm run flight -- search --source {S} --profile pa_probe --origin SEA --destination SFO --depart 2027-03-10 --return 2027-03-14 --adults 2 --children 1 --stops '<=1' --cabin '>=Main' --outbound-departure 08:00-12:00 --outbound-arrival 10:00-15:00 --return-departure 16:00-20:00 --return-arrival 18:00-23:00 --max-price 500 --currency USD --max-duration 400 --min-layover 45 --max-layover 180 --exclude-connections PDX,LAX --sort price --limit 5 --refresh",
+      "providers": [
+        "alaska",
+        "delta",
+        "united"
+      ],
+      "entry_point": "packages/flight-harness/src/cli.ts",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/flight-harness/src/cli.ts",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "F-11c",
+      "inventory_id": "F-11",
+      "text": "npm run flight -- search {F} {R} --return 2027-03-14 --outbound-flight AS725,AS456 --outbound-fare 'Main Classic' --return-departure 18:20-18:22 --sort departure --limit 10",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": true,
+      "text_expanded": "npm run flight -- search --source {S} --profile pa_probe --origin SEA --destination SFO --depart 2027-03-10 --return 2027-03-14 --outbound-flight AS725,AS456 --outbound-fare 'Main Classic' --return-departure 18:20-18:22 --sort departure --limit 10",
+      "providers": [
+        "alaska",
+        "delta",
+        "united"
+      ],
+      "entry_point": "packages/flight-harness/src/cli.ts",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/flight-harness/src/cli.ts",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "F-11d",
+      "inventory_id": "F-11",
+      "text": "npm run flight -- search --source alaska --profile pa_probe {R} --points --max-points 30000 --airlines AS",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "npm run flight -- search --source alaska --profile pa_probe --origin SEA --destination SFO --depart 2027-03-10 --points --max-points 30000 --airlines AS",
+      "providers": [],
+      "entry_point": "packages/flight-harness/src/cli.ts",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/flight-harness/src/cli.ts",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "F-11e",
+      "inventory_id": "F-11",
+      "text": "npm run flight -- search --provider alaska --profile pa_probe {R}",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "npm run flight -- search --provider alaska --profile pa_probe --origin SEA --destination SFO --depart 2027-03-10",
+      "providers": [],
+      "entry_point": "packages/flight-harness/src/cli.ts",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/flight-harness/src/cli.ts",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "F-12",
+      "inventory_id": "F-12",
+      "text": "npm run browser -- check --source delta --profile pa_probe",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "npm run browser -- check --source delta --profile pa_probe",
+      "providers": [],
+      "entry_point": "packages/browser-extension/src/cli.ts",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/browser-extension/src/cli.ts",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "F-13",
+      "inventory_id": "F-13",
+      "text": "npm run browser -- probe-session --source delta --profile pa_probe",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "npm run browser -- probe-session --source delta --profile pa_probe",
+      "providers": [],
+      "entry_point": "packages/browser-extension/src/cli.ts",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/browser-extension/src/cli.ts",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "F-15a",
+      "inventory_id": "F-15",
+      "text": "npm run browser -- setup",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "npm run browser -- setup",
+      "providers": [],
+      "entry_point": "packages/browser-extension/src/cli.ts",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/browser-extension/src/cli.ts",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "F-15b",
+      "inventory_id": "F-15",
+      "text": "npm run browser -- setup --source delta --profile pa_probe --state-dir /absolute/private/state",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "npm run browser -- setup --source delta --profile pa_probe --state-dir /absolute/private/state",
+      "providers": [],
+      "entry_point": "packages/browser-extension/src/cli.ts",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/browser-extension/src/cli.ts",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "H-1",
+      "inventory_id": "H-1",
+      "text": "npm run hotel -- sources",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "npm run hotel -- sources",
+      "providers": [],
+      "entry_point": "packages/hotel-harness/src/cli.ts",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/hotel-harness/src/cli.ts",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "H-2",
+      "inventory_id": "H-2",
+      "text": "npm run hotel -- profiles --source {S}",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": true,
+      "text_expanded": "npm run hotel -- profiles --source {S}",
+      "providers": [
+        "ihg",
+        "hilton",
+        "marriott"
+      ],
+      "entry_point": "packages/hotel-harness/src/cli.ts",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/hotel-harness/src/cli.ts",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "H-3",
+      "inventory_id": "H-3",
+      "text": "npm run hotel -- profile add {F}",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": true,
+      "text_expanded": "npm run hotel -- profile add --source {S} --profile pa_probe",
+      "providers": [
+        "ihg",
+        "hilton",
+        "marriott"
+      ],
+      "entry_point": "packages/hotel-harness/src/cli.ts",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/hotel-harness/src/cli.ts",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "H-4",
+      "inventory_id": "H-4",
+      "text": "npm run hotel -- browser setup --profile pa_probe",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "npm run hotel -- browser setup --profile pa_probe",
+      "providers": [],
+      "entry_point": "packages/hotel-harness/src/cli.ts",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/hotel-harness/src/cli.ts",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "H-5a",
+      "inventory_id": "H-5",
+      "text": "npm run hotel -- auth status {F}",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": true,
+      "text_expanded": "npm run hotel -- auth status --source {S} --profile pa_probe",
+      "providers": [
+        "ihg",
+        "hilton",
+        "marriott"
+      ],
+      "entry_point": "packages/hotel-harness/src/cli.ts",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/hotel-harness/src/cli.ts",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "H-5b",
+      "inventory_id": "H-5",
+      "text": "npm run hotel -- auth status {F} --verify-access",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": true,
+      "text_expanded": "npm run hotel -- auth status --source {S} --profile pa_probe --verify-access",
+      "providers": [
+        "ihg",
+        "hilton",
+        "marriott"
+      ],
+      "entry_point": "packages/hotel-harness/src/cli.ts",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/hotel-harness/src/cli.ts",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "H-6",
+      "inventory_id": "H-6",
+      "text": "npm run hotel -- auth enroll {F}",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": true,
+      "text_expanded": "npm run hotel -- auth enroll --source {S} --profile pa_probe",
+      "providers": [
+        "ihg",
+        "hilton",
+        "marriott"
+      ],
+      "entry_point": "packages/hotel-harness/src/cli.ts",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/hotel-harness/src/cli.ts",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "H-7",
+      "inventory_id": "H-7",
+      "text": "npm run hotel -- auth migrate {F}",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": true,
+      "text_expanded": "npm run hotel -- auth migrate --source {S} --profile pa_probe",
+      "providers": [
+        "ihg",
+        "hilton",
+        "marriott"
+      ],
+      "entry_point": "packages/hotel-harness/src/cli.ts",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/hotel-harness/src/cli.ts",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "H-8a",
+      "inventory_id": "H-8",
+      "text": "npm run hotel -- search {F} {M} --adults 2",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": true,
+      "text_expanded": "npm run hotel -- search --source {S} --profile pa_probe --destination 'Miami, FL, USA' --check-in 2027-03-10 --check-out 2027-03-13 --adults 2",
+      "providers": [
+        "ihg",
+        "hilton",
+        "marriott"
+      ],
+      "entry_point": "packages/hotel-harness/src/cli.ts",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/hotel-harness/src/cli.ts",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "H-8b",
+      "inventory_id": "H-8",
+      "text": "npm run hotel -- search {F} --destination 'Miami, FL, USA' --arrival-from 2027-03-08 --arrival-through 2027-03-12 --nights 3 --weekdays-only --adults 2",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": true,
+      "text_expanded": "npm run hotel -- search --source {S} --profile pa_probe --destination 'Miami, FL, USA' --arrival-from 2027-03-08 --arrival-through 2027-03-12 --nights 3 --weekdays-only --adults 2",
+      "providers": [
+        "ihg",
+        "hilton",
+        "marriott"
+      ],
+      "entry_point": "packages/hotel-harness/src/cli.ts",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/hotel-harness/src/cli.ts",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "H-8c",
+      "inventory_id": "H-8",
+      "text": "npm run hotel -- search {F} {M} --adults 1 --currency USD --payments cash,points,cash_points --max-distance 5 --distance-unit mi --name 'Hilton' --brand 'Conrad' --json --refresh --page-timeout 60 --debug --debug-dir /absolute/private/debug",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": true,
+      "text_expanded": "npm run hotel -- search --source {S} --profile pa_probe --destination 'Miami, FL, USA' --check-in 2027-03-10 --check-out 2027-03-13 --adults 1 --currency USD --payments cash,points,cash_points --max-distance 5 --distance-unit mi --name 'Hilton' --brand 'Conrad' --json --refresh --page-timeout 60 --debug --debug-dir /absolute/private/debug",
+      "providers": [
+        "ihg",
+        "hilton",
+        "marriott"
+      ],
+      "entry_point": "packages/hotel-harness/src/cli.ts",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/hotel-harness/src/cli.ts",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "H-8d",
+      "inventory_id": "H-8",
+      "text": "npm run hotel -- search --source ihg --source hilton --source marriott --profile pa_probe {M} --adults 2",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "npm run hotel -- search --source ihg --source hilton --source marriott --profile pa_probe --destination 'Miami, FL, USA' --check-in 2027-03-10 --check-out 2027-03-13 --adults 2",
+      "providers": [],
+      "entry_point": "packages/hotel-harness/src/cli.ts",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/hotel-harness/src/cli.ts",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "H-8e",
+      "inventory_id": "H-8",
+      "text": "npm run hotel -- search --source ihg --profile pa_probe --source hilton --profile pa_probe2 {M} --adults 2",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "npm run hotel -- search --source ihg --profile pa_probe --source hilton --profile pa_probe2 --destination 'Miami, FL, USA' --check-in 2027-03-10 --check-out 2027-03-13 --adults 2",
+      "providers": [],
+      "entry_point": "packages/hotel-harness/src/cli.ts",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/hotel-harness/src/cli.ts",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "H-9a",
+      "inventory_id": "H-9",
+      "text": "npm run hotel -- open {F} --query {Q} --hotels '[{\"source\":\"{S}\",\"hotel\":\"Probe Hotel\"}]'",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": true,
+      "text_expanded": "npm run hotel -- open --source {S} --profile pa_probe --query '{\"destination\":\"Miami, FL, USA\",\"checkIn\":\"2027-03-10\",\"checkOut\":\"2027-03-13\",\"adults\":2,\"currency\":\"USD\",\"payments\":[\"cash\",\"points\"]}' --hotels '[{\"source\":\"{S}\",\"hotel\":\"Probe Hotel\"}]'",
+      "providers": [
+        "ihg",
+        "hilton",
+        "marriott"
+      ],
+      "entry_point": "packages/hotel-harness/src/cli.ts",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/hotel-harness/src/cli.ts",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "H-9b",
+      "inventory_id": "H-9",
+      "text": "npm run hotel -- open --source ihg --source hilton --source marriott --profile pa_probe --query {Q} --hotels '[{\"source\":\"ihg\",\"hotel\":\"A\"},{\"source\":\"hilton\",\"hotel\":\"B\"},{\"source\":\"marriott\",\"hotel\":\"C\"}]'",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "npm run hotel -- open --source ihg --source hilton --source marriott --profile pa_probe --query '{\"destination\":\"Miami, FL, USA\",\"checkIn\":\"2027-03-10\",\"checkOut\":\"2027-03-13\",\"adults\":2,\"currency\":\"USD\",\"payments\":[\"cash\",\"points\"]}' --hotels '[{\"source\":\"ihg\",\"hotel\":\"A\"},{\"source\":\"hilton\",\"hotel\":\"B\"},{\"source\":\"marriott\",\"hotel\":\"C\"}]'",
+      "providers": [],
+      "entry_point": "packages/hotel-harness/src/cli.ts",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/hotel-harness/src/cli.ts",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "H-10a",
+      "inventory_id": "H-10",
+      "text": "npm run hotel -- rooms {F} --query {Q} --rooms '[{\"source\":\"{S}\",\"hotel\":\"Probe Hotel\",\"room\":\"1 King Bed\"}]'",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": true,
+      "text_expanded": "npm run hotel -- rooms --source {S} --profile pa_probe --query '{\"destination\":\"Miami, FL, USA\",\"checkIn\":\"2027-03-10\",\"checkOut\":\"2027-03-13\",\"adults\":2,\"currency\":\"USD\",\"payments\":[\"cash\",\"points\"]}' --rooms '[{\"source\":\"{S}\",\"hotel\":\"Probe Hotel\",\"room\":\"1 King Bed\"}]'",
+      "providers": [
+        "ihg",
+        "hilton",
+        "marriott"
+      ],
+      "entry_point": "packages/hotel-harness/src/cli.ts",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/hotel-harness/src/cli.ts",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "H-10b",
+      "inventory_id": "H-10",
+      "text": "npm run hotel -- rooms {F} --query {Q} --rooms '[{\"source\":\"{S}\",\"hotel\":\"Probe Hotel\",\"room\":\"1 King Bed\",\"verify\":[\"Flexible Rate\"]}]'",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": true,
+      "text_expanded": "npm run hotel -- rooms --source {S} --profile pa_probe --query '{\"destination\":\"Miami, FL, USA\",\"checkIn\":\"2027-03-10\",\"checkOut\":\"2027-03-13\",\"adults\":2,\"currency\":\"USD\",\"payments\":[\"cash\",\"points\"]}' --rooms '[{\"source\":\"{S}\",\"hotel\":\"Probe Hotel\",\"room\":\"1 King Bed\",\"verify\":[\"Flexible Rate\"]}]'",
+      "providers": [
+        "ihg",
+        "hilton",
+        "marriott"
+      ],
+      "entry_point": "packages/hotel-harness/src/cli.ts",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/hotel-harness/src/cli.ts",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "H-11a",
+      "inventory_id": "H-11",
+      "text": "npm run hotel -- points {F}",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": true,
+      "text_expanded": "npm run hotel -- points --source {S} --profile pa_probe",
+      "providers": [
+        "ihg",
+        "hilton",
+        "marriott"
+      ],
+      "entry_point": "packages/hotel-harness/src/cli.ts",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/hotel-harness/src/cli.ts",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "H-11b",
+      "inventory_id": "H-11",
+      "text": "npm run hotel -- points --source ihg --source hilton --source marriott --profile pa_probe",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "npm run hotel -- points --source ihg --source hilton --source marriott --profile pa_probe",
+      "providers": [],
+      "entry_point": "packages/hotel-harness/src/cli.ts",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/hotel-harness/src/cli.ts",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "H-13",
+      "inventory_id": "H-13",
+      "text": "npm run hotel-connector -- install --root /absolute/profiles --profile pa_probe --build {X} --worker /absolute/PersonalAssistantWorker.app --worker-sha256 {X}",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "npm run hotel-connector -- install --root /absolute/profiles --profile pa_probe --build 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef --worker /absolute/PersonalAssistantWorker.app --worker-sha256 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "providers": [],
+      "entry_point": "packages/hotel-harness/src/connector-install.ts",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/hotel-harness/src/connector-install.ts",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "H-14",
+      "inventory_id": "H-14",
+      "text": "npm run hotel-connector -- upgrade --root /absolute/profiles --profile pa_probe --build {X} --worker /absolute/PersonalAssistantWorker.app --worker-sha256 {X} --release-dir /absolute/release --re-pair --installation-id inst1 --save-backup /absolute/backup",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "npm run hotel-connector -- upgrade --root /absolute/profiles --profile pa_probe --build 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef --worker /absolute/PersonalAssistantWorker.app --worker-sha256 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef --release-dir /absolute/release --re-pair --installation-id inst1 --save-backup /absolute/backup",
+      "providers": [],
+      "entry_point": "packages/hotel-harness/src/connector-install.ts",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/hotel-harness/src/connector-install.ts",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "H-15",
+      "inventory_id": "H-15",
+      "text": "npm run hotel-connector -- restore-backup --root /absolute/profiles --profile pa_probe --from /absolute/backup",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "npm run hotel-connector -- restore-backup --root /absolute/profiles --profile pa_probe --from /absolute/backup",
+      "providers": [],
+      "entry_point": "packages/hotel-harness/src/connector-install.ts",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/hotel-harness/src/connector-install.ts",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "SU-1",
+      "inventory_id": "SU-1",
+      "text": "npm run setup",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "npm run setup",
+      "providers": [],
+      "entry_point": "scripts/setup.mjs",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "exactly",
+        "entry_point": "scripts/setup.mjs",
+        "launcher_supplied": [],
+        "arguments": []
+      }
+    },
+    {
+      "id": "SU-2a",
+      "inventory_id": "SU-2",
+      "text": "npm run setup:credentials",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "npm run setup:credentials",
+      "providers": [],
+      "entry_point": "scripts/setup.mjs",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "exactly",
+        "entry_point": "scripts/setup.mjs",
+        "launcher_supplied": [
+          "--credentials"
+        ],
+        "arguments": [
+          "--credentials"
+        ]
+      }
+    },
+    {
+      "id": "SU-2b",
+      "inventory_id": "SU-2",
+      "text": "npm run setup -- --credentials",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "npm run setup -- --credentials",
+      "providers": [],
+      "entry_point": "scripts/setup.mjs",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "exactly",
+        "entry_point": "scripts/setup.mjs",
+        "launcher_supplied": [],
+        "arguments": [
+          "--credentials"
+        ]
+      }
+    },
+    {
+      "id": "SU-3",
+      "inventory_id": "SU-3",
+      "text": "npm run build:browser-extension",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "npm run build:browser-extension",
+      "providers": [],
+      "entry_point": "packages/browser-extension/build.mjs",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/browser-extension/build.mjs",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "G-1",
+      "inventory_id": "G-1",
+      "text": "./bin/google profile list --source google",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "./bin/google profile list --source google",
+      "providers": [],
+      "entry_point": "packages/google_workspace/cli.py",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/google_workspace/cli.py",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "G-2a",
+      "inventory_id": "G-2",
+      "text": "./bin/google profile setup {G} --account primary@example.com",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "./bin/google profile setup --source google --profile pa_probe --account primary@example.com",
+      "providers": [],
+      "entry_point": "packages/google_workspace/cli.py",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/google_workspace/cli.py",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "G-2b",
+      "inventory_id": "G-2",
+      "text": "./bin/google profile setup {G} --account primary@example.com --client-json /absolute/client.json",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "./bin/google profile setup --source google --profile pa_probe --account primary@example.com --client-json /absolute/client.json",
+      "providers": [],
+      "entry_point": "packages/google_workspace/cli.py",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/google_workspace/cli.py",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "G-3",
+      "inventory_id": "G-3",
+      "text": "./bin/google auth status {G}",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "./bin/google auth status --source google --profile pa_probe",
+      "providers": [],
+      "entry_point": "packages/google_workspace/cli.py",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/google_workspace/cli.py",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "G-4",
+      "inventory_id": "G-4",
+      "text": "./bin/google auth check {G}",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "./bin/google auth check --source google --profile pa_probe",
+      "providers": [],
+      "entry_point": "packages/google_workspace/cli.py",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/google_workspace/cli.py",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "G-5a",
+      "inventory_id": "G-5",
+      "text": "./bin/google auth login {G}",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "./bin/google auth login --source google --profile pa_probe",
+      "providers": [],
+      "entry_point": "packages/google_workspace/cli.py",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/google_workspace/cli.py",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "G-5b",
+      "inventory_id": "G-5",
+      "text": "./bin/google auth login {G} --client-json /absolute/client.json",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "./bin/google auth login --source google --profile pa_probe --client-json /absolute/client.json",
+      "providers": [],
+      "entry_point": "packages/google_workspace/cli.py",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/google_workspace/cli.py",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "G-6a",
+      "inventory_id": "G-6",
+      "text": "./bin/google schema calendar.EventDateTime",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "./bin/google schema calendar.EventDateTime",
+      "providers": [],
+      "entry_point": "packages/google_workspace/cli.py",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/google_workspace/cli.py",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "G-6b",
+      "inventory_id": "G-6",
+      "text": "./bin/google schema calendar.events.insert --resolve-refs",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "./bin/google schema calendar.events.insert --resolve-refs",
+      "providers": [],
+      "entry_point": "packages/google_workspace/cli.py",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/google_workspace/cli.py",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "GM-1a",
+      "inventory_id": "GM-1",
+      "text": "./bin/google gmail search {G} --after 2026-09-01 --before 2026-09-15 --timezone America/Los_Angeles --keyword 'reservation' --from sender@example.com --to recipient@example.com --limit 20",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "./bin/google gmail search --source google --profile pa_probe --after 2026-09-01 --before 2026-09-15 --timezone America/Los_Angeles --keyword 'reservation' --from sender@example.com --to recipient@example.com --limit 20",
+      "providers": [],
+      "entry_point": "packages/google_workspace/cli.py",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/google_workspace/cli.py",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "GM-1b",
+      "inventory_id": "GM-1",
+      "text": "./bin/google gmail search {G} --label INBOX --label UNREAD --page-token T1 --json",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "./bin/google gmail search --source google --profile pa_probe --label INBOX --label UNREAD --page-token T1 --json",
+      "providers": [],
+      "entry_point": "packages/google_workspace/cli.py",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/google_workspace/cli.py",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "GM-2",
+      "inventory_id": "GM-2",
+      "text": "./bin/google gmail read {G} --message M1",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "./bin/google gmail read --source google --profile pa_probe --message M1",
+      "providers": [],
+      "entry_point": "packages/google_workspace/cli.py",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/google_workspace/cli.py",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "GM-3",
+      "inventory_id": "GM-3",
+      "text": "./bin/google gmail thread {G} --thread T1",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "./bin/google gmail thread --source google --profile pa_probe --thread T1",
+      "providers": [],
+      "entry_point": "packages/google_workspace/cli.py",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/google_workspace/cli.py",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "GM-4",
+      "inventory_id": "GM-4",
+      "text": "./bin/google gmail labels {G}",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "./bin/google gmail labels --source google --profile pa_probe",
+      "providers": [],
+      "entry_point": "packages/google_workspace/cli.py",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/google_workspace/cli.py",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "C-1",
+      "inventory_id": "C-1",
+      "text": "./bin/google calendar calendars {G} --limit 50 --page-token T1",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "./bin/google calendar calendars --source google --profile pa_probe --limit 50 --page-token T1",
+      "providers": [],
+      "entry_point": "packages/google_workspace/cli.py",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/google_workspace/cli.py",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "C-2",
+      "inventory_id": "C-2",
+      "text": "./bin/google calendar list {G} --calendar primary --after 2026-09-14 --before 2026-09-21 --timezone America/Los_Angeles --limit 20 --query 'Project discussion' --json",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "./bin/google calendar list --source google --profile pa_probe --calendar primary --after 2026-09-14 --before 2026-09-21 --timezone America/Los_Angeles --limit 20 --query 'Project discussion' --json",
+      "providers": [],
+      "entry_point": "packages/google_workspace/cli.py",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/google_workspace/cli.py",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "C-3",
+      "inventory_id": "C-3",
+      "text": "./bin/google calendar get {G} --calendar primary --event E1",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "./bin/google calendar get --source google --profile pa_probe --calendar primary --event E1",
+      "providers": [],
+      "entry_point": "packages/google_workspace/cli.py",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/google_workspace/cli.py",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "C-4",
+      "inventory_id": "C-4",
+      "text": "./bin/google calendar attendees {G} --calendar primary --event E1",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "./bin/google calendar attendees --source google --profile pa_probe --calendar primary --event E1",
+      "providers": [],
+      "entry_point": "packages/google_workspace/cli.py",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/google_workspace/cli.py",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "C-5",
+      "inventory_id": "C-5",
+      "text": "./bin/google calendar freebusy {G} --calendar primary --calendar attendee@example.com --after 2026-09-14T09:00:00-07:00 --before 2026-09-14T17:00:00-07:00 --timezone America/Los_Angeles",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "./bin/google calendar freebusy --source google --profile pa_probe --calendar primary --calendar attendee@example.com --after 2026-09-14T09:00:00-07:00 --before 2026-09-14T17:00:00-07:00 --timezone America/Los_Angeles",
+      "providers": [],
+      "entry_point": "packages/google_workspace/cli.py",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/google_workspace/cli.py",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "C-6a",
+      "inventory_id": "C-6",
+      "text": "./bin/google calendar respond {G} {E} --scope event --response accepted --send-updates all",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "./bin/google calendar respond --source google --profile pa_probe --calendar primary --event E1 --etag '\"e1\"' --scope event --response accepted --send-updates all",
+      "providers": [],
+      "entry_point": "packages/google_workspace/cli.py",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/google_workspace/cli.py",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "C-6b",
+      "inventory_id": "C-6",
+      "text": "./bin/google calendar respond {G} {E} --scope instance --response tentative --send-updates externalOnly --comment 'Running late' --dry-run",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "./bin/google calendar respond --source google --profile pa_probe --calendar primary --event E1 --etag '\"e1\"' --scope instance --response tentative --send-updates externalOnly --comment 'Running late' --dry-run",
+      "providers": [],
+      "entry_point": "packages/google_workspace/cli.py",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/google_workspace/cli.py",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "C-6c",
+      "inventory_id": "C-6",
+      "text": "./bin/google calendar respond {G} {E} --scope series --response declined --send-updates none --clear-comment",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "./bin/google calendar respond --source google --profile pa_probe --calendar primary --event E1 --etag '\"e1\"' --scope series --response declined --send-updates none --clear-comment",
+      "providers": [],
+      "entry_point": "packages/google_workspace/cli.py",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/google_workspace/cli.py",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "C-7a",
+      "inventory_id": "C-7",
+      "text": "./bin/google calendar cancel {G} {E} --scope event --send-updates all",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "./bin/google calendar cancel --source google --profile pa_probe --calendar primary --event E1 --etag '\"e1\"' --scope event --send-updates all",
+      "providers": [],
+      "entry_point": "packages/google_workspace/cli.py",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/google_workspace/cli.py",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "C-7b",
+      "inventory_id": "C-7",
+      "text": "./bin/google calendar cancel {G} {E} --scope series --send-updates none --dry-run",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "./bin/google calendar cancel --source google --profile pa_probe --calendar primary --event E1 --etag '\"e1\"' --scope series --send-updates none --dry-run",
+      "providers": [],
+      "entry_point": "packages/google_workspace/cli.py",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/google_workspace/cli.py",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "C-8a",
+      "inventory_id": "C-8",
+      "text": "./bin/google calendar propose-time {G} --calendar primary --event E1 --scope event {T} --comment 'Would this time work?'",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "./bin/google calendar propose-time --source google --profile pa_probe --calendar primary --event E1 --scope event --start 2027-03-10T18:00:00+00:00 --end 2027-03-10T18:30:00+00:00 --timezone UTC --comment 'Would this time work?'",
+      "providers": [],
+      "entry_point": "packages/google_workspace/cli.py",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/google_workspace/cli.py",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "C-8b",
+      "inventory_id": "C-8",
+      "text": "./bin/google calendar propose-time {G} --calendar primary --event E1 --scope instance {T}",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "./bin/google calendar propose-time --source google --profile pa_probe --calendar primary --event E1 --scope instance --start 2027-03-10T18:00:00+00:00 --end 2027-03-10T18:30:00+00:00 --timezone UTC",
+      "providers": [],
+      "entry_point": "packages/google_workspace/cli.py",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/google_workspace/cli.py",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "C-9a",
+      "inventory_id": "C-9",
+      "text": "./bin/google calendar edit {G} {E} --scope event --send-updates none --title 'Updated title' --description 'D' --location 'L' --dry-run",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "./bin/google calendar edit --source google --profile pa_probe --calendar primary --event E1 --etag '\"e1\"' --scope event --send-updates none --title 'Updated title' --description 'D' --location 'L' --dry-run",
+      "providers": [],
+      "entry_point": "packages/google_workspace/cli.py",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/google_workspace/cli.py",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "C-9b",
+      "inventory_id": "C-9",
+      "text": "./bin/google calendar edit {G} {E} --scope instance --send-updates all {T} --add-attendee a@example.com --add-attendee b@example.com --remove-attendee c@example.com",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "./bin/google calendar edit --source google --profile pa_probe --calendar primary --event E1 --etag '\"e1\"' --scope instance --send-updates all --start 2027-03-10T18:00:00+00:00 --end 2027-03-10T18:30:00+00:00 --timezone UTC --add-attendee a@example.com --add-attendee b@example.com --remove-attendee c@example.com",
+      "providers": [],
+      "entry_point": "packages/google_workspace/cli.py",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/google_workspace/cli.py",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "C-9c",
+      "inventory_id": "C-9",
+      "text": "./bin/google calendar edit {G} {E} --scope series --send-updates externalOnly --clear-description --clear-location",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "./bin/google calendar edit --source google --profile pa_probe --calendar primary --event E1 --etag '\"e1\"' --scope series --send-updates externalOnly --clear-description --clear-location",
+      "providers": [],
+      "entry_point": "packages/google_workspace/cli.py",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/google_workspace/cli.py",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "C-10a",
+      "inventory_id": "C-10",
+      "text": "./bin/google calendar create {G} --calendar primary --title 'Project discussion' {T} --attendee a@example.com --attendee b@example.com --description 'D' --location 'L' --send-updates all --google-meet --dry-run",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "./bin/google calendar create --source google --profile pa_probe --calendar primary --title 'Project discussion' --start 2027-03-10T18:00:00+00:00 --end 2027-03-10T18:30:00+00:00 --timezone UTC --attendee a@example.com --attendee b@example.com --description 'D' --location 'L' --send-updates all --google-meet --dry-run",
+      "providers": [],
+      "entry_point": "packages/google_workspace/cli.py",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/google_workspace/cli.py",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "C-10b",
+      "inventory_id": "C-10",
+      "text": "./bin/google calendar create {G} --calendar primary --title 'Project discussion' {T} --send-updates all --event-id probe123",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "./bin/google calendar create --source google --profile pa_probe --calendar primary --title 'Project discussion' --start 2027-03-10T18:00:00+00:00 --end 2027-03-10T18:30:00+00:00 --timezone UTC --send-updates all --event-id probe123",
+      "providers": [],
+      "entry_point": "packages/google_workspace/cli.py",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/google_workspace/cli.py",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "C-10c",
+      "inventory_id": "C-10",
+      "text": "./bin/google calendar create {G} --calendar primary --title 'Offsite' --start 2027-03-10 --end 2027-03-11 --send-updates none",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "./bin/google calendar create --source google --profile pa_probe --calendar primary --title 'Offsite' --start 2027-03-10 --end 2027-03-11 --send-updates none",
+      "providers": [],
+      "entry_point": "packages/google_workspace/cli.py",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/google_workspace/cli.py",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "S-1",
+      "inventory_id": "S-1",
+      "text": "./bin/slack status",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "./bin/slack status",
+      "providers": [],
+      "entry_point": "packages/slack/client.py",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/slack/client.py",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "S-2",
+      "inventory_id": "S-2",
+      "text": "./bin/slack ensure",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "./bin/slack ensure",
+      "providers": [],
+      "entry_point": "packages/slack/client.py",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/slack/client.py",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "S-3",
+      "inventory_id": "S-3",
+      "text": "./bin/slack login",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "./bin/slack login",
+      "providers": [],
+      "entry_point": "packages/slack/client.py",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/slack/client.py",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "S-4a",
+      "inventory_id": "S-4",
+      "text": "./bin/slack configure --client-id 123.456",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "./bin/slack configure --client-id 123.456",
+      "providers": [],
+      "entry_point": "packages/slack/client.py",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/slack/client.py",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "S-4b",
+      "inventory_id": "S-4",
+      "text": "./bin/slack configure --client-id 123.456 --redirect-uri http://127.0.0.1:3119/callback/slack",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "./bin/slack configure --client-id 123.456 --redirect-uri http://127.0.0.1:3119/callback/slack",
+      "providers": [],
+      "entry_point": "packages/slack/client.py",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/slack/client.py",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "S-5",
+      "inventory_id": "S-5",
+      "text": "./bin/slack manifest",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "./bin/slack manifest",
+      "providers": [],
+      "entry_point": "packages/slack/client.py",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/slack/client.py",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "S-6",
+      "inventory_id": "S-6",
+      "text": "./bin/slack tools",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "./bin/slack tools",
+      "providers": [],
+      "entry_point": "packages/slack/client.py",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/slack/client.py",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "S-7a",
+      "inventory_id": "S-7",
+      "text": null,
+      "payload": null,
+      "ref": "Y2",
+      "kind": "ref",
+      "per_provider": false,
+      "providers": [],
+      "entry_point": "packages/slack/client.py",
+      "expect": {
+        "same_as_row": "Y2",
+        "rule": "payload per T08 (Y rows)"
+      }
+    },
+    {
+      "id": "S-7b",
+      "inventory_id": "S-7",
+      "text": "./bin/slack call slack_probe_write --arguments-file -",
+      "payload": "{\"channel_id\":\"C1\",\"message\":\"probe\"}",
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "./bin/slack call slack_probe_write --arguments-file -",
+      "providers": [],
+      "entry_point": "packages/slack/client.py",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/slack/client.py",
+        "launcher_supplied": [],
+        "payload": "JSON equal to the payload on stdin or in a 0600 file (T08)"
+      }
+    },
+    {
+      "id": "N-1",
+      "inventory_id": "N-1",
+      "text": "./bin/notion profile list --source notion",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "./bin/notion profile list --source notion",
+      "providers": [],
+      "entry_point": "packages/notion/cli.py",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/notion/cli.py",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "N-2",
+      "inventory_id": "N-2",
+      "text": "./bin/notion profile status {N}",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "./bin/notion profile status --source notion --profile pa_probe",
+      "providers": [],
+      "entry_point": "packages/notion/cli.py",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/notion/cli.py",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "N-3",
+      "inventory_id": "N-3",
+      "text": "./bin/notion workspace list {N}",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "./bin/notion workspace list --source notion --profile pa_probe",
+      "providers": [],
+      "entry_point": "packages/notion/cli.py",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/notion/cli.py",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "N-4",
+      "inventory_id": "N-4",
+      "text": "./bin/notion auth login {N} --workspace second --email user@example.com --workspace-id 00000000-0000-0000-0000-000000000000",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "./bin/notion auth login --source notion --profile pa_probe --workspace second --email user@example.com --workspace-id 00000000-0000-0000-0000-000000000000",
+      "providers": [],
+      "entry_point": "packages/notion/cli.py",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/notion/cli.py",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "N-5a",
+      "inventory_id": "N-5",
+      "text": "./bin/notion auth check {N}",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "./bin/notion auth check --source notion --profile pa_probe",
+      "providers": [],
+      "entry_point": "packages/notion/cli.py",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/notion/cli.py",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "N-5b",
+      "inventory_id": "N-5",
+      "text": "./bin/notion auth check {N} --workspace default --no-login --json",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "./bin/notion auth check --source notion --profile pa_probe --workspace default --no-login --json",
+      "providers": [],
+      "entry_point": "packages/notion/cli.py",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/notion/cli.py",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "N-6a",
+      "inventory_id": "N-6",
+      "text": "./bin/notion tools {N} --workspace default",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "./bin/notion tools --source notion --profile pa_probe --workspace default",
+      "providers": [],
+      "entry_point": "packages/notion/cli.py",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/notion/cli.py",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "N-6b",
+      "inventory_id": "N-6",
+      "text": "./bin/notion tools {N} --workspace default --tool notion-fetch --no-login --json",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "./bin/notion tools --source notion --profile pa_probe --workspace default --tool notion-fetch --no-login --json",
+      "providers": [],
+      "entry_point": "packages/notion/cli.py",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/notion/cli.py",
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "N-7a",
+      "inventory_id": "N-7",
+      "text": null,
+      "payload": null,
+      "ref": "Y1",
+      "kind": "ref",
+      "per_provider": false,
+      "providers": [],
+      "entry_point": "packages/notion/cli.py",
+      "expect": {
+        "same_as_row": "Y1",
+        "rule": "payload per T08 (Y rows)"
+      }
+    },
+    {
+      "id": "N-7b",
+      "inventory_id": "N-7",
+      "text": "./bin/notion call {N} notion-probe-write --workspace default --intent write --arguments-file - --no-login --json",
+      "payload": "{\"page_id\":\"p1\",\"text\":\"probe\"}",
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "./bin/notion call --source notion --profile pa_probe notion-probe-write --workspace default --intent write --arguments-file - --no-login --json",
+      "providers": [],
+      "entry_point": "packages/notion/cli.py",
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "packages/notion/cli.py",
+        "launcher_supplied": [],
+        "payload": "JSON equal to the payload on stdin or in a 0600 file (T08)"
+      }
+    },
+    {
+      "id": "DS-1",
+      "inventory_id": "DS-1",
+      "text": "./bin/device-state status",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "./bin/device-state status",
+      "providers": [],
+      "entry_point": null,
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": null,
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "DS-2",
+      "inventory_id": "DS-2",
+      "text": "./bin/device-state migrate-slack --from /absolute/old/checkout",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "./bin/device-state migrate-slack --from /absolute/old/checkout",
+      "providers": [],
+      "entry_point": null,
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": null,
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "DS-3",
+      "inventory_id": "DS-3",
+      "text": "./bin/device-state archive-legacy",
+      "payload": null,
+      "ref": null,
+      "kind": "command",
+      "per_provider": false,
+      "text_expanded": "./bin/device-state archive-legacy",
+      "providers": [],
+      "entry_point": null,
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": null,
+        "launcher_supplied": []
+      }
+    },
+    {
+      "id": "HP-1",
+      "inventory_id": "HP-1",
+      "text": "LAUNCHER --help, once for each of the eleven launchers",
+      "payload": null,
+      "ref": null,
+      "kind": "each_launcher",
+      "per_provider": false,
+      "text_expanded": "LAUNCHER --help, once for each of the eleven launchers",
+      "providers": [],
+      "entry_point": null,
+      "expect": {
+        "result": "Completed",
+        "exit_code": 0,
+        "output": "{\"probe\":true}",
+        "stub_runs": 1,
+        "delivered": "own_arguments_plus_launcher_supplied",
+        "entry_point": "the launcher's own entry point",
+        "launcher_supplied": [],
+        "launchers": [
+          "bin/weather",
+          "bin/place-info",
+          "bin/route-plan",
+          "bin/google",
+          "bin/slack",
+          "bin/notion",
+          "bin/device-state",
+          "npm run flight --",
+          "npm run hotel --",
+          "npm run browser --",
+          "npm run hotel-connector --"
+        ]
+      }
+    }
+  ],
+  "option_sweep": {
+    "numeric": "1",
+    "enumerated": "first member",
+    "flag": "",
+    "other": "x",
+    "applies_to": "each declared option absent from all of the entry's probes, added to its first probe",
+    "expect": {
+      "result": "Completed",
+      "exit_code": 0,
+      "output": "{\"probe\":true}",
+      "stub_runs": 1,
+      "delivered": "own_arguments_plus_launcher_supplied"
+    }
+  }
+}
