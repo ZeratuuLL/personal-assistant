@@ -35,9 +35,10 @@ From the repository root:
 
 ```bash
 uv run --frozen python -m unittest discover -s packages/app/tests
-npm run test:agent-ui
+npm run test:app-ui
 ```
 
 The browser command starts and stops its own synthetic seed server. Its existing
 `--manifest` and `--url` options remain available for an already running fixture.
-Backend API, runtime and terminal checks remain in the agent package.
+`npm run test:agent-ui` remains an alias for compatibility. Backend API, runtime
+and terminal checks remain in the agent package.
