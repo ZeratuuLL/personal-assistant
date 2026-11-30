@@ -208,11 +208,22 @@ class DirectCliTests(unittest.TestCase):
         head["a"] = {"passed": False, "exit": 1}
         self.assertEqual(2, len(direct_cli.compare_suites(base, head)))
 
-    def test_regressions_inside_a_suite_failing_at_both(self):
-        base = {"npm test": {"passed": False, "exit": 1, "failed_tests": ["old"]}}
-        head = {"npm test": {"passed": False, "exit": 1, "failed_tests": ["old", "new"]}}
+    def test_new_failures_in_a_suite_failing_at_both_are_diagnostic_only(self):
+        # Recorded sample: npm test failed at base (11 tests) and at head with one more.
+        base = {"npm test": {"passed": False, "exit": 1, "failed_tests": ["old"]},
+                "python packages/slack": {"passed": True, "exit": 0, "failed_tests": []}}
+        head = {"npm test": {"passed": False, "exit": 1, "failed_tests": ["old", "new"]},
+                "python packages/slack": {"passed": True, "exit": 0, "failed_tests": []}}
+        self.assertEqual([], direct_cli.compare_suites(base, head))
         self.assertEqual(["suite npm test: test 'new' fails at head, not at base"],
+                         direct_cli.new_test_failures(base, head))
+
+    def test_suite_passing_at_base_still_gates(self):
+        base = {"python packages/slack": {"passed": True, "exit": 0, "failed_tests": []}}
+        head = {"python packages/slack": {"passed": False, "exit": 1, "failed_tests": ["test_x"]}}
+        self.assertEqual(["suite python packages/slack: passes at base, exit 1 at head"],
                          direct_cli.compare_suites(base, head))
+        self.assertEqual([], direct_cli.new_test_failures(base, head))
 
     def test_failed_test_names(self):
         output = ("✖ keeps order (7.04ms)\n  ✖ nested one (1185.5ms)\n✖ failing tests:\n"
