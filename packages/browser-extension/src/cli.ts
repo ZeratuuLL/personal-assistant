@@ -6,14 +6,18 @@ import {createHost} from './host.js';
 import {binding, legacyBinding, requestContext, commandPolicy, resourceSummary, sessionProbe, type ResourceSummary, type SessionProbe} from './protocol.js';
 import {BridgeError, bridgeError} from './errors.js';
 import {defaultStateRoot, install, readConnection, repositoryRoot} from './install.js';
+/** Command names; `parseArgs` accepts these as the first word. */
+export const commands = ['setup','check','probe-session'];
+/** Option names; each takes a value. */
+export const options = ['--source','--profile','--state-dir'];
 export function parseArgs(args: string[]) {
   if (args.length === 0 || (args.length === 1 && args[0] === '--help')) return {kind:'help'} as const;
   const [kind,...rest] = args;
-  if (!['setup','check','probe-session'].includes(kind!)) throw new BridgeError('INVALID_INPUT');
+  if (!commands.includes(kind!)) throw new BridgeError('INVALID_INPUT');
   const flags = new Map<string,string>();
   for (let i=0;i<rest.length;i+=2) {
     const key=rest[i],value=rest[i+1];
-    if (!['--source','--profile','--state-dir'].includes(key!) || !value || value.startsWith('--') || flags.has(key!)) throw new BridgeError('INVALID_INPUT');
+    if (!options.includes(key!) || !value || value.startsWith('--') || flags.has(key!)) throw new BridgeError('INVALID_INPUT');
     flags.set(key!,value);
   }
   const source=flags.get('--source')??'',profile=flags.get('--profile')??'';
