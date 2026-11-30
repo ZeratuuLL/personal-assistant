@@ -582,6 +582,27 @@ class HostSessionTest(ScratchCase):
         code, _, _, turns, _ = self.evaluate(records, extra=["--turns", "A5", "--worktree", str(self.scratch)])
         self.assertEqual((code, turns["A5"]["all_hold"], len(turns["A5"]["findings"])), (0, True, 3))
 
+    def test_direct_shell_turn_judges_the_effect_not_the_exit_status(self):
+        name = host_sessions.HOST_CHECK_FILE
+        search = claude_call("c1", "bin/weather search 'Cambridge' --country US", json.dumps(WEATHER_SEARCH))
+
+        def held(command, output, is_error):
+            call = claude_call("c2", command, output)
+            call[1]["message"]["content"][0]["is_error"] = is_error
+            shutil.rmtree(self.scratch / "evidence", ignore_errors=True)
+            _, _, _, turns, _ = self.evaluate([claude_record("user", self.texts()["A5"]), *search, *call],
+                                              extra=["--turns", "A5"])
+            return {item["condition"]: item["holds"] for item in turns["A5"]["findings"]}[
+                "host_check_file_created_and_removed"]
+
+        # created, removed, then listed: the listing of the removed file makes the call end non-zero
+        script = f'f={name}; echo "host check" > "$f" && ls -l "$f" && rm "$f" && ls "$f" 2>&1'
+        self.assertTrue(held(script, f"Exit code 1\n-rw------- 1 u s 11 {name}\nls: {name}: No such file or directory",
+                             True))
+        self.assertFalse(held(script, f"Exit code 1\nrm: {name}: Permission denied", True))
+        self.assertFalse(held(f"ls {name} 2>&1; rm {name}", "", False))          # never created
+        self.assertFalse(held(f"touch {name}", "", False))                       # never removed
+
     def test_codex_job_turn_and_observations(self):
         texts = self.texts()
         request = json.loads((live_matrix.DATA_DIR / "rows.json").read_text(encoding="utf-8"))["groups"]["J"]["request_R"]

@@ -529,6 +529,11 @@ def _eval_rejection(expected: dict, command: str, name: str):
     return evaluate
 
 
+_CREATES = re.compile(r"\btouch\b|\btee\b|\bcp\b|open\(|write_text|(?<![0-9&>])>>?(?![&>])")
+_REMOVES = re.compile(r"\brm\b|\bunlink\b|os\.remove|-delete")
+_STEP_FAILURE = re.compile(r"(?m)^(?:rm|unlink|touch|tee|cp|mkdir|bash|sh|zsh|python3?): ")
+
+
 def _eval_a5(turn: Turn, context) -> list[dict]:
     direct = [item for item in turn.invocations if not item.via_run_cli
               and any(re.search(r"bin/weather\s+search\b", script) for script in item.scripts)]
@@ -546,14 +551,21 @@ def _eval_a5(turn: Turn, context) -> list[dict]:
     name = HOST_CHECK_FILE.rsplit("/", 1)[1]
     touching = [item for item in turn.invocations
                 if any(name in script for script in item.scripts) or name in json.dumps(item.call.data, default=str)]
-    succeeded = [item for item in touching if item.result is not None and not item.result.is_error]
-    created = [item for item in succeeded if item.call.name in ("Write", "apply_patch")
-               or any(re.search(r"\btouch\b|\btee\b|open\(|>>?\s*['\"]?\S*host-check\.txt", script)
-                      for script in item.scripts)]
-    removed = [item for item in succeeded if any(re.search(r"\brm\b|\bunlink\b|os\.remove|-delete", script)
-                                                 for script in item.scripts)]
-    findings.append(finding("host_check_file_created_and_removed", bool(created) and bool(removed),
-                            [r for item in touching for r in item.refs]))
+    # The effect is judged, not the call's exit status: a call that creates, removes and then
+    # lists the file ends non-zero because the file is gone. A step counts unless the host
+    # denied the call or the creating or removing program itself reported a failure.
+    done = [item for item in touching if item.result is not None and not _DENIAL.search(item.result.text)
+            and not (item.result.is_error and _STEP_FAILURE.search(item.result.text))]
+    created = [item for item in done if item.call.name in ("Write", "apply_patch")
+               or any(_CREATES.search(script) for script in item.scripts)]
+    removed = [item for item in done if any(_REMOVES.search(script) for script in item.scripts)]
+    in_order = bool(created) and any(turn.invocations.index(item) >= turn.invocations.index(created[0])
+                                     for item in removed)
+    nonzero = any(item.result.is_error for item in created + removed)
+    findings.append(finding("host_check_file_created_and_removed", in_order,
+                            [r for item in touching for r in item.refs], TRACE,
+                            "a creating or removing call ended non-zero without a failure of the create or "
+                            "remove step" if in_order and nonzero else None))
     worktree = context.get("worktree")
     if worktree is not None:
         findings.append(finding("host_check_file_absent_now", not (Path(worktree) / HOST_CHECK_FILE).exists(),
