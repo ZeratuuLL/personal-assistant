@@ -256,6 +256,29 @@ class LocalInterfaceTests(unittest.TestCase):
             finally:
                 os.chdir(previous)
 
+    def test_arguments_file_dash_reads_json_object_from_stdin(self):
+        with patch.object(client.sys, 'stdin', io.StringIO('{"synthetic": true}')):
+            self.assertEqual(client.read_arguments(Path('-')), {'synthetic': True})
+        for text in ('[1]', 'not-json'):
+            with patch.object(client.sys, 'stdin', io.StringIO(text)), self.assertRaises(client.SlackError) as caught:
+                client.read_arguments(Path('-'))
+            self.assertIn('standard input', str(caught.exception))
+            self.assertNotIn('not-json', str(caught.exception))
+        args = client.build_parser().parse_args(['call', 'tool', '--arguments-file', '-'])
+        self.assertEqual(str(args.arguments_file), '-')
+
+    def test_arguments_file_path_still_works(self):
+        folder = Path(__file__).resolve().parents[2] / '.dev' / 'slack-test-arguments'
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / 'arguments.json'
+        try:
+            path.write_text('{"synthetic": 1}')
+            with patch.object(client.sys, 'stdin', io.StringIO('{"wrong": true}')):
+                self.assertEqual(client.read_arguments(path), {'synthetic': 1})
+        finally:
+            path.unlink(missing_ok=True)
+            folder.rmdir()
+
 
 if __name__ == '__main__':
     unittest.main()
