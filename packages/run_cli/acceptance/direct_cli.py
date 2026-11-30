@@ -1,0 +1,236 @@
+"""T20 direct CLIs and existing suites unchanged.
+
+Audience: acceptance runs.
+Run: ``uv run --frozen python -m packages.run_cli.acceptance.direct_cli [--base-root PATH] [--keep-base]``.
+
+1. The A12 commands run directly in the checkout, with no standard input. Each must exit 0;
+   flight sources must list alaska, delta and united and hotel sources ihg, hilton and
+   marriott. All seven are local-information commands that open no sign-in (see
+   ``NO_LOGIN``, established by reading each implementation). Only exit codes, named
+   conditions and a SHA-256 of the output are recorded.
+2. Every automated suite runs at head and at base ``ceeafae``: the Python suites under
+   ``packages/`` (one per folder holding ``test_*.py``), ``npm run check``, ``npm test``,
+   ``npm run test:google`` and ``npm run test:notion``. The base runs in a separate worktree
+   created under the main checkout's ``.dev/worktrees/`` with locked dependencies
+   (``npm ci``, ``uv run --frozen``) and removed afterwards unless ``--keep-base``.
+3. ``git diff ceeafae..HEAD`` of test files: a deleted test file or a test name present at
+   base and absent at head is a removal; deleted assertion lines are listed for review.
+
+Passes when every A12 command meets its expectation, every suite that passes at base passes
+at head, and no existing test was removed. Base failures are reported explicitly.
+Evidence class: ``offline-utility``.
+"""
+import argparse
+import hashlib
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+BASE = "ceeafae"
+TEST_ID = "T20"
+SUITE_TIMEOUT = 1800
+A12 = [
+    ("flight sources", ["npm", "run", "flight", "--", "sources"], ("alaska", "delta", "united")),
+    ("hotel sources", ["npm", "run", "hotel", "--", "sources"], ("ihg", "hilton", "marriott")),
+    ("google schema", ["./bin/google", "schema", "calendar.EventDateTime"], ()),
+    ("slack status", ["./bin/slack", "status"], ()),
+    ("notion profile list", ["./bin/notion", "profile", "list", "--source", "notion", "--json"], ()),
+    ("route-plan auth status", ["bin/route-plan", "auth", "status", "--json"], ()),
+    ("device-state status", ["./bin/device-state", "status"], ()),
+]
+NO_LOGIN = {
+    "flight sources": "cli.ts prints core.listSources(); no browser or profile",
+    "hotel sources": "cli.ts handles 'sources' before any source/profile work",
+    "google schema": "reads the pinned discovery locally, 'without authentication'",
+    "slack status": "reads config.json/tokens.json presence; live_access_verified is always false",
+    "notion profile list": "lists saved profiles from local state",
+    "route-plan auth status": "reads the Maps key from Keychain (get_key); no prompt for a secret, no network",
+    "device-state status": "inspects local folders and git checkout discovery",
+}
+NPM_SUITES = [("npm run check", ["npm", "run", "check"]), ("npm test", ["npm", "test"]),
+              ("npm run test:google", ["npm", "run", "test:google"]),
+              ("npm run test:notion", ["npm", "run", "test:notion"])]
+TEST_FILE = re.compile(r"(^|/)(test_[^/]*\.py|[^/]*\.test\.ts|tests?/[^/]*\.(py|ts))$")
+PY_TEST_NAME = re.compile(r"^\s*(?:async\s+)?def\s+(test\w*)\s*\(", re.M)
+TS_TEST_NAME = re.compile(r"""\b(?:test|it)\(\s*(['"`])(.+?)\1""")
+ASSERTION = re.compile(r"\bassert\w*\b|\bexpect\(")
+NODE_FAILED = re.compile(r"^\s*\u2716 (.+?) \(\d[\d.]*m?s\)\s*$", re.M)
+UNITTEST_FAILED = re.compile(r"^(?:FAIL|ERROR): (\S+) \(([^)\s]+)\)", re.M)
+
+
+def evidence_dir(repo_root: Path = REPO_ROOT) -> Path:
+    path = repo_root / ".dev" / "controlled-command-skills" / "acceptance" / TEST_ID
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def _run(argv, cwd: Path, timeout: int) -> tuple[int, str]:
+    try:
+        done = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                              timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return 124, "timed out"
+    return done.returncode, done.stdout + ("\n--- stderr ---\n" + done.stderr if done.stderr else "")
+
+
+def run_a12(repo_root: Path) -> list[dict]:
+    records = []
+    for label, argv, expected in A12:
+        done = subprocess.run(argv, cwd=repo_root, capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                              timeout=300)
+        words = set(re.findall(r"[a-z]+", done.stdout))
+        conditions = {f"lists_{name}": name in words for name in expected}
+        passed = done.returncode == 0 and all(conditions.values())
+        records.append({"command": label, "exit": done.returncode, "conditions": conditions,
+                        "stdout_sha256": hashlib.sha256(done.stdout.encode()).hexdigest(),
+                        "no_login_basis": NO_LOGIN[label], "passed": passed})
+    return records
+
+
+def python_suites(root: Path) -> list[tuple[str, list[str]]]:
+    """One unittest command per folder under ``packages/`` that holds ``test_*.py``."""
+    folders = sorted({p.parent for p in (root / "packages").rglob("test_*.py")
+                      if "node_modules" not in p.parts and "fixtures" not in p.parts})
+    suites = []
+    for folder in folders:
+        relative = folder.relative_to(root).as_posix()
+        argv = ["uv", "run", "--frozen", "python", "-m", "unittest", "discover", "-s", relative, "-p", "test_*.py"]
+        if (folder / "__init__.py").exists():
+            argv += ["-t", "."]
+        suites.append((f"python {relative}", argv))
+    return suites
+
+
+def run_suites(root: Path, logs: Path) -> dict:
+    logs.mkdir(parents=True, exist_ok=True)
+    results = {}
+    for label, argv in python_suites(root) + NPM_SUITES:
+        status, output = _run(argv, root, SUITE_TIMEOUT)
+        (logs / (re.sub(r"[^A-Za-z0-9]+", "_", label) + ".log")).write_text(output, encoding="utf-8")
+        summary = [line for line in output.splitlines() if re.match(r"^(Ran |OK|FAILED|[#\u2139] (pass|fail|tests))", line)]
+        results[label] = {"exit": status, "passed": status == 0, "summary": summary[-4:],
+                          "failed_tests": sorted(failed_tests(output))}
+        print(f"{'ok  ' if status == 0 else 'FAIL'} {root.name}: {label} (exit {status}) {' | '.join(summary[-3:])}")
+    return results
+
+
+def failed_tests(output: str) -> set[str]:
+    """Names of the failing tests in node:test or unittest output."""
+    names = {name for name in NODE_FAILED.findall(output) if name != "failing tests:"}
+    return names | {f"{where}.{name}" for name, where in UNITTEST_FAILED.findall(output)}
+
+
+def compare_suites(base: dict, head: dict) -> list[str]:
+    """Failures: a suite that passes at base and does not pass (or is missing) at head; and, for a
+    suite failing at both, a test that fails at head but not at base (a regression the suite-level
+    result would hide)."""
+    failures = []
+    for label, result in sorted(base.items()):
+        if result["passed"] and not head.get(label, {}).get("passed"):
+            failures.append(f"suite {label}: passes at base, "
+                            + ("missing at head" if label not in head else f"exit {head[label]['exit']} at head"))
+        elif not result["passed"] and label in head and not head[label]["passed"]:
+            new = sorted(set(head[label].get("failed_tests", [])) - set(result.get("failed_tests", [])))
+            failures.extend(f"suite {label}: test {name!r} fails at head, not at base" for name in new)
+    return failures
+
+
+def test_names(text: str, path: str) -> set[str]:
+    if path.endswith(".py"):
+        return set(PY_TEST_NAME.findall(text))
+    return {name for _, name in TS_TEST_NAME.findall(text)}
+
+
+def removed_tests(repo_root: Path, base: str = BASE) -> tuple[list[str], list[str]]:
+    """``(removals, review)``: deleted test files or test names; deleted assertion lines per file."""
+    changed = subprocess.run(["git", "diff", "--name-status", "--no-renames", f"{base}..HEAD"], cwd=repo_root,
+                             capture_output=True, text=True, check=True).stdout.splitlines()
+    removals, review = [], []
+    for line in changed:
+        status, path = line.split("\t", 1)
+        if not TEST_FILE.search(path) or "fixtures/" in path:
+            continue
+        if status == "D":
+            removals.append(f"{path}: test file deleted")
+            continue
+        if status != "M":
+            continue
+        show = lambda rev: subprocess.run(["git", "show", f"{rev}:{path}"], cwd=repo_root, capture_output=True,
+                                          text=True, check=True).stdout
+        missing = test_names(show(base), path) - test_names(show("HEAD"), path)
+        removals.extend(f"{path}: test {name!r} removed" for name in sorted(missing))
+        diff = subprocess.run(["git", "diff", f"{base}..HEAD", "--", path], cwd=repo_root, capture_output=True,
+                              text=True, check=True).stdout
+        deleted = [l for l in diff.splitlines() if l.startswith("-") and not l.startswith("---") and ASSERTION.search(l)]
+        added = [l for l in diff.splitlines() if l.startswith("+") and not l.startswith("+++") and ASSERTION.search(l)]
+        if deleted:
+            review.append(f"{path}: {len(deleted)} assertion line(s) deleted, {len(added)} added (review)")
+    return removals, review
+
+
+def main_checkout(repo_root: Path) -> Path:
+    common = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=repo_root,
+                            capture_output=True, text=True, check=True).stdout.strip()
+    return Path(common).parent
+
+
+def make_base(repo_root: Path) -> Path:
+    path = main_checkout(repo_root) / ".dev" / "worktrees" / "ccs-n7b-base"
+    if not path.exists():
+        subprocess.run(["git", "worktree", "add", "--detach", str(path), BASE], cwd=repo_root, check=True,
+                       capture_output=True)
+    if not (path / "node_modules").exists():
+        subprocess.run(["npm", "ci", "--no-audit", "--no-fund"], cwd=path, check=True, capture_output=True)
+    return path
+
+
+def remove_base(repo_root: Path, path: Path) -> None:
+    subprocess.run(["git", "worktree", "remove", "--force", str(path)], cwd=repo_root, capture_output=True)
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--base-root", type=Path, help="an existing worktree at base to use")
+    parser.add_argument("--keep-base", action="store_true", help="keep the base worktree this run creates")
+    args = parser.parse_args(argv)
+    evidence = evidence_dir()
+    failures = []
+
+    a12 = run_a12(REPO_ROOT)
+    for record in a12:
+        print(f"{'ok  ' if record['passed'] else 'FAIL'} A12 {record['command']}: exit {record['exit']} {record['conditions']}")
+        if not record["passed"]:
+            failures.append(f"A12 {record['command']}: exit {record['exit']}, conditions {record['conditions']}")
+
+    removals, review = removed_tests(REPO_ROOT)
+    failures += removals
+    for line in removals + review:
+        print(("FAIL " if line in removals else "NOTE ") + line)
+
+    head = run_suites(REPO_ROOT, evidence / "head")
+    base_root = args.base_root or make_base(REPO_ROOT)
+    try:
+        base = run_suites(base_root, evidence / "base")
+    finally:
+        if args.base_root is None and not args.keep_base:
+            remove_base(REPO_ROOT, base_root)
+    failures += compare_suites(base, head)
+    base_failures = sorted(label for label, result in base.items() if not result["passed"])
+    for label in base_failures:
+        print(f"BASE-FAIL {label}: exit {base[label]['exit']} at base (not required at head)")
+
+    (evidence / "result.json").write_text(json.dumps(
+        {"test": TEST_ID, "evidence_class": "offline-utility", "a12": a12, "head": head, "base": base,
+         "base_failures": base_failures, "removed_tests": removals, "assertion_review": review,
+         "failures": failures, "passed": not failures}, indent=1) + "\n", encoding="utf-8")
+    for line in failures:
+        print(f"FAIL {line}")
+    print(f"{'PASS' if not failures else 'FAIL'} T20: {len(failures)} failure(s)")
+    return 0 if not failures else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
