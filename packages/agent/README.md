@@ -92,6 +92,10 @@ The conversation shows a settings label on its first turn and when model or
 effort changes, rather than repeating it on consecutive turns with the same
 settings. Every turn's original settings are still saved.
 
+Assistant replies display Markdown formatting and tappable links as they stream
+and when you reopen a saved chat. Saved transcripts retain the original reply
+text.
+
 Selecting a model or effort saves it automatically for the next turn. Typing in
 the model search does not change the saved selection. Settings cannot change
 while that session has a running turn. Stop cancels the running turn. On desktop,
