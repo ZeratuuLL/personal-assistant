@@ -151,8 +151,9 @@ day (`overlaps_requested_day`). Report by status:
 
 ## Answer
 
-Give the hours the user cares about, in the stated units, with amounts and chances
-tied to their intervals, the totals with the spans they cover, the air-quality
+Give the hours the user cares about. For a multi-hour window, include individual
+hourly temperatures across it, each with its local time and unit. Give amounts
+and chances per interval, totals with the spans they cover, the air-quality
 category, and the alert status in the words above. Name the kind of data (forecast,
 model data for elapsed hours, reanalysis, observation) and the date and zone it
 applies to. Include each used section's `attribution` text; the providers' terms
