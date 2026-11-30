@@ -131,7 +131,10 @@ class Callback:
         # extended by it once, so no working limit ends consent early.
         now = asyncio.get_running_loop().time()
         self.prompted = self.deadline.login_window(now) if self.deadline is not None else now
-        print(f'Authorize Notion for profile {self.profile}{target} within ten minutes:\n{url}', file=sys.stderr, flush=True)
+        # A later prompt in the same command only gets what is left of the window.
+        when = ('within ten minutes' if self.prompted == now else
+                "within what is left of the ten minutes since this attempt's first prompt")
+        print(f'Authorize Notion for profile {self.profile}{target} {when}:\n{url}', file=sys.stderr, flush=True)
         # Browser launching is best effort; the printed link always works.
         try:
             webbrowser.open(url)

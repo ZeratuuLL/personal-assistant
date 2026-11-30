@@ -809,6 +809,11 @@ class LoginWindowTests(unittest.TestCase):
                                       per_prompt=[[(first, 'consent')], [(second, 'consent')] if second else []])
                 value = json.loads(result.out)
                 self.assertEqual(result.prompts, [180, 180 + first])
+                # Exact prompt wording: the second prompt shares the first prompt's window.
+                prompts = [line for line in result.err.splitlines() if line.startswith('Authorize Notion')]
+                self.assertEqual(prompts, [
+                    'Authorize Notion for profile test_person, workspace default within ten minutes:',
+                    "Authorize Notion for profile test_person, workspace work within what is left of the ten minutes since this attempt's first prompt:"])
                 self.assertEqual(result.ended, end)
                 # The command deadline is extended once, by the one window, at the first prompt.
                 self.assertEqual(result.extensions, [600])
