@@ -8,8 +8,8 @@ ENDPOINT = 'https://mcp.notion.com/mcp'
 MAX_SECRET = 128 * 1024
 MAX_ARGUMENTS = 1024 * 1024
 MAX_RESULT = 8 * 1024 * 1024
-# A human consent step gets this long from its prompt. The step's time does not
-# count against the command's working time (see Deadline.extend).
+# One human consent window per command, from its first consent prompt. The
+# window is added once to the command's working time (see Deadline.login_window).
 LOGIN_WINDOW = 600
 COMMAND_SECONDS = 420
 NO_LOGIN_SECONDS = 120
@@ -29,6 +29,7 @@ class Deadline:
     def __init__(self, seconds=120):
         self.ends = clock() + seconds
         self.timer = None
+        self.login_started = None
 
     def bind(self, timer):
         """Let extensions move the running command's asyncio timeout."""
@@ -38,6 +39,15 @@ class Deadline:
         self.ends += seconds
         if self.timer is not None:
             self.timer.reschedule(self.ends)
+
+    def login_window(self, now):
+        """Start the command's one consent window at its first prompt and return its start.
+
+        A later prompt in the same command shares the window and does not extend it."""
+        if self.login_started is None:
+            self.login_started = now
+            self.extend(LOGIN_WINDOW)
+        return self.login_started
 
     def remaining(self):
         value = self.ends - clock()

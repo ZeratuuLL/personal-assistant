@@ -532,6 +532,8 @@ class BoundaryTests(unittest.TestCase):
 S = ('Human login is still needed. This attempt timed out after 10 minutes. '
      'Make sure the person is available to sign in before calling this tool again.')
 FRESH = 'fresh_person'
+WORK = {**IDENTITY, 'workspace_id': '33333333-3333-4333-8333-333333333333',
+        'user_id': '44444444-4444-4444-8444-444444444444', 'workspace_name': 'Work'}
 STATE_ROOT = Path(__file__).resolve().parents[2] / '.dev' / 'test-notion-login-window'
 
 
@@ -599,7 +601,8 @@ class FakeNotion:
                 result = {'tools': [tool(name).model_dump(mode='json', exclude_none=True)
                                     for name in ('notion-fetch', 'notion-update-page')]}
             elif message['params']['arguments'] == {'id': 'self'}:
-                result = self_result(self.identity).model_dump(mode='json', exclude_none=True)
+                identity = self.identity.pop(0) if isinstance(self.identity, list) else self.identity
+                result = self_result(identity).model_dump(mode='json', exclude_none=True)
             else:
                 result = CallToolResult(content=[TextContent(type='text', text='confirmed')]).model_dump(mode='json', exclude_none=True)
             return httpx.Response(200, json={'jsonrpc': '2.0', 'id': message['id'], 'result': result})
@@ -627,6 +630,10 @@ class LoginWindowTests(unittest.TestCase):
         'tools': ['tools', '--profile', 'test_person'],
         'call': ['call', 'notion-update-page', '--intent', 'write', '--arguments-file', '-', '--profile', 'test_person'],
     }
+    # Legacy (version 1) profile: verifying the default connection may need consent,
+    # then enrolling another workspace needs a second consent, in one command.
+    ENROLL = ['auth', 'login', '--profile', 'test_person', '--workspace', 'work', '--email', WORK['email'],
+              '--workspace-id', WORK['workspace_id']]
 
     def setUp(self):
         root = STATE_ROOT / secrets.token_hex(8)
@@ -649,12 +656,17 @@ class LoginWindowTests(unittest.TestCase):
         self.memory.calls.clear()
         return self.profiles.read('test_person')
 
-    def run_cli(self, command, server, actions=(), as_json=False):
+    def run_cli(self, command, server, actions=(), as_json=False, per_prompt=None):
         """actions: (seconds after the prompt, kind); kinds: 'consent', 'decline', 'bad-state',
-        'bad-host', 'malformed', 'interrupt'."""
+        'bad-host', 'malformed', 'interrupt'. per_prompt: one such list for each successive prompt."""
         saved = self.reset_state()
         loop = VirtualLoop()
-        prompts, callbacks, ended = [], [], []
+        prompts, callbacks, ended, extensions = [], [], [], []
+
+        class RecordingDeadline(Deadline):
+            def extend(self, seconds):
+                extensions.append(seconds)
+                super().extend(seconds)
 
         class Recording(auth.Callback):
             def __init__(self, *args, **kwargs):
@@ -676,7 +688,7 @@ class LoginWindowTests(unittest.TestCase):
 
         def opened(url):
             prompts.append(loop.time())
-            for delay, kind in actions:
+            for delay, kind in (per_prompt[len(prompts) - 1] if per_prompt else actions):
                 loop.call_later(delay, deliver, kind)
 
         def runner(coroutine):
@@ -701,17 +713,17 @@ class LoginWindowTests(unittest.TestCase):
             return self.memory(request, deadline)
         self.credentials.runner = slow_read
         real_client = httpx.AsyncClient
-        argv = self.COMMANDS[command] + ['--source', 'notion'] + (['--json'] if as_json else [])
+        argv = (self.ENROLL if command == 'enroll' else self.COMMANDS[command]) + ['--source', 'notion'] + (['--json'] if as_json else [])
         out, err = io.StringIO(), io.StringIO()
         stdin = SimpleNamespace(buffer=io.BytesIO(b'{"id": "page"}'))
         with patch.object(common, 'clock', loop.time), patch.object(cli.asyncio, 'run', runner), \
                 patch.object(cli, 'Profiles', lambda: self.profiles), patch.object(cli, 'Credentials', lambda: self.credentials), \
                 patch.object(client, 'Callback', Recording), patch.object(auth.webbrowser, 'open', opened), \
                 patch.object(client.httpx, 'AsyncClient', lambda **kw: real_client(transport=httpx.MockTransport(server), **kw)), \
-                patch.object(cli.sys, 'stdin', stdin), redirect_stdout(out), redirect_stderr(err):
+                patch.object(cli.sys, 'stdin', stdin), patch.object(cli, 'Deadline', RecordingDeadline), redirect_stdout(out), redirect_stderr(err):
             code = cli.main(argv)
         return SimpleNamespace(code=code, out=out.getvalue(), err=err.getvalue(), prompts=prompts,
-                               ended=ended[0], callbacks=callbacks, saved=saved)
+                               ended=ended[0], callbacks=callbacks, saved=saved, extensions=extensions)
 
     def assert_lock_free(self, command):
         with self.profiles.locked(FRESH if command == 'login' else 'test_person', create=True):
@@ -780,6 +792,42 @@ class LoginWindowTests(unittest.TestCase):
                 self.assertEqual(result.prompts, [180])
                 self.assertEqual(result.ended - result.prompts[0], 600)
                 self.assertEqual(server.dispatched(), [])
+
+    def test_two_consents_in_one_command_share_one_window(self):
+        # Legacy-profile verification consent, then enrollment consent for another workspace.
+        # Earlier work: 180 s before the first prompt. Times are seconds of simulated command time.
+        cases = [
+            # (first consent after its prompt, second consent after its prompt, outcome, end time)
+            (120, 100, 'ok', 400),
+            (300, None, 'LOGIN_TIMEOUT', 780),
+            (599, None, 'LOGIN_TIMEOUT', 780),
+        ]
+        for first, second, outcome, end in cases:
+            with self.subTest(first=first, second=second):
+                server = FakeNotion(identity=[IDENTITY, WORK])
+                result = self.run_cli('enroll', server, as_json=True,
+                                      per_prompt=[[(first, 'consent')], [(second, 'consent')] if second else []])
+                value = json.loads(result.out)
+                self.assertEqual(result.prompts, [180, 180 + first])
+                self.assertEqual(result.ended, end)
+                # The command deadline is extended once, by the one window, at the first prompt.
+                self.assertEqual(result.extensions, [600])
+                # Identity checks only; after a timeout the second connection dispatches nothing.
+                self.assertEqual(server.dispatched(), ['notion-fetch'] * (2 if outcome == 'ok' else 1))
+                saved = self.profiles.read('test_person')
+                if outcome == 'ok':
+                    self.assertEqual(result.code, 0)
+                    self.assertEqual(value['identity'], WORK)
+                    self.assertEqual(set(saved['workspaces']), {'default', 'work'})
+                else:
+                    self.assertEqual(result.code, 1)
+                    self.assertEqual(value['error'], {'code': 'LOGIN_TIMEOUT', 'message': S + ' No content operation was performed.'})
+                    self.assertEqual((result.out + result.err).count(S), 1)
+                    # The completed first consent upgraded the default connection; no workspace was added.
+                    self.assertEqual(set(saved['workspaces']), {'default'})
+                    self.assertEqual(server.log.count(('POST', '/token')), 1)
+                self.assertTrue(all(callback.server is None for callback in result.callbacks))
+                self.assert_lock_free('enroll')
 
     def test_t23_other_endings_keep_their_outcome(self):
         cases = [('interrupt', FakeNotion(), 'CANCELLED'), ('decline', FakeNotion(), 'CONSENT_DENIED'),
