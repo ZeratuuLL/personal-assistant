@@ -4,6 +4,11 @@
 // from the server is written with textContent or text nodes, never parsed as markup.
 // A message is sent at most once: nothing here retries a turn request.
 //
+// An assistant reply is Markdown. The vendored commonmark parser (commonmark.min.js) turns
+// it into a syntax tree, and only that tree's known node types become elements here, built
+// one by one. No HTML string is ever produced or parsed, so HTML written in a reply shows
+// as the text it is. What the user typed is always plain text.
+//
 // A model is always one exact id from the backend's catalog, chosen in a searchable
 // picker. What is typed there is only a search query: it is never created, saved or sent.
 'use strict';
@@ -43,12 +48,34 @@ function rankModels(models, query, limit = 8) {
   return ranked.slice(0, limit).map((entry) => entry.model);
 }
 
+// Pure: the href to give a link found in a reply, or null when it must not be a link.
+//
+// Only an absolute http, https or mailto address qualifies. The scheme is read by the same
+// URL parser the browser will use to follow the link, so no spelling of another scheme
+// (javascript, data, vbscript, upper case, embedded tabs) passes, and a relative address,
+// which would point back into this app, does not either. The address is returned unchanged.
+function safeHref(destination) {
+  if (typeof destination !== 'string' || !destination) return null;
+  let url;
+  try {
+    url = new URL(destination);
+  } catch {
+    return null;
+  }
+  return ['http:', 'https:', 'mailto:'].includes(url.protocol) ? destination : null;
+}
+
 globalThis.rankModels = rankModels;
-if (typeof module === 'object' && module && module.exports) module.exports = { rankModels };
+globalThis.safeHref = safeHref;
+if (typeof module === 'object' && module && module.exports) module.exports = { rankModels, safeHref };
 
 if (typeof document !== 'undefined') (() => {
   const POLL_MS = 2000;
   const MATCH_LIMIT = 8;
+  // The Markdown parser, from commonmark.min.js loaded before this script; null without it.
+  const markdownParser = typeof commonmark === 'object' && commonmark && typeof commonmark.Parser === 'function'
+    ? new commonmark.Parser()
+    : null;
   const CATALOG_STATUSES = ['ok', 'unavailable', 'unsupported'];
   // Refusals that mean this page's copy of a catalog is out of date.
   const CATALOG_REFUSALS = ['catalog_unavailable', 'model_not_in_catalog', 'effort_invalid'];
@@ -836,7 +863,7 @@ if (typeof document !== 'undefined') (() => {
           if (viewing(id)) renderMain({ scroll: true });
         } else if (name === 'text' && typeof data.text === 'string') {
           stream.text += data.text;
-          if (viewing(id)) appendStreamText(data.text);
+          scheduleStreamRender(id, stream);
         }
       });
     } catch {
@@ -853,13 +880,21 @@ if (typeof document !== 'undefined') (() => {
     refreshList();
   }
 
-  function appendStreamText(text) {
-    const bubble = ui.thread.querySelector('[data-stream]');
-    if (!bubble) return;
-    const stick = nearBottom();
-    bubble.removeAttribute('data-empty');
-    bubble.append(text);
-    if (stick) scrollToBottom();
+  // A reply arrives in pieces, and Markdown cannot be rendered piece by piece: what a
+  // character means can depend on text that has not arrived. So the whole reply so far is
+  // rendered again, at most once per frame however fast the pieces come.
+  function scheduleStreamRender(id, stream) {
+    if (stream.frame) return;
+    stream.frame = requestAnimationFrame(() => {
+      stream.frame = 0;
+      if (!viewing(id) || state.streams.get(id) !== stream) return;
+      const bubble = ui.thread.querySelector('[data-stream]');
+      if (!bubble || !stream.text) return;
+      const stick = nearBottom();
+      bubble.removeAttribute('data-empty');
+      renderMarkdown(bubble.querySelector('.md'), stream.text);
+      if (stick) scrollToBottom();
+    });
   }
 
   async function cancelTurn(id, button) {
@@ -1192,10 +1227,127 @@ if (typeof document !== 'undefined') (() => {
     }
   }
 
+  // ---------- Markdown in replies ----------
+
+  // Fill `box` with a reply rendered from Markdown. If the parser is missing or fails, the
+  // reply is shown as the plain text it arrived as, so a reply is never lost to rendering.
+  function renderMarkdown(box, text) {
+    let content = null;
+    if (markdownParser) {
+      try {
+        content = markdownNodes(markdownParser.parse(text));
+      } catch {
+        content = null;
+      }
+    }
+    box.classList.toggle('plain', !content);
+    box.replaceChildren(content || text);
+  }
+
+  // The syntax tree as elements. Every element made here is named in this function; a node
+  // type not handled contributes only its text. Raw HTML nodes are added as text.
+  function markdownNodes(tree) {
+    const root = document.createDocumentFragment();
+    const open = [root];
+    const add = (parent, tag) => parent.appendChild(document.createElement(tag));
+    const walker = tree.walker();
+    for (let event = walker.next(); event; event = walker.next()) {
+      const node = event.node;
+      const parent = open[open.length - 1];
+      if (!event.entering) {
+        const closed = open.pop();
+        // A link or image with no text of its own shows its address.
+        if ((node.type === 'link' || node.type === 'image') && !closed.textContent) closed.append(node.destination || '');
+        continue;
+      }
+      switch (node.type) {
+        case 'document':
+          open.push(parent);
+          break;
+        case 'paragraph': {
+          const list = node.parent && node.parent.parent;
+          open.push(list && list.type === 'list' && list.listTight ? parent : add(parent, 'p'));
+          break;
+        }
+        case 'heading':
+          open.push(add(parent, `h${Math.min(Math.max(node.level, 1) + 2, 6)}`));
+          break;
+        case 'block_quote':
+          open.push(add(parent, 'blockquote'));
+          break;
+        case 'list': {
+          const list = add(parent, node.listType === 'ordered' ? 'ol' : 'ul');
+          if (node.listType === 'ordered' && Number.isInteger(node.listStart) && node.listStart !== 1) {
+            list.setAttribute('start', String(node.listStart));
+          }
+          open.push(list);
+          break;
+        }
+        case 'item':
+          open.push(add(parent, 'li'));
+          break;
+        case 'emph':
+          open.push(add(parent, 'em'));
+          break;
+        case 'strong':
+          open.push(add(parent, 'strong'));
+          break;
+        case 'link':
+        case 'image': {
+          // An image is never fetched: it becomes a link to its address, labelled by its text.
+          const href = safeHref(node.destination);
+          const link = add(parent, href ? 'a' : 'span');
+          if (href) {
+            link.setAttribute('href', href);
+            link.setAttribute('target', '_blank');
+            link.setAttribute('rel', 'noopener noreferrer');
+            if (node.title) link.setAttribute('title', node.title);
+          }
+          open.push(link);
+          break;
+        }
+        case 'text':
+        case 'html_inline':
+          parent.append(node.literal || '');
+          break;
+        case 'softbreak':
+        case 'linebreak':
+          add(parent, 'br');
+          break;
+        case 'code':
+          add(parent, 'code').textContent = node.literal || '';
+          break;
+        case 'code_block':
+          add(add(parent, 'pre'), 'code').textContent = node.literal || '';
+          break;
+        case 'thematic_break':
+          add(parent, 'hr');
+          break;
+        case 'html_block': {
+          const raw = add(parent, 'p');
+          raw.className = 'md-raw';
+          raw.textContent = node.literal || '';
+          break;
+        }
+        default:
+          if (node.isContainer) open.push(parent);
+          else if (node.literal) parent.append(node.literal);
+      }
+    }
+    return root;
+  }
+
   function message(role, text, extra) {
-    return el('div', { class: `message ${role}`, testid: 'message', 'data-role': role, ...extra },
-      el('span', { class: 'sr-only', text: role === 'user' ? 'You: ' : 'Reply: ' }),
-      text);
+    const node = el('div', { class: `message ${role}`, testid: 'message', 'data-role': role, ...extra },
+      el('span', { class: 'sr-only', text: role === 'user' ? 'You: ' : 'Reply: ' }));
+    if (role === 'assistant') {
+      const body = el('div', { class: 'md' });
+      if (text) renderMarkdown(body, text);
+      node.append(body);
+    } else {
+      node.append(text || '');
+    }
+    return node;
   }
 
   function renderExchange(conv, exchange) {
