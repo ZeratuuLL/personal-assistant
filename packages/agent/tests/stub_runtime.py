@@ -11,6 +11,8 @@ prompt may carry ordinary text and a unique marker beside its steps:
 - ``text:WORDS``    reply text ``WORDS``, underscores as spaces
 - ``nl``            reply text of one line break
 - ``echo``          reply text of the whole prompt, unchanged
+- ``reply:NAME``    reply text of the file ``reply-NAME.txt`` in ``$STUB_DIR``, exactly as written
+                    there, so a test can have a reply of several lines, spaces and any characters
 - ``count``         reply text ``turns=N``, N being the earlier turns of this session
 - ``remember:WORD`` keep ``WORD`` in this session's own file
 - ``recall``        reply text of the words this session kept, comma-separated, or ``nothing``
@@ -148,6 +150,8 @@ def main() -> int:
             emit(text="\n")
         elif step == "echo":
             emit(text=prompt)
+        elif kind == "reply":
+            emit(text=(stub_dir / f"reply-{Path(value).name}.txt").read_text(encoding="utf-8"))
         elif kind == "count":
             emit(text=f"turns={earlier}")
         elif kind == "remember":

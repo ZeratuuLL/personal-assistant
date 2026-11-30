@@ -60,7 +60,7 @@ const key = fixture => fixture.preview ? fixture.preview.slice(0, 24) : fixture.
 // The page.
 const chrome = process.env.PA_E2E_CHROME ?? process.env.FLIGHT_TEST_CHROME ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const browser = await chromium.launch({executablePath: fs.existsSync(chrome) ? chrome : chromium.executablePath(), headless: !arg('headed')});
-let page, touch = false; const foreign = [], pageErrors = [], results = [], posted = [], saves = [];
+let page, touch = false; const foreign = [], pageErrors = [], results = [], posted = [], saves = [], offsite = [];
 const savesOf = id => saves.filter(save => save.id === id).map(save => `${save.model}/${save.effort}`);
 const stopAt = Date.now() + (Number(arg('max-seconds')) || 900) * 1000;  // later steps are not started after this
 const originalCatalog = fs.readFileSync(path.join(manifest.stub_dir, 'catalog-stub-two.json'), 'utf8');
@@ -68,12 +68,19 @@ const catalog = runtime => manifest.catalogs[runtime].models, listedModel = (run
 const metaText = id => fs.readFileSync(path.join(manifest.storage, 'conversations', id, 'meta.json'), 'utf8');
 const T = hook => page.getByTestId(hook);
 const texts = () => T('message').allInnerTexts();
+const squash = text => text.replace(/\s+/g, ' ').trim();
 const shows = text => async () => (await texts()).some(shown => shown.includes(text));
 const idle = () => until(async () => !(await T('running').isVisible()), 'the running indicator to clear', 30000);
 const shot = name => page.screenshot({path: path.join(out, `${name}.png`)});
 const fits = async where => assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `sideways overflow ${where}`);
 async function newPage(name, options) {
   const context = await browser.newContext({...options, recordVideo: {dir: path.join(out, `video-${name}`)}});
+  // Nothing in this run leaves the machine: a request to any other address, from the page or from a tab
+  // a link opens, is recorded and dropped before it is sent.
+  await context.route(url => !String(url).startsWith(base + '/'), route => {
+    offsite.push({url: route.request().url(), navigation: route.request().isNavigationRequest()});
+    return route.abort();
+  });
   page = await context.newPage();
   page.setDefaultTimeout(5000);
   page.on('request', request => {
@@ -196,7 +203,10 @@ async function compare(id, pick) {
   for (const message of saved.messages) {
     if (hidden.has(message.turn)) { assert.ok(!body.includes(message.text), `${pick}: dismissed turn ${message.turn} is shown`); continue; }
     if (unfinished(message)) continue;
-    const found = shown.findIndex((text, index) => index >= at && text.includes(message.text));
+    // A user message is shown exactly as saved. A reply is rendered as Markdown, where a line break inside a
+    // paragraph is only spacing, so a plain reply is matched with runs of white space counted as one space.
+    const found = shown.findIndex((text, index) => index >= at && (message.role === 'user' ? text.includes(message.text)
+      : squash(text).includes(squash(message.text))));
     assert.ok(found >= 0, `${pick}: saved ${message.role} message of turn ${message.turn} is missing or out of order`);
     at = found + 1;
   }
@@ -229,6 +239,50 @@ async function check(name, step) {
   }
   results.push(result);
   console.log(`${result.status.toUpperCase()}  ${name}${result.detail ? `\n        ${result.detail}` : ''}`);
+}
+
+// Markdown replies. A reply is a file the stub plays back exactly (`reply:NAME`), so its Markdown is known
+// to the character. The addresses are never fetched: every request off this app is dropped (see newPage).
+const NWS = 'https://forecast.weather.gov/product.php?site=SEW&issuedby=SEW&product=AFD';
+const NOAA = 'https://www.weather.gov/wrh/TextProduct?product=afdsew&q=Seattle%2C%20WA&unit=0';
+const replyFile = (name, text) => fs.writeFileSync(path.join(manifest.stub_dir, `reply-${name}.txt`), text);
+const lastReply = () => page.locator('[data-testid="message"][data-role="assistant"]').last();
+const lastOwn = () => page.locator('[data-testid="message"][data-role="user"]').last();
+// What the last reply is made of, read in the page.
+const replyDom = () => lastReply().evaluate(node => {
+  const all = selector => [...node.querySelectorAll(selector)];
+  return {
+    html: node.innerHTML, text: node.innerText,
+    tags: [...new Set(all('*').map(one => one.tagName.toLowerCase()))].sort(),
+    handlers: all('*').flatMap(one => [...one.attributes].filter(attribute => attribute.name.startsWith('on')).map(attribute => `${one.tagName}.${attribute.name}`)),
+    paragraphs: all('p').map(one => one.textContent), strong: all('strong').map(one => one.textContent),
+    bullets: all('ul > li').map(one => one.textContent.trim()), steps: all('ol > li').map(one => one.textContent.trim()),
+    inlineCode: all('code').filter(one => !one.closest('pre')).map(one => one.textContent), blocks: all('pre').map(one => one.textContent.trim()),
+    links: all('a').map(one => ({text: one.textContent, href: one.getAttribute('href'), protocol: one.protocol, target: one.target, rel: one.rel})),
+  };
+});
+// Whatever a reply says, it makes no element that loads or runs anything, and its links are web addresses
+// that open in a new tab with no handle on this page.
+const NEVER_MADE = ['img', 'script', 'iframe', 'svg', 'object', 'embed', 'style', 'form', 'input', 'link', 'meta', 'base', 'video', 'audio', 'source', 'picture', 'math'];
+function assertInert(dom, where) {
+  assert.deepEqual(dom.tags.filter(tag => NEVER_MADE.includes(tag)), [], `${where}: an element that loads or runs something was made`);
+  assert.deepEqual(dom.handlers, [], `${where}: an event handler attribute was made`);
+  for (const link of dom.links) {
+    assert.ok(['https:', 'http:'].includes(link.protocol), `${where}: "${link.text}" links to ${link.href}, which is not a web address`);
+    assert.ok(link.target === '_blank' && /\bnoopener\b/.test(link.rel) && /\bnoreferrer\b/.test(link.rel),
+      `${where}: "${link.text}" must open in a new tab with rel noopener noreferrer (target "${link.target}", rel "${link.rel}")`);
+  }
+}
+let md;  // the chat used for Markdown replies: {id}
+const mdShown = () => until(async () => (await page.evaluate(() => location.hash)).endsWith(md.id) &&
+  (await T('message').count()) === (await read(md.id)).messages.length, 'the Markdown chat to be shown with all its messages');
+// Press a link in the last reply: the new tab's one request, which never leaves this machine.
+async function follow(label) {
+  const before = offsite.length;
+  const [tab] = await Promise.all([page.context().waitForEvent('page'), press(lastReply().locator('a', {hasText: label}).first())]);
+  await until(() => offsite.length > before, `the new tab to ask for the address of "${label}"`);
+  const opener = await tab.opener(); await tab.close();
+  return {asked: offsite.slice(before), opener};
 }
 
 let fresh;  // the conversation created through the page: {id, pick}
@@ -289,13 +343,108 @@ try {
 
   await check('T10 markup in a message and in its reply is shown as text and never runs', async () => {
     await openSession(fresh.id, fresh.pick);
-    const text = `${uid()} <img src=x onerror="window.__pa_ran=1"> <script>window.__pa_ran=2</script> <b>bold</b> echo final`;
+    // The reply is now rendered as Markdown, so the marker has no underscores (Markdown emphasis) and the
+    // reply is matched with white space counted as one space. Raw HTML must still come out as plain text.
+    const text = `${uid()} <img src=x onerror="window.paRan=1"> <script>window.paRan=2</script> <b>bold</b> echo final`;
+    const literal = async () => (await texts()).filter(shown => squash(shown).includes(text)).length;
     await send(text);  // the stub's echo step replies with the whole prompt
-    await until(async () => (await texts()).filter(shown => shown.includes(text)).length === 2, 'the message and its reply shown literally'); await idle();
+    await until(async () => (await literal()) === 2, 'the message and its reply shown literally'); await idle();
     await page.reload(); await compare(fresh.id, fresh.pick); await sleep(300);
-    assert.equal((await texts()).filter(shown => shown.includes(text)).length, 2, 'both still literal after a reload');
+    assert.equal(await literal(), 2, 'both still literal after a reload');
+    assert.ok((await page.locator('[data-testid="message"][data-role="user"]').allInnerTexts()).some(shown => shown.includes(text)), 'the user message exactly as typed');
     assert.equal(await T('message').locator('img, script, b').count(), 0, 'no element was made from the markup');
-    assert.equal(await page.evaluate(() => window.__pa_ran), undefined, 'the markup did not run'); await shot('07b-markup');
+    assert.equal(await page.evaluate(() => window.paRan), undefined, 'the markup did not run'); await shot('07b-markup');
+  });
+
+  await check('M1 a Markdown reply is rendered (bold, paragraphs, lists, code, links with exact addresses); the user message and the saved text stay as written', async () => {
+    const created = await api('/v1/conversations', {runtime: 'stub-one', model: 'nova-small', effort: 'low'}), u = uid();
+    assert.equal(created.status, 201); md = {id: created.json.id};
+    const code = 'wind = "S 10 mph"  # <b>not bold</b> **not strong**';
+    const reply = ['The **short version**: rain tonight, clearing by noon.', '',
+      `Sources: [NWS Seattle forecast](${NWS}) and [NOAA text product](${NOAA}).`, '',
+      '- First item with `inline code`', '- Second item', '', '1. Step one', '2. Step two', '', '```', code, '```', '', 'Stay dry.'].join('\n');
+    replyFile(`md-${u}`, reply);
+    const text = `${u} **not bold for me** and [not a link](https://example.test/x?a=1&b=2) <b>plain</b> \`not code\` reply:md-${u} final`;
+    await page.goto(`${base}/#/c/${md.id}`); await page.reload(); await mdShown();
+    await send(text); await until(async () => (await lastReply().count()) > 0 && (await replyDom()).links.length === 2, 'the rendered reply'); await idle();
+    const dom = await replyDom();
+    assert.deepEqual(dom.strong, ['short version']);
+    assert.deepEqual(dom.paragraphs.map(squash), ['The short version: rain tonight, clearing by noon.', 'Sources: NWS Seattle forecast and NOAA text product.', 'Stay dry.']);
+    assert.deepEqual([dom.bullets, dom.steps], [['First item with inline code', 'Second item'], ['Step one', 'Step two']]);
+    assert.deepEqual([dom.inlineCode, dom.blocks], [['inline code'], [code]], 'code is shown as written, marks and tags included');
+    assert.deepEqual(dom.links.map(link => [link.text, link.href]), [['NWS Seattle forecast', NWS], ['NOAA text product', NOAA]], 'each link keeps its exact address');
+    assertInert(dom, 'the Markdown reply');
+    assert.ok(!/\*\*|\]\(|`/.test(dom.text.replace(code, '')), 'no Markdown marks are left showing outside the code block');
+    // The message the user typed is not Markdown: every mark and tag in it is shown as typed.
+    assert.ok((await lastOwn().innerText()).includes(text), 'the user message exactly as typed');
+    assert.equal(await lastOwn().locator('strong, em, a, b, code, p, ul, ol').count(), 0, 'nothing in the user message was rendered');
+    // Storage and the turn's own settings are untouched by rendering.
+    assert.deepEqual([(await read(md.id)).messages.map(message => message.text), records(md.id).at(-1).reply], [[text, reply], reply], 'saved exactly as sent');
+    assert.deepEqual(await turnsShown(), [{turn: '1', model: 'nova-small', effort: 'low', badge: true}]);
+    await shot('M1-markdown-reply');
+    await page.reload(); await mdShown();
+    assert.equal((await replyDom()).html, dom.html, 'the saved reply is rendered exactly as the arriving one was');
+  });
+
+  await check('M2 a link in a reply opens its exact address in a new tab and leaves the chat open and unchanged', async () => {
+    const here = page.url(), shown = await texts(), away = foreign.length;
+    for (const [label, address] of [['NWS Seattle forecast', NWS], ['NOAA text product', NOAA]]) {
+      const {asked, opener} = await follow(label);
+      assert.deepEqual(asked, [{url: address, navigation: true}], `"${label}": one request, a navigation of the new tab to the exact address (dropped here, never sent)`);
+      assert.equal(opener, null, `"${label}": the new tab has no handle on the chat`);
+    }
+    assert.deepEqual([page.url(), await texts(), foreign.length], [here, shown, away], 'the chat is still open, unchanged, and asked for nothing elsewhere');
+  });
+
+  await check('M3 a reply arriving in pieces, cut inside bold and inside a link, raises no error and ends as the same Markdown', async () => {
+    const u = uid(), errors = pageErrors.length;
+    const parts = ['Tonight **heavy ra', 'in** is likely. See [NWS Seattle fore', `cast](${NWS}) and \`gusts to 40\`.`];
+    parts.forEach((part, index) => replyFile(`p${index}-${u}`, part));
+    await mdShown();
+    await send(`${u} in pieces. reply:p0-${u} hold:a${u} reply:p1-${u} hold:b${u} reply:p2-${u} final`);
+    for (const [hold, seen] of [[`a${u}`, 'Tonight'], [`b${u}`, 'is likely']]) {
+      await held(hold);
+      await until(async () => squash(await lastReply().innerText()).includes(seen), `"${seen}" to show while the Markdown is incomplete`);
+      assertInert(await replyDom(), 'the incomplete reply');
+      assert.deepEqual([await T('running').isVisible(), pageErrors.length], [true, errors], 'still running, and no page error on incomplete Markdown');
+      await shot(`M3-incomplete-${hold.slice(0, 1)}`); release(hold);
+    }
+    await until(async () => (await replyDom()).links.length === 1, 'the finished reply'); await idle();
+    const dom = await replyDom();
+    assert.deepEqual([dom.strong, dom.links.map(link => [link.text, link.href]), dom.inlineCode, dom.paragraphs.map(squash)],
+      [['heavy rain'], [['NWS Seattle forecast', NWS]], ['gusts to 40'], ['Tonight heavy rain is likely. See NWS Seattle forecast and gusts to 40.']]);
+    assertInert(dom, 'the finished reply');
+    assert.deepEqual([pageErrors.length, records(md.id).at(-1).reply], [errors, parts.join('')], 'no page error, and saved exactly as sent');
+    await shot('M3-finished'); await page.reload(); await mdShown();
+    assert.equal((await replyDom()).html, dom.html, 'the saved reply is rendered exactly as the one that arrived in pieces');
+  });
+
+  await check('M4 raw HTML and unsafe links in a reply stay inert: nothing runs, nothing is fetched, and only web addresses become links', async () => {
+    const u = uid(), requests = offsite.length, away = foreign.length, errors = pageErrors.length;
+    const hostile = ['<img src="https://offhost.example.test/pixel.png" onerror="window.paMd=1">', '<script>window.paMd=2</script>',
+      '<a href="javascript:window.paMd=3" onclick="window.paMd=4">raw anchor</a>',
+      '<iframe src="https://offhost.example.test/frame"></iframe> <svg onload="window.paMd=5"></svg>',
+      '![tracking pixel](https://offhost.example.test/track.png)',
+      '[js link](javascript:window.paMd=6) [JS upper](JaVaScRiPt:window.paMd=7)',
+      '[data link](data:text/html,<script>window.paMd=8</script>) [vbs link](vbscript:msgbox(1))',
+      '[entity link](&#106;avascript&#58;window.paMd=9) [tab link](java&#9;script:window.paMd=10)',
+      '[safe link](https://example.test/ok?a=1&b=2)'].join('\n\n');
+    const unsafe = ['raw anchor', 'js link', 'JS upper', 'data link', 'vbs link', 'entity link', 'tab link'];
+    replyFile(`x-${u}`, hostile);
+    await mdShown();
+    await send(`${u} a hostile reply. reply:x-${u} final`);
+    await until(async () => squash(await lastReply().innerText()).includes('safe link'), 'the reply'); await idle();
+    for (const when of ['as it arrived', 'after a reload']) {
+      await sleep(500);
+      const dom = await replyDom();
+      assertInert(dom, `the hostile reply ${when}`);
+      assert.deepEqual(dom.links.filter(link => unsafe.some(label => link.text.includes(label))).map(link => link.text), [], `${when}: an unsafe address became a link`);
+      assert.deepEqual(dom.links.filter(link => link.text === 'safe link').map(link => link.href), ['https://example.test/ok?a=1&b=2'], `${when}: the web address is a link, exactly`);
+      assert.equal(await page.evaluate(() => window.paMd), undefined, `${when}: something in the reply ran`);
+      assert.deepEqual([offsite.length, foreign.length, pageErrors.length], [requests, away, errors], `${when}: something was requested elsewhere, or the page raised an error`);
+      if (when === 'as it arrived') { await shot('M4-hostile-reply'); await page.reload(); await mdShown(); }
+    }
+    assert.equal(records(md.id).at(-1).reply, hostile, 'saved exactly as sent');
   });
 
   await check('F4 the model picker: browse, ranked search of label, ID and resolved ID, keyboard, and typed text is never a model', async () => {
@@ -706,6 +855,25 @@ try {
     await until(shows(`Phone again ${v}.`), 'the second reply'); await idle(); await fits('after the second message');
     assert.deepEqual(invocations().filter(one => one.prompt.startsWith(v)).map(one => one.argv.slice(0, 4)), [['--model', 'nova-small', '--effort', 'low']]);
     await shot('16-phone-sent');
+  });
+  await check('M5 (emulated 390 px) Markdown replies fit the screen, a link is readable and opens by touch, and the composer stays usable', async () => {
+    await page.goto(`${base}/#/c/${md.id}`); await page.reload(); await mdShown(); await fits('with Markdown replies');
+    for (const reply of await page.locator('[data-testid="message"][data-role="assistant"]').all()) {
+      const box = await reply.boundingBox();
+      assert.ok(box && box.x >= 0 && box.x + box.width <= 390.5, 'each reply, code block and long address included, stays within the screen');
+    }
+    const link = page.locator('[data-testid="message"][data-role="assistant"] a', {hasText: 'NWS Seattle forecast'}).first();
+    await link.scrollIntoViewIfNeeded(); await shot('17-phone-markdown');
+    const box = await link.boundingBox(), size = await link.evaluate(node => parseFloat(getComputedStyle(node).fontSize));
+    assert.ok(box && box.x >= 0 && box.x + box.width <= 390.5 && size >= 14, `the link is on screen in readable type (${size} px)`);
+    const before = offsite.length, here = page.url();
+    const [tab] = await Promise.all([page.context().waitForEvent('page'), link.tap()]);
+    await until(() => offsite.length > before, 'the new tab to ask for the address');
+    assert.deepEqual([offsite.slice(before), await tab.opener()], [[{url: NWS, navigation: true}], null], 'a tap opens the exact address in a new tab');
+    await tab.close();
+    const typing = await T('composer').boundingBox();
+    assert.ok(page.url() === here && typing && typing.y >= 0 && typing.y + typing.height <= 844 && await T('composer').isEnabled(), 'the chat is still open with its composer on screen and usable');
+    await fits('after following a link');
   });
   await phone.close();
 
