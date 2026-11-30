@@ -11,7 +11,7 @@ import types
 import unittest
 
 from packages.run_cli import results
-from packages.run_cli.acceptance import access_discovery, host_sessions, live_matrix
+from packages.run_cli.acceptance import access_discovery, host_sessions, live_matrix, run_fixture_tests
 from packages.run_cli.acceptance.live_matrix import (BLOCKED, CONDITION_UNMET, PASSED, UTILITY_FAILURE,
                                                      WRAPPER_FAILURE, Exchange, classify_unit)
 
@@ -148,6 +148,48 @@ class ResultClassTest(unittest.TestCase):
         self.assertEqual(live_matrix.attribution_for(UTILITY_FAILURE)["status"], "unconfirmed")
 
 
+A1 = run_fixture_tests.a1_rows()
+
+
+def timeout_sample(row_id, profile="pa_probe"):
+    """The Completed result of A1's T25 sample for ``row_id``, as run_cli returns it, for ``profile``."""
+    item = next(item for item in A1["t25"]["requests"] if item["id"] == row_id)
+    text = run_fixture_tests.t25_text(item, A1["sentence"], "/private/diagnostic.json").replace("pa_probe", profile)
+    if item["stream"] == "stderr":
+        return done("", item["exit_code"], text)
+    try:
+        return done(json.loads(text), item["exit_code"])
+    except ValueError:
+        return done(text, item["exit_code"])
+
+
+class LoginTimeoutTest(unittest.TestCase):
+    """Addition A1: LOGIN_TIMEOUT is a blocked sign-in result for all five tools (T14)."""
+
+    def test_each_tools_timeout_output_classifies_as_a_blocked_sign_in(self):
+        for family, row_id in (("flight", "F-10[alaska]"), ("google", "G-5"), ("google", "G-5--json"),
+                               ("slack", "S-3"), ("notion", "N-4")):
+            with self.subTest(row_id):
+                self.assertEqual(classify_unit([exchange(timeout_sample(row_id))], {"exit_0": False}, family),
+                                 (BLOCKED, live_matrix.SIGN_IN, ["LOGIN_TIMEOUT"]))
+                self.assertIn("LOGIN_TIMEOUT", live_matrix.HOLD_CODES[family])
+
+    def test_a_hotel_sections_timeout_classifies_as_a_blocked_sign_in(self):
+        self.assertIn("LOGIN_TIMEOUT", live_matrix.HOLD_CODES["hotel"])
+        text = timeout_sample("H-8[hilton,marriott]")["output"]
+        for provider in ("hilton", "marriott"):
+            codes = live_matrix._SECTION_CODE.findall(live_matrix.hotel_sections(text)[provider])
+            self.assertEqual(classify_unit([exchange(timeout_sample("H-8[hilton,marriott]"))], {"exit_0": False},
+                                           "hotel", codes), (BLOCKED, live_matrix.SIGN_IN, ["LOGIN_TIMEOUT"]))
+        document = timeout_sample("H-8[ihg]--json")["output"]
+        self.assertEqual(live_matrix.hotel_json_codes(document, "ihg"), ["LOGIN_TIMEOUT"])
+        self.assertIsNone(live_matrix.hotel_json_codes(document, "hilton"))
+
+    def test_slack_text_other_than_the_code_is_not_a_timeout(self):
+        self.assertEqual(live_matrix.error_codes("slack", done("", 1, "Slack sign-in is required.")),
+                         ["slack:sign_in_required"])
+
+
 class FakeBackend:
     """A scripted backend: the first matching rule answers a command; jobs follow a script."""
 
@@ -263,6 +305,36 @@ class LiveRunTest(MatrixCase):
         self.assertIn("zz-google-alias", backend.commands()[0])
         self.assertNotIn("zz-", text)
         self.assertEqual(json.loads(text)["providers_held"], {"google": "ACCESS_DENIED"})
+
+    def test_no_further_command_names_a_provider_after_its_login_timeout(self):
+        """A1: after LOGIN_TIMEOUT the unit is Blocked and nothing more naming that provider is sent."""
+        live = done("Fetched live for this request.\n")
+        hotel = timeout_sample("H-8[ihg]", "zz-hotel-alias")["output"] + HOTEL_OUTPUT.split("\n\n", 1)[1]
+        backend = FakeBackend([
+            ("--source alaska", timeout_sample("F-10[alaska]", "zz-alaska-alias")),
+            ("npm run flight", live),
+            ("npm run hotel", done(hotel, 0)),
+            ("./bin/google", timeout_sample("G-5--json", "zz-google-alias")),
+            ("./bin/slack tools", timeout_sample("S-3")),
+            ("./bin/notion", timeout_sample("N-4", "zz-notion-alias")),
+        ])
+        rows = "A5,A6,A7,A8,A9,A10,A10c,A11,A11c"
+        _, _, text, units = self.run_matrix(["--rows", rows], backend, env=ALIASES)
+        for unit, provider in ((("A5", None), "google"), (("A8", None), "slack"), (("A9", None), "notion"),
+                               (("A10", "alaska"), "alaska"), (("A11", "ihg"), "ihg")):
+            with self.subTest(provider):
+                self.assertEqual((units[unit]["result"], units[unit]["reason"], units[unit]["error_codes"]),
+                                 (BLOCKED, live_matrix.SIGN_IN, ["LOGIN_TIMEOUT"]))
+                self.assertEqual(json.loads(text)["providers_held"][provider], "LOGIN_TIMEOUT")
+        for unit in (("A6", None), ("A7", None), ("A10c", "alaska"), ("A11c", "ihg")):
+            self.assertEqual(units[unit]["not_run"], "provider_rule", unit)
+        commands = backend.commands()
+        for needle in ("./bin/google", "./bin/slack", "./bin/notion", "--source alaska"):
+            self.assertEqual(sum(needle in command for command in commands), 1, needle)
+        self.assertEqual(sum(command.startswith("npm run hotel") and "--source ihg" in command
+                             for command in commands), 1)
+        self.assertEqual(units["A10", "delta"]["result"], PASSED)     # other providers go on
+        self.assertIsNone(units["A10c", "delta"]["not_run"])
 
     def test_cache_follow_up_only_for_airlines_that_passed(self):
         live = done("Fetched live for this request.\n")
