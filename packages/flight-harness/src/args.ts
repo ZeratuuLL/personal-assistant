@@ -10,28 +10,33 @@ export type Command =
   | { kind: "profile-migrate"; source: SourceName; profile: string; from: string }
   | { kind: "profile-add" | "profile-delete" | "auth-setup" | "auth-enroll" | "auth-migrate" | "auth-check" | "auth-login" | "browser-start" | "browser-status" | "browser-inspect" | "browser-login" | "browser-open"; source: SourceName; profile: string; confirmed: boolean; interactive?: boolean }
   | { kind: "search"; query: FlightSearch; options?: SearchOptions };
+/** Words that take a second word: `profile add` is the command `profile-add` in `commandOptions`. */
+export const commandGroups = ["profile", "auth", "browser"];
+const common = ["source", "provider", "profile"];
+/** Per command, the option names (without `--`) it accepts. */
+export const commandOptions: Record<string, string[]> = {
+  sources: [], profiles: ["source", "provider"], "profile-add": common, "profile-delete": [...common, "confirm"],
+  "auth-setup": common, "auth-enroll": common, "auth-migrate": common, "auth-check": common, "auth-login": [...common, "interactive"], "profile-migrate": [...common, "from"],
+  "browser-start": common, "browser-status": common, "browser-inspect": common, "browser-login": common, "browser-open": common,
+  search: [...common, "origin", "destination", "depart", "return", "adults", "children", "points", "refresh", "outbound-flight", "outbound-fare", ...filterFlags],
+};
+/** Options that take no value; every other option takes one. */
+export const flagOptions = ["points", "confirm", "refresh", "interactive"];
 export function parseArgs(argv: string[]): Command {
   const bad = (): never => { throw new FlightError("INVALID_INPUT"); };
   if (!argv.length || (argv.length === 1 && ["--help", "-h"].includes(argv[0]!))) return { kind: "help" };
   const words = [...argv];
   const primary = words.shift();
-  const kind = ["profile", "auth", "browser"].includes(primary ?? "") ? `${primary}-${words.shift()}` : primary;
-  const common = ["source", "provider", "profile"];
-  const allowed: Record<string, string[]> = {
-    sources: [], profiles: ["source", "provider"], "profile-add": common, "profile-delete": [...common, "confirm"],
-    "auth-setup": common, "auth-enroll": common, "auth-migrate": common, "auth-check": common, "auth-login": [...common, "interactive"], "profile-migrate": [...common, "from"],
-    "browser-start": common, "browser-status": common, "browser-inspect": common, "browser-login": common, "browser-open": common,
-    search: [...common, "origin", "destination", "depart", "return", "adults", "children", "points", "refresh", "outbound-flight", "outbound-fare", ...filterFlags],
-  };
-  if (!kind || !allowed[kind]) bad();
+  const kind = commandGroups.includes(primary ?? "") ? `${primary}-${words.shift()}` : primary;
+  if (!kind || !commandOptions[kind]) bad();
   if (words.some(word => word === "--help" || word === "-h")) return {kind:"help"};
   const options = new Map<string, string>();
   while (words.length) {
     const token = words.shift()!;
     if (!token.startsWith("--")) bad();
     const key = token.slice(2);
-    if (!allowed[kind!]!.includes(key) || options.has(key)) bad();
-    const value = ["points", "confirm", "refresh", "interactive"].includes(key) ? "true" : words.shift();
+    if (!commandOptions[kind!]!.includes(key) || options.has(key)) bad();
+    const value = flagOptions.includes(key) ? "true" : words.shift();
     if (!value || value.startsWith("--")) bad();
     options.set(key, value!);
   }
