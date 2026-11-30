@@ -313,8 +313,12 @@ class ConversationTests(ChatCase):
         unknown.expect("Unknown runtime; see GET /v1/runtimes. (runtime_unknown)\n")
         self.assertEqual(unknown.exit_code(), 1)
         invalid = self.chat("--port", server.port, "--runtime", "stub-one", "--model", "model-x", "--effort", "medium")
-        invalid.expect("Effort must be one of: low, high. (effort_invalid)\n")
+        invalid.expect("Effort for this model must be one of: low, high. (effort_invalid)\n")
         self.assertEqual(invalid.exit_code(), 1)
+        # A model name is no longer free text: one the runtime does not list is refused the same way.
+        unlisted = self.chat("--port", server.port, "--runtime", "stub-one", "--model", "free-text", "--effort", "low")
+        unlisted.expect("The model is not in the runtime's catalog. (model_not_in_catalog)\n")
+        self.assertEqual(unlisted.exit_code(), 1)
         self.assertEqual(server.get("/v1/conversations").json(), {"conversations": []})
         self.assertEqual(self.ws.invocations(), [])
 
@@ -355,7 +359,7 @@ class ConversationTests(ChatCase):
         refused = self.chat("--port", server.port, "--runtime", "stub-one", "--model", "model-z")
         self.assertEqual(refused.expect("Effort (low, high): "), "Effort (low, high): ")
         refused.type("medium")
-        refused.expect("Effort must be one of: low, high. (effort_invalid)\n")
+        refused.expect("Effort for this model must be one of: low, high. (effort_invalid)\n")
         self.assertEqual(refused.exit_code(), 1)
         self.assertEqual(refused.shown.count("Effort ("), 1)
 

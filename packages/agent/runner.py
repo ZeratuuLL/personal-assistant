@@ -5,6 +5,11 @@ The outcome follows fixed rules (``_outcome``): only one ``Final(ok=True)`` toge
 with exit code 0 completes a turn, and reply text never implies success. A
 conversation's lock is held from the turn's first record to its ``end`` record.
 
+A turn launches with the model and effort saved in the conversation's metadata at
+that moment and resumes the saved native session, so settings changed between
+turns (``Turns.when_idle``) take effect on the next turn of the same session and
+never on one already running. The ``launch`` record keeps what the turn ran with.
+
 Reply text is delivered as it arrives but kept in memory until the turn ends. Only
 a completed turn saves it, as ``reply`` in its ``end`` record, so the reply and its
 outcome are one append. A failed, cancelled or interrupted turn, and a server that
@@ -96,14 +101,32 @@ class Turns:
         self.cwd = cwd
         self.lookup = lookup            # runtime name -> description or None
         self._guard = threading.Lock()
-        self._locks: dict[str, threading.Lock] = {}
+        # Per conversation: the turn lock, and an entry lock that orders turn starts against ``when_idle``.
+        self._locks: dict[str, tuple[threading.Lock, threading.Lock]] = {}
         self._running: dict[str, _Turn] = {}
+
+    def _conversation_locks(self, conversation_id: str) -> tuple[threading.Lock, threading.Lock]:
+        with self._guard:
+            return self._locks.setdefault(conversation_id, (threading.Lock(), threading.Lock()))
+
+    def when_idle(self, conversation_id: str, change):
+        """Run ``change()`` between turns and return its result; ``Busy`` while a turn is in progress.
+
+        No turn of this conversation starts while ``change`` runs: a turn sent at
+        that moment waits for it and then launches with what it saved.
+        """
+        lock, entry = self._conversation_locks(conversation_id)
+        with entry:
+            if lock.locked():
+                raise Busy(conversation_id)
+            return change()
 
     def start(self, conversation_id: str, text: str) -> queue.Queue:
         """Record the user message and run the turn; events arrive on the returned queue, then None."""
-        with self._guard:
-            lock = self._locks.setdefault(conversation_id, threading.Lock())
-        if not lock.acquire(blocking=False):
+        lock, entry = self._conversation_locks(conversation_id)
+        with entry:  # the turn lock is only ever taken here, so ``when_idle`` can rely on its state
+            acquired = lock.acquire(blocking=False)
+        if not acquired:
             raise Busy(conversation_id)
         try:
             saved = self.store.records(conversation_id)
@@ -153,14 +176,16 @@ class Turns:
             status, error_code = turn.stop or "failed", None if turn.stop else "runtime_failed"
         end = self.store.append(turn.conversation_id, turn.number, "end",
                                 **_ending(status, error_code, "".join(turn.reply)))
-        if status != "interrupted":  # a stopping server sends no final event
-            turn.events.put((f"turn_{status}", {key: end[key] for key in (
-                "seq", "turn", "next_actor", "error_code", "reason") if key in end}))
-        turn.events.put(None)
+        # The turn is over once its end record is saved: free the conversation before the client
+        # hears the outcome, so what it sends next (a turn, a settings change) is not refused as busy.
         with self._guard:
             del self._running[turn.conversation_id]
         lock.release()
         turn.done.set()
+        if status != "interrupted":  # a stopping server sends no final event
+            turn.events.put((f"turn_{status}", {key: end[key] for key in (
+                "seq", "turn", "next_actor", "error_code", "reason") if key in end}))
+        turn.events.put(None)
 
     def _drive(self, turn: _Turn, text: str) -> tuple[str, str | None]:
         meta = self.store.meta(turn.conversation_id)

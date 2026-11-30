@@ -19,6 +19,17 @@ from the profile, or space-separated steps:
 - ``hold:NAME``  write ``hold-NAME.pid`` and wait for ``release-NAME`` in ``$STUB_DIR``
 - ``final``      Codex's line for a completed turn
 - ``exit:N``     exit at once with status N
+
+Started as ``codex app-server`` it is not a turn. It answers Codex's own exchange
+for listing models (``initialize``, ``initialized``, ``model/list`` page by page)
+from the synthetic ``profiles/codex_catalog.json`` and keeps reading until its
+input ends. Such a start is recorded apart from turns, in
+``$STUB_DIR/catalog-starts.jsonl``, and every message it was sent in
+``catalog-messages.jsonl``, so the counts and arguments in ``invocations.jsonl``
+stay those of turns alone. The server lets
+a conversation select only a model that listing offers, with one of that model's
+efforts; the profile's models are ``model-low`` (low, medium), ``model-high``
+(medium, high) and ``model-x`` (low, medium, high, xhigh), and a hidden one.
 """
 import json
 import os
@@ -34,6 +45,7 @@ from kit import REASONS, REPO, Server, Workspace, asked, pid_alive, replied, sav
 
 STAND_IN = "--stand-in-codex"
 PROFILE = json.loads((Path(__file__).parent / "profiles" / "codex.json").read_text(encoding="utf-8"))
+CATALOG = json.loads((Path(__file__).parent / "profiles" / "codex_catalog.json").read_text(encoding="utf-8"))
 KEY_NAMES = ("OPENAI_API_KEY", "ANTHROPIC_API_KEY")
 EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
 FINALS = {"turn_completed", "turn_failed", "turn_cancelled"}
@@ -55,8 +67,32 @@ def _replay(run: dict, thread: str) -> int:
     return run["exit"]
 
 
+def list_models(argv: list[str], stub_dir: Path) -> int:
+    """``codex app-server``: answer the model listing exchange until the input ends; never a turn."""
+    # Both records are written as things happen: the server ends this process once it has its answer.
+    with open(stub_dir / "catalog-starts.jsonl", "a", encoding="utf-8") as log:
+        log.write(json.dumps({"argv": argv, "cwd": os.getcwd(),
+                              "key_names": [name for name in KEY_NAMES if name in os.environ]}) + "\n")
+    models, size = CATALOG["models"], CATALOG["page_size"]
+    for line in sys.stdin:
+        message = json.loads(line)
+        with open(stub_dir / "catalog-messages.jsonl", "a", encoding="utf-8") as log:
+            log.write(json.dumps(message) + "\n")
+        if message.get("method") == "initialize":
+            _print({"id": message["id"], "result": CATALOG["initialize"]})
+        elif message.get("method") == "model/list":
+            start = int(message["params"].get("cursor") or 0)
+            page = [model for model in models[start:start + size]
+                    if message["params"].get("includeHidden") or not model["hidden"]]
+            more = str(start + size) if start + size < len(models) else None
+            _print({"id": message["id"], "result": {"data": page, "nextCursor": more}})
+    return 0
+
+
 def stand_in(argv: list[str]) -> int:
     stub_dir = Path(os.environ["STUB_DIR"])
+    if argv[:1] == ["app-server"]:
+        return list_models(argv, stub_dir)
     prompt = sys.stdin.read()
     with open(stub_dir / "invocations.jsonl", "a", encoding="utf-8") as log:
         log.write(json.dumps({"argv": argv, "prompt": prompt, "pid": os.getpid(), "cwd": os.getcwd(),
@@ -142,6 +178,17 @@ class CodexCase(unittest.TestCase):
     def threads(self) -> list[str]:
         return sorted(path.stem for path in (self.ws.stub_dir / "sessions").glob("*.json"))
 
+    def _recorded(self, name: str) -> list[dict]:
+        path = self.ws.stub_dir / name
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def catalog_starts(self) -> list[dict]:
+        """One record per time the stand-in was started to list models; never a turn."""
+        return self._recorded("catalog-starts.jsonl")
+
+    def catalog_messages(self) -> list[dict]:
+        return self._recorded("catalog-messages.jsonl")
+
 
 class LaunchTests(CodexCase):
     def test_launch_carries_the_exact_model_and_effort_and_later_turns_resume(self):
@@ -174,6 +221,39 @@ class LaunchTests(CodexCase):
         invalid = server.post("/v1/conversations", {"runtime": "codex-local", "model": "model-x", "effort": "bogus"})
         self.assertEqual((invalid.status_code, invalid.json()["error"]["code"]), (400, "effort_invalid"))
         self.assertEqual(len(self.ws.invocations()), 4)
+        self.assertEqual(len(self.catalog_starts()), 1)  # the models were listed once for all three selections
+
+    def test_models_are_listed_by_codex_itself_without_a_turn(self):
+        server = self.serve()
+        self.assertEqual(self.catalog_starts(), [])  # listing the runtimes asked nothing of Codex
+        catalog = server.get("/v1/runtimes/codex-local/models")
+        self.assertEqual(catalog.status_code, 200, catalog.text)
+        self.assertEqual(catalog.json(), {"runtime": "codex-local", "status": "ok", "reason": None, "models": [
+            {"id": "model-low", "label": "Model Low", "resolved_id": None,
+             "efforts": ["low", "medium"], "default_effort": "low"},
+            {"id": "model-high", "label": "Model High", "resolved_id": None,
+             "efforts": ["medium", "high"], "default_effort": "medium"},
+            {"id": "model-x", "label": "Model X", "resolved_id": None,
+             "efforts": ["low", "medium", "high", "xhigh"], "default_effort": "medium"}]})  # the hidden model is not offered
+
+        [start] = self.catalog_starts()
+        self.assertEqual((start["argv"], start["key_names"], Path(start["cwd"])), (["app-server"], [], REPO))
+        messages = self.catalog_messages()  # Codex's own exchange, every page, and nothing that starts a turn
+        self.assertEqual([message.get("method") for message in messages],
+                         ["initialize", "initialized", "model/list", "model/list"])
+        self.assertEqual([message["params"] for message in messages[2:]],
+                         [{"includeHidden": False, "limit": 100}, {"includeHidden": False, "limit": 100, "cursor": "2"}])
+
+        # Only a listed model with one of its own efforts can be selected, whatever Codex takes in general.
+        for model, effort, code in (("model-hidden", "low", "model_not_in_catalog"),
+                                    ("gpt-free-text", "low", "model_not_in_catalog"),
+                                    ("model-low", "high", "effort_invalid"), ("model-high", "low", "effort_invalid")):
+            with self.subTest(model=model, effort=effort):
+                refused = server.post("/v1/conversations", {"runtime": "codex-local", "model": model, "effort": effort})
+                self.assertEqual((refused.status_code, refused.json()["error"]["code"]), (400, code))
+        self.assertEqual(server.get("/v1/conversations").json(), {"conversations": []})
+        self.assertEqual(len(self.catalog_starts()), 1)  # the kept listing answered them all
+        self.assertEqual(self.ws.invocations(), [])  # and no turn was ever started
 
     def test_the_key_variables_never_reach_codex(self):
         secrets = {"OPENAI_API_KEY": "synthetic-openai-51c07e", "ANTHROPIC_API_KEY": "synthetic-anthropic-9ab4d2"}
@@ -182,6 +262,7 @@ class LaunchTests(CodexCase):
         self.assertEqual(server.turn(conversation, "say:hi final").names()[-1], "turn_completed")
         self.assertEqual(server.turn(conversation, "replay:not-logged-in").names()[-1], "turn_failed")
         self.assertEqual([invocation["key_names"] for invocation in self.ws.invocations()], [[], []])
+        self.assertEqual([start["key_names"] for start in self.catalog_starts()], [[]])  # nor when listing models
         server.stop()
         for path in self.ws.root.rglob("*"):
             if path.is_file():

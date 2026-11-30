@@ -21,6 +21,18 @@ run from the profile, or space-separated steps:
 - ``final:FIELD=JSON``  that line with one field changed: made up here, never captured
 - ``empty``      the empty ``result`` line Claude Code can print before the real one
 - ``exit:N``     exit at once with status N
+
+Started with ``--input-format stream-json`` it is not a turn. It answers the
+``initialize`` control request Claude Code is asked for its models with, from the
+synthetic ``profiles/claude_catalog.json``, and keeps reading until its input
+ends. Such a start is recorded apart from turns, in
+``$STUB_DIR/catalog-starts.jsonl``, and every message it was sent in
+``catalog-messages.jsonl``, so the counts and arguments in ``invocations.jsonl``
+stay those of turns alone. The server lets a conversation select only a model that
+answer offers, with one of that model's efforts; the profile's models are
+``model-low`` (low, medium), ``model-high`` (medium, high), ``model-x`` (low,
+medium, high, xhigh, max), ``model-plain`` (no effort), ``model-untold`` (nothing
+said about effort) and the ``default`` alias.
 """
 import json
 import os
@@ -36,6 +48,7 @@ from kit import REASONS, REPO, Server, Workspace, asked, pid_alive, replied, sav
 
 STAND_IN = "--stand-in-claude"
 PROFILE = json.loads((Path(__file__).parent / "profiles" / "claude.json").read_text(encoding="utf-8"))
+CATALOG = json.loads((Path(__file__).parent / "profiles" / "claude_catalog.json").read_text(encoding="utf-8"))
 KEY_NAMES = ("OPENAI_API_KEY", "ANTHROPIC_API_KEY")
 EFFORTS = ["low", "medium", "high", "xhigh", "max"]
 FINALS = {"turn_completed", "turn_failed", "turn_cancelled"}
@@ -57,8 +70,29 @@ def _replay(run: dict, session: str) -> int:
     return run["exit"]
 
 
+def list_models(argv: list[str], stub_dir: Path) -> int:
+    """Started for stream-json input: answer the ``initialize`` control request until the input ends; never a turn."""
+    # Both records are written as things happen: the server ends this process once it has its answer.
+    with open(stub_dir / "catalog-starts.jsonl", "a", encoding="utf-8") as log:
+        log.write(json.dumps({"argv": argv, "cwd": os.getcwd(),
+                              "key_names": [name for name in KEY_NAMES if name in os.environ]}) + "\n")
+    session = str(uuid.uuid4())
+    for line in sys.stdin:
+        message = json.loads(line)
+        with open(stub_dir / "catalog-messages.jsonl", "a", encoding="utf-8") as log:
+            log.write(json.dumps(message) + "\n")
+        if message.get("type") == "control_request" and message["request"].get("subtype") == "initialize":
+            for event in CATALOG["lines"]:  # what Claude Code prints before it answers
+                _print(event, session=session)
+            _print({"type": "control_response", "response": {
+                "subtype": "success", "request_id": message["request_id"], "response": CATALOG["response"]}})
+    return 0
+
+
 def stand_in(argv: list[str]) -> int:
     stub_dir = Path(os.environ["STUB_DIR"])
+    if "--input-format" in argv:
+        return list_models(argv, stub_dir)
     prompt = sys.stdin.read()
     with open(stub_dir / "invocations.jsonl", "a", encoding="utf-8") as log:
         log.write(json.dumps({"argv": argv, "prompt": prompt, "pid": os.getpid(), "cwd": os.getcwd(),
@@ -153,6 +187,17 @@ class ClaudeCase(unittest.TestCase):
     def sessions(self) -> list[str]:
         return sorted(path.stem for path in (self.ws.stub_dir / "sessions").glob("*.json"))
 
+    def _recorded(self, name: str) -> list[dict]:
+        path = self.ws.stub_dir / name
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def catalog_starts(self) -> list[dict]:
+        """One record per time the stand-in was started to list models; never a turn."""
+        return self._recorded("catalog-starts.jsonl")
+
+    def catalog_messages(self) -> list[dict]:
+        return self._recorded("catalog-messages.jsonl")
+
 
 class LaunchTests(ClaudeCase):
     def test_launch_carries_the_exact_model_and_effort_and_later_turns_resume(self):
@@ -189,6 +234,46 @@ class LaunchTests(ClaudeCase):
                                   {"runtime": "claude-code-local", "model": "model-x", "effort": effort})
             self.assertEqual((invalid.status_code, invalid.json()["error"]["code"]), (400, "effort_invalid"))
         self.assertEqual(len(self.ws.invocations()), 4)
+        self.assertEqual(len(self.catalog_starts()), 1)  # the models were listed once for all four selections
+
+    def test_models_are_listed_by_claude_code_itself_without_a_turn(self):
+        server = self.serve()
+        self.assertEqual(self.catalog_starts(), [])  # listing the runtimes asked nothing of Claude Code
+        catalog = server.get("/v1/runtimes/claude-code-local/models")
+        self.assertEqual(catalog.status_code, 200, catalog.text)
+        self.assertEqual(catalog.json(), {"runtime": "claude-code-local", "status": "ok", "reason": None, "models": [
+            {"id": "model-low", "label": "Model Low", "resolved_id": "model-low-20990101",
+             "efforts": ["low", "medium"], "default_effort": None},
+            {"id": "model-high", "label": "Model High", "resolved_id": "model-high-20990101",
+             "efforts": ["medium", "high"], "default_effort": None},
+            {"id": "model-x", "label": "Model X", "resolved_id": "model-x-20990101",
+             "efforts": ["low", "medium", "high", "xhigh", "max"], "default_effort": None},
+            {"id": "model-plain", "label": "Model Plain", "resolved_id": "model-plain-20990101",
+             "efforts": [], "default_effort": None},  # says it takes no effort
+            {"id": "model-untold", "label": "Model Untold", "resolved_id": None,
+             "efforts": None, "default_effort": None}]})  # says nothing: unknown, not guessed; no "default" alias
+        self.assertNotIn("synthetic-account", catalog.text)  # the account details beside the models are dropped
+
+        [start] = self.catalog_starts()
+        self.assertEqual((start["argv"], start["key_names"], Path(start["cwd"])), (
+            ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+             "--permission-mode", "plan", "--tools", "", "--no-session-persistence"], [], REPO))
+        [message] = self.catalog_messages()  # one control request and no user message, so no model was called
+        self.assertEqual((message["type"], message["request"]), ("control_request", {"subtype": "initialize"}))
+
+        # Only a listed model with one of its own efforts can be selected, whatever Claude Code takes in general.
+        for model, effort, code in (("default", "low", "model_not_in_catalog"),
+                                    ("model-x-20990101", "low", "model_not_in_catalog"),  # a resolved id is not an id
+                                    ("claude-free-text", "low", "model_not_in_catalog"),
+                                    ("model-low", "high", "effort_invalid"), ("model-high", "low", "effort_invalid"),
+                                    ("model-plain", "low", "effort_invalid"), ("model-untold", "low", "effort_invalid")):
+            with self.subTest(model=model, effort=effort):
+                refused = server.post("/v1/conversations",
+                                      {"runtime": "claude-code-local", "model": model, "effort": effort})
+                self.assertEqual((refused.status_code, refused.json()["error"]["code"]), (400, code))
+        self.assertEqual(server.get("/v1/conversations").json(), {"conversations": []})
+        self.assertEqual(len(self.catalog_starts()), 1)  # the kept listing answered them all
+        self.assertEqual(self.ws.invocations(), [])  # and no turn was ever started
 
     def test_the_key_variables_never_reach_claude(self):
         secrets = {"OPENAI_API_KEY": "synthetic-openai-51c07e", "ANTHROPIC_API_KEY": "synthetic-anthropic-9ab4d2"}
@@ -197,6 +282,7 @@ class LaunchTests(ClaudeCase):
         self.assertEqual(server.turn(conversation, "say:hi final").names()[-1], "turn_completed")
         self.assertEqual(server.turn(conversation, "replay:not-logged-in").names()[-1], "turn_failed")
         self.assertEqual([invocation["key_names"] for invocation in self.ws.invocations()], [[], []])
+        self.assertEqual([start["key_names"] for start in self.catalog_starts()], [[]])  # nor when listing models
         server.stop()
         for path in self.ws.root.rglob("*"):
             if path.is_file():

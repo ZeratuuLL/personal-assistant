@@ -1,0 +1,1553 @@
+// Browser UI for the local agent server. Plain script, no build step, no dependencies.
+//
+// Every request is a relative URL on the address the page was opened from. All text
+// from the server is written with textContent or text nodes, never parsed as markup.
+// A message is sent at most once: nothing here retries a turn request.
+//
+// An assistant reply is Markdown. The vendored commonmark parser (commonmark.min.js) turns
+// it into a syntax tree, and only that tree's known node types become elements here, built
+// one by one. No HTML string is ever produced or parsed, so HTML written in a reply shows
+// as the text it is. What the user typed is always plain text.
+//
+// A model is always one exact id from the backend's catalog, chosen in a searchable
+// picker. What is typed there is only a search query: it is never created, saved or sent.
+'use strict';
+
+// Pure: the catalog models matching a typed query, best first.
+//
+// A model matches through its label, id or resolved id, case-insensitively, and ranks by
+// its best field: exact, then prefix, then substring, then subsequence (the query's
+// characters in order, spaces ignored). Equal ranks keep catalog order. An empty query
+// returns the whole catalog in order; otherwise at most `limit` models are returned.
+function rankModels(models, query, limit = 8) {
+  const catalog = Array.isArray(models) ? models : [];
+  const needle = String(query ?? '').trim().toLowerCase();
+  if (!needle) return catalog.slice();
+  const letters = needle.replace(/\s+/g, '');
+  const inOrder = (text) => {
+    let at = 0;
+    for (const letter of letters) {
+      at = text.indexOf(letter, at);
+      if (at < 0) return false;
+      at += 1;
+    }
+    return true;
+  };
+  const ranked = [];
+  catalog.forEach((model, index) => {
+    let best = 4;
+    for (const field of [model.label, model.id, model.resolved_id]) {
+      if (typeof field !== 'string' || !field) continue;
+      const text = field.toLowerCase();
+      const rank = text === needle ? 0 : text.startsWith(needle) ? 1 : text.includes(needle) ? 2 : inOrder(text) ? 3 : 4;
+      if (rank < best) best = rank;
+    }
+    if (best < 4) ranked.push({ model, index, rank: best });
+  });
+  ranked.sort((a, b) => a.rank - b.rank || a.index - b.index);
+  return ranked.slice(0, limit).map((entry) => entry.model);
+}
+
+// Pure: the href to give a link found in a reply, or null when it must not be a link.
+//
+// Only an absolute http, https or mailto address qualifies. The scheme is read by the same
+// URL parser the browser will use to follow the link, so no spelling of another scheme
+// (javascript, data, vbscript, upper case, embedded tabs) passes, and a relative address,
+// which would point back into this app, does not either. The address is returned unchanged.
+function safeHref(destination) {
+  if (typeof destination !== 'string' || !destination) return null;
+  let url;
+  try {
+    url = new URL(destination);
+  } catch {
+    return null;
+  }
+  return ['http:', 'https:', 'mailto:'].includes(url.protocol) ? destination : null;
+}
+
+globalThis.rankModels = rankModels;
+globalThis.safeHref = safeHref;
+if (typeof module === 'object' && module && module.exports) module.exports = { rankModels, safeHref };
+
+if (typeof document !== 'undefined') (() => {
+  const POLL_MS = 2000;
+  const MATCH_LIMIT = 8;
+  // The Markdown parser, from commonmark.min.js loaded before this script; null without it.
+  const markdownParser = typeof commonmark === 'object' && commonmark && typeof commonmark.Parser === 'function'
+    ? new commonmark.Parser()
+    : null;
+  const CATALOG_STATUSES = ['ok', 'unavailable', 'unsupported'];
+  // Refusals that mean this page's copy of a catalog is out of date.
+  const CATALOG_REFUSALS = ['catalog_unavailable', 'model_not_in_catalog', 'effort_invalid'];
+  const PREFS_KEY = 'agent-ui.new-chat';
+  const UNCONFIRMED_KEY = 'agent-ui.unconfirmed-settings';
+  const BACKEND_LABELS = { 'claude-code-local': 'Claude Code', 'codex-local': 'Codex' };
+  const ENDED = { failed: 'Failed', cancelled: 'Cancelled', interrupted: 'Interrupted' };
+  const ID = /^[0-9a-f]{32}$/;
+
+  const $ = (id) => document.getElementById(id);
+  const ui = {
+    app: $('app'), main: $('main'), sessionList: $('session-list'), sessionEmpty: $('session-empty'),
+    newChat: $('new-chat'), title: $('main-title'), sub: $('main-sub'),
+    setup: $('setup'), runtime: $('runtime-select'), model: $('model-input'), effort: $('effort-select'),
+    modelBrowse: $('model-browse'), modelList: $('model-list'), setupNotes: $('setup-notes'),
+    settings: $('settings'), backend: $('settings-backend'), settingsModel: $('settings-model'),
+    settingsBrowse: $('settings-model-browse'), settingsList: $('settings-model-list'),
+    settingsEffort: $('settings-effort'),
+    settingsNotes: $('settings-notes'), settingsHint: $('settings-hint'),
+    banner: $('banner'), bannerText: $('banner-text'), bannerClose: $('banner-close'),
+    thread: $('thread'), form: $('composer-form'), composer: $('composer'), send: $('send'),
+  };
+  const coarse = window.matchMedia('(pointer: coarse)');
+
+  const state = {
+    runtimes: [],
+    conversations: [],
+    route: { name: 'home' },
+    token: 0,             // bumps on every navigation; stale async results are dropped
+    conv: null,           // the open conversation as last read
+    base: null,           // {id, model, effort} the server last confirmed for the open conversation
+    edit: null,           // {model, effort, note} shown in the settings controls; differs from base only while saving
+    saving: new Set(),    // ids of conversations whose settings are locked by a save not yet settled (one each at most)
+    unknown: new Map(),   // id -> {model, effort, epoch, message}: a save that got no usable answer; stays in `saving`
+    saved: { id: '', state: 'idle', message: '' },  // outcome of the open conversation's last save
+    settingsEpoch: 0,     // bumps when a save finishes; reads begun before it carry older settings
+    draft: { runtime: '', model: '', effort: '', note: '', seeded: false },  // the new-chat choices
+    catalogs: new Map(),  // runtime name -> {status, reason, models, seq}
+    streams: new Map(),   // conversation id -> {turn, userText, text, model, effort}
+    pollTimer: 0,
+    creating: false,
+  };
+
+  const notes = { create: createNotes(ui.setupNotes, ui.setup), settings: createNotes(ui.settingsNotes, ui.settings) };
+  const pickers = {
+    create: createPicker({
+      input: ui.model, button: ui.modelBrowse, list: ui.modelList,
+      onCommit: (model) => {
+        const draft = state.draft;
+        const liked = (loadPrefs().efforts || {})[draft.runtime];
+        if (!draft.effort && model.efforts.includes(liked)) draft.effort = liked;
+        applyModel(draft, model);
+        renderSetup();
+        updateComposer();
+      },
+      onEnter: (event) => {
+        event.preventDefault();
+        ui.composer.focus();
+      },
+    }),
+    settings: createPicker({
+      input: ui.settingsModel, button: ui.settingsBrowse, list: ui.settingsList,
+      onCommit: (model) => {
+        const base = state.base;
+        const edit = state.edit;
+        if (!base || !edit) return;
+        // Choosing the saved model again is not a change, even if its saved effort is unlisted.
+        if (model.id !== base.model) applyModel(edit, model);
+        persistSettings();
+      },
+      onEnter: (event) => {
+        event.preventDefault();
+        ui.composer.focus();
+      },
+    }),
+  };
+
+  // ---------- helpers ----------
+
+  function el(tag, props, ...children) {
+    const node = document.createElement(tag);
+    for (const [key, value] of Object.entries(props || {})) {
+      if (value === null || value === undefined || value === false) continue;
+      if (key === 'text') node.textContent = value;
+      else if (key === 'class') node.className = value;
+      else if (key === 'testid') node.dataset.testid = value;
+      else if (key === 'onclick') node.addEventListener('click', value);
+      else if (value === true) node.setAttribute(key, '');
+      else node.setAttribute(key, String(value));
+    }
+    for (const child of children) if (child !== null && child !== undefined && child !== false) node.append(child);
+    return node;
+  }
+
+  function backendLabel(name) {
+    return BACKEND_LABELS[name] || String(name || 'Unknown backend');
+  }
+
+  function runtimeInfo(name) {
+    return state.runtimes.find((runtime) => runtime.name === name) || null;
+  }
+
+  function parseTime(iso) {
+    return new Date(String(iso || '').replace(/(\.\d{3})\d+/, '$1'));
+  }
+
+  function formatTime(iso) {
+    const date = parseTime(iso);
+    if (Number.isNaN(date.getTime())) return '';
+    const now = new Date();
+    const time = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' }).format(date);
+    if (date.toDateString() === now.toDateString()) return `Today, ${time}`;
+    const day = new Intl.DateTimeFormat(undefined, date.getFullYear() === now.getFullYear()
+      ? { month: 'short', day: 'numeric' } : { year: 'numeric', month: 'short', day: 'numeric' }).format(date);
+    return `${day}, ${time}`;
+  }
+
+  function loadPrefs() {
+    try {
+      const prefs = JSON.parse(localStorage.getItem(PREFS_KEY) || '{}');
+      return prefs && typeof prefs === 'object' ? prefs : {};
+    } catch {
+      return {};
+    }
+  }
+
+  // Settings saves not yet confirmed, as {conversation id: {model, effort}}, kept for this tab
+  // so that navigating or reloading cannot forget one. A pair is written before its request
+  // and removed only when the server confirms it or answers with a refusal.
+  function storedUnconfirmed() {
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(UNCONFIRMED_KEY) || '{}');
+      return saved && typeof saved === 'object' ? saved : {};
+    } catch {
+      return {};
+    }
+  }
+
+  function storeUnconfirmed(id, pair) {
+    const all = storedUnconfirmed();
+    if (pair) all[id] = pair;
+    else delete all[id];
+    try { sessionStorage.setItem(UNCONFIRMED_KEY, JSON.stringify(all)); } catch { /* storage unavailable */ }
+  }
+
+  function savePrefs(runtime, model, effort) {
+    const prefs = loadPrefs();
+    prefs.runtime = runtime;
+    prefs.models = { ...(prefs.models || {}), [runtime]: model };
+    prefs.efforts = { ...(prefs.efforts || {}), [runtime]: effort };
+    try { localStorage.setItem(PREFS_KEY, JSON.stringify(prefs)); } catch { /* storage unavailable */ }
+  }
+
+  // ---------- models and efforts ----------
+
+  function catalogOf(runtime) {
+    return state.catalogs.get(runtime) || null;
+  }
+
+  function listedModels(runtime) {
+    const catalog = catalogOf(runtime);
+    return catalog && catalog.status === 'ok' ? catalog.models : null;
+  }
+
+  function findModel(runtime, id) {
+    const models = listedModels(runtime);
+    return (models && id && models.find((model) => model.id === id)) || null;
+  }
+
+  // A model can be chosen only when the catalog says which efforts it takes.
+  function selectable(model) {
+    return !!model && Array.isArray(model.efforts) && model.efforts.length > 0;
+  }
+
+  // The effort to use with a model: the wanted one if the model supports it, else the
+  // model's default, else its first. Empty when the model's efforts are unknown.
+  function effortFor(model, wanted) {
+    if (!selectable(model)) return '';
+    if (model.efforts.includes(wanted)) return wanted;
+    return model.efforts.includes(model.default_effort) ? model.default_effort : model.efforts[0];
+  }
+
+  // Move a choice ({model, effort, note}) onto a model, saying so when the effort had to change.
+  function applyModel(choice, model) {
+    const effort = effortFor(model, choice.effort);
+    choice.note = choice.effort && effort && effort !== choice.effort
+      ? `Effort changed from ${choice.effort} to ${effort}: ${model.label} does not support ${choice.effort}.`
+      : '';
+    choice.model = model.id;
+    choice.effort = effort;
+  }
+
+  function renderEffort(select, { model, value, disabled, empty }) {
+    const efforts = selectable(model) ? model.efforts : [];
+    const options = efforts.map((effort) => el('option', { value: effort }, effort));
+    if (value && !efforts.includes(value)) {
+      options.push(el('option', { value, disabled: true }, efforts.length ? `${value} (not supported by this model)` : value));
+    }
+    if (!options.length) options.push(el('option', { value: '', disabled: true }, empty));
+    select.replaceChildren(...options);
+    select.value = value || '';
+    select.disabled = disabled || !efforts.length;
+  }
+
+  function normalizeModels(raw) {
+    const seen = new Set();
+    const models = [];
+    for (const item of Array.isArray(raw) ? raw : []) {
+      if (!item || typeof item.id !== 'string' || !item.id || seen.has(item.id)) continue;
+      seen.add(item.id);
+      models.push({
+        id: item.id,
+        label: typeof item.label === 'string' && item.label ? item.label : item.id,
+        resolved_id: typeof item.resolved_id === 'string' && item.resolved_id ? item.resolved_id : null,
+        efforts: Array.isArray(item.efforts) ? item.efforts.filter((effort) => typeof effort === 'string' && effort) : null,
+        default_effort: typeof item.default_effort === 'string' ? item.default_effort : null,
+      });
+    }
+    return models;
+  }
+
+  // ---------- server ----------
+
+  class ApiError extends Error {
+    constructor(status, code, message) {
+      super(message);
+      this.status = status;
+      this.code = code;
+    }
+  }
+
+  async function errorFrom(response) {
+    let code = `http_${response.status}`;
+    let message = `The server refused the request (${response.status}).`;
+    try {
+      const body = await response.json();
+      if (body && body.error) {
+        code = body.error.code || code;
+        message = body.error.message || message;
+      }
+    } catch { /* not JSON */ }
+    return new ApiError(response.status, code, message);
+  }
+
+  async function request(path, body) {
+    const options = { cache: 'no-store' };
+    if (body !== undefined) {
+      options.method = 'POST';
+      options.headers = { 'Content-Type': 'application/json' };
+      options.body = JSON.stringify(body);
+    }
+    try {
+      return await fetch(path, options);
+    } catch {
+      throw new ApiError(0, 'network', 'Cannot reach the agent server. Check that it is still running.');
+    }
+  }
+
+  async function api(path, body) {
+    const response = await request(path, body);
+    if (!response.ok) throw await errorFrom(response);
+    return response.json();
+  }
+
+  async function readEvents(response, onEvent) {
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) return;
+      buffer += decoder.decode(value, { stream: true });
+      let cut;
+      while ((cut = buffer.indexOf('\n\n')) >= 0) {
+        const block = buffer.slice(0, cut);
+        buffer = buffer.slice(cut + 2);
+        let name = 'message';
+        const data = [];
+        for (const line of block.split('\n')) {
+          const colon = line.indexOf(':');
+          if (colon === 0) continue;
+          const field = colon < 0 ? line : line.slice(0, colon);
+          let text = colon < 0 ? '' : line.slice(colon + 1);
+          if (text.startsWith(' ')) text = text.slice(1);
+          if (field === 'event') name = text;
+          else if (field === 'data') data.push(text);
+        }
+        if (!data.length) continue;
+        let payload;
+        try { payload = JSON.parse(data.join('\n')); } catch { continue; }
+        onEvent(name, payload);
+      }
+    }
+  }
+
+  // ---------- banner ----------
+
+  function showBanner(message) {
+    ui.bannerText.textContent = message;
+    ui.banner.hidden = false;
+  }
+
+  function hideBanner() {
+    ui.banner.hidden = true;
+    ui.bannerText.textContent = '';
+  }
+
+  // ---------- model catalogs ----------
+
+  // Read (or refresh) one runtime's catalog. Each call takes the runtime's next sequence
+  // number, and a response is used only if no later call was made for that runtime. A list
+  // already on screen stays usable while it is read again, so reopening shows no loading state.
+  async function loadCatalog(runtime, { refresh = false } = {}) {
+    if (!runtime) return;
+    const previous = catalogOf(runtime);
+    const seq = (previous ? previous.seq : 0) + 1;
+    const kept = !refresh && previous && previous.status === 'ok';
+    state.catalogs.set(runtime, kept
+      ? { ...previous, seq, busy: true }
+      : { status: 'loading', reason: null, models: [], seq, busy: true });
+    if (!kept) catalogChanged(runtime);
+    let result;
+    try {
+      const path = `v1/runtimes/${encodeURIComponent(runtime)}/models${refresh ? '/refresh' : ''}`;
+      const response = await request(path, refresh ? {} : undefined);
+      let body = null;
+      try { body = await response.json(); } catch { /* not JSON */ }
+      if (body && CATALOG_STATUSES.includes(body.status)) {
+        result = {
+          status: body.status,
+          reason: typeof body.reason === 'string' ? body.reason : null,
+          models: body.status === 'ok' ? normalizeModels(body.models) : [],
+        };
+      } else {
+        result = { status: 'unavailable', reason: 'catalog_failed', models: [] };
+      }
+    } catch {
+      result = { status: 'unavailable', reason: 'network', models: [] };
+    }
+    const current = catalogOf(runtime);
+    if (!current || current.seq !== seq) return;
+    state.catalogs.set(runtime, { ...result, seq, busy: false });
+    const same = kept && result.status === 'ok' && JSON.stringify(result.models) === JSON.stringify(previous.models);
+    if (!same) catalogChanged(runtime);
+  }
+
+  // Catalogs load lazily, for the runtime whose controls come on screen: opening the new-chat
+  // form, choosing a backend, opening a chat. Each such opening asks the server again, so the
+  // server's own cache decides how fresh the list is; nothing here polls. A failed load is
+  // recovered with Retry, which uses the explicit refresh route.
+  function ensureCatalog(runtime) {
+    const catalog = catalogOf(runtime);
+    if (!catalog || !catalog.busy) loadCatalog(runtime);
+  }
+
+  function catalogChanged(runtime) {
+    const route = state.route.name;
+    if (route === 'conv') {
+      if (!state.conv || state.conv.runtime !== runtime) return;
+      renderSettings();
+    } else {
+      if (state.draft.runtime !== runtime) return;
+      reconcileDraft();
+      renderSetup();
+    }
+    updateComposer();
+  }
+
+  function catalogText(runtime, catalog, context) {
+    if (!runtime) return 'Choose a backend to see its models.';
+    const name = backendLabel(runtime);
+    if (!catalog || catalog.status === 'loading') return `Loading ${name} models…`;
+    const effect = context === 'create'
+      ? 'A new chat needs a model from the list.'
+      : 'Model and effort cannot be changed without the list. You can still send with the saved settings.';
+    if (catalog.status === 'ok') return `${name} listed no models. ${effect}`;
+    if (catalog.status === 'unsupported') return `${name} does not provide a model list. ${effect}`;
+    const why = {
+      runtime_not_installed: `${name} is not installed.`,
+      runtime_not_logged_in: `${name} is not logged in. Log in with its own command-line tool, then retry.`,
+      catalog_timeout: `The ${name} model list took too long to load.`,
+      network: 'Cannot reach the agent server.',
+    }[catalog.reason] || `The ${name} model list could not be loaded.`;
+    return `${why} ${effect}`;
+  }
+
+  // The lines under a model picker, each present only when it has something to say: the
+  // catalog state while it is not a usable list (loading, failed, unsupported, empty), with
+  // Retry only after a failed load; the saved-model marker; and the effort adjustment. A
+  // usable list shows nothing here. They exist only in the panel that is on screen, and the
+  // panel's `data-catalog` carries the state without any visible element.
+  function createNotes(box, panel) {
+    const status = el('span', { class: 'catalog-status', testid: 'catalog-status', role: 'status' });
+    const retry = el('button', { type: 'button', class: 'button subtle', testid: 'catalog-refresh' }, 'Retry');
+    const line = el('div', { class: 'catalog-line' }, status);
+    const legacy = el('p', { class: 'note legacy', testid: 'model-legacy' });
+    const adjusted = el('p', { class: 'note adjusted', testid: 'effort-adjusted', role: 'status' });
+    const notes = { runtime: '' };
+    const place = (parent, node, present) => {
+      if (present && node.parentNode !== parent) parent.append(node);
+      else if (!present && node.parentNode === parent) node.remove();
+    };
+    retry.addEventListener('click', () => loadCatalog(notes.runtime, { refresh: true }));
+    notes.clear = () => box.replaceChildren();
+    notes.render = ({ runtime, context, legacyId, note }) => {
+      const catalog = catalogOf(runtime);
+      let state_ = !runtime ? 'none' : catalog ? catalog.status : 'loading';
+      if (state_ === 'ok' && !catalog.models.length) state_ = 'empty';
+      notes.runtime = runtime;
+      panel.dataset.catalog = state_;
+      status.textContent = state_ === 'ok' ? '' : catalogText(runtime, catalog, context);
+      status.dataset.status = state_;
+      if (catalog && catalog.reason) status.dataset.reason = catalog.reason;
+      else delete status.dataset.reason;
+      legacy.textContent = legacyId
+        ? `“${legacyId}” is not in the current model list. It stays as saved and you can keep sending with it. Choose a listed model to change the model or effort.`
+        : '';
+      if (legacyId) legacy.dataset.value = legacyId;
+      adjusted.textContent = note || '';
+      place(line, retry, state_ === 'unavailable');
+      place(box, line, state_ !== 'ok');
+      place(box, legacy, !!legacyId);
+      place(box, adjusted, !!note);
+    };
+    return notes;
+  }
+
+  // ---------- model picker ----------
+
+  // One searchable combobox over a catalog. It holds a committed catalog id, shown as the
+  // model's label, apart from whatever is typed: typing only filters the list, and leaving
+  // the field or pressing Escape puts the committed choice back. Only an option can commit.
+  function createPicker({ input, button, list, onCommit, onEnter }) {
+    const picker = { models: [], committed: '', text: '', open: false, typed: false, shown: [], active: -1 };
+
+    function render() {
+      const query = picker.typed ? input.value : '';
+      const all = picker.open ? rankModels(picker.models, query, Infinity) : [];
+      picker.shown = query.trim() ? all.slice(0, MATCH_LIMIT) : all;
+      if (picker.active >= picker.shown.length) picker.active = picker.shown.length - 1;
+      const nodes = picker.shown.map((model, index) => {
+        const active = index === picker.active;
+        const detail = [
+          model.id !== model.label ? model.id : null,
+          model.resolved_id && model.resolved_id !== model.id && model.resolved_id !== model.label ? `→ ${model.resolved_id}` : null,
+          selectable(model) ? null : '(effort options unknown, cannot be chosen)',
+        ].filter(Boolean).join(' ');
+        return el('li', {
+          role: 'option', id: `${list.id}-option-${index}`, testid: 'model-option', 'data-value': model.id,
+          class: active ? 'picker-option active' : 'picker-option',
+          'aria-selected': String(active), 'aria-disabled': selectable(model) ? null : 'true',
+          'data-current': model.id === picker.committed,
+        },
+        el('span', { class: 'picker-option-label', text: model.label }),
+        detail ? el('span', { class: 'picker-option-detail', text: detail }) : null);
+      });
+      if (picker.open && !nodes.length) {
+        nodes.push(el('li', {
+          role: 'presentation', class: 'picker-empty',
+          text: picker.models.length ? 'No listed model matches. Only listed models can be used.' : 'No models are listed.',
+        }));
+      } else if (all.length > picker.shown.length) {
+        nodes.push(el('li', {
+          role: 'presentation', class: 'picker-empty',
+          text: `${all.length - picker.shown.length} more match. Keep typing to narrow the list.`,
+        }));
+      }
+      list.replaceChildren(...nodes);
+      list.hidden = !picker.open;
+      input.setAttribute('aria-expanded', String(picker.open));
+      button.setAttribute('aria-expanded', String(picker.open));
+      if (picker.open && picker.active >= 0) {
+        input.setAttribute('aria-activedescendant', `${list.id}-option-${picker.active}`);
+        list.children[picker.active].scrollIntoView({ block: 'nearest' });
+      } else {
+        input.removeAttribute('aria-activedescendant');
+      }
+    }
+
+    function firstSelectable(from, step) {
+      const count = picker.shown.length;
+      for (let tried = 0, index = from; tried < count; tried += 1, index += step) {
+        const at = ((index % count) + count) % count;
+        if (selectable(picker.shown[at])) return at;
+      }
+      return -1;
+    }
+
+    function browse(step = 1) {
+      picker.open = true;
+      picker.typed = false;
+      picker.active = -1;
+      render();
+      const current = picker.shown.findIndex((model) => model.id === picker.committed);
+      picker.active = current >= 0 ? current : firstSelectable(step > 0 ? 0 : -1, step);
+      render();
+    }
+
+    function close() {
+      const changed = picker.open || picker.typed || input.value !== picker.text;
+      picker.open = false;
+      picker.typed = false;
+      picker.active = -1;
+      input.value = picker.text;
+      if (changed) render();
+    }
+
+    function commit(model) {
+      if (!selectable(model)) return;
+      picker.committed = model.id;
+      picker.text = model.label;
+      input.dataset.value = model.id;
+      close();
+      onCommit(model);
+    }
+
+    input.addEventListener('input', () => {
+      picker.open = true;
+      picker.typed = true;
+      picker.active = -1;
+      render();
+      picker.active = input.value.trim() ? firstSelectable(0, 1) : -1;
+      render();
+    });
+    input.addEventListener('click', () => {
+      if (!picker.open) browse();
+    });
+    input.addEventListener('keydown', (event) => {
+      if (event.isComposing || event.keyCode === 229) return;
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        const step = event.key === 'ArrowDown' ? 1 : -1;
+        event.preventDefault();
+        if (!picker.open) {
+          browse(step);
+        } else if (picker.shown.length) {
+          picker.active = firstSelectable(picker.active < 0 && step < 0 ? -1 : picker.active + step, step);
+          render();
+        }
+      } else if (event.key === 'Enter') {
+        if (picker.open) {
+          event.preventDefault();
+          if (picker.active >= 0) commit(picker.shown[picker.active]);
+        } else if (onEnter) {
+          onEnter(event);
+        }
+      } else if (event.key === 'Escape') {
+        if (picker.open || input.value !== picker.text) {
+          event.preventDefault();
+          close();
+        }
+      }
+    });
+    input.addEventListener('blur', close);
+    // Pressing on the list or the button must not take focus from the field, or the blur
+    // above would close the list before the press lands.
+    list.addEventListener('mousedown', (event) => event.preventDefault());
+    button.addEventListener('mousedown', (event) => event.preventDefault());
+    list.addEventListener('click', (event) => {
+      const option = event.target.closest('[role="option"]');
+      const model = option && picker.shown.find((item) => item.id === option.dataset.value);
+      if (model) commit(model);
+    });
+    button.addEventListener('click', () => {
+      if (picker.open) {
+        close();
+      } else {
+        input.focus();
+        browse();
+      }
+    });
+
+    picker.setModels = (models) => {
+      picker.models = models;
+      if (picker.open) render();
+    };
+    // Show a committed id with its display text; `legacy` marks a saved id outside the catalog.
+    picker.set = (id, text, legacy = false) => {
+      picker.committed = id || '';
+      picker.text = text || '';
+      input.dataset.value = picker.committed;
+      input.classList.toggle('legacy', legacy);
+      if (!picker.typed) input.value = picker.text;
+    };
+    picker.setDisabled = (disabled) => {
+      if (disabled) close();
+      input.disabled = disabled;
+      button.disabled = disabled;
+    };
+    return picker;
+  }
+
+  // ---------- conversation state ----------
+
+  function isRunning(conv) {
+    if (!conv) return false;
+    if (state.streams.has(conv.id)) return true;
+    return (conv.messages || []).some((message) => message.role === 'user' && message.status === 'running');
+  }
+
+  function viewing(id) {
+    return state.route.name === 'conv' && state.route.id === id;
+  }
+
+  function mergeListItem(meta) {
+    const index = state.conversations.findIndex((item) => item.id === meta.id);
+    const keys = ['id', 'runtime', 'model', 'effort', 'created_at', 'preview'];
+    const picked = {};
+    for (const key of keys) if (meta[key] !== undefined) picked[key] = meta[key];
+    if (index < 0) state.conversations.push(picked);
+    else state.conversations[index] = { ...state.conversations[index], ...picked };
+  }
+
+  async function refreshList() {
+    const epoch = state.settingsEpoch;
+    try {
+      const body = await api('v1/conversations');
+      // A list read from before a settings save finished may still carry the old values.
+      if (epoch !== state.settingsEpoch) return refreshList();
+      state.conversations = Array.isArray(body.conversations) ? body.conversations : [];
+      renderList();
+    } catch (error) {
+      showBanner(error.message);
+    }
+  }
+
+  function stopPoll() {
+    clearTimeout(state.pollTimer);
+    state.pollTimer = 0;
+  }
+
+  function schedulePoll(id, token) {
+    stopPoll();
+    if (token !== state.token || !state.conv || state.conv.id !== id) return;
+    if (state.streams.has(id) || !isRunning(state.conv)) return;
+    state.pollTimer = setTimeout(() => {
+      if (token === state.token) loadConversation(id, token, { quiet: true });
+    }, POLL_MS);
+  }
+
+  async function loadConversation(id, token = state.token, { quiet = false } = {}) {
+    const wasRunning = isRunning(state.conv);
+    const epoch = state.settingsEpoch;
+    let data;
+    try {
+      data = await api(`v1/conversations/${id}`);
+    } catch (error) {
+      if (token !== state.token) return;
+      if (state.unknown.has(id)) {
+        // Still unknown whether the save landed: stay locked until a read of this chat succeeds.
+        state.saved = { id, state: 'unresolved', message: '' };
+        renderSettings();
+        updateComposer();
+      }
+      if (error.status === 404) {
+        showBanner('This chat no longer exists.');
+        return;
+      }
+      if (!quiet) showBanner(error.message);
+      // Reading is safe to repeat; keep watching a running turn after a dropped connection.
+      if (state.conv && state.conv.id === id && isRunning(state.conv)) {
+        state.pollTimer = setTimeout(() => token === state.token && loadConversation(id, token, { quiet: true }), POLL_MS);
+      }
+      return;
+    }
+    // A save that got no answer is confirmed only by a read, begun after it, that shows the
+    // attempted pair. A read showing anything else proves nothing, because the server may
+    // still commit the save later, so the chat stays locked and unresolved.
+    const unknown = state.unknown.get(id);
+    const after = !!unknown && epoch >= unknown.epoch;
+    const landed = after && data.model === unknown.model && data.effort === unknown.effort;
+    if (landed) {
+      state.unknown.delete(id);
+      state.saving.delete(id);
+      storeUnconfirmed(id, null);
+      mergeListItem(data);
+    }
+    if (token !== state.token) {
+      if (landed) {
+        renderList();
+        updateComposer();
+      }
+      return;
+    }
+    const fresh = !state.conv || state.conv.id !== id || !state.base || state.base.id !== id;
+    if (!after && state.conv && state.conv.id === id && (epoch !== state.settingsEpoch || state.saving.has(id))) {
+      // This read overlapped a settings save, so its model and effort may be on either side
+      // of it. The values confirmed on this page stand until the save itself answers.
+      data.model = state.conv.model;
+      data.effort = state.conv.effort;
+    }
+    if (after) state.saved = { id, state: landed ? 'saved' : 'unresolved', message: '' };
+    state.conv = data;
+    mergeListItem(data);
+    if (fresh) ensureCatalog(data.runtime);
+    renderMain({ resetSettings: fresh });
+    renderList();
+    if (wasRunning && !isRunning(data)) refreshList();
+    schedulePoll(id, token);
+  }
+
+  // ---------- sending ----------
+
+  function canSend() {
+    if (!ui.composer.value.trim()) return false;
+    const route = state.route.name;
+    if (route === 'home' || route === 'new') {
+      const draft = state.draft;
+      const runtime = runtimeInfo(draft.runtime);
+      const model = findModel(draft.runtime, draft.model);
+      return !state.creating && !!runtime && runtime.installed && selectable(model) && model.efforts.includes(draft.effort);
+    }
+    const conv = state.conv;
+    // A turn launches with the server's saved settings, so it waits for a save in flight:
+    // once that answers, the controls show exactly what the next turn will use.
+    return !!conv && !isRunning(conv) && !state.saving.has(conv.id);
+  }
+
+  async function submit() {
+    if (!canSend()) return;
+    hideBanner();
+    const text = ui.composer.value;
+    if (state.route.name === 'conv') {
+      startTurn(state.conv.id, text);
+      return;
+    }
+    const { runtime, model, effort } = state.draft;
+    state.creating = true;
+    renderSetup();
+    updateComposer();
+    let meta;
+    try {
+      meta = await api('v1/conversations', { runtime, model, effort });
+    } catch (error) {
+      showBanner(error.message);
+      if (CATALOG_REFUSALS.includes(error.code)) loadCatalog(runtime);
+      return;
+    } finally {
+      state.creating = false;
+      renderSetup();
+      updateComposer();
+    }
+    savePrefs(runtime, model, effort);
+    mergeListItem(meta);
+    state.conv = { ...meta, next_actor: 'user', messages: [], turns: [] };
+    state.base = null;
+    state.edit = null;
+    startTurn(meta.id, text);
+    location.hash = `#/c/${meta.id}`;
+  }
+
+  async function startTurn(id, text) {
+    const conv = state.conv && state.conv.id === id ? state.conv : null;
+    const stream = {
+      turn: null, userText: text, text: '',
+      model: conv ? conv.model : null, effort: conv ? conv.effort : null,
+    };
+    state.streams.set(id, stream);
+    stopPoll();
+    if (state.saved.id === id) state.saved = { id: '', state: 'idle', message: '' };
+    ui.composer.value = '';
+    autoGrow();
+    if (viewing(id)) renderMain({ scroll: true });
+    renderList();
+
+    let response;
+    try {
+      response = await request(`v1/conversations/${id}/turns`, { text });
+      if (!response.ok) throw await errorFrom(response);
+    } catch (error) {
+      // Nothing started, so the text goes back to the composer for the user to decide.
+      state.streams.delete(id);
+      if (viewing(id) && !ui.composer.value) {
+        ui.composer.value = text;
+        autoGrow();
+      }
+      showBanner(error.message);
+      finishStream(id);
+      return;
+    }
+
+    try {
+      await readEvents(response, (name, data) => {
+        if (name === 'turn_started') {
+          stream.turn = data.turn;
+          if (viewing(id)) renderMain({ scroll: true });
+        } else if (name === 'text' && typeof data.text === 'string') {
+          stream.text += data.text;
+          scheduleStreamRender(id, stream);
+        }
+      });
+    } catch {
+      // The connection dropped; the turn keeps running on the server and is read back below.
+    }
+    state.streams.delete(id);
+    finishStream(id);
+  }
+
+  function finishStream(id) {
+    renderList();
+    if (viewing(id)) loadConversation(id);
+    else updateComposer();
+    refreshList();
+  }
+
+  // A reply arrives in pieces, and Markdown cannot be rendered piece by piece: what a
+  // character means can depend on text that has not arrived. So the whole reply so far is
+  // rendered again, at most once per frame however fast the pieces come.
+  function scheduleStreamRender(id, stream) {
+    if (stream.frame) return;
+    stream.frame = requestAnimationFrame(() => {
+      stream.frame = 0;
+      if (!viewing(id) || state.streams.get(id) !== stream) return;
+      const bubble = ui.thread.querySelector('[data-stream]');
+      if (!bubble || !stream.text) return;
+      const stick = nearBottom();
+      bubble.removeAttribute('data-empty');
+      renderMarkdown(bubble.querySelector('.md'), stream.text);
+      if (stick) scrollToBottom();
+    });
+  }
+
+  async function cancelTurn(id, button) {
+    button.disabled = true;
+    try {
+      await api(`v1/conversations/${id}/cancel`, {});
+    } catch (error) {
+      button.disabled = false;
+      showBanner(error.message);
+      return;
+    }
+    if (viewing(id) && !state.streams.has(id)) loadConversation(id);
+  }
+
+  async function dismissTurn(id, turn, button) {
+    button.disabled = true;
+    try {
+      await api(`v1/conversations/${id}/dismiss`, { turn });
+    } catch (error) {
+      button.disabled = false;
+      showBanner(error.message);
+      return;
+    }
+    if (viewing(id)) loadConversation(id);
+  }
+
+  // ---------- settings ----------
+
+  // Choosing a listed model or one of its efforts saves at once; there is no save button.
+  // `state.base` is what the server last confirmed and changes only when a save succeeds.
+  // The controls show `state.edit`, which differs from it only while that save is in flight.
+  // During it the controls and Send are locked, so a conversation has one save at a time and
+  // no turn can launch between a choice and its confirmation. A refused save puts the
+  // confirmed values back and says so; choosing again is the retry. A save with no usable
+  // answer keeps the lock, across navigation and reloads, until a read shows the attempted pair.
+  // Typing in the picker, opening a chat and refreshing a catalog never save anything.
+
+  function syncSettings(conv) {
+    const kept = state.edit && state.base && state.base.id === conv.id
+      && state.edit.model === (conv.model || '') && state.edit.effort === (conv.effort || '');
+    state.base = { id: conv.id, model: conv.model || '', effort: conv.effort || '' };
+    state.edit = { model: state.base.model, effort: state.base.effort, note: kept ? state.edit.note : '' };
+  }
+
+  async function persistSettings() {
+    const conv = state.conv;
+    const base = state.base;
+    const edit = state.edit;
+    if (!conv || !base || !edit || state.saving.has(conv.id)) return;
+    const { id, runtime } = conv;
+    const { model, effort } = edit;
+    if (model === base.model && effort === base.effort) {
+      state.saved = { id, state: 'idle', message: '' };
+      renderSettings();
+      return;
+    }
+    state.saving.add(id);
+    state.saved = { id, state: 'saving', message: '' };
+    // Recorded before the request, so a reload in the middle of it still knows what was attempted.
+    storeUnconfirmed(id, { model, effort });
+    renderSettings();
+    updateComposer();
+    let meta = null;
+    let failure = null;
+    try {
+      meta = await api(`v1/conversations/${id}/settings`, { model, effort });
+    } catch (error) {
+      failure = error;
+    }
+    state.settingsEpoch += 1;
+    // Only a refusal the server answered is certain to have changed nothing. No answer, a
+    // broken answer or a server fault leaves it unknown whether the change was, or will yet
+    // be, committed. The chat then stays locked (still in `saving`), in this tab and across
+    // reloads, until a read of it shows the attempted pair; `loadConversation` confirms it.
+    const refused = failure instanceof ApiError
+      && ((failure.status >= 400 && failure.status < 500) || failure.code === 'catalog_unavailable');
+    if (failure && !refused) {
+      state.unknown.set(id, { model, effort, epoch: state.settingsEpoch, message: failure.message });
+      if (viewing(id)) {
+        state.saved = { id, state: 'checking', message: '' };
+        renderSettings();
+        loadConversation(id, state.token, { quiet: true });
+      } else {
+        showBanner('A model or effort change in another chat could not be confirmed. Open that chat to check it.');
+      }
+      updateComposer();
+      return;
+    }
+    state.saving.delete(id);
+    storeUnconfirmed(id, null);
+    if (meta) mergeListItem(meta);
+    if (viewing(id) && state.conv && state.conv.id === id) {
+      if (meta) {
+        state.conv.model = meta.model;
+        state.conv.effort = meta.effort;
+      }
+      syncSettings(state.conv);
+      state.saved = { id, state: meta ? 'saved' : 'failed', message: meta ? '' : failure.message };
+      renderSettings();
+      if (failure && failure.code === 'turn_in_progress') loadConversation(id, state.token, { quiet: true });
+    } else if (failure) {
+      showBanner(`A model or effort change in another chat was not saved. ${failure.message}`);
+    }
+    if (failure && CATALOG_REFUSALS.includes(failure.code)) loadCatalog(runtime);
+    renderList();
+    updateComposer();
+  }
+
+  function renderSettings() {
+    const conv = state.conv;
+    const base = state.base;
+    if (!conv || !state.edit || !base || state.route.name !== 'conv') return;
+    // While a save is unconfirmed the locked controls keep showing the attempted pair,
+    // whatever a read has shown since; the status line says which is which.
+    const attempt = state.unknown.get(conv.id);
+    const edit = attempt ? { model: attempt.model, effort: attempt.effort, note: '' } : state.edit;
+    const models = listedModels(conv.runtime);
+    const model = findModel(conv.runtime, edit.model);
+    const legacy = !!models && !model;
+    const saving = state.saving.has(conv.id);
+    const locked = isRunning(conv) || saving;
+    pickers.settings.setModels(models || []);
+    pickers.settings.set(edit.model, model ? model.label : edit.model, legacy);
+    pickers.settings.setDisabled(locked || !models);
+    ui.settingsModel.placeholder = models ? 'Search models' : '';
+    // Effort follows the chosen catalog model, so a saved model outside the catalog fixes it.
+    renderEffort(ui.settingsEffort, { model, value: edit.effort, disabled: locked, empty: 'Unknown' });
+    notes.settings.render({ runtime: conv.runtime, context: 'settings', legacyId: legacy ? edit.model : '', note: edit.note });
+    const saved = state.saved.id === conv.id ? state.saved : { state: 'idle', message: '' };
+    let phase = 'idle';
+    if (attempt) phase = saved.state === 'unresolved' ? 'unresolved' : 'checking';
+    else if (saving) phase = 'saving';
+    else if (saved.state === 'saved' || saved.state === 'failed') phase = saved.state;
+    let hint = '';
+    if (phase === 'saving') hint = 'Saving…';
+    else if (phase === 'checking') hint = `Checking whether the change to ${attempt.model} · ${attempt.effort} effort was saved…`;
+    else if (phase === 'unresolved') {
+      const differs = base.model !== attempt.model || base.effort !== attempt.effort;
+      hint = `Unconfirmed: the change to ${attempt.model} · ${attempt.effort} effort got no answer and may still be applied.`
+        + (differs ? ` The server last showed ${base.model} · ${base.effort} effort.` : '')
+        + ' Model, effort and Send stay locked until this chat shows the change. Reopening the chat or reloading checks again.';
+    } else if (phase === 'failed') hint = `Not saved. ${saved.message} Still using ${base.model} · ${base.effort} effort. Choose again to retry.`;
+    else if (isRunning(conv)) hint = 'Model and effort are locked while a reply is running.';
+    else if (phase === 'saved') hint = 'Saved. Your next message uses these settings.';
+    ui.settings.dataset.saveState = phase;
+    ui.settingsHint.dataset.state = phase;
+    ui.settingsHint.textContent = hint;
+  }
+
+  // ---------- new chat form ----------
+
+  function setupForm() {
+    const prefs = loadPrefs();
+    const installed = state.runtimes.filter((runtime) => runtime.installed);
+    ui.runtime.replaceChildren(...state.runtimes.map((runtime) => el('option', {
+      value: runtime.name, disabled: !runtime.installed,
+    }, runtime.installed ? backendLabel(runtime.name) : `${backendLabel(runtime.name)} (not installed)`)));
+    const chosen = installed.find((runtime) => runtime.name === prefs.runtime) || installed[0];
+    if (chosen) ui.runtime.value = chosen.name;
+    else ui.runtime.selectedIndex = -1;
+    state.draft = { runtime: chosen ? chosen.name : '', model: '', effort: '', note: '', seeded: false };
+  }
+
+  function onRuntimeChange() {
+    state.draft = { runtime: ui.runtime.value, model: '', effort: '', note: '', seeded: false };
+    ensureCatalog(state.draft.runtime);
+    reconcileDraft();
+    renderSetup();
+    updateComposer();
+  }
+
+  // After a catalog arrives: start from the last model used with this backend if it is
+  // still listed, and keep a chosen model only while it is listed with a supported effort.
+  function reconcileDraft() {
+    const draft = state.draft;
+    if (!listedModels(draft.runtime)) return;
+    if (!draft.seeded) {
+      draft.seeded = true;
+      const prefs = loadPrefs();
+      const last = findModel(draft.runtime, (prefs.models || {})[draft.runtime]);
+      if (!draft.model && selectable(last)) {
+        draft.model = last.id;
+        draft.effort = effortFor(last, (prefs.efforts || {})[draft.runtime]);
+      }
+    }
+    if (!draft.model) return;
+    const model = findModel(draft.runtime, draft.model);
+    if (!selectable(model)) {
+      draft.model = '';
+      draft.effort = '';
+      draft.note = '';
+    } else if (!model.efforts.includes(draft.effort)) {
+      applyModel(draft, model);
+    }
+  }
+
+  function renderSetup() {
+    const route = state.route.name;
+    if (route !== 'home' && route !== 'new') return;
+    const draft = state.draft;
+    const catalog = catalogOf(draft.runtime);
+    const models = listedModels(draft.runtime);
+    const model = findModel(draft.runtime, draft.model);
+    pickers.create.setModels(models || []);
+    pickers.create.set(draft.model, model ? model.label : '');
+    pickers.create.setDisabled(state.creating || !models || !models.length);
+    ui.model.placeholder = models
+      ? (models.length ? 'Search models' : 'No models listed')
+      : (catalog && catalog.status !== 'loading' ? 'Models unavailable' : 'Loading models…');
+    renderEffort(ui.effort, { model, value: model ? draft.effort : '', disabled: state.creating, empty: 'Pick a model' });
+    notes.create.render({ runtime: draft.runtime, context: 'create', legacyId: '', note: draft.note });
+  }
+
+  // ---------- rendering ----------
+
+  function renderList() {
+    const items = [...state.conversations].sort((a, b) =>
+      String(b.created_at).localeCompare(String(a.created_at)) || String(b.id).localeCompare(String(a.id)));
+    ui.sessionEmpty.hidden = items.length > 0;
+    ui.sessionList.replaceChildren(...items.map((item) => {
+      const current = viewing(item.id);
+      const running = state.streams.has(item.id) || (current && isRunning(state.conv));
+      return el('li', null, el('a', {
+        class: 'session-item', testid: 'session-item', href: `#/c/${item.id}`,
+        'aria-current': current ? 'page' : null,
+      },
+      el('span', { class: 'session-top' },
+        el('span', { class: 'session-backend', text: backendLabel(item.runtime) }),
+        running ? el('span', { class: 'pill', text: 'Running' }) : null,
+        el('time', { class: 'session-time', datetime: item.created_at, text: formatTime(item.created_at) })),
+      el('span', { class: 'session-settings', text: `${item.model} · ${item.effort} effort` }),
+      el('span', { class: 'session-preview', text: item.preview || 'No messages yet' })));
+    }));
+  }
+
+  function renderMain({ resetSettings = false, scroll = false } = {}) {
+    const route = state.route.name;
+    const isNew = route === 'home' || route === 'new';
+    ui.setup.hidden = !isNew;
+    ui.settings.hidden = isNew || !state.conv;
+    ui.newChat.setAttribute('aria-pressed', String(route === 'new'));
+    if (isNew) {
+      notes.settings.clear();
+      ui.title.textContent = 'New chat';
+      ui.sub.textContent = 'Choose a backend, model and effort, then send your first message.';
+      ui.thread.replaceChildren(el('div', { class: 'empty' },
+        el('p', { text: 'Your conversation will appear here.' })));
+      renderSetup();
+      updateComposer();
+      return;
+    }
+    notes.create.clear();
+    const conv = state.conv;
+    if (!conv) {
+      ui.title.textContent = 'Loading…';
+      ui.sub.textContent = '';
+      ui.thread.replaceChildren();
+      updateComposer();
+      return;
+    }
+    ui.title.textContent = backendLabel(conv.runtime);
+    ui.sub.textContent = `Started ${formatTime(conv.created_at)}`;
+    ui.backend.textContent = backendLabel(conv.runtime);
+    if (resetSettings || !state.saving.has(conv.id) || state.unknown.has(conv.id)) syncSettings(conv);
+    renderThread(conv, resetSettings || scroll);
+    renderSettings();
+    updateComposer();
+  }
+
+  function exchangesOf(conv) {
+    const byTurn = new Map();
+    for (const message of conv.messages || []) {
+      if (!byTurn.has(message.turn)) byTurn.set(message.turn, { turn: message.turn });
+      const exchange = byTurn.get(message.turn);
+      if (message.role === 'user') exchange.user = message;
+      else if (message.role === 'assistant') exchange.assistant = message;
+    }
+    const info = new Map((conv.turns || []).map((turn) => [turn.turn, turn]));
+    return [...byTurn.values()].filter((exchange) => exchange.user)
+      .map((exchange) => ({ ...exchange, info: info.get(exchange.turn) || null }));
+  }
+
+  function renderThread(conv, forceScroll) {
+    const stick = forceScroll || nearBottom();
+    const exchanges = exchangesOf(conv).filter((exchange) => !(exchange.info && exchange.info.dismissed));
+    const stream = state.streams.get(conv.id);
+    if (stream) {
+      const running = exchanges.filter((exchange) => exchange.user.status === 'running');
+      const match = stream.turn !== null
+        ? running.find((exchange) => exchange.turn === stream.turn)
+        : running.find((exchange) => exchange.user.text === stream.userText);
+      const saved = stream.turn !== null && exchanges.some((exchange) => exchange.turn === stream.turn);
+      if (match) match.live = stream;
+      else if (!saved) {
+        exchanges.push({
+          turn: stream.turn, live: stream,
+          user: { role: 'user', text: stream.userText, status: 'running' },
+          info: null,
+        });
+      }
+    }
+    if (!exchanges.length) {
+      ui.thread.replaceChildren(el('div', { class: 'empty' }, el('p', { text: 'No messages yet. Say hello.' })));
+      return;
+    }
+    markBadges(exchanges);
+    ui.thread.replaceChildren(...exchanges.map((exchange) => renderExchange(conv, exchange)));
+    if (stick) scrollToBottom();
+  }
+
+  // The model and effort a turn ran with, or null for a turn that never launched.
+  function turnSettings(exchange) {
+    const info = exchange.info;
+    if (info && (info.model || info.effort)) return { model: info.model || '', effort: info.effort || '' };
+    const live = exchange.live;
+    if (live && (live.model || live.effort)) return { model: live.model || '', effort: live.effort || '' };
+    return null;
+  }
+
+  // Every exchange keeps its own settings, but only a change is announced: the first
+  // launched turn on screen gets a badge, and after it each launched turn whose model or
+  // effort differs from the launched turn shown before it.
+  function markBadges(exchanges) {
+    let previous = null;
+    for (const exchange of exchanges) {
+      const settings = turnSettings(exchange);
+      exchange.settings = settings;
+      exchange.badge = !!settings && (!previous || previous.model !== settings.model || previous.effort !== settings.effort);
+      if (settings) previous = settings;
+    }
+  }
+
+  // ---------- Markdown in replies ----------
+
+  // Fill `box` with a reply rendered from Markdown. If the parser is missing or fails, the
+  // reply is shown as the plain text it arrived as, so a reply is never lost to rendering.
+  function renderMarkdown(box, text) {
+    let content = null;
+    if (markdownParser) {
+      try {
+        content = markdownNodes(markdownParser.parse(text));
+      } catch {
+        content = null;
+      }
+    }
+    box.classList.toggle('plain', !content);
+    box.replaceChildren(content || text);
+  }
+
+  // The syntax tree as elements. Every element made here is named in this function; a node
+  // type not handled contributes only its text. Raw HTML nodes are added as text.
+  function markdownNodes(tree) {
+    const root = document.createDocumentFragment();
+    const open = [root];
+    const add = (parent, tag) => parent.appendChild(document.createElement(tag));
+    const walker = tree.walker();
+    for (let event = walker.next(); event; event = walker.next()) {
+      const node = event.node;
+      const parent = open[open.length - 1];
+      if (!event.entering) {
+        const closed = open.pop();
+        // A link or image with no text of its own shows its address.
+        if ((node.type === 'link' || node.type === 'image') && !closed.textContent) closed.append(node.destination || '');
+        continue;
+      }
+      switch (node.type) {
+        case 'document':
+          open.push(parent);
+          break;
+        case 'paragraph': {
+          const list = node.parent && node.parent.parent;
+          open.push(list && list.type === 'list' && list.listTight ? parent : add(parent, 'p'));
+          break;
+        }
+        case 'heading':
+          open.push(add(parent, `h${Math.min(Math.max(node.level, 1) + 2, 6)}`));
+          break;
+        case 'block_quote':
+          open.push(add(parent, 'blockquote'));
+          break;
+        case 'list': {
+          const list = add(parent, node.listType === 'ordered' ? 'ol' : 'ul');
+          if (node.listType === 'ordered' && Number.isInteger(node.listStart) && node.listStart !== 1) {
+            list.setAttribute('start', String(node.listStart));
+          }
+          open.push(list);
+          break;
+        }
+        case 'item':
+          open.push(add(parent, 'li'));
+          break;
+        case 'emph':
+          open.push(add(parent, 'em'));
+          break;
+        case 'strong':
+          open.push(add(parent, 'strong'));
+          break;
+        case 'link':
+        case 'image': {
+          // An image is never fetched: it becomes a link to its address, labelled by its text.
+          const href = safeHref(node.destination);
+          const link = add(parent, href ? 'a' : 'span');
+          if (href) {
+            link.setAttribute('href', href);
+            link.setAttribute('target', '_blank');
+            link.setAttribute('rel', 'noopener noreferrer');
+            if (node.title) link.setAttribute('title', node.title);
+          }
+          open.push(link);
+          break;
+        }
+        case 'text':
+        case 'html_inline':
+          parent.append(node.literal || '');
+          break;
+        case 'softbreak':
+        case 'linebreak':
+          add(parent, 'br');
+          break;
+        case 'code':
+          add(parent, 'code').textContent = node.literal || '';
+          break;
+        case 'code_block':
+          add(add(parent, 'pre'), 'code').textContent = node.literal || '';
+          break;
+        case 'thematic_break':
+          add(parent, 'hr');
+          break;
+        case 'html_block': {
+          const raw = add(parent, 'p');
+          raw.className = 'md-raw';
+          raw.textContent = node.literal || '';
+          break;
+        }
+        default:
+          if (node.isContainer) open.push(parent);
+          else if (node.literal) parent.append(node.literal);
+      }
+    }
+    return root;
+  }
+
+  function message(role, text, extra) {
+    const node = el('div', { class: `message ${role}`, testid: 'message', 'data-role': role, ...extra },
+      el('span', { class: 'sr-only', text: role === 'user' ? 'You: ' : 'Reply: ' }));
+    if (role === 'assistant') {
+      const body = el('div', { class: 'md' });
+      if (text) renderMarkdown(body, text);
+      node.append(body);
+    } else {
+      node.append(text || '');
+    }
+    return node;
+  }
+
+  function renderExchange(conv, exchange) {
+    const status = exchange.user.status;
+    const settings = exchange.settings;
+    const node = el('article', {
+      class: 'exchange', 'data-turn': exchange.turn ?? 'pending', 'data-status': status,
+      'data-model': settings ? settings.model : null, 'data-effort': settings ? settings.effort : null,
+    });
+    if (exchange.badge) {
+      node.append(el('p', {
+        class: 'turn-settings', testid: 'turn-settings',
+        text: [settings.model, settings.effort ? `${settings.effort} effort` : null].filter(Boolean).join(' · '),
+      }));
+    }
+    node.append(message('user', exchange.user.text));
+    if (exchange.assistant) {
+      node.append(message('assistant', exchange.assistant.text));
+    } else if (status === 'running') {
+      if (exchange.live) {
+        const text = exchange.live.text;
+        node.append(message('assistant', text || null, { 'data-stream': '', 'data-empty': text ? null : '' }));
+      }
+      const started = !exchange.live || exchange.live.turn !== null;
+      node.append(el('div', { class: 'running', testid: 'running', role: 'status' },
+        el('span', { class: 'dots', 'aria-hidden': 'true' }, el('span'), el('span'), el('span')),
+        el('span', { class: 'running-text', text: started ? 'Working on a reply…' : 'Sending…' }),
+        started ? el('button', {
+          type: 'button', class: 'button subtle',
+          onclick: (event) => cancelTurn(conv.id, event.currentTarget),
+        }, 'Stop') : null));
+    } else if (ENDED[status]) {
+      const reason = exchange.user.reason;
+      const showReason = reason && String(reason).toLowerCase() !== `turn ${status}`;
+      node.append(el('div', { class: `notice ${status}`, testid: 'notice', role: 'status' },
+        el('div', { class: 'notice-body' },
+          el('p', { class: 'notice-title' },
+            el('strong', { text: ENDED[status] }), showReason ? ` — ${reason}` : null),
+          el('p', { class: 'notice-note', text: 'No reply was saved. Dismiss hides this exchange here; the saved record is kept.' })),
+        el('button', {
+          type: 'button', class: 'button', testid: 'dismiss',
+          onclick: (event) => dismissTurn(conv.id, exchange.turn, event.currentTarget),
+        }, 'Dismiss')));
+    }
+    return node;
+  }
+
+  function nearBottom() {
+    const thread = ui.thread;
+    return thread.scrollHeight - thread.scrollTop - thread.clientHeight < 96;
+  }
+
+  function scrollToBottom() {
+    ui.thread.scrollTop = ui.thread.scrollHeight;
+  }
+
+  function autoGrow() {
+    const box = ui.composer;
+    box.style.height = 'auto';
+    box.style.height = `${Math.min(box.scrollHeight + 2, Math.round(window.innerHeight * 0.4))}px`;
+  }
+
+  function updateComposer() {
+    const conv = state.route.name === 'conv' ? state.conv : null;
+    const running = isRunning(conv);
+    ui.send.disabled = !canSend();
+    ui.send.textContent = state.creating ? 'Starting…' : 'Send';
+    ui.composer.placeholder = running ? 'Wait for the reply to finish…' : 'Message';
+  }
+
+  // ---------- routing ----------
+
+  function parseRoute() {
+    const hash = location.hash.replace(/^#\/?/, '');
+    if (hash === 'new') return { name: 'new' };
+    const match = /^c\/([0-9a-f]+)$/.exec(hash);
+    if (match && ID.test(match[1])) return { name: 'conv', id: match[1] };
+    return { name: 'home' };
+  }
+
+  function onRoute() {
+    const route = parseRoute();
+    const previous = state.route;
+    state.token += 1;
+    stopPoll();
+    state.route = route;
+    ui.app.dataset.route = route.name;
+    if (route.name === 'conv') {
+      if (!state.conv || state.conv.id !== route.id) {
+        state.conv = null;
+        state.base = null;
+        state.edit = null;
+      }
+      if (previous.name !== 'conv' || previous.id !== route.id) {
+        hideBanner();
+        // "Saved" and "Not saved" belong to the visit they were said in.
+        state.saved = { id: '', state: 'idle', message: '' };
+      }
+      renderMain({ resetSettings: true });
+      loadConversation(route.id, state.token);
+    } else {
+      state.conv = null;
+      state.base = null;
+      state.edit = null;
+      state.saved = { id: '', state: 'idle', message: '' };
+      // On a phone the home route shows only the chat list, so its catalog can wait.
+      if (route.name === 'new' || ui.main.offsetParent !== null) ensureCatalog(state.draft.runtime);
+      reconcileDraft();
+      renderMain();
+      if (route.name === 'home') refreshList();
+    }
+    renderList();
+    if (!coarse.matches) {
+      if (route.name === 'new' && !state.draft.model && !ui.model.disabled) ui.model.focus();
+      else if (route.name !== 'home') ui.composer.focus();
+    }
+  }
+
+  // ---------- viewport (phone keyboard) ----------
+
+  function fitViewport() {
+    const viewport = window.visualViewport;
+    const height = viewport ? viewport.height * viewport.scale : window.innerHeight;
+    document.documentElement.style.setProperty('--app-height', `${Math.round(height)}px`);
+    if (viewport && viewport.offsetTop > 0 && viewport.scale === 1) window.scrollTo(0, 0);
+  }
+
+  // ---------- wiring ----------
+
+  function wire() {
+    ui.form.addEventListener('submit', (event) => {
+      event.preventDefault();
+      submit();
+    });
+    ui.composer.addEventListener('keydown', (event) => {
+      if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229) return;
+      const modifier = event.metaKey || event.ctrlKey;
+      if (modifier || (!event.shiftKey && !event.altKey && !coarse.matches)) {
+        event.preventDefault();
+        submit();
+      }
+    });
+    ui.composer.addEventListener('input', () => {
+      autoGrow();
+      updateComposer();
+    });
+    ui.newChat.addEventListener('click', () => {
+      if (location.hash === '#/new') onRoute();
+      else location.hash = '#/new';
+    });
+    ui.runtime.addEventListener('change', onRuntimeChange);
+    ui.effort.addEventListener('change', () => {
+      state.draft.effort = ui.effort.value;
+      state.draft.note = '';
+      renderSetup();
+      updateComposer();
+    });
+    ui.settingsEffort.addEventListener('change', () => {
+      if (!state.edit) return;
+      state.edit.effort = ui.settingsEffort.value;
+      state.edit.note = '';
+      persistSettings();
+    });
+    ui.bannerClose.addEventListener('click', hideBanner);
+    window.addEventListener('hashchange', onRoute);
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState !== 'visible') return;
+      refreshList();
+      const route = state.route;
+      if (route.name === 'conv' && !state.streams.has(route.id)) loadConversation(route.id, state.token, { quiet: true });
+    });
+    if (window.visualViewport) window.visualViewport.addEventListener('resize', fitViewport);
+    window.addEventListener('resize', fitViewport);
+    fitViewport();
+  }
+
+  async function start() {
+    wire();
+    // Saves this tab never saw confirmed, including one cut off by a reload, stay locked.
+    for (const [id, pair] of Object.entries(storedUnconfirmed())) {
+      if (!ID.test(id) || !pair || typeof pair.model !== 'string' || typeof pair.effort !== 'string') continue;
+      state.unknown.set(id, { model: pair.model, effort: pair.effort, epoch: 0, message: '' });
+      state.saving.add(id);
+    }
+    try {
+      const body = await api('v1/runtimes');
+      state.runtimes = (Array.isArray(body.runtimes) ? body.runtimes : []).map((runtime) => ({
+        name: String(runtime.name),
+        installed: runtime.installed === true,
+      }));
+    } catch (error) {
+      showBanner(error.message);
+    }
+    setupForm();
+    if (!state.runtimes.some((runtime) => runtime.installed) && state.runtimes.length) {
+      showBanner('No backend is installed. Install and log in to Codex or Claude Code, then reload.');
+    }
+    await refreshList();
+    onRoute();
+  }
+
+  start();
+})();

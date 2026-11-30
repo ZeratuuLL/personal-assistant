@@ -44,6 +44,13 @@ checks coverage and dependencies before assignments begin. Changes to the plan
 follow [scope reports](coordination.md#scope-reports); baseline changes return to
 the human rather than being hidden in node checks.
 
+## Decision recommendations
+
+The planner resolves routine choices and writes a concrete recommendation with
+rationale into the proposal; the reviewer checks it. Do not send unselected
+options to the human. If human input or further discovery is needed, recommend
+the next step and explain why. Required human approvals remain unchanged.
+
 ## Run the mentor discussions
 
 Keep a private numbered brief per turn in the existing run folder. For stage 1,

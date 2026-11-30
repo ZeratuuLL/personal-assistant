@@ -1,14 +1,22 @@
 # Personal Assistant agent: local setup guide
 
-A small server and a terminal chat that run on your Mac. You pick Codex or
-Claude Code, a model and a reasoning effort, then talk to that runtime from a
-terminal. The server saves a transcript of each chat so you can reopen it later.
+A server with browser and terminal chat clients that runs on your Mac. Choose
+Codex or Claude Code, a model and a reasoning effort, then start chatting. The
+server saves your sessions so either client can reopen them later. A responsive
+browser interface also works on your phone through private Tailscale access.
+
+This package owns the runtimes, saved sessions, HTTP server and terminal client.
+The [browser frontend and its browser tests](../app/README.md) live in
+`packages/app`; this server serves that package's assets. This guide covers
+running both components together.
 
 What it is, in short:
 
-- **Terminal-local.** There is no web page or app. You use `bin/agent chat` in a terminal.
-- **Loopback only.** The server listens on `127.0.0.1` and answers only requests
-  addressed to `127.0.0.1` or `localhost`. Nothing outside this Mac can reach it.
+- **Browser or terminal.** Open the server address in a browser, or use
+  `bin/agent chat` in a terminal. Both clients share saved sessions.
+- **Local server, optional private access.** The server listens on `127.0.0.1`.
+  By default it accepts only local hostnames. Tailscale Serve can forward private
+  HTTPS requests when you explicitly allow your Tailscale hostname.
 - **No API keys.** The runtimes use the native logins you already have in the
   Codex and Claude Code CLIs. This app asks for and stores no key or password.
 - **The runtimes do the work.** Codex and Claude Code find and run this
@@ -67,7 +75,46 @@ Agent server listening on http://127.0.0.1:8377 (storage: /Users/you/Library/App
 
 Leave shell A running.
 
-## 2. Open the chat (shell B)
+## 2. Open the browser UI
+
+Open <http://127.0.0.1:8377/> on your Mac. The server serves the UI directly;
+there is no separate frontend process to start.
+
+Create a chat by choosing its backend, model and effort. Open the model picker to
+browse, or type part of a name or ID to see the closest matches. Select a result
+to use its exact model ID; typing a search alone does not select an arbitrary
+model. Effort choices follow the selected model's supported levels.
+The catalog comes from the installed runtime and loads automatically. If loading
+fails, use Retry. A catalog failure blocks new model selections, but an
+existing session can continue with its unchanged saved settings. A saved model
+outside the current catalog remains visible; choose a listed model before
+changing its effort.
+Send a message to see the reply as it arrives. Use the session list to open saved
+history or continue a conversation. A session's backend stays fixed. Between
+turns, change its model and effort in the session controls; those choices apply
+to the next turn, while earlier turns retain their original settings.
+The conversation shows a settings label on its first turn and when model or
+effort changes, rather than repeating it on consecutive turns with the same
+settings. Every turn's original settings are still saved.
+
+Assistant replies display Markdown formatting and tappable links as they stream
+and when you reopen a saved chat. Saved transcripts retain the original reply
+text.
+
+Selecting a model or effort saves it automatically for the next turn. Typing in
+the model search does not change the saved selection. Settings cannot change
+while that session has a running turn. Stop cancels the running turn. On desktop,
+Enter sends and Shift+Enter adds a newline; on touch devices, Enter adds a newline.
+Ctrl/Cmd+Enter also sends.
+
+Failed and cancelled turns have a dismissible notice. Dismissing hides that
+exchange from the browser conversation, while the backend keeps its saved record.
+Sending another message starts a new attempt; failed turns are never resent
+automatically.
+
+For phone access, follow [Private access through Tailscale](#private-access-through-tailscale).
+
+### Terminal alternative (shell B)
 
 Open a **second** terminal window or tab at the root of this repository. This is
 **shell B**; it runs the chat client, which talks to the server in shell A.
@@ -95,17 +142,17 @@ Substitute a model your own CLI supports if these names are not available to you
 
 - **Runtime:** `codex-local` or `claude-code-local`. The chat lists them and marks
   one `(not installed)` if its command is not on the server's `PATH`.
-- **Model:** a model name your installed CLI accepts. It is passed to the CLI
-  unchanged, so use a name you already use there. A name the CLI refuses ends the turn with
-  `[turn 1: model or effort rejected]`.
-- **Effort:** Codex takes `none`, `minimal`, `low`, `medium`, `high`, `xhigh`,
-  `max` or `ultra`; Claude Code takes `low`, `medium`, `high`, `xhigh` or `max`.
-  Anything else is refused when the chat is created. Whether the chosen model
-  takes a listed value is up to the runtime; Codex reports one it does not take
-  on the first turn as `model or effort rejected`.
+- **Model:** choose one the installed runtime reports. The server checks new
+  selections against that catalog and passes the selected ID to the CLI. Provider
+  availability can still change; a later runtime refusal is reported as
+  `model or effort rejected`.
+- **Effort:** use a level supported by the selected model. The browser offers
+  that model's levels, and the server checks the pair before accepting a new chat
+  or settings change.
 
-The three choices are fixed for that chat. To use another runtime, model or
-effort, leave this chat and start a new one.
+The runtime is fixed for that chat. You can change model and effort between turns
+in the browser UI. A terminal continuation uses the session's current settings;
+the terminal does not offer settings changes with `--resume`.
 
 The chat opens with `New chat started.` and a `you> ` prompt. Type a message and
 press Return. In an interactive terminal, a temporary `Agent is working...` cue
@@ -141,9 +188,9 @@ The server saves each conversation under its storage folder, shown in the
   server.lock
   conversations/
     chat-id/       one folder per chat, named by its id
-      meta.json    runtime, model, effort and the runtime's own session id
+      meta.json    runtime, current model/effort, native session id and dismissed turns
       turns.jsonl  one JSON record per line: your messages, each turn's outcome
-                   and the reply of each completed turn
+                   launch settings and the reply of each completed turn
 ```
 
 A reply is saved only when its turn completed. If a turn fails, is cancelled or is
@@ -152,7 +199,9 @@ text was shown while it ran. The runtimes keep their own session data in their o
 usual places; this app never touches it.
 
 The folder and files are readable only by you. Chat text is stored there in plain
-form, so treat it as private.
+form, so treat it as private. The app stores its own transcripts locally and adds
+no remote logging or storage. Messages still go to the selected backend service;
+that service controls its own retention, independently of this app.
 
 ### Using a fresh folder for testing
 
@@ -200,8 +249,55 @@ Saved chats are read from the storage folder when needed, so they survive the
 restart. A turn that was still running when the server stopped is closed as
 `turn interrupted` and is not run again.
 
-A reopened chat keeps its original runtime, model and effort; giving
-`--runtime`, `--model` or `--effort` with `--resume` is an error.
+A reopened chat keeps its original runtime and current model and effort. Giving
+`--runtime`, `--model` or `--effort` with terminal `--resume` is an error. To change
+model or effort, open the session in the browser first.
+
+## Private access through Tailscale
+
+Install and sign in to Tailscale on your Mac and phone. Use your Mac's full
+Tailscale DNS name in place of `your-mac.your-tailnet.ts.net` below; find it in
+Tailscale's device details. Keep the Mac awake and the agent server running while
+using the phone.
+
+Start the server with that hostname allowed:
+
+```bash
+bin/agent serve --allow-host your-mac.your-tailnet.ts.net
+```
+
+In another terminal, inspect the existing Serve configuration before adding the
+agent. The separate HTTPS port below preserves a service already using port 443.
+If 8443 is already in use, choose an unused supported HTTPS port instead.
+
+```bash
+tailscale serve status
+tailscale serve --bg --https=8443 http://127.0.0.1:8377
+tailscale serve status
+```
+
+If Tailscale asks you to enable Serve or HTTPS, complete its normal setup first.
+With Tailscale connected on your phone, open:
+
+```text
+https://your-mac.your-tailnet.ts.net:8443/
+```
+
+Bookmark this address. Restarting the agent server keeps the same phone address
+when you use the same hostname, server port and Serve mapping. Restart with the
+same `--allow-host` value; the forwarding rule does not need to be recreated for
+an ordinary agent server restart.
+
+The phone sees the same sessions as the laptop. This access uses your tailnet;
+any tailnet access rules also apply. The app adds no separate login. Use private
+Serve, not public Funnel. The underlying agent server remains on loopback and
+accepts only local hostnames and the explicitly configured Tailscale name.
+
+To remove just this forwarding rule, keeping other Serve services intact:
+
+```bash
+tailscale serve --https=8443 off
+```
 
 ## Another port
 
@@ -227,6 +323,8 @@ folder says so and exits.
 | Task | Shell | Command |
 | --- | --- | --- |
 | Start the server | A | `bin/agent serve` |
+| Open browser chat | Browser | `http://127.0.0.1:8377/` |
+| Allow private Tailscale access | A | `bin/agent serve --allow-host your-mac.your-tailnet.ts.net` |
 | Start it on another port | A | `bin/agent serve --port 8400` |
 | Start it with a test-only folder | A | `PA_AGENT_HOME="$PWD/.dev/agent-test-home" bin/agent serve` |
 | New Claude Code chat | B | `bin/agent chat --runtime claude-code-local --model sonnet --effort high` |
