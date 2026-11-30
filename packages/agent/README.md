@@ -5,6 +5,11 @@ Codex or Claude Code, a model and a reasoning effort, then start chatting. The
 server saves your sessions so either client can reopen them later. A responsive
 browser interface also works on your phone through private Tailscale access.
 
+This package owns the runtimes, saved sessions, HTTP server and terminal client.
+The [browser frontend and its browser tests](../app/README.md) live in
+`packages/app`; this server serves that package's assets. This guide covers
+running both components together.
+
 What it is, in short:
 
 - **Browser or terminal.** Open the server address in a browser, or use
