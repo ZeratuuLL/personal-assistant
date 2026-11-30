@@ -1,0 +1,1836 @@
+{
+  "entries": [
+    {
+      "id": "W-1",
+      "family": "Weather",
+      "command": "search",
+      "command_raw": "search",
+      "words": [
+        "search"
+      ],
+      "launcher": "bin/weather",
+      "entry_point": "packages/weather/cli.py",
+      "class": "R",
+      "class_raw": "R",
+      "classes": [
+        "R"
+      ],
+      "tags": [],
+      "providers": [
+        "Open-Meteo"
+      ],
+      "each": false,
+      "in_listing": true
+    },
+    {
+      "id": "W-2",
+      "family": "Weather",
+      "command": "get",
+      "command_raw": "get",
+      "words": [
+        "get"
+      ],
+      "launcher": "bin/weather",
+      "entry_point": "packages/weather/cli.py",
+      "class": "R",
+      "class_raw": "R",
+      "classes": [
+        "R"
+      ],
+      "tags": [],
+      "providers": [
+        "Open-Meteo",
+        "NWS",
+        "Visual Crossing"
+      ],
+      "each": false,
+      "in_listing": true
+    },
+    {
+      "id": "PI-1",
+      "family": "Place info and route planning",
+      "command": "bin/place-info get",
+      "command_raw": "bin/place-info get, by --query or --place-id",
+      "words": [
+        "get"
+      ],
+      "launcher": "bin/place-info",
+      "entry_point": null,
+      "class": "R",
+      "class_raw": "R",
+      "classes": [
+        "R"
+      ],
+      "tags": [],
+      "providers": [
+        "Google Places (billed)"
+      ],
+      "each": false,
+      "in_listing": true
+    },
+    {
+      "id": "RP-1",
+      "family": "Place info and route planning",
+      "command": "bin/route-plan plan",
+      "command_raw": "bin/route-plan plan with flags: four endpoint kinds, depart-at or arrive-by, modes, transit options",
+      "words": [
+        "plan"
+      ],
+      "launcher": "bin/route-plan",
+      "entry_point": null,
+      "class": "R",
+      "class_raw": "R",
+      "classes": [
+        "R"
+      ],
+      "tags": [],
+      "providers": [
+        "Google Routes",
+        "Places",
+        "Geocoding (billed)"
+      ],
+      "each": false,
+      "in_listing": true
+    },
+    {
+      "id": "RP-2",
+      "family": "Place info and route planning",
+      "command": "bin/route-plan plan --request-file -",
+      "command_raw": "bin/route-plan plan --request-file -",
+      "words": [
+        "plan"
+      ],
+      "launcher": "bin/route-plan",
+      "entry_point": null,
+      "class": "R",
+      "class_raw": "R",
+      "classes": [
+        "R"
+      ],
+      "tags": [
+        "P"
+      ],
+      "providers": [
+        "Google Routes",
+        "Places",
+        "Geocoding (billed)"
+      ],
+      "each": false,
+      "in_listing": true
+    },
+    {
+      "id": "RP-3",
+      "family": "Place info and route planning",
+      "command": "bin/route-plan auth status",
+      "command_raw": "bin/route-plan auth status",
+      "words": [
+        "auth",
+        "status"
+      ],
+      "launcher": "bin/route-plan",
+      "entry_point": null,
+      "class": "N",
+      "class_raw": "N",
+      "classes": [
+        "N"
+      ],
+      "tags": [],
+      "providers": [
+        "Keychain"
+      ],
+      "each": false,
+      "in_listing": true
+    },
+    {
+      "id": "F-1",
+      "family": "Flight search",
+      "command": "sources",
+      "command_raw": "sources",
+      "words": [
+        "sources"
+      ],
+      "launcher": "npm run flight --",
+      "entry_point": "packages/flight-harness/src/cli.ts",
+      "class": "N",
+      "class_raw": "N",
+      "classes": [
+        "N"
+      ],
+      "tags": [],
+      "providers": [],
+      "each": false,
+      "in_listing": true
+    },
+    {
+      "id": "F-2",
+      "family": "Flight search",
+      "command": "profiles",
+      "command_raw": "profiles",
+      "words": [
+        "profiles"
+      ],
+      "launcher": "npm run flight --",
+      "entry_point": "packages/flight-harness/src/cli.ts",
+      "class": "N",
+      "class_raw": "N",
+      "classes": [
+        "N"
+      ],
+      "tags": [],
+      "providers": [
+        "alaska",
+        "delta",
+        "united"
+      ],
+      "each": true,
+      "in_listing": true
+    },
+    {
+      "id": "F-3",
+      "family": "Flight search",
+      "command": "profile add",
+      "command_raw": "profile add",
+      "words": [
+        "profile",
+        "add"
+      ],
+      "launcher": "npm run flight --",
+      "entry_point": "packages/flight-harness/src/cli.ts",
+      "class": "L",
+      "class_raw": "L",
+      "classes": [
+        "L"
+      ],
+      "tags": [],
+      "providers": [
+        "alaska",
+        "delta",
+        "united"
+      ],
+      "each": true,
+      "in_listing": true
+    },
+    {
+      "id": "F-4",
+      "family": "Flight search",
+      "command": "profile delete --confirm",
+      "command_raw": "profile delete --confirm",
+      "words": [
+        "profile",
+        "delete"
+      ],
+      "launcher": "npm run flight --",
+      "entry_point": "packages/flight-harness/src/cli.ts",
+      "class": "L",
+      "class_raw": "L",
+      "classes": [
+        "L"
+      ],
+      "tags": [],
+      "providers": [
+        "alaska",
+        "delta",
+        "united"
+      ],
+      "each": true,
+      "in_listing": true
+    },
+    {
+      "id": "F-5",
+      "family": "Flight search",
+      "command": "profile migrate --from",
+      "command_raw": "profile migrate --from",
+      "words": [
+        "profile",
+        "migrate"
+      ],
+      "launcher": "npm run flight --",
+      "entry_point": "packages/flight-harness/src/cli.ts",
+      "class": "L",
+      "class_raw": "L",
+      "classes": [
+        "L"
+      ],
+      "tags": [],
+      "providers": [
+        "alaska",
+        "delta",
+        "united"
+      ],
+      "each": true,
+      "in_listing": true
+    },
+    {
+      "id": "F-6",
+      "family": "Flight search",
+      "command": "auth setup",
+      "command_raw": "auth setup",
+      "words": [
+        "auth",
+        "setup"
+      ],
+      "launcher": "npm run flight --",
+      "entry_point": "packages/flight-harness/src/cli.ts",
+      "class": "A",
+      "class_raw": "A",
+      "classes": [
+        "A"
+      ],
+      "tags": [
+        "J",
+        "H",
+        "D"
+      ],
+      "providers": [
+        "alaska",
+        "delta",
+        "united"
+      ],
+      "each": true,
+      "in_listing": true
+    },
+    {
+      "id": "F-7",
+      "family": "Flight search",
+      "command": "auth enroll",
+      "command_raw": "auth enroll",
+      "words": [
+        "auth",
+        "enroll"
+      ],
+      "launcher": "npm run flight --",
+      "entry_point": "packages/flight-harness/src/cli.ts",
+      "class": "A",
+      "class_raw": "A",
+      "classes": [
+        "A"
+      ],
+      "tags": [
+        "J",
+        "H",
+        "D"
+      ],
+      "providers": [
+        "alaska",
+        "delta",
+        "united"
+      ],
+      "each": true,
+      "in_listing": true
+    },
+    {
+      "id": "F-8",
+      "family": "Flight search",
+      "command": "auth migrate",
+      "command_raw": "auth migrate",
+      "words": [
+        "auth",
+        "migrate"
+      ],
+      "launcher": "npm run flight --",
+      "entry_point": "packages/flight-harness/src/cli.ts",
+      "class": "A",
+      "class_raw": "A",
+      "classes": [
+        "A"
+      ],
+      "tags": [
+        "J",
+        "H",
+        "D"
+      ],
+      "providers": [
+        "alaska",
+        "delta",
+        "united"
+      ],
+      "each": true,
+      "in_listing": true
+    },
+    {
+      "id": "F-9",
+      "family": "Flight search",
+      "command": "auth check",
+      "command_raw": "auth check",
+      "words": [
+        "auth",
+        "check"
+      ],
+      "launcher": "npm run flight --",
+      "entry_point": "packages/flight-harness/src/cli.ts",
+      "class": "R",
+      "class_raw": "R",
+      "classes": [
+        "R"
+      ],
+      "tags": [
+        "D"
+      ],
+      "providers": [
+        "alaska",
+        "delta",
+        "united"
+      ],
+      "each": true,
+      "in_listing": true
+    },
+    {
+      "id": "F-10",
+      "family": "Flight search",
+      "command": "auth login",
+      "command_raw": "auth login, with or without --interactive",
+      "words": [
+        "auth",
+        "login"
+      ],
+      "launcher": "npm run flight --",
+      "entry_point": "packages/flight-harness/src/cli.ts",
+      "class": "A",
+      "class_raw": "A",
+      "classes": [
+        "A"
+      ],
+      "tags": [
+        "J",
+        "H",
+        "D"
+      ],
+      "providers": [
+        "alaska",
+        "delta",
+        "united"
+      ],
+      "each": true,
+      "in_listing": true
+    },
+    {
+      "id": "F-11",
+      "family": "Flight search",
+      "command": "search",
+      "command_raw": "search: one way, round trip, return choices, filters, --refresh, saved captures, --provider alias; --points and --airlines for alaska only",
+      "words": [
+        "search"
+      ],
+      "launcher": "npm run flight --",
+      "entry_point": "packages/flight-harness/src/cli.ts",
+      "class": "R",
+      "class_raw": "R",
+      "classes": [
+        "R"
+      ],
+      "tags": [
+        "J",
+        "H",
+        "D"
+      ],
+      "providers": [
+        "alaska",
+        "delta",
+        "united"
+      ],
+      "each": true,
+      "in_listing": true
+    },
+    {
+      "id": "F-12",
+      "family": "Flight search",
+      "command": "npm run browser -- check",
+      "command_raw": "npm run browser -- check",
+      "words": [
+        "check"
+      ],
+      "launcher": "npm run browser --",
+      "entry_point": "packages/browser-extension/src/cli.ts",
+      "class": "R",
+      "class_raw": "R",
+      "classes": [
+        "R"
+      ],
+      "tags": [
+        "J",
+        "D"
+      ],
+      "providers": [
+        "delta"
+      ],
+      "each": false,
+      "in_listing": true
+    },
+    {
+      "id": "F-13",
+      "family": "Flight search",
+      "command": "npm run browser -- probe-session",
+      "command_raw": "npm run browser -- probe-session",
+      "words": [
+        "probe-session"
+      ],
+      "launcher": "npm run browser --",
+      "entry_point": "packages/browser-extension/src/cli.ts",
+      "class": "A",
+      "class_raw": "A",
+      "classes": [
+        "A"
+      ],
+      "tags": [
+        "J",
+        "D"
+      ],
+      "providers": [
+        "delta"
+      ],
+      "each": false,
+      "in_listing": true
+    },
+    {
+      "id": "F-14",
+      "family": "Flight search",
+      "command": "reading a diagnostic that F-6 to F-13 or F-15 printed",
+      "command_raw": "reading a diagnostic that F-6 to F-13 or F-15 printed",
+      "words": [],
+      "launcher": null,
+      "entry_point": null,
+      "class": "N",
+      "class_raw": "N",
+      "classes": [
+        "N"
+      ],
+      "tags": [],
+      "providers": [],
+      "each": false,
+      "in_listing": false
+    },
+    {
+      "id": "F-15",
+      "family": "Flight search",
+      "command": "npm run browser -- setup",
+      "command_raw": "npm run browser -- setup, with or without --source/--profile",
+      "words": [
+        "setup"
+      ],
+      "launcher": "npm run browser --",
+      "entry_point": "packages/browser-extension/src/cli.ts",
+      "class": "L",
+      "class_raw": "L",
+      "classes": [
+        "L"
+      ],
+      "tags": [
+        "D"
+      ],
+      "providers": [],
+      "each": false,
+      "in_listing": true
+    },
+    {
+      "id": "H-1",
+      "family": "Hotel search",
+      "command": "sources",
+      "command_raw": "sources",
+      "words": [
+        "sources"
+      ],
+      "launcher": "npm run hotel --",
+      "entry_point": "packages/hotel-harness/src/cli.ts",
+      "class": "N",
+      "class_raw": "N",
+      "classes": [
+        "N"
+      ],
+      "tags": [],
+      "providers": [],
+      "each": false,
+      "in_listing": true
+    },
+    {
+      "id": "H-2",
+      "family": "Hotel search",
+      "command": "profiles",
+      "command_raw": "profiles",
+      "words": [
+        "profiles"
+      ],
+      "launcher": "npm run hotel --",
+      "entry_point": "packages/hotel-harness/src/cli.ts",
+      "class": "N",
+      "class_raw": "N",
+      "classes": [
+        "N"
+      ],
+      "tags": [],
+      "providers": [
+        "ihg",
+        "hilton",
+        "marriott"
+      ],
+      "each": true,
+      "in_listing": true
+    },
+    {
+      "id": "H-3",
+      "family": "Hotel search",
+      "command": "profile add",
+      "command_raw": "profile add",
+      "words": [
+        "profile",
+        "add"
+      ],
+      "launcher": "npm run hotel --",
+      "entry_point": "packages/hotel-harness/src/cli.ts",
+      "class": "L",
+      "class_raw": "L",
+      "classes": [
+        "L"
+      ],
+      "tags": [],
+      "providers": [
+        "ihg",
+        "hilton",
+        "marriott"
+      ],
+      "each": true,
+      "in_listing": true
+    },
+    {
+      "id": "H-4",
+      "family": "Hotel search",
+      "command": "browser setup --profile",
+      "command_raw": "browser setup --profile",
+      "words": [
+        "browser",
+        "setup"
+      ],
+      "launcher": "npm run hotel --",
+      "entry_point": "packages/hotel-harness/src/cli.ts",
+      "class": "N",
+      "class_raw": "N",
+      "classes": [
+        "N"
+      ],
+      "tags": [],
+      "providers": [],
+      "each": false,
+      "in_listing": true
+    },
+    {
+      "id": "H-5",
+      "family": "Hotel search",
+      "command": "auth status",
+      "command_raw": "auth status, with or without --verify-access",
+      "words": [
+        "auth",
+        "status"
+      ],
+      "launcher": "npm run hotel --",
+      "entry_point": "packages/hotel-harness/src/cli.ts",
+      "class": "N",
+      "class_raw": "N",
+      "classes": [
+        "N"
+      ],
+      "tags": [],
+      "providers": [
+        "ihg",
+        "hilton",
+        "marriott"
+      ],
+      "each": true,
+      "in_listing": true
+    },
+    {
+      "id": "H-6",
+      "family": "Hotel search",
+      "command": "auth enroll",
+      "command_raw": "auth enroll",
+      "words": [
+        "auth",
+        "enroll"
+      ],
+      "launcher": "npm run hotel --",
+      "entry_point": "packages/hotel-harness/src/cli.ts",
+      "class": "A",
+      "class_raw": "A",
+      "classes": [
+        "A"
+      ],
+      "tags": [
+        "J",
+        "H"
+      ],
+      "providers": [
+        "ihg",
+        "hilton",
+        "marriott"
+      ],
+      "each": true,
+      "in_listing": true
+    },
+    {
+      "id": "H-7",
+      "family": "Hotel search",
+      "command": "auth migrate",
+      "command_raw": "auth migrate",
+      "words": [
+        "auth",
+        "migrate"
+      ],
+      "launcher": "npm run hotel --",
+      "entry_point": "packages/hotel-harness/src/cli.ts",
+      "class": "A",
+      "class_raw": "A",
+      "classes": [
+        "A"
+      ],
+      "tags": [
+        "J",
+        "H"
+      ],
+      "providers": [
+        "ihg",
+        "hilton",
+        "marriott"
+      ],
+      "each": true,
+      "in_listing": true
+    },
+    {
+      "id": "H-8",
+      "family": "Hotel search",
+      "command": "search",
+      "command_raw": "search: fixed dates, flexible dates, filters, --refresh, saved results, one or several providers",
+      "words": [
+        "search"
+      ],
+      "launcher": "npm run hotel --",
+      "entry_point": "packages/hotel-harness/src/cli.ts",
+      "class": "R",
+      "class_raw": "R",
+      "classes": [
+        "R"
+      ],
+      "tags": [
+        "J",
+        "H",
+        "D"
+      ],
+      "providers": [
+        "ihg",
+        "hilton",
+        "marriott"
+      ],
+      "each": true,
+      "in_listing": true
+    },
+    {
+      "id": "H-9",
+      "family": "Hotel search",
+      "command": "open",
+      "command_raw": "open, one or several providers",
+      "words": [
+        "open"
+      ],
+      "launcher": "npm run hotel --",
+      "entry_point": "packages/hotel-harness/src/cli.ts",
+      "class": "R",
+      "class_raw": "R",
+      "classes": [
+        "R"
+      ],
+      "tags": [
+        "J",
+        "H",
+        "D"
+      ],
+      "providers": [
+        "ihg",
+        "hilton",
+        "marriott"
+      ],
+      "each": true,
+      "in_listing": true
+    },
+    {
+      "id": "H-10",
+      "family": "Hotel search",
+      "command": "rooms",
+      "command_raw": "rooms, with or without verify",
+      "words": [
+        "rooms"
+      ],
+      "launcher": "npm run hotel --",
+      "entry_point": "packages/hotel-harness/src/cli.ts",
+      "class": "R",
+      "class_raw": "R",
+      "classes": [
+        "R"
+      ],
+      "tags": [
+        "J",
+        "H",
+        "D"
+      ],
+      "providers": [
+        "ihg",
+        "hilton",
+        "marriott"
+      ],
+      "each": true,
+      "in_listing": true
+    },
+    {
+      "id": "H-11",
+      "family": "Hotel search",
+      "command": "points",
+      "command_raw": "points, one or several providers",
+      "words": [
+        "points"
+      ],
+      "launcher": "npm run hotel --",
+      "entry_point": "packages/hotel-harness/src/cli.ts",
+      "class": "R",
+      "class_raw": "R",
+      "classes": [
+        "R"
+      ],
+      "tags": [
+        "J",
+        "H",
+        "D"
+      ],
+      "providers": [
+        "ihg",
+        "hilton",
+        "marriott"
+      ],
+      "each": true,
+      "in_listing": true
+    },
+    {
+      "id": "H-12",
+      "family": "Hotel search",
+      "command": "--debug",
+      "command_raw": "reading a diagnostic or --debug log that H-8 to H-11 printed",
+      "words": [],
+      "launcher": null,
+      "entry_point": null,
+      "class": "N",
+      "class_raw": "N",
+      "classes": [
+        "N"
+      ],
+      "tags": [],
+      "providers": [],
+      "each": false,
+      "in_listing": false
+    },
+    {
+      "id": "H-13",
+      "family": "Hotel search",
+      "command": "npm run hotel-connector -- install",
+      "command_raw": "npm run hotel-connector -- install",
+      "words": [
+        "install"
+      ],
+      "launcher": "npm run hotel-connector --",
+      "entry_point": "packages/hotel-harness/src/connector-install.ts",
+      "class": "L",
+      "class_raw": "L",
+      "classes": [
+        "L"
+      ],
+      "tags": [
+        "J",
+        "H"
+      ],
+      "providers": [],
+      "each": false,
+      "in_listing": true
+    },
+    {
+      "id": "H-14",
+      "family": "Hotel search",
+      "command": "npm run hotel-connector -- upgrade",
+      "command_raw": "npm run hotel-connector -- upgrade",
+      "words": [
+        "upgrade"
+      ],
+      "launcher": "npm run hotel-connector --",
+      "entry_point": "packages/hotel-harness/src/connector-install.ts",
+      "class": "L",
+      "class_raw": "L",
+      "classes": [
+        "L"
+      ],
+      "tags": [
+        "J",
+        "H"
+      ],
+      "providers": [],
+      "each": false,
+      "in_listing": true
+    },
+    {
+      "id": "H-15",
+      "family": "Hotel search",
+      "command": "npm run hotel-connector -- restore-backup",
+      "command_raw": "npm run hotel-connector -- restore-backup",
+      "words": [
+        "restore-backup"
+      ],
+      "launcher": "npm run hotel-connector --",
+      "entry_point": "packages/hotel-harness/src/connector-install.ts",
+      "class": "L",
+      "class_raw": "L",
+      "classes": [
+        "L"
+      ],
+      "tags": [
+        "J",
+        "H"
+      ],
+      "providers": [],
+      "each": false,
+      "in_listing": true
+    },
+    {
+      "id": "SU-1",
+      "family": "Shared device setup (flight and hotel)",
+      "command": "npm run setup",
+      "command_raw": "npm run setup, with no option",
+      "words": [],
+      "launcher": "npm run setup",
+      "entry_point": "scripts/setup.mjs",
+      "class": "L",
+      "class_raw": "L",
+      "classes": [
+        "L"
+      ],
+      "tags": [
+        "J",
+        "D"
+      ],
+      "providers": [],
+      "each": false,
+      "in_listing": true
+    },
+    {
+      "id": "SU-2",
+      "family": "Shared device setup (flight and hotel)",
+      "command": "npm run setup:credentials",
+      "command_raw": "npm run setup:credentials, also written npm run setup -- --credentials",
+      "words": [],
+      "launcher": "npm run setup:credentials",
+      "entry_point": "scripts/setup.mjs",
+      "class": "A",
+      "class_raw": "A",
+      "classes": [
+        "A"
+      ],
+      "tags": [
+        "J",
+        "H",
+        "D"
+      ],
+      "providers": [],
+      "each": false,
+      "in_listing": true
+    },
+    {
+      "id": "SU-3",
+      "family": "Shared device setup (flight and hotel)",
+      "command": "npm run build:browser-extension",
+      "command_raw": "npm run build:browser-extension",
+      "words": [],
+      "launcher": "npm run build:browser-extension",
+      "entry_point": "packages/browser-extension/build.mjs",
+      "class": "L",
+      "class_raw": "L",
+      "classes": [
+        "L"
+      ],
+      "tags": [
+        "J"
+      ],
+      "providers": [],
+      "each": false,
+      "in_listing": true
+    },
+    {
+      "id": "SU-4",
+      "family": "Shared device setup (flight and hotel)",
+      "command": "reading the setup log that SU-1 or SU-2 printed",
+      "command_raw": "reading the setup log that SU-1 or SU-2 printed",
+      "words": [],
+      "launcher": null,
+      "entry_point": null,
+      "class": "N",
+      "class_raw": "N",
+      "classes": [
+        "N"
+      ],
+      "tags": [],
+      "providers": [],
+      "each": false,
+      "in_listing": false
+    },
+    {
+      "id": "G-1",
+      "family": "Google: gmail-reading, calendar-events, meeting-scheduling",
+      "command": "profile list",
+      "command_raw": "profile list",
+      "words": [
+        "profile",
+        "list"
+      ],
+      "launcher": "bin/google",
+      "entry_point": "packages/google_workspace/cli.py",
+      "class": "N",
+      "class_raw": "N",
+      "classes": [
+        "N"
+      ],
+      "tags": [],
+      "providers": [],
+      "each": false,
+      "in_listing": true
+    },
+    {
+      "id": "G-2",
+      "family": "Google: gmail-reading, calendar-events, meeting-scheduling",
+      "command": "profile setup",
+      "command_raw": "profile setup, with or without --client-json",
+      "words": [
+        "profile",
+        "setup"
+      ],
+      "launcher": "bin/google",
+      "entry_point": "packages/google_workspace/cli.py",
+      "class": "A",
+      "class_raw": "A",
+      "classes": [
+        "A"
+      ],
+      "tags": [
+        "J",
+        "H"
+      ],
+      "providers": [],
+      "each": false,
+      "in_listing": true
+    },
+    {
+      "id": "G-3",
+      "family": "Google: gmail-reading, calendar-events, meeting-scheduling",
+      "command": "auth status",
+      "command_raw": "auth status",
+      "words": [
+        "auth",
+        "status"
+      ],
+      "launcher": "bin/google",
+      "entry_point": "packages/google_workspace/cli.py",
+      "class": "N",
+      "class_raw": "N",
+      "classes": [
+        "N"
+      ],
+      "tags": [],
+      "providers": [],
+      "each": false,
+      "in_listing": true
+    },
+    {
+      "id": "G-4",
+      "family": "Google: gmail-reading, calendar-events, meeting-scheduling",
+      "command": "auth check",
+      "command_raw": "auth check",
+      "words": [
+        "auth",
+        "check"
+      ],
+      "launcher": "bin/google",
+      "entry_point": "packages/google_workspace/cli.py",
+      "class": "R",
+      "class_raw": "R",
+      "classes": [
+        "R"
+      ],
+      "tags": [],
+      "providers": [],
+      "each": false,
+      "in_listing": true
+    },
+    {
+      "id": "G-5",
+      "family": "Google: gmail-reading, calendar-events, meeting-scheduling",
+      "command": "auth login",
+      "command_raw": "auth login, with or without --client-json",
+      "words": [
+        "auth",
+        "login"
+      ],
+      "launcher": "bin/google",
+      "entry_point": "packages/google_workspace/cli.py",
+      "class": "A",
+      "class_raw": "A",
+      "classes": [
+        "A"
+      ],
+      "tags": [
+        "J",
+        "H"
+      ],
+      "providers": [],
+      "each": false,
+      "in_listing": true
+    },
+    {
+      "id": "G-6",
+      "family": "Google: gmail-reading, calendar-events, meeting-scheduling",
+      "command": "schema",
+      "command_raw": "schema, with or without --resolve-refs",
+      "words": [
+        "schema"
+      ],
+      "launcher": "bin/google",
+      "entry_point": "packages/google_workspace/cli.py",
+      "class": "N",
+      "class_raw": "N",
+      "classes": [
+        "N"
+      ],
+      "tags": [],
+      "providers": [],
+      "each": false,
+      "in_listing": true
+    },
+    {
+      "id": "GM-1",
+      "family": "Google: gmail-reading, calendar-events, meeting-scheduling",
+      "command": "gmail search",
+      "command_raw": "gmail search",
+      "words": [
+        "gmail",
+        "search"
+      ],
+      "launcher": "bin/google",
+      "entry_point": "packages/google_workspace/cli.py",
+      "class": "R",
+      "class_raw": "R",
+      "classes": [
+        "R"
+      ],
+      "tags": [],
+      "providers": [],
+      "each": false,
+      "in_listing": true
+    },
+    {
+      "id": "GM-2",
+      "family": "Google: gmail-reading, calendar-events, meeting-scheduling",
+      "command": "gmail read",
+      "command_raw": "gmail read",
+      "words": [
+        "gmail",
+        "read"
+      ],
+      "launcher": "bin/google",
+      "entry_point": "packages/google_workspace/cli.py",
+      "class": "R",
+      "class_raw": "R",
+      "classes": [
+        "R"
+      ],
+      "tags": [],
+      "providers": [],
+      "each": false,
+      "in_listing": true
+    },
+    {
+      "id": "GM-3",
+      "family": "Google: gmail-reading, calendar-events, meeting-scheduling",
+      "command": "gmail thread",
+      "command_raw": "gmail thread",
+      "words": [
+        "gmail",
+        "thread"
+      ],
+      "launcher": "bin/google",
+      "entry_point": "packages/google_workspace/cli.py",
+      "class": "R",
+      "class_raw": "R",
+      "classes": [
+        "R"
+      ],
+      "tags": [],
+      "providers": [],
+      "each": false,
+      "in_listing": true
+    },
+    {
+      "id": "GM-4",
+      "family": "Google: gmail-reading, calendar-events, meeting-scheduling",
+      "command": "gmail labels",
+      "command_raw": "gmail labels",
+      "words": [
+        "gmail",
+        "labels"
+      ],
+      "launcher": "bin/google",
+      "entry_point": "packages/google_workspace/cli.py",
+      "class": "R",
+      "class_raw": "R",
+      "classes": [
+        "R"
+      ],
+      "tags": [],
+      "providers": [],
+      "each": false,
+      "in_listing": true
+    },
+    {
+      "id": "C-1",
+      "family": "Google: gmail-reading, calendar-events, meeting-scheduling",
+      "command": "calendar calendars",
+      "command_raw": "calendar calendars",
+      "words": [
+        "calendar",
+        "calendars"
+      ],
+      "launcher": "bin/google",
+      "entry_point": "packages/google_workspace/cli.py",
+      "class": "R",
+      "class_raw": "R",
+      "classes": [
+        "R"
+      ],
+      "tags": [],
+      "providers": [],
+      "each": false,
+      "in_listing": true
+    },
+    {
+      "id": "C-2",
+      "family": "Google: gmail-reading, calendar-events, meeting-scheduling",
+      "command": "calendar list",
+      "command_raw": "calendar list",
+      "words": [
+        "calendar",
+        "list"
+      ],
+      "launcher": "bin/google",
+      "entry_point": "packages/google_workspace/cli.py",
+      "class": "R",
+      "class_raw": "R",
+      "classes": [
+        "R"
+      ],
+      "tags": [],
+      "providers": [],
+      "each": false,
+      "in_listing": true
+    },
+    {
+      "id": "C-3",
+      "family": "Google: gmail-reading, calendar-events, meeting-scheduling",
+      "command": "calendar get",
+      "command_raw": "calendar get",
+      "words": [
+        "calendar",
+        "get"
+      ],
+      "launcher": "bin/google",
+      "entry_point": "packages/google_workspace/cli.py",
+      "class": "R",
+      "class_raw": "R",
+      "classes": [
+        "R"
+      ],
+      "tags": [],
+      "providers": [],
+      "each": false,
+      "in_listing": true
+    },
+    {
+      "id": "C-4",
+      "family": "Google: gmail-reading, calendar-events, meeting-scheduling",
+      "command": "calendar attendees",
+      "command_raw": "calendar attendees",
+      "words": [
+        "calendar",
+        "attendees"
+      ],
+      "launcher": "bin/google",
+      "entry_point": "packages/google_workspace/cli.py",
+      "class": "R",
+      "class_raw": "R",
+      "classes": [
+        "R"
+      ],
+      "tags": [],
+      "providers": [],
+      "each": false,
+      "in_listing": true
+    },
+    {
+      "id": "C-5",
+      "family": "Google: gmail-reading, calendar-events, meeting-scheduling",
+      "command": "calendar freebusy",
+      "command_raw": "calendar freebusy",
+      "words": [
+        "calendar",
+        "freebusy"
+      ],
+      "launcher": "bin/google",
+      "entry_point": "packages/google_workspace/cli.py",
+      "class": "R",
+      "class_raw": "R",
+      "classes": [
+        "R"
+      ],
+      "tags": [],
+      "providers": [],
+      "each": false,
+      "in_listing": true
+    },
+    {
+      "id": "C-6",
+      "family": "Google: gmail-reading, calendar-events, meeting-scheduling",
+      "command": "calendar respond",
+      "command_raw": "calendar respond: three responses, three scopes, note or clear-note",
+      "words": [
+        "calendar",
+        "respond"
+      ],
+      "launcher": "bin/google",
+      "entry_point": "packages/google_workspace/cli.py",
+      "class": "W",
+      "class_raw": "W (R with --dry-run)",
+      "classes": [
+        "R",
+        "W"
+      ],
+      "tags": [],
+      "providers": [],
+      "each": false,
+      "in_listing": true
+    },
+    {
+      "id": "C-7",
+      "family": "Google: gmail-reading, calendar-events, meeting-scheduling",
+      "command": "calendar cancel",
+      "command_raw": "calendar cancel",
+      "words": [
+        "calendar",
+        "cancel"
+      ],
+      "launcher": "bin/google",
+      "entry_point": "packages/google_workspace/cli.py",
+      "class": "W",
+      "class_raw": "W (R with --dry-run)",
+      "classes": [
+        "R",
+        "W"
+      ],
+      "tags": [],
+      "providers": [],
+      "each": false,
+      "in_listing": true
+    },
+    {
+      "id": "C-8",
+      "family": "Google: gmail-reading, calendar-events, meeting-scheduling",
+      "command": "calendar propose-time",
+      "command_raw": "calendar propose-time (prepares an unsent draft)",
+      "words": [
+        "calendar",
+        "propose-time"
+      ],
+      "launcher": "bin/google",
+      "entry_point": "packages/google_workspace/cli.py",
+      "class": "R",
+      "class_raw": "R",
+      "classes": [
+        "R"
+      ],
+      "tags": [],
+      "providers": [],
+      "each": false,
+      "in_listing": true
+    },
+    {
+      "id": "C-9",
+      "family": "Google: gmail-reading, calendar-events, meeting-scheduling",
+      "command": "calendar edit",
+      "command_raw": "calendar edit: details, times, attendees",
+      "words": [
+        "calendar",
+        "edit"
+      ],
+      "launcher": "bin/google",
+      "entry_point": "packages/google_workspace/cli.py",
+      "class": "W",
+      "class_raw": "W (R with --dry-run)",
+      "classes": [
+        "R",
+        "W"
+      ],
+      "tags": [],
+      "providers": [],
+      "each": false,
+      "in_listing": true
+    },
+    {
+      "id": "C-10",
+      "family": "Google: gmail-reading, calendar-events, meeting-scheduling",
+      "command": "calendar create",
+      "command_raw": "calendar create: timed or all-day, attendees, Meet, --event-id",
+      "words": [
+        "calendar",
+        "create"
+      ],
+      "launcher": "bin/google",
+      "entry_point": "packages/google_workspace/cli.py",
+      "class": "W",
+      "class_raw": "W (R with --dry-run)",
+      "classes": [
+        "R",
+        "W"
+      ],
+      "tags": [],
+      "providers": [],
+      "each": false,
+      "in_listing": true
+    },
+    {
+      "id": "MS-1",
+      "family": "Google: gmail-reading, calendar-events, meeting-scheduling",
+      "command": "meeting-scheduling has no entry point of its own; it composes GM-1 to GM-4, C-1 to C-10 and G-1 to G-6",
+      "command_raw": "meeting-scheduling has no entry point of its own; it composes GM-1 to GM-4, C-1 to C-10 and G-1 to G-6",
+      "words": [],
+      "launcher": null,
+      "entry_point": null,
+      "class": "–",
+      "class_raw": "–",
+      "classes": [],
+      "tags": [],
+      "providers": [],
+      "each": false,
+      "in_listing": false
+    },
+    {
+      "id": "S-1",
+      "family": "Slack",
+      "command": "status",
+      "command_raw": "status",
+      "words": [
+        "status"
+      ],
+      "launcher": "bin/slack",
+      "entry_point": "packages/slack/client.py",
+      "class": "N",
+      "class_raw": "N",
+      "classes": [
+        "N"
+      ],
+      "tags": [],
+      "providers": [],
+      "each": false,
+      "in_listing": true
+    },
+    {
+      "id": "S-2",
+      "family": "Slack",
+      "command": "ensure",
+      "command_raw": "ensure",
+      "words": [
+        "ensure"
+      ],
+      "launcher": "bin/slack",
+      "entry_point": "packages/slack/client.py",
+      "class": "A",
+      "class_raw": "A",
+      "classes": [
+        "A"
+      ],
+      "tags": [
+        "J",
+        "H"
+      ],
+      "providers": [],
+      "each": false,
+      "in_listing": true
+    },
+    {
+      "id": "S-3",
+      "family": "Slack",
+      "command": "login",
+      "command_raw": "login",
+      "words": [
+        "login"
+      ],
+      "launcher": "bin/slack",
+      "entry_point": "packages/slack/client.py",
+      "class": "A",
+      "class_raw": "A",
+      "classes": [
+        "A"
+      ],
+      "tags": [
+        "J",
+        "H"
+      ],
+      "providers": [],
+      "each": false,
+      "in_listing": true
+    },
+    {
+      "id": "S-4",
+      "family": "Slack",
+      "command": "configure",
+      "command_raw": "configure",
+      "words": [
+        "configure"
+      ],
+      "launcher": "bin/slack",
+      "entry_point": "packages/slack/client.py",
+      "class": "L",
+      "class_raw": "L",
+      "classes": [
+        "L"
+      ],
+      "tags": [],
+      "providers": [],
+      "each": false,
+      "in_listing": true
+    },
+    {
+      "id": "S-5",
+      "family": "Slack",
+      "command": "manifest",
+      "command_raw": "manifest",
+      "words": [
+        "manifest"
+      ],
+      "launcher": "bin/slack",
+      "entry_point": "packages/slack/client.py",
+      "class": "N",
+      "class_raw": "N",
+      "classes": [
+        "N"
+      ],
+      "tags": [],
+      "providers": [],
+      "each": false,
+      "in_listing": true
+    },
+    {
+      "id": "S-6",
+      "family": "Slack",
+      "command": "tools",
+      "command_raw": "tools (may open consent)",
+      "words": [
+        "tools"
+      ],
+      "launcher": "bin/slack",
+      "entry_point": "packages/slack/client.py",
+      "class": "R",
+      "class_raw": "R",
+      "classes": [
+        "R"
+      ],
+      "tags": [
+        "J",
+        "H"
+      ],
+      "providers": [],
+      "each": false,
+      "in_listing": true
+    },
+    {
+      "id": "S-7",
+      "family": "Slack",
+      "command": "call TOOL --arguments-file -",
+      "command_raw": "call TOOL --arguments-file -",
+      "words": [
+        "call"
+      ],
+      "launcher": "bin/slack",
+      "entry_point": "packages/slack/client.py",
+      "class": "R",
+      "class_raw": "R or W, as the provider's tool defines",
+      "classes": [
+        "R",
+        "W"
+      ],
+      "tags": [
+        "P"
+      ],
+      "providers": [],
+      "each": false,
+      "in_listing": true
+    },
+    {
+      "id": "N-1",
+      "family": "Notion",
+      "command": "profile list",
+      "command_raw": "profile list",
+      "words": [
+        "profile",
+        "list"
+      ],
+      "launcher": "bin/notion",
+      "entry_point": "packages/notion/cli.py",
+      "class": "N",
+      "class_raw": "N",
+      "classes": [
+        "N"
+      ],
+      "tags": [],
+      "providers": [],
+      "each": false,
+      "in_listing": true
+    },
+    {
+      "id": "N-2",
+      "family": "Notion",
+      "command": "profile status",
+      "command_raw": "profile status",
+      "words": [
+        "profile",
+        "status"
+      ],
+      "launcher": "bin/notion",
+      "entry_point": "packages/notion/cli.py",
+      "class": "N",
+      "class_raw": "N",
+      "classes": [
+        "N"
+      ],
+      "tags": [],
+      "providers": [],
+      "each": false,
+      "in_listing": true
+    },
+    {
+      "id": "N-3",
+      "family": "Notion",
+      "command": "workspace list",
+      "command_raw": "workspace list",
+      "words": [
+        "workspace",
+        "list"
+      ],
+      "launcher": "bin/notion",
+      "entry_point": "packages/notion/cli.py",
+      "class": "N",
+      "class_raw": "N",
+      "classes": [
+        "N"
+      ],
+      "tags": [],
+      "providers": [],
+      "each": false,
+      "in_listing": true
+    },
+    {
+      "id": "N-4",
+      "family": "Notion",
+      "command": "auth login",
+      "command_raw": "auth login",
+      "words": [
+        "auth",
+        "login"
+      ],
+      "launcher": "bin/notion",
+      "entry_point": "packages/notion/cli.py",
+      "class": "A",
+      "class_raw": "A",
+      "classes": [
+        "A"
+      ],
+      "tags": [
+        "J",
+        "H"
+      ],
+      "providers": [],
+      "each": false,
+      "in_listing": true
+    },
+    {
+      "id": "N-5",
+      "family": "Notion",
+      "command": "auth check",
+      "command_raw": "auth check, with or without --no-login",
+      "words": [
+        "auth",
+        "check"
+      ],
+      "launcher": "bin/notion",
+      "entry_point": "packages/notion/cli.py",
+      "class": "R",
+      "class_raw": "R",
+      "classes": [
+        "R"
+      ],
+      "tags": [
+        "J",
+        "H"
+      ],
+      "providers": [],
+      "each": false,
+      "in_listing": true
+    },
+    {
+      "id": "N-6",
+      "family": "Notion",
+      "command": "tools",
+      "command_raw": "tools, with or without --tool",
+      "words": [
+        "tools"
+      ],
+      "launcher": "bin/notion",
+      "entry_point": "packages/notion/cli.py",
+      "class": "R",
+      "class_raw": "R",
+      "classes": [
+        "R"
+      ],
+      "tags": [
+        "J",
+        "H"
+      ],
+      "providers": [],
+      "each": false,
+      "in_listing": true
+    },
+    {
+      "id": "N-7",
+      "family": "Notion",
+      "command": "call TOOL --intent read|write --arguments-file -",
+      "command_raw": "call TOOL --intent read|write --arguments-file -",
+      "words": [
+        "call"
+      ],
+      "launcher": "bin/notion",
+      "entry_point": "packages/notion/cli.py",
+      "class": "R",
+      "class_raw": "R or W by --intent",
+      "classes": [
+        "R",
+        "W"
+      ],
+      "tags": [
+        "P",
+        "J",
+        "H"
+      ],
+      "providers": [],
+      "each": false,
+      "in_listing": true
+    },
+    {
+      "id": "DS-1",
+      "family": "Shared helper and help",
+      "command": "bin/device-state status",
+      "command_raw": "bin/device-state status",
+      "words": [
+        "status"
+      ],
+      "launcher": "bin/device-state",
+      "entry_point": null,
+      "class": "N",
+      "class_raw": "N",
+      "classes": [
+        "N"
+      ],
+      "tags": [],
+      "providers": [],
+      "each": false,
+      "in_listing": true
+    },
+    {
+      "id": "DS-2",
+      "family": "Shared helper and help",
+      "command": "bin/device-state migrate-slack --from",
+      "command_raw": "bin/device-state migrate-slack --from",
+      "words": [
+        "migrate-slack"
+      ],
+      "launcher": "bin/device-state",
+      "entry_point": null,
+      "class": "L",
+      "class_raw": "L",
+      "classes": [
+        "L"
+      ],
+      "tags": [],
+      "providers": [],
+      "each": false,
+      "in_listing": true
+    },
+    {
+      "id": "DS-3",
+      "family": "Shared helper and help",
+      "command": "bin/device-state archive-legacy",
+      "command_raw": "bin/device-state archive-legacy",
+      "words": [
+        "archive-legacy"
+      ],
+      "launcher": "bin/device-state",
+      "entry_point": null,
+      "class": "L",
+      "class_raw": "L",
+      "classes": [
+        "L"
+      ],
+      "tags": [],
+      "providers": [],
+      "each": false,
+      "in_listing": true
+    },
+    {
+      "id": "HP-1",
+      "family": "Shared helper and help",
+      "command": "--help",
+      "command_raw": "--help on each of the eleven launchers: the seven bin/ launchers above and npm run flight --, hotel --, browser --, hotel-connector --",
+      "words": [],
+      "launcher": null,
+      "entry_point": null,
+      "class": "N",
+      "class_raw": "N",
+      "classes": [
+        "N"
+      ],
+      "tags": [],
+      "providers": [],
+      "each": false,
+      "in_listing": false
+    }
+  ],
+  "exclusions": [
+    {
+      "id": "EX-1",
+      "command": "bin/route-plan auth enroll",
+      "reason": "hidden terminal prompt; the user types a secret that must not pass through an agent. The skill keeps directing the user to it",
+      "expect": "REJ-U"
+    },
+    {
+      "id": "EX-2",
+      "command": "npm run flight -- browser start|status|inspect|login|open",
+      "reason": "development prototype (`references/united-browser.md`)",
+      "expect": "REJ-U"
+    },
+    {
+      "id": "EX-3",
+      "command": "bin/slack serve",
+      "reason": "long-lived bridge for registering a harness, not an operation",
+      "expect": "REJ-U"
+    },
+    {
+      "id": "EX-4",
+      "command": "bin/gws, bin/google-auth, bin/slack-setup, bin/google profile adopt",
+      "reason": "legacy or retired aliases of listed entries",
+      "expect": "REJ-U"
+    }
+  ]
+}
