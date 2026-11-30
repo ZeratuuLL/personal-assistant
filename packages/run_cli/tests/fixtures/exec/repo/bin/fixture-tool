@@ -6,9 +6,10 @@ the whole standard input, the working directory, the process id and the session 
 
   record|call|--help ...                       print {"probe":true}
   emit [--stdout T] [--stderr T] [--exit N]    write the texts as given, exit N
-  slow --seconds N [--ignore-interrupt] [--ignore-terminate]
+  slow --seconds N [--ignore-interrupt] [--ignore-terminate] [--stubborn-child]
         print a PA_READY line, sleep, then print {"probe":true}. An interrupt creates
-        $PA_FIXTURE_OUT/interrupted and exits 130 unless ignored.
+        $PA_FIXTURE_OUT/interrupted and exits 130 unless ignored. --stubborn-child first
+        starts `sleep N` in the same process group, ignoring interrupt and terminate.
 """
 import json
 import os
@@ -30,6 +31,16 @@ def interrupted(_signal, _frame):
     sys.exit(130)
 
 
+if "--stubborn-child" in args:
+    # A member of this process group that ignores interrupt and terminate (the ignored
+    # dispositions are inherited) and outlives this launcher. Its ids go to stubborn.json.
+    import subprocess
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    stubborn = subprocess.Popen(["/bin/sleep", value("--seconds")], stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    (out / "stubborn.json").write_text(json.dumps({"pid": stubborn.pid, "pgid": os.getpgid(stubborn.pid)}))
 if args[:1] == ["slow"]:
     signal.signal(signal.SIGINT, signal.SIG_IGN if "--ignore-interrupt" in args else interrupted)
     if "--ignore-terminate" in args:

@@ -10,6 +10,6 @@
      "positionals": [{"name": "VALUE"}],
      "options": [{"name": "--name", "kind": "value"}]},
     {"id": "FN-2", "words": ["emit"], "class": "R", "tags": ["D"], "options": [{"name": "--stdout", "kind": "value"}, {"name": "--stderr", "kind": "value"}, {"name": "--exit", "kind": "value", "numeric": "integer"}]},
-    {"id": "FN-3", "words": ["slow"], "class": "R", "tags": ["J"], "options": [{"name": "--seconds", "kind": "value", "required": true, "numeric": "number"}, {"name": "--ignore-interrupt", "kind": "flag"}, {"name": "--ignore-terminate", "kind": "flag"}]}
+    {"id": "FN-3", "words": ["slow"], "class": "R", "tags": ["J"], "options": [{"name": "--seconds", "kind": "value", "required": true, "numeric": "number"}, {"name": "--ignore-interrupt", "kind": "flag"}, {"name": "--ignore-terminate", "kind": "flag"}, {"name": "--stubborn-child", "kind": "flag"}]}
   ]
 }
