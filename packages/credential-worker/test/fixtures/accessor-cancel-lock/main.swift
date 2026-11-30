@@ -98,6 +98,11 @@ func signedPair(name: String, entry: String) -> (AccessorBundle, WorkerBundle)? 
     for (app, identifier) in [(accessorApp, CodeSigning.accessorIdentifier), (workerApp, CodeSigning.workerIdentifier)] {
         guard run("/usr/bin/codesign", ["--force", "--sign", "-", "--identifier", identifier, app]) == 0 else { return nil }
     }
+    // The first exec of a freshly signed binary waits on the system's code
+    // assessment (measured 0.27 s idle, 0.6-0.7 s under CPU load, versus 0.02 s
+    // afterwards). Pay it here, outside the recovery's pre-prompt deadline, so
+    // that deadline measures only the run under test. Nothing in the bundle changes.
+    guard run(workerApp + "/Contents/MacOS/node", ["-c", "exit 0"]) == 0 else { return nil }
     return (AccessorBundle(bundleURL: URL(fileURLWithPath: accessorApp)), WorkerBundle(bundleURL: URL(fileURLWithPath: workerApp)))
 }
 
@@ -107,7 +112,7 @@ func pid(at path: String) -> Int32? {
         .flatMap { Int32($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
 }
 
-func waitForPath(_ path: String, seconds: TimeInterval = 5) -> Bool {
+func waitForPath(_ path: String, seconds: TimeInterval = 20) -> Bool {
     let deadline = Date().addingTimeInterval(seconds)
     while Date() < deadline {
         if FileManager.default.fileExists(atPath: path) { return true }
@@ -142,8 +147,12 @@ for variant in variants {
     guard let (accessor, worker) = signedPair(name: "Cancel" + variant.label, entry: entry) else {
         check(false, "\(label): synthetic accessor and worker built and ad-hoc signed"); continue
     }
+    // Fixture limits, not the behaviour under test: a short pre-prompt deadline the
+    // human wait must outlast, and a grace long enough to observe the stubborn
+    // worker inside it even on a loaded machine.
+    let prePromptDeadline: TimeInterval = 2, grace: TimeInterval = 2
     var context = Operations.Context(deviceRoot: layout.deviceRoot, accessorBundle: accessor, workerBundle: worker,
-                                     allowAdHocBundle: true, workerTimeout: 1, workerGrace: 1)
+                                     allowAdHocBundle: true, workerTimeout: prePromptDeadline, workerGrace: grace)
     context.testCredentialOverride = fixtureCredential
     let progressed = DispatchSemaphore(value: 0)
     var progressCalls = 0
@@ -159,14 +168,20 @@ for variant in variants {
         finished.signal()
     }.start()
 
-    check(progressed.wait(timeout: .now() + 5) == .success, "\(label): worker reported the verification prompt")
+    // Bounds for failure only; a passing run continues as soon as each is observed.
+    let prompted = progressed.wait(timeout: .now() + 20) == .success
+    let progressAt = Date()
+    let earlyResult = prompted ? "" : " (recover " + (finished.wait(timeout: .now()) == .success ? "returned \(result?.rawValue ?? "nothing")" : "still running") + ")"
+    check(prompted, "\(label): worker reported the verification prompt" + earlyResult)
     check(waitForPath(marker), "\(label): worker is waiting after the prompt")
     guard let workerPid = pid(at: marker + ".pid") else {
         check(false, "\(label): worker pid recorded")
         _ = WorkerRunner.requestCancel(); _ = finished.wait(timeout: .now() + 10); WorkerRunner.resetCancellation(); continue
     }
-    // Wait past the pre-prompt deadline: the human step is not cut off.
-    Thread.sleep(forTimeInterval: 1.5)
+    // Wait past the pre-prompt deadline: the human step is not cut off. The worker
+    // launched before it reported progress, so its deadline ends by progressAt + deadline.
+    let pastDeadline = progressAt.addingTimeInterval(prePromptDeadline + 0.5).timeIntervalSinceNow
+    if pastDeadline > 0 { Thread.sleep(forTimeInterval: pastDeadline) }
     check(finished.wait(timeout: .now()) == .timedOut, "\(label): recovery still waiting past the pre-prompt deadline")
     check(kill(workerPid, 0) == 0, "\(label): worker alive while waiting")
     check(lockBusy(layout), "\(label): profile lock cannot be acquired while the worker waits")
@@ -179,11 +194,11 @@ for variant in variants {
         check(finished.wait(timeout: .now()) == .timedOut, "\(label): recover has not returned while the worker lives")
         check(lockBusy(layout), "\(label): profile lock still held while the worker lives")
     }
-    check(finished.wait(timeout: .now() + 10) == .success, "\(label): cancelled recovery returns")
+    check(finished.wait(timeout: .now() + 20) == .success, "\(label): cancelled recovery returns")
     check(result == .cancelled, "\(label): recovery reports cancelled")
     check(kill(workerPid, 0) != 0, "\(label): worker is dead when recover returns")
     if variant.label == "stubborn" {
-        check((returnedAt?.timeIntervalSince(cancelledAt) ?? 0) >= 1, "\(label): recover returned only after the grace and SIGKILL")
+        check((returnedAt?.timeIntervalSince(cancelledAt) ?? 0) >= grace, "\(label): recover returned only after the grace and SIGKILL")
     }
     check(!lockBusy(layout), "\(label): profile lock can be acquired after recover returns")
     check(progressCalls == 1, "\(label): prompt forwarded exactly once")
