@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="color-scheme" content="light dark">
+  <meta name="referrer" content="no-referrer">
+  <title>Agent</title>
+  <link rel="stylesheet" href="ui/app.css">
+  <script src="ui/commonmark.min.js" defer></script>
+  <script src="ui/app.js" defer></script>
+</head>
+<body>
+  <div class="app" id="app" data-route="home">
+    <aside class="sidebar" aria-label="Chats">
+      <header class="sidebar-head">
+        <h1 class="brand">Chats</h1>
+        <button type="button" class="button primary" id="new-chat" data-testid="new-chat">New chat</button>
+      </header>
+      <ul class="session-list" id="session-list" data-testid="session-list" aria-label="Saved chats"></ul>
+      <p class="session-empty" id="session-empty" hidden>No chats yet. Start one with New chat.</p>
+    </aside>
+
+    <main class="main" id="main">
+      <header class="main-head">
+        <a class="back" id="back" href="#/">
+          <span aria-hidden="true">‹</span>
+          <span>Chats</span>
+        </a>
+        <div class="main-title">
+          <h2 id="main-title">New chat</h2>
+          <p class="main-sub" id="main-sub"></p>
+        </div>
+      </header>
+
+      <section class="panel setup" id="setup" aria-label="New chat settings" hidden>
+        <div class="field">
+          <label class="label" for="runtime-select">Backend</label>
+          <select id="runtime-select" data-testid="runtime-select"></select>
+        </div>
+        <div class="field grow">
+          <label class="label" for="model-input" id="model-input-label">Model</label>
+          <div class="picker">
+            <input id="model-input" data-testid="model-input" data-value="" type="text" role="combobox"
+                   aria-autocomplete="list" aria-haspopup="listbox" aria-expanded="false" aria-controls="model-list"
+                   placeholder="Search models"
+                   autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+            <button type="button" class="picker-browse" id="model-browse" data-testid="model-browse" tabindex="-1"
+                    aria-label="Browse all models" aria-expanded="false" aria-controls="model-list">
+              <span aria-hidden="true">▾</span>
+            </button>
+            <ul class="picker-list" id="model-list" role="listbox" aria-labelledby="model-input-label" hidden></ul>
+          </div>
+        </div>
+        <div class="field">
+          <label class="label" for="effort-select">Effort</label>
+          <select id="effort-select" data-testid="effort-select"></select>
+        </div>
+        <div class="notes wide" id="setup-notes"></div>
+        <p class="hint wide">The backend is fixed once the chat starts. Model and effort can be changed between messages.</p>
+      </section>
+
+      <section class="panel settings" id="settings" aria-label="Chat settings" data-save-state="idle" hidden>
+        <div class="field">
+          <span class="label" id="settings-backend-label">Backend</span>
+          <span class="backend-value" id="settings-backend" aria-labelledby="settings-backend-label"></span>
+        </div>
+        <div class="field grow">
+          <label class="label" for="settings-model" id="settings-model-label">Model</label>
+          <div class="picker">
+            <input id="settings-model" data-testid="settings-model" data-value="" type="text" role="combobox"
+                   aria-autocomplete="list" aria-haspopup="listbox" aria-expanded="false" aria-controls="settings-model-list"
+                   placeholder="Search models"
+                   autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+            <button type="button" class="picker-browse" id="settings-model-browse" data-testid="settings-model-browse" tabindex="-1"
+                    aria-label="Browse all models" aria-expanded="false" aria-controls="settings-model-list">
+              <span aria-hidden="true">▾</span>
+            </button>
+            <ul class="picker-list" id="settings-model-list" role="listbox" aria-labelledby="settings-model-label" hidden></ul>
+          </div>
+        </div>
+        <div class="field">
+          <label class="label" for="settings-effort">Effort</label>
+          <select id="settings-effort" data-testid="settings-effort"></select>
+        </div>
+        <div class="notes wide" id="settings-notes"></div>
+        <p class="hint wide" id="settings-hint" data-testid="settings-status" data-state="idle" role="status" aria-live="polite"></p>
+      </section>
+
+      <div class="banner" id="banner" role="alert" hidden>
+        <span class="banner-text" id="banner-text"></span>
+        <button type="button" class="icon-button" id="banner-close" aria-label="Close message">×</button>
+      </div>
+
+      <div class="thread" id="thread" aria-live="polite"></div>
+
+      <form class="composer" id="composer-form" autocomplete="off">
+        <label class="sr-only" for="composer">Message</label>
+        <textarea id="composer" data-testid="composer" rows="1" placeholder="Message"></textarea>
+        <button type="submit" class="button primary send" id="send" data-testid="send">Send</button>
+      </form>
+    </main>
+  </div>
+</body>
+</html>

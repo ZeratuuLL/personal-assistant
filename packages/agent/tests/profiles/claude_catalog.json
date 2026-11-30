@@ -1,0 +1,37 @@
+{
+  "note": "Synthetic. What the stand-in claude answers to the `initialize` control request it is sent when started to list its models: made-up models and account details in the shape of Claude Code's own control answer (Claude Code 2.1.325). The models are exactly those test_claude_code_local.py selects, each with its own efforts, plus the `default` alias, which must never be listed, a model that takes no effort and one that says nothing about effort. The account details stand for what must never be passed on.",
+  "lines": [
+    {"type": "system", "subtype": "hook_started", "hook_name": "SessionStart:startup", "session_id": "<session>"}
+  ],
+  "response": {
+    "commands": [],
+    "output_style": "default",
+    "models": [
+      {
+        "value": "default", "displayName": "Default (recommended)", "description": "Synthetic alias.",
+        "supportsEffort": true, "supportedEffortLevels": ["low", "medium", "high"]
+      },
+      {
+        "value": "model-low", "displayName": "Model Low", "description": "Synthetic model.",
+        "resolvedModel": "model-low-20990101", "supportsEffort": true, "supportedEffortLevels": ["low", "medium"]
+      },
+      {
+        "value": "model-high", "displayName": "Model High", "description": "Synthetic model.",
+        "resolvedModel": "model-high-20990101", "supportsEffort": true, "supportedEffortLevels": ["medium", "high"]
+      },
+      {
+        "value": "model-x", "displayName": "Model X", "description": "Synthetic model.",
+        "resolvedModel": "model-x-20990101", "supportsEffort": true,
+        "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"]
+      },
+      {
+        "value": "model-plain", "displayName": "Model Plain", "description": "Synthetic model.",
+        "resolvedModel": "model-plain-20990101", "supportsEffort": false
+      },
+      {
+        "value": "model-untold", "displayName": "Model Untold", "description": "Synthetic model."
+      }
+    ],
+    "account": {"email": "synthetic-account@example.test", "organization": "Synthetic Org", "subscriptionType": "synthetic"}
+  }
+}

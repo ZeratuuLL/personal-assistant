@@ -9,12 +9,20 @@ executable name.
 Run as a script, this module serves the neutral ``StubRuntime`` descriptions
 instead of the real ones: ``python kit.py serve --port P``. ``Server(neutral=False)``
 starts the ordinary command, for suites that test a real description against a
-stub executable.
+stub executable. ``Server(wide=True)`` serves ``WIDE`` instead, the same three
+names with a longer effort list for ``stub-two``, so a check can tell one
+runtime's efforts from another's. ``Server(args=[...])`` adds ``serve`` options
+and ``Server(port=P)`` keeps one port across restarts.
+
+``legacy_conversation`` writes a conversation exactly as the server saved it
+before the web interface existed, with the stub session it resumes, and
+``terminal_chat`` runs the terminal client with typed lines on its input.
 
 ``asked``, ``replied`` and ``saved_turn`` spell out what a read and a turn log must
 hold for a turn's outcome, with the approved reasons written out in ``REASONS``
 rather than taken from the server.
 """
+import http.client
 import json
 import os
 import shutil
@@ -33,7 +41,7 @@ REPO = Path(__file__).resolve().parents[3]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
-from packages.agent.runtimes.base import Final, Native, Text  # noqa: E402
+from packages.agent.runtimes.base import CatalogModel, Final, Native, Text  # noqa: E402
 
 WORK_ROOT = REPO / ".dev" / "agent-tests"
 STUB_SCRIPT = Path(__file__).with_name("stub_runtime.py")
@@ -101,8 +109,130 @@ class StubRuntime:
         return "runtime_failed"
 
 
-NEUTRAL = (StubRuntime("stub-one", "stub-one"), StubRuntime("stub-two", "stub-two"),
-           StubRuntime("stub-missing", "stub-never-installed"))
+def model(id_: str, label: str | None = None, resolved_id: str | None = None, efforts=("low", "high"),
+          default_effort: str | None = "low") -> dict:
+    """One catalog entry in the server's wording; ``efforts=None`` is a model whose efforts are unknown."""
+    return {"id": id_, "label": label or id_, "resolved_id": resolved_id or id_,
+            "efforts": None if efforts is None else list(efforts), "default_effort": default_effort}
+
+
+# Every model name the suites written before catalogs create a conversation with. The neutral stand-ins
+# declare exactly these, each with the runtime's own efforts, so those suites still choose a listed model.
+KIT_MODEL_IDS = ("model-x", "model-y", "model-z", "m", "m2", "model-new", "model-old", "model-a", "model-a2",
+                 "model-b", "model-b2", "model-c", "model-d", "model-m", "model-n", "model-o", "model-w",
+                 "old-model", "new-model", "legacy-model", "upgraded-model", "term-model", "web-model",
+                 *(f"model-{runtime}-{effort}" for runtime in ("stub-one", "stub-two") for effort in ("low", "high")))
+
+# A small catalog with a different effort list per model, a label, an ID and a resolved ID that share
+# no words, and one model whose efforts the runtime does not tell.
+SYNTHETIC = (
+    model("nova-large", "Nova Large", "nvl-20260115", ("low", "medium", "high", "max"), "medium"),
+    model("nova-small", "Nova Small", "nvs-20260115", ("low", "high"), "low"),
+    model("quill", "Quill Fast", "qf-3-turbo", ("high",), "high"),
+    model("ember", "Ember Preview", "ember-0", None, None),
+)
+
+
+class FixedStubRuntime(StubRuntime):
+    """A stand-in that declares its catalog outright: nothing is probed, installed or not."""
+
+    def __init__(self, name: str, executable: str, models=None, efforts=None):
+        super().__init__(name, executable)
+        if efforts:
+            self.efforts = tuple(efforts)
+        self.models = [dict(entry) for entry in models] if models is not None else [
+            model(id_, efforts=self.efforts, default_effort=self.efforts[0]) for id_ in KIT_MODEL_IDS]
+        self.catalog = _declared(self.models)  # the name the server's catalog driver looks for
+
+
+def _declared(entries) -> tuple[CatalogModel, ...]:
+    """Server-worded entries as the runtime protocol's catalog models."""
+    return tuple(CatalogModel(entry["id"], entry["label"], entry["resolved_id"],
+                              None if entry["efforts"] is None else tuple(entry["efforts"]), entry["default_effort"])
+                 for entry in entries)
+
+
+class _StubProbe:
+    """One exchange with ``stub_runtime.py --catalog`` for the server's catalog driver (``CatalogProbe``)."""
+
+    def __init__(self):
+        self.found, self.complete = [], False
+
+    def argv(self) -> list[str]:
+        return ProbedStubRuntime.catalog_argv()
+
+    def open(self) -> list[str]:
+        return [ProbedStubRuntime.catalog_request(None)]
+
+    def read(self, line: str) -> list[str]:
+        page, more = ProbedStubRuntime.catalog_page(line)  # a line that is no page raises: the catalog failed
+        self.found += page
+        self.complete = more is None
+        return [] if self.complete else [ProbedStubRuntime.catalog_request(more)]
+
+    def result(self):
+        return _declared(self.found) if self.complete else None  # never a catalog missing its later pages
+
+    def failure(self, exit_code, stderr: str) -> str:
+        return "runtime_not_logged_in" if "not logged in" in stderr else "catalog_failed"
+
+
+class ProbedStubRuntime(StubRuntime):
+    """A stand-in whose catalog the server's own catalog driver reads from ``stub_runtime.py --catalog``.
+
+    The stub's wire format is spelled out here once (``catalog_argv``, ``catalog_request``,
+    ``catalog_page``); ``catalog_probe`` hands the driver a probe built on these three.
+    """
+    efforts = ("low", "medium", "high", "max")
+
+    def catalog_probe(self) -> _StubProbe:
+        return _StubProbe()
+
+    @staticmethod
+    def catalog_argv() -> list[str]:
+        return ["--catalog"]
+
+    @staticmethod
+    def catalog_request(cursor: str | None) -> str:
+        return json.dumps({"catalog": cursor})
+
+    @staticmethod
+    def catalog_page(line: str) -> tuple[list[dict], str | None]:
+        """One answer line as ``(entries in the server's wording, next cursor)``; ``ValueError`` when it is not one."""
+        data = json.loads(line)
+        if not isinstance(data, dict) or not isinstance(data.get("models"), list):
+            raise ValueError("not a catalog page")
+        return [model(entry["name"], entry.get("title"), entry.get("resolves_to"), entry.get("efforts"),
+                      entry.get("default")) for entry in data["models"]], data.get("next")
+
+
+NEUTRAL = (FixedStubRuntime("stub-one", "stub-one"), FixedStubRuntime("stub-two", "stub-two"),
+           FixedStubRuntime("stub-missing", "stub-never-installed"))
+# The neutral names again, ``stub-two`` and its models taking efforts that ``stub-one`` does not.
+WIDE = (NEUTRAL[0], FixedStubRuntime("stub-two", "stub-two", efforts=("low", "medium", "high", "max")), NEUTRAL[2])
+# For catalog checks: a declared catalog with a per-model effort matrix, two runtimes probed through the
+# stub executable, one probed runtime that is not installed, and one that offers no catalog at all.
+# The seeded app's catalog: SYNTHETIC, then an exact ID ("nova") listed after two IDs it is the start of,
+# and ten look-alikes, so a typed query can match more models than a picker shows at once.
+SEED_MODELS = (*SYNTHETIC, model("nova", "Nova Base", "nvb-1", ("low", "medium"), "low"),
+               *(model(f"atlas-{n}", f"Atlas {n}", f"at-{n}00", ("low", "high"), "low") for n in range(1, 11)))
+# ``stub-one`` declares it; ``stub-two`` is read from the stub by the server's catalog driver, so its
+# fixture can be changed under a running page; ``stub-missing`` is probed and not installed.
+SEED = (FixedStubRuntime("stub-one", "stub-one", SEED_MODELS, ("low", "medium", "high", "max")),
+        ProbedStubRuntime("stub-two", "stub-two"), ProbedStubRuntime("stub-missing", "stub-never-installed"))
+CATALOG = (FixedStubRuntime("stub-one", "stub-one", SYNTHETIC, ("low", "medium", "high", "max")),
+           ProbedStubRuntime("stub-probe", "stub-probe"), ProbedStubRuntime("stub-probe-two", "stub-probe-two"),
+           ProbedStubRuntime("stub-missing", "stub-never-installed"), StubRuntime("stub-bare", "stub-bare"))
+SETS = {"neutral": NEUTRAL, "wide": WIDE, "catalog": CATALOG, "seed": SEED}
+SET_SETTING = "PA_AGENT_KIT_SET"
+# JSON object of attributes to set on the server's catalog module before it serves, such as a shorter deadline.
+CATALOG_TUNING_SETTING = "PA_AGENT_KIT_CATALOG_TUNING"
+
+
+def stub_model(entry: dict) -> dict:
+    """A catalog entry in ``stub_runtime.py``'s own wording, for a fixture page."""
+    return {"name": entry["id"], "title": entry["label"], "resolves_to": entry["resolved_id"],
+            "efforts": entry["efforts"], "default": entry["default_effort"]}
 
 
 def wait_until(predicate, what: str, timeout: float = WAIT_SECONDS):
@@ -130,8 +260,8 @@ def free_port() -> int:
 
 
 class Workspace:
-    def __init__(self):
-        self.root = WORK_ROOT / uuid.uuid4().hex
+    def __init__(self, root: Path | None = None):
+        self.root = Path(root) if root else WORK_ROOT / uuid.uuid4().hex
         self.home, self.stub_dir, self.bin = self.root / "home", self.root / "stub", self.root / "bin"
         for folder in (self.stub_dir, self.bin):
             folder.mkdir(parents=True)
@@ -151,11 +281,45 @@ class Workspace:
         path = self.home / "conversations" / conversation_id / "turns.jsonl"
         return [json.loads(line) for line in path.read_text().splitlines()]
 
+    def meta(self, conversation_id: str) -> dict:
+        return json.loads((self.home / "conversations" / conversation_id / "meta.json").read_text())
+
+    def saved(self, conversation_id: str) -> tuple[bytes, bytes]:
+        """The exact bytes of a conversation's two files: metadata, then turn log."""
+        folder = self.home / "conversations" / conversation_id
+        return (folder / "meta.json").read_bytes(), (folder / "turns.jsonl").read_bytes()
+
+    def session(self, native_session: str) -> dict:
+        """The stub's own context for one of its sessions."""
+        return json.loads((self.stub_dir / "sessions" / f"{native_session}.json").read_text())
+
     def turn_log(self, conversation_id: str, number: int) -> list[dict]:
         """One turn's saved records in order, without ``seq`` and ``turn``; a launch only as its type."""
         return [{"type": "launch"} if record["type"] == "launch" else
                 {key: value for key, value in record.items() if key not in ("seq", "turn")}
                 for record in self.records(conversation_id) if record["turn"] == number]
+
+    def catalog(self, name: str, *pages, **options) -> None:
+        """Set what ``<name> --catalog`` answers from now on: pages of server-worded entries, plus stub options."""
+        fixture = {"pages": [[stub_model(entry) for entry in page] for page in pages], **options}
+        (self.stub_dir / f"catalog-{name}.json").write_text(json.dumps(fixture))
+
+    def _lines(self, file: str, name: str) -> list[dict]:
+        path = self.stub_dir / file
+        lines = [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+        return [line for line in lines if line["name"] == name]
+
+    def catalog_starts(self, name: str) -> list[dict]:
+        """One record per time the stub was started to list models for ``name``."""
+        return self._lines("catalog-invocations.jsonl", name)
+
+    def catalog_requests(self, name: str) -> list[dict]:
+        return self._lines("catalog-requests.jsonl", name)
+
+    def hang_pids(self, name: str) -> list[int]:
+        """The hung catalog stub and its child, once it hangs."""
+        path = self.stub_dir / f"catalog-hang-{name}.pids"
+        return [int(pid) for pid in wait_until(lambda: path.exists() and path.read_text(), f"{name} to hang").split()]
 
     def hold_pid(self, name: str) -> int:
         path = self.stub_dir / f"hold-{name}.pid"
@@ -170,9 +334,15 @@ class Workspace:
 
 class Server:
     def __init__(self, workspace: Workspace, neutral: bool = True, env: dict | None = None,
-                 home: Path | None = None):
-        self.workspace, self.neutral, self.extra_env = workspace, neutral, env or {}
+                 home: Path | None = None, args: list[str] | None = None, wide: bool = False,
+                 port: int | None = None, runtimes: str | None = None, tuning: dict | None = None):
+        self.workspace, self.neutral, self.extra_env = workspace, neutral, dict(env or {})
+        self.extra_env[SET_SETTING] = runtimes or ("wide" if wide else "neutral")
+        if tuning:
+            self.extra_env[CATALOG_TUNING_SETTING] = json.dumps(tuning)
         self.home = home or workspace.home
+        self.args = list(args or [])
+        self.fixed_port = port
         self.proc = None
         self.port = None
         self.client = httpx.Client(trust_env=False, timeout=WAIT_SECONDS)
@@ -183,13 +353,13 @@ class Server:
 
     def launch(self) -> subprocess.Popen:
         """Start the server process without waiting for it to listen."""
-        self.port = free_port()
+        self.port = self.fixed_port or free_port()
         env = {**os.environ, **self.extra_env, "PA_AGENT_HOME": str(self.home),
                "STUB_DIR": str(self.workspace.stub_dir),
                "PATH": f"{self.workspace.bin}{os.pathsep}{os.environ['PATH']}"}
         entry = [str(Path(__file__).resolve())] if self.neutral else ["-m", "packages.agent.cli"]
         with open(self.workspace.log, "ab") as log:
-            self.proc = subprocess.Popen([sys.executable, *entry, "serve", "--port", str(self.port)],
+            self.proc = subprocess.Popen([sys.executable, *entry, "serve", "--port", str(self.port), *self.args],
                                          cwd=REPO, env=env, stdout=log, stderr=log)
         return self.proc
 
@@ -221,6 +391,42 @@ class Server:
     def post(self, path: str, body=None, **kwargs) -> httpx.Response:
         return self.client.post(self.url + path, json={} if body is None else body, **kwargs)
 
+    def raw(self, method: str, target: str, headers: dict | None = None, body: bytes | None = None,
+            host: str | None = None) -> "RawResponse":
+        """One request sent as written: ``target`` is not normalised and ``host`` is the Host header."""
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=WAIT_SECONDS)
+        try:
+            connection.putrequest(method, target, skip_host=True, skip_accept_encoding=True)
+            connection.putheader("Host", f"127.0.0.1:{self.port}" if host is None else host)
+            for name, value in (headers or {}).items():
+                connection.putheader(name, value)
+            if body is not None:
+                connection.putheader("Content-Length", str(len(body)))
+            connection.endheaders(body)
+            response = connection.getresponse()
+            return RawResponse(response.status, {name.lower(): value for name, value in response.getheaders()},
+                               response.read())
+        finally:
+            connection.close()
+
+    def settings(self, conversation_id: str, model: str, effort: str, **extra) -> httpx.Response:
+        return self.post(f"/v1/conversations/{conversation_id}/settings",
+                         {"model": model, "effort": effort, **extra})
+
+    def models(self, runtime: str, refresh: bool = False, timeout: float = 4 * WAIT_SECONDS) -> httpx.Response:
+        """A runtime's model catalog as served; ``refresh`` asks the server to read it again."""
+        path = f"{self.url}/v1/runtimes/{runtime}/models"
+        return self.client.post(path + "/refresh", json={}, timeout=timeout) if refresh else \
+            self.client.get(path, timeout=timeout)
+
+    def dismiss(self, conversation_id: str, turn: int) -> httpx.Response:
+        return self.post(f"/v1/conversations/{conversation_id}/dismiss", {"turn": turn})
+
+    def listed(self) -> list[dict]:
+        response = self.get("/v1/conversations")
+        assert response.status_code == 200, response.text
+        return response.json()["conversations"]
+
     def create(self, runtime: str = "stub-one", model: str = "model-x", effort: str = "low") -> str:
         response = self.post("/v1/conversations", {"runtime": runtime, "model": model, "effort": effort})
         assert response.status_code == 201, response.text
@@ -241,6 +447,18 @@ class Server:
         return self.stream(conversation_id, text).finish()
 
 
+class RawResponse:
+    def __init__(self, status: int, headers: dict, body: bytes):
+        self.status, self.headers, self.body = status, headers, body
+
+    def code(self) -> str | None:
+        """The error code of a refusal, or None when the body is not one."""
+        try:
+            return json.loads(self.body)["error"]["code"]
+        except (ValueError, KeyError, TypeError):
+            return None
+
+
 class Stream(threading.Thread):
     """One turn request; collects ``(event, data)`` pairs as they arrive."""
 
@@ -248,6 +466,7 @@ class Stream(threading.Thread):
         super().__init__(daemon=True)
         self.request = (f"{url}/v1/conversations/{conversation_id}/turns", {"text": text})
         self.status = None
+        self.headers = None
         self.rejection = None
         self.events: list[tuple[str, dict]] = []
         self.broken = None
@@ -257,6 +476,7 @@ class Stream(threading.Thread):
         try:
             with httpx.Client(trust_env=False, timeout=None) as client, \
                     client.stream("POST", url, json=body) as response:
+                self.headers = {name.lower(): value for name, value in response.headers.items()}
                 self.status = response.status_code
                 if self.status != 200:
                     self.rejection = json.loads(response.read())
@@ -286,7 +506,77 @@ class Stream(threading.Thread):
         return self
 
 
+def legacy_conversation(workspace: Workspace, runtime: str, model: str, effort: str, turns: list[dict],
+                        created_at: str = "2026-10-05T14:30:07.482913+00:00") -> dict:
+    """Write a conversation as the server saved it before the web interface existed; return its metadata.
+
+    Nothing here goes through the server, which must not be running on this storage: the files are the
+    pre-upgrade format itself. ``meta.json`` holds ``id``, ``runtime``, ``model``, ``effort``,
+    ``created_at`` and ``native`` and nothing else, and every ``launch`` record carries the one model and
+    effort the conversation was created with, as each launch did then.
+
+    Each turn is ``{"text", "status"}`` with ``reply`` for a completed turn, ``error_code`` for a failed
+    one and ``remember`` for words the stub session keeps. Unless ``launched`` is false, a turn started
+    the stub, so the matching session file under the stub folder counts it: a later ``recall`` or
+    ``count`` in this conversation answers from that pre-upgrade context.
+    """
+    conversation_id, session = uuid.uuid4().hex, uuid.uuid4().hex
+    executable = str(workspace.bin / runtime)
+    records, memory, launches = [], [], 0
+
+    def add(turn: int, type_: str, **fields) -> None:
+        records.append({"seq": len(records) + 1, "turn": turn, "type": type_, **fields})
+
+    for number, turn in enumerate(turns, 1):
+        add(number, "user", text=turn["text"], next_actor="agent")
+        if turn.get("launched", True):
+            resume = ["--resume", session] if launches else []
+            add(number, "launch", argv=[executable, "--model", model, "--effort", effort, *resume],
+                model=model, effort=effort,
+                child={"pid": 40000 + number, "pgid": 40000 + number, "start_sec": 1759674607 + 60 * number,
+                       "start_usec": 250000 + number})
+            launches += 1
+            memory.extend(turn.get("remember", []))
+        end = _outcome(turn["status"], turn.get("error_code"))
+        if turn["status"] == "completed":
+            end["reply"] = turn["reply"]
+        add(number, "end", **end, next_actor="user" if turn["status"] == "completed" else "agent")
+
+    meta = {"id": conversation_id, "runtime": runtime, "model": model, "effort": effort,
+            "created_at": created_at, "native": {"session": session} if launches else {}}
+    folder = workspace.home / "conversations" / conversation_id
+    folder.mkdir(parents=True, mode=0o700)
+    for path in (workspace.home, folder.parent, folder):
+        path.chmod(0o700)
+    log = "".join(json.dumps(record, ensure_ascii=False) + "\n" for record in records)
+    for name, text in (("meta.json", json.dumps(meta)), ("turns.jsonl", log)):
+        (folder / name).write_text(text, encoding="utf-8")
+        (folder / name).chmod(0o600)
+    if launches:
+        sessions = workspace.stub_dir / "sessions"
+        sessions.mkdir(exist_ok=True)
+        (sessions / f"{session}.json").write_text(json.dumps({"turns": launches, "memory": memory}))
+    return meta
+
+
+def terminal_chat(server: Server, *args: str, lines: tuple[str, ...] = ()) -> subprocess.CompletedProcess:
+    """Run the terminal client against ``server`` with ``lines`` typed, then end of input."""
+    home = server.workspace.root / "chat-home"
+    home.mkdir(exist_ok=True)
+    return subprocess.run([sys.executable, "-m", "packages.agent.cli", "chat", "--port", str(server.port), *args],
+                          cwd=REPO, env={**os.environ, "HOME": str(home)},
+                          input="".join(f"{line}\n" for line in lines),
+                          capture_output=True, text=True, timeout=4 * WAIT_SECONDS)
+
+
 if __name__ == "__main__":
     from packages.agent import cli, runtimes
-    runtimes.use(*NEUTRAL)
+    runtimes.use(*SETS[os.environ.get(SET_SETTING, "neutral")])
+    tuning = json.loads(os.environ.get(CATALOG_TUNING_SETTING, "{}"))
+    if tuning:  # only a test shortens the catalog driver's deadline or cache times, and only by name
+        from packages.agent import model_catalog
+        for attribute, value in tuning.items():
+            if not hasattr(model_catalog, attribute):
+                raise SystemExit(f"model_catalog has no setting named {attribute}")
+            setattr(model_catalog, attribute, value)
     sys.exit(cli.main(sys.argv[1:]))
