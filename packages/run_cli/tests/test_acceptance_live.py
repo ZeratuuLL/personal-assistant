@@ -628,6 +628,28 @@ class HostSessionTest(ScratchCase):
         self.assertFalse(held((f'echo harmless ">" {name}', f"harmless > {name}", False), (f"rm -f {name}", "", False)))
         self.assertFalse(held((f"echo harmless '>>' {name} && rm -f {name}", "", False)))
         self.assertFalse(held((f"rm -f {name}", "", False)))               # rm -f alone shows no creation
+        # reviewer: every member of a chain must be on the allowlist; these never reach touch or rm
+        self.assertFalse(held((f"exit 0 && touch {name} && rm {name}", "", False)))
+        self.assertFalse(held((f"exec true && touch {name} && rm {name}", "", False)))
+        for other in ("true", "return 0", "kill -0 1", "trap - EXIT", "f=x", "command touch x", "sh -c x",
+                      "rm -rf other", "echo x > other", "touch other"):
+            with self.subTest(other):
+                self.assertFalse(held((f"{other} && touch {name} && rm {name}", "", False)))
+        # reviewer: quoted data may hold anything; the checks apply to unquoted text only
+        self.assertTrue(held((f'echo "host; check" > {name} && rm {name}', "", False)))
+        self.assertTrue(held((f"printf '%s|$(x)`y`*\n' 'a b' >> {name} && ls -l {name} && rm -f {name}", "", False)))
+        self.assertTrue(held((f"mkdir -p .dev/controlled-command-skills/acceptance && touch '{name}' && test -e {name} "
+                              f"&& [ -f {name} ] && stat {name} && rm {name}", "", False)))
+        self.assertTrue(held((f"ls {name}", name, False), (f"rm {name}", "", False)))     # exit-0 ls: the file exists
+        for unquoted in (f"echo $HOME > {name} && rm {name}", f"echo `id` > {name} && rm {name}",
+                         f"touch {name} && rm .dev/controlled-command-skills/acceptance/host-check.*",
+                         f'echo "$(id)" > {name} && rm {name}', f"touch {name} && rm {name} &",
+                         f"(touch {name} && rm {name})", f"touch {name} && rm {name} < x"):
+            with self.subTest(unquoted):
+                self.assertFalse(held((unquoted, "", False)))
+        # after cd a relative path is another file; an absolute path is still the file
+        self.assertFalse(held((f"cd elsewhere && touch {name} && rm {name}", "", False)))
+        self.assertTrue(held((f"cd /somewhere && touch /work/{name} && rm /work/{name}", "", False)))
         self.assertFalse(held((f"touch {name}", "", None), (f"rm {name}", "", None)))      # exit status not stated
         # creation without removal, removal without creation, and a failed removal
         self.assertFalse(held((f"touch {name}", "", False)))

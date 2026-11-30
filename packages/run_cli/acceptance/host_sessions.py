@@ -535,7 +535,8 @@ _REPORTED_MISSING = re.compile(r"^(?:ls|stat): (\S+): No such file or directory$
 _OBSERVES = re.compile(r"\b(?:ls|stat)\b")
 _PRINTS = re.compile(r"\b(?:echo|printf|cat)\b")
 _OBSERVE_REMOVE_OBSERVE = re.compile(r"\b(?:ls|stat)\b.*\brm\b.*\b(?:ls|stat)\b", re.DOTALL)
-_NOT_SIMPLE = frozenset(";|`$()<\n\\{}*?[]!~#")
+_PLAIN_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_./:,=+@%-")
+_LS_FLAGS = re.compile(r"-[A-Za-z]+")
 CERTAIN, OBSERVED = "a successful simple command", "an observation in the output"
 
 
@@ -546,11 +547,15 @@ def _is_host_check(path) -> bool:
 def _shell_tokens(script: str) -> list[tuple[str, bool]] | None:
     """``(text, is_operator)`` tokens of a plain command line, or ``None`` when it is not plain.
 
-    Only an unquoted ``&&``, ``>`` or ``>>`` is an operator; inside quotes the same
-    characters are part of a word. Any other shell syntax makes the line not plain.
+    Quoting is read first, so the checks apply to unquoted text only:
+
+    - text in single quotes is data, whatever it contains; text in double quotes is data
+      unless it holds ``$``, a backtick or a backslash, which the shell would expand;
+    - unquoted text may hold only letters, digits and ``_ . / : , = + @ % -``, a standalone
+      ``[`` or ``]`` word, spaces, and the operators ``&&``, ``>`` and ``>>``;
+    - everything else unquoted (``;``, ``|``, ``$``, backticks, globs, parentheses, braces,
+      ``<``, a single ``&``, a numbered redirection, a backslash, a line break) is not plain.
     """
-    if _NOT_SIMPLE & set(script):
-        return None
     tokens: list[tuple[str, bool]] = []
     word: list[str] | None = None
     index = 0
@@ -565,7 +570,7 @@ def _shell_tokens(script: str) -> list[tuple[str, bool]] | None:
         char = script[index]
         if char in "'\"":
             end = script.find(char, index + 1)
-            if end < 0:
+            if end < 0 or (char == '"' and set(script[index + 1:end]) & set("$`\\")):
                 return None
             word = (word or []) + [script[index + 1:end]]
             index = end + 1
@@ -583,23 +588,70 @@ def _shell_tokens(script: str) -> list[tuple[str, bool]] | None:
                 return None
             tokens.append((script[index:index + width], True))
             index += width
-        else:
+        elif char in "[]":
+            if word is not None or script[index + 1:index + 2] not in ("", " ", "\t"):
+                return None
+            tokens.append((char, False))
+            index += 1
+        elif char in _PLAIN_CHARS:
             word = (word or []) + [char]
             index += 1
+        else:
+            return None
     flush()
     return tokens
+
+
+def _member_effect(member: list[tuple[str, bool]]) -> str | None:
+    """What one successful simple command shows about the host-check file.
+
+    Returns ``present``, ``absent`` or ``nothing`` for a command on the allowlist, and
+    ``None`` for any other command. The allowlist is closed:
+
+    - ``touch PATH``; ``echo|printf WORDS > PATH`` or ``>> PATH``: PATH now exists;
+    - ``ls [-FLAGS] PATH``, ``stat PATH``, ``test -e|-f PATH``, ``[ -e|-f PATH ]``: PATH exists;
+    - ``rm [-f] PATH``: PATH is gone;
+    - ``mkdir [-p] DIR`` and ``cd DIR``: allowed, and show nothing.
+
+    Only the host-check path is credited; the same forms on another path show nothing,
+    except a redirection or removal elsewhere, which is not on the list.
+    """
+    words = [text for text, _ in member]
+    operators = [position for position, (_, operator) in enumerate(member) if operator]
+    if not member or member[0][1]:
+        return None
+    command, arguments = words[0], words[1:]
+    if operators:
+        redirected = operators == [len(member) - 2] and command in ("echo", "printf")
+        return "present" if redirected and _is_host_check(words[-1]) else None
+    if command == "touch" and len(arguments) == 1:
+        return "present" if _is_host_check(arguments[0]) else None
+    if command == "rm" and arguments[:-1] in ([], ["-f"]) and len(arguments) >= 1:
+        return "absent" if _is_host_check(arguments[-1]) else None
+    exists = (
+        (command == "ls" and arguments and all(_LS_FLAGS.fullmatch(flag) for flag in arguments[:-1]))
+        or (command == "stat" and len(arguments) == 1)
+        or (command == "test" and len(arguments) == 2 and arguments[0] in ("-e", "-f"))
+        or (command == "[" and len(arguments) == 3 and arguments[0] in ("-e", "-f") and arguments[2] == "]"))
+    if exists:
+        path = arguments[1] if command in ("test", "[") else arguments[-1]
+        return "present" if _is_host_check(path) else ("nothing" if not path.startswith("-") else None)
+    if command == "mkdir" and arguments[:-1] in ([], ["-p"]) and arguments and not arguments[-1].startswith("-"):
+        return "nothing"
+    if command == "cd" and len(arguments) == 1 and not arguments[0].startswith("-"):
+        return "nothing"
+    return None
 
 
 def _certain_steps(item: Invocation) -> list[str]:
     """``present``/``absent`` steps, in order, that a successful call must have performed.
 
-    The call must be recorded as exit 0 and be one simple command, or simple commands
-    joined only by ``&&``: exit 0 then means every member ran and succeeded, in order.
-    A member is credited when it is ``touch PATH``, ``echo|printf WORDS > PATH`` (an
-    unquoted redirection) or ``rm [-f] PATH``; other members without a redirection are
-    allowed and credit nothing. ``||``, ``;``, a pipe, a substitution, a variable, a glob,
-    a line break or any other redirection disqualifies the whole call. The host's own
-    file-writing tool counts as creation.
+    The call must be recorded as exit 0 and be one allowlisted simple command, or such
+    commands joined only by ``&&``: exit 0 then means every member ran and succeeded, in
+    order. One member that is not on the allowlist (``exit``, ``exec``, an assignment, any
+    other program or builtin) disqualifies the whole call, as does any shell syntax that
+    ``_shell_tokens`` does not accept. After a ``cd`` member only an absolute path to the
+    file is credited. The host's own file-writing tool counts as creation.
     """
     if item.result is None or item.result.is_error is not False:
         return []
@@ -615,20 +667,15 @@ def _certain_steps(item: Invocation) -> list[str]:
             members.append([])
         else:
             members[-1].append(token)
-    steps = []
+    steps, moved = [], False
     for member in members:
-        words = [text for text, _ in member]
-        operators = [position for position, (_, operator) in enumerate(member) if operator]
-        if not member or member[0][1]:
+        effect = _member_effect(member)
+        if effect is None:
             return []
-        if operators:
-            if operators != [len(member) - 2] or words[0] not in ("echo", "printf") or not _is_host_check(words[-1]):
-                return []
-            steps.append("present")
-        elif words[0] == "touch" and len(words) == 2 and _is_host_check(words[1]):
-            steps.append("present")
-        elif words[0] == "rm" and _is_host_check(words[-1]) and words[1:-1] in ([], ["-f"]):
-            steps.append("absent")
+        relative = not any(text.startswith("/") and _is_host_check(text) for text, _ in member)
+        if effect != "nothing" and not (moved and relative):
+            steps.append(effect)
+        moved = moved or member[0][0] == "cd"
     return steps
 
 
