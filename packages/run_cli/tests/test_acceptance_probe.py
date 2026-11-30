@@ -9,6 +9,7 @@ import sys
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from packages.run_cli import describe
 from packages.run_cli.acceptance import decoder_standin, login_docs, probe_copy
@@ -275,6 +276,74 @@ class RunnerHelpersTest(unittest.TestCase):
         self.assertTrue(runner.g1_generated_command({"status": "completed", "exit_code": 0, "output": line})[1])
         self.assertEqual(runner.g1_generated_command({"status": "completed", "exit_code": 1, "output": "x"})[0], None)
         self.assertIn('"checkIn":"2027-01-28"', runner.g1_command("p1", runner.datetime.date(2026, 11, 29)))
+
+    def test_private_job_store_is_refused_inside_a_checkout(self):
+        inside = SCRATCH / "private-home"
+        with mock.patch.dict(os.environ, {runner.PRIVATE_HOME_ENV: ""}):
+            store, reason = runner.private_job_store(REPO_ROOT, "t07-g1")
+            self.assertEqual((store, runner.PRIVATE_HOME_ENV in reason), (None, True))
+        with mock.patch.dict(os.environ, {runner.PRIVATE_HOME_ENV: str(inside)}):
+            store, reason = runner.private_job_store(REPO_ROOT, "t07-g1")
+            self.assertIsNone(store)
+            self.assertNotIn(str(inside), reason)
+            self.assertFalse(inside.exists())
+            # Also when the tree under test is another one: any checkout is refused.
+            self.assertIsNone(runner.private_job_store(SCRATCH / "elsewhere", "t07-g1")[0])
+        self.assertTrue(runner.inside_checkout(REPO_ROOT / "packages" / "not-there"))
+        self.assertFalse(runner.inside_checkout(Path("/nonexistent-root/private")))
+
+    def test_g1_job_store_is_outside_the_checkout_and_the_alias_stays_out_of_the_report(self):
+        alias = "zz-secret-alias"
+        home = SCRATCH / "g1-private-home"
+        shutil.rmtree(home, ignore_errors=True)
+        line = (f"SEARCH_FIRST: none. Run: npm run hotel -- search --source ihg --profile {alias} "
+                "--destination 'Coeur d'\\''Alene, ID, USA' --adults 2")
+        stores = []
+
+        class FakeBackend:
+            def __init__(self, root, store):
+                stores.append(Path(store))
+
+            def handle(self, request):
+                return {"status": "completed", "exit_code": 1, "output": line + "\n"}
+
+        class FakeProbe:
+            cleared = 0
+
+            def observe(self, request):
+                return probe_copy.Observation(
+                    {"status": "completed", "exit_code": 0, "output": {"probe": True}}, ["PA_MARK_LAUNCHED"],
+                    {"argv": ["search", "--profile", alias, "--destination", "Coeur d'Alene, ID, USA"]},
+                    ["packages/hotel-harness/src/cli.ts"])
+
+            def clear(self):
+                self.cleared += 1
+
+        def part_b(environment, probe):
+            report = runner.Report("T07", SCRATCH / "evidence" / "T07")
+            with mock.patch.dict(os.environ, environment), \
+                    mock.patch.object(runner.probe_copy, "BackendProcess", FakeBackend), \
+                    mock.patch.object(runner, "inside_checkout", lambda path: False):
+                runner.run_t07_part_b(runner.Context(SCRATCH / "elsewhere", SCRATCH / "evidence"), report, probe)
+            return {row["id"]: row for row in report.rows}
+
+        probe = FakeProbe()
+        rows = part_b({runner.T07_PROFILE_ENV: alias, runner.PRIVATE_HOME_ENV: str(home)}, probe)
+        self.assertEqual((rows["G1"]["outcome"], rows["G2"]["outcome"]), ("pass", "pass"))
+        self.assertEqual(len(stores), 1)
+        self.assertEqual(stores[0].parent, home.resolve())
+        self.assertTrue(stores[0].name.startswith("t07-g1-"))
+        self.assertEqual(stores[0].stat().st_mode & 0o777, 0o700)
+        self.assertNotIn(alias, json.dumps(rows))
+        self.assertIn("--profile <profile>", rows["G1"]["actual"]["generated"])
+        self.assertEqual(probe.cleared, 1)
+
+        # Without a private home nothing is started and both rows are not run.
+        rows = part_b({runner.T07_PROFILE_ENV: alias, runner.PRIVATE_HOME_ENV: ""}, FakeProbe())
+        self.assertEqual((rows["G1"]["outcome"], rows["G2"]["outcome"]), ("not-run", "not-run"))
+        self.assertEqual(len(stores), 1)
+        self.assertNotIn(alias, json.dumps(rows))
+        shutil.rmtree(home, ignore_errors=True)
 
     def test_t25_samples_and_faults(self):
         data = runner.a1_rows()
