@@ -1,13 +1,15 @@
 // `browser setup` is Chrome-only. A former firefox-browser folder beside the state
-// folder (Firefox-era data) is left exactly as it is. HOME is replaced first; every
-// root is a temporary directory outside Git; the built bundle is a fixture.
-import './fixtures/legacy-install/isolated-home.js';
+// folder (Firefox-era data) is left exactly as it is. Setup refuses state inside a
+// Git checkout, so the scratch root is a uniquely named folder under the account's
+// Personal Assistant directory (never a system temp directory). HOME points at that
+// scratch root while the test runs, the CLI is loaded only after that, and every
+// folder the test reads or writes lies inside it; it is removed afterwards.
 import test, {type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {main} from '../src/cli.js';
+import {randomBytes} from 'node:crypto';
 
 function snapshot(root: string): Record<string, string> {
   const out: Record<string, string> = {};
@@ -24,8 +26,16 @@ function snapshot(root: string): Record<string, string> {
 }
 
 test('setup updates only the Chrome copy and leaves a former firefox-browser folder byte-identical', async (t: TestContext) => {
-  const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'chrome-setup-'));
-  t.after(() => fs.rmSync(parent, {recursive: true, force: true}));
+  const realHome = os.userInfo().homedir, previousHome = process.env.HOME;
+  const parent = path.join(realHome, 'Library', 'Application Support', 'Personal Assistant', '.test-scratch', 'chrome-setup-' + process.pid + '-' + randomBytes(6).toString('hex'));
+  fs.mkdirSync(parent, {recursive: true, mode: 0o700});
+  t.after(() => {
+    process.env.HOME = previousHome; fs.rmSync(parent, {recursive: true, force: true});
+    try { fs.rmdirSync(path.dirname(parent)); } catch { /* other scratch folders remain */ }
+  });
+  process.env.HOME = parent;
+  assert.equal(os.homedir(), parent);
+  const {main} = await import('../src/cli.js');
   const bundle = path.join(parent, 'repository', 'dist', 'browser-extension');
   fs.mkdirSync(bundle, {recursive: true});
   fs.writeFileSync(path.join(bundle, 'worker.js'), '// chrome fixture\n');
