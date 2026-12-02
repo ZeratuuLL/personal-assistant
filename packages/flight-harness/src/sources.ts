@@ -4,7 +4,7 @@ export interface SourceSearchFlow {
   initialRoundTripPrice: 'starting-from' | 'itinerary' | 'unverified';
 }
 export const sourceCatalog = {
-  alaska: { name: 'Alaska Airlines', authentication: 'background-session-and-keychain', coverage: 'initial-and-selected-outbound-returns', flow: { roundTrip: 'outbound-then-return', initialRoundTripPrice: 'starting-from' } },
+  alaska: { name: 'Alaska Airlines', authentication: 'background-session-and-keychain; final-human-fallback', coverage: 'initial-and-selected-outbound-returns', flow: { roundTrip: 'outbound-then-return', initialRoundTripPrice: 'starting-from' } },
   delta: { name: 'Delta Air Lines', authentication: 'background-session-and-keychain; final-human-fallback', coverage: 'experimental: cash-one-way-and-round-trip-one-adult', flow: { roundTrip: 'outbound-then-return', initialRoundTripPrice: 'starting-from' } },
   united: { name: 'United Airlines', authentication: 'background-session-and-keychain; final-human-fallback', coverage: 'experimental: cash-one-way-and-round-trip-one-adult', flow: { roundTrip: 'outbound-then-return', initialRoundTripPrice: 'starting-from' } },
 } as const;

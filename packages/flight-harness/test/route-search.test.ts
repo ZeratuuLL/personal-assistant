@@ -29,10 +29,10 @@ function snapshot(root:string):unknown[] {
   return [name,stat.mode,stat.mtimeMs,stat.isDirectory()?snapshot(file):fs.readFileSync(file,'utf8')];
  });
 }
-test('source-owned defaults are Delta Chrome, United Chrome, Alaska legacy',()=>{
+test('every source has the one Chrome route',()=>{
  assert.deepEqual(adapterFor('delta').routeAdapters?.().map(a=>a.route),['chrome']);
  assert.deepEqual(adapterFor('united').routeAdapters?.().map(a=>a.route),['chrome']);
- assert.equal(adapterFor('alaska').routeAdapters,undefined);
+ assert.deepEqual(adapterFor('alaska').routeAdapters?.().map(a=>a.route),['chrome']);
 });
 test('a Delta search plans exactly the Chrome route and returns valid empty results',async t=>{
  const f=fixture(t);const result=await routedSearch('delta',f.directory,q,{refresh:true},[f.adapter()],f.dependencies);

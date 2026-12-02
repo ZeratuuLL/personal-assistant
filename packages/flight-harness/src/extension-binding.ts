@@ -4,7 +4,8 @@ import {createHash,randomBytes,randomUUID,timingSafeEqual} from 'node:crypto';
 import {identityDigest} from './account-binding.js';
 import {FlightError} from './errors.js';
 import {exactKeys} from '../../browser-extension/src/protocol.js';
-import {validProof,type AccountProof,type AccountSource} from '../../browser-extension/src/account-protocol.js';
+import {validProof,type AccountProof} from '../../browser-extension/src/account-protocol.js';
+import type {SourceName as AccountSource} from './sources.js';
 export interface ExtensionBinding extends AccountProof {
  version:2;transport:'extension';source:AccountSource;profile:string;extensionId:string;establishedAt:number;
 }

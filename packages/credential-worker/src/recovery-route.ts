@@ -3,6 +3,8 @@
 type RecoveryBrowser = 'chrome';
 type HumanPolicy = 'allow' | 'after-password';
 export interface RecoveryRoute {browser: RecoveryBrowser; humanPolicy: HumanPolicy}
+// Alaska has one route and takes no flags: the accessor accepts none for it.
+export const impliedAlaskaRoute: RecoveryRoute = {browser: 'chrome', humanPolicy: 'allow'};
 export type PasswordSubmission = false | true | 'unknown';
 
 export function validRecoveryRoute(source: string, value: unknown): value is RecoveryRoute {
@@ -10,13 +12,14 @@ export function validRecoveryRoute(source: string, value: unknown): value is Rec
   const route = value as Record<string, unknown>;
   return Object.keys(route).sort().join(',') === 'browser,humanPolicy' &&
     route.browser === 'chrome' &&
-    (source === 'delta' || source === 'united') &&
-    (route.humanPolicy === 'allow' || route.humanPolicy === 'after-password');
+    (source === 'alaska' ? route.humanPolicy === 'allow' :
+      (source === 'delta' || source === 'united') && (route.humanPolicy === 'allow' || route.humanPolicy === 'after-password'));
 }
 
 // Legacy invocations have no route flags. Explicit routes require the complete
 // pair, preventing an accidental profile selector from choosing the browser.
 export function parseRecoveryRoute(source: string, args: readonly string[]): RecoveryRoute | undefined {
+  if (source === 'alaska') { if (args.length) throw new Error('invalid-recovery-route'); return {...impliedAlaskaRoute}; }
   if (!args.length) return undefined;
   if (args.length !== 4) throw new Error('invalid-recovery-route');
   const values = new Map<string, string>();
@@ -33,6 +36,7 @@ export function parseRecoveryRoute(source: string, args: readonly string[]): Rec
 export function recoveryRouteArguments(source: string, route?: RecoveryRoute): string[] {
   if (route === undefined) return [];
   if (!validRecoveryRoute(source, route)) throw new Error('invalid-recovery-route');
+  if (source === 'alaska') return [];
   return ['--browser', route.browser, '--human-policy', route.humanPolicy];
 }
 

@@ -2,11 +2,8 @@ import {hasBlockedPageData} from '../network-diagnostics.js';
 import {airlineSessionState, type AirlineSessionState} from './session-evidence.js';
 export {airlineSessionState, type AirlineSessionState} from './session-evidence.js';
 import type {RecoveryEvent} from '../../../credential-worker/src/outcome.js';
-import fs from 'node:fs';
-import path from 'node:path';
-import { profiles, type ProfileStore } from '../profile.js';
 import type { Page } from 'playwright-core';
-import { navigate, withBrowser, type BrowserEngine } from '../browser.js';
+import type { BrowserEngine } from '../browser.js';
 import { diagnosticStep } from '../diagnostics.js';
 import { FlightError, SignedOutError, humanLoginWindowMs } from '../errors.js';
 import type { SourceName } from '../sources.js';
@@ -114,72 +111,3 @@ export async function verifyAirlineSession(page: Page, config: AirlineSession,
   await waitForAuthentication(page, inspect, options);
 }
 export interface LoginOptions { interactive?: boolean; allowEnrollment?: boolean; onRecoveryEvidence?: (events:RecoveryEvent[]) => void; onManualLoginReady?: () => void; onCredentialEnrollmentReady?: () => void; onVerificationReady?: () => void }
-export function airlineSession(config: AirlineSession, store: ProfileStore = profiles, browser:typeof withBrowser = withBrowser) {
-  const checkAuthentication = (profile: string) => browser(config.source, profile, config.headlessCheck ?? true, async page => {
-    await navigate(page, config.checkUrl);
-    await verifyAirlineSession(page, config);
-  }, store, config.engine);
-  const openLogin = async (page: Page) => {
-    await navigate(page, config.loginUrl);
-    await config.prepareLogin?.(page);
-  };
-  const verifyOrSignedOut = async (page: Page, login = false): Promise<boolean> => {
-    try { await verifyAirlineSession(page, config, {login}); return true; }
-    catch (error) { if (error instanceof SignedOutError) return false; throw error; }
-  };
-  return {
-    checkAuthentication,
-    login: async (profile: string, options: LoginOptions = {}) => {
-      // Give a remembered-device token a chance to renew on the login page.
-      // Reuse this browser and profile lock; no password or human prompt yet.
-      if (!options.interactive) {
-        const reused = await browser(config.source, profile, config.headlessCheck ?? true, async page => {
-          await navigate(page, config.checkUrl);
-          if (await verifyOrSignedOut(page)) return 'existing';
-          diagnosticStep('session-renewal');
-          await openLogin(page);
-          return await verifyOrSignedOut(page, true) ? 'renewed' : 'signed-out';
-        }, store, config.engine);
-        if (reused !== 'signed-out') {
-          if (reused === 'renewed') {
-            diagnosticStep('session-reopen');
-            await checkAuthentication(profile);
-          }
-          diagnosticStep('saved-session-reused');
-          return;
-        }
-        if (config.recover) {
-          const recovered = await config.recover(profile, options);
-          if (recovered === 'authenticated') {
-            diagnosticStep('session-reopen');
-            await checkAuthentication(profile);
-            return;
-          }
-          throw new FlightError('VERIFICATION_REQUIRED');
-        }
-        throw new FlightError('BACKGROUND_LOGIN_UNAVAILABLE');
-      }
-      // Explicit manual mode skips password recovery, including after pending MFA.
-      await browser(config.source, profile, false, async page => {
-        fs.rmSync(path.join(store.require(config.source, profile), '.flight-cache'), {recursive: true, force: true});
-        await openLogin(page);
-        let authenticated = false;
-        try { authenticated = await verifyOrSignedOut(page, true); }
-        catch (error) {
-          if (!(error instanceof FlightError && error.code === 'ACCESS_CHALLENGE')) throw error;
-        }
-        if (!authenticated) {
-          await page.bringToFront();
-          diagnosticStep('manual-browser-ready');
-          options.onManualLoginReady?.();
-          await verifyAirlineSession(page, config, {manual: true});
-          diagnosticStep('manual-login-confirmed');
-        }
-        await navigate(page, config.checkUrl);
-        await verifyAirlineSession(page, config);
-      }, store, config.engine);
-      diagnosticStep('session-reopen');
-      await checkAuthentication(profile);
-    },
-  };
-}

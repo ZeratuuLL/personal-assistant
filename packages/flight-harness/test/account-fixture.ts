@@ -19,3 +19,10 @@ export function chromeBindingStamp(source:'delta'|'united',stateRoot:string) {
     }catch(error){mapExtensionTransport(error);}
   }};
 }
+
+// A stand-in Alaska adapter part for tests of the generic setup and search
+// services: its stamp is the managed-era binding alone, and it has no routes, so
+// no device state folder is read.
+export const managedAlaskaStamp={routeAdapters:undefined,cacheProvenance:(directory:string,profile:string):string|undefined=>{
+  const binding=readAccountBinding(directory,'alaska',profile);return binding?bindingProvenance(binding):undefined;
+}};

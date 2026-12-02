@@ -4,7 +4,8 @@ import {AccessorOutput as SharedAccessorOutput,parseAccessorResult as parseResul
 import type {RecoveryOutcome as RoutedOutcome,Reason} from './provider-routes.js';
 import fs from 'node:fs';
 import path from 'node:path';
-import {FlightError,humanLoginWindowMs} from './errors.js';
+import {FlightError} from './errors.js';
+import {workerRecoversAlaskaInChrome} from './installed-worker.js';
 import {diagnosticStep} from './diagnostics.js';
 import {validateProfileName, profiles} from './profile.js';
 import type {SourceName} from './sources.js';
@@ -19,7 +20,6 @@ export class AccessorOutput extends SharedAccessorOutput {
     super(allowVerification,onVerification,unexpectedResponse);
   }
 }
-export interface RecoveryPrompts {allowEnrollment?:boolean; onEnrollmentReady?:()=>void; onVerificationReady?:()=>void; onEvidence?:(events:RecoveryEvent[])=>void}
 export interface AccessorInvocationOptions {route?:RecoveryRoute;verifyAccess?:boolean;signal?:AbortSignal;onOutcome?:(outcome:WorkerRecoveryOutcome)=>void}
 export async function callCredentialAccessor(operation:AccessorOperation, source:SourceName, profile:string, onVerification?:()=>void, onEvidence?:(events:RecoveryEvent[])=>void,options:AccessorInvocationOptions={}):Promise<AccessorResult> {
   validateProfileName(profile);
@@ -27,6 +27,12 @@ export async function callCredentialAccessor(operation:AccessorOperation, source
   if(options.route&&operation!=='recover')throw new FlightError('INVALID_INPUT');
   if(options.verifyAccess!==undefined&&(operation!=='status'||typeof options.verifyAccess!=='boolean'))throw new FlightError('INVALID_INPUT');
   let routeArgs:string[];try{routeArgs=recoveryRouteArguments(source,options.route);}catch{throw new FlightError('INVALID_INPUT');}
+  if(operation==='recover'&&source==='alaska'){
+    // Alaska is recovered only in the everyday Chrome, on its implied route. A
+    // worker that cannot do that is never started: it would use its own browser.
+    if(!options.route)throw new FlightError('INVALID_INPUT');
+    if(!workerRecoversAlaskaInChrome())throw new FlightError('KEYCHAIN_SETUP_REQUIRED');
+  }
   if(options.signal?.aborted)throw new FlightError('LOGIN_CANCELLED');
   const directory=profiles.require(source,profile);
   try{
@@ -34,7 +40,7 @@ export async function callCredentialAccessor(operation:AccessorOperation, source
       get signal(){return options.signal;},
       onVerification:()=>{diagnosticStep('credential-verification');onVerification?.();},
       onRecoveryResult:expected=>{
-        const outcome=readRecoveryOutcome(directory,{...expected,...(options.route&&source!=='alaska'?{source,route:options.route}:{})});
+        const outcome=readRecoveryOutcome(directory,{...expected,...(options.route?{source,route:options.route}:{})});
         if(outcome){for(const event of outcome.events)diagnosticStep(`recovery-${event}`);onEvidence?.(outcome.events);options.onOutcome?.(outcome);}
       },
     });
@@ -69,57 +75,9 @@ export async function enrollCredentials(source:SourceName,profile:string):Promis
   diagnosticStep('credential-enrollment');
   const result=await callCredentialAccessor('enroll',source,profile);
   if(result!=='enrolled')fail(result);
-  await profiles.withLock(source,profile,async directory=>{fs.rmSync(path.join(directory,'.flight-cache'),{recursive:true,force:true});});
+  // Only the results the Chrome route saved; older entries are left as they are.
+  await profiles.withLock(source,profile,async directory=>{fs.rmSync(path.join(directory,'.flight-cache','chrome'),{recursive:true,force:true});});
 }
-export async function recoverCredentials(source:SourceName,profile:string,prompts:RecoveryPrompts={},
-  invoke:typeof callCredentialAccessor=callCredentialAccessor):Promise<'authenticated'|'verification-required'> {
-  diagnosticStep('credential-recovery');
-  const relay=prompts.onVerificationReady??(()=>console.log(`Complete login or verification for profile '${profile}' with ${source} in the browser page. This request will resume automatically; close the tab to cancel.`));
-  // Alaska's verification wait lives in the signed worker and has no limit there.
-  // Its human-login window is kept here: it starts at the first prompt, a repeated
-  // prompt never restarts it, and it ends the helper through its cancel signal.
-  // Delta and United keep their window in the extension; only the prompt is noted.
-  const window=new AbortController();let prompted=false,timedOut=false;let timer:ReturnType<typeof setTimeout>|undefined;
-  const onVerificationReady=()=>{
-    if(!prompted){prompted=true;if(source==='alaska')timer=setTimeout(()=>{timedOut=true;window.abort();},humanLoginWindowMs);}
-    relay();
-  };
-  const recover=async():Promise<AccessorResult>=>{
-    try{
-      const result=await invoke('recover',source,profile,onVerificationReady,evidence,source==='alaska'?{signal:window.signal}:{});
-      // A login the helper completed as the window closed is still a login.
-      if(timedOut&&result!=='authenticated')throw new FlightError('LOGIN_TIMEOUT');
-      return result;
-    }catch(error){if(timedOut)throw new FlightError('LOGIN_TIMEOUT');throw error;}
-  };
-  let mismatch=false;let extensionFailure:RecoveryEvent|undefined;
-  const evidence=(events:RecoveryEvent[])=>{mismatch=events.includes('account-mismatch');extensionFailure=events.find(e=>['extension-cancelled','extension-browser-required','extension-connection-required','extension-reload-required','extension-busy','extension-contract-unobserved','extension-flow-timeout','extension-credential-field-unusable'].includes(e));prompts.onEvidence?.(events);};
-  try{
-  let result=await recover();
-  if(result==='not-enrolled') {
-    diagnosticStep('credential-missing');
-    if(prompts.allowEnrollment===false) throw new FlightError('KEYCHAIN_SETUP_REQUIRED');
-    prompts.onEnrollmentReady?.();
-    diagnosticStep('credential-enrollment');
-    const enrolled=await invoke('enroll',source,profile);
-    if(enrolled!=='enrolled')fail(enrolled);
-    result=await recover();
-  }
-  if(result==='authenticated'||result==='verification-required')return result;
-  if(mismatch)throw new FlightError('IDENTITY_MISMATCH');
-  if(extensionFailure){
-   if(extensionFailure==='extension-credential-field-unusable')throw new FlightError('CREDENTIAL_FIELD_UNUSABLE');
-   if(extensionFailure==='extension-cancelled')throw new FlightError('LOGIN_CANCELLED');
-   if(extensionFailure==='extension-flow-timeout')throw new FlightError(prompted?'LOGIN_TIMEOUT':'LOGIN_INCOMPLETE');
-   if(extensionFailure==='extension-reload-required')throw new FlightError('EXTENSION_UPDATE_REQUIRED');
-   if(extensionFailure==='extension-busy')throw new FlightError('PROFILE_BUSY');
-   if(extensionFailure==='extension-contract-unobserved')throw new FlightError('SOURCE_CONTRACT_UNOBSERVED');
-   throw new FlightError('BROWSER_CONNECTION_REQUIRED');
-  }
-  return fail(result);
-  }finally{clearTimeout(timer);}
-}
-
 export async function migrateCredentials(source:SourceName,profile:string):Promise<void> {
   diagnosticStep('credential-migration');
   const result=await callCredentialAccessor('migrate',source,profile);
@@ -136,7 +94,7 @@ const nativeRecoveryFailure=(result:AccessorResult):Reason=>{
  };
  return reasons[result]??'invalid-evidence';
 };
-export async function recoverRoutedCredentials(source:'delta'|'united',profile:string,route:RecoveryRoute,
+export async function recoverRoutedCredentials(source:SourceName,profile:string,route:RecoveryRoute,
  context:{signal:AbortSignal;onVerificationReady?:()=>void;onRecoveryEvidence?:(events:RecoveryEvent[])=>void;allowEnrollment?:boolean},invoke:typeof callCredentialAccessor=callCredentialAccessor):Promise<RoutedOutcome> {
  let outcome:WorkerRecoveryOutcome|undefined;
  const unavailable=(reason:Reason):RoutedOutcome=>({kind:'failure',reason,evidence:'unverified',passwordSubmission:'unknown',cleanup:'unknown',human:'none',eligibility:'terminal'});

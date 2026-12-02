@@ -10,7 +10,6 @@ import {ProfileStore} from '../src/profile.js';
 import {SearchCache} from '../src/cache.js';
 import {FlightError, SignedOutError, type ErrorCode} from '../src/errors.js';
 import {adapterFor, type SourceAdapter} from '../src/providers/registry.js';
-import {recoverCredentials} from '../src/credential-accessor.js';
 import type {FlightSearch, SearchResult} from '../src/types.js';
 
 const query:FlightSearch={provider:'alaska',profile:'fixture',origin:'SEA',destination:'SFO',depart:'2099-09-15',adults:1,children:0,points:false};
@@ -24,7 +23,7 @@ function fixture(t:{after:(work:()=>void)=>void}) {
   const store=new ProfileStore(root);store.create('alaska','fixture');
   const provenance=fixtureAccount(store);
   const cache=new SearchCache(path.join(store.directory('alaska','fixture'),'.flight-cache'),Date.now,provenance);
-  const adapter:SourceAdapter={...adapterFor('alaska'),search:async q=>result(q),login:async()=>{},checkAuthentication:async()=>{throw Error('Unrequested preflight');}};
+  const adapter:SourceAdapter={...adapterFor('alaska'),routeAdapters:undefined,cacheProvenance:provenance,search:async q=>result(q),login:async()=>{},checkAuthentication:async()=>{throw Error('Unrequested preflight');}};
   return {store,cache,adapter,search:createSearchService(store,()=>adapter)};
 }
 
@@ -95,20 +94,6 @@ test('second sign-out terminates recovery; failed forced refresh never returns s
   f.adapter.login=async()=>{logins++;};f.adapter.search=async()=>{searches++;throw new SignedOutError();};
   await assert.rejects(f.search(query,{refresh:true}),{code:'RECOVERY_FAILED'});
   assert.equal(logins,1);assert.equal(searches,2);assert.equal(f.cache.read(query),undefined);
-});
-
-test('search recovery never invokes enrollment or repeats terminal native-helper failures',async t=>{
-  const f=fixture(t);
-  f.adapter.search=async()=>{throw new SignedOutError();};
-  for(const [helperResult,code] of [['not-enrolled','KEYCHAIN_SETUP_REQUIRED'],['credential-rejected','CREDENTIAL_REJECTED'],['verification-required','VERIFICATION_REQUIRED']] as const){
-    const operations:string[]=[];
-    f.adapter.login=async(profile,options)=>{
-      const state=await recoverCredentials('alaska',profile,{allowEnrollment:options?.allowEnrollment,onEnrollmentReady:()=>{throw Error('Unexpected UI');}},async operation=>{operations.push(operation);return helperResult;});
-      if(state==='verification-required')throw new FlightError('VERIFICATION_REQUIRED');
-    };
-    await assert.rejects(f.search(query,{refresh:true}),{code});
-    assert.deepEqual(operations,['recover']);
-  }
 });
 
 test('normal CLI renders a recovered result or one sanitized search-context error',async t=>{

@@ -17,8 +17,7 @@ test('submission-only hotel worker emits failed while unrelated worker routes pr
   const outfile=path.join(root,'entry.mjs');
   const exports:Record<string,string>={
    './hotel-credential-channel/native-recovery.js':'recoverSealedHotel',
-   './routed-extension-recovery.js':'recoverRoutedExtensionAccount','./extension-recovery.js':'recoverExtensionAccount','./account-recovery.js':'recoverManagedAccount',
-   '../../flight-harness/src/providers/alaska-identity.js':'readAlaskaIdentity',
+   './routed-extension-recovery.js':'recoverRoutedExtensionAccount','./extension-recovery.js':'recoverExtensionAccount',
   };
   await build({stdin:{contents,resolveDir:path.dirname(entry),sourcefile:entry,loader:'ts'},outfile,bundle:true,platform:'node',format:'esm',logLevel:'silent',plugins:[{name:'offline-provider-fixture',setup(b){
    b.onResolve({filter:/.*/},args=>{
@@ -36,20 +35,22 @@ test('submission-only hotel worker emits failed while unrelated worker routes pr
     return 'authenticated';
    }`,loader:'js'}));
   }}]});
-  const cases:{source:string;profile:string;expected:string;route?:string[]}[]=[];
+  const cases:{source:string;profile:string;expected:string;route?:string[];routed?:true}[]=[];
   for(const source of ['ihg','hilton','marriott'])for(const profile of ['submitted','uncertain'])cases.push({source,profile,expected:'recoverSealedHotel'});
-  cases.push({source:'alaska',profile:'fixture',expected:'recoverManagedAccount'},
+  // Alaska takes no flags and is always recovered on its implied Chrome route.
+  cases.push({source:'alaska',profile:'fixture',expected:'recoverRoutedExtensionAccount',routed:true},
    {source:'delta',profile:'fixture',expected:'recoverExtensionAccount'}, {source:'united',profile:'fixture',expected:'recoverExtensionAccount'},
    {source:'delta',profile:'routed',expected:'recoverRoutedExtensionAccount',route:['--browser','chrome','--human-policy','allow']},
    {source:'united',profile:'routed',expected:'recoverRoutedExtensionAccount',route:['--browser','chrome','--human-policy','after-password']});
-  for(const {source,profile,expected,route} of cases){
+  for(const {source,profile,expected,route,routed} of cases){
    const hotel=expected==='recoverSealedHotel';
    const directory=path.join(root,'Library','Application Support','Personal Assistant','browser-profiles',source,profile);
    fs.mkdirSync(directory,{recursive:true,mode:0o700});fs.writeFileSync(path.join(directory,'.harness-profile.json'),JSON.stringify({source,profile,version:1}));
    const child=spawnSync(process.execPath,[outfile,source,profile,...(route??[])],{input:JSON.stringify({username:'fixture-user',password:'fixture-password-canary'}),encoding:'utf8',timeout:10000,env:{...process.env,EXPECTED_DISPATCH:expected}});
    assert.equal(child.error,undefined);assert.equal(child.status,hotel?1:0,JSON.stringify({source,profile,stdout:child.stdout,stderr:child.stderr}));assert.equal(child.stderr,'');
    const outcome=JSON.parse(fs.readFileSync(path.join(directory,'.recovery-outcome.json'),'utf8'));
-   assert.equal(validOutcome(outcome),true);assert.equal(outcome.version,route?2:1);
+   assert.equal(validOutcome(outcome),true);assert.equal(outcome.version,route||routed?2:1);
+   if(routed)assert.deepEqual([outcome.source,outcome.route],[source,{browser:'chrome',humanPolicy:'allow'}]);
    // The legacy event file remains diagnostic only. N5's signed mechanical
    // receipt is separate and consumed through N4, never from accessor stdout.
    assert.deepEqual(outcome.events,hotel?['worker-started']:['worker-started','session-authenticated']);assert.equal(outcome.result,child.stdout.trim());

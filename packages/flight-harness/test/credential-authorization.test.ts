@@ -27,6 +27,10 @@ function fixture(t:TestContext, replies:Reply[]) {
     fs.mkdirSync(directory, {recursive:true});
     fs.writeFileSync(path.join(directory, '.harness-profile.json'), JSON.stringify({version:1, source, profile}));
   }
+  // The installed worker declares that it recovers Alaska in the everyday Chrome.
+  const workerManifest = path.join(support, 'PersonalAssistantWorker.app', 'Contents', 'Resources', 'worker', 'manifest.json');
+  fs.mkdirSync(path.dirname(workerManifest), {recursive:true});
+  fs.writeFileSync(workerManifest, JSON.stringify({sources:['alaska','delta','united'], flightAlaskaRecovery:'extension-v1'}));
   const executable = path.join(support, 'PersonalAssistantKeychainAccessor.app', 'Contents', 'MacOS', 'PersonalAssistantKeychainAccessor');
   const script = path.join(home, 'synthetic-helper.cjs');
   const log = path.join(home, 'helper-calls.jsonl');
@@ -44,6 +48,7 @@ process.stdout.write(reply.output, () => { process.exitCode = reply.exit; });
   const quote = (value:string) => "'" + value.replaceAll("'", "'\\''") + "'";
   fs.writeFileSync(executable, `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(script)} "$@"\n`, {mode:0o700});
   return {
+    home,
     calls:():Invocation[] => fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line) as Invocation) : [],
     diagnostic:(stdout:string):{code?:string; status:string} => {
       const file = /^Credential migration diagnostics: (.+)$/m.exec(stdout)?.[1];
@@ -143,7 +148,9 @@ test('ordinary status and recovery keep their exact helper arguments', async t =
   const invocations = [
     {operation:'status', source:'delta', options:{}, args:[]},
     {operation:'status', source:'delta', options:{verifyAccess:false}, args:[]},
-    ...['alaska', 'delta', 'united'].map(source => ({operation:'recover', source, options:{}, args:[]})),
+    ...['delta', 'united'].map(source => ({operation:'recover', source, options:{}, args:[]})),
+    // Alaska's Chrome route is implied: no flag is sent, because the accessor accepts none for it.
+    {operation:'recover', source:'alaska', options:{route:{browser:'chrome', humanPolicy:'allow'}}, args:[]},
     ...[{source:'delta', browser:'chrome'}, {source:'united', browser:'chrome'}]
       .flatMap(({source, browser}) => ['allow', 'after-password'].map(humanPolicy => ({
         operation:'recover', source, options:{route:{browser, humanPolicy}}, args:['--browser', browser, '--human-policy', humanPolicy],
@@ -160,4 +167,22 @@ console.log(JSON.stringify(results));
   assert.equal(result.exit, 0, result.stderr);
   assert.deepEqual(JSON.parse(result.stdout), invocations.map(({operation}) => operation === 'status' ? 'enrolled' : 'authenticated'));
   assert.deepEqual(fake.calls().map(call => call.argv), invocations.map(({operation, source, args}) => [operation, source, profile, ...args]));
+});
+
+test('an Alaska recovery is never sent without its route, or to a worker without the Chrome marker', async t => {
+  const fake = fixture(t, []);
+  const support = path.join(fake.home, 'Library', 'Application Support', 'Personal Assistant');
+  const manifest = path.join(support, 'PersonalAssistantWorker.app', 'Contents', 'Resources', 'worker', 'manifest.json');
+  const attempt = (options:unknown) => fake.run(invokeScript(`
+try { await callCredentialAccessor('recover', 'alaska', ${JSON.stringify(profile)}, undefined, undefined, ${JSON.stringify(options)}); console.log('unexpected success'); }
+catch (error) { console.log(error.code); }
+`));
+  const route = {browser:'chrome', humanPolicy:'allow'};
+  assert.equal((await attempt({})).stdout.trim(), 'INVALID_INPUT');
+  assert.equal((await attempt({route:{browser:'chrome', humanPolicy:'after-password'}})).stdout.trim(), 'INVALID_INPUT');
+  fs.writeFileSync(manifest, JSON.stringify({sources:['alaska','delta','united']}));
+  assert.equal((await attempt({route})).stdout.trim(), 'KEYCHAIN_SETUP_REQUIRED');
+  fs.rmSync(manifest);
+  assert.equal((await attempt({route})).stdout.trim(), 'KEYCHAIN_SETUP_REQUIRED');
+  assert.deepEqual(fake.calls(), [], 'The accessor was never started');
 });

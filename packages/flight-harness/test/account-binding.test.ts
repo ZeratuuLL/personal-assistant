@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {managedAlaskaStamp} from './account-fixture.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -63,7 +64,7 @@ test('cache rejects missing/changed binding and provenance changes between fetch
 test('consolidated setup creates only supported profile, enrolls only if missing and reports reuse honestly',async t=>{
   const {store}=fixture(t);const calls:string[]=[];
   let stored=false;let submitted=true,manual=false;
-  const adapter={...adapterFor('alaska'),login:async(profile:string,options?:import('../src/providers/airline-session.js').LoginOptions)=>{
+  const adapter={...adapterFor('alaska'),...managedAlaskaStamp,login:async(profile:string,options?:import('../src/providers/airline-session.js').LoginOptions)=>{
     const d=store.require('alaska',profile);
     if(!readAccountBinding(d,'alaska',profile))establishAccountBinding(d,'alaska',profile,newAccountCandidate(d),'synthetic-'+profile,proof);
     calls.push('login:'+profile);assert.equal(options?.allowEnrollment,false);assert.equal(options?.interactive,false);

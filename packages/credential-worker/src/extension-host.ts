@@ -1,6 +1,7 @@
 import {validDeltaDomSearchRequest,validDeltaDomSearchResult,type DeltaDomSearchRequest,type DeltaDomSearchResult} from '../../browser-extension/src/delta-dom-search-protocol.js';
 import {validUnitedSearchRequest,validUnitedSearchResult,type UnitedSearchRequest,type UnitedSearchResult} from '../../browser-extension/src/united-search-protocol.js';
 import {validDeltaSearchRequest,validDeltaSearchResult,type DeltaSearchRequest,type DeltaSearchResult} from '../../browser-extension/src/delta-search-protocol.js';
+import {validAlaskaSearchRequest,validAlaskaSearchResult,type AlaskaSearchRequest,type AlaskaSearchResult} from '../../flight-harness/src/providers/alaska-wire.js';
 import http from 'node:http';
 import {randomBytes,timingSafeEqual} from 'node:crypto';
 import {WebSocket,WebSocketServer} from 'ws';
@@ -10,11 +11,11 @@ import type {Connection} from '../../browser-extension/src/install.js';
 export class AccountHostError extends Error {
  constructor(readonly reason:'busy'|'connection-required'|'reload-required'|'invalid-response'|'timeout'|'cancelled'){super(reason);}
 }
-type BrowserRequest=DeltaDomSearchRequest|AccountRequest|DeltaSearchRequest|UnitedSearchRequest;
-type BrowserResult=DeltaDomSearchResult|AccountResult|AccountCheck|AccountDiagnostic|DeltaSearchResult|UnitedSearchResult;
+type BrowserRequest=DeltaDomSearchRequest|AccountRequest|DeltaSearchRequest|UnitedSearchRequest|AlaskaSearchRequest;
+type BrowserResult=DeltaDomSearchResult|AccountResult|AccountCheck|AccountDiagnostic|DeltaSearchResult|UnitedSearchResult|AlaskaSearchResult;
 export interface AccountHost {
  wait(signal:AbortSignal,timeout?:number):Promise<void>;
- run<R extends BrowserRequest>(request:R,signal:AbortSignal,timeout?:number|null,onVerificationReady?:()=>void):Promise<R extends {action:'delta-dom-search'}?DeltaDomSearchResult:R extends {action:'united-search'}?UnitedSearchResult:R extends {action:'delta-search'}?DeltaSearchResult:R extends {action:'diagnose'}?AccountDiagnostic:AccountResult|AccountCheck>;
+ run<R extends BrowserRequest>(request:R,signal:AbortSignal,timeout?:number|null,onVerificationReady?:()=>void):Promise<R extends {action:'alaska-search'}?AlaskaSearchResult:R extends {action:'delta-dom-search'}?DeltaDomSearchResult:R extends {action:'united-search'}?UnitedSearchResult:R extends {action:'delta-search'}?DeltaSearchResult:R extends {action:'diagnose'}?AccountDiagnostic:AccountResult|AccountCheck>;
  close():Promise<void>;
 }
 // The signed worker owns this listener. There is no HTTP API and no relay process
@@ -46,7 +47,7 @@ export async function createAccountHost(connection:Pick<Connection,'port'|'token
    const text=raw.toString();
    // United reserves space for this envelope below the same 1 MB wire cap.
    // Auth/control messages retain their smaller allowance; count UTF-8 bytes.
-   if(Buffer.byteLength(text,'utf8')>(ready&&pending&&['delta-search','united-search','delta-dom-search'].includes(pending.action)?maxSearchFrameBytes:8192)){if(browser===ws)failure('invalid-response');ws.terminate();return;}
+   if(Buffer.byteLength(text,'utf8')>(ready&&pending&&['delta-search','united-search','delta-dom-search','alaska-search'].includes(pending.action)?maxSearchFrameBytes:8192)){if(browser===ws)failure('invalid-response');ws.terminate();return;}
    let value:unknown;try{value=JSON.parse(text);}catch{ws.terminate();return;}
    if(!ready){
     const expected=binding();
@@ -75,7 +76,7 @@ export async function createAccountHost(connection:Pick<Connection,'port'|'token
      pending=undefined;current.reject(new AccountHostError(current.stopReason));return;
     }
     if(!exactKeys(r,['type','id','source','profile','ok',...(requiresCleanup?['cleanupComplete']:[]),...(r.ok===true?['result']:[])])||r.type!=='account-result'||r.source!==current.source||r.profile!==current.profile||r.ok!==true||
-      !(current.action==='delta-dom-search'?validDeltaDomSearchResult(r.result):current.action==='united-search'?validUnitedSearchResult(r.result):current.action==='delta-search'?validDeltaSearchResult(r.result):current.action==='diagnose'?validAccountDiagnostic(r.result):(current.action==='check'||current.action==='manual')?validAccountCheck(r.result):validAccountResultForRequest(r.result,current.request as AccountRequest)))throw new AccountHostError('invalid-response');
+      !(current.action==='alaska-search'?validAlaskaSearchResult(r.result):current.action==='delta-dom-search'?validDeltaDomSearchResult(r.result):current.action==='united-search'?validUnitedSearchResult(r.result):current.action==='delta-search'?validDeltaSearchResult(r.result):current.action==='diagnose'?validAccountDiagnostic(r.result):(current.action==='check'||current.action==='manual')?validAccountCheck(r.result):validAccountResultForRequest(r.result,current.request as AccountRequest)))throw new AccountHostError('invalid-response');
     if(routed&&current.action==='recover'&&current.verificationSeen&&(r.result as {human?:unknown}).human==='none')throw new AccountHostError('invalid-response');
     pending=undefined;current.resolve(r.result as BrowserResult);
    }catch{pending=undefined;current.reject(new AccountHostError('invalid-response'));ws.terminate();}
@@ -105,7 +106,7 @@ export async function createAccountHost(connection:Pick<Connection,'port'|'token
    const timer=setTimeout(()=>waiter.reject(new AccountHostError('connection-required')),timeout);waiters.add(waiter);signal.addEventListener('abort',abort,{once:true});
   }),
   run:(request,signal,timeout=75000,onVerificationReady)=>new Promise((resolve,reject)=>{
-   if(!validAccountRequest(request)&&!validDeltaSearchRequest(request)&&!validUnitedSearchRequest(request)&&!validDeltaDomSearchRequest(request)){reject(new AccountHostError('invalid-response'));return;}
+   if(!validAccountRequest(request)&&!validDeltaSearchRequest(request)&&!validUnitedSearchRequest(request)&&!validDeltaDomSearchRequest(request)&&!validAlaskaSearchRequest(request)){reject(new AccountHostError('invalid-response'));return;}
    if(signal.aborted||closed){reject(new AccountHostError('cancelled'));return;}
    if(request.action==='recover'&&request.humanPolicy!==undefined&&!routed){reject(new AccountHostError('invalid-response'));return;}
    if(request.action==='recover'&&routed&&request.humanPolicy===undefined){reject(new AccountHostError('invalid-response'));return;}
