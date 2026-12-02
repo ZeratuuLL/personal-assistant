@@ -5,14 +5,15 @@ direct United connection, not a Google Flights source. The current prototype
 supports page inspection and opening United's login/search UI; flight extraction
 is still under development.
 
-The agent runs these commands from the worktree root:
+These development commands are outside the assistant `run_cli` catalog. Run
+them with the host's native coding tools from the worktree root:
 
 ```bash
-bin/run_cli npm run flight -- browser start --source united --profile lifeng_wei
-bin/run_cli npm run flight -- browser status --source united --profile lifeng_wei
-bin/run_cli npm run flight -- browser inspect --source united --profile lifeng_wei
-bin/run_cli npm run flight -- browser login --source united --profile lifeng_wei
-bin/run_cli npm run flight -- browser open --source united --profile lifeng_wei
+npm run flight -- browser start --source united --profile lifeng_wei
+npm run flight -- browser status --source united --profile lifeng_wei
+npm run flight -- browser inspect --source united --profile lifeng_wei
+npm run flight -- browser login --source united --profile lifeng_wei
+npm run flight -- browser open --source united --profile lifeng_wei
 ```
 
 Keep the start process alive and retain its session ID. It generates an unpacked

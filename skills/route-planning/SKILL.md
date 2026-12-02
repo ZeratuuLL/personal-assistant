@@ -55,9 +55,9 @@ failure and `no_suitable_departure` are not proof that travel is impossible.
 State each mode's departure exactly as the result gives it. Do not move it
 earlier, round it or add a margin of your own: a time that is not in the
 result is not the tool's recommendation. If the timing is tight, say so and
-state the buffer the result used, which is zero unless `--buffer-minutes` was
-passed. To recommend an earlier departure, run the command again with
-`--buffer-minutes N` and report that result together with its buffer.
+state the buffer in that result. To recommend an earlier departure, run the
+command again with a buffer (`--buffer-minutes N`, or `buffer_minutes` in a
+JSON request) and report that result together with its buffer.
 
 For `setup_required`, guide the user to the tool guide and the hidden interactive
 `bin/route-plan auth enroll` prompt. Never request the key in chat, a command
