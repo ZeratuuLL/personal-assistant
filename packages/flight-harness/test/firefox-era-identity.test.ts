@@ -16,9 +16,19 @@ import type {ExtensionBinding} from '../src/extension-binding.js';
 import type {FlightSearch} from '../src/types.js';
 import type {RecoveryEvent} from '../../credential-worker/src/outcome.js';
 
-const home=fs.mkdtempSync(path.join(os.tmpdir(),'former-identity-'));
+// The readers refuse any state folder inside a Git checkout, so the scratch home
+// cannot live under the checkout's .dev folder. It is a uniquely named folder of
+// its own beside the device's state, created here and removed afterwards; no
+// sibling of it is opened, changed or removed.
+const scratchParent=path.join(os.homedir(),'Library','Application Support','Personal Assistant','.test-scratch');
+const home=path.join(scratchParent,`firefox-era-identity-${process.pid}-${Date.now()}`);
+fs.mkdirSync(home,{recursive:true,mode:0o700});
 process.env.HOME=home;
-test.after(()=>fs.rmSync(home,{recursive:true,force:true}));
+test.after(()=>{
+ fs.rmSync(home,{recursive:true,force:true});
+ // Drop the shared parent only when this run left it empty.
+ try{fs.rmdirSync(scratchParent);}catch{/* another run is using it */}
+});
 
 const {extensionId,defaultStateRoot}=await import('../../browser-extension/src/install.js');
 const {ProfileStore}=await import('../src/profile.js');
