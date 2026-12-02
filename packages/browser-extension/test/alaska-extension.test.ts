@@ -11,7 +11,7 @@ import {createHash} from 'node:crypto';
 import {JSDOM} from 'jsdom';
 import {build} from 'esbuild';
 import {serializeHotelPage} from './fixtures/hotel-page.js';
-import {performAccount} from '../src/account-flow.js';
+import {performAccount,runAccountFlow,type AccountDriver} from '../src/account-flow.js';
 import {performAlaskaSearch} from '../src/alaska-search-flow.js';
 import {validAlaskaSearchResult,validAlaskaSearchRequest,type AlaskaSearchRequest} from '../src/alaska-search-protocol.js';
 import {validAccountRequest,validAccountResultForRequest,validAccountCheck,type AccountRequest} from '../src/account-protocol.js';
@@ -329,4 +329,40 @@ test('a combined identifier-and-password form types both in one submission',{tim
  const result=await performAccount(request,b.api,new AbortController().signal);
  assert.ok('status' in result);assert.equal(result.status,'authenticated');
  assert.equal(site.passwordSubmits,1);assert.equal(site.passwordTyped,1,'the counter sees typing');assert.equal(b.removed(),1);assert.equal(site.rememberEvents,0);
+});
+
+// The shared everyday Chrome can be signed in to another Alaska account by the time
+// a recovery starts. That account is refused as it is: never signed out, never
+// replaced, no identifier or password typed.
+function recordingDriver(signedIn:string,actions:string[]):AccountDriver {
+ return {
+  identity:async()=>({state:'authenticated',identity:signedIn}),
+  page:async(action)=>{actions.push(action);return action==='inspect'?'signed-in':'submitted';},
+  beforePassword:async()=>{actions.push('before-password');},
+  verifyWithHuman:async()=>{actions.push('human');return {state:'authenticated',identity:signedIn};},
+  wait:async()=>{},
+ };
+}
+test('an Alaska recovery or manual sign-in that starts on a different account stops with identity-mismatch',async()=>{
+ for(const request of [recover(),{...recover(),humanPolicy:'after-password' as const},{action:'manual' as const,source:'alaska' as const,profile:'synthetic',expected:proofFor(person)}]){
+  const actions:string[]=[];
+  const result=await runAccountFlow(request,recordingDriver('SYNTHETIC-OTHER',actions),new AbortController().signal);
+  assert.equal(result.status,'identity-mismatch',JSON.stringify(result));
+  assert.deepEqual(actions,[],'no sign-out, identifier, password or human step');
+  assert.doesNotMatch(JSON.stringify(result),/SYNTHETIC-/);
+  if(request.action==='recover')assert.equal((result as {passwordSubmission?:unknown}).passwordSubmission,false);
+ }
+ // The matching account is accepted at once, with no page action.
+ const actions:string[]=[];
+ const matched=await runAccountFlow(recover(),recordingDriver(person,actions),new AbortController().signal);
+ assert.equal(matched.status,'authenticated');assert.deepEqual(actions,[]);
+});
+test('the same refusal through the owned tab: no form action and the tab is closed',{timeout:20000},async()=>{
+ const site=newSite({signedIn:'SYNTHETIC-OTHER'}),b=browser(site),request=recover();
+ const result=await performAccount(request,b.api,new AbortController().signal,()=>{assert.fail('no human step');});
+ assert.ok('status' in result);assert.equal(result.status,'identity-mismatch');
+ assert.equal(site.identifierSubmits,0);assert.equal(site.passwordSubmits,0);assert.equal(site.passwordTyped??0,0);
+ assert.equal(site.signedIn,'SYNTHETIC-OTHER','the other account stays signed in');
+ assert.ok(site.requests.every(r=>r.path==='/search/__data.json'));assert.equal(b.removed(),1);
+ assert.deepEqual(request.credential,{username:'',password:''});
 });

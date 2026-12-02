@@ -64,6 +64,9 @@ async function runAccountFlowTracked(request:Exclude<AccountRequest,{action:'dia
     const proof=await classifyAccountProofs(request.expected,secondaryExpected,identity.identity);
     if(proof==='match')return measured({status:'authenticated',identity:identity.identity,passwordAttempted:false});
     if(proof==='binding-conflict')return fail(proof);
+    // The everyday Chrome is shared: a different Alaska account signed in there is
+    // refused, never signed out or replaced. No form action follows.
+    if(request.source==='alaska')return fail('identity-mismatch');
    }
    if(request.action==='check')return fail(request.expected?'identity-mismatch':'account-unbound');
   }
