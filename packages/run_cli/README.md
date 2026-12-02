@@ -24,6 +24,11 @@ bin/run_cli bin/weather get --latitude 42.3751 --longitude -71.1056 \
   --timezone America/New_York --date tomorrow --units imperial --country US
 ```
 
+On coding hosts, use `bin/run_cli --describe` for the tool contract and
+`bin/run_cli --list` for supported commands and parameters. Correct rejected
+inputs using the owning skill and catalog, then submit the corrected input to
+`run_cli` again. The command blocks in skills are inputs to this interface.
+
 The launcher uses `uv run --frozen` and the repository's locked Python environment.
 Normal repository setup installs the required dependencies. Its allowlist is the
 command catalog, not the `uv` executable or a general interpreter prefix.

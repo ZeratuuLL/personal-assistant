@@ -5,9 +5,12 @@ description: Read and manage Google Calendar events and invitations with explici
 
 # Calendar events
 
-Use [`run_cli`](../../packages/run_cli/README.md#assistant-use) for this skill's
-command inputs. If it is not exposed as a native tool, invoke `bin/run_cli`
-followed by the input. The guide covers JSON payloads, jobs, and diagnostics.
+Send the command inputs below to
+[`run_cli`](../../packages/run_cli/README.md#assistant-use). On Codex or Claude
+Code without a native `run_cli` tool, prefix each shown command with `bin/run_cli`
+from the repository root. Use `bin/run_cli --describe` for the tool contract and
+`bin/run_cli --list` for supported commands and parameters. The guide covers
+JSON payloads, jobs, and diagnostics.
 
 Use `./bin/google` with `--source google --profile NAME`.
 Use the same profile alias concept as airline/hotel tools. Resolve the intended
