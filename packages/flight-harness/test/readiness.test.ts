@@ -25,6 +25,7 @@ test(`${mode==='search'?'a search that needs the person':'auth login'} (${source
  fs.closeSync(out);fs.closeSync(err);
  const ended=new Promise<number|null>(resolve=>child.once('close',code=>resolve(code)));
  const prompt=`Complete login or verification for profile 'fixture' with ${source} in the browser page. This request will resume automatically; close the tab to cancel.\n`;
+ let code:number|null=null;
  try{
   // Wait for the line to appear in the file, as a job-status read would see it.
   const started=performance.now();
@@ -38,9 +39,16 @@ test(`${mode==='search'?'a search that needs the person':'auth login'} (${source
   assert.equal(child.exitCode,null,'The command is still waiting');
   assert.equal(fs.readFileSync(outFile,'utf8').split(prompt).length-1,1,'The prompt is printed once');
   assert.equal(fs.readFileSync(errFile,'utf8'),'','Nothing else was reported yet');
- }finally{child.stdin!.end();}
+ }finally{
+  // On every path, passing or failing: let the human step end, then wait for the
+  // process. One that has not exited after five seconds is killed and awaited,
+  // so a failing case can neither hang nor leave a process behind.
+  child.stdin!.end();
+  const timer=setTimeout(()=>child.kill('SIGKILL'),5_000);
+  try{code=await ended;}finally{clearTimeout(timer);}
+ }
  // The human step ends without a login: the usual outcome follows, after the prompt.
- assert.equal(await ended,57);
+ assert.equal(code,57);
  assert.ok(fs.readFileSync(errFile,'utf8').includes('LOGIN_TIMEOUT: '+S));
  assert.equal(fs.readFileSync(outFile,'utf8').split(prompt).length-1,1);
 });
