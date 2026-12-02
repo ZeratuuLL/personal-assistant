@@ -6,7 +6,7 @@ import path from 'node:path';
 import {createPublicKey, createHash} from 'node:crypto';
 import {
   defaultFirefoxRoot, readFirefoxConnection, installFirefox, ensureFirefox,
-  readProfileBrowser, writeProfileBrowser, GECKO_ID,
+  readProfileBrowser, writeProfileBrowser, GECKO_ID, updateFirefoxExtension,
 } from '../src/firefox-runtime.js';
 import {defaultStateRoot} from '../src/install.js';
 
@@ -100,4 +100,45 @@ test('ensureFirefox reads binaries only from validated runtime.json (no env, no 
   await assert.rejects(() => ensureFirefox(root), /invalid or unsafe/);
   fs.writeFileSync(path.join(root, 'runtime.json'), JSON.stringify({firefox: '/no/such/ff', webext: '/bin/sh'}), {mode: 0o600});
   await assert.rejects(() => ensureFirefox(root), /invalid or unsafe/);
+});
+
+// Routine update of an installed managed Firefox (A1 Firefox delivery): code files only.
+test('updateFirefoxExtension replaces only the code and keeps connection, preferences and config', async () => {
+  const root = tmp(); await installFirefox(root, bundle());
+  const prefsFile = path.join(root, 'profile', 'user.js');
+  fs.appendFileSync(prefsFile, 'user_pref("fixture.extra.one", true);\nuser_pref("fixture.extra.two", 2);\n');
+  const read = (...p: string[]) => fs.readFileSync(path.join(root, ...p));
+  const before = {connection: read('connection.json'), prefs: read('profile', 'user.js'), config: read('extension', 'config.js')};
+  const connection = readFirefoxConnection(root);
+  const next = bundle(); fs.writeFileSync(path.join(next, 'worker.js'), 'self.BRIDGE; // newer build\n');
+  assert.equal(updateFirefoxExtension(root, next), 'updated');
+  assert.deepEqual(read('extension', 'worker.js'), fs.readFileSync(path.join(next, 'worker.js')));
+  assert.deepEqual(read('connection.json'), before.connection);
+  assert.deepEqual(read('profile', 'user.js'), before.prefs);
+  assert.deepEqual(read('extension', 'config.js'), before.config);
+  assert.deepEqual(readFirefoxConnection(root), connection);
+  assert.equal(fs.statSync(path.join(root, 'extension', 'worker.js')).mode & 0o777, 0o600);
+});
+
+test('updateFirefoxExtension with the same bundle rewrites nothing and sets no restart mark', async () => {
+  const root = tmp(); await installFirefox(root, bundle());
+  const next = bundle(); fs.writeFileSync(path.join(next, 'worker.js'), 'self.BRIDGE; // newer build\n');
+  assert.equal(updateFirefoxExtension(root, next), 'updated');
+  const lock = path.join(root, 'runtime.lock');
+  fs.writeFileSync(lock, JSON.stringify({pid: 100, startedAt: 1, mode: 'headless'}) + '\n', {mode: 0o600});
+  const files = ['extension/worker.js', 'extension/config.js', 'extension/manifest.json', 'connection.json', 'profile/user.js', 'runtime.lock'];
+  const stamp = () => files.map(f => { const s = fs.statSync(path.join(root, f)); return [f, s.ino, s.mtimeMs]; });
+  const before = stamp();
+  assert.equal(updateFirefoxExtension(root, next), 'unchanged');
+  assert.deepEqual(stamp(), before);
+  assert.equal(JSON.parse(fs.readFileSync(lock, 'utf8')).mode, 'headless');
+});
+
+test('updateFirefoxExtension without an installed Firefox does nothing and creates nothing', () => {
+  const parent = tmp(), missing = path.join(parent, 'firefox-browser');
+  assert.equal(updateFirefoxExtension(missing, bundle()), 'absent');
+  assert.equal(fs.existsSync(missing), false);
+  const empty = path.join(parent, 'empty'); fs.mkdirSync(empty, {mode: 0o700});
+  assert.equal(updateFirefoxExtension(empty, path.join(parent, 'no-build')), 'absent');
+  assert.deepEqual(fs.readdirSync(empty), []);
 });

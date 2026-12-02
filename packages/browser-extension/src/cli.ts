@@ -6,6 +6,7 @@ import {createHost} from './host.js';
 import {binding, legacyBinding, requestContext, commandPolicy, resourceSummary, sessionProbe, type ResourceSummary, type SessionProbe} from './protocol.js';
 import {BridgeError, bridgeError} from './errors.js';
 import {defaultStateRoot, install, readConnection, repositoryRoot} from './install.js';
+import {updateFirefoxExtension} from './firefox-runtime.js';
 /** Command names; `parseArgs` accepts these as the first word. */
 export const commands = ['setup','check','probe-session'];
 /** Option names; each takes a value. */
@@ -56,7 +57,8 @@ export function renderProbe(source: string, profile: string, result: SessionProb
     'Authentication unverified. The requested profile has not been authenticated by this probe.',
     'This active probe may create server flow or device-risk records. Avoid repeated probes without a diagnostic need.'].join('\n');
 }
-export async function main(args: string[]): Promise<number> {
+// `repository` is a test seam for the built bundles' location, never a CLI option.
+export async function main(args: string[], dependencies: {repository?: () => string} = {}): Promise<number> {
   let log: string | undefined, scope = '';
   const events: string[] = [];
   const note = (event: string) => { events.push(event); if (log) fs.writeFileSync(log,JSON.stringify({events})+'\n',{mode:0o600}); };
@@ -70,7 +72,8 @@ export async function main(args: string[]): Promise<number> {
     const scratch = fs.mkdtempSync(path.join(os.tmpdir(),'browser-extension-')); fs.chmodSync(scratch,0o700);
     log = path.join(scratch,'diagnostic.json'); note('start');
     if (command.kind === 'setup') {
-      const bundle = path.join(repositoryRoot(),'dist/browser-extension');
+      const repository = (dependencies.repository ?? repositoryRoot)();
+      const bundle = path.join(repository,'dist/browser-extension');
       let assets: Map<string,string>;
       try {
         assets = new Map(['reload.html','reload.js'].map(name=>{
@@ -84,6 +87,12 @@ export async function main(args: string[]): Promise<number> {
       console.log(`Browser extension: ${result.created?'prepared':result.changed?'updated; Chrome Reload required':'already prepared; connection identity preserved'}.`);
       console.log('Extension folder: '+result.extension+'\nInstallation instructions: '+result.instructions);
       console.log('Authentication unverified. Install separately on each device; do not copy connection state.');
+      // The managed Firefox folder sits beside the state folder, so a --state-dir
+      // run uses the firefox-browser folder beside that directory instead.
+      const firefox = updateFirefoxExtension(path.join(path.dirname(command.root),'firefox-browser'),path.join(repository,'dist/firefox-extension'));
+      if (firefox !== 'absent') note(`firefox:${firefox}`);
+      if (firefox === 'updated') console.log('Firefox extension: updated; the managed Firefox restarts with the next flight command that uses it.');
+      if (firefox === 'unchanged') console.log('Firefox extension: already current.');
       return 0;
     }
     const connection = readConnection(command.root,command.source,command.profile);
