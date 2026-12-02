@@ -201,8 +201,8 @@ Do not change it or claim it fixes persistence without a controlled comparison.
 
 ```text
 bin/run_cli npm run flight -- profiles --source alaska
-bin/run_cli npm run flight -- profile add --source alaska --profile lifeng_wei
-bin/run_cli npm run flight -- auth check --source alaska --profile lifeng_wei
+bin/run_cli npm run flight -- profile add --source alaska --profile NAME
+bin/run_cli npm run flight -- auth check --source alaska --profile NAME
 ```
 
 Select the profile explicitly; ask if unspecified, even when only one exists.
@@ -234,7 +234,7 @@ separate setup step; an existing profile must be reused.
 Run login from the repository through the agent's execution tool. No TTY is required:
 
 ```text
-bin/run_cli npm run flight -- auth login --source alaska --profile lifeng_wei
+bin/run_cli npm run flight -- auth login --source alaska --profile NAME
 ```
 
 The command checks the saved session and renewal first, then uses Keychain only
@@ -294,7 +294,7 @@ On PROFILE_MIGRATION_REQUIRED, migrate the existing stopped profile rather than
 creating a replacement:
 
 ```text
-bin/run_cli npm run flight -- profile migrate --source alaska --profile lifeng_wei \
+bin/run_cli npm run flight -- profile migrate --source alaska --profile NAME \
   --from /absolute/old/checkout/.data/browser-profiles
 ```
 
@@ -335,7 +335,7 @@ If Main is unavailable, report it; do not substitute or quote a Saver/basic fare
 Honor other explicit cabin choices while preserving this exclusion.
 
 ```text
-bin/run_cli npm run flight -- search --source alaska --profile lifeng_wei \
+bin/run_cli npm run flight -- search --source alaska --profile NAME \
   --origin SEA --destination SFO --depart 2026-09-06 --return 2026-09-10 \
   --stops '=0' --cabin '=Main' --outbound-departure 08:39-08:41 --limit 10
 ```
@@ -416,7 +416,7 @@ Alaska loads return availability after selecting an outbound flight and fare.
 First inspect the initial outbound options, then use the user's chosen outbound:
 
 ```text
-bin/run_cli npm run flight -- search --source alaska --profile lifeng_wei \
+bin/run_cli npm run flight -- search --source alaska --profile NAME \
   --origin SEA --destination SFO --depart 2026-09-06 --return 2026-09-10 \
   --outbound-flight AS725 --outbound-fare Main \
   --return-departure 18:20-18:22 --stops '=0' --cabin '=Main' --sort departure --limit 10

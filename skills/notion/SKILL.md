@@ -13,17 +13,17 @@ with a here-document. `bin/run_cli --list` shows the supported commands and
 parameters. [The guide](../../packages/run_cli/README.md#assistant-use)
 explains results, long-running jobs and diagnostics.
 
-Use `bin/run_cli ./bin/notion …` commands. Select an
-explicit `--source notion --profile NAME`; the user-selected profile name is
-`lifeng_wei`. Each account profile can have several workspace connections. Each
-request opens its own connection and verifies the human account and selected
+Use `bin/run_cli ./bin/notion …` commands. Select explicit
+`--source notion --profile NAME`; resolve NAME from the user's request or
+established context. Each account profile can have several workspace connections.
+Each request opens its own connection and verifies the human account and selected
 workspace. Do not register a persistent/global Notion MCP server or use an
 app-global connector as a substitute for the selected repository profile.
 
 ## Select a workspace
 
 ```text
-bin/run_cli ./bin/notion workspace list --source notion --profile lifeng_wei
+bin/run_cli ./bin/notion workspace list --source notion --profile NAME
 ```
 
 This lists locally saved connections, not every workspace the account belongs to.
@@ -43,8 +43,8 @@ labels; UUID and account bindings govern access.
 ## Discover only what the task needs
 
 ```text
-bin/run_cli ./bin/notion tools --source notion --profile lifeng_wei --workspace default
-bin/run_cli ./bin/notion tools --source notion --profile lifeng_wei --workspace default --tool notion-fetch
+bin/run_cli ./bin/notion tools --source notion --profile NAME --workspace default
+bin/run_cli ./bin/notion tools --source notion --profile NAME --workspace default --tool notion-fetch
 ```
 
 The first command gives a compact list. The second gives **one** current schema;
@@ -56,7 +56,7 @@ and user/team reads. Not every workspace plan exposes every tool.
 Run the command below with the JSON document that follows it on standard input:
 
 ```text
-bin/run_cli ./bin/notion call --source notion --profile lifeng_wei notion-fetch \
+bin/run_cli ./bin/notion call --source notion --profile NAME notion-fetch \
   --workspace default --intent read --arguments-file -
 ```
 

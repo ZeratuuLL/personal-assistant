@@ -9,11 +9,11 @@ These development commands are outside the assistant `run_cli` catalog. Run
 them with the host's native coding tools from the worktree root:
 
 ```bash
-npm run flight -- browser start --source united --profile lifeng_wei
-npm run flight -- browser status --source united --profile lifeng_wei
-npm run flight -- browser inspect --source united --profile lifeng_wei
-npm run flight -- browser login --source united --profile lifeng_wei
-npm run flight -- browser open --source united --profile lifeng_wei
+npm run flight -- browser start --source united --profile NAME
+npm run flight -- browser status --source united --profile NAME
+npm run flight -- browser inspect --source united --profile NAME
+npm run flight -- browser login --source united --profile NAME
+npm run flight -- browser open --source united --profile NAME
 ```
 
 Keep the start process alive and retain its session ID. It generates an unpacked
