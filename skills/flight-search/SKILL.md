@@ -401,10 +401,9 @@ For authentication failures, use the observed steps, not just the error code:
   submission. Report verification as unresolved; auth login may stop at its
   preflight too. Never claim a verification window opened unless the running tool
   emitted its readiness message.
-- During search, `session-signed-out` is handled internally. `search-auth-recovery`
-  starts the automatic path and `search-resumed` records its return to fetching.
-  `RECOVERY_FAILED` means resumed search still found sign-out; do not run another
-  auth/search loop. Report the unresolved recovery with its diagnostic path.
+- During search, `session-signed-out` is handled internally. If recovery cannot
+  finish, report the returned failure with its diagnostic path; do not run another
+  auth/search loop.
 - `credential-missing` with `KEYCHAIN_SETUP_REQUIRED` means the selected account
   needs initial enrollment; search did not open a dialog. Use the documented native
   setup flow when completing that setup. Without the `credential-missing` step,
