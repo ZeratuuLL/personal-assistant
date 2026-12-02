@@ -191,7 +191,7 @@ for(const source of ['alaska','delta','united'] as const){
    ['T23a. the person closes the tab',async onReady=>{onReady();await sleep(4*MINUTE);return failed('cancelled');},'LOGIN_CANCELLED',1],
    ['T23b. the provider reports a site error',async onReady=>{onReady();await sleep(2*MINUTE);return failed('site-error');},'UNEXPECTED_RESPONSE',1],
    ['T23c. the connection to the browser is lost',async onReady=>{onReady();await sleep(3*MINUTE);throw new AccountHostError('connection-required');},'BROWSER_CONNECTION_REQUIRED',1],
-   ['T23d. another account is signed in when the window ends',async onReady=>{onReady();await sleep(WINDOW);return failed('identity-mismatch');},'ACCOUNT_VERIFICATION_REQUIRED',1],
+   ['T23d. another account is signed in when the window ends',async onReady=>{onReady();await sleep(WINDOW);return failed('identity-mismatch');},source==='alaska'?'IDENTITY_MISMATCH':'ACCOUNT_VERIFICATION_REQUIRED',1],
   ];
   for(const [name,manual,code,prompts] of cases)await t.test(name,async t=>{
    const f=routed(source,{manual});const r=await interactive(t,f);

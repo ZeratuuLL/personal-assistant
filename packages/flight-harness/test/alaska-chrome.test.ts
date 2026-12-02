@@ -42,6 +42,7 @@ const {searchAlaska,alaskaQuery}=await import('../src/providers/alaska-search.js
 const {parseAlaskaResponse,parseAlaskaReturns}=await import('../src/providers/alaska-response.js');
 const {validAlaskaSearchRequest,validAlaskaSearchResult,alaskaCaptureLimit}=await import('../src/providers/alaska-wire.js');
 const {routePolicy}=await import('../src/provider-routes.js');
+const {routedSearch}=await import('../src/route-search.js');
 const {adapterFor}=await import('../src/providers/registry.js');
 const {workerRecoversAlaskaInChrome,installedWorkerManifest}=await import('../src/installed-worker.js');
 const {createAccountHost}=await import('../../credential-worker/src/extension-host.js');
@@ -166,6 +167,37 @@ test('a deliberate sign-in is held to the managed-era identity and writes no bin
  const g=fixture();
  await assert.rejects(routedSession('alaska',g.store,{host:g.host,step:()=>{},record:()=>{}}).login('fixture',{interactive:true,onVerificationReady:()=>{}}),{code:'ACCOUNT_VERIFICATION_REQUIRED'});
  assert.deepEqual(g.requests,[]);
+});
+
+// Through the real classifier and the real coordinator: only the account host and
+// the recovery call are doubles, and the recovery double counts its invocations.
+test('another account signed in to the everyday Chrome is refused: no recovery, no data, no binding change',async()=>{
+ const mismatch=(status:'identity-mismatch'|'binding-conflict')=>(request:Record<string,unknown>)=>request.action==='check'||request.action==='manual'
+  ?{status,stage:'identity',lastPageState:'signed-in'}:{status:'account-required',account:{status,stage:'identity',lastPageState:'signed-in'}};
+ for(const status of ['identity-mismatch','binding-conflict'] as const)for(const bindings of [{managed:true},{managed:true,chrome:true},{chrome:true}]){
+  const f=fixture(bindings),before=f.artifacts(),chromeBefore=f.chromeBinding(),files=()=>fs.readdirSync(f.directory).filter(name=>name!=='.flight-cache'&&name!=='.locks').sort();
+  const present=files();let recoveries=0,prompts=0;
+  const recover=(async()=>{recoveries++;return assert.fail('Recovery must not be invoked after a mismatch');}) as unknown as typeof import('../src/credential-accessor.js').recoverRoutedCredentials;
+  f.setReply(mismatch(status));
+  const session=routedSession('alaska',f.store,{host:f.host,recover,step:()=>{},record:()=>{}});
+  const adapters=[{route:'chrome' as const,cacheProvenance:()=>readAccountProofs(f.directory,'alaska','fixture',readAccountConnection(f.directory)).cacheProvenance,
+   search:(q:FlightSearch,_scope:unknown,signal?:AbortSignal)=>searchAlaska(q,f.store,{host:f.host,signal})}];
+  const commands:[string,()=>Promise<unknown>][]=[
+   ['auth check',()=>session.checkAuthentication('fixture')],
+   ['auth login',()=>session.login('fixture',{onVerificationReady:()=>{prompts++;}})],
+   ['auth login --interactive',()=>session.login('fixture',{interactive:true,onVerificationReady:()=>{prompts++;}})],
+   ['search',()=>routedSearch('alaska',f.directory,query,{refresh:true},adapters,{recover,record:()=>{}})],
+  ];
+  for(const [name,command] of commands){
+   const sent=f.requests.length;
+   const outcome=await command().then(value=>({value}),error=>({error}));
+   assert.ok('error' in outcome,name+' returns no account data');
+   assert.equal((outcome.error as {code?:string}).code,'IDENTITY_MISMATCH',name+' '+status);
+   assert.deepEqual(f.requests.slice(sent).map(request=>request.action),[name==='search'?'alaska-search':'check'],name+': one read, then nothing');
+  }
+  assert.equal(recoveries,0);assert.equal(prompts,0,'No sign-in is offered');
+  assert.deepEqual(f.artifacts(),before);assert.deepEqual(f.chromeBinding(),chromeBefore);assert.deepEqual(files(),present,'No binding file appears or disappears');
+ }
 });
 
 test('both bindings are sent as independent proofs, including conflicting identities',async()=>{

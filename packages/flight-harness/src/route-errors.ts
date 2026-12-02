@@ -11,9 +11,12 @@ export class RouteSearchError extends FlightError {
 }
 // `prompted` is true once the person was asked to act in this operation: a flow
 // timeout after that is the human-login window ending, not a transport failure.
-export function accountRouteFailure(account:Exclude<AccountCheck,{status:'authenticated'}>,prompted=false):RouteSearchError {
+// For Alaska a different signed-in account is a refusal, never a reason to recover:
+// recovery would sign that account out and submit this profile's credentials.
+export function accountRouteFailure(account:Exclude<AccountCheck,{status:'authenticated'}>,prompted=false,source?:string):RouteSearchError {
  const fail=(code:ErrorCode,reason:Reason,eligibility:SearchFailure['eligibility'])=>new RouteSearchError(code,{kind:'failure',phase:'session',reason,eligibility,cleanup:'confirmed'});
  if(prompted&&account.status==='flow-timeout')return fail('LOGIN_TIMEOUT','login-timeout','terminal');
+ if(source==='alaska'&&account.status==='identity-mismatch')return fail('IDENTITY_MISMATCH','identity-conflict','terminal');
  switch(account.status){
   case 'signed-out':case 'account-unbound':case 'login-required':case 'identity-mismatch':case 'verification-required':
    return fail('ACCOUNT_VERIFICATION_REQUIRED','session-required','credentials');
