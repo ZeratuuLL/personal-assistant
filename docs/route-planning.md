@@ -33,7 +33,7 @@ Enroll the key locally on macOS:
 
 ```bash
 bin/route-plan auth enroll
-bin/route-plan auth status
+bin/run_cli bin/route-plan auth status
 ```
 
 The first command requires an interactive terminal and a hidden prompt. Never put
@@ -49,13 +49,13 @@ access. On other operating systems, credential setup is currently unsupported.
 
 ```bash
 # Leave now, driving (the defaults).
-bin/route-plan plan --origin '400 Broad St, Seattle, WA 98109' --destination '17801 International Blvd, SeaTac, WA 98158'
+bin/run_cli bin/route-plan plan --origin '400 Broad St, Seattle, WA 98109' --destination '17801 International Blvd, SeaTac, WA 98158'
 
 # Compare a chosen departure. Use a future date appropriate to the actual trip.
-bin/route-plan plan --origin-query 'Space Needle, Seattle, WA' --destination-query 'Seattle-Tacoma International Airport, SeaTac, WA' --mode drive --mode transit --depart-at '2026-10-05T08:00:00-07:00' --arrival-deadline '2026-10-05T09:15:00-07:00' --buffer-minutes 10 --time-zone America/Los_Angeles
+bin/run_cli bin/route-plan plan --origin-query 'Space Needle, Seattle, WA' --destination-query 'Seattle-Tacoma International Airport, SeaTac, WA' --mode drive --mode transit --depart-at '2026-10-05T08:00:00-07:00' --arrival-deadline '2026-10-05T09:15:00-07:00' --buffer-minutes 10 --time-zone America/Los_Angeles
 
 # Recommend a checked driving departure, targeting arrival 15 minutes early.
-bin/route-plan plan --origin '400 Broad St, Seattle, WA 98109' --destination '17801 International Blvd, SeaTac, WA 98158' --arrive-by '2026-10-05T09:00:00-07:00' --buffer-minutes 15 --time-zone America/Los_Angeles
+bin/run_cli bin/route-plan plan --origin '400 Broad St, Seattle, WA 98109' --destination '17801 International Blvd, SeaTac, WA 98158' --arrive-by '2026-10-05T09:00:00-07:00' --buffer-minutes 15 --time-zone America/Los_Angeles
 ```
 
 Replace dates before running. An offset-free timestamp requires `--time-zone`.
@@ -78,7 +78,7 @@ For assistant calls, use this command and supply the following object as its
 structured request with trip flags. `--json` works with either input style.
 
 ```text
-bin/route-plan plan --request-file - --json
+bin/run_cli bin/route-plan plan --request-file - --json
 ```
 
 ```json
@@ -173,7 +173,7 @@ not encode the requested planning date or time.
 
 ```bash
 uv run python -m unittest discover -s packages/route_planning/tests -v
-bin/route-plan --help
+bin/run_cli bin/route-plan --help
 ```
 
 Automated provider fixtures test failure and timing semantics; they are not live

@@ -18,9 +18,9 @@ Cloud project and key must allow **Places API (New)** with billing enabled. No
 separate credential or review API is required.
 
 ```bash
-bin/place-info get --query 'Space Needle, Seattle, WA' --include hours --include rating
-bin/place-info get --place-id 'PLACE_ID' --include website --json
-bin/place-info get --place-id 'PLACE_ID' --include reviews --json
+bin/run_cli bin/place-info get --query 'Space Needle, Seattle, WA' --include hours --include rating
+bin/run_cli bin/place-info get --place-id 'PLACE_ID' --include website --json
+bin/run_cli bin/place-info get --place-id 'PLACE_ID' --include reviews --json
 ```
 
 Use a qualified query. A query returns at most three candidates and never paginates.
@@ -77,5 +77,5 @@ Policy, and region-specific obligations, including different EEA terms. Consult
 ```bash
 uv run --frozen python -m unittest discover -s packages/place_info/tests -v
 uv run --frozen python -m unittest discover -s packages/route_planning/tests -v
-bin/place-info --help
+bin/run_cli bin/place-info --help
 ```

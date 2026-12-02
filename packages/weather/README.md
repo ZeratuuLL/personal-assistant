@@ -18,7 +18,9 @@ here instead of restating it.
 
 ## Commands
 
-```bash
+Underlying utility synopsis (syntax only; assistant invocations use `bin/run_cli`):
+
+```text
 bin/weather search QUERY [--country XX]
 bin/weather get --latitude N --longitude N --timezone IANA --date YYYY-MM-DD|today|tomorrow \
     [--units metric|imperial] [--country XX] [--deadline SECONDS]

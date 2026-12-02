@@ -19,7 +19,7 @@ checkouts can run `npm run build:browser-extension` directly. Chrome 120+ and
 Node 22+ are required. Then the agent runs:
 
 ```bash
-npm run browser -- setup
+bin/run_cli npm run browser -- setup
 ```
 
 Setup prints a stable extension folder and installation instructions. The user
@@ -49,7 +49,7 @@ successful airline login. Routine work does not rebuild the native helper.
 ## Use and update
 
 ```bash
-npm run browser -- check --source delta --profile lifeng_wei
+bin/run_cli npm run browser -- check --source delta --profile NAME
 ```
 
 Each command starts its local listener, waits for Chrome to connect, executes the
@@ -78,7 +78,7 @@ pass. Request/response bodies, header values and account data are not returned.
 To test whether Delta's current authorization flow can proceed in the background:
 
 ```bash
-npm run browser -- probe-session --source delta --profile lifeng_wei
+bin/run_cli npm run browser -- probe-session --source delta --profile NAME
 ```
 
 This is an **active authorization probe**. It checks the known application

@@ -19,11 +19,11 @@ creation. Event deletion and recurrence restructuring are outside the typed tool
 ## Profile setup and migration
 
 ```bash
-./bin/google profile list --source google
-./bin/google profile setup --source google --profile NAME --account primary@example.com
-./bin/google auth status --source google --profile NAME
-./bin/google auth check --source google --profile NAME
-./bin/google auth login --source google --profile NAME
+bin/run_cli ./bin/google profile list --source google
+bin/run_cli ./bin/google profile setup --source google --profile NAME --account primary@example.com
+bin/run_cli ./bin/google auth status --source google --profile NAME
+bin/run_cli ./bin/google auth check --source google --profile NAME
+bin/run_cli ./bin/google auth login --source google --profile NAME
 ```
 
 Choose the user's alias and actual primary Google email. Setup reserves that
@@ -46,7 +46,7 @@ For new Desktop client configuration:
 2. Enable Gmail API and Google Calendar API, configure OAuth Branding/Audience,
    and add the intended account as a test user if required by the project.
 3. Create a **Desktop app** OAuth client and download its JSON outside Git.
-4. Run `./bin/google profile setup --source google --profile NAME
+4. Run `bin/run_cli ./bin/google profile setup --source google --profile NAME
    --account primary@example.com --client-json /absolute/path/client.json`.
 
 Explicit setup/login prints the consent URL and expiry and opens external Google
@@ -66,13 +66,13 @@ than starting login. After consent succeeds, repeat the original command.
 ## Gmail
 
 ```bash
-./bin/google gmail search --source google --profile NAME \
+bin/run_cli ./bin/google gmail search --source google --profile NAME \
   --after 2026-09-01 --before 2026-09-15 --timezone America/Los_Angeles \
   --keyword 'reservation' --from sender@example.com --to recipient@example.com
-./bin/google gmail search --source google --profile NAME --label INBOX --label UNREAD
-./bin/google gmail read --source google --profile NAME --message MESSAGE_ID
-./bin/google gmail thread --source google --profile NAME --thread THREAD_ID
-./bin/google gmail labels --source google --profile NAME
+bin/run_cli ./bin/google gmail search --source google --profile NAME --label INBOX --label UNREAD
+bin/run_cli ./bin/google gmail read --source google --profile NAME --message MESSAGE_ID
+bin/run_cli ./bin/google gmail thread --source google --profile NAME --thread THREAD_ID
+bin/run_cli ./bin/google gmail labels --source google --profile NAME
 ```
 
 Filters combine with AND. Keyword is a literal phrase; sender/recipient are full
@@ -95,11 +95,11 @@ Gmail IDs are returned without guessing a browser-account URL.
 ## Calendar
 
 ```bash
-./bin/google calendar calendars --source google --profile NAME
-./bin/google calendar list --source google --profile NAME --calendar primary \
+bin/run_cli ./bin/google calendar calendars --source google --profile NAME
+bin/run_cli ./bin/google calendar list --source google --profile NAME --calendar primary \
   --after 2026-09-14 --before 2026-09-21 --timezone America/Los_Angeles
-./bin/google calendar get --source google --profile NAME --calendar CALENDAR_ID --event EVENT_ID
-./bin/google calendar edit --source google --profile NAME --calendar CALENDAR_ID \
+bin/run_cli ./bin/google calendar get --source google --profile NAME --calendar CALENDAR_ID --event EVENT_ID
+bin/run_cli ./bin/google calendar edit --source google --profile NAME --calendar CALENDAR_ID \
   --event EVENT_ID --etag '"RETURNED_ETAG"' --scope event --send-updates none \
   --title 'Updated title' --dry-run
 ```
@@ -127,11 +127,11 @@ do not prove which request changed the event or whether notifications were sent.
 ## Availability and creation
 
 ```bash
-./bin/google calendar freebusy --source google --profile NAME \
+bin/run_cli ./bin/google calendar freebusy --source google --profile NAME \
   --calendar primary --calendar teammate@example.com \
   --after 2026-09-14T09:00:00-07:00 --before 2026-09-14T17:00:00-07:00 \
   --timezone America/Los_Angeles
-./bin/google calendar create --source google --profile NAME --calendar primary \
+bin/run_cli ./bin/google calendar create --source google --profile NAME --calendar primary \
   --title 'Project discussion' --start 2026-09-14T10:00:00-07:00 \
   --end 2026-09-14T10:30:00-07:00 --timezone America/Los_Angeles \
   --attendee teammate@example.com --send-updates all --google-meet --dry-run
@@ -165,8 +165,14 @@ attendee acceptance.
 ## Local schemas and compatibility
 
 ```bash
-./bin/google schema calendar.events.insert --resolve-refs
-./bin/google schema calendar.EventDateTime
+bin/run_cli ./bin/google schema calendar.events.insert --resolve-refs
+bin/run_cli ./bin/google schema calendar.EventDateTime
+```
+
+The legacy compatibility examples below are for developer maintenance with native
+coding tools. Assistants use the typed Google commands above through `run_cli`.
+
+```bash
 ./bin/gws schema calendar.events.list
 ./bin/gws schema --help
 ./bin/gws --version
@@ -254,7 +260,7 @@ read request alone does not authorize replying to unrelated invitations.
 For example, after reading the actual invitation ID and etag:
 
 ```bash
-./bin/google calendar respond --source google --profile NAME --calendar primary \
+bin/run_cli ./bin/google calendar respond --source google --profile NAME --calendar primary \
   --event EVENT_ID --etag '"RETURNED_ETAG"' --scope event \
   --response tentative --send-updates all --dry-run
 ```

@@ -18,12 +18,12 @@ support. Run the normal repository setup if dependencies are missing. From the
 repository root:
 
 ```bash
-./bin/notion profile list --source notion
-./bin/notion profile status --source notion --profile lifeng_wei
-./bin/notion auth login --source notion --profile lifeng_wei \
+bin/run_cli ./bin/notion profile list --source notion
+bin/run_cli ./bin/notion profile status --source notion --profile NAME
+bin/run_cli ./bin/notion auth login --source notion --profile NAME \
   --workspace personal --email YOUR_NOTION_EMAIL --workspace-id YOUR_WORKSPACE_UUID
-./bin/notion workspace list --source notion --profile lifeng_wei
-./bin/notion auth check --source notion --profile lifeng_wei --workspace personal
+bin/run_cli ./bin/notion workspace list --source notion --profile NAME
+bin/run_cli ./bin/notion auth check --source notion --profile NAME --workspace personal
 ```
 
 Login opens an official Notion consent page. Choose the expected account and
@@ -37,9 +37,9 @@ open the printed sign-in link while the command is running. Never paste tokens i
 The profile identifies an account. To add another workspace for the same account:
 
 ```bash
-./bin/notion auth login --source notion --profile lifeng_wei \
+bin/run_cli ./bin/notion auth login --source notion --profile NAME \
   --workspace work --email YOUR_NOTION_EMAIL --workspace-id OTHER_WORKSPACE_UUID
-./bin/notion tools --source notion --profile lifeng_wei --workspace work
+bin/run_cli ./bin/notion tools --source notion --profile NAME --workspace work
 ```
 
 Each workspace alias binds to one workspace UUID and its verified human identity;
@@ -78,9 +78,9 @@ not trigger a fresh login. For `LOGIN_TIMEOUT`, follow the
 ## Use the tools
 
 ```text
-./bin/notion tools --source notion --profile lifeng_wei --workspace default
-./bin/notion tools --source notion --profile lifeng_wei --workspace default --tool notion-search
-./bin/notion call --source notion --profile lifeng_wei notion-search \
+bin/run_cli ./bin/notion tools --source notion --profile NAME --workspace default
+bin/run_cli ./bin/notion tools --source notion --profile NAME --workspace default --tool notion-search
+bin/run_cli ./bin/notion call --source notion --profile NAME notion-search \
   --workspace default --intent read --arguments-file -
 ```
 

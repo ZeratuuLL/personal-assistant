@@ -41,15 +41,15 @@ including paths that resolve there through a symlink.
 The agent can inspect locations without reading secrets:
 
 ```bash
-./bin/device-state status
-./bin/slack status
+bin/run_cli ./bin/device-state status
+bin/run_cli ./bin/slack status
 ```
 
 `device-state status` is read-only. Ordinary Slack commands prepare their store
 before use: if only an old checkout-local login exists, they migrate it under
 shared locks. `slack status` can therefore perform that one-time migration but
 does not contact Slack or print credentials. Saved setup is distinct from live
-access; `./bin/slack ensure` verifies the provider connection.
+access; `bin/run_cli ./bin/slack ensure` verifies the provider connection.
 
 Both status commands report `legacy_discovery`. If Git is missing or its metadata
 cannot identify the primary checkout, discovery is incomplete. Existing device
@@ -63,8 +63,8 @@ is one such case; no arbitrary device directories are searched.
 For an unrelated old clone or deliberate maintenance:
 
 ```bash
-./bin/device-state migrate-slack --from /absolute/old/checkout
-./bin/device-state archive-legacy
+bin/run_cli ./bin/device-state migrate-slack --from /absolute/old/checkout
+bin/run_cli ./bin/device-state archive-legacy
 ```
 
 The first command reuses existing Slack consent and keeps verified original files
