@@ -38,12 +38,12 @@ test('Delta uncertain injection exits before diagnostic or retry',async()=>{
  assert.deepEqual(f.counts(),{ready:1,submissions:1,diagnostics:0});
 });
 
-test('Firefox form observation continues beyond the old deadline without a second submission',async()=>{
+test('timed form observation continues beyond the old deadline without a second submission',async()=>{
  const f=fixture();await submitDeltaSearchForm(f.tab,deltaQuery,new AbortController().signal,()=>f.now()*100,true);
  assert.deepEqual(f.counts(),{ready:2,submissions:2,diagnostics:0});
 });
 
-test('Firefox form observation remains cancellable while airport options are pending',async()=>{
+test('timed form observation remains cancellable while airport options are pending',async()=>{
  const controller=new AbortController();let calls=0;
  const tab={ready:async()=>{},run:async()=>{calls++;controller.abort();return 'waiting';}} as unknown as Pick<AccountTab,'ready'|'run'>;
  await assert.rejects(submitDeltaSearchForm(tab,deltaQuery,controller.signal,Date.now,true),{reason:'cancelled'});

@@ -225,7 +225,7 @@ test('United confirms expansion when the successful Show all crosses the origina
 });
 
 
-test('Firefox observation captures verified results beyond former loading and overall deadlines',async()=>{
+test('timed observation captures verified results beyond former loading and overall deadlines',async()=>{
  const f=browser('parser'),original=f.api.scripting.executeScript,realNow=Date.now;let jump=0,reads=0;Date.now=()=>realNow()+jump;
  f.api.scripting.executeScript=async o=>{
   if(o.func.name!=='unitedSearchPage')return original(o);
@@ -244,7 +244,7 @@ test('Firefox observation captures verified results beyond former loading and ov
  }finally{Date.now=realNow;}
 });
 
-for(const point of ['readiness','panel'] as const)test('Firefox observation cancels a pending '+point+' without replay',async()=>{
+for(const point of ['readiness','panel'] as const)test('timed observation cancels a pending '+point+' without replay',async()=>{
  const f=browser(point==='panel'?'panel-never':'readiness'),controller=new AbortController();
  const timer=setTimeout(()=>controller.abort(),200);
  try{
@@ -255,7 +255,7 @@ for(const point of ['readiness','panel'] as const)test('Firefox observation canc
  }finally{clearTimeout(timer);}
 });
 
-test('Firefox observation lets a panel exceed both injection and panel limits',async()=>{
+test('timed observation lets a panel exceed both injection and panel limits',async()=>{
  const f=browser('panel-before-deadline'),original=f.api.scripting.executeScript;
  f.api.scripting.executeScript=async o=>{
   if(o.func.name==='unitedSearchPage'&&o.args[0]==='capture-details'){

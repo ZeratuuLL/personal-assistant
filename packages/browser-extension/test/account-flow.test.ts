@@ -486,7 +486,7 @@ test('observed Delta empty homepage uses one existing login navigation before a 
  assert.deepEqual(calls,['ISOLATED','navigate','MAIN']);
 });
 
-test('explicit navigation waits for a new document even when Firefox omits pendingUrl',async()=>{
+test('explicit navigation waits for a new document even when the browser omits pendingUrl',async()=>{
  const f=fakeBrowser(),tab=await AccountTab.open(f.api,'delta',new AbortController().signal);
  let navigationRequested=false;
  f.api.tabs.update=async()=>{navigationRequested=true;setTimeout(()=>f.setDocument('document-b'),40);return {id:2};};

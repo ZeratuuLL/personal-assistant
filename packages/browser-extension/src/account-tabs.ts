@@ -66,7 +66,7 @@ export class AccountTab {
    await this.bounded(this.api.scripting.executeScript({target:{tabId:this.id,documentIds:[probe.documentId]},injectImmediately:true,world:'MAIN',func:initialize,args:[this.source,'install']}),2500,'injection-failed',false);
   }
  }
- // Enabled during Firefox search and its read-only Delta session observation.
+ // Enabled only by the timed-observation mode of a search or Delta session check; off on Chrome.
  private observingSearch=false;
  observeSearchTiming(enabled:boolean):void{this.observingSearch=enabled;}
  private documentId:string|undefined;
@@ -226,7 +226,7 @@ export class AccountTab {
       await pause(Math.max(1,Math.min(100,end-Date.now())),this.signal);continue;
      }
      if(results.length!==1||!results[0]?.documentId)throw new AccountTabError('injection-failed',undefined,undefined,{point:'readiness',kind:results.length!==1?'multiple-results':'missing-document',native:'none'});
-     // Firefox can resolve tabs.update before replacing the current document,
+     // A browser can resolve tabs.update before replacing the current document,
      // without exposing pendingUrl. A requested navigation must not adopt it.
      if(results[0].documentId===previousDocument){
       readinessCause='pending-navigation';

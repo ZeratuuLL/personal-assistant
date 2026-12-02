@@ -4,7 +4,7 @@ import {transform} from 'esbuild';import {chromium} from 'playwright-core';
 import {install,readDeviceConnection} from '../src/install.js';
 import {ProfileStore} from '../../flight-harness/src/profile.js';
 import {establishExtensionBinding} from '../../flight-harness/src/extension-binding.js';
-import {extensionSession} from '../../flight-harness/src/providers/extension-session.js';
+import {chromeBindingStamp} from '../../flight-harness/test/account-fixture.js';
 import {searchDeltaDom} from '../../flight-harness/src/providers/delta-dom-search.js';
 import {searchUnited} from '../../flight-harness/src/providers/united-search.js';
 import {createSearchService} from '../../flight-harness/src/core.js';
@@ -51,7 +51,7 @@ for(const oneWay of [false])test(`Delta selected return preserves outbound curre
   });
   const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');const pageCount=context.pages().length;
   const active=await worker.evaluate(async()=>((globalThis as any).chrome.tabs.query({active:true})).then((tabs:any[])=>tabs.map(t=>t.id)));
-  const service=createSearchService(store,s=>({...adapterFor(s),...extensionSession(source,store,{stateRoot:state}),login:async()=>{throw Error('Must not recover verified synthetic account');},search:(q,capture)=>(source==='delta'?searchDeltaDom:searchUnited)(q,store,{connection:()=>connection},capture)}));
+  const service=createSearchService(store,s=>({...adapterFor(s),...chromeBindingStamp(source,state),login:async()=>{throw Error('Must not recover verified synthetic account');},search:(q,capture)=>(source==='delta'?searchDeltaDom:searchUnited)(q,store,{connection:()=>connection},capture)}));
   const invoke=async(extra:string[])=>{
    const lines:string[]=[],log=console.log,error=console.error;console.log=(...v)=>lines.push(v.join(' '));console.error=(...v)=>lines.push(v.join(' '));
    try{return {code:await main(['search','--source',source,'--profile','fixture','--origin','SEA','--destination','SFO','--depart','2026-11-09',...(!oneWay?['--return','2026-11-11']:[]),'--outbound-flight','DL3991','--outbound-fare','Main Classic','--stops','=0','--cabin','=Main','--outbound-departure',source==='delta'?'17:53-17:55':'17:22-17:24',...extra],service),text:lines.join('\n')};}

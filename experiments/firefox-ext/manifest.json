@@ -1,9 +1,0 @@
-{
-  "manifest_version": 2,
-  "name": "iso-test",
-  "version": "1.1",
-  "description": "E1 Firefox contextual-identity isolation probe (experiment only).",
-  "permissions": ["contextualIdentities", "cookies", "tabs", "http://127.0.0.1/*"],
-  "background": { "scripts": ["config.js", "background.js"] },
-  "browser_specific_settings": { "gecko": { "id": "iso-test@experiment.local" } }
-}

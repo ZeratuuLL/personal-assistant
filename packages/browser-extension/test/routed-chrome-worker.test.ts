@@ -9,7 +9,7 @@ const turn=()=>new Promise<void>(resolve=>setImmediate(resolve));
 const identity='SYNTHETIC_ROUTED_CHROME_ACCOUNT',salt='a'.repeat(64);
 const proof={salt,identityDigest:createHash('sha256').update(salt+'\0'+identity).digest('hex')};
 let bundle:Promise<string>|undefined;
-function workerBundle(){return bundle??=build({entryPoints:['packages/browser-extension/src/worker.ts'],bundle:true,write:false,platform:'browser',format:'iife',target:'chrome120',define:{PA_FIREFOX:'false'},logLevel:'silent'}).then(result=>result.outputFiles[0]!.text);}
+function workerBundle(){return bundle??=build({entryPoints:['packages/browser-extension/src/worker.ts'],bundle:true,write:false,platform:'browser',format:'iife',target:'chrome120',logLevel:'silent'}).then(result=>result.outputFiles[0]!.text);}
 
 // The actual packaged worker runs against synthetic native APIs in an isolated
 // VM. No browser, installed extension, provider or device state is contacted.
