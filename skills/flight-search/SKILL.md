@@ -49,13 +49,9 @@ or its own freshly opened, completed human-login fallback.
   Preserve reported errors rather than improvising browser operations.
   Initial round-trip prices are starting-from quotes; choose an outbound flight
   and fare for priced return choices. Multi-account switching remains unverified live.
-- `united` — United Airlines. Uses the shared extension with exact account
-  verification. A fresh consumer's ordinary live cash round-trip search for one
-  adult returned initial outbound options without human help. After the latest
-  requested login/verification completed and the account was verified on reopening,
-  a fresh consumer fetched matching options with early filters in 31 seconds,
-  without another login prompt. A fresh ordinary selected-return request previously
-  passed in 120 seconds, including final account verification.
+- `united` — United Airlines. Experimental cash one-way and round-trip searches
+  for one adult through the shared Chrome extension, with exact account
+  verification. Choose an outbound flight and fare for priced return choices.
   Live multi-account switching remains unverified; packaged fixtures cover it. SOURCE_CONTRACT_UNOBSERVED needs adapter
   investigation, not another credential enrollment.
 

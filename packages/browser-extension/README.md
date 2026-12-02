@@ -5,14 +5,11 @@ integration. Assistant setup, check and account-operation commands go through
 [`run_cli`](../run_cli/README.md#assistant-use). Maintainer build and test commands
 retain the native coding tools.
 
-This package connects the assistant to ordinary Chrome. Delta public-resource and
-authorization probes worked live. The new Delta/United account flow uses inactive
-owned tabs, private Keychain recovery and verified profile bindings; it has passed
-synthetic browser tests. The generic account connection is verified live, but
-Delta credential login and its immediate account check succeeded once; later reuse
-failed. United automatic login reached verification, with same-page completion
-passing controlled tests. Delta and United flight search are experimental after
-packaged tests and anonymous DOM checks; live authenticated acceptance remains open.
+This package connects the assistant to ordinary Chrome. Delta and United account
+operations use inactive owned tabs, private Keychain recovery and verified profile
+bindings. Airline account and search support remain experimental; the flight
+CLI's source registry describes each provider's current scope. A working bridge
+connection does not establish successful provider login or flight retrieval.
 
 ## Set up on a device
 
@@ -98,11 +95,6 @@ cookie transmission nor future search access. Credentials/device/verification
 states stop at that step; they do not prove that Chrome is signed out or that a
 manual login is needed. Failure can also reflect a provider parameter mismatch.
 Every result remains **Authentication unverified**.
-
-Live consumer evidence on September 7: one probe after Reload reached authorization
-HTTP 200 / IDENTIFIER_REQUIRED in 669 ms, with no tab or credential submission.
-This verifies background initiation only; the direct COMPLETED branch and an
-authenticated account were not observed.
 
 Exit 0 means the probe received a recognized provider state, including a request
 for further steps; it does not mean login succeeded. Configuration drift, unknown
