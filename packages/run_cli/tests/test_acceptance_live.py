@@ -385,6 +385,58 @@ class LiveRunTest(MatrixCase):
         self.assertNotIn("zz-", text)
         self.assertIn("--profile <profile>", units["A11g", None]["requests"][0]["request"])
 
+    def test_hotel_timed_out_stay_and_failure_steps_are_recorded(self):
+        output = "\n".join([
+            "## IHG (profile zz-hotel-alias)",
+            "Stay 2027-01-29 → 2027-02-01: timed out: a page took over 20 s (HOTEL_PAGE_TIMEOUT).",
+            "",
+            "## Hilton (profile zz-hotel-alias)",
+            "Stay 2027-01-29 → 2027-02-01. Read live at 2026-11-30T00:00:00Z.",
+            'Query (pass as --query): {"destination":"Miami, FL, USA"}',
+            "Stage: a hotel whose name begins like a step line",
+            "Error: page text at https://example.invalid/zz-private",
+            "",
+            "## Marriott (profile zz-hotel-alias)",
+            "Error: page text before the code is never read",
+            "UNEXPECTED_RESPONSE: The hotel operation returned an unexpected response.",
+            "Stage: search-results",
+            "Method: page.evaluate",
+            "Error: timeout",
+            "Page: results",
+            "Page phase: ready",
+            "Connector boundary: lock acquire",
+            "Error: see https://example.invalid/zz-private for zz-account",
+            "Unlabelled zz-private line",
+            "",
+            "Next: npm run hotel -- open --source hilton --profile zz-hotel-alias --query '{}' --hotels '[]'",
+        ])
+        backend = FakeBackend([("npm run hotel", done(output))])
+        code, _, text, units = self.run_matrix(["--rows", "A11"], backend, env=ALIASES)
+        ihg, hilton, marriott = (units["A11", name] for name in live_matrix.HOTELS)
+        # the timed-out stay names its code at the end of the line: a utility failure, not an unmet condition
+        self.assertEqual((ihg["result"], ihg["reason"], ihg["error_codes"]),
+                         (UTILITY_FAILURE, "error_code", ["HOTEL_PAGE_TIMEOUT"]))
+        self.assertEqual((ihg["failure_steps"], ihg["conditions"]["section_no_error_code"]), ([], False))
+        # a section without an error code passes as before and keeps no lines
+        self.assertEqual(hilton["result"], PASSED)
+        self.assertNotIn("failure_steps", hilton)
+        self.assertEqual((marriott["result"], marriott["error_codes"]), (UTILITY_FAILURE, ["UNEXPECTED_RESPONSE"]))
+        self.assertEqual(marriott["failure_steps"], ["Stage: search-results", "Method: page.evaluate", "Error: timeout",
+                                                     "Page: results", "Page phase: ready", "Connector boundary", "Error"])
+        self.assertEqual(code, 1)
+        for private in ("zz-", "example.invalid", "page text", "Unlabelled"):
+            self.assertNotIn(private, text)
+
+    def test_hotel_section_code_and_step_helpers(self):
+        timed_out = "Stay 2027-01-29 → 2027-02-01: timed out: a page took over 45 s (HOTEL_PAGE_TIMEOUT)."
+        self.assertEqual(live_matrix.hotel_section_codes(timed_out), ["HOTEL_PAGE_TIMEOUT"])
+        self.assertEqual(live_matrix.hotel_section_codes("Stay 2027-01-29 → 2027-02-01. Read live at t."), [])
+        self.assertEqual(live_matrix.hotel_section_codes("A hotel (HOTEL_PAGE_TIMEOUT)."), [])
+        both = timed_out + "\nSITE_CHANGED: The controls did not match.\nStage: results-cards"
+        self.assertEqual(live_matrix.hotel_section_codes(both), ["SITE_CHANGED", "HOTEL_PAGE_TIMEOUT"])
+        self.assertEqual(live_matrix.hotel_step_lines(both), ["Stage: results-cards"])
+        self.assertEqual(live_matrix.hotel_step_lines("Stage: results-cards"), [])       # no error code before it
+
     def test_generated_command_rejected_in_the_probe_is_a_wrapper_failure(self):
         backend = FakeBackend([("npm run hotel", done(HOTEL_OUTPUT))])
         probe = types.SimpleNamespace(
