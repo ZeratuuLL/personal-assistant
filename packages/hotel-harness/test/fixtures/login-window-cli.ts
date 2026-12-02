@@ -1,9 +1,10 @@
 // Child process of login-window.test.ts (B14): the real `npm run hotel` entry (src/cli.ts, imported
 // below so that its own `main` runs and sets the process exit status) against the composed 1.0 worker
 // runtime and a synthetic Chrome in this same process, on a simulated clock. Hilton's profile is
-// signed out and nobody signs in. HOME and TMPDIR are a private temporary folder the parent test
-// created (outside the checkout: the product refuses connection secrets inside a Git checkout, so it is
-// made like the other hotel fixtures' roots); no real browser, profile, Keychain or provider is reached, and with no
+// signed out and nobody signs in. HOME is a private folder the parent test created under the
+// application's `.test-scratch` folder (outside every checkout: the product refuses connection secrets
+// inside one; not a system temporary directory), and TMPDIR is inside it, so the reused fixtures write
+// nowhere else; no real browser, profile, Keychain or provider is reached, and with no
 // sealed worker under that HOME the saved-password layer is unavailable, so the command goes to the
 // human sign-in step.
 //
@@ -15,7 +16,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 const home = process.env.HOME ?? '';
-if (!home || process.env.PA_LOGIN_WINDOW_CLI_HOME !== home || os.homedir() !== home || !os.tmpdir().startsWith(home + path.sep)) throw new Error('login-window-cli needs the private HOME and TMPDIR its test created');
+if (!home || process.env.PA_LOGIN_WINDOW_CLI_HOME !== home || !home.includes(`${path.sep}.test-scratch${path.sep}login-window-cli-`) || os.homedir() !== home || !os.tmpdir().startsWith(home + path.sep)) throw new Error('login-window-cli needs the private HOME and TMPDIR its test created');
 if (!process.env.NODE_TEST_CONTEXT) throw new Error('login-window-cli runs only under the test runner (the CLI then never opens Chrome)');
 
 // ---- simulated clock ------------------------------------------------------------------------------
