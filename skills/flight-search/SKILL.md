@@ -32,15 +32,15 @@ Do not claim that a previously closed challenge tab can be resumed. For Alaska, 
 verification. All three airlines require the device extension first. The tool opens a
 human login or verification page only when the supported automatic path cannot
 finish; follow its readiness message. Existing credentials are not enrolled again. An unbound legacy session needs explicit account binding before it can serve
-account-specific results. The tool can establish this through credential recovery
-or its own freshly opened, completed human-login fallback.
+account-specific results. Credential recovery, including its own completed human
+fallback, can establish that binding.
 
 ## Supported sources
 
 - `alaska` — Alaska Airlines. Experimental searches through the shared Chrome
   extension; live validation of this path remains pending. Search owns Keychain
   recovery after confirmed sign-out or a missing account binding, with one
-  recovery attempt and one transient search retry. Initial flight-result
+  recovery attempt. Initial flight-result
   candidates and return choices for an explicitly selected outbound.
   Points and other passenger combinations need further live testing.
   Currency is currently unverified in the parsed response.
@@ -179,8 +179,7 @@ after selecting an outbound.
 
 An alias stays bound to its verified airline account. Use a different alias for
 another account. Missing binding directs to `auth setup`;
-unrelated manual browser sign-in alone cannot establish credential ownership. A
-human login explicitly opened and verified by the tool has its own binding path. Routine search
+unrelated manual browser sign-in alone cannot establish credential ownership. Routine search
 handles the binding/recovery internally and never asks a runtime subagent to log in.
 
 
@@ -190,11 +189,11 @@ attempt for a signed-out or unbound session, followed by the tool-owned human
 fallback when supported. Delta and United can also recover a wrong-account
 session by signing out the different shared-browser account before selecting
 this alias. Alaska refuses an account mismatch without returning account data
-or changing the binding. A Delta check can return SESSION_UNCONFIRMED when its known homepage login dialog is
-available. One auth login request handles the saved-credential attempt and fresh
+or changing the binding. A check that finds a sign-in entry instead of a verified
+session returns ACCOUNT_VERIFICATION_REQUIRED. One auth login request handles the saved-credential attempt and fresh
 check internally; it does not assert that the earlier session was signed out.
 Other unknown account responses remain terminal, not a password retry trigger.
-Device setup, Delta automatic recovery and United live bound-account retrieval are verified; other paths need their own acceptance. Never claim password submission from a session-reuse result. Read [Keychain setup and recovery](references/keychain.md)
+Never claim password submission from a session-reuse result. Read [Keychain setup and recovery](references/keychain.md)
 when setup is needed. Respect the user's choice
 of Remember me; its effect on United's session persistence is not yet verified.
 Do not change it or claim it fixes persistence without a controlled comparison.
@@ -218,10 +217,8 @@ Live search automatically uses the selected profile and owns its authentication
 recovery. Run the search through `bin/run_cli`: do not precede it with auth check/login, inspect
 pages, or coordinate a retry after login. On positive sign-out, the program tries
 configured Keychain recovery once, then resumes the original search.
-It permits one transient network retry across the live search operation. Ordinary
-search does not open credential enrollment. Visible human login is permitted only
-as the final fallback. Recognized airline login failures can continue on the same page; a bound
-alias can also use a fresh manual page when Keychain is locked. Cached searches
+Ordinary search does not open credential enrollment. Visible human login is permitted only
+as the final fallback. Recognized airline login failures can continue on the same page. Cached searches
 retain their existing freshness rules and do not establish current authentication.
 
 Use the separate auth commands for explicit setup or requested diagnostics only.
@@ -253,14 +250,17 @@ All airline human login and verification steps have a 10-minute window from thei
 first prompt. `LOGIN_TIMEOUT`: tell the user human login is still needed and this
 attempt timed out after 10 minutes. Do not call this tool again automatically.
 Call it again only once the user says they are available to sign in.
-A locked Keychain or initial recognized verification uses a fresh manual page for
-an already-bound alias; a closed challenge cannot be resumed. Missing enrollment,
+A locked Keychain ends the request with KEYCHAIN_LOCKED; nothing is retried.
+Recognized verification during recovery continues on the same owned page; a
+closed challenge cannot be resumed. Missing enrollment,
 invalid bindings, permission/connection failures and unknown pages remain actionable
 errors. Manual website login saves its browser session, not the typed password.
 For an explicitly requested manual login, use
 `auth login --source SOURCE --profile NAME --interactive`. Delta and United require
 a Chrome account binding. Alaska accepts its Chrome binding or retained
-managed-browser proof. Use secure enrollment/credential login for initial setup.
+managed-browser proof. An interactive login verifies the account against that
+proof and writes no binding; credential login creates the Chrome binding.
+Use secure enrollment/credential login for initial setup.
 The human fallback is covered by development fixtures. United’s explicit manual
 login completed live and the tool verified the account again after reopening;
 this does not prove automatic password acceptance. Interactive mode skips Keychain
@@ -399,7 +399,10 @@ For authentication failures, use the observed steps, not just the error code:
   auth/search loop. Report the unresolved recovery with its diagnostic path.
 - `credential-missing` with `KEYCHAIN_SETUP_REQUIRED` means the selected account
   needs initial enrollment; search did not open a dialog. Use the documented native
-  setup flow when completing that setup. Other setup failures concern the helper.
+  setup flow when completing that setup. Without the `credential-missing` step,
+  the installed helper or worker needs setup; for Alaska this includes a signed
+  worker older than the Chrome migration. The agent runs
+  `bin/run_cli npm run setup:credentials`.
 - `http-forbidden` or generic `AUTH_INTERACTION_REQUIRED` does not prove login
   expired. Search does not submit credentials based on these ambiguous responses.
   Report the unresolved access failure. Use standalone auth checks only when

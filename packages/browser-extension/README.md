@@ -13,7 +13,7 @@ connection does not establish successful provider login or flight retrieval.
 
 ## Set up on a device
 
-The agent runs repository setup (`npm run setup`), which installs the locked
+The agent runs repository setup (`bin/run_cli npm run setup`), which installs the locked
 Node/uv dependencies and builds this extension from its source. Existing developer
 checkouts can run `npm run build:browser-extension` directly. Chrome 120+ and
 Node 22+ are required. Then the agent runs:
@@ -117,7 +117,8 @@ installation's public extension ID and the version in its updated disk manifest.
 The page reloads only when the requested disk version matches and Chrome tears down
 only its own tab. Each explicit activation restarts the worker because setup can
 replace code without changing the semantic version.
-Hotel installation and updates use `npm run hotel-connector -- install|upgrade`; if
+Hotel installation and updates use `bin/run_cli npm run hotel-connector -- install`
+or `bin/run_cli npm run hotel-connector -- upgrade`; if
 Chrome did not load the update, reload the matching extension in `chrome://extensions`. The next connection verifies its
 capability handshake. Do not delete connection state to repair an error or create
 a different profile silently.

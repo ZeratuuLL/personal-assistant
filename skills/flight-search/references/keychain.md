@@ -60,11 +60,13 @@ message and follow the existing job. Do not start another login or ask for a cod
 in chat. Before-password fallback requires a previously verified account binding.
 `auth login --source SOURCE --profile NAME --interactive` uses manual login;
 Delta and United require a Chrome account binding. Alaska accepts its Chrome
-binding or retained managed-browser proof. A missing binding needs secure initial setup.
+binding or retained managed-browser proof. An interactive login verifies the
+account against that proof and writes no binding; credential login creates the
+Chrome binding. A missing binding needs secure initial setup.
 
-- `KEYCHAIN_LOCKED`: an already-bound airline profile can use a fresh manual
-  page inside the same request. This preserves a browser session; it does not store
-  the password typed into the website. Secure enrollment remains separate.
+- `KEYCHAIN_LOCKED`: the request stops. Unlock Keychain or approve the macOS
+  prompt, then run the command again. An explicitly requested `--interactive`
+  login does not read Keychain.
 - `KEYCHAIN_ACCESS_DENIED`: resolve the reported access problem, never weaken
   permissions or retry repeatedly. Worker updates preserve the native accessor.
 - `CREDENTIAL_REJECTED`: the attempt stopped. Update the entry through native
