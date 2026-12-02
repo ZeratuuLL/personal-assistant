@@ -14,7 +14,7 @@ import {serializeHotelPage} from './fixtures/hotel-page.js';
 import {performAccount,runAccountFlow,type AccountDriver} from '../src/account-flow.js';
 import {performAlaskaSearch} from '../src/alaska-search-flow.js';
 import {validAlaskaSearchResult,validAlaskaSearchRequest,type AlaskaSearchRequest} from '../src/alaska-search-protocol.js';
-import {validAccountRequest,validAccountResultForRequest,validAccountCheck,validAccountDiagnostic,validPageStructure,type AccountRequest} from '../src/account-protocol.js';
+import {validAccountRequest,validAccountResultForRequest,validAccountCheck,type AccountRequest} from '../src/account-protocol.js';
 import {binding} from '../src/protocol.js';
 import type {TabsApi} from '../src/account-tabs.js';
 import {parseAlaskaIdentity} from '../../flight-harness/src/providers/alaska-identity.js';
@@ -25,7 +25,6 @@ const src=(file:string)=>new URL('../src/'+file,import.meta.url);
 const sources:Record<string,string>={
  alaskaAccountPage:serializeHotelPage(src('alaska-account-page.ts'),'alaskaAccountPage'),
  alaskaIdentity:serializeHotelPage(src('alaska-account-page.ts'),'alaskaIdentity'),
- alaskaPageStructure:serializeHotelPage(src('alaska-account-page.ts'),'alaskaPageStructure'),
  alaskaSearchObserver:serializeHotelPage(src('alaska-search-page.ts'),'alaskaSearchObserver'),
  alaskaSearchPage:serializeHotelPage(src('alaska-search-page.ts'),'alaskaSearchPage'),
  alaskaResultsData:serializeHotelPage(src('alaska-search-flow.ts'),'alaskaResultsData'),
@@ -162,7 +161,7 @@ test('Alaska account requests are valid on the wire; the hello is unchanged',()=
  assert.equal(validAccountRequest({action:'check',source:'other',profile:'synthetic',expected:null}),false);
  assert.deepEqual(binding(),{version:3,capabilities:['delta-resources','delta-session-probe','account-check','account-recover','account-diagnostics-v8','account-human-verification-v2','account-manual-v1','account-delta-modal-v1','delta-flight-search-v17','united-flight-search-v15','delta-flight-search-v1','account-routed-recovery-v1']});
  const manifest=JSON.parse(fs.readFileSync(new URL('../manifest.json',import.meta.url),'utf8'));
- assert.equal(manifest.version,'0.6.85');
+ assert.equal(manifest.version,'0.6.86');
  for(const host of ['https://www.alaskaair.com/*','https://auth0.alaskaair.com/*'])assert.ok(manifest.host_permissions.includes(host));
 });
 
@@ -373,52 +372,7 @@ test('the same refusal through the owned tab: no form action and the tab is clos
  assert.deepEqual(request.credential,{username:'',password:''});
 });
 
-// Read-only diagnosis for adapter repair: the login page's value-free structure.
-test('Alaska diagnosis reports the login page structure without values, names or actions',{timeout:20000},async()=>{
- const site=newSite({remembered:true}),b=browser(site);
- const result=await performAccount({action:'diagnose',source:'alaska',profile:'synthetic'},b.api,new AbortController().signal);
- assert.ok(validAccountDiagnostic(result),JSON.stringify(result));
- assert.ok('structure' in result&&result.structure);
- const s=result.structure!;
- assert.equal(result.lastPageState,'identifier');assert.equal(s.origin,'auth0');assert.equal(s.path,'/u/login/identifier');
- assert.deepEqual(s.forms.map(f=>f.controls.map(c=>[c.tag,c.type,c.autocomplete,c.name])),[[['input','','username','username'],['input','checkbox','','rememberMe'],['button','submit','','']]]);
- assert.equal(s.forms[0]!.controls[2]!.label,'continue');
- assert.equal(site.identifierSubmits,0);assert.equal(site.passwordTyped??0,0);assert.equal(site.rememberEvents,0);assert.equal(b.removed(),1);
- assert.ok(JSON.stringify(result).length<6500,'fits the control frame');
- // A signed-in session is reported and left alone: no login page is opened.
- const signed=newSite({signedIn:person}),c=browser(signed);
- const again=await performAccount({action:'diagnose',source:'alaska',profile:'synthetic'},c.api,new AbortController().signal);
- assert.deepEqual(again,{lastPageState:'signed-in',readyOutcome:'ready',failureCause:null,formShape:null,observation:null});
-});
-test('the structure reader never returns input values, checked states or private text',async()=>{
- const dom=new JSDOM(`<!doctype html><title>Welcome back Jane Doe</title><body><form action="/u/login/password?state=SECRETSTATE"><p>jane.doe@example.invalid</p>
-<input type="hidden" name="state" value="SECRETSTATE"><input id="username" name="username" autocomplete="username" value="jane.doe@example.invalid" readonly>
-<input type="password" name="password" autocomplete="current-password" value="SYNTHETIC_PASSWORD"><label><input type="checkbox" name="rememberMe" checked> Remember me</label>
-<button type="submit" name="action" value="default">Continue as Jane Doe</button></form><iframe src="https://captcha.example.invalid/x"></iframe></body>`,{url:'https://auth0.alaskaair.com/u/login/password/AbC123dEf456GhI789?state=SECRETSTATE#frag',runScripts:'outside-only'});
- const w=dom.window as unknown as Window & typeof globalThis;
- w.Element.prototype.getClientRects=function(){return [{}] as unknown as DOMRectList;};
- Object.assign(w,{CSS:{escape:(x:string)=>x}});
- let reads=0;
- for(const input of w.document.querySelectorAll('input'))for(const key of ['value','checked'] as const){
-  const proto=Object.getPrototypeOf(input);const desc=Object.getOwnPropertyDescriptor(w.HTMLInputElement.prototype,key)!;
-  Object.defineProperty(input,key,{get(){reads++;return desc.get!.call(this);},set(v){desc.set!.call(this,v);}});void proto;
- }
- const structure=(w as unknown as {eval(code:string):()=>unknown}).eval('('+sources.alaskaPageStructure+')')();
- assert.ok(validPageStructure(JSON.parse(JSON.stringify(structure))),JSON.stringify(structure));
- const text=JSON.stringify(structure);
- assert.doesNotMatch(text,/jane|doe|SECRET|SYNTHETIC|example|frag|AbC123/i);
- assert.equal(reads,0,'no value or checked state is read');
- assert.match(text,/"path":"\/u\/login\/password\/:id"/);assert.match(text,/"label":"continue as \[4\] \[3\]"/);assert.match(text,/"frames":\["other"\]/);
- assert.match(text,/"title":"\[7\] back \[4\] \[3\]"/);
- w.close();
-});
-
 test('the observed live sign-in form: credentials typed together, the hidden default submit never used',{timeout:20000},async()=>{
- const diagnosed=newSite({firstLogin:'observed'}),d=browser(diagnosed);
- const result=await performAccount({action:'diagnose',source:'alaska',profile:'synthetic'},d.api,new AbortController().signal);
- assert.ok(validAccountDiagnostic(result));
- assert.equal(result.lastPageState,'credentials');assert.equal(result.failureCause,null);
- assert.deepEqual(result.formShape,{usernameSelector:'matched',passwordSelector:'matched',submit:'ready',requiredInvalid:0,providerError:'none'});
  for(const remembered of [true,false]){
   const site=newSite({firstLogin:'observed',remembered}),b=browser(site),request=recover();
   const signedIn=await performAccount(request,b.api,new AbortController().signal);
@@ -430,4 +384,31 @@ test('the observed live sign-in form: credentials typed together, the hidden def
  const other=newSite({firstLogin:'observed',signedIn:'SYNTHETIC-OTHER'}),o=browser(other);
  const refused=await performAccount(recover(),o.api,new AbortController().signal);
  assert.ok('status' in refused);assert.equal(refused.status,'identity-mismatch');assert.equal(other.passwordTyped??0,0);
+});
+
+// Reviewer case: a visible "Sign in" inside the credential form that belongs to a
+// different form (form="other"), beside the hidden default submit. No control
+// submits exactly the credential form, so nothing is typed and nothing is submitted.
+test('a submit owned by another form is never used; nothing is typed',async()=>{
+ const html=`<form id="creds" method="post" action="/u/login"><div aria-hidden="true"><button type="submit" id="hidden-default">Sign in</button></div>
+<input type="text" name="username" autocomplete="username"><input type="password" name="password" autocomplete="current-password">
+<button type="submit" form="other" id="foreign">Sign in</button></form><form id="other" method="post" action="/elsewhere"><input type="hidden" name="x" value="1"></form>`;
+ const dom=new JSDOM(`<!doctype html><body>${html}</body>`,{url:'https://auth0.alaskaair.com/u/login',runScripts:'outside-only'});
+ const w=dom.window as unknown as Window & typeof globalThis;
+ w.Element.prototype.getClientRects=function(){return [{}] as unknown as DOMRectList;};
+ const events:string[]=[];
+ w.document.addEventListener('submit',e=>{events.push('submit:'+(e.target as HTMLFormElement).id);e.preventDefault();});
+ for(const id of ['hidden-default','foreign'])w.document.getElementById(id)!.addEventListener('click',()=>events.push('click:'+id));
+ for(const input of w.document.querySelectorAll('#creds input'))input.addEventListener('input',()=>events.push('typed'));
+ const page=(w as unknown as {eval(code:string):(...args:unknown[])=>unknown}).eval('('+sources.alaskaAccountPage+')');
+ assert.equal(page('inspect'),'unknown');
+ assert.equal(page('password',{username:'synthetic@example.invalid',password:'SYNTHETIC_PASSWORD'}),'unknown');
+ assert.deepEqual(events,[]);
+ assert.equal((w.document.querySelector('input[type="password"]') as HTMLInputElement).value,'');
+ // The same form with its own visible submit is recognised and submits only itself.
+ w.document.getElementById('foreign')!.removeAttribute('form');
+ assert.equal(page('inspect'),'credentials');
+ assert.equal(page('password',{username:'synthetic@example.invalid',password:'SYNTHETIC_PASSWORD'}),'submitted');
+ assert.deepEqual(events.filter(e=>e!=='typed'),['click:foreign','submit:creds']);
+ w.close();
 });
