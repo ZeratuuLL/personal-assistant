@@ -125,7 +125,7 @@ test('verifyAccess validates operation and boolean input before any helper launc
 const cases = [
   ...['migrate', 'enroll', 'recover'].flatMap(operation => [true, false].map(verifyAccess => ({operation, options:{verifyAccess}}))),
   ...['true', 1, null, [], {}].map(verifyAccess => ({operation:'status', options:{verifyAccess}})),
-  {operation:'status', options:{verifyAccess:true, route:{browser:'firefox', humanPolicy:'after-password'}}},
+  {operation:'status', options:{verifyAccess:true, route:{browser:'chrome', humanPolicy:'allow'}}},
 ];
 const results = [];
 for (const {operation, options} of cases) {
@@ -144,7 +144,7 @@ test('ordinary status and recovery keep their exact helper arguments', async t =
     {operation:'status', source:'delta', options:{}, args:[]},
     {operation:'status', source:'delta', options:{verifyAccess:false}, args:[]},
     ...['alaska', 'delta', 'united'].map(source => ({operation:'recover', source, options:{}, args:[]})),
-    ...[{source:'delta', browser:'firefox'}, {source:'delta', browser:'chrome'}, {source:'united', browser:'chrome'}]
+    ...[{source:'delta', browser:'chrome'}, {source:'united', browser:'chrome'}]
       .flatMap(({source, browser}) => ['allow', 'after-password'].map(humanPolicy => ({
         operation:'recover', source, options:{route:{browser, humanPolicy}}, args:['--browser', browser, '--human-policy', humanPolicy],
       }))),

@@ -210,7 +210,7 @@ export async function performAccount(request:AccountRequest,api:TabsApi,signal:A
  let creationStarted=false,createdId:number|undefined,removalConfirmed=false;
  // close() also tolerates a failed lookup after failed removal. Routed replay
  // needs stronger evidence: no creation dispatched, or removal acknowledged by
- // the supplied API (including Firefox's scoped positive-absence check).
+ // the supplied API (including a scoped positive-absence check).
  const ownedApi:TabsApi=routed?{...api,tabs:{...api.tabs,
   create:async options=>{creationStarted=true;const created=await api.tabs.create(options);createdId=created.id;return created;},
   remove:async id=>{await api.tabs.remove(id);if(id===createdId)removalConfirmed=true;},
@@ -399,7 +399,7 @@ export async function restoreDeltaAccountEntry(owned:AccountTab,identity:Awaited
 }
 
 // Session checks share the same proof observation before and after a search.
-// Firefox observation never turns an empty login shell into credential permission.
+// Timed observation never turns an empty login shell into credential permission.
 export async function checkDeltaSession(owned:AccountTab,profile:string,expected:AccountProof|null,signal:AbortSignal,observeTiming=false,secondaryExpected?:AccountProof):Promise<AccountResult> {
  owned.observeSearchTiming(observeTiming);let loginOpened=false;
  try{return await runAccountFlow({action:'check',source:'delta',profile,expected,...(secondaryExpected?{secondaryExpected}:{})},{

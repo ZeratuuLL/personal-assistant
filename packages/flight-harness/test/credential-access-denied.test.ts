@@ -34,7 +34,7 @@ for(const source of ['delta','united'] as const)for(const mode of ['native-resul
  assert.doesNotMatch(JSON.stringify(attempts),/SYNTHETIC_PRIVATE_DETAIL/);
 });
 
-const route={browser:'firefox',humanPolicy:'after-password'} as const;
+const route={browser:'chrome',humanPolicy:'allow'} as const;
 const mappings=[
  ['access-denied','credential-access-denied','KEYCHAIN_ACCESS_DENIED'],['vault-locked','locked','KEYCHAIN_LOCKED'],
  ['profile-busy','busy','PROFILE_BUSY'],['cancelled','cancelled','LOGIN_CANCELLED'],
@@ -59,7 +59,7 @@ for(const passwordSubmission of [false,true,'unknown'] as const)test(`access den
   recover:async()=>{calls.push(route);return {kind:'failure',reason:'credential-access-denied',evidence:'validated-v2',passwordSubmission,cleanup:'confirmed',human:'none',eligibility:'next-route'} as RecoveryOutcome;},
  }));
  const result=await coordinateRoutes('delta',candidates,{signal:new AbortController().signal});
- assert.equal(result.ok,false);if(result.ok)throw Error('Expected rejection');assert.equal(result.reason,'invalid-evidence');assert.deepEqual(calls,['firefox']);
+ assert.equal(result.ok,false);if(result.ok)throw Error('Expected rejection');assert.equal(result.reason,'invalid-evidence');assert.deepEqual(calls,['chrome']);
 });
 
 test('validated browser/account trust failure keeps its distinct binding guidance',async()=>{

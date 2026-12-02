@@ -9,7 +9,7 @@ import {createSearchService} from '../src/core.js';
 import {main} from '../src/cli.js';
 import {ProfileStore} from '../src/profile.js';
 import {adapterFor,type SourceAdapter} from '../src/providers/registry.js';
-import {extensionSession} from '../src/providers/extension-session.js';
+import {chromeBindingStamp} from './account-fixture.js';
 import {establishExtensionBinding,extensionBindingProvenance,readExtensionBinding} from '../src/extension-binding.js';
 import {establishAccountBinding,newAccountCandidate} from '../src/account-binding.js';
 import {FlightError} from '../src/errors.js';
@@ -32,7 +32,7 @@ function fixture(t:{after(fn:()=>void):void},source:Source){
  establishAccountBinding(directory,source,'fixture',newAccountCandidate(directory),'SYNTHETIC_MANAGED_ACCOUNT',{passwordSubmitted:true,browserClosed:true});
  const q:FlightSearch={provider:source,profile:'fixture',origin:'SEA',destination:'SFO',depart:'2099-11-09',returnDate:'2099-11-11',adults:1,children:0,points:false};
  let searches=0,logins=0,amount=212;
- const session=extensionSession(source,store,{stateRoot,check:async()=>{throw Error('Unexpected browser check');},recover:async()=>{throw Error('Unexpected credentials');}});
+ const session={...chromeBindingStamp(source,stateRoot),checkAuthentication:async()=>{throw Error('Unexpected browser check');}};
  const data=(query:FlightSearch):SearchResult=>({query,searchedAt:new Date().toISOString(),coverage:'initial-results',warnings:['Synthetic cache fixture; not a live airline quote.'],outbound:[{
   segments:[{marketingAirline:source==='united'?'United':'Delta',flightNumber:source==='united'?'UA 900':'DL 900',origin:'SEA',destination:'SFO',departure:query.depart+'T17:30:00-08:00',arrival:query.depart+'T19:40:00-08:00'}],
   duration:'2h 10m',durationMinutes:130,stops:0,fares:[{product:'Synthetic Standard',available:true,cash:amount,currency:'USD',priceKind:'starting-from',priceBasis:'per-person',priceScope:'round-trip'}],

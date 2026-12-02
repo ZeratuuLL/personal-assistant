@@ -33,13 +33,13 @@ function fixture(advance:()=>void,initiallySignedOut=false){
  return {api,restore:()=>{signedOut=false;},stats:()=>({proofs,removed,cold,opened})};
 }
 
-test('Firefox standalone/reopened Delta check observes late proof and returns no private identity',async t=>{
+test('timed-observation standalone/reopened Delta check observes late proof and returns no private identity',async t=>{
  let now=0;t.mock.method(Date,'now',()=>now);const f=fixture(()=>{now+=11000;});
  const result=await performAccount({action:'check',source:'delta',profile:'fixture',expected},f.api,new AbortController().signal,undefined,true);
  assert.deepEqual(result,{status:'authenticated',verified:true});assert.ok(now>20000);assert.deepEqual(f.stats(),{proofs:1,removed:1,cold:2,opened:1});
 });
 
-test('a resumed Firefox Delta search uses late-proof observation at both entry and final verification',async t=>{
+test('a resumed timed-observation Delta search uses late-proof observation at both entry and final verification',async t=>{
  let now=0,searches=0,logins=0;t.mock.method(Date,'now',()=>now);const f=fixture(()=>{now+=11000;},true);
  const query={origin:'SEA',destination:'SFO',depart:'2026-11-09',returnDate:null,outboundFlight:null,outboundFare:null};
  const adapter={login:async()=>{logins++;f.restore();},search:async()=>{

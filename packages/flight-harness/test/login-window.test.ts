@@ -41,7 +41,8 @@ const {profiles}=await import('../src/profile.js');
 const {adapterFor}=await import('../src/providers/registry.js');
 const {alaskaLogin}=await import('../src/providers/alaska.js');
 const {routedSession}=await import('../src/providers/routed-session.js');
-const {extensionSession,requireVerifiedAccount}=await import('../src/providers/extension-session.js');
+const {requireVerifiedAccount}=await import('../src/providers/extension-session.js');
+const {recoveryRouteArguments}=await import('../../credential-worker/src/recovery-route.js');
 const {routedSearch}=await import('../src/route-search.js');
 const {recoverCredentials,recoverRoutedCredentials}=await import('../src/credential-accessor.js');
 const {exitCodes,loginTimeoutMessage,humanLoginWindowMs,renderError,FlightError,SignedOutError,IdentityRequiredError}=await import('../src/errors.js');
@@ -336,12 +337,13 @@ function routed(source:'delta'|'united',script:Pick<Routed,'manual'|'accessor'>)
  const f:Routed={...script,events:[],requests:[],recoveries:[],signedIn:false,searches:0};
  const directory=profiles.require(source,'fixture');
  const store:Pick<ProfileStore,'require'|'withLock'>={require:()=>directory,withLock:async(_source,_profile,work)=>{f.events.push('lock');try{return await work(directory);}finally{f.events.push('unlock');}}};
- const connection=(route:Route):AccountConnection=>({version:2,token:'0'.repeat(64),port:12345,publicKey:'synthetic-public-key',extensionId:'a'.repeat(32),extensionDirectory:'/synthetic/not-installed',...(route==='firefox'?{origin:'moz-extension://00000000-0000-0000-0000-000000000000'}:{})});
+ const connection=(route:Route):AccountConnection=>({version:2,token:'0'.repeat(64),port:12345,publicKey:'synthetic-public-key',extensionId:'a'.repeat(32),extensionDirectory:'/synthetic/not-installed'});
  const proofs=(route:Route):AccountProofs=>({expected:proof('a'),secondaryExpected:proof('b'),
   binding:{...proof('a'),version:2,transport:'extension',source,profile:'fixture',extensionId:'a'.repeat(32),establishedAt:1},cacheProvenance:route+':synthetic'});
  const invoke:typeof callCredentialAccessor=async(operation,_source,_profile,onVerification,_onEvidence,options)=>{
   assert.equal(operation,'recover');assert.ok(options?.route);
   f.recoveries.push(options.route.browser+':'+options.route.humanPolicy);
+  assert.deepEqual(recoveryRouteArguments(source,options.route),['--browser','chrome','--human-policy','allow'],'Every recovery names the Chrome route');
   const [value,receipt]=await f.accessor!(options.route,()=>onVerification?.(),f);
   options.onOutcome?.({version:2,helperPid:4242,startedAt:1,result:value as RoutedRecoveryOutcome['result'],events:['worker-started'],source,route:options.route,
    passwordSubmission:true,cleanup:'confirmed',human:'none',disposition:'unknown-error',...receipt});
@@ -350,9 +352,9 @@ function routed(source:'delta'|'united',script:Pick<Routed,'manual'|'accessor'>)
  const recover:typeof recoverRoutedCredentials=(s,p,route,context)=>recoverRoutedCredentials(s,p,route,context,invoke);
  const session=routedSession(source,store,{
   connection:(_directory,route)=>connection(route),
-  proofs:(_directory,_source,_profile,value)=>proofs(value.origin?'firefox':'chrome'),
+  proofs:()=>proofs('chrome'),
   host:async value=>{
-   const route:Route=value.origin?'firefox':'chrome';f.events.push(route+':host');
+   const route:Route='chrome';f.events.push(route+':host');
    const runRequest=(async(request:Parameters<AccountHost['run']>[0],_signal:AbortSignal,_timeout?:number|null,onReady?:()=>void)=>{
     f.requests.push(route+':'+request.action);
     if(request.action==='manual'){await sleep(EARLIER);return f.manual!(()=>onReady?.(),f);}
@@ -362,7 +364,7 @@ function routed(source:'delta'|'united',script:Pick<Routed,'manual'|'accessor'>)
   },
   recover,step:()=>{},record:()=>{},
  });
- const routes:Route[]=source==='delta'?['firefox','chrome']:['chrome'];
+ const routes:Route[]=['chrome'];
  const adapters:RoutedSearchAdapter[]=routes.map(route=>({route,cacheProvenance:()=>route+':synthetic',
   search:async query=>{f.searches++;f.requests.push(route+':search');if(!f.signedIn)throw new SignedOutError();return result(query);}}));
  const search:Parameters<typeof main>[1]=(query,options={})=>routedSearch(source,directory,query,options,adapters,{recover,record:()=>{}});
@@ -383,14 +385,14 @@ for(const source of ['delta','united'] as const){
   const f=routed(source,{manual:async(onReady,d)=>{onReady();await sleep(WINDOW-1000);d.signedIn=true;return authenticated;}});
   const r=await interactive(t,f);
   assert.equal(r.exit,0,r.err.join('\n'));assert.equal(r.endedAt-r.promptAt!,WINDOW-1000);
-  const route=source==='delta'?'firefox':'chrome';
+  const route='chrome';
   assert.deepEqual(f.requests,[route+':check',route+':manual',route+':check']);assert.match(r.out.join('\n'),/is authenticated/);
  });
  test(`LW-3 ${source} interactive T21b, T22, T24: an extension timeout after the prompt is LOGIN_TIMEOUT`,async t=>{
   const f=routed(source,{manual:async onReady=>{onReady();await sleep(WINDOW);return failed('flow-timeout');}});
   const r=await interactive(t,f);
   assertTimeout(r,'auth-login',source);
-  const route=source==='delta'?'firefox':'chrome';
+  const route='chrome';
   assert.deepEqual(f.requests,[route+':check',route+':manual'],'No further account command and no other route');
   assert.deepEqual(f.events,['lock',route+':host',route+':close','unlock'],'The host is closed and the profile lock released');
   assert.deepEqual(f.recoveries,[],'No credential is read');
@@ -413,7 +415,7 @@ for(const source of ['delta','united'] as const){
   'auth setup':(t:T,f:ReturnType<typeof routed>)=>run(t,setupArgs(source),{setup:createAuthSetup(profiles,async()=>true,async()=>assert.fail('No enrollment'),s=>({...adapterFor(s),cacheProvenance:()=>'synthetic-proof',login:f.session.login}))}),
   'search':(t:T,f:ReturnType<typeof routed>)=>run(t,searchArgs(source),{search:f.search}),
  } as const;
- const firstRecovery=source==='delta'?'firefox:after-password':'chrome:allow';
+ const firstRecovery='chrome:allow';
  for(const entry of ['auth login','auth setup','search'] as const){
   test(`LW-3 ${source} ${entry} fallback T21a: verification 9 min 59 s after the prompt is accepted`,async t=>{
    const f=routed(source,{accessor:async(_route,onVerification,d)=>{await sleep(EARLIER);onVerification();await sleep(WINDOW-1000);d.signedIn=true;return ['authenticated',receipts.authenticated];}});
@@ -447,19 +449,17 @@ for(const source of ['delta','united'] as const){
  });
 }
 
-test('the single-route session and its accessor path map an extension timeout the same way',async()=>{
- // Not reachable from a current command (Delta and United use the routed session);
+test('the shared account mapping and the route-less accessor path map an extension timeout the same way',async()=>{
+ // Not reachable from a current command (Delta and United always name their route);
  // kept consistent with it.
  const timeout:AccountCheck={status:'flow-timeout',stage:'identity',lastPageState:'verification-required'};
  assert.throws(()=>requireVerifiedAccount(timeout,true),{code:'LOGIN_TIMEOUT'});
  assert.throws(()=>requireVerifiedAccount(timeout),{code:'LOGIN_INCOMPLETE'});
  for(const prompt of [true,false]){
   let signal:AbortSignal|undefined;
-  const session=extensionSession('delta',undefined,{check:async()=>{throw new SignedOutError();},manual:async()=>assert.fail('No manual fallback after a timeout'),
-   recover:(source,profile,prompts)=>recoverCredentials(source,profile,{...prompts,onVerificationReady:()=>{}},async(_operation,_source,_profile,onVerification,onEvidence,options)=>{
-    signal=options?.signal;if(prompt)onVerification?.();onEvidence?.(['worker-started','extension-flow-timeout']);return 'network-error';
-   })});
-  await assert.rejects(session.login('synthetic'),{code:prompt?'LOGIN_TIMEOUT':'LOGIN_INCOMPLETE'});
+  await assert.rejects(recoverCredentials('delta','synthetic',{allowEnrollment:false,onVerificationReady:()=>{}},async(_operation,_source,_profile,onVerification,onEvidence,options)=>{
+   signal=options?.signal;if(prompt)onVerification?.();onEvidence?.(['worker-started','extension-flow-timeout']);return 'network-error';
+  }),{code:prompt?'LOGIN_TIMEOUT':'LOGIN_INCOMPLETE'});
   assert.equal(signal,undefined,'Only Alaska recovery is ended from the harness');
  }
 });

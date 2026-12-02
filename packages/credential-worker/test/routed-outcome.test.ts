@@ -6,14 +6,14 @@ import path from 'node:path';
 import {validOutcome,writeRecoveryOutcome,readRecoveryOutcome,type RoutedRecoveryOutcome} from '../src/outcome.js';
 
 const receipt=():RoutedRecoveryOutcome=>({version:2,helperPid:12345,startedAt:1000,result:'failed',events:['worker-started'],
- source:'delta',route:{browser:'firefox',humanPolicy:'after-password'},passwordSubmission:false,cleanup:'confirmed',human:'none',disposition:'provider-failure'});
+ source:'delta',route:{browser:'chrome',humanPolicy:'after-password'},passwordSubmission:false,cleanup:'confirmed',human:'none',disposition:'provider-failure'});
 test('routed outcome is strict and does not infer absent submission evidence',()=>{
  const value=receipt();assert.equal(validOutcome(value),true);
  for(const submission of [false,true,'unknown'])assert.equal(validOutcome({...value,passwordSubmission:submission}),true);
  const {passwordSubmission,...missing}=value;
  for(const bad of [missing,{...value,passwordSubmission:null},{...value,cleanup:null},{...value,human:['none']},
-  {...value,route:{browser:'firefox'}},{...value,route:{browser:'firefox',humanPolicy:'allow',secret:'PRIVATE'}},
-  {...value,source:'united'},{...value,disposition:'invented'},{...value,password:'PRIVATE'},
+  {...value,route:{browser:'chrome'}},{...value,route:{browser:'chrome',humanPolicy:'allow',secret:'PRIVATE'}},{...value,route:{browser:'firefox',humanPolicy:'allow'}},
+  {...value,source:'alaska'},{...value,source:'united',route:{browser:'firefox',humanPolicy:'allow'}},{...value,disposition:'invented'},{...value,password:'PRIVATE'},
   {...value,human:'completed'},{...value,human:'incomplete'},
   {...value,result:'authenticated',events:['worker-started','session-authenticated']},
   {...value,result:'credential-rejected'},
@@ -32,8 +32,7 @@ test('routed receipt binds exact invocation and route; legacy never authorizes s
  const read=()=>readRecoveryOutcome(root,expected,1100);
  try{
   writeRecoveryOutcome(root,value);assert.deepEqual(read(),value);
-  for(const change of [{helperPid:12346},{startedAt:999},{startedAt:1101},{route:{browser:'chrome' as const,humanPolicy:'after-password' as const}},
-   {route:{browser:'firefox' as const,humanPolicy:'allow' as const}}]){
+  for(const change of [{helperPid:12346},{startedAt:999},{startedAt:1101},{route:{browser:'chrome' as const,humanPolicy:'allow' as const}}]){
    writeRecoveryOutcome(root,{...value,...change});assert.equal(read(),undefined);
   }
   writeRecoveryOutcome(root,{version:1,helperPid:12345,startedAt:1000,result:'failed',events:['worker-started']});

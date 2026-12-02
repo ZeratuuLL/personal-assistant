@@ -23,7 +23,7 @@ test('routed request policy is optional, recover-only and strictly typed; capabi
  const legacy=request();delete legacy.humanPolicy;assert.equal(validAccountRequest(legacy),true);
  for(const humanPolicy of [undefined,null,true,{},[],['allow'],[['after-password']],'invalid'])assert.equal(validAccountRequest({...legacy,humanPolicy}),false);
  for(const action of ['check','manual','diagnose'])assert.equal(validAccountRequest({...legacy,action,humanPolicy:'allow'}),false);
- assert.equal(validAccountRequest({...request(),browser:'firefox'}),false);
+ assert.equal(validAccountRequest({...request(),browser:'other'}),false);
 });
 
 test('result validators require complete primitive metadata and match explicit versus legacy requests',()=>{

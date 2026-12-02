@@ -40,7 +40,7 @@ test('submission-only hotel worker emits failed while unrelated worker routes pr
   for(const source of ['ihg','hilton','marriott'])for(const profile of ['submitted','uncertain'])cases.push({source,profile,expected:'recoverSealedHotel'});
   cases.push({source:'alaska',profile:'fixture',expected:'recoverManagedAccount'},
    {source:'delta',profile:'fixture',expected:'recoverExtensionAccount'}, {source:'united',profile:'fixture',expected:'recoverExtensionAccount'},
-   {source:'delta',profile:'routed',expected:'recoverRoutedExtensionAccount',route:['--browser','firefox','--human-policy','allow']},
+   {source:'delta',profile:'routed',expected:'recoverRoutedExtensionAccount',route:['--browser','chrome','--human-policy','allow']},
    {source:'united',profile:'routed',expected:'recoverRoutedExtensionAccount',route:['--browser','chrome','--human-policy','after-password']});
   for(const {source,profile,expected,route} of cases){
    const hotel=expected==='recoverSealedHotel';

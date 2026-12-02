@@ -1,6 +1,6 @@
 import {deltaDomNativeCatalog} from '../src/delta-dom-search-protocol.js';
 import {validDeltaFarePanelState,validDeltaFarePanelDiagnostic} from '../src/delta-dom-search-protocol.js';
-import {extensionSession} from '../../flight-harness/src/providers/extension-session.js';
+import {chromeBindingStamp} from '../../flight-harness/test/account-fixture.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -44,7 +44,7 @@ test('packaged Delta ordinary search: full capture, return selection, filters, c
   });
   const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');const active=await worker.evaluate(async()=>{const c=(globalThis as any).chrome;return (await c.tabs.query({active:true})).map((t:any)=>t.id);});const pageCount=context.pages().length;
   let recoveries=0,allowRecovery=false;
-  const service=createSearchService(store,source=>({...adapterFor(source),...extensionSession('delta',store,{stateRoot:state}),login:async()=>{if(!allowRecovery)throw Error('Unexpected credential recovery');recoveries++;mode='normal';account='SYNTHETIC_ACCOUNT';},search:(q,capture)=>searchDeltaDom(q,store,{connection:()=>connection},mode==='pagination'?capture:undefined)}));
+  const service=createSearchService(store,source=>({...adapterFor(source),...chromeBindingStamp('delta',state),login:async()=>{if(!allowRecovery)throw Error('Unexpected credential recovery');recoveries++;mode='normal';account='SYNTHETIC_ACCOUNT';},search:(q,capture)=>searchDeltaDom(q,store,{connection:()=>connection},mode==='pagination'?capture:undefined)}));
   const query:FlightSearch={provider:'delta',profile:'fixture',origin:'SEA',destination:'SFO',depart:'2026-11-09',returnDate:'2026-11-11',adults:1,children:0,points:false};
   const invoke=async(extra:string[])=>{
    const lines:string[]=[],log=console.log,error=console.error;console.log=(...v)=>lines.push(v.join(' '));console.error=(...v)=>lines.push(v.join(' '));

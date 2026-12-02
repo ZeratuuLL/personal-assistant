@@ -40,8 +40,8 @@ const adapters: Record<SourceName, SourceAdapter> = {
 };
 function fixedAdapters(source:'delta'|'united'):RoutedSearchAdapter[] {
  return routePolicy[source].map(route=>({route,
-  cacheProvenance:(directory,profile)=>readAccountProofs(directory,source,profile,readAccountConnection(directory,undefined,route)).cacheProvenance,
-  search:(query,capture,signal)=>(source==='delta'?searchDeltaDom:searchUnited)(query,profiles,{browser:route,routed:true,signal},capture),
+  cacheProvenance:(directory,profile)=>readAccountProofs(directory,source,profile,readAccountConnection(directory)).cacheProvenance,
+  search:(query,capture,signal)=>(source==='delta'?searchDeltaDom:searchUnited)(query,profiles,{routed:true,signal},capture),
  }));
 }
 export function adapterFor(source:SourceName):SourceAdapter { return adapters[requireSource(source)]; }
