@@ -8,6 +8,10 @@
 // operation) is shown with the real extension code in
 // packages/browser-extension/test/hotel-connector-login-window.test.ts.
 import assert from 'node:assert/strict';
+import {execFileSync, spawn} from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import test, {type TestContext} from 'node:test';
 import {randomHex} from '../../browser-extension/src/hotel/connector/transport/wire.js';
 import {bounds} from '../../browser-extension/src/hotel/connector/contract.js';
@@ -344,4 +348,40 @@ test('a later stay of the same provider in the same command starts no second log
     const second_ = await k.reader.points({profile: k.profile}, context).then(() => assert.fail(), (error: unknown) => error as HotelError);
     assert.deepEqual([first.code, second_.code, first.message], ['LOGIN_TIMEOUT', 'LOGIN_TIMEOUT', S]);
     assert.equal(k.operations(), 2, 'the latched outcome opens no operation'); assert.equal(k.prompts.length, 1);
+});
+
+// B14: the command's exit status and printed outcome, through the real CLI entry (src/cli.ts sets the
+// status itself). fixtures/login-window-cli.ts runs that entry in a child process against the composed
+// worker runtime and a synthetic signed-out Hilton, on a simulated clock, under a private temporary HOME
+// and TMPDIR (outside the checkout, as the product requires of connection state).
+test('B14 hilton points through the CLI entry: a sign-in that never completes ends at 600 s with LOGIN_TIMEOUT and the sentence once, and exits non-zero', async t => {
+    const real = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'hotel-login-window-cli-')));
+    fs.chmodSync(real, 0o700); fs.mkdirSync(path.join(real, 'tmp'), {mode: 0o700});
+    t.after(() => fs.rmSync(real, {recursive: true, force: true}));
+    // The profile lock helper runs through uv: point it at the installed Pythons, as the isolated-HOME fixture does.
+    let python = process.env.UV_PYTHON_INSTALL_DIR;
+    if (!python) { try { python = execFileSync('uv', ['python', 'dir'], {encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], env: {...process.env, HOME: os.userInfo().homedir}}).trim(); } catch { /* uv's defaults */ } }
+    const env = {...process.env, HOME: real, PA_LOGIN_WINDOW_CLI_HOME: real, TMPDIR: path.join(real, 'tmp'), ...python ? {UV_PYTHON_INSTALL_DIR: python, UV_PYTHON_DOWNLOADS: 'never'} : {}};
+    const result = await new Promise<{code: number | null; stdout: string; stderr: string}>(resolve => {
+        const child = spawn(process.execPath, ['--import', 'tsx', path.resolve(import.meta.dirname, 'fixtures/login-window-cli.ts')], {cwd: path.resolve(import.meta.dirname, '../../..'), env});
+        let stdout = '', stderr = '';
+        child.stdout.on('data', chunk => { stdout += chunk; }); child.stderr.on('data', chunk => { stderr += chunk; });
+        child.on('close', code => resolve({code, stdout, stderr}));
+    });
+    const line = result.stderr.split('\n').find(value => value.startsWith('login-window-cli {'));
+    assert.ok(line, `no report (exit ${result.code}): ${result.stderr.split('\n').filter(value => !value.startsWith('hotel-connector-')).slice(-8).join(' | ')} || ${result.stdout.slice(0, 600)}`);
+    t.diagnostic(`exit ${result.code}; ${line}`);
+    const report = JSON.parse(line.slice('login-window-cli '.length)) as {promptedAfterMs: number; prompts: number; pendingAt599s: boolean; endedAfterMs: number};
+    // The exit status the CLI itself set: non-zero (its rule: 1 when no section has a result).
+    assert.equal(result.code, 1);
+    // The provider's section carries the code and the exact sentence, once in everything printed.
+    assert.match(result.stdout, /^## Hilton \(profile personal\)$/m);
+    assert.equal(count(result.stdout, 'LOGIN_TIMEOUT: ' + S), 1);
+    assert.equal(count(result.stdout + result.stderr, S), 1); assert.equal(count(result.stdout + result.stderr, 'LOGIN_TIMEOUT'), 1);
+    assert.doesNotMatch(result.stdout + result.stderr, otherLimit);
+    assert.doesNotMatch(result.stdout + result.stderr, /HOTEL_SEARCH_TIMEOUT|HOTEL_PAGE_TIMEOUT|HOTEL_CLEANUP_FAILED/);
+    // One prompt; still waiting 599 s after it; ended at 600 s (the output follows the command's cleanup).
+    assert.equal(report.prompts, 1);
+    assert.equal(report.pendingAt599s, true);
+    assert.ok(report.endedAfterMs >= humanLoginWindowMs && report.endedAfterMs < humanLoginWindowMs + 15 * second, String(report.endedAfterMs));
 });
