@@ -67,6 +67,14 @@ one part, such as the walk to the first stop. Walking by part
 in the `--json` result. Say that something is left out of the plan only where
 the result says so.
 
+For each mode, the `Depart: …; estimated arrival: …` line is the whole route,
+from the resolved origin to the resolved destination. For transit it includes
+the walk to the first stop and from the last one. Each indented transit line is
+one vehicle, from its departure stop to its arrival stop. Name every time by
+the line it comes from: the route's arrival is the arrival at the destination,
+and a vehicle's arrival is the arrival at that stop. Do not describe one as the
+other.
+
 For `setup_required`, guide the user to the tool guide and the hidden interactive
 `bin/route-plan auth enroll` prompt. Never request the key in chat, a command
 argument, an environment variable or a file. After setup, repeat the same ordinary
