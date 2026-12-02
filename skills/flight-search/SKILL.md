@@ -5,12 +5,13 @@ description: Search supported flight sources with explicit source and profile se
 
 # Flight Search
 
-Send the command inputs below to
-[`run_cli`](../../packages/run_cli/README.md#assistant-use). On Codex or Claude
-Code without a native `run_cli` tool, prefix each shown command with `bin/run_cli`
-from the repository root. Use `bin/run_cli --describe` for the tool contract and
-`bin/run_cli --list` for supported commands and parameters. The guide covers
-JSON payloads, jobs, and diagnostics.
+Every command below is the complete line to run from the repository root. It
+starts with `bin/run_cli`; run it as written, with your own values, and never
+run the part after `bin/run_cli` by itself. When a JSON document follows a
+command, it is that command's input: in a shell, pass it on standard input
+with a here-document. `bin/run_cli --list` shows the supported commands and
+parameters. [The guide](../../packages/run_cli/README.md#assistant-use)
+explains results, long-running jobs and diagnostics.
 
 The `npm run flight --` command owns browser navigation, parsing, local filtering,
 caching, and concise text results. Never
@@ -58,14 +59,14 @@ or its own freshly opened, completed human-login fallback.
 The reusable background extension supports Delta public-resource checks. Its live
 connection and reuse across separate commands are verified. For extension setup or
 connection checks, read [the package instructions](../../packages/browser-extension/README.md)
-and run `npm run browser -- check --source delta --profile NAME`. The agent handles
+and run `bin/run_cli npm run browser -- check --source delta --profile NAME`. The agent handles
 build/setup and tested background code activation; the user completes Chrome
 installation on a new device.
 No airline tab is needed. If the call is running, keep its job ID and follow its
 status until it completes.
 
 For a requested background authorization feasibility test, the package also exposes
-`npm run browser -- probe-session --source delta --profile NAME`. Read its package
+`bin/run_cli npm run browser -- probe-session --source delta --profile NAME`. Read its package
 instructions first: it actively initiates one flow and may create server records.
 Avoid repeated probes without a diagnostic need. No credentials/device data are
 submitted and any authorization code is discarded. A completed probe does not
@@ -87,7 +88,7 @@ an experimental path; do not use it as the reusable background extension.
 Delta and United searches are experimental; use the installed source registry
 for their current scope. Do not start login to work around SEARCH_NOT_IMPLEMENTED.
 Source flows, fare names and price semantics are independent.
-Expedia is not implemented. Run `npm run flight -- sources`
+Expedia is not implemented. Run `bin/run_cli npm run flight -- sources`
 for the installed source registry. There is **no default source**. If the user's
 request does not identify one, ask; never infer Alaska from the supported list.
 Every profile, authentication, and search command requires `--source`. The old
@@ -199,9 +200,9 @@ of Remember me; its effect on United's session persistence is not yet verified.
 Do not change it or claim it fixes persistence without a controlled comparison.
 
 ```text
-npm run flight -- profiles --source alaska
-npm run flight -- profile add --source alaska --profile lifeng_wei
-npm run flight -- auth check --source alaska --profile lifeng_wei
+bin/run_cli npm run flight -- profiles --source alaska
+bin/run_cli npm run flight -- profile add --source alaska --profile lifeng_wei
+bin/run_cli npm run flight -- auth check --source alaska --profile lifeng_wei
 ```
 
 Select the profile explicitly; ask if unspecified, even when only one exists.
@@ -214,7 +215,7 @@ they never replace operation-time checks. Cached searches do not check login.
 `auth check` is a live diagnostic for that invocation only.
 An existing profile for one source does not authorize its use with another.
 Live search automatically uses the selected profile and owns its authentication
-recovery. Run the search directly: do not precede it with auth check/login, inspect
+recovery. Run the search through `bin/run_cli`: do not precede it with auth check/login, inspect
 pages, or coordinate a retry after login. On positive sign-out, the program tries
 renewal and configured Keychain recovery once, then resumes the original search.
 It permits one transient network retry across the live search operation. Ordinary
@@ -233,7 +234,7 @@ separate setup step; an existing profile must be reused.
 Run login from the repository through the agent's execution tool. No TTY is required:
 
 ```text
-npm run flight -- auth login --source alaska --profile lifeng_wei
+bin/run_cli npm run flight -- auth login --source alaska --profile lifeng_wei
 ```
 
 The command checks the saved session and renewal first, then uses Keychain only
@@ -293,7 +294,7 @@ On PROFILE_MIGRATION_REQUIRED, migrate the existing stopped profile rather than
 creating a replacement:
 
 ```text
-npm run flight -- profile migrate --source alaska --profile lifeng_wei \
+bin/run_cli npm run flight -- profile migrate --source alaska --profile lifeng_wei \
   --from /absolute/old/checkout/.data/browser-profiles
 ```
 
@@ -334,7 +335,7 @@ If Main is unavailable, report it; do not substitute or quote a Saver/basic fare
 Honor other explicit cabin choices while preserving this exclusion.
 
 ```text
-npm run flight -- search --source alaska --profile lifeng_wei \
+bin/run_cli npm run flight -- search --source alaska --profile lifeng_wei \
   --origin SEA --destination SFO --depart 2026-09-06 --return 2026-09-10 \
   --stops '=0' --cabin '=Main' --outbound-departure 08:39-08:41 --limit 10
 ```
@@ -415,7 +416,7 @@ Alaska loads return availability after selecting an outbound flight and fare.
 First inspect the initial outbound options, then use the user's chosen outbound:
 
 ```text
-npm run flight -- search --source alaska --profile lifeng_wei \
+bin/run_cli npm run flight -- search --source alaska --profile lifeng_wei \
   --origin SEA --destination SFO --depart 2026-09-06 --return 2026-09-10 \
   --outbound-flight AS725 --outbound-fare Main \
   --return-departure 18:20-18:22 --stops '=0' --cabin '=Main' --sort departure --limit 10

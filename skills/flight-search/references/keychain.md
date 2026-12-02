@@ -13,13 +13,13 @@ The native Keychain Accessor enrolls `alaska`, `delta`, `united`, `marriott`, `h
 The flight CLI accepts the airline sources; hotel enrollment uses the installed
 accessor's [package instructions](../../../packages/credential-accessor/README.md).
 
-The agent handles device setup with `npm run setup:credentials`. It preserves the
+The agent handles device setup with `bin/run_cli npm run setup:credentials`. It preserves the
 installed native accessor identity during routine worker updates. Users complete
 only native secure enrollment or genuine macOS/provider verification, never
 terminal commands or passwords in chat. For airline enrollment:
 
 ```text
-npm run flight -- auth enroll --source SOURCE --profile NAME
+bin/run_cli npm run flight -- auth enroll --source SOURCE --profile NAME
 ```
 
 Keep the job ID and follow its status until completion. Enrolling updates only that source/profile
@@ -31,7 +31,7 @@ When status reports a legacy record or access needs migration, use the normal
 maintenance command for the affected source/profile:
 
 ```text
-npm run flight -- auth migrate --source SOURCE --profile NAME
+bin/run_cli npm run flight -- auth migrate --source SOURCE --profile NAME
 ```
 
 The accessor permits one normal macOS authorization dialog when necessary, then

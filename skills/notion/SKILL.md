@@ -5,14 +5,15 @@ description: Search, read, edit and comment in Notion using an explicit account 
 
 # Notion
 
-Send the command inputs below to
-[`run_cli`](../../packages/run_cli/README.md#assistant-use). On Codex or Claude
-Code without a native `run_cli` tool, prefix each shown command with `bin/run_cli`
-from the repository root. Use `bin/run_cli --describe` for the tool contract and
-`bin/run_cli --list` for supported commands and parameters. The guide covers
-JSON payloads, jobs, and diagnostics.
+Every command below is the complete line to run from the repository root. It
+starts with `bin/run_cli`; run it as written, with your own values, and never
+run the part after `bin/run_cli` by itself. When a JSON document follows a
+command, it is that command's input: in a shell, pass it on standard input
+with a here-document. `bin/run_cli --list` shows the supported commands and
+parameters. [The guide](../../packages/run_cli/README.md#assistant-use)
+explains results, long-running jobs and diagnostics.
 
-Use this repository's `bin/notion` command inputs. Select an
+Use `bin/run_cli ./bin/notion …` commands. Select an
 explicit `--source notion --profile NAME`; the user-selected profile name is
 `lifeng_wei`. Each account profile can have several workspace connections. Each
 request opens its own connection and verifies the human account and selected
@@ -22,7 +23,7 @@ app-global connector as a substitute for the selected repository profile.
 ## Select a workspace
 
 ```text
-./bin/notion workspace list --source notion --profile lifeng_wei
+bin/run_cli ./bin/notion workspace list --source notion --profile lifeng_wei
 ```
 
 This lists locally saved connections, not every workspace the account belongs to.
@@ -42,8 +43,8 @@ labels; UUID and account bindings govern access.
 ## Discover only what the task needs
 
 ```text
-./bin/notion tools --source notion --profile lifeng_wei --workspace default
-./bin/notion tools --source notion --profile lifeng_wei --workspace default --tool notion-fetch
+bin/run_cli ./bin/notion tools --source notion --profile lifeng_wei --workspace default
+bin/run_cli ./bin/notion tools --source notion --profile lifeng_wei --workspace default --tool notion-fetch
 ```
 
 The first command gives a compact list. The second gives **one** current schema;
@@ -52,11 +53,10 @@ arguments, which may vary with the provider. Supported operations cover search,
 fetch, page create/update, comments/replies, databases/data sources and views,
 and user/team reads. Not every workspace plan exposes every tool.
 
-Invoke one tool with the command below and the following JSON object as its
-`payload`:
+Run the command below with the JSON document that follows it on standard input:
 
 ```text
-./bin/notion call --source notion --profile lifeng_wei notion-fetch \
+bin/run_cli ./bin/notion call --source notion --profile lifeng_wei notion-fetch \
   --workspace default --intent read --arguments-file -
 ```
 

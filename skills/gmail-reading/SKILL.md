@@ -5,31 +5,32 @@ description: Search and read Gmail through explicit source/profile aliases, with
 
 # Gmail reading
 
-Send the command inputs below to
-[`run_cli`](../../packages/run_cli/README.md#assistant-use). On Codex or Claude
-Code without a native `run_cli` tool, prefix each shown command with `bin/run_cli`
-from the repository root. Use `bin/run_cli --describe` for the tool contract and
-`bin/run_cli --list` for supported commands and parameters. The guide covers
-JSON payloads, jobs, and diagnostics.
+Every command below is the complete line to run from the repository root. It
+starts with `bin/run_cli`; run it as written, with your own values, and never
+run the part after `bin/run_cli` by itself. When a JSON document follows a
+command, it is that command's input: in a shell, pass it on standard input
+with a here-document. `bin/run_cli --list` shows the supported commands and
+parameters. [The guide](../../packages/run_cli/README.md#assistant-use)
+explains results, long-running jobs and diagnostics.
 
-Use `./bin/google` command inputs. Use the same source/profile concept
+Use `bin/run_cli ./bin/google …` commands. Use the same source/profile concept
 as airline and hotel tools: `--source google --profile NAME`. Select the user's
 profile explicitly from their request or established context; ask if unresolved.
 A profile alias has its own verified Google account binding; an airline account
 with the same alias does not automatically establish a Google connection.
 
 The tool owns credentials, account verification, date filtering, pagination and
-MIME decoding. Run the requested data command directly; do not separately check
+MIME decoding. Run the requested data command through `bin/run_cli`; do not separately check
 login, decode MIME, inspect OAuth files or fall back to another account.
 
 ```text
-./bin/google gmail search --source google --profile NAME \
+bin/run_cli ./bin/google gmail search --source google --profile NAME \
   --after 2026-09-01 --before 2026-09-15 --timezone America/Los_Angeles \
   --keyword 'reservation' --from sender@example.com --to recipient@example.com --limit 20
-./bin/google gmail search --source google --profile NAME --label INBOX --label UNREAD
-./bin/google gmail read --source google --profile NAME --message MESSAGE_ID
-./bin/google gmail thread --source google --profile NAME --thread THREAD_ID
-./bin/google gmail labels --source google --profile NAME
+bin/run_cli ./bin/google gmail search --source google --profile NAME --label INBOX --label UNREAD
+bin/run_cli ./bin/google gmail read --source google --profile NAME --message MESSAGE_ID
+bin/run_cli ./bin/google gmail thread --source google --profile NAME --thread THREAD_ID
+bin/run_cli ./bin/google gmail labels --source google --profile NAME
 ```
 
 Use requested dates and actual addresses/IDs. Structured filters combine with AND;
@@ -41,7 +42,7 @@ RFC3339 times need explicit offsets. To include all of September 14, use
 
 For an unspecified inbox review, use `--label INBOX --label UNREAD` and state that
 scope. Labels are IDs; built-in IDs include INBOX, UNREAD, SENT and STARRED.
-For a custom label, discover its ID with `./bin/google gmail labels --source google --profile NAME`.
+For a custom label, discover its ID with `bin/run_cli ./bin/google gmail labels --source google --profile NAME`.
 Gmail API filtering does not expand account aliases or perform thread-wide search
 like Gmail's web interface. Read the returned thread for full conversation context.
 
@@ -61,7 +62,7 @@ could select another signed-in account.
 
 Use the exact profile-specific instruction in the error. `LOGIN_REQUIRED` or
 `REAUTHORIZATION_REQUIRED` needs
-one explicit `./bin/google auth login --source google --profile NAME`; the user
+one explicit `bin/run_cli ./bin/google auth login --source google --profile NAME`; the user
 completes consent in external Chrome or the default browser. The printed URL is
 available for 10 minutes. Repeat the original read after successful login.
 
@@ -72,8 +73,8 @@ once the user says they are available to sign in.
 A missing Google profile needs the expected primary Google email:
 
 ```text
-./bin/google profile list --source google
-./bin/google profile setup --source google --profile NAME --account primary@example.com
+bin/run_cli ./bin/google profile list --source google
+bin/run_cli ./bin/google profile setup --source google --profile NAME --account primary@example.com
 ```
 
 Setup establishes consent through official Google libraries and secure OS storage.

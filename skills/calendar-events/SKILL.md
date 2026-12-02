@@ -5,23 +5,24 @@ description: Read and manage Google Calendar events and invitations with explici
 
 # Calendar events
 
-Send the command inputs below to
-[`run_cli`](../../packages/run_cli/README.md#assistant-use). On Codex or Claude
-Code without a native `run_cli` tool, prefix each shown command with `bin/run_cli`
-from the repository root. Use `bin/run_cli --describe` for the tool contract and
-`bin/run_cli --list` for supported commands and parameters. The guide covers
-JSON payloads, jobs, and diagnostics.
+Every command below is the complete line to run from the repository root. It
+starts with `bin/run_cli`; run it as written, with your own values, and never
+run the part after `bin/run_cli` by itself. When a JSON document follows a
+command, it is that command's input: in a shell, pass it on standard input
+with a here-document. `bin/run_cli --list` shows the supported commands and
+parameters. [The guide](../../packages/run_cli/README.md#assistant-use)
+explains results, long-running jobs and diagnostics.
 
-Use `./bin/google` with `--source google --profile NAME`.
+Use `bin/run_cli ./bin/google …` with `--source google --profile NAME`.
 Use the same profile alias concept as airline/hotel tools. Resolve the intended
 profile from the user or established context; an alias is bound to one verified
 Google account. Every request owns authentication and account verification.
 
 ```text
-./bin/google calendar calendars --source google --profile NAME
-./bin/google calendar list --source google --profile NAME --calendar primary \
+bin/run_cli ./bin/google calendar calendars --source google --profile NAME
+bin/run_cli ./bin/google calendar list --source google --profile NAME --calendar primary \
   --after 2026-09-14 --before 2026-09-21 --timezone America/Los_Angeles --limit 20
-./bin/google calendar get --source google --profile NAME --calendar CALENDAR_ID --event EVENT_ID
+bin/run_cli ./bin/google calendar get --source google --profile NAME --calendar CALENDAR_ID --event EVENT_ID
 ```
 
 The calendar must be explicit; `primary` deliberately selects this profile's
@@ -34,7 +35,7 @@ attendees and links. All-day end dates are exclusive.
 Follow `nextPageToken` with the identical filters using `--page-token` when
 completeness matters, or disclose the limit (20 default, 100 maximum per call).
 `--json` provides structured results. Unavailable/private event details or attendee
-calendars do not establish free time. Use `./bin/google calendar freebusy --source google --profile NAME
+calendars do not establish free time. Use `bin/run_cli ./bin/google calendar freebusy --source google --profile NAME
 --calendar ID --after START --before END [--timezone ZONE]` when only availability
 is needed; repeat `--calendar` for additional calendars. Per-calendar errors mean
 unknown availability. See the scheduling skill for proposals and creation.
@@ -42,7 +43,7 @@ unknown availability. See the scheduling skill for proposals and creation.
 ## Attendee replies and invitation details
 
 ```text
-./bin/google calendar attendees --source google --profile NAME \
+bin/run_cli ./bin/google calendar attendees --source google --profile NAME \
   --calendar primary --event EVENT_ID
 ```
 
@@ -64,7 +65,7 @@ The tool checks primary identity and the participant; do not work around failure
 with raw API calls or by changing another attendee's status.
 
 ```text
-./bin/google calendar respond --source google --profile NAME --calendar primary \
+bin/run_cli ./bin/google calendar respond --source google --profile NAME --calendar primary \
   --event EVENT_ID --etag '"RETURNED_ETAG"' --scope event \
   --response declined --send-updates all --dry-run
 ```
@@ -85,7 +86,7 @@ below; a reply on a parent targets that parent, not an invented occurrence.
 ## Cancelling an organizer event
 
 ```text
-./bin/google calendar cancel --source google --profile NAME --calendar CALENDAR_ID \
+bin/run_cli ./bin/google calendar cancel --source google --profile NAME --calendar CALENDAR_ID \
   --event EVENT_ID --etag '"RETURNED_ETAG"' --scope event \
   --send-updates all --dry-run
 ```
@@ -98,10 +99,14 @@ requested. A preview does not cancel. Omit `--dry-run` for the authorized action
 Cancelled events may return little detail; report confirmed cancellation without
 inventing missing fields. Already-cancelled events are refused, not replayed.
 
+A cancellation result confirms only that the event is cancelled. It says
+nothing about a conference link, so do not state that a Meet link stopped
+working, was removed or still works.
+
 ## Proposing a different time
 
 ```text
-./bin/google calendar propose-time --source google --profile NAME --calendar primary \
+bin/run_cli ./bin/google calendar propose-time --source google --profile NAME --calendar primary \
   --event EVENT_ID --scope event --start 2026-10-02T10:00:00-07:00 \
   --end 2026-10-02T10:30:00-07:00 --timezone America/Los_Angeles \
   --comment 'Would this time work?'
@@ -128,7 +133,7 @@ before writing. Use a returned event ID and the current etag from `calendar get`
 Do not choose among ambiguous similarly named events without resolving the target.
 
 ```text
-./bin/google calendar edit --source google --profile NAME --calendar CALENDAR_ID \
+bin/run_cli ./bin/google calendar edit --source google --profile NAME --calendar CALENDAR_ID \
   --event EVENT_ID --etag '"RETURNED_ETAG"' --scope event --send-updates none \
   --title 'Updated title' --dry-run
 ```

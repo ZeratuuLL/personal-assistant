@@ -5,36 +5,38 @@ description: Search and read Slack messages, threads, and canvases; send message
 
 # Slack
 
-Send the command inputs below to
-[`run_cli`](../../packages/run_cli/README.md#assistant-use). On Codex or Claude
-Code without a native `run_cli` tool, prefix each shown command with `bin/run_cli`
-from the repository root. Use `bin/run_cli --describe` for the tool contract and
-`bin/run_cli --list` for supported commands and parameters. The guide covers
-JSON payloads, jobs, and diagnostics.
+Every command below is the complete line to run from the repository root. It
+starts with `bin/run_cli`; run it as written, with your own values, and never
+run the part after `bin/run_cli` by itself. When a JSON document follows a
+command, it is that command's input: in a shell, pass it on standard input
+with a here-document. `bin/run_cli --list` shows the supported commands and
+parameters. [The guide](../../packages/run_cli/README.md#assistant-use)
+explains results, long-running jobs and diagnostics.
 
 Use the repository's shared Slack client for search, reading, messages, replies,
 and canvas creation/editing. Honor the user's requested workspace and destination.
 
 ## Connection and tools
 
-Start a Slack task with the `./bin/slack ensure` command input. It checks
+Start a Slack task with the `bin/run_cli ./bin/slack ensure` command. It checks
 live MCP access, reuses or refreshes saved authorization, and opens browser consent
 when needed. If setup is missing, follow [setup](references/setup.md) and guide
 only the missing steps, then resume the original task. Do not ask for tokens in chat.
 
-Use `./bin/slack tools` to discover tool names and argument schemas. Select the
-exact returned tool and supply its arguments as a JSON `payload`, using
-`--arguments-file -`. Replace `TOOL` and the example fields with that schema:
+Use `bin/run_cli ./bin/slack tools` to discover tool names and argument schemas. Select the
+exact returned tool. Run the command below with its JSON arguments on standard
+input, using `--arguments-file -`. Replace `TOOL` and the example fields with
+that schema:
 
 ```text
-./bin/slack call TOOL --arguments-file -
+bin/run_cli ./bin/slack call TOOL --arguments-file -
 ```
 
 ```json
 {"FIELD":"VALUE"}
 ```
 
-`./bin/slack status` reports the device directory. Resolve commands relative to
+`bin/run_cli ./bin/slack status` reports the device directory. Resolve commands relative to
 this skill's repository even when the shell starts elsewhere. Existing local
 MCP bridge setup remains documented in [setup](references/setup.md); ordinary
 assistant operations use `run_cli`.
@@ -47,7 +49,7 @@ or choose a different account to work around it. See [device storage](../../docs
 Do not register Slack's
 remote endpoint directly in an agent or rely on its global OAuth store. If access
 is rejected, distinguish expired consent from missing scopes, admin approval,
-network failure, or inaccessible content. Use `./bin/slack login` when renewed
+network failure, or inaccessible content. Use `bin/run_cli ./bin/slack login` when renewed
 consent is needed; do not loop through login for unrelated failures. Resolve an
 ambiguous workspace before content operations; never substitute another identity.
 

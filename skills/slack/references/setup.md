@@ -1,7 +1,7 @@
 # Connecting Slack
 
 Use [`run_cli`](../../../packages/run_cli/README.md#assistant-use) for the Slack
-command inputs below. Maintainer checks and deliberate legacy bridge registration
+commands below. Maintainer checks and deliberate legacy bridge registration
 use the native development tools.
 
 The shared CLI uses Slack's official hosted MCP server. Its endpoint and scopes
@@ -10,12 +10,12 @@ in `uv.lock`. All harnesses and checkouts use the same device-local connection.
 
 ## Setup
 
-1. Run `./bin/slack ensure`. If app settings are missing, help the user select
+1. Run `bin/run_cli ./bin/slack ensure`. If app settings are missing, help the user select
    an existing approved Slack app or create an internal app at
    https://api.slack.com/apps using **Create New App → From a manifest**.
-   Generate its manifest with `./bin/slack manifest`.
+   Generate its manifest with `bin/run_cli ./bin/slack manifest`.
 2. Find **Client ID** under the app's **Basic Information**, then run
-   `./bin/slack configure --client-id CLIENT_ID`. A client secret is not needed
+   `bin/run_cli ./bin/slack configure --client-id CLIENT_ID`. A client secret is not needed
    for this PKCE flow. The user's app identity stays in private device storage.
    For an existing app, open **App Manifest**, set `settings.is_mcp_enabled` to
    `true`, and save while preserving other settings. Successful OAuth alone does
@@ -24,7 +24,7 @@ in `uv.lock`. All harnesses and checkouts use the same device-local connection.
    by configure. The default is `http://127.0.0.1:3119/callback/slack`.
    For an existing registered callback, pass `--redirect-uri URL` to configure.
    The callback remains fixed across login attempts and harnesses.
-4. Run `./bin/slack ensure`. Have the user follow the printed sign-in link and
+4. Run `bin/run_cli ./bin/slack ensure`. Have the user follow the printed sign-in link and
    choose the intended workspace. Do not open the callback URL directly. A
    redirect mismatch means the app's saved URL must match exactly, including
    port and path. Obtain workspace admin approval when Slack requires it.
@@ -56,7 +56,7 @@ checkout's code does not understand the new storage path. Conflicting saved
 connections stop explicitly, including different tokens for the same app. Do not
 copy whichever token looks newest or trigger new consent to bypass the conflict.
 For an unrelated old clone, run
-`./bin/device-state migrate-slack --from /absolute/old/checkout`.
+`bin/run_cli ./bin/device-state migrate-slack --from /absolute/old/checkout`.
 
 `status` reports local setup without network calls or token output. `ensure`
 verifies access and starts consent only when necessary. `login` explicitly requests
@@ -70,14 +70,14 @@ attempt automatically.
 
 ## Calling from any harness
 
-The shared skill uses `run_cli`. Supply the discovered tool's arguments as a JSON
-`payload`; replace `TOOL` and the example fields with the current schema:
+The shared skill uses `run_cli`. Pass the discovered tool's JSON arguments on
+standard input; replace `TOOL` and the example fields with the current schema:
 
 ```text
-./bin/slack status
-./bin/slack ensure
-./bin/slack tools
-./bin/slack call TOOL --arguments-file -
+bin/run_cli ./bin/slack status
+bin/run_cli ./bin/slack ensure
+bin/run_cli ./bin/slack tools
+bin/run_cli ./bin/slack call TOOL --arguments-file -
 ```
 
 ```json
@@ -96,7 +96,7 @@ The old `bin/slack-setup` name forwards to `bin/slack`; agent-specific flags hav
 been removed. Existing native agent registrations are not consumed or overwritten
 by this tool. Remove an obsolete registration separately after checking its identity.
 
-Update app user scopes from `./bin/slack manifest` and run `login` when expanding
+Update app user scopes from `bin/run_cli ./bin/slack manifest` and run `login` when expanding
 permissions. Writes require an actual user-requested operation. On a timeout,
 check the destination before retrying; the client does not replay content operations.
 

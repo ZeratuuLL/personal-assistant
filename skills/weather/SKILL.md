@@ -5,23 +5,24 @@ description: Hourly weather for one local day at a chosen place (temperature, co
 
 # Weather
 
-Send the command inputs below to
-[`run_cli`](../../packages/run_cli/README.md#assistant-use). On Codex or Claude
-Code without a native `run_cli` tool, prefix each shown command with `bin/run_cli`
-from the repository root. Use `bin/run_cli --describe` for the tool contract and
-`bin/run_cli --list` for supported commands and parameters. The guide covers
-JSON payloads, jobs, and diagnostics.
+Every command below is the complete line to run from the repository root. It
+starts with `bin/run_cli`; run it as written, with your own values, and never
+run the part after `bin/run_cli` by itself. When a JSON document follows a
+command, it is that command's input: in a shell, pass it on standard input
+with a here-document. `bin/run_cli --list` shows the supported commands and
+parameters. [The guide](../../packages/run_cli/README.md#assistant-use)
+explains results, long-running jobs and diagnostics.
 
 `bin/weather` owns the providers, their fallback order, deadlines, time-zone
-handling and unit conversion. Submit the two command inputs below and read the
+handling and unit conversion. Submit the two commands below and read the
 utility JSON in the result's `output`. Do not call weather APIs yourself,
 convert units by hand or work around a provider. The exact document contract and
 every provider detail are in the
 [component README](../../packages/weather/README.md); this file is the workflow.
 
 ```text
-bin/weather search 'Cambridge' --country US
-bin/weather get --latitude 42.3751 --longitude -71.1056 --timezone America/New_York \
+bin/run_cli bin/weather search 'Cambridge' --country US
+bin/run_cli bin/weather get --latitude 42.3751 --longitude -71.1056 --timezone America/New_York \
   --date tomorrow --units imperial --country US
 ```
 

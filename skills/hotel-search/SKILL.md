@@ -5,15 +5,16 @@ description: Browse supported hotels in layers (hotels in an area, chosen hotels
 
 # Hotels
 
-Send the command inputs below to
-[`run_cli`](../../packages/run_cli/README.md#assistant-use). On Codex or Claude
-Code without a native `run_cli` tool, prefix each shown command with `bin/run_cli`
-from the repository root. Use `bin/run_cli --describe` for the tool contract and
-`bin/run_cli --list` for supported commands and parameters. The guide covers
-JSON payloads, jobs, and diagnostics.
+Every command below is the complete line to run from the repository root. It
+starts with `bin/run_cli`; run it as written, with your own values, and never
+run the part after `bin/run_cli` by itself. When a JSON document follows a
+command, it is that command's input: in a shell, pass it on standard input
+with a here-document. `bin/run_cli --list` shows the supported commands and
+parameters. [The guide](../../packages/run_cli/README.md#assistant-use)
+explains results, long-running jobs and diagnostics.
 
-Audience: an agent driving the hotel tools for the user. Use `npm run hotel --`
-command inputs to find hotels for a place and stay, look into the ones the user
+Audience: an agent driving the hotel tools for the user. Use `bin/run_cli npm run hotel -- …`
+commands to find hotels for a place and stay, look into the ones the user
 cares about and read their room rates. It never books.
 
 Providers: `ihg`, `hilton` and `marriott`.
@@ -53,7 +54,7 @@ Hotel, room and rate names below are illustrative; always copy what the tool pri
 Search all three providers:
 
 ```text
-npm run hotel -- search --source ihg --source hilton --source marriott --profile personal \
+bin/run_cli npm run hotel -- search --source ihg --source hilton --source marriott --profile personal \
   --destination 'Miami, FL, USA' --check-in 2026-11-23 --check-out 2026-11-26 --adults 2
 ```
 
@@ -66,14 +67,14 @@ user's criteria and ask when nothing narrows the list.
 Open the shortlist, three providers in one command:
 
 ```text
-npm run hotel -- open --source ihg --source hilton --source marriott --profile personal --query Q \
+bin/run_cli npm run hotel -- open --source ihg --source hilton --source marriott --profile personal --query Q \
   --hotels '[{"source":"ihg","hotel":"InterContinental Miami"},{"source":"hilton","hotel":"Hilton Miami Downtown"},{"source":"hilton","hotel":"Conrad Miami"},{"source":"marriott","hotel":"JW Marriott Marquis Miami"}]'
 ```
 
 Rooms for hotel A room X and hotel B room Y:
 
 ```text
-npm run hotel -- rooms --source ihg --source hilton --profile personal --query Q \
+bin/run_cli npm run hotel -- rooms --source ihg --source hilton --profile personal --query Q \
   --rooms '[{"source":"ihg","hotel":"InterContinental Miami","room":"1 King Classic"},{"source":"hilton","hotel":"Hilton Miami Downtown","room":"1 King Bed"}]'
 ```
 
@@ -84,14 +85,14 @@ gives its evidence (Hilton: payment totals; IHG: the rate's details dialog, for 
 rates; Marriott: Rate Details) or says why there is none:
 
 ```text
-npm run hotel -- rooms --source hilton --profile personal --query Q \
+bin/run_cli npm run hotel -- rooms --source hilton --profile personal --query Q \
   --rooms '[{"source":"hilton","hotel":"Hilton Miami Downtown","room":"1 King Bed","verify":["Flexible Rate"]}]'
 ```
 
 Points:
 
 ```text
-npm run hotel -- points --source ihg --source hilton --source marriott --profile personal
+bin/run_cli npm run hotel -- points --source ihg --source hilton --source marriott --profile personal
 ```
 
 Recommend with provider, hotel, address (from `open`), room, rate label, dates,
@@ -219,8 +220,8 @@ caches are device-local state outside Git; see the
 
 - `HOTEL_BROWSER_SETUP_REQUIRED`, `HOTEL_BROWSER_UPDATE_REQUIRED` or a missing
   connector: run the installer through `run_cli` only on the user's explicit
-  instruction. Use `npm run hotel-connector -- install` or
-  `npm run hotel-connector -- upgrade` with
+  instruction. Use `bin/run_cli npm run hotel-connector -- install` or
+  `bin/run_cli npm run hotel-connector -- upgrade` with
   `--root ROOT --profile NAME --build SHA256 --worker WORKER_APP --worker-sha256 WORKER_SHA256`.
   Use the actual signed worker app and the hash of its
   `Contents/Resources/worker/entry.js`. On macOS it opens its reload and installation
@@ -232,7 +233,7 @@ caches are device-local state outside Git; see the
   `restore-backup --from DIR` reinstalls a saved backup; restoring a 1.0
   backup opens its reload page when possible, falls back to asking for a manual
   reload, and checks the connection before reporting success.
-  `npm run hotel -- browser setup --profile NAME` is a read-only diagnostic; that
+  `bin/run_cli npm run hotel -- browser setup --profile NAME` is a read-only diagnostic; that
   one connection serves the Hilton, IHG and Marriott profiles named NAME.
 - `HOTEL_BROWSER_CONNECTION_REQUIRED`: open Chrome and enable the extension.
   `HOTEL_EXTENSION_NOT_STARTED`: click Reload on Personal Assistant — Hotels in

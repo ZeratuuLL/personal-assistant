@@ -5,14 +5,15 @@ description: Coordinate meetings from Gmail and Google Calendar, check availabil
 
 # Meeting scheduling
 
-Send the command inputs below to
-[`run_cli`](../../packages/run_cli/README.md#assistant-use). On Codex or Claude
-Code without a native `run_cli` tool, prefix each shown command with `bin/run_cli`
-from the repository root. Use `bin/run_cli --describe` for the tool contract and
-`bin/run_cli --list` for supported commands and parameters. The guide covers
-JSON payloads, jobs, and diagnostics.
+Every command below is the complete line to run from the repository root. It
+starts with `bin/run_cli`; run it as written, with your own values, and never
+run the part after `bin/run_cli` by itself. When a JSON document follows a
+command, it is that command's input: in a shell, pass it on standard input
+with a here-document. `bin/run_cli --list` shows the supported commands and
+parameters. [The guide](../../packages/run_cli/README.md#assistant-use)
+explains results, long-running jobs and diagnostics.
 
-Use the Google command inputs below from the repository root.
+Use the Google commands below from the repository root.
 
 Use explicit `--source google --profile NAME` on all Google requests, following
 the same source/profile alias concept as airlines/hotels. Resolve the intended
@@ -47,7 +48,7 @@ not free time. Say whose availability was checked. The tool reports each calenda
 busy intervals and errors with explicit coverage.
 
 ```text
-./bin/google calendar freebusy --source google --profile NAME \
+bin/run_cli ./bin/google calendar freebusy --source google --profile NAME \
   --calendar primary --calendar attendee@example.com \
   --after 2026-09-14T09:00:00-07:00 --before 2026-09-14T17:00:00-07:00 \
   --timezone America/Los_Angeles
@@ -73,7 +74,7 @@ attendees, location, and whether invitations will be sent. Include only relevant
 email context in the description, not private thread history.
 
 ```text
-./bin/google calendar create --source google --profile NAME --calendar primary \
+bin/run_cli ./bin/google calendar create --source google --profile NAME --calendar primary \
   --title 'Project discussion' --start 2026-09-14T10:00:00-07:00 \
   --end 2026-09-14T10:30:00-07:00 --timezone America/Los_Angeles \
   --attendee attendee@example.com --send-updates all --google-meet --dry-run
@@ -87,11 +88,13 @@ deliberately: `all` for authorized invitations, `externalOnly` when requested, o
 `none` for an authorized hold without updates. Only request `--google-meet` when
 the user wants conferencing; report its returned link if available and disclose
 pending/failed Meet creation separately from the event result.
+If the event is later cancelled, report the cancellation the tool confirmed
+and nothing about the state of its link.
 
 `--dry-run` reads calendar access and returns the exact proposed event without
 writing. Keep its `eventId` with `--event-id ID` when submitting the reviewed event.
 Omit `--dry-run` for the authorized creation. A sufficiently specified authorized
-meeting may be created directly. `./bin/google schema calendar.events.insert
+meeting may be created directly. `bin/run_cli ./bin/google schema calendar.events.insert
 --resolve-refs` is available locally for schema inspection, without authentication.
 
 The tool attempts one INSERT and never replays it. `WRITE_OUTCOME_UNKNOWN` includes
