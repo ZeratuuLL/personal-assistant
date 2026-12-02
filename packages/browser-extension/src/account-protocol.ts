@@ -35,7 +35,25 @@ export type AccountMenuDiagnostic='menu-opened'|'no-greeting'|'ambiguous'|'form-
 export interface SessionRequestDiagnostic extends IdentityEndpointDiagnostic {headerObserved:boolean}
 export const sessionRequestFailures=['none','injection-failed','ready-timeout','cancelled','contract-unobserved','other'] as const;
 export interface AccountObservation {sessionRequestFailure:typeof sessionRequestFailures[number];sessionRequest:SessionRequestDiagnostic|null;menu:AccountMenuDiagnostic|null;origin:'allowed'|'pending'|'other'|'unavailable';identity:IdentityDiagnostic|null}
-export type AccountDiagnostic={lastPageState:LastPageState;readyOutcome:'ready'|'failed';failureCause:AccountFailure|null;formShape:FormShape|null;observation:AccountObservation|null};
+export type AccountDiagnostic={lastPageState:LastPageState;readyOutcome:'ready'|'failed';failureCause:AccountFailure|null;formShape:FormShape|null;observation:AccountObservation|null;structure?:PageStructure};
+// Value-free structure of a sign-in page, for adapter repair only (Alaska diagnose).
+// Attribute names and redacted attribute values, control kinds and allowlisted words;
+// never input values, checked states, account text, URLs' queries or storage.
+export interface StructureControl {tag:string;type:string;autocomplete:string;name:string;id:string;role:string;label:string;flags:string}
+export interface StructureForm {sameOrigin:boolean;method:string;controls:StructureControl[]}
+export interface PageStructure {origin:'www'|'auth0'|'other';path:string;title:string;forms:StructureForm[];loose:StructureControl[];frames:string[];shadowHosts:number;readyState:string}
+const token=(v:unknown,max:number)=>typeof v==='string'&&v.length<=max&&/^[A-Za-z0-9 _:./#\[\]\-]*$/.test(v);
+function validStructureControl(v:unknown):v is StructureControl {
+ return exactKeys(v,['tag','type','autocomplete','name','id','role','label','flags'])&&token(v.tag,16)&&token(v.type,16)&&token(v.autocomplete,40)&&token(v.name,40)&&token(v.id,40)&&token(v.role,24)&&token(v.label,48)&&token(v.flags,24);
+}
+export function validPageStructure(v:unknown):v is PageStructure {
+ if(!exactKeys(v,['origin','path','title','forms','loose','frames','shadowHosts','readyState']))return false;
+ return ['www','auth0','other'].includes(String(v.origin))&&token(v.path,80)&&token(v.title,48)&&token(v.readyState,16)&&
+  Array.isArray(v.forms)&&v.forms.length<=4&&v.forms.every(f=>exactKeys(f,['sameOrigin','method','controls'])&&typeof f.sameOrigin==='boolean'&&token(f.method,8)&&Array.isArray(f.controls)&&f.controls.length<=14&&f.controls.every(validStructureControl))&&
+  Array.isArray(v.loose)&&v.loose.length<=12&&v.loose.every(validStructureControl)&&
+  Array.isArray(v.frames)&&v.frames.length<=6&&v.frames.every(f=>['same','alaska','other','blank'].includes(String(f)))&&
+  Number.isInteger(v.shadowHosts)&&Number(v.shadowHosts)>=0&&Number(v.shadowHosts)<=99;
+}
 export type LegacyAccountResult={status:'authenticated';identity:string;passwordAttempted:boolean}|{status:AccountFailure;stage:AccountStage;passwordAttempted:boolean;lastPageState:LastPageState;formShape?:FormShape};
 export type RoutedAccountResult=LegacyAccountResult & AccountRecoveryMetadata;
 export type AccountResult=LegacyAccountResult|RoutedAccountResult;
@@ -107,7 +125,9 @@ export async function classifyAccountProofs(primary:AccountProof,secondary:Accou
 
 function validPageState(v:unknown):v is LastPageState{return v==='unobserved'||pageStates.includes(v as PageState);}
 export function validAccountDiagnostic(v:unknown):v is AccountDiagnostic {
- return exactKeys(v,['lastPageState','readyOutcome','failureCause','formShape','observation']) && (v.observation===null||validAccountObservation(v.observation)) && (v.formShape===null||validFormShape(v.formShape)) && validPageState(v.lastPageState) &&
+ const structured=!!v&&typeof v==='object'&&Object.hasOwn(v,'structure');
+ if(structured&&!validPageStructure((v as {structure:unknown}).structure))return false;
+ return exactKeys(v,['lastPageState','readyOutcome','failureCause','formShape','observation',...(structured?['structure']:[])]) && (v.observation===null||validAccountObservation(v.observation)) && (v.formShape===null||validFormShape(v.formShape)) && validPageState(v.lastPageState) &&
   (v.readyOutcome==='ready'||v.readyOutcome==='failed') && (v.failureCause===null||accountFailures.includes(v.failureCause as AccountFailure)) &&
   (v.readyOutcome!=='failed'||v.failureCause!==null);
 }

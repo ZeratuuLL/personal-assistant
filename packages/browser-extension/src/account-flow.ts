@@ -1,8 +1,8 @@
 import {AccountTab,AccountTabError,pause,type TabsApi} from './account-tabs.js';
-import {alaskaAccountPage,alaskaIdentity} from './alaska-account-page.js';
+import {alaskaAccountPage,alaskaIdentity,alaskaPageStructure} from './alaska-account-page.js';
 import {accountPage,airlineIdentity,unitedAccountMenu,deltaLoginEntryUnavailable,type PageAction,type PageState,type PageInspection} from './account-page.js';
 import {diagnoseUnitedSummary,observeUnitedSummary,unitedAccountSummaryIdentity} from './united-account-summary.js';
-import {classifyAccountProofs,type AccountProof,type AccountDiagnostic,type AccountObservation,type FormShape,type LastPageState,type AccountFailure,type AccountStage,type AccountRequest,type AccountResult,type LegacyAccountResult,type AccountRecoveryMetadata,type AccountCheck,type LoginCredential} from './account-protocol.js';
+import {classifyAccountProofs,type PageStructure,type AccountProof,type AccountDiagnostic,type AccountObservation,type FormShape,type LastPageState,type AccountFailure,type AccountStage,type AccountRequest,type AccountResult,type LegacyAccountResult,type AccountRecoveryMetadata,type AccountCheck,type LoginCredential} from './account-protocol.js';
 class AccountProofConflictError extends Error {readonly reason='binding-conflict';constructor(){super('binding-conflict');}}
 const accountFailure=(error:unknown):AccountFailure=>error instanceof AccountTabError||error instanceof AccountProofConflictError?error.reason:'injection-failed';
 export interface AccountDriver {
@@ -239,7 +239,7 @@ export async function performAccount(request:AccountRequest,api:TabsApi,signal:A
   if(summary){result=await diagnoseUnitedSummary(tab,signal);}
   else if(request.source==='alaska'){
    const driver=alaskaDriver(tab,request,signal,onVerificationReady,shape=>{lastFormShape=shape;});
-   result=request.action==='diagnose'?await diagnoseAccount(driver,signal):await runAccountFlowTracked(request,driver,signal,45000,false,progress);
+   result=request.action==='diagnose'?await diagnoseAlaskaLogin(tab,driver,signal):await runAccountFlowTracked(request,driver,signal,45000,false,progress);
   }
   else if(observeDeltaSession&&request.source==='delta'&&request.action==='check'){
    result=await checkDeltaSession(tab,request.profile,request.expected,signal,true,request.secondaryExpected);
@@ -356,6 +356,25 @@ export async function waitForHumanVerification(driver:{ready():Promise<boolean>;
   await driver.wait();
  }
  throw new AccountTabError(mismatch?'identity-mismatch':'flow-timeout');
+}
+
+// Read-only Alaska diagnosis for adapter repair: when signed out, open the login
+// page and report its recognised state and value-free structure. Nothing is typed,
+// clicked or submitted; a signed-in session is reported as such and left alone.
+async function diagnoseAlaskaLogin(owned:AccountTab,driver:AccountDriver,signal:AbortSignal):Promise<AccountDiagnostic> {
+ const identity=await driver.identity();
+ if(identity.state==='authenticated')return {lastPageState:'signed-in',readyOutcome:'ready',failureCause:null,formShape:null,observation:null};
+ await owned.openLogin();
+ let inspection:PageInspection={state:'unknown',formShape:null},structure:PageStructure|undefined;
+ const end=Date.now()+10000;
+ for(;;){
+  await owned.ready(10000);
+  inspection=await owned.run('ISOLATED',alaskaAccountPage,'inspect-shape') as PageInspection;
+  structure=await owned.run('ISOLATED',alaskaPageStructure);
+  if(inspection.state!=='unknown'||Date.now()>=end)break;
+  await pause(1000,signal);
+ }
+ return {lastPageState:inspection.state,readyOutcome:'ready',failureCause:inspection.state==='unknown'?'contract-unobserved':null,formShape:inspection.formShape,observation:null,...(structure?{structure}:{})};
 }
 
 // Alaska's driver: the same flow rules as Delta and United, with its own page

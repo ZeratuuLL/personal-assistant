@@ -14,7 +14,7 @@ import {serializeHotelPage} from './fixtures/hotel-page.js';
 import {performAccount,runAccountFlow,type AccountDriver} from '../src/account-flow.js';
 import {performAlaskaSearch} from '../src/alaska-search-flow.js';
 import {validAlaskaSearchResult,validAlaskaSearchRequest,type AlaskaSearchRequest} from '../src/alaska-search-protocol.js';
-import {validAccountRequest,validAccountResultForRequest,validAccountCheck,type AccountRequest} from '../src/account-protocol.js';
+import {validAccountRequest,validAccountResultForRequest,validAccountCheck,validAccountDiagnostic,validPageStructure,type AccountRequest} from '../src/account-protocol.js';
 import {binding} from '../src/protocol.js';
 import type {TabsApi} from '../src/account-tabs.js';
 import {parseAlaskaIdentity} from '../../flight-harness/src/providers/alaska-identity.js';
@@ -25,6 +25,7 @@ const src=(file:string)=>new URL('../src/'+file,import.meta.url);
 const sources:Record<string,string>={
  alaskaAccountPage:serializeHotelPage(src('alaska-account-page.ts'),'alaskaAccountPage'),
  alaskaIdentity:serializeHotelPage(src('alaska-account-page.ts'),'alaskaIdentity'),
+ alaskaPageStructure:serializeHotelPage(src('alaska-account-page.ts'),'alaskaPageStructure'),
  alaskaSearchObserver:serializeHotelPage(src('alaska-search-page.ts'),'alaskaSearchObserver'),
  alaskaSearchPage:serializeHotelPage(src('alaska-search-page.ts'),'alaskaSearchPage'),
  alaskaResultsData:serializeHotelPage(src('alaska-search-flow.ts'),'alaskaResultsData'),
@@ -50,7 +51,7 @@ interface Site {
  requests:{path:string;method:string}[];
  chosen?:{from?:string;to?:string;counts:Record<string,number>};
  // The first sign-in page, and an account name the password page displays.
- firstLogin?:'identifier'|'password'|'combined';shownAccount?:string;passwordTyped?:number;
+ firstLogin?:'identifier'|'password'|'combined'|'observed';hiddenSubmitClicks?:number;shownAccount?:string;passwordTyped?:number;
 }
 // One owned tab over fixture pages. Pages are replaced on navigation, as Chrome
 // replaces documents; each document has its own id.
@@ -60,9 +61,13 @@ function browser(site:Site) {
   dom?.window.close();
   const u=new URL(next);
   let target=next,html='';
-  if(u.pathname==='/account/login')target='https://auth0.alaskaair.com/u/login/'+({identifier:'identifier',password:'password',combined:'combined'})[site.firstLogin??'identifier'];
+  if(u.pathname==='/account/login')target=site.firstLogin==='observed'?'https://auth0.alaskaair.com/u/login':'https://auth0.alaskaair.com/u/login/'+({identifier:'identifier',password:'password',combined:'combined'})[site.firstLogin??'identifier'];
   const t=new URL(target);
   if(t.pathname==='/u/login/identifier')html=`<form method="post" action="/u/login/identifier"><input name="username" autocomplete="username">${remember(site.remembered)}<button type="submit">Continue</button></form>`;
+  // A synthetic equivalent of the observed live sign-in form (structure only): an
+  // accessibility-hidden default submit first, a hidden state field, a close control,
+  // both credential fields, a show-password switch and the visible submit.
+  else if(t.pathname==='/u/login')html=`<form method="post" action="/u/login"><div aria-hidden="true"><button type="submit" name="action" value="default" id="hidden-default">Sign in</button></div><input type="hidden" name="state" value="SYNTHETIC_STATE"><button type="button" id="close-modal">×</button><label for="username">Email address or account number *</label><input type="text" id="username" name="username" autocomplete="username" required><label for="password">Password *</label><input type="password" id="password" name="password" autocomplete="current-password" required><button type="button" role="switch">Show password</button><button type="submit" name="action" value="default" id="real-submit">Sign in</button></form>`;
   else if(t.pathname==='/u/login/combined')html=`<form method="post" action="/u/login/combined"><input name="username" autocomplete="username"><input type="password" name="password" autocomplete="current-password">${remember(site.remembered)}<button type="submit">Log in</button></form>`;
   else if(t.pathname==='/u/login/password')html=`${site.shownAccount?'<p>'+site.shownAccount+' <a href="/u/login/identifier">Edit</a></p>':''}<form method="post" action="/u/login/password"><input type="password" name="password" autocomplete="current-password">${remember(site.remembered)}<button type="submit">Continue</button></form>`;
   else html=header(site.signedIn!==null)+(t.pathname==='/search/'?searchForm:'<main>Account</main>');
@@ -86,12 +91,13 @@ function browser(site:Site) {
   if(box){const initial=box.checked;for(const type of ['click','change','input'])box.addEventListener(type,()=>{site.rememberEvents++;});
    const watch=()=>{if(box.checked!==initial)site.rememberChanged=true;};
    d.querySelector('button[type="submit"]')!.addEventListener('click',()=>{watch();});}
-  const submit=d.querySelector('button[type="submit"]');
+  const submit=d.querySelector('#real-submit')??d.querySelector('button[type="submit"]');
+  d.querySelector('#hidden-default')?.addEventListener('click',()=>{site.hiddenSubmitClicks=(site.hiddenSubmitClicks??0)+1;});
   d.querySelector('input[type="password"]')?.addEventListener('input',()=>{site.passwordTyped=(site.passwordTyped??0)+1;});
   if(t.pathname==='/u/login/identifier')submit!.addEventListener('click',()=>{
    if(d.querySelector<HTMLInputElement>('input[autocomplete="username"]')!.value!=='synthetic@example.invalid')return;
    site.identifierSubmits++;setTimeout(()=>load('https://auth0.alaskaair.com/u/login/password'),10);});
-  if(t.pathname==='/u/login/combined')submit!.addEventListener('click',()=>{
+  if(t.pathname==='/u/login/combined'||t.pathname==='/u/login')submit!.addEventListener('click',()=>{
    if(d.querySelector<HTMLInputElement>('input[autocomplete="username"]')!.value!=='synthetic@example.invalid'||d.querySelector<HTMLInputElement>('input[type="password"]')!.value!=='SYNTHETIC_PASSWORD')return;
    site.passwordSubmits++;site.signedIn=person;setTimeout(()=>load('https://www.alaskaair.com/account/overview'),10);});
   if(t.pathname==='/u/login/password')submit!.addEventListener('click',()=>{
@@ -156,7 +162,7 @@ test('Alaska account requests are valid on the wire; the hello is unchanged',()=
  assert.equal(validAccountRequest({action:'check',source:'other',profile:'synthetic',expected:null}),false);
  assert.deepEqual(binding(),{version:3,capabilities:['delta-resources','delta-session-probe','account-check','account-recover','account-diagnostics-v8','account-human-verification-v2','account-manual-v1','account-delta-modal-v1','delta-flight-search-v17','united-flight-search-v15','delta-flight-search-v1','account-routed-recovery-v1']});
  const manifest=JSON.parse(fs.readFileSync(new URL('../manifest.json',import.meta.url),'utf8'));
- assert.equal(manifest.version,'0.6.83');
+ assert.equal(manifest.version,'0.6.85');
  for(const host of ['https://www.alaskaair.com/*','https://auth0.alaskaair.com/*'])assert.ok(manifest.host_permissions.includes(host));
 });
 
@@ -365,4 +371,63 @@ test('the same refusal through the owned tab: no form action and the tab is clos
  assert.equal(site.signedIn,'SYNTHETIC-OTHER','the other account stays signed in');
  assert.ok(site.requests.every(r=>r.path==='/search/__data.json'));assert.equal(b.removed(),1);
  assert.deepEqual(request.credential,{username:'',password:''});
+});
+
+// Read-only diagnosis for adapter repair: the login page's value-free structure.
+test('Alaska diagnosis reports the login page structure without values, names or actions',{timeout:20000},async()=>{
+ const site=newSite({remembered:true}),b=browser(site);
+ const result=await performAccount({action:'diagnose',source:'alaska',profile:'synthetic'},b.api,new AbortController().signal);
+ assert.ok(validAccountDiagnostic(result),JSON.stringify(result));
+ assert.ok('structure' in result&&result.structure);
+ const s=result.structure!;
+ assert.equal(result.lastPageState,'identifier');assert.equal(s.origin,'auth0');assert.equal(s.path,'/u/login/identifier');
+ assert.deepEqual(s.forms.map(f=>f.controls.map(c=>[c.tag,c.type,c.autocomplete,c.name])),[[['input','','username','username'],['input','checkbox','','rememberMe'],['button','submit','','']]]);
+ assert.equal(s.forms[0]!.controls[2]!.label,'continue');
+ assert.equal(site.identifierSubmits,0);assert.equal(site.passwordTyped??0,0);assert.equal(site.rememberEvents,0);assert.equal(b.removed(),1);
+ assert.ok(JSON.stringify(result).length<6500,'fits the control frame');
+ // A signed-in session is reported and left alone: no login page is opened.
+ const signed=newSite({signedIn:person}),c=browser(signed);
+ const again=await performAccount({action:'diagnose',source:'alaska',profile:'synthetic'},c.api,new AbortController().signal);
+ assert.deepEqual(again,{lastPageState:'signed-in',readyOutcome:'ready',failureCause:null,formShape:null,observation:null});
+});
+test('the structure reader never returns input values, checked states or private text',async()=>{
+ const dom=new JSDOM(`<!doctype html><title>Welcome back Jane Doe</title><body><form action="/u/login/password?state=SECRETSTATE"><p>jane.doe@example.invalid</p>
+<input type="hidden" name="state" value="SECRETSTATE"><input id="username" name="username" autocomplete="username" value="jane.doe@example.invalid" readonly>
+<input type="password" name="password" autocomplete="current-password" value="SYNTHETIC_PASSWORD"><label><input type="checkbox" name="rememberMe" checked> Remember me</label>
+<button type="submit" name="action" value="default">Continue as Jane Doe</button></form><iframe src="https://captcha.example.invalid/x"></iframe></body>`,{url:'https://auth0.alaskaair.com/u/login/password/AbC123dEf456GhI789?state=SECRETSTATE#frag',runScripts:'outside-only'});
+ const w=dom.window as unknown as Window & typeof globalThis;
+ w.Element.prototype.getClientRects=function(){return [{}] as unknown as DOMRectList;};
+ Object.assign(w,{CSS:{escape:(x:string)=>x}});
+ let reads=0;
+ for(const input of w.document.querySelectorAll('input'))for(const key of ['value','checked'] as const){
+  const proto=Object.getPrototypeOf(input);const desc=Object.getOwnPropertyDescriptor(w.HTMLInputElement.prototype,key)!;
+  Object.defineProperty(input,key,{get(){reads++;return desc.get!.call(this);},set(v){desc.set!.call(this,v);}});void proto;
+ }
+ const structure=(w as unknown as {eval(code:string):()=>unknown}).eval('('+sources.alaskaPageStructure+')')();
+ assert.ok(validPageStructure(JSON.parse(JSON.stringify(structure))),JSON.stringify(structure));
+ const text=JSON.stringify(structure);
+ assert.doesNotMatch(text,/jane|doe|SECRET|SYNTHETIC|example|frag|AbC123/i);
+ assert.equal(reads,0,'no value or checked state is read');
+ assert.match(text,/"path":"\/u\/login\/password\/:id"/);assert.match(text,/"label":"continue as \[4\] \[3\]"/);assert.match(text,/"frames":\["other"\]/);
+ assert.match(text,/"title":"\[7\] back \[4\] \[3\]"/);
+ w.close();
+});
+
+test('the observed live sign-in form: credentials typed together, the hidden default submit never used',{timeout:20000},async()=>{
+ const diagnosed=newSite({firstLogin:'observed'}),d=browser(diagnosed);
+ const result=await performAccount({action:'diagnose',source:'alaska',profile:'synthetic'},d.api,new AbortController().signal);
+ assert.ok(validAccountDiagnostic(result));
+ assert.equal(result.lastPageState,'credentials');assert.equal(result.failureCause,null);
+ assert.deepEqual(result.formShape,{usernameSelector:'matched',passwordSelector:'matched',submit:'ready',requiredInvalid:0,providerError:'none'});
+ for(const remembered of [true,false]){
+  const site=newSite({firstLogin:'observed',remembered}),b=browser(site),request=recover();
+  const signedIn=await performAccount(request,b.api,new AbortController().signal);
+  assert.ok('status' in signedIn);assert.equal(signedIn.status,'authenticated');
+  assert.equal(site.passwordSubmits,1);assert.equal(site.hiddenSubmitClicks??0,0);assert.equal(b.removed(),1);
+  assert.deepEqual(request.credential,{username:'',password:''});
+ }
+ // A different account already signed in is still refused before any form action.
+ const other=newSite({firstLogin:'observed',signedIn:'SYNTHETIC-OTHER'}),o=browser(other);
+ const refused=await performAccount(recover(),o.api,new AbortController().signal);
+ assert.ok('status' in refused);assert.equal(refused.status,'identity-mismatch');assert.equal(other.passwordTyped??0,0);
 });
