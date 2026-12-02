@@ -49,6 +49,8 @@ interface Site {
  rememberEvents:number;rememberChanged:boolean;passwordSubmits:number;identifierSubmits:number;
  requests:{path:string;method:string}[];
  chosen?:{from?:string;to?:string;counts:Record<string,number>};
+ // The first sign-in page, and an account name the password page displays.
+ firstLogin?:'identifier'|'password'|'combined';shownAccount?:string;passwordTyped?:number;
 }
 // One owned tab over fixture pages. Pages are replaced on navigation, as Chrome
 // replaces documents; each document has its own id.
@@ -58,10 +60,11 @@ function browser(site:Site) {
   dom?.window.close();
   const u=new URL(next);
   let target=next,html='';
-  if(u.pathname==='/account/login')target='https://auth0.alaskaair.com/u/login/identifier';
+  if(u.pathname==='/account/login')target='https://auth0.alaskaair.com/u/login/'+({identifier:'identifier',password:'password',combined:'combined'})[site.firstLogin??'identifier'];
   const t=new URL(target);
   if(t.pathname==='/u/login/identifier')html=`<form method="post" action="/u/login/identifier"><input name="username" autocomplete="username">${remember(site.remembered)}<button type="submit">Continue</button></form>`;
-  else if(t.pathname==='/u/login/password')html=`<form method="post" action="/u/login/password"><input type="password" name="password" autocomplete="current-password">${remember(site.remembered)}<button type="submit">Continue</button></form>`;
+  else if(t.pathname==='/u/login/combined')html=`<form method="post" action="/u/login/combined"><input name="username" autocomplete="username"><input type="password" name="password" autocomplete="current-password">${remember(site.remembered)}<button type="submit">Log in</button></form>`;
+  else if(t.pathname==='/u/login/password')html=`${site.shownAccount?'<p>'+site.shownAccount+' <a href="/u/login/identifier">Edit</a></p>':''}<form method="post" action="/u/login/password"><input type="password" name="password" autocomplete="current-password">${remember(site.remembered)}<button type="submit">Continue</button></form>`;
   else html=header(site.signedIn!==null)+(t.pathname==='/search/'?searchForm:'<main>Account</main>');
   url=target;doc++;
   dom=new JSDOM(`<!doctype html><body>${html}</body>`,{url:target,runScripts:'outside-only'});
@@ -84,9 +87,13 @@ function browser(site:Site) {
    const watch=()=>{if(box.checked!==initial)site.rememberChanged=true;};
    d.querySelector('button[type="submit"]')!.addEventListener('click',()=>{watch();});}
   const submit=d.querySelector('button[type="submit"]');
+  d.querySelector('input[type="password"]')?.addEventListener('input',()=>{site.passwordTyped=(site.passwordTyped??0)+1;});
   if(t.pathname==='/u/login/identifier')submit!.addEventListener('click',()=>{
    if(d.querySelector<HTMLInputElement>('input[autocomplete="username"]')!.value!=='synthetic@example.invalid')return;
    site.identifierSubmits++;setTimeout(()=>load('https://auth0.alaskaair.com/u/login/password'),10);});
+  if(t.pathname==='/u/login/combined')submit!.addEventListener('click',()=>{
+   if(d.querySelector<HTMLInputElement>('input[autocomplete="username"]')!.value!=='synthetic@example.invalid'||d.querySelector<HTMLInputElement>('input[type="password"]')!.value!=='SYNTHETIC_PASSWORD')return;
+   site.passwordSubmits++;site.signedIn=person;setTimeout(()=>load('https://www.alaskaair.com/account/overview'),10);});
   if(t.pathname==='/u/login/password')submit!.addEventListener('click',()=>{
    if(d.querySelector<HTMLInputElement>('input[type="password"]')!.value!=='SYNTHETIC_PASSWORD')return;
    site.passwordSubmits++;site.signedIn=person;setTimeout(()=>load('https://www.alaskaair.com/account/overview'),10);});
@@ -257,7 +264,9 @@ test('Alaska search refuses a different account without touching the form',{time
 // ALASKA_STALE_WORKER to a checkout of the previous source runs every Alaska
 // request kind against that build.
 async function staleRun(entry:string,requests:unknown[]){
- const bundle=(await build({entryPoints:[entry],bundle:true,write:false,platform:'browser',format:'iife',target:'chrome120',logLevel:'silent'})).outputFiles[0]!.text;
+ const bundle=(await build({entryPoints:[entry],bundle:true,write:false,platform:'browser',format:'iife',target:'chrome120',logLevel:'silent',
+  // Older sources choose their browser at build time; their Chrome build sets this flag false.
+  define:{PA_FIREFOX:'false'}})).outputFiles[0]!.text;
  const sent:unknown[]=[],calls:string[]=[];let socket!:{onopen():void;onmessage(e:{data:string}):Promise<void>};
  const event={addListener(){},removeListener(){}};
  class Socket{static CONNECTING=0;static OPEN=1;readyState=1;onopen!:()=>void;onmessage!:(e:{data:string})=>Promise<void>;constructor(){socket=this as never;}send(text:string){sent.push(JSON.parse(text));}}
@@ -289,4 +298,35 @@ test('an extension that does not know a source opens no tab and sends no result'
   const before=await staleRun(path.resolve(stale,'packages/browser-extension/src/worker.ts'),staleRequests('alaska'));
   assert.deepEqual(before,{sent:[],calls:[]});
  }
+});
+
+// Alaska types a password only beside the identifier it submitted in this flow, or
+// in the same form as that identifier. Alaska's proof is the server personId, which
+// no sign-in page displays, so a displayed remembered account is never treated as
+// verified: whether it shows this profile's account, another one or none, no
+// password is typed and the flow's own outcome stands (no credential path, or the
+// human step when one is available).
+for(const shownAccount of [undefined,'other@example.invalid','synthetic@example.invalid'])
+ test(`a password-only first page is never answered automatically (shown: ${shownAccount??'none'})`,{timeout:20000},async()=>{
+  const site=newSite({firstLogin:'password',...(shownAccount?{shownAccount}:{})}),b=browser(site),request=recover();
+  const result=await performAccount(request,b.api,new AbortController().signal);
+  assert.ok(validAccountResultForRequest(result,recover()),JSON.stringify(result));
+  assert.ok('status' in result);assert.equal(result.status,'contract-unobserved');
+  assert.equal((result as {passwordSubmission?:unknown}).passwordSubmission,false);
+  assert.equal(site.passwordSubmits,0);assert.equal(site.identifierSubmits,0);assert.equal(site.passwordTyped??0,0,'no password was typed');
+  assert.equal(b.removed(),1);assert.equal(site.rememberEvents,0);
+  // With a human channel the person is asked instead; still no password is typed.
+  const human=newSite({firstLogin:'password',...(shownAccount?{shownAccount}:{})}),h=browser(human),controller=new AbortController();
+  let prompted=0;
+  const pending=performAccount(recover(),h.api,controller.signal,()=>{prompted++;setTimeout(()=>controller.abort(),20);});
+  const ended=await pending;
+  assert.equal(prompted,1);assert.ok('status' in ended);assert.equal(ended.status,'cancelled');
+  assert.equal((ended as {passwordSubmission?:unknown}).passwordSubmission,false);assert.equal(human.passwordSubmits,0);assert.equal(human.passwordTyped??0,0);
+ });
+
+test('a combined identifier-and-password form types both in one submission',{timeout:20000},async()=>{
+ const site=newSite({firstLogin:'combined'}),b=browser(site),request=recover();
+ const result=await performAccount(request,b.api,new AbortController().signal);
+ assert.ok('status' in result);assert.equal(result.status,'authenticated');
+ assert.equal(site.passwordSubmits,1);assert.equal(site.passwordTyped,1,'the counter sees typing');assert.equal(b.removed(),1);assert.equal(site.rememberEvents,0);
 });
