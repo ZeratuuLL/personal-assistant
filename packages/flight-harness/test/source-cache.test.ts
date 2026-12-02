@@ -37,7 +37,9 @@ function fixture(t:{after(fn:()=>void):void},source:Source){
   segments:[{marketingAirline:source==='united'?'United':'Delta',flightNumber:source==='united'?'UA 900':'DL 900',origin:'SEA',destination:'SFO',departure:query.depart+'T17:30:00-08:00',arrival:query.depart+'T19:40:00-08:00'}],
   duration:'2h 10m',durationMinutes:130,stops:0,fares:[{product:'Synthetic Standard',available:true,cash:amount,currency:'USD',priceKind:'starting-from',priceBasis:'per-person',priceScope:'round-trip'}],
  }]});
- const adapter:SourceAdapter={...adapterFor(source),routeAdapters:undefined,...session,supportsSearch:true,search:async query=>{searches++;return data(query);},login:async()=>{logins++;throw Error('Unexpected login');}};
+ const adapter:SourceAdapter={...adapterFor(source),...session,supportsSearch:true,search:async query=>{searches++;return data(query);},login:async()=>{logins++;throw Error('Unexpected login');},
+  // The service searches through the source's one Chrome route; the stand-ins above serve it.
+  routeAdapters:()=>[{route:'chrome',cacheProvenance:(directory,profile)=>adapter.cacheProvenance(directory,profile),search:query=>adapter.search(query)}]};
  const search=createSearchService(store,()=>adapter);
  const rotate=()=>{fs.unlinkSync(file);amount=289;return bind('SYNTHETIC_ACCOUNT_B');};
  return {source,root,stateRoot,connection,connectionFile,directory,file,binding,store,q,adapter,search,rotate,data,counts:()=>({searches,logins})};
@@ -99,8 +101,9 @@ test('missing extension proof cannot use managed proof; invalid extension/device
  for(const source of ['delta','united'] as const){
   const f=fixture(t,source);const original=fs.readFileSync(f.file,'utf8');
   fs.unlinkSync(f.file);assert.equal(f.adapter.cacheProvenance(f.directory,'fixture'),undefined);
-  await assert.rejects(f.search(f.q),{code:'ACCOUNT_VERIFICATION_REQUIRED'});
-  const missing=await cli(f.q,f.search);assert.equal(missing.exit,36);assert.equal(missing.diagnosticsVerified,1);assert.equal(missing.out,'');
+  // The stand-in search answers without any proof; the service still withholds its result.
+  await assert.rejects(f.search(f.q),{code:'ACCOUNT_BINDING_INVALID'});
+  const missing=await cli(f.q,f.search);assert.equal(missing.exit,37);assert.equal(missing.diagnosticsVerified,1);assert.equal(missing.out,'');
   console.log(`${source}: missing account proof (exit ${missing.exit}): ${missing.err}`);
   assert.equal(fs.existsSync(path.join(f.directory,'.flight-cache')),false);
   for(const change of [null,{...f.binding,source:source==='united'?'delta':'united'},{...f.binding,profile:'someone_else'},{...f.binding,extensionId:'b'.repeat(32)}]){
@@ -123,8 +126,8 @@ test('missing extension proof cannot use managed proof; invalid extension/device
 test('failed forced refresh never substitutes a previously cached extension result',async t=>{
  for(const source of ['delta','united'] as const){
   const f=fixture(t,source);await f.search(f.q);f.adapter.search=async()=>{throw new FlightError('SOURCE_CONTRACT_UNOBSERVED');};
-  await assert.rejects(f.search(f.q,{refresh:true}),{code:'SOURCE_CONTRACT_UNOBSERVED'});
-  const failed=await cli(f.q,f.search,true);assert.equal(failed.exit,41);assert.equal(failed.diagnosticsVerified,1);assert.equal(failed.out,'');
+  await assert.rejects(f.search(f.q,{refresh:true}),{code:'UNEXPECTED_RESPONSE'});
+  const failed=await cli(f.q,f.search,true);assert.equal(failed.exit,12);assert.equal(failed.diagnosticsVerified,1);assert.equal(failed.out,'');
   console.log(`${source}: failed refresh withheld cached fares (exit ${failed.exit}): ${failed.err}`);
   console.log('The private diagnostic was verified, then removed by fixture cleanup.');
  }

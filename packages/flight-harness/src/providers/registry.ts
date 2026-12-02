@@ -25,7 +25,7 @@ export interface SourceAdapter {
   checkAuthentication(profile:string):Promise<void>;
   login(profile:string, options?:LoginOptions):Promise<void>;
   search(query:FlightSearch,capture?:CaptureScope):Promise<SearchResult>;
-  routeAdapters?():readonly RoutedSearchAdapter[];
+  routeAdapters():readonly RoutedSearchAdapter[];
 }
 // These website captures expose marketing codes and optional operator names,
 // but no verified operating-carrier code. Never turn that absence into no flights.
