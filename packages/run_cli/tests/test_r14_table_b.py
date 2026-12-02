@@ -41,7 +41,10 @@ def rej_p_text(name):
 B6_COMMAND = ("./bin/notion call --source notion --profile pa_probe notion-fetch --workspace default "
               "--intent read --arguments-file -")
 B6_PAYLOAD = {"id": "x", "note": "a b; $(touch PA_MARK_B6) 'q' \"d\" 東京"}
-SLOW_REQUEST = {"command": "bin/weather search 'Cambridge' --country US"}
+LOGIN_TIMEOUT_SENTENCE = ("Human login is still needed. This attempt timed out after 10 minutes. "
+                          "Make sure the person is available to sign in before calling this tool again.")
+LOGIN_TIMEOUT_LINE = f"LOGIN_TIMEOUT: {LOGIN_TIMEOUT_SENTENCE}\n"
+SLOW_REQUEST ={"command": "bin/weather search 'Cambridge' --country US"}
 
 B12_TEXT = "\n".join([
     "I will look up the weather for Cambridge now.",
@@ -68,7 +71,7 @@ class TableBTest(ExecTestCase):
 
     def tearDown(self):
         self.release.touch()  # lets a waiting stand-in finish by itself
-        for start in self.starts("weather"):
+        for start in self.starts("weather") + self.starts("login-timeout"):
             # Only this test's own stand-in, by its exact process group, while it still leads its session.
             try:
                 if os.getsid(start["pid"]) == start["sid"] == start["pid"]:
@@ -241,3 +244,63 @@ class TableBTest(ExecTestCase):
         self.assertEqual(len(store.list_jobs()), 1)
         self.assert_no_marker("PA_MARK_B12A")
         self.assert_no_marker("PA_MARK_B12B")
+
+    def test_b15_run_cli_does_not_start_a_timed_out_command_again(self):
+        # The run_cli part of B15. The tool's own behaviour after its timeout is covered per tool.
+        stand_in = R14_DIR / "login-timeout"
+        shutil.copy2(stand_in, self.root / "bin" / "slack")
+        (self.scratch / "path").mkdir()
+        shutil.copy2(stand_in, self.scratch / "path" / "npm")
+        os.environ["PATH"] = f"{self.scratch / 'path'}{os.pathsep}{os.environ['PATH']}"
+        flight = ("npm run flight -- search --source alaska --profile pa_probe "
+                  "--origin SEA --destination SFO --depart 2027-03-10")
+        flight_argv = ["run", "--silent", "flight", "--", "search", "--source", "alaska", "--profile", "pa_probe",
+                       "--origin", "SEA", "--destination", "SFO", "--depart", "2027-03-10"]
+        cases = [("flights", flight, flight_argv, 57), ("python tools", "./bin/slack status", ["status"], 1)]
+        backend = self.make_backend(wait_limit=0.5)
+        expected_starts = []
+
+        def assert_started_once_each():
+            self.assertEqual([start["argv"] for start in self.starts("login-timeout")], expected_starts)
+
+        for label, command, argv, exit_code in cases:
+            os.environ["PA_R14_LOGIN_EXIT"] = str(exit_code)
+            expected = {"status": "completed", "exit_code": exit_code, "output": "", "stderr": LOGIN_TIMEOUT_LINE}
+
+            with self.subTest(label, path="answered within the wait limit"):
+                os.environ.pop("PA_R14_LOGIN_WAIT", None)
+                known = set(store.list_jobs())
+                result = backend.handle({"command": command})
+                expected_starts.append(argv)
+                self.assertEqual(result, expected)
+                self.assertEqual(result["stderr"].count(LOGIN_TIMEOUT_SENTENCE), 1)
+                assert_started_once_each()
+                (job,) = set(store.list_jobs()) - known
+                for _ in range(3):
+                    self.assertEqual(backend.handle({"job": job}), {**expected, "job": job})
+                assert_started_once_each()
+
+            with self.subTest(label, path="followed to completion as a job"):
+                release = self.scratch / f"login-release-{exit_code}"
+                os.environ["PA_R14_LOGIN_WAIT"] = str(release)
+                try:
+                    first = backend.handle({"command": command})  # returned only after the wait limit
+                    expected_starts.append(argv)
+                    self.assertEqual(first["status"], "running")
+                    job = first["job"]
+                    assert_started_once_each()
+                    self.assertEqual(backend.handle({"job": job})["status"], "running")
+                    assert_started_once_each()
+                finally:
+                    release.touch()
+                self.assertTrue(self.wait_until(lambda: store.read_exit(job) is not None))
+                self.assertTrue(self.wait_until(lambda: store.supervisor_gone(job)))
+                for _ in range(3):
+                    self.assertEqual(backend.handle({"job": job}), {**expected, "job": job})
+                assert_started_once_each()
+
+        self.assertEqual(len(expected_starts), 4)
+        assert_started_once_each()
+        self.assertEqual(len(store.list_jobs()), 4)
+        self.assertEqual(self.starts("r14-npm"), [])
+        self.assertEqual(self.npm_calls(), [])
