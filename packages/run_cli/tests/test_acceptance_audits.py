@@ -621,5 +621,112 @@ class T17NamedFileTests(unittest.TestCase):
                    "Alternative A", "--allowedTools Bash")
 
 
+A2_BASE = '''"""Claude Code runtime.
+
+Launch::
+
+    -p --model M --permission-mode auto --permission-prompts none
+       --disallowedTools 'mcp__*' --output-format stream-json --verbose
+"""
+
+
+class ClaudeCodeLocal:
+    def argv(self, model, effort, native):
+        return ["-p", "--model", model, "--permission-mode", "auto", "--permission-prompts", "none",
+                "--disallowedTools", "mcp__*", "--output-format", "stream-json", "--verbose"]
+'''
+
+A2_PINNED = A2_BASE + '''
+
+class ClaudeCodeCatalog:
+    """The models Claude Code offers this login.
+
+    Started with no tools, in plan mode::
+
+        -p --input-format stream-json --output-format stream-json --verbose
+           --permission-mode plan --tools '' --no-session-persistence
+    """
+
+    def argv(self):
+        return ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+                "--permission-mode", "plan", "--tools", "", "--no-session-persistence"]
+'''
+
+A2_CODE = '"--permission-mode", "plan", "--tools", "", "--no-session-persistence"]'
+A2_DOC = "--permission-mode plan --tools '' --no-session-persistence"
+
+
+class T17A2Tests(unittest.TestCase):
+    def run_a2(self, head, pinned=A2_PINNED, blob=tree_rules.A2_BLOB):
+        owners = lambda text: tree_rules.launch_owners(tree_rules.A2_PATH, text)
+        base = owners(A2_BASE)
+        left, failures, notes = tree_rules.apply_a2(base, owners(head), base, owners(pinned), blob)
+        found, noted = tree_rules.compare_owners(tree_rules.A2_PATH, base, left)
+        return failures + found, notes + noted
+
+    def accepted(self, head):
+        failures, notes = self.run_a2(head)
+        self.assertEqual([], failures)
+        self.assertEqual(2, len([n for n in notes if "A2 accepted" in n]), notes)
+
+    def rejected(self, head, *expected):
+        failures, _ = self.run_a2(head)
+        self.assertTrue(failures, "expected a failure")
+        for item in expected:
+            self.assertIn(item, "\n".join(failures))
+
+    def test_pinned_launch_is_accepted(self):
+        self.accepted(A2_PINNED)
+
+    def test_comment_or_non_permission_argument_beside_it_does_not_fail(self):
+        self.accepted(A2_PINNED.replace(A2_CODE, A2_CODE + "  # model list only"))
+        self.accepted(A2_PINNED.replace('"--verbose",\n                "--permission-mode", "plan"',
+                                        '"--debug",\n                "--permission-mode", "plan"'))
+        self.accepted(A2_PINNED.replace(A2_DOC, "--permission-mode plan --tools ''"))
+
+    def test_changed_value_in_either_accepted_launch_fails(self):
+        self.rejected(A2_PINNED.replace(A2_CODE, '"--permission-mode", "auto", "--tools", "", "--no-session-persistence"]'),
+                      "added code of ClaudeCodeCatalog.argv", "--permission-mode auto")
+        self.rejected(A2_PINNED.replace(A2_DOC, "--permission-mode plan --tools Read --no-session-persistence"),
+                      "added docstring of ClaudeCodeCatalog", "--tools Read")
+
+    def test_further_permission_flag_or_launch_fails(self):
+        self.rejected(A2_PINNED.replace(A2_CODE, '"--permission-mode", "plan", "--tools", "", "--add-dir", "/x"]'),
+                      "added code of ClaudeCodeCatalog.argv", "--add-dir /x")
+        self.rejected(A2_PINNED.replace("    def argv(self):\n",
+                                        '    def argv(self):\n        extra = ["--permission-mode", "plan", "--tools", ""]\n'),
+                      "added code of ClaudeCodeCatalog.argv")
+        self.rejected(A2_PINNED + '\n\ndef probe():\n    return ["--permission-mode", "plan", "--tools", ""]\n',
+                      "added code of probe")
+
+    def test_exchange_with_the_chat_turn_group_fails(self):
+        chat = '"--permission-mode", "auto", "--permission-prompts", "none",\n                "--disallowedTools", "mcp__*",'
+        probe = '"--permission-mode", "plan", "--tools", "",'
+        swapped = A2_PINNED.replace(chat, "CHAT").replace(probe, "PROBE") \
+            .replace("CHAT", probe).replace("PROBE", chat)
+        self.rejected(swapped, "code of ClaudeCodeLocal.argv", "added code of ClaudeCodeCatalog.argv")
+
+    def test_launch_under_another_owner_name_fails(self):
+        self.rejected(A2_PINNED.replace("class ClaudeCodeCatalog:", "class ClaudeCodeModels:"),
+                      "added code of ClaudeCodeModels.argv", "added docstring of ClaudeCodeModels")
+        failures, notes = self.run_a2(A2_PINNED.replace("class ClaudeCodeCatalog:", "class ClaudeCodeModels:"))
+        self.assertFalse(any("renamed" in n for n in notes))
+
+    def test_base_groups_are_still_compared(self):
+        self.rejected(A2_PINNED.replace('"--permission-prompts", "none"', '"--permission-prompts", "ask"'),
+                      "code of ClaudeCodeLocal.argv", "--permission-prompts ask")
+
+    def test_pinned_commit_must_add_exactly_the_accepted_owners(self):
+        failures, _ = self.run_a2(A2_PINNED, blob="0" * 40)
+        self.assertIn("not " + tree_rules.A2_BLOB, "\n".join(failures))
+        failures, _ = self.run_a2(A2_PINNED, pinned=A2_PINNED.replace(A2_CODE, '"--permission-mode", "plan"]'))
+        self.assertIn("does not add exactly the accepted owners", "\n".join(failures))
+
+    def test_pinned_constants_match_the_repository(self):
+        base, pinned, blob = tree_rules.a2_pinned(REPO_ROOT)
+        self.assertEqual(tree_rules.A2_BLOB, blob)
+        self.assertEqual(tree_rules.A2_OWNERS, {k: v for k, v in pinned.items() if base.get(k) != v})
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -41,6 +41,12 @@ T17, over ``git diff ceeafae..HEAD`` (its input and expectations as in baseline 
     identical list of groups; (2) owners found on one side only are paired within a kind
     when their lists are identical, printed as a ``NOTE`` rename and not a failure; (3) an
     owner still unpaired fails as added or removed. Failures name the owner, flags and values.
+  - Approved addition A2 (``apply_a2``): in ``claude_code_local.py`` the only accepted
+    difference from base is the two owners main commit ``6db1266`` added, the code of
+    ``ClaudeCodeCatalog.argv`` and the docstring of ``ClaudeCodeCatalog``, each with exactly
+    one launch holding ``--permission-mode plan --tools ''``. They are accepted by exact name
+    only and never through rename pairing; every base group is still compared as above, and
+    the pinned commit's file must be the pinned blob and add exactly those two owners.
   - Limitations: an argument assembled outside a list or tuple, or documented outside code
     formatting, is not seen; two owners that are both renamed and also exchange their groups
     appear as two renames (the ``NOTE`` lines name old and new owners). For both reasons the
@@ -89,6 +95,13 @@ CONFIG_FLAGS = {"-c", "--config"}
 SHELL_OPERATORS = {"|", "||", "&", "&&", ";", ";;", "<", ">", ">>", "<<", "(", ")", "|&", "&>", ">&", "<&"}
 INLINE_RST = re.compile(r"``(.+?)``")
 INLINE_MD = re.compile(r"(`+)(.+?)\1")
+# Approved addition A2 (t17-assessment-r4 section 5, approved 2026-12-02): the model-list probe
+# launch added by main commit 6db1266 to claude_code_local.py is accepted as it stands there.
+A2_PATH = "packages/agent/runtimes/claude_code_local.py"
+A2_COMMIT = "6db1266a5376e8c98dce32362cbbb25210b4fd8c"
+A2_BLOB = "dd4703fa2b123c92084a5bfd2c298102add13348"
+A2_GROUP = (("--permission-mode", ("plan",)), ("--tools", ("",)))
+A2_OWNERS = {("code", "ClaudeCodeCatalog.argv"): [A2_GROUP], ("docstring", "ClaudeCodeCatalog"): [A2_GROUP]}
 README = "packages/run_cli/README.md"
 SKILL_COUNT = 10
 
@@ -359,11 +372,53 @@ def t17(repo_root: Path, base: str = BASE) -> tuple[list[str], list[str]]:
         if path.endswith(".md") and USER_SETTINGS.search(line):
             failures.append(f"{path}: possible step changing user-level permission settings: {line.strip()[:160]!r}")
     for path in IDENTICAL:
-        found, noted = compare_owners(path, launch_owners(path, _show(repo_root, base, path)),
-                                      launch_owners(path, _show(repo_root, "HEAD", path)))
+        base_owners = launch_owners(path, _show(repo_root, base, path))
+        head_owners = launch_owners(path, _show(repo_root, "HEAD", path))
+        if path == A2_PATH:
+            head_owners, found, noted = apply_a2(base_owners, head_owners, *a2_pinned(repo_root, base))
+            failures += found
+            notes += noted
+        found, noted = compare_owners(path, base_owners, head_owners)
         failures += found
         notes += noted
     return failures, notes
+
+
+def a2_pinned(repo_root: Path, base: str = BASE) -> tuple[dict, dict, str]:
+    """``(base owners, pinned owners, pinned blob id)`` of ``A2_PATH`` at base and the pinned commit."""
+    blob = subprocess.run(["git", "rev-parse", f"{A2_COMMIT}:{A2_PATH}"], cwd=repo_root, capture_output=True,
+                          text=True).stdout.strip()
+    return (launch_owners(A2_PATH, _show(repo_root, base, A2_PATH)),
+            launch_owners(A2_PATH, _show(repo_root, A2_COMMIT, A2_PATH)), blob)
+
+
+def apply_a2(base: dict, head: dict, pinned_base: dict, pinned: dict, pinned_blob: str) -> tuple[dict, list, list]:
+    """Approved addition A2: ``(head owners left to compare, failures, notes)``.
+
+    The only accepted difference from base in ``claude_code_local.py`` is the two owners
+    ``A2_OWNERS`` (code of ``ClaudeCodeCatalog.argv``, docstring of ``ClaudeCodeCatalog``), each
+    holding exactly one launch with ``--permission-mode plan --tools ''``. An owner is accepted
+    only under its exact name and kind, only when absent at base, and only with exactly that
+    group; it is then left out of the section 4 comparison. Anything else (a changed value, a
+    further flag or launch, an exchange with another owner, the same launch under another name)
+    stays in the comparison and fails there; rename pairing never applies to an accepted owner.
+    The pinned commit's file must be blob ``A2_BLOB`` and must add exactly ``A2_OWNERS`` over base.
+    """
+    failures, notes = [], []
+    if pinned_blob != A2_BLOB:
+        failures.append(f"{A2_PATH}: A2 pinned commit {A2_COMMIT[:12]} holds blob {pinned_blob or None!r}, "
+                        f"not {A2_BLOB}")
+    pinned_added = {key: groups for key, groups in pinned.items() if pinned_base.get(key) != groups}
+    if pinned_added != A2_OWNERS or any(key not in pinned for key in pinned_base):
+        failures.append(f"{A2_PATH}: A2 pinned commit {A2_COMMIT[:12]} does not add exactly the accepted owners "
+                        f"over base: {sorted(pinned_added)}")
+    left = dict(head)
+    for key, groups in A2_OWNERS.items():
+        if key not in base and head.get(key) == groups:
+            del left[key]
+            notes.append(f"{A2_PATH}: A2 accepted {key[0]} of {key[1]}: {_format(groups)!r} "
+                         f"(pinned commit {A2_COMMIT[:12]})")
+    return left, failures, notes
 
 
 def skill_locations(repo_root: Path) -> list[tuple[str, str]]:
