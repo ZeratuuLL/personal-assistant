@@ -60,7 +60,7 @@ export function routedSession(source:AccountSource,store:Pick<ProfileStore,'requ
       };
       const initial=await check();
       if(initial.status!=='authenticated'){
-       const failure=accountRouteFailure(initial);
+       const failure=accountRouteFailure(initial,false,source);
        // A known signed-out/wrong account can enter deliberate manual login.
        // A trusted proof conflict or unknown page failure cannot authorize it.
        if(!manual||failure.failure.eligibility!=='credentials')throw failure;
@@ -70,9 +70,9 @@ export function routedSession(source:AccountSource,store:Pick<ProfileStore,'requ
        progress.manualDispatched=true;let prompted=false;
        const result=await host.run({action:'manual',source:source as WireSource,profile,expected:proofs.expected},signal,undefined,()=>{prompted=true;step('manual-browser-ready');onReady();});
        if(!validAccountCheck(result))throw new FlightError('UNEXPECTED_RESPONSE');
-       if(result.status!=='authenticated')throw accountRouteFailure(result,prompted);
+       if(result.status!=='authenticated')throw accountRouteFailure(result,prompted,source);
        const final=await check();
-       if(final.status!=='authenticated')throw accountRouteFailure(final);
+       if(final.status!=='authenticated')throw accountRouteFailure(final,false,source);
       }
       if(signal.aborted)throw new FlightError('LOGIN_CANCELLED');
       if(!before||provenance(directory,profile,route)!==before)throw new FlightError('ACCOUNT_BINDING_INVALID');

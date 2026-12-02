@@ -42,7 +42,7 @@ export async function searchAlaska(query:FlightSearch,store:ProfileStore=profile
    commandStarted=true;diagnosticStep('search-submit');
    const result=await host.run({action:'alaska-search',source:'alaska',profile:query.profile,expected:proofs.expected,...(proofs.secondaryExpected?{secondaryExpected:proofs.secondaryExpected}:{}),query:criteria},controller.signal,150000);
    if(!validAlaskaSearchResult(result))throw new FlightError('UNEXPECTED_RESPONSE');
-   if(result.status==='account-required')throw accountRouteFailure(result.account);
+   if(result.status==='account-required')throw accountRouteFailure(result.account,false,'alaska');
    if(result.status==='search-error'){
     const [code,reason]=failures[result.reason];
     throw new RouteSearchError(code,{kind:'failure',phase:'search',reason,eligibility:reason==='cancelled'?'terminal':'next-route',cleanup:'confirmed'});
