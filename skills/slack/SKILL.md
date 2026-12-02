@@ -12,16 +12,19 @@ command, it is that command's input: in a shell, pass it on standard input
 with a here-document. `bin/run_cli --list` shows the supported commands and
 parameters. [The guide](../../packages/run_cli/README.md#assistant-use)
 explains results, long-running jobs and diagnostics.
+Read returned results directly; keep private output out of temporary files and
+checkouts.
 
 Use the repository's shared Slack client for search, reading, messages, replies,
 and canvas creation/editing. Honor the user's requested workspace and destination.
 
 ## Connection and tools
 
-Start a Slack task with the `bin/run_cli ./bin/slack ensure` command. It checks
+For an ordinary Slack task, start with `bin/run_cli ./bin/slack ensure`. It checks
 live MCP access, reuses or refreshes saved authorization, and opens browser consent
 when needed. If setup is missing, follow [setup](references/setup.md) and guide
 only the missing steps, then resume the original task. Do not ask for tokens in chat.
+For a check that must not start consent, follow the live-check guidance below.
 
 Use `bin/run_cli ./bin/slack tools` to discover tool names and argument schemas. Select the
 exact returned tool. Run the command below with its JSON arguments on standard
@@ -36,10 +39,15 @@ bin/run_cli ./bin/slack call TOOL --arguments-file -
 {"FIELD":"VALUE"}
 ```
 
-`bin/run_cli ./bin/slack status` reports the device directory. Resolve commands relative to
-this skill's repository even when the shell starts elsewhere. Existing local
-MCP bridge setup remains documented in [setup](references/setup.md); ordinary
-assistant operations use `run_cli`.
+`bin/run_cli ./bin/slack status` reports local setup, without contacting Slack;
+it does not verify live access. For a live connection assessment, use
+`bin/run_cli ./bin/slack tools` and report its actual result. When login is not
+allowed, do not use `ensure` or `login` as a fallback; report any access failure
+without starting consent.
+
+Resolve commands relative to this skill's repository even when the shell starts
+elsewhere. Existing local MCP bridge setup remains documented in
+[setup](references/setup.md); ordinary assistant operations use `run_cli`.
 
 Private settings and tokens default to the OS user's device storage, shared by all
 checkouts. Existing checkout-local authorization is migrated automatically, with

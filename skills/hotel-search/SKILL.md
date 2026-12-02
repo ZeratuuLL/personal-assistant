@@ -12,6 +12,8 @@ command, it is that command's input: in a shell, pass it on standard input
 with a here-document. `bin/run_cli --list` shows the supported commands and
 parameters. [The guide](../../packages/run_cli/README.md#assistant-use)
 explains results, long-running jobs and diagnostics.
+Read returned results directly; keep private output out of temporary files and
+checkouts.
 
 Audience: an agent driving the hotel tools for the user. Use `bin/run_cli npm run hotel -- …`
 commands to find hotels for a place and stay, look into the ones the user
