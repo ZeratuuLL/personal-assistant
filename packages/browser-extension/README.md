@@ -190,13 +190,19 @@ failure categories. It never fills credentials and is not an authentication chec
 Password-form-action evidence means a validated click, not network transmission.
 A new account binding still needs that action followed by positive server identity.
 
-The public account interface is `npm run flight -- auth check/login --source
-SOURCE --profile NAME`. The tool verifies the selected account, performs at most
-one Keychain password login if needed, and checks again. The check returns only a
-verification result; account identifiers stay in the extension/signed worker and
+The public account interface is two separate commands.
+`bin/run_cli npm run flight -- auth check --source SOURCE --profile NAME` is
+read-only: it reads the selected account in a background tab and reports the
+result. It never signs in, reads Keychain, submits a password or shows a prompt.
+`bin/run_cli npm run flight -- auth login --source SOURCE --profile NAME` verifies
+the selected account, performs at most one Keychain password login if needed, and
+checks again. Account checks return only a verification result; account
+identifiers stay in the extension/signed worker and
 only salted bindings reach disk. Unrecognized account pages remain terminal. Delta’s recognized homepage login entry permits one recovery attempt without claiming sign-out. Recognized verification, login errors and stalled forms can continue on that same
-page. A previously bound alias also has a credential-free manual path when Keychain
-is locked or verification prevents automatic login. Only source/profile and its
+page. An explicitly requested manual login uses `--interactive` with existing
+account proof; see the [flight workflow](../../skills/flight-search/SKILL.md#profiles-and-session-checks).
+It does not read Keychain. A locked Keychain otherwise ends automatic recovery.
+Only source/profile and its
 private proof enter that request; no credential or caller-supplied URL is accepted.
 One readiness message follows tab activation and focus; the tool permits
 error/account correction and verifies the selected account within the 10-minute

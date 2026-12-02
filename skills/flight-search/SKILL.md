@@ -76,9 +76,9 @@ in the background and returned HTTP 200 / IDENTIFIER_REQUIRED; authentication
 remains unverified. Do not repeat the probe without a new diagnostic reason.
 
 One extension serves multiple source/profile aliases. Its public resource checks
-remain unauthenticated probes. Actual account operations use the ordinary
-`flight auth check/login --source SOURCE --profile NAME` commands, with private
-Keychain recovery and immutable account bindings inside the tool. Extension and
+remain unauthenticated probes. Actual account operations use `auth check`
+(read-only) and `auth login` (which can recover with Keychain), each with
+`--source SOURCE --profile NAME`. Account bindings are immutable inside the tool. Extension and
 signed-worker updates must match. Chrome Reload activates changed extension code.
 Account acceptance is source-specific as listed above. A connection error is not
 sign-out.
@@ -211,7 +211,11 @@ live outside all checkouts, under ~/Library/Application Support/Personal Assista
 browser-profiles/SOURCE/PROFILE. The same alias is reused across updated worktrees.
 Historical auth outcomes are recorded in .auth-observations.jsonl under that root;
 they never replace operation-time checks. Cached searches do not check login.
-`auth check` is a live diagnostic for that invocation only.
+`auth check` is a read-only live check for that invocation: it never signs in,
+reads Keychain, submits a password or shows a prompt. Use it when the user asks
+whether a saved airline connection is working, including when they ask not to
+start a sign-in; a signed-out result is reported as needing sign-in. Use
+`auth login` only when the user wants the connection restored.
 An existing profile for one source does not authorize its use with another.
 Live search automatically uses the selected profile and owns its authentication
 recovery. Run the search through `bin/run_cli`: do not precede it with auth check/login, inspect
@@ -405,8 +409,9 @@ For authentication failures, use the observed steps, not just the error code:
   `bin/run_cli npm run setup:credentials`.
 - `http-forbidden` or generic `AUTH_INTERACTION_REQUIRED` does not prove login
   expired. Search does not submit credentials based on these ambiguous responses.
-  Report the unresolved access failure. Use standalone auth checks only when
-  specifically investigating a failure, not as part of ordinary search execution.
+  Report the unresolved access failure. Do not run an auth check before an
+  ordinary search. Use one when investigating a failure or when the user asks
+  for connection status.
 
 Do not loop retries, recreate/delete profiles, or bypass challenges. Do not infer
 a permanently broken profile from one failure. Logs are private temporary files and may be removed by
