@@ -24,7 +24,7 @@ checks, local cache partitions and recovery are handled inside the same tool.
 Do not manually switch browsers to recover a search. The shared extension uses
 inactive owned tabs, which may appear in the tab strip. A visible
 human login is allowed as the final fallback after session reuse and automatic
-credential recovery cannot finish. For recognized Delta/United verification, login errors or stalled login forms,
+credential recovery cannot finish. For recognized airline verification, login errors or stalled login forms,
 the tool shows its existing page and resumes after the human finishes.
 Do not claim that a previously closed challenge tab can be resumed. For Alaska, Delta and United,
 `auth setup --source SOURCE --profile NAME` combines secure Keychain enrollment
@@ -177,19 +177,18 @@ after selecting an outbound.
 
 ## Profiles and session checks
 
-An Alaska alias stays bound to its first credential-verified airline account. Use
-a different alias for another account. Missing binding directs to `auth setup`;
+An alias stays bound to its verified airline account. Use a different alias for
+another account. Missing binding directs to `auth setup`;
 unrelated manual browser sign-in alone cannot establish credential ownership. A
 human login explicitly opened and verified by the tool has its own binding path. Routine search
 handles the binding/recovery internally and never asks a runtime subagent to log in.
 
 
-Profiles preserve service-issued browser sessions; they do not guarantee permanent
-login. The recovery order is saved session, login-page renewal, then Keychain
-automatic sign-in on confirmed sign-out, then human help for missing enrollment
-or provider/OS verification. Delta/United instead verify the extension account,
-then use one Keychain attempt for a signed-out, unbound or wrong-account session.
-They intentionally sign out a different shared-browser account before selecting
+Profiles preserve account bindings; they do not guarantee permanent login. All
+three airlines verify the account in ordinary Chrome, then use one Keychain
+attempt for a signed-out, unbound or wrong-account session, followed by the
+tool-owned human fallback when supported. Delta and United intentionally sign
+out a different shared-browser account before selecting
 this alias. A Delta check can return SESSION_UNCONFIRMED when its known homepage login dialog is
 available. One auth login request handles the saved-credential attempt and fresh
 check internally; it does not assert that the earlier session was signed out.
@@ -217,10 +216,10 @@ An existing profile for one source does not authorize its use with another.
 Live search automatically uses the selected profile and owns its authentication
 recovery. Run the search through `bin/run_cli`: do not precede it with auth check/login, inspect
 pages, or coordinate a retry after login. On positive sign-out, the program tries
-renewal and configured Keychain recovery once, then resumes the original search.
+configured Keychain recovery once, then resumes the original search.
 It permits one transient network retry across the live search operation. Ordinary
 search does not open credential enrollment. Visible human login is permitted only
-as the final fallback. Delta/United recognized login failures can continue on the same page; a bound
+as the final fallback. Recognized airline login failures can continue on the same page; a bound
 alias can also use a fresh manual page when Keychain is locked. Cached searches
 retain their existing freshness rules and do not establish current authentication.
 
@@ -237,14 +236,14 @@ Run login from the repository through the agent's execution tool. No TTY is requ
 bin/run_cli npm run flight -- auth login --source alaska --profile NAME
 ```
 
-The command checks the saved session and renewal first, then uses Keychain only
+The command checks the selected Chrome account first, then uses Keychain only
 after confirmed sign-out, a missing/wrong account binding, or Delta’s recognized
-unconfirmed-session login entry. Alaska can open native
-enrollment if missing; Delta/United routine login never opens enrollment.
+unconfirmed-session login entry. Use `auth setup` when secure initial enrollment
+is needed; reuse existing credentials.
 Keep the job ID and printed diagnostic path. Follow the existing job to completion.
 A log marked running is its last checkpoint; use job status for current liveness.
 
-Delta/United final human fallback keeps the original request pending. Relay its
+The final human fallback keeps the original request pending. Relay its
 actual readiness message and follow that job while the human finishes login or
 verification; close the tab to cancel. The tool verifies the
 selected profile before resuming, allowing the human to correct a wrong account.
@@ -259,13 +258,13 @@ an already-bound alias; a closed challenge cannot be resumed. Missing enrollment
 invalid bindings, permission/connection failures and unknown pages remain actionable
 errors. Manual website login saves its browser session, not the typed password.
 For an explicitly requested manual login, use
-`auth login --source SOURCE --profile NAME --interactive`. Delta/United require an
-existing account binding; use secure enrollment/credential login for initial setup.
+`auth login --source SOURCE --profile NAME --interactive`. Delta and United require
+a Chrome account binding. Alaska accepts its Chrome binding or retained
+managed-browser proof. Use secure enrollment/credential login for initial setup.
 The human fallback is covered by development fixtures. United’s explicit manual
 login completed live and the tool verified the account again after reopening;
-this does not prove automatic password acceptance. For Alaska, interactive mode skips Keychain submission,
-opens the manual flow, polls for completion and checks the
-session again after reopening. Relay its actual readiness message while it is
+this does not prove automatic password acceptance. Interactive mode skips Keychain
+submission and verifies the selected account after human completion. Relay its actual readiness message while it is
 still running; closing the login tab cancels. No Enter/done protocol is needed.
 
 Use only validated current-run evidence. For extension logins,

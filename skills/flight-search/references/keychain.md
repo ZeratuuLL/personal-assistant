@@ -51,7 +51,7 @@ one attempt from its recognized homepage login entry when the existing session
 cannot be verified. Generic unknown pages and network failures are not sign-out.
 Only the verified provider identity can establish or match the selected alias.
 
-Delta/United recognized verification, login errors and stalled login forms may
+Recognized airline verification, login errors and stalled login forms may
 show the same owned page for human completion, then verify the account and resume.
 Closing the tab cancels; the human step allows 10 minutes from its first prompt.
 For `LOGIN_TIMEOUT`, follow the [flight skill](../SKILL.md#profiles-and-session-checks).
@@ -59,9 +59,10 @@ Relay the actual readiness
 message and follow the existing job. Do not start another login or ask for a code
 in chat. Before-password fallback requires a previously verified account binding.
 `auth login --source SOURCE --profile NAME --interactive` uses manual login;
-Delta/United require an existing binding. A missing binding needs secure initial setup.
+Delta and United require a Chrome account binding. Alaska accepts its Chrome
+binding or retained managed-browser proof. A missing binding needs secure initial setup.
 
-- `KEYCHAIN_LOCKED`: an already-bound Delta/United profile can use a fresh manual
+- `KEYCHAIN_LOCKED`: an already-bound airline profile can use a fresh manual
   page inside the same request. This preserves a browser session; it does not store
   the password typed into the website. Secure enrollment remains separate.
 - `KEYCHAIN_ACCESS_DENIED`: resolve the reported access problem, never weaken
