@@ -160,7 +160,15 @@ hourly temperatures across it, each with its local time and unit. Give amounts
 and chances per interval, totals with the spans they cover, the air-quality
 category, and the alert status in the words above. Name the kind of data (forecast,
 model data for elapsed hours, reanalysis, observation) and the date and zone it
-applies to. Include each used section's `attribution` text; the providers' terms
+applies to.
+
+Describe the place the data is for only with that section's `source.spatial`:
+its `basis` (`model_grid_cell`, `station` or `requested_point`), coordinates and
+elevation, as given. The result states no grid size, resolution or accuracy, so
+give none, and do not work one out from the gap between the requested and the
+returned coordinates.
+
+Include each used section's `attribution` text; the providers' terms
 require it. One run is a sample of what the providers answered at `retrieved_at`,
 not a reliability claim. When a section is `unavailable`, report that it could not
 be retrieved and why (`reason`) and still give the sections that did come back; do

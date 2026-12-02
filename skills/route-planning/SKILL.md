@@ -59,6 +59,14 @@ state the buffer in that result. To recommend an earlier departure, run the
 command again with a buffer (`--buffer-minutes N`, or `buffer_minutes` in a
 JSON request) and report that result together with its buffer.
 
+Keep every time and duration at the precision the result gives, each time you
+state it, including in a closing recommendation: `08:14:38` does not become
+`8:14`. `Walking N min` is the walking in the whole route. Do not attach it to
+one part, such as the walk to the first stop. Walking by part
+(`access_walk_seconds`, `transfer_walk_seconds`, `egress_walk_seconds`) is only
+in the `--json` result. Say that something is left out of the plan only where
+the result says so.
+
 For `setup_required`, guide the user to the tool guide and the hidden interactive
 `bin/route-plan auth enroll` prompt. Never request the key in chat, a command
 argument, an environment variable or a file. After setup, repeat the same ordinary
