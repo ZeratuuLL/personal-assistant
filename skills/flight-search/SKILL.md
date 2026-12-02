@@ -39,7 +39,7 @@ or its own freshly opened, completed human-login fallback.
 
 - `alaska` — Alaska Airlines. Experimental searches through the shared Chrome
   extension; live validation of this path remains pending. Search owns Keychain
-  recovery after confirmed sign-out or a missing/wrong account binding, with one
+  recovery after confirmed sign-out or a missing account binding, with one
   recovery attempt and one transient search retry. Initial flight-result
   candidates and return choices for an explicitly selected outbound.
   Points and other passenger combinations need further live testing.
@@ -186,10 +186,11 @@ handles the binding/recovery internally and never asks a runtime subagent to log
 
 Profiles preserve account bindings; they do not guarantee permanent login. All
 three airlines verify the account in ordinary Chrome, then use one Keychain
-attempt for a signed-out, unbound or wrong-account session, followed by the
-tool-owned human fallback when supported. Delta and United intentionally sign
-out a different shared-browser account before selecting
-this alias. A Delta check can return SESSION_UNCONFIRMED when its known homepage login dialog is
+attempt for a signed-out or unbound session, followed by the tool-owned human
+fallback when supported. Delta and United can also recover a wrong-account
+session by signing out the different shared-browser account before selecting
+this alias. Alaska refuses an account mismatch without returning account data
+or changing the binding. A Delta check can return SESSION_UNCONFIRMED when its known homepage login dialog is
 available. One auth login request handles the saved-credential attempt and fresh
 check internally; it does not assert that the earlier session was signed out.
 Other unknown account responses remain terminal, not a password retry trigger.
@@ -236,9 +237,8 @@ Run login from the repository through the agent's execution tool. No TTY is requ
 bin/run_cli npm run flight -- auth login --source alaska --profile NAME
 ```
 
-The command checks the selected Chrome account first, then uses Keychain only
-after confirmed sign-out, a missing/wrong account binding, or Delta’s recognized
-unconfirmed-session login entry. Use `auth setup` when secure initial enrollment
+The command checks the selected Chrome account first and owns recovery under the
+source-specific rules above. Use `auth setup` when secure initial enrollment
 is needed; reuse existing credentials.
 Keep the job ID and printed diagnostic path. Follow the existing job to completion.
 A log marked running is its last checkpoint; use job status for current liveness.
