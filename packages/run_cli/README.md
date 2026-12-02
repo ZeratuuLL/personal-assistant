@@ -14,9 +14,10 @@ under [`skills/`](../../skills/). Claude Code and Codex discover those same file
 through `.claude/skills` and `.agents/skills`. A self-managed loop loads these
 canonical files as its model instructions.
 
-Each skill shows command inputs. Send one as the `command` string to a tool named
-`run_cli`. A JSON document shown after the command is its optional `payload`.
-For coding hosts, prefix the command with `bin/run_cli` from the repository root:
+Each skill writes its commands as complete `bin/run_cli` lines. A coding host
+runs the line in its shell from the repository root. A host with a tool named
+`run_cli` sends the same line as the `command` string. A JSON document shown
+after a command is its input: standard input in a shell, `payload` for the tool.
 
 ```bash
 bin/run_cli bin/weather search 'Cambridge' --country US
@@ -27,7 +28,7 @@ bin/run_cli bin/weather get --latitude 42.3751 --longitude -71.1056 \
 On coding hosts, use `bin/run_cli --describe` for the tool contract and
 `bin/run_cli --list` for supported commands and parameters. Correct rejected
 inputs using the owning skill and catalog, then submit the corrected input to
-`run_cli` again. The command blocks in skills are inputs to this interface.
+`run_cli` again. The command blocks in skills are complete lines for this interface.
 
 The launcher uses `uv run --frozen` and the repository's locked Python environment.
 Normal repository setup installs the required dependencies. Its allowlist is the
@@ -83,7 +84,7 @@ The same request can be supplied as one JSON object:
 
 ```bash
 bin/run_cli --request <<'JSON'
-{"command":"./bin/notion call --source notion --profile NAME notion-fetch --workspace default --intent read --arguments-file -","payload":{"id":"notion://docs/enhanced-markdown-spec"}}
+{"command":"bin/run_cli ./bin/notion call --source notion --profile NAME notion-fetch --workspace default --intent read --arguments-file -","payload":{"id":"notion://docs/enhanced-markdown-spec"}}
 JSON
 ```
 
@@ -106,6 +107,8 @@ It accepts these request shapes:
 
 For integrations that already hold an argument vector, `handle_words(words,
 payload)` skips text splitting and uses the same classification and execution.
+One leading `bin/run_cli` or `./bin/run_cli` word in the command is dropped
+before checking, so a skill line can be sent unchanged.
 The command-text contract performs no variable expansion, substitution, pipeline,
 redirection, or shell execution:
 
@@ -188,7 +191,7 @@ To add a maintained operation:
 The reference call encoding is a JSON object inside a `tool_call` block:
 
 ```text
-<tool_call>{"name":"run_cli","arguments":{"command":"bin/weather search 'Cambridge' --country US"}}</tool_call>
+<tool_call>{"name":"run_cli","arguments":{"command":"bin/run_cli bin/weather search 'Cambridge' --country US"}}</tool_call>
 ```
 
 `packages.run_cli.encoding.extract_calls(text)` extracts these calls in order.
