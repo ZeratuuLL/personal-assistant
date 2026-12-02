@@ -243,6 +243,10 @@ source-specific rules above. Use `auth setup` when secure initial enrollment
 is needed; reuse existing credentials.
 Keep the job ID and printed diagnostic path. Follow the existing job to completion.
 A log marked running is its last checkpoint; use job status for current liveness.
+For both search and login, read every `bin/run_cli --job JOB_ID` reply while the
+job is running; never discard replies in a waiting loop. The human step may start
+a minute or more after the command starts. Relay its `Complete login or
+verification for profile ... in the browser page` message as soon as it appears.
 
 The final human fallback keeps the original request pending. Relay its
 actual readiness message and follow that job while the human finishes login or
