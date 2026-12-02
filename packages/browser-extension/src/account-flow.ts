@@ -126,7 +126,7 @@ async function runAccountFlowTracked(request:Exclude<AccountRequest,{action:'dia
      if(request.expected){const proof=await classifyAccountProofs(request.expected,secondaryExpected,after.identity);if(proof!=='match')return fail(proof);}
      return measured({status:'authenticated',identity:after.identity,passwordAttempted:true});
     }
-   } else if(state==='password'||request.source==='united'&&state==='credentials'){
+   } else if(state==='password'||(request.source==='united'||request.source==='alaska')&&state==='credentials'){
     // A displayed full account target can authorize one bound password attempt;
     // it never counts as an identifier submission or authenticated identity.
     if(request.source==='united'&&state==='password'&&!identifierSubmitted){
@@ -149,6 +149,15 @@ async function runAccountFlowTracked(request:Exclude<AccountRequest,{action:'dia
       }
      }
      await driver.wait();continue;
+    }
+    // Alaska types a password only beside the identifier it submitted in this flow,
+    // or in the same form as that identifier ('credentials'). Its proof is a server
+    // id that no sign-in page shows, so a remembered account cannot be verified and
+    // a password-only form is never answered automatically.
+    if(request.source==='alaska'&&state==='password'&&!identifierSubmitted){
+     stage='identifier';
+     if(request.expected&&canHandoff())return await handoff();
+     return fail('contract-unobserved');
     }
     stage='password';await driver.beforePassword();
     // A thrown submission RPC exits this flow, so an ambiguous reply is never

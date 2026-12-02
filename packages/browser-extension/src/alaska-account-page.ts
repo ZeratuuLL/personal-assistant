@@ -59,7 +59,8 @@ export function alaskaAccountPage(operation:PageAction|'inspect-shape',credentia
   if(form.querySelector('input[autocomplete="new-password"]')||/create (?:an )?account|reset password|change password/i.test(form.getAttribute('aria-label')??''))return 'unknown';
   const submits=all<HTMLButtonElement|HTMLInputElement>('button,input[type="submit"]',form).filter(e=>!e.disabled&&submitName.test(e instanceof HTMLInputElement?e.value:text(e)));
   if(submits.length!==1)return 'unknown';
-  const current:PageState=password?'password':'identifier';
+  // Both fields in one form is 'credentials': the identifier is typed with the password.
+  const current:PageState=password?(user?'credentials':'password'):'identifier';
   if(action==='inspect')return current;
   if((action==='password'&&!password)||(action==='identifier'&&password)||action==='select-account'||!credential)return 'unknown';
   const setter=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')?.set;
