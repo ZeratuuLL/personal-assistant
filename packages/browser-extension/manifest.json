@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Personal Assistant - Flights",
-  "version": "0.6.82",
+  "version": "0.6.83",
   "minimum_chrome_version": "120",
   "description": "Background airline account access through fixed website operations.",
   "permissions": [
@@ -12,6 +12,8 @@
     "https://www.delta.com/*",
     "https://signin.delta.com/*",
     "https://www.united.com/*",
+    "https://www.alaskaair.com/*",
+    "https://auth0.alaskaair.com/*",
     "http://127.0.0.1/*"
   ],
   "background": {

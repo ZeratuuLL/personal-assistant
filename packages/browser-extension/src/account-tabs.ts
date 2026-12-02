@@ -4,8 +4,10 @@ import {deltaSearchUrl,type DeltaSearchQuery} from './delta-search-protocol.js';
 import type {AccountSource,ReadinessDiagnostic} from './account-protocol.js';
 import {nativeInjectionKind,type InjectionFailure} from './injection-diagnostic.js';
 import {deltaResultsLocation,type DeltaResultsLocation} from './delta-results-location.js';
-export const loginUrls={delta:'https://www.delta.com/skymiles/login',united:'https://www.united.com/en/us/myunited'} as const;
-export const accountOrigins={delta:['https://www.delta.com','https://signin.delta.com'],united:['https://www.united.com']} as const;
+export const loginUrls={delta:'https://www.delta.com/skymiles/login',united:'https://www.united.com/en/us/myunited',alaska:'https://www.alaskaair.com/account/login'} as const;
+export const accountOrigins={delta:['https://www.delta.com','https://signin.delta.com'],united:['https://www.united.com'],alaska:['https://www.alaskaair.com','https://auth0.alaskaair.com']} as const;
+// Alaska's account identity is read on its search page, the same page its search starts from.
+export const alaskaHomeUrl='https://www.alaskaair.com/search/';
 export interface BrowserTab {id?:number;windowId?:number;url?:string;pendingUrl?:string;status?:string;active?:boolean;frozen?:boolean;discarded?:boolean;autoDiscardable?:boolean}
 type TabUpdateListener=(id:number,change:{url?:string;status?:string},tab:BrowserTab)=>void;
 export interface TabsApi {
@@ -28,7 +30,7 @@ export function pause(ms:number,signal:AbortSignal):Promise<void> {
 }
 // Fixed, value-free probe. Serialized by Chrome, so it has no module closure.
 function documentReadiness(source:AccountSource):'ready'|'loading'|'untrusted' {
- const origins=source==='delta'?['https://www.delta.com','https://signin.delta.com']:['https://www.united.com'];
+ const origins=source==='delta'?['https://www.delta.com','https://signin.delta.com']:source==='alaska'?['https://www.alaskaair.com','https://auth0.alaskaair.com']:['https://www.united.com'];
  if(!origins.includes(location.origin))return 'untrusted';
  return document.readyState==='interactive'||document.readyState==='complete'?'ready':'loading';
 }
@@ -87,7 +89,7 @@ export class AccountTab {
   const owned=new AccountTab(api,tab.id!,source,signal,initialize);
   try {
    if(signal.aborted)throw new AccountTabError('cancelled');
-   const url=entry==='united-summary'?'https://www.united.com/en/us/myunited':source==='delta'?'https://www.delta.com/':loginUrls[source];
+   const url=entry==='united-summary'?'https://www.united.com/en/us/myunited':source==='delta'?'https://www.delta.com/':source==='alaska'?alaskaHomeUrl:loginUrls[source];
    if(!(accountOrigins[source] as readonly string[]).includes(new URL(url).origin))throw new AccountTabError('contract-unobserved');
    await api.tabs.update(owned.id,{url});await owned.ready();return owned;
   }catch(error){await owned.close();throw error;}

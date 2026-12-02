@@ -1,5 +1,7 @@
 import {performDeltaDomSearch} from './delta-dom-search-flow.js';
 import {validDeltaDomSearchRequest} from './delta-dom-search-protocol.js';
+import {performAlaskaSearch} from './alaska-search-flow.js';
+import {validAlaskaSearchRequest} from './alaska-search-protocol.js';
 import {performUnitedSearch} from './united-search-flow.js';
 import {validUnitedSearchRequest} from './united-search-protocol.js';
 import {performDeltaSearch} from './delta-search-flow.js';
@@ -50,7 +52,7 @@ function connect(): void {
       return;
     }
     if (ready && exactKeys(message,['type','id','request',...(message&&typeof message==='object'&&Object.hasOwn(message,'routingVersion')?['routingVersion']:[])]) && (!Object.hasOwn(message,'routingVersion')||message.routingVersion===1) && message.type==='account-command' &&
-        typeof message.id==='string' && /^[a-f0-9]{32}$/.test(message.id) && (validAccountRequest(message.request)||validDeltaSearchRequest(message.request)||validUnitedSearchRequest(message.request)||validDeltaDomSearchRequest(message.request))) {
+        typeof message.id==='string' && /^[a-f0-9]{32}$/.test(message.id) && (validAccountRequest(message.request)||validDeltaSearchRequest(message.request)||validUnitedSearchRequest(message.request)||validDeltaDomSearchRequest(message.request)||validAlaskaSearchRequest(message.request))) {
       const request=message.request, scope={source:request.source,profile:request.profile},routed=message.routingVersion===1,requiresCleanup=routed;
       if(request.action==='recover'&&((request.humanPolicy!==undefined&&!routed)||(routed&&request.humanPolicy===undefined))){request.credential.username='';request.credential.password='';current.send(JSON.stringify({type:'account-result',id:message.id,...scope,ok:false,...(requiresCleanup?{cleanupComplete:true}:{})}));return;}
       if(active){current.send(JSON.stringify({type:'account-result',id:message.id,...scope,ok:false,...(requiresCleanup?{cleanupComplete:false}:{})}));return;}
@@ -58,7 +60,7 @@ function connect(): void {
       let api:(TabsApi & {cleanupComplete?:()=>boolean})|undefined;
       try {
         api=routed?trackOwnedAccountTabs(chrome):chrome;
-        const result=request.action==='delta-dom-search'?await performDeltaDomSearch(request,api,controller.signal):request.action==='united-search'?await performUnitedSearch(request,api,controller.signal):request.action==='delta-search'?await performDeltaSearch(request,api,controller.signal):await performAccount(request,api,controller.signal,(request.action==='recover'||request.action==='manual')?()=>{
+        const result=request.action==='alaska-search'?await performAlaskaSearch(request,api,controller.signal):request.action==='delta-dom-search'?await performDeltaDomSearch(request,api,controller.signal):request.action==='united-search'?await performUnitedSearch(request,api,controller.signal):request.action==='delta-search'?await performDeltaSearch(request,api,controller.signal):await performAccount(request,api,controller.signal,(request.action==='recover'||request.action==='manual')?()=>{
           if(socket!==current||current.readyState!==WebSocket.OPEN)throw new Error('disconnected');
           current.send(JSON.stringify({type:'account-progress',id:message.id,...scope,event:'verification-ready'}));badge('USER');
         }:undefined);
