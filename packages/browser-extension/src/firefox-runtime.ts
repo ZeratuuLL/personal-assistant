@@ -144,7 +144,8 @@ export function writeProfileBrowser(directory: string, browser: 'firefox'): void
 }
 
 // --- bundle staging (installFirefox) ---
-function stageBundle(root: string, state: FirefoxState, bundleDir: string): void {
+// Returns whether any extension file was written; unchanged files are left alone.
+function stageBundle(root: string, state: FirefoxState, bundleDir: string): boolean {
   const extension = path.join(root, 'extension'); secureDir(extension, true);
   let worker: string, manifest: Record<string, unknown>;
   try {
@@ -161,11 +162,29 @@ function stageBundle(root: string, state: FirefoxState, bundleDir: string): void
     browser_specific_settings: {gecko: {id: GECKO_ID, strict_min_version: '155.0'}},
   } as Record<string, unknown>;
   delete (staged as {key?: unknown}).key;
+  let wrote = false;
   for (const [name, contents] of [['worker.js', worker], ['config.js', config], ['manifest.json', JSON.stringify(staged, null, 2) + '\n']] as const) {
     const file = path.join(extension, name);
     const exists = fs.lstatSync(file, {throwIfNoEntry: false});
-    if (!exists || privateRead(file, 2 * 1024 * 1024) !== contents) atomicWrite(file, contents);
+    if (!exists || privateRead(file, 2 * 1024 * 1024) !== contents) { atomicWrite(file, contents); wrote = true; }
   }
+  return wrote;
+}
+
+export type FirefoxExtensionUpdate = 'absent' | 'updated' | 'unchanged';
+/**
+ * Routine update of an already installed managed Firefox: stage the built bundle's
+ * code files into its extension folder. Without a saved connection it does nothing
+ * and creates nothing. It never writes connection.json, the profile (user.js
+ * included), runtime.json or the browser files; config.js is derived from the saved
+ * connection, so it stays as it is. A written file marks the runtime for a normal
+ * restart, so the next flight command that uses Firefox loads the new code.
+ */
+export function updateFirefoxExtension(root: string, bundleDir: string): FirefoxExtensionUpdate {
+  if (!fs.lstatSync(stateFile(root), {throwIfNoEntry: false})) return 'absent';
+  const wrote = stageBundle(root, readState(root), bundleDir);
+  if (wrote) invalidateFirefoxRuntime(root);
+  return wrote ? 'updated' : 'unchanged';
 }
 
 /**

@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {ensureFirefox, installFirefox, invalidateFirefoxRuntime, systemProcessRuntime, type ProcessRuntime, type FirefoxRuntimeMode} from '../src/firefox-runtime.js';
+import {ensureFirefox, installFirefox, invalidateFirefoxRuntime, updateFirefoxExtension, systemProcessRuntime, type ProcessRuntime, type FirefoxRuntimeMode} from '../src/firefox-runtime.js';
 
 function writePrivate(file: string, data: string): void { fs.writeFileSync(file, data, {mode: 0o600}); fs.chmodSync(file, 0o600); }
 function writeLock(root: string, obj: unknown): void { writePrivate(path.join(root, 'runtime.lock'), JSON.stringify(obj) + '\n'); }
@@ -385,4 +385,20 @@ test('pending shutdown never quits a different browser PID',async t=>{
  const f=makeProc([{pid:100,command:launcherCmd(webextReal,firefox,profile,'headed')},{pid:102,command:firefoxCmd(firefox,profile,'headed')}]);
  writePrivate(path.join(root,'runtime.shutdown.json'),JSON.stringify({version:1,pid:101,launcherPid:100,modifiedMs:1}));
  await assert.rejects(ensureFirefox(root,'headless',undefined,f.proc),{code:'BROWSER_CONNECTION_REQUIRED'});assert.deepEqual(f.quits,[]);assert.deepEqual(f.killed,[]);assert.equal(f.launches.length,0);
+});
+
+test('after an extension update a live owned Firefox in the requested mode is restarted, not reused',async t=>{
+ const {root,firefox,webextReal,profile}=await setupRoot(t);
+ writeLock(root,{pid:100,startedAt:1,mode:'headless'});
+ const next=path.join(root,'bundle-next');fs.mkdirSync(next);
+ fs.writeFileSync(path.join(next,'worker.js'),'// newer worker\n');
+ fs.writeFileSync(path.join(next,'manifest.json'),JSON.stringify({manifest_version:2,name:'x',version:'1.0'}));
+ assert.equal(updateFirefoxExtension(root,next),'updated');
+ const f=makeProc([
+  {pid:100,command:launcherCmd(webextReal,firefox,profile,'headless')},
+  {pid:101,command:firefoxCmd(firefox,profile,'headless')},
+ ],{forward:{100:101}});
+ const r=await ensureFirefox(root,'headless',undefined,f.proc);
+ assert.notEqual(r.pid,100);assert.equal(f.launches.length,1);
+ assert.equal(readLock(root).mode,'headless');
 });
