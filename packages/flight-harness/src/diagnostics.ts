@@ -131,7 +131,7 @@ export function diagnosticRouteAttempts(attempts:readonly Attempt[]):void {
  const trace=traces.getStore();if(!trace)return;
  const safe:Attempt[]=[];
  for(const a of attempts.slice(0,12)){
-  if(!a||!['firefox','chrome'].includes(a.route)||!['session-search','recovery','recovered-search'].includes(a.operation)||!['setup','session','search','cache-guard','recovery'].includes(a.phase)||!['success','failure'].includes(a.outcome)||!(a.reason==='none'||routeReasons.includes(a.reason))||!['next-route','credentials','terminal'].includes(a.eligibility)||!['confirmed','not-owned','unknown'].includes(a.cleanup)||!Number.isSafeInteger(a.durationMs)||a.durationMs<0)continue;
+  if(!a||a.route!=='chrome'||!['session-search','recovery','recovered-search'].includes(a.operation)||!['setup','session','search','cache-guard','recovery'].includes(a.phase)||!['success','failure'].includes(a.outcome)||!(a.reason==='none'||routeReasons.includes(a.reason))||!['next-route','credentials','terminal'].includes(a.eligibility)||!['confirmed','not-owned','unknown'].includes(a.cleanup)||!Number.isSafeInteger(a.durationMs)||a.durationMs<0)continue;
   const row:Attempt={route:a.route,operation:a.operation,phase:a.phase,outcome:a.outcome,reason:a.reason,eligibility:a.eligibility,cleanup:a.cleanup,durationMs:a.durationMs};
   if(a.cache==='live'||a.cache==='cache')row.cache=a.cache;
   if(a.humanPolicy==='allow'||a.humanPolicy==='after-password')row.humanPolicy=a.humanPolicy;

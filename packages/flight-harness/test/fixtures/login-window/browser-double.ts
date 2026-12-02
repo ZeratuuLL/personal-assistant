@@ -9,7 +9,6 @@
 // is the extension's own code. No browser, provider, account or real password.
 import {WebSocket} from 'ws';
 import {binding,exactKeys} from '../../../../browser-extension/src/protocol.js';
-import {firefoxModeCapability} from '../../../../browser-extension/src/firefox-mode.js';
 import {performAccount} from '../../../../browser-extension/src/account-flow.js';
 import {trackOwnedAccountTabs} from '../../../../browser-extension/src/owned-account-tabs.js';
 import {validAccountRequest,type AccountRequest,type PageState} from '../../../../browser-extension/src/account-protocol.js';
@@ -132,27 +131,26 @@ export const browserLog=():BrowserLog=>({connections:0,pings:0,commands:[],progr
 // Connects `connectAfterMs` simulated milliseconds from now, as a browser whose
 // extension finds the host a little later. `gone` resolves once its socket has
 // closed (or at once if it never connected) and stops any later connection.
-export function attachBrowser(o:{route:'chrome'|'firefox';port:number;token:string;extensionId:string;origin?:string;page:PageDouble;log:BrowserLog;connectAfterMs:number}):{gone():Promise<void>} {
- const firefox=o.route==='firefox';
- let socket:WebSocket|undefined,ready=false,runtimeMode:unknown,stopped=false,heartbeat:ReturnType<typeof setTimeout>|undefined;
+export function attachBrowser(o:{route:'chrome';port:number;token:string;extensionId:string;page:PageDouble;log:BrowserLog;connectAfterMs:number}):{gone():Promise<void>} {
+ let socket:WebSocket|undefined,ready=false,stopped=false,heartbeat:ReturnType<typeof setTimeout>|undefined;
  let active:AbortController|undefined,scope:{id:string;source:string;profile:string}|undefined,activeRouted=false;
  let closed!:()=>void;const gone=new Promise<void>(resolve=>{closed=resolve;});
  const receive=async(current:WebSocket,message:unknown):Promise<void>=>{
-  if(exactKeys(message,firefox?['type','runtimeMode']:['type'])&&message.type==='ready'){runtimeMode=firefox?message.runtimeMode:undefined;ready=true;return;}
+  if(exactKeys(message,['type'])&&message.type==='ready'){ready=true;return;}
   if(exactKeys(message,['type'])&&message.type==='pong')return;
-  if((firefox||activeRouted)&&ready&&exactKeys(message,['type','id','source','profile',...(firefox?['runtimeMode']:[])])&&message.type==='account-cancel'){
+  if(activeRouted&&ready&&exactKeys(message,['type','id','source','profile'])&&message.type==='account-cancel'){
    o.log.cancels.push({at:Date.now(),route:o.route});
-   if(scope&&message.id===scope.id&&message.source===scope.source&&message.profile===scope.profile&&(!firefox||message.runtimeMode===runtimeMode))active?.abort();
+   if(scope&&message.id===scope.id&&message.source===scope.source&&message.profile===scope.profile)active?.abort();
    return;
   }
   const routedEnvelope=!!message&&typeof message==='object'&&Object.hasOwn(message,'routingVersion');
-  if(!ready||!exactKeys(message,['type','id','request',...(firefox?['runtimeMode']:[]),...(routedEnvelope?['routingVersion']:[])])||(routedEnvelope&&message.routingVersion!==1)||
+  if(!ready||!exactKeys(message,['type','id','request',...(routedEnvelope?['routingVersion']:[])])||(routedEnvelope&&message.routingVersion!==1)||
      message.type!=='account-command'||typeof message.id!=='string'||!/^[a-f0-9]{32}$/.test(message.id)||!validAccountRequest(message.request))return;
-  const request=message.request,id=message.id,routed=message.routingVersion===1,requiresCleanup=firefox||routed;
+  const request=message.request,id=message.id,routed=message.routingVersion===1,requiresCleanup=routed;
   const target={source:request.source,profile:request.profile};
   const reply=(body:Record<string,unknown>)=>{if(socket===current&&current.readyState===WebSocket.OPEN)current.send(JSON.stringify({type:'account-result',id,...target,...body}));};
   o.log.commands.push({at:Date.now(),route:o.route,action:request.action,id});
-  if((firefox&&message.runtimeMode!==runtimeMode)||active){reply({ok:false,...(requiresCleanup?{cleanupComplete:!active}:{})});return;}
+  if(active){reply({ok:false,...(requiresCleanup?{cleanupComplete:!active}:{})});return;}
   const controller=new AbortController();active=controller;scope={id,...target};activeRouted=routed;
   const api=trackOwnedAccountTabs(o.page.api);o.page.begin(request.action);
   try{
@@ -160,7 +158,7 @@ export function attachBrowser(o:{route:'chrome'|'firefox';port:number;token:stri
     if(socket!==current||current.readyState!==WebSocket.OPEN)throw new Error('disconnected');
     current.send(JSON.stringify({type:'account-progress',id,...target,event:'verification-ready'}));
     o.log.progress.push({at:Date.now(),route:o.route});o.page.prompted();
-   }:undefined,firefox);
+   }:undefined);
    const cleanupComplete=api.cleanupComplete();
    o.log.results.push({at:Date.now(),route:o.route,action:request.action,ok:true,status:String((result as {status?:unknown}).status),cleanupComplete});
    reply({ok:true,result,...(requiresCleanup?{cleanupComplete}:{})});
@@ -175,12 +173,12 @@ export function attachBrowser(o:{route:'chrome'|'firefox';port:number;token:stri
  const timer=setTimeout(()=>{
   if(stopped)return;
   wire.connecting++;let settled=false;const settle=()=>{if(!settled){settled=true;wire.connecting--;}};
-  const current=new WebSocket(`ws://127.0.0.1:${o.port}/browser`,{origin:o.origin??`chrome-extension://${o.extensionId}`});socket=current;o.log.connections++;
+  const current=new WebSocket(`ws://127.0.0.1:${o.port}/browser`,{origin:`chrome-extension://${o.extensionId}`});socket=current;o.log.connections++;
   // The worker's 20-second keep-alive, on the controlled clock.
   const beat=()=>{heartbeat=setTimeout(()=>{if(current.readyState!==WebSocket.OPEN)return;current.send(JSON.stringify({type:'ping'}));o.log.pings++;beat();},20000);};
   current.on('open',()=>{
    settle();const base=binding();
-   current.send(JSON.stringify({type:'hello',token:o.token,...base,capabilities:firefox?[...base.capabilities,firefoxModeCapability]:base.capabilities}));beat();
+   current.send(JSON.stringify({type:'hello',token:o.token,...base}));beat();
   });
   current.on('error',()=>{});
   current.on('close',()=>{settle();clearTimeout(heartbeat);ready=false;active?.abort();closed();});

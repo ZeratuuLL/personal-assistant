@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {FlightError} from '../../flight-harness/src/errors.js';
 import {BridgeError} from '../../browser-extension/src/errors.js';
-import {readAccountConnection,readAccountProofs,accountHostOptions} from '../../flight-harness/src/browser-transport.js';
+import {readAccountConnection,readAccountProofs} from '../../flight-harness/src/browser-transport.js';
 import {establishExtensionBinding,extensionAccountMatches} from '../../flight-harness/src/extension-binding.js';
 import {validRoutedAccountResult,validAccountResultForRequest,type AccountRequest,type AccountSource,type LoginCredential} from '../../browser-extension/src/account-protocol.js';
 import {createAccountHost,AccountHostError,type AccountHost} from './extension-host.js';
@@ -19,9 +19,9 @@ export async function recoverRoutedExtensionAccount(directory:string,source:Acco
  const fail=(disposition:RecoveryDisposition,status:RecoveryResult='failed')=>{evidence={...evidence,disposition};result=status;};
  try{
   if(!validRecoveryRoute(source,route))throw new FlightError('INVALID_INPUT');
-  const connection=(dependencies.connection??readAccountConnection)(directory,undefined,route.browser);
+  const connection=(dependencies.connection??readAccountConnection)(directory);
   const proofs=(dependencies.proofs??readAccountProofs)(directory,source,profile,connection);
-  host=await(dependencies.host??createAccountHost)(connection,{...accountHostOptions(connection,'headed',signal),routed:true});
+  host=await(dependencies.host??createAccountHost)(connection,{routed:true});
   await host.wait(signal);
   // The transport can lose the reply after dispatch. Only complete, validated
   // browser metadata can subsequently reduce unknown back to false.
@@ -42,7 +42,7 @@ export async function recoverRoutedExtensionAccount(directory:string,source:Acco
    else if(!proofs.binding&&response.passwordSubmission!==true&&!proofs.anchor){emit('unknown-page');fail('trust-failure','unknown-page');}
    else {
     if(!proofs.binding){
-     establishExtensionBinding(directory,source,profile,connection.extensionId,response.identity,{passwordAttempted:response.passwordSubmission===true,identityAnchor:proofs.anchor?{salt:proofs.anchor.salt,identityDigest:proofs.anchor.identityDigest}:undefined},undefined,route.browser);
+     establishExtensionBinding(directory,source,profile,connection.extensionId,response.identity,{passwordAttempted:response.passwordSubmission===true,identityAnchor:proofs.anchor?{salt:proofs.anchor.salt,identityDigest:proofs.anchor.identityDigest}:undefined});
      emit('account-bound');
     }
     emit('account-verified');emit('session-authenticated');

@@ -73,7 +73,7 @@ const S='Human login is still needed. This attempt timed out after 10 minutes. M
 const SECOND=1000,MINUTE=60*SECOND,WINDOW=10*MINUTE,EARLIER=3*MINUTE;
 const HOST_LIMIT=75*SECOND,CLIENT_LIMIT=110*SECOND,CLIENT_KILL=15*SECOND;
 type T=Parameters<NonNullable<Parameters<typeof test>[0]>>[0];
-type Route='firefox'|'chrome';
+type Route='chrome';
 type Routed='delta'|'united';
 const occurrences=(text:string,part:string)=>text.split(part).length-1;
 const sleep=(ms:number)=>new Promise<void>(resolve=>setTimeout(resolve,ms));
@@ -143,7 +143,7 @@ async function assertPortFree(port:number):Promise<void> {
  await new Promise<void>(resolve=>server.close(()=>resolve()));
 }
 const salt='f'.repeat(64),proof={salt,identityDigest:identityDigest(salt,syntheticIdentity)};
-const extensionId='a'.repeat(32),token='c'.repeat(64),firefoxOrigin='moz-extension://00000000-0000-0000-0000-000000000000';
+const extensionId='a'.repeat(32),token='c'.repeat(64);
 // What the signed worker records when the extension's human step ends without a
 // login after the prompt. Chain A obtains it from the worker's real recovery code;
 // chain B's stand-in replays exactly this.
@@ -177,21 +177,20 @@ async function chainA(t:T,source:Routed,human:(since:number)=>HumanPage,options:
    const now=Date.now();await sleep(Math.min(now+60*SECOND,Math.max(now+50*SECOND,f.start+EARLIER))-now);
   }});
  }
- const connection=(route:Route):AccountConnection=>({version:2,token,port:f.ports[route]!,publicKey:'synthetic-public-key',extensionId,extensionDirectory:'/synthetic/not-installed',...(route==='firefox'?{origin:firefoxOrigin}:{})});
- const proofs=(value:AccountConnection):AccountProofs=>({expected:proof,
-  binding:{...proof,version:2,transport:'extension',source,profile:'fixture',extensionId,establishedAt:1},cacheProvenance:(value.origin?'firefox':'chrome')+':synthetic'});
+ const connection=(route:Route):AccountConnection=>({version:2,token,port:f.ports[route]!,publicKey:'synthetic-public-key',extensionId,extensionDirectory:'/synthetic/not-installed'});
+ const proofs=(_value:AccountConnection):AccountProofs=>({expected:proof,
+  binding:{...proof,version:2,transport:'extension',source,profile:'fixture',extensionId,establishedAt:1},cacheProvenance:'chrome:synthetic'});
  // Earlier work in the same command, before any host exists.
  let prelude=true;
  const store=lockedStore(source,f,async()=>{if(prelude){prelude=false;await sleep(PRELUDE);}});
  const closing=new Set<()=>Promise<void>>();
  t.after(async()=>{for(const close of closing)await close().catch(()=>{});});
- // The real host, unchanged. Only the Firefox launch that precedes it is left out;
- // the browser double connects 30 simulated seconds later instead.
+ // The real host, unchanged. The browser double connects 30 simulated seconds later.
  const host=(async(value,hostOptions)=>{
-  const route:Route=value.origin?'firefox':'chrome';f.io++;
+  const route:Route='chrome';f.io++;
   try{
    const real=await createAccountHost(value,{...hostOptions,prepare:async()=>{}});f.hostsOpened++;
-   const browser=attachBrowser({route,port:value.port,token:value.token,extensionId:value.extensionId,origin:value.origin,page:f.pages[route]!,log:f.log,connectAfterMs:CONNECT});
+   const browser=attachBrowser({route,port:value.port,token:value.token,extensionId:value.extensionId,page:f.pages[route]!,log:f.log,connectAfterMs:CONNECT});
    let done:Promise<void>|undefined;
    const close=()=>done??=(async()=>{f.io++;try{await real.close();await browser.gone();f.hostsClosed++;}finally{f.io--;closing.delete(close);}})();
    closing.add(close);
@@ -209,7 +208,7 @@ async function chainA(t:T,source:Routed,human:(since:number)=>HumanPage,options:
    const events:RecoveryEvent[]=['worker-started'];
    const recovered=await recoverRoutedExtensionAccount(directory,source,p,{...placeholderCredential},invocation.signal??new AbortController().signal,route,
     event=>{if(!events.includes(event)&&events.length<24)events.push(event);},()=>onVerification?.(),
-    {host,connection:(_directory,_root,browser)=>connection(browser as Route),proofs:(_directory,_source,_profile,value)=>proofs(value)});
+    {host,connection:()=>connection(route.browser),proofs:(_directory,_source,_profile,value)=>proofs(value)});
    writeRecoveryOutcome(directory,{version:2,helperPid:process.pid,startedAt:startedAfter,result:recovered.result,events,...recovered.evidence});
    const record=readRecoveryOutcome(directory,{helperPid:process.pid,startedAfter,result:recovered.result,source,route});
    assert.ok(record&&record.version===2,"The worker's record must be valid");
@@ -217,7 +216,7 @@ async function chainA(t:T,source:Routed,human:(since:number)=>HumanPage,options:
    return recovered.result;
   });
  };
- const session=routedSession(source,store,{connection:(_directory,route)=>connection(route),proofs:(_directory,_source,_profile,value)=>proofs(value),host,
+ const session=routedSession(source,store,{connection:()=>connection('chrome'),proofs:(_directory,_source,_profile,value)=>proofs(value),host,
   recover:(s,p,route,context)=>recoverRoutedCredentials(s,p,route,context,workerEntry)});
  t.mock.method(adapterFor(source),'login',session.login);
  return f;
@@ -231,7 +230,7 @@ const sequence=(source:Routed,action:HumanAction,after:string[]=[])=>{
  // An unattended login first reads the saved session on every route.
  return [...(action==='manual'?[first+':check']:routePolicy[source].map(route=>route+':check')),first+':'+action,...after];
 };
-const firstRecovery=(source:Routed)=>source==='delta'?'firefox:after-password':'chrome:allow';
+const firstRecovery=(_source:Routed)=>'chrome:allow';
 // The prompt reached the command at the instant the extension showed the tab, late
 // in the command and late in the host's allowance for the request.
 function assertPrompt(r:Run,f:ChainA,action:HumanAction):{page:PageDouble;command:ChainA['log']['commands'][number]} {
@@ -349,6 +348,8 @@ const control=net.createServer(socket=>{
    // The clock stood still while the process started: this is the start time.
    const started:StandIn={...message.hello,helloAt:Date.now(),signals:[],noted:[],tell:command=>{socket.write(JSON.stringify(command)+'\n');}};
    standIn=started;current.standIns.push(started);everyStandIn.push(started.pid);
+   // Every Delta and United recovery names the Chrome route with the allow policy.
+   if(current.source!=='alaska'&&started.argv.includes('recover'))assert.deepEqual(started.argv.slice(started.argv.indexOf('recover')),['recover',current.source,'fixture','--browser','chrome','--human-policy','allow']);
    const {plan}=current;
    if(plan.promptAfter!==undefined)setTimeout(()=>{current.awaiting=()=>current.promptAt===undefined;started.tell({stdout:'verification-ready\n'});},plan.promptAfter);
    for(const at of plan.notes??[])setTimeout(()=>{const noted=started.noted.length;current.awaiting=()=>started.noted.length===noted;started.tell({note:'synthetic accessor note\n'});},at);
@@ -496,10 +497,10 @@ function fallback(t:T,source:Routed,plan:Plan):Scene {
  const store=lockedStore(source,s);
  const answer=():AccountCheck=>s.signedIn?{status:'authenticated',verified:true}:{status:'signed-out',stage:'session',lastPageState:'unobserved'};
  const session=routedSession(source,store,{
-  connection:(_directory,route)=>({version:2,token,port:12345,publicKey:'synthetic-public-key',extensionId,extensionDirectory:'/synthetic/not-installed',...(route==='firefox'?{origin:firefoxOrigin}:{})}),
-  proofs:(_directory,_source,_profile,value)=>({expected:proof,binding:{...proof,version:2,transport:'extension',source,profile:'fixture',extensionId,establishedAt:1},cacheProvenance:(value.origin?'firefox':'chrome')+':synthetic'}),
-  host:async value=>{
-   const route=value.origin?'firefox':'chrome';
+  connection:()=>({version:2,token,port:12345,publicKey:'synthetic-public-key',extensionId,extensionDirectory:'/synthetic/not-installed'}),
+  proofs:()=>({expected:proof,binding:{...proof,version:2,transport:'extension',source,profile:'fixture',extensionId,establishedAt:1},cacheProvenance:'chrome:synthetic'}),
+  host:async()=>{
+   const route='chrome';
    // Earlier work: the saved-session reads take 80 s in all.
    const read=(async(request:Parameters<AccountHost['run']>[0])=>{s.requests.push(route+':'+request.action);await sleep((EARLIER-100*SECOND)/routePolicy[source].length);return answer();}) as AccountHost['run'];
    return {run:read,wait:async()=>{},close:async()=>{}};
@@ -510,7 +511,7 @@ function fallback(t:T,source:Routed,plan:Plan):Scene {
  return s;
 }
 for(const source of ['delta','united'] as const){
- const argv=['recover',source,'fixture','--browser',routePolicy[source][0],'--human-policy',source==='delta'?'after-password':'allow'];
+ const argv=['recover',source,'fixture','--browser','chrome','--human-policy','allow'];
  test(`LW-3 chain B ${source} fallback T21a: verification 9 min 59 s after the prompt is accepted; the client's 110 s limit does not end the step`,async t=>{
   const {result,...record}=authenticatedRecord;
   const s=fallback(t,source,{promptAfter:100*SECOND,finish:{after:100*SECOND+WINDOW-SECOND,result,exit:0,record:{result,...record,events:[...record.events]}}});

@@ -1,6 +1,6 @@
 // Non-secret routing contract shared by the CLI and signed worker. Credentials
 // still travel exclusively through the helper's private stdin pipe.
-type RecoveryBrowser = 'chrome' | 'firefox';
+type RecoveryBrowser = 'chrome';
 type HumanPolicy = 'allow' | 'after-password';
 export interface RecoveryRoute {browser: RecoveryBrowser; humanPolicy: HumanPolicy}
 export type PasswordSubmission = false | true | 'unknown';
@@ -9,7 +9,7 @@ export function validRecoveryRoute(source: string, value: unknown): value is Rec
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const route = value as Record<string, unknown>;
   return Object.keys(route).sort().join(',') === 'browser,humanPolicy' &&
-    (route.browser === 'chrome' || source === 'delta' && route.browser === 'firefox') &&
+    route.browser === 'chrome' &&
     (source === 'delta' || source === 'united') &&
     (route.humanPolicy === 'allow' || route.humanPolicy === 'after-password');
 }

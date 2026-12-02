@@ -1,4 +1,3 @@
-import {firefoxModeCapability} from '../../browser-extension/src/firefox-mode.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import net from 'node:net';
@@ -84,32 +83,21 @@ test('verification progress is correlated and extends only its recover request u
  }
 });
 
-test('Firefox account channel requires the exact pinned extension origin and token',async()=>{
- const connection={port:await port(),token:'e'.repeat(64),extensionId:'e'.repeat(32),origin:'moz-extension://11111111-2222-3333-4444-555555555555'};
+test('the account channel accepts only the Chrome extension origin',async()=>{
+ const connection={port:await port(),token:'e'.repeat(64),extensionId:'e'.repeat(32)};
  const host=await createAccountHost(connection);let ws:WebSocket|undefined;
  try{
-  for(const origin of ['moz-extension://aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee','chrome-extension://'+connection.extensionId]){
+  for(const origin of ['moz-extension://11111111-2222-3333-4444-555555555555','chrome-extension://'+'f'.repeat(32)]){
    const rejected=new WebSocket(`ws://127.0.0.1:${connection.port}/browser`,{origin});
    await new Promise<void>((resolve,reject)=>{rejected.once('error',()=>resolve());rejected.once('open',()=>{rejected.terminate();reject(Error('wrong origin accepted'));});});
   }
-  ws=new WebSocket(`ws://127.0.0.1:${connection.port}/browser`,{origin:connection.origin});
-  ws.on('open',()=>ws!.send(JSON.stringify({type:'hello',token:connection.token,...binding(),capabilities:[...binding().capabilities,firefoxModeCapability]})));
-  ws.on('message',raw=>{const m=JSON.parse(raw.toString());if(m.type==='account-command')ws!.send(JSON.stringify({type:'account-result',id:m.id,source:m.request.source,profile:m.request.profile,ok:true,cleanupComplete:true,result:{status:'authenticated',verified:true}}));});
+  ws=new WebSocket(`ws://127.0.0.1:${connection.port}/browser`,{origin:'chrome-extension://'+connection.extensionId});
+  const seen:Record<string,unknown>[]=[];
+  ws.on('open',()=>ws!.send(JSON.stringify({type:'hello',token:connection.token,...binding()})));
+  ws.on('message',raw=>{const m=JSON.parse(raw.toString());seen.push(m);if(m.type==='account-command')ws!.send(JSON.stringify({type:'account-result',id:m.id,source:m.request.source,profile:m.request.profile,ok:true,result:{status:'authenticated',verified:true}}));});
   const signal=new AbortController().signal;await host.wait(signal,2000);
   assert.equal((await host.run({action:'check',source:'united',profile:'fixture',expected:null},signal)).status,'authenticated');
+  // The Chrome wire shapes carry no runtime-mode field.
+  assert.deepEqual(seen[0],{type:'ready'});assert.deepEqual(Object.keys(seen[1]!).sort(),['id','request','type']);
  }finally{ws?.terminate();await host.close();}
- await assert.rejects(createAccountHost({...connection,origin:'moz-extension://*'}),{reason:'invalid-response'});
-});
-
-test('ordinary Firefox search host carries exact injection diagnostics after verified cleanup',async()=>{
- const connection={port:await port(),token:'e'.repeat(64),extensionId:'e'.repeat(32),origin:'moz-extension://11111111-2222-3333-4444-555555555555'};
- const host=await createAccountHost(connection,{firefoxMode:'headless'});
- const ws=new WebSocket(`ws://127.0.0.1:${connection.port}/browser`,{origin:connection.origin});
- const result={status:'search-error',reason:'execution-open-filter-injection-failed',injection:{phase:'outbound',action:'open-filter',substep:'observer-read',point:'run',kind:'native-error',native:'script-type',actionEffect:'not-attempted'}};
- ws.on('open',()=>ws.send(JSON.stringify({type:'hello',token:connection.token,...binding(),capabilities:[...binding().capabilities,firefoxModeCapability]})));
- ws.on('message',raw=>{const m=JSON.parse(raw.toString());if(m.type==='account-command')ws.send(JSON.stringify({type:'account-result',id:m.id,source:m.request.source,profile:m.request.profile,ok:true,cleanupComplete:true,result}));});
- try{
-  const signal=new AbortController().signal;await host.wait(signal,2000);
-  assert.deepEqual(await host.run({action:'delta-dom-search',source:'delta',profile:'fixture',expected:{salt:'a'.repeat(64),identityDigest:'b'.repeat(64)},query:{origin:'SEA',destination:'LAX',depart:'2027-01-12',returnDate:null,outboundFlight:null,outboundFare:null}},signal),result);
- }finally{ws.terminate();await host.close();}
 });

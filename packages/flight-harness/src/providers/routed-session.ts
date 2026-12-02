@@ -1,5 +1,5 @@
 import {profiles,type ProfileStore} from '../profile.js';
-import {readAccountConnection,readAccountProofs,accountHostOptions,type AccountConnection} from '../browser-transport.js';
+import {readAccountConnection,readAccountProofs,type AccountConnection} from '../browser-transport.js';
 import {coordinateRoutes,routePolicy,type Route,type AccountSource,type FixedRouteCandidate} from '../provider-routes.js';
 import {recoverRoutedCredentials} from '../credential-accessor.js';
 import {createAccountHost} from '../../../credential-worker/src/extension-host.js';
@@ -21,7 +21,7 @@ interface SessionDependencies {
 }
 // Authentication and retrieval resolve the same immutable provider routes.
 export function routedSession(source:AccountSource,store:Pick<ProfileStore,'require'|'withLock'>=profiles,dependencies:SessionDependencies={}) {
- const connectionFor=dependencies.connection??((directory,route)=>readAccountConnection(directory,undefined,route));
+ const connectionFor=dependencies.connection??((directory,route)=>readAccountConnection(directory));
  const proofsFor=dependencies.proofs??readAccountProofs,hostFor=dependencies.host??createAccountHost;
  const step=dependencies.step??diagnosticStep,record=dependencies.record??diagnosticRouteAttempts;
  const provenance=(directory:string,profile:string,route:Route)=>proofsFor(directory,source,profile,connectionFor(directory,route)).cacheProvenance;
@@ -47,13 +47,11 @@ export function routedSession(source:AccountSource,store:Pick<ProfileStore,'requ
      const before=proofs.cacheProvenance;
      let host:Awaited<ReturnType<typeof createAccountHost>>|undefined;
      try{
-      // Standalone checks share the headed account contract. Only an entire
-      // delta-dom-search command may use the separate Firefox headless mode.
-      host=await hostFor(connection,{...accountHostOptions(connection,'headed',signal),routed:true});
+      host=await hostFor(connection,{routed:true});
       await host.wait(signal);
       const check=async()=>{
        progress.commandStarted=true;
-       const result=await host!.run({action:'check',source,profile,expected:proofs.expected!,...(proofs.secondaryExpected?{secondaryExpected:proofs.secondaryExpected}:{})},signal,route==='firefox'&&source==='delta'?null:undefined);
+       const result=await host!.run({action:'check',source,profile,expected:proofs.expected!,...(proofs.secondaryExpected?{secondaryExpected:proofs.secondaryExpected}:{})},signal);
        if(!validAccountCheck(result))throw new FlightError('UNEXPECTED_RESPONSE');
        return result;
       };
