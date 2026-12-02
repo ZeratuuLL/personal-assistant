@@ -18,8 +18,8 @@ checkouts.
 The `npm run flight --` command owns browser navigation, parsing, local filtering,
 caching, and concise text results. Never
 inspect authenticated browser storage, credentials, page dumps, or screenshots.
-Operations use semantic controls and plain-text results. Alaska uses headless
-Chrome. Delta and United use the shared extension in ordinary Chrome. Account
+Operations use semantic controls and plain-text results. Alaska, Delta and United
+use the shared extension in ordinary Chrome. Account
 checks, local cache partitions and recovery are handled inside the same tool.
 Do not manually switch browsers to recover a search. The shared extension uses
 inactive owned tabs, which may appear in the tab strip. A visible
@@ -29,7 +29,7 @@ the tool shows its existing page and resumes after the human finishes.
 Do not claim that a previously closed challenge tab can be resumed. For Alaska, Delta and United,
 `auth setup --source SOURCE --profile NAME` combines secure Keychain enrollment
 (only if missing), session reuse, automatic credential recovery and account
-verification. Delta/United require the device extension first. The tool opens a
+verification. All three airlines require the device extension first. The tool opens a
 human login or verification page only when the supported automatic path cannot
 finish; follow its readiness message. Existing credentials are not enrolled again. An unbound legacy session needs explicit account binding before it can serve
 account-specific results. The tool can establish this through credential recovery
@@ -37,13 +37,11 @@ or its own freshly opened, completed human-login fallback.
 
 ## Supported sources
 
-- `alaska` — Alaska Airlines. Verified saved-session reuse and device Keychain setup;
-  search owns automatic session renewal/Keychain recovery after confirmed sign-out
-  or a missing/wrong account binding,
-  with one recovery attempt and one transient search retry. Real airline password
-  acceptance remains pending. Initial
-  flight-result candidates and return choices for an explicitly selected outbound.
-  Cash return-choice loading was tested against public searches. Live account-bound saved-session search passed without another login prompt.
+- `alaska` — Alaska Airlines. Experimental searches through the shared Chrome
+  extension; live validation of this path remains pending. Search owns Keychain
+  recovery after confirmed sign-out or a missing/wrong account binding, with one
+  recovery attempt and one transient search retry. Initial flight-result
+  candidates and return choices for an explicitly selected outbound.
   Points and other passenger combinations need further live testing.
   Currency is currently unverified in the parsed response.
 

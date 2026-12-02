@@ -5,7 +5,7 @@ integration. Assistant setup, check and account-operation commands go through
 [`run_cli`](../run_cli/README.md#assistant-use). Maintainer build and test commands
 retain the native coding tools.
 
-This package connects the assistant to ordinary Chrome. Delta and United account
+This package connects the assistant to ordinary Chrome. Alaska, Delta and United account
 operations use inactive owned tabs, private Keychain recovery and verified profile
 bindings. Airline account and search support remain experimental; the flight
 CLI's source registry describes each provider's current scope. A working bridge
@@ -41,8 +41,8 @@ migration selector, not a new account-specific installation. Existing legacy fil
 are preserved. New installations require no source/profile flags.
 
 The stable native Keychain helper passes credentials privately to its signed
-worker. The new worker connects directly to this extension for Delta/United;
-Alaska retains its managed-browser path. Install the matching worker and extension
+worker. The worker connects directly to this extension for all three airlines.
+Install the matching worker and extension
 before using the new account commands. Stored credentials alone do not establish
 successful airline login. Routine work does not rebuild the native helper.
 
@@ -149,9 +149,14 @@ Flight account checks read that binding and the connection identity in the forme
 launch Firefox or write the legacy data. Keep that folder when a profile still
 references it; removing it causes the identity check to refuse the operation.
 
+Alaska profiles keep their former managed-browser account proof and session
+folder as read-only identity evidence. The new Chrome binding must match that
+proof. The tool does not open the old browser, copy its cookies or profile, or
+migrate its cached results.
+
 ## Development and verification
 
-The extension requests alarms, scripting and narrowly scoped Delta/United/loopback
+The extension requests alarms, scripting and narrowly scoped Alaska/Delta/United/loopback
 host permissions. It has no tabs, cookie, debugger, storage or native-messaging
 permission. The account operation uses an existing normal window and creates an
 inactive owned tab, then closes it. A final human login step activates
