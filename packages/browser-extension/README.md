@@ -114,6 +114,15 @@ retry. The local host permits 75 seconds after connection for this operation.
 After updating the repository, rebuild and repeat device setup. Its folder,
 connection token, port and extension ID remain stable. Setup
 reports whether extension code changed. Ordinary repeated commands need no Reload.
+The same setup updates an installed managed Firefox flight extension. It replaces
+only the extension code files, preserving `connection.json`, the Firefox profile
+and its preferences, and the browser files. It prints `Firefox extension: already
+current.` or `Firefox extension: updated; the managed Firefox restarts with the next
+flight command that uses it.` A device without that runtime gets no Firefox line.
+Changed Firefox code takes effect at its next start: setup marks it for restart,
+and the next flight command that uses it performs a normal quit and restart,
+preserving the session. Run setup when no flight command is using Firefox.
+
 The Flights package includes its own update page:
 `chrome-extension://EXTENSION_ID/reload.html?version=TARGET_VERSION`, using that
 installation's public extension ID and the version in its updated disk manifest.
@@ -141,10 +150,13 @@ print, share or commit `connection.json` or the generated `config.js` token.
 The manifest public key identifies the extension but is not an account credential.
 
 For isolated acceptance tests or a custom private location, all commands accept
-`--state-dir /absolute/private/directory`. The directory must be outside Git. This
-selects connection storage only and never changes Chrome session storage. There is
-no default source or profile for operations; resource checks and authorization
-probes currently support Delta only. Device setup is source-independent.
+`--state-dir /absolute/private/directory`. The directory must be outside Git.
+Setup looks for the Firefox runtime in a `firefox-browser` folder beside that
+directory. For an isolated setup test, put the state directory under its own
+isolated parent, away from a real Firefox runtime. This setting never changes
+Chrome session storage. There is no default source or profile for operations;
+resource checks and authorization probes currently support Delta only. Device
+setup is source-independent.
 
 ## Development and verification
 
@@ -189,8 +201,9 @@ only salted bindings reach disk. Unrecognized account pages remain terminal. Del
 page. A previously bound alias also has a credential-free manual path when Keychain
 is locked or verification prevents automatic login. Only source/profile and its
 private proof enter that request; no credential or caller-supplied URL is accepted.
-One readiness message follows tab activation and focus; the tool waits up to 15
-minutes, permits error/account correction, verifies the selected account and resumes.
+One readiness message follows tab activation and focus; the tool permits
+error/account correction and verifies the selected account within the 10-minute
+window from the first human prompt, then resumes.
 Close cancels. Other-origin human navigation receives no injection. Missing setup,
 unknown pages, permission and connection failures remain explicit errors. A manual
 website login preserves its session but never stores the typed password. Live
@@ -354,9 +367,11 @@ nothing cleans it up); confirmed closure is the only path that marks a tab close
 Records without document evidence, including those stranded by the earlier rule,
 are abandoned, never recovered. Price pages cannot be presented through
 the sign-in path; its persisted 10-minute maximum is never renewed by reconnect.
-Rebuild and reload the installed flight extension through the existing setup flow
-for account-flow changes to take effect; installed code keeps its previous
-behavior until activation.
+Rebuild and repeat setup for account-flow changes to reach both installed flight
+extension copies. Activate changed Chrome code with Reload; the managed Firefox
+loads its update at the next start as described under
+[Use and update](#use-and-update). Installed code keeps its previous behavior
+until activation.
 
 Run these synthetic lifecycle and property-cleanup tests from the root:
 

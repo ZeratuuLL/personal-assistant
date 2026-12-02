@@ -85,8 +85,12 @@ remains unverified. Do not repeat the probe without a new diagnostic reason.
 One extension serves multiple source/profile aliases. Its public resource checks
 remain unauthenticated probes. Actual account operations use the ordinary
 `flight auth check/login --source SOURCE --profile NAME` commands, with private
-Keychain recovery and immutable account bindings inside the tool. Extension and signed-worker updates must match; Chrome Reload activates changed
-extension code. Account acceptance is source-specific as listed above. A connection error is not sign-out.
+Keychain recovery and immutable account bindings inside the tool. Extension and
+signed-worker updates must match. Chrome Reload activates changed extension code.
+The same device setup updates the managed Firefox copy; its next flight command
+restarts Firefox normally to load the update while preserving the session. Run
+setup when no flight command is using Firefox. Account acceptance is source-specific
+as listed above. A connection error is not sign-out.
 The older [United selected-tab connection](references/united-browser.md) remains
 an experimental path; do not use it as the reusable background extension.
 
