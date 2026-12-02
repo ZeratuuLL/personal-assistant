@@ -16,11 +16,10 @@ The `npm run flight --` command owns browser navigation, parsing, local filterin
 caching, and concise text results. Never
 inspect authenticated browser storage, credentials, page dumps, or screenshots.
 Operations use semantic controls and plain-text results. Alaska uses headless
-Chrome. Delta searches default to Firefox, with automatic Chrome fallback;
-United searches use Chrome. Browser routes, account checks, local cache partitions
-and recovery are handled inside the same tool. Do not change profile browser
-selectors or manually switch browsers to recover a search. Chrome uses inactive
-owned tabs, which may appear in the tab strip. A visible
+Chrome. Delta and United use the shared extension in ordinary Chrome. Account
+checks, local cache partitions and recovery are handled inside the same tool.
+Do not manually switch browsers to recover a search. The shared extension uses
+inactive owned tabs, which may appear in the tab strip. A visible
 human login is allowed as the final fallback after session reuse and automatic
 credential recovery cannot finish. For recognized Delta/United verification, login errors or stalled login forms,
 the tool shows its existing page and resumes after the human finishes.
@@ -45,11 +44,8 @@ or its own freshly opened, completed human-login fallback.
   Points and other passenger combinations need further live testing.
   Currency is currently unverified in the parsed response.
 
-- `delta` — Delta Air Lines. Cash one-way and round-trip searches for one adult.
-  The repaired Firefox path passed 12 fresh uncached one-way, initial and selected-
-  return searches without human help or consumer retries, averaging 22.9 seconds.
-  Chrome is its automatic fallback. Controlled Firefox outages verified live
-  Chrome saved-password recovery without human help and subsequent session reuse.
+- `delta` — Delta Air Lines. Experimental Chrome cash one-way and round-trip
+  searches for one adult. Live acceptance of this Chrome path remains open.
   Preserve reported errors rather than improvising browser operations.
   Initial round-trip prices are starting-from quotes; choose an outbound flight
   and fare for priced return choices. Multi-account switching remains unverified live.
@@ -87,10 +83,8 @@ remain unauthenticated probes. Actual account operations use the ordinary
 `flight auth check/login --source SOURCE --profile NAME` commands, with private
 Keychain recovery and immutable account bindings inside the tool. Extension and
 signed-worker updates must match. Chrome Reload activates changed extension code.
-The same device setup updates the managed Firefox copy; its next flight command
-restarts Firefox normally to load the update while preserving the session. Run
-setup when no flight command is using Firefox. Account acceptance is source-specific
-as listed above. A connection error is not sign-out.
+Account acceptance is source-specific as listed above. A connection error is not
+sign-out.
 The older [United selected-tab connection](references/united-browser.md) remains
 an experimental path; do not use it as the reusable background extension.
 

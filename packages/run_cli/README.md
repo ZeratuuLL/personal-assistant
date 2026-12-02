@@ -177,10 +177,10 @@ and the utility enforces them later.
 To add a maintained operation:
 
 1. Implement it behind a specific repository entry point and declare its allowed
-   interface in the launcher catalog. Update the curated acceptance inventory
-   and representative probes for the intended new surface.
+   interface in the launcher catalog. Update the maintained command inventory and
+   focused dispatch tests.
 2. Run `bin/run_cli --check` and resolve reported differences.
-3. Update the owning skill's command example and verify the examples audit.
+3. Update the owning skill's command examples and check them against the catalog.
 4. Run the package's automated suite.
 
 ## Self-managed decoder
@@ -228,17 +228,12 @@ boundary when it exposes this interface as its only execution path.
 ```bash
 uv run --frozen python -m unittest discover -s packages/run_cli/tests -t .
 bin/run_cli --check
-uv run --frozen python -m packages.run_cli.acceptance.skills_examples
-uv run --frozen python -m packages.run_cli.acceptance.run_fixture_tests --only T02
 ```
 
-Recording probes verify dispatch and literal arguments. Offline utility checks,
-native-host sessions, and live provider reads are separate evidence; successful
-delivery to a recording stub does not establish provider access or completion.
-
-The fixture runner reports groups and rows that were not run; inspect these
-alongside its exit code. For live verification, `live_matrix --list-env` prints
-the profile-selection environment variables, and `live_matrix --dry-run` checks
-planned inputs without calling providers. Invoke both as Python modules under
-`packages.run_cli.acceptance`, as above. A dry run exits 1 and never counts as
-passed. Exit 0 from a selected subset establishes only that subset's result.
+Unit tests check command classification, literal arguments, payload delivery,
+jobs, cancellation, diagnostic reads and reference decoding with controlled
+commands. Login-window checks use controlled clocks; a real-clock check observes
+the installed tool separately. These checks do not establish provider access.
+Verify affected assistant workflows with fresh agent tasks against real tools and
+providers, and report the actual outcome, including empty results and login or
+provider failures. A saved result does not establish a fresh provider read.

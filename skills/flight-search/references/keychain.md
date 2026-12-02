@@ -43,8 +43,9 @@ Keep the job ID and follow its status until it exits. No credential value is pri
 
 A normal login request verifies a reusable session, then attempts saved credentials
 once if recovery is needed, followed by a separate account check. Alaska uses its
-managed browser; Delta uses Firefox with Chrome fallback and United uses Chrome.
-Delta also permits this
+managed browser; Delta and United use ordinary Chrome. The tool still validates
+a profile's previously verified identity when its saved binding was established
+through Firefox. Delta also permits this
 one attempt from its recognized homepage login entry when the existing session
 cannot be verified. Generic unknown pages and network failures are not sign-out.
 Only the verified provider identity can establish or match the selected alias.
@@ -71,7 +72,6 @@ Delta/United require an existing binding. A missing binding needs secure initial
 - Method evidence matters: session reuse does not prove password acceptance, and a
   password form action does not prove a network submission or successful login.
 
-Live flight retrieval and human-login continuation have passed for all three
-airlines in earlier runs. Session lifetimes remain limited; renewed route and
-credential-recovery acceptance is tracked in the source descriptions in
+Successful credential access and verified sign-in do not establish successful
+flight retrieval. Follow each source's current scope and limitations in
 [SKILL.md](../SKILL.md). Multi-account switching remains unverified live.

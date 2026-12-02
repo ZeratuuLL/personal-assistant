@@ -113,15 +113,11 @@ retry. The local host permits 75 seconds after connection for this operation.
 
 After updating the repository, rebuild and repeat device setup. Its folder,
 connection token, port and extension ID remain stable. Setup
-reports whether extension code changed. Ordinary repeated commands need no Reload.
-The same setup updates an installed managed Firefox flight extension. It replaces
-only the extension code files, preserving `connection.json`, the Firefox profile
-and its preferences, and the browser files. It prints `Firefox extension: already
-current.` or `Firefox extension: updated; the managed Firefox restarts with the next
-flight command that uses it.` A device without that runtime gets no Firefox line.
-Changed Firefox code takes effect at its next start: setup marks it for restart,
-and the next flight command that uses it performs a normal quit and restart,
-preserving the session. Run setup when no flight command is using Firefox.
+reports whether extension code changed and updates the Chrome extension only.
+Activate changed Chrome code using the Flights update page below or Reload in
+`chrome://extensions`. Ordinary repeated commands need no Reload. Existing Firefox
+applications, profiles and former managed-browser data are preserved; no Firefox
+installation or update is run.
 
 The Flights package includes its own update page:
 `chrome-extension://EXTENSION_ID/reload.html?version=TARGET_VERSION`, using that
@@ -149,14 +145,17 @@ outside the checkout. Directories/files use private permissions on POSIX. Never
 print, share or commit `connection.json` or the generated `config.js` token.
 The manifest public key identifies the extension but is not an account credential.
 
-For isolated acceptance tests or a custom private location, all commands accept
+For isolated tests or a custom private location, all commands accept
 `--state-dir /absolute/private/directory`. The directory must be outside Git.
-Setup looks for the Firefox runtime in a `firefox-browser` folder beside that
-directory. For an isolated setup test, put the state directory under its own
-isolated parent, away from a real Firefox runtime. This setting never changes
-Chrome session storage. There is no default source or profile for operations;
-resource checks and authorization probes currently support Delta only. Device
-setup is source-independent.
+This setting never changes Chrome session storage. There is no default source or
+profile for operations; resource checks and authorization probes currently
+support Delta only. Device setup is source-independent.
+
+A profile previously bound through Firefox still needs its saved identity proof.
+Flight account checks read that binding and the connection identity in the former
+`firefox-browser` folder to detect conflicting accounts. These checks do not
+launch Firefox or write the legacy data. Keep that folder when a profile still
+references it; removing it causes the identity check to refuse the operation.
 
 ## Development and verification
 
@@ -367,11 +366,10 @@ nothing cleans it up); confirmed closure is the only path that marks a tab close
 Records without document evidence, including those stranded by the earlier rule,
 are abandoned, never recovered. Price pages cannot be presented through
 the sign-in path; its persisted 10-minute maximum is never renewed by reconnect.
-Rebuild and repeat setup for account-flow changes to reach both installed flight
-extension copies. Activate changed Chrome code with Reload; the managed Firefox
-loads its update at the next start as described under
-[Use and update](#use-and-update). Installed code keeps its previous behavior
-until activation.
+Rebuild and repeat setup for account-flow changes to reach the installed Chrome
+flight extension. Activate changed code as described under
+[Use and update](#use-and-update). Installed code keeps its previous behavior until
+activation.
 
 Run these synthetic lifecycle and property-cleanup tests from the root:
 
