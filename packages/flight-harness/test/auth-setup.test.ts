@@ -6,7 +6,7 @@ import path from 'node:path';
 import {createAuthSetup} from '../src/auth-setup.js';
 import {ProfileStore} from '../src/profile.js';
 import {adapterFor} from '../src/providers/registry.js';
-import {chromeBindingStamp} from './account-fixture.js';
+import {chromeBindingStamp,managedAlaskaStamp} from './account-fixture.js';
 import {establishAccountBinding,newAccountCandidate,readAccountBinding} from '../src/account-binding.js';
 import {establishExtensionBinding,readExtensionBinding} from '../src/extension-binding.js';
 import {install,readDeviceConnection} from '../../browser-extension/src/install.js';
@@ -25,7 +25,7 @@ test('setup routes each source/profile, enrolls once, accepts first binding and 
  const {root,bundle,store}=fixture(t),state=path.join(root,'extension');await install(state,undefined,undefined,bundle);const connection=readDeviceConnection(state);
  const stored=new Set<string>(),calls:string[]=[];let renew=false;
  const setup=createAuthSetup(store,async(s,p)=>stored.has(s+':'+p),async(s,p)=>{calls.push('enroll:'+s+':'+p);stored.add(s+':'+p);},source=>{
-  const base=adapterFor(source),session=source==='alaska'?base:chromeBindingStamp(source,state);
+  const base=adapterFor(source),session=source==='alaska'?managedAlaskaStamp:chromeBindingStamp(source,state);
   return {...base,cacheProvenance:session.cacheProvenance,login:async(profile,options)=>{
    calls.push('login:'+source+':'+profile);assert.equal(options?.interactive,false);assert.equal(options?.allowEnrollment,false);
    const d=store.require(source,profile);

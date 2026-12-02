@@ -1,13 +1,13 @@
 // P1r9 B revision5. Pure routing; fixed-route adapters own browser, filesystem,
 // credential, cache and identity verification.
 export type Route = 'chrome';
-export type AccountSource = 'delta' | 'united';
+export type AccountSource = 'alaska' | 'delta' | 'united';
 export type HumanPolicy = 'after-password' | 'allow';
 export type PasswordSubmission = false | true | 'unknown';
 export type Cleanup = 'confirmed' | 'not-owned' | 'unknown';
 export type Eligibility = 'next-route' | 'credentials' | 'terminal';
 export type Phase = 'setup' | 'session' | 'search' | 'cache-guard' | 'recovery';
-export const routePolicy = {delta:['chrome'],united:['chrome']} as const;
+export const routePolicy = {alaska:['chrome'],delta:['chrome'],united:['chrome']} as const;
 export const reasons = ['credential-access-denied','credential-setup-required','session-required','browser-unavailable','setup-missing','provider-failure','network-failure','identity-conflict','trust-failure','busy','locked','cancelled','cache-provenance-changed','credential-rejected','human-incomplete','recovery-unavailable','unknown-error','invalid-evidence','login-timeout'] as const;
 export type Reason = typeof reasons[number];
 const terminalReasons = new Set<Reason>(['credential-access-denied','credential-setup-required','identity-conflict','trust-failure','busy','locked','cancelled','cache-provenance-changed','credential-rejected','human-incomplete','recovery-unavailable','unknown-error','invalid-evidence','login-timeout']);
@@ -122,10 +122,4 @@ export async function coordinateRoutes<T>(source:AccountSource,candidates:readon
   if(recovered.passwordSubmission!==false||recovered.human!=='none')return stop('password-replay-blocked');
  }
  return stop('credential-paths-exhausted');
-}
-
-// Alaska deliberately stays outside the account-route algorithm: its existing
-// adapter owns its cache, recovery and cancellation behavior unchanged.
-export function dispatchSource<T>(request:{source:'alaska';legacy:()=>Promise<T>}|{source:AccountSource;candidates:readonly FixedRouteCandidate<T>[];signal:AbortSignal;now?:()=>number}):Promise<T|RoutedResult<T>> {
- return request.source==='alaska'?request.legacy():coordinateRoutes(request.source,request.candidates,request);
 }

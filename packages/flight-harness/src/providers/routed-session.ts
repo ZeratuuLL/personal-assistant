@@ -3,7 +3,7 @@ import {readAccountConnection,readAccountProofs,type AccountConnection} from '..
 import {coordinateRoutes,routePolicy,type Route,type AccountSource,type FixedRouteCandidate} from '../provider-routes.js';
 import {recoverRoutedCredentials} from '../credential-accessor.js';
 import {createAccountHost} from '../../../credential-worker/src/extension-host.js';
-import {validAccountCheck} from '../../../browser-extension/src/account-protocol.js';
+import {validAccountCheck,type AccountSource as WireSource} from '../../../browser-extension/src/account-protocol.js';
 import {accountRouteFailure,classifyRouteError} from '../route-errors.js';
 import {routeFailure} from '../route-search.js';
 import {FlightError,IdentityRequiredError} from '../errors.js';
@@ -43,7 +43,10 @@ export function routedSession(source:AccountSource,store:Pick<ProfileStore,'requ
    await store.withLock(source,profile,async()=>{
      if(signal.aborted)throw new FlightError('LOGIN_CANCELLED');
      const connection=connectionFor(directory,route),proofs=proofsFor(directory,source,profile,connection);
-     if(!proofs.expected||manual&&!proofs.binding)throw new IdentityRequiredError();
+     // A deliberate sign-in needs an identity to hold the person to. For Alaska the
+     // binding its managed browser left is that identity until Chrome has its own;
+     // the sign-in is checked against it and no binding is written here.
+     if(!proofs.expected||manual&&!proofs.binding&&source!=='alaska')throw new IdentityRequiredError();
      const before=proofs.cacheProvenance;
      let host:Awaited<ReturnType<typeof createAccountHost>>|undefined;
      try{
@@ -51,7 +54,7 @@ export function routedSession(source:AccountSource,store:Pick<ProfileStore,'requ
       await host.wait(signal);
       const check=async()=>{
        progress.commandStarted=true;
-       const result=await host!.run({action:'check',source,profile,expected:proofs.expected!,...(proofs.secondaryExpected?{secondaryExpected:proofs.secondaryExpected}:{})},signal);
+       const result=await host!.run({action:'check',source:source as WireSource,profile,expected:proofs.expected!,...(proofs.secondaryExpected?{secondaryExpected:proofs.secondaryExpected}:{})},signal);
        if(!validAccountCheck(result))throw new FlightError('UNEXPECTED_RESPONSE');
        return result;
       };
@@ -65,7 +68,7 @@ export function routedSession(source:AccountSource,store:Pick<ProfileStore,'requ
       if(manual){
        if(signal.aborted)throw new FlightError('LOGIN_CANCELLED');
        progress.manualDispatched=true;let prompted=false;
-       const result=await host.run({action:'manual',source,profile,expected:proofs.expected},signal,undefined,()=>{prompted=true;step('manual-browser-ready');onReady();});
+       const result=await host.run({action:'manual',source:source as WireSource,profile,expected:proofs.expected},signal,undefined,()=>{prompted=true;step('manual-browser-ready');onReady();});
        if(!validAccountCheck(result))throw new FlightError('UNEXPECTED_RESPONSE');
        if(result.status!=='authenticated')throw accountRouteFailure(result,prompted);
        const final=await check();

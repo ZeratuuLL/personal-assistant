@@ -5,11 +5,13 @@ import {readDeviceConnection,defaultStateRoot,type Connection} from '../../brows
 import {readFormerConnection,formerBindingFile,formerStampLabel,type FormerConnection} from './former-identity.js';
 import {readExtensionBinding,extensionBindingProvenance,type ExtensionBinding} from './extension-binding.js';
 import {FlightError} from './errors.js';
-import type {AccountProof,AccountSource} from '../../browser-extension/src/account-protocol.js';
+import {readManagedIdentity,managedStampLabel} from './managed-identity.js';
+import type {AccountProof} from '../../browser-extension/src/account-protocol.js';
+import type {SourceName as AccountSource} from './sources.js';
 export type AccountConnection=Connection;
 export interface AccountStateRoots {chromeRoot?:string;formerRoot?:string}
 export interface AccountProofs {
- binding?:ExtensionBinding;anchor?:ExtensionBinding;expected?:AccountProof;secondaryExpected?:AccountProof;cacheProvenance?:string;
+ binding?:ExtensionBinding;anchor?:AccountProof;expected?:AccountProof;secondaryExpected?:AccountProof;cacheProvenance?:string;
 }
 // Chrome is the only route. The profile's saved browser choice is not consulted.
 export function readAccountConnection(_directory:string,chromeRoot=defaultStateRoot()):AccountConnection {
@@ -32,8 +34,8 @@ function readIdentityAnchor(directory:string,source:AccountSource,profile:string
  }catch{throw new FlightError('ACCOUNT_BINDING_INVALID');}
 }
 // An anchor is an identity expectation, never evidence of a reusable session.
-export function readAccountIdentityAnchor(directory:string,source:AccountSource,profile:string,roots:AccountStateRoots={}):ExtensionBinding|undefined {
- return readIdentityAnchor(directory,source,profile,roots)?.binding;
+export function readAccountIdentityAnchor(directory:string,source:AccountSource,profile:string,roots:AccountStateRoots={}):AccountProof|undefined {
+ return source==='alaska'?readManagedIdentity(directory,profile)?.binding:readIdentityAnchor(directory,source,profile,roots)?.binding;
 }
 function connectionProvenance(connection:AccountConnection & {origin?:string},label:string):string {
  // Return only the digest; the private bridge token must never reach cache data
@@ -50,10 +52,22 @@ const proof=(binding:ExtensionBinding):AccountProof=>({salt:binding.salt,identit
 // verifies the observed account against each proof before releasing any result.
 export function readAccountProofs(directory:string,source:AccountSource,profile:string,connection:AccountConnection,roots:AccountStateRoots={}):AccountProofs {
  const binding=readAccountBinding(directory,source,profile,connection);
+ const browser='chrome';
+ if(source==='alaska'){
+  // Alaska's established identity is the binding its managed browser left. It is
+  // an expected identity on the Chrome route and part of the saved-results stamp.
+  const managed=readManagedIdentity(directory,profile),primary=binding?proof(binding):managed?.proof;
+  if(!primary)return {};
+  const cacheProvenance=createHash('sha256').update(JSON.stringify([
+   'pa.account-route-cache-provenance.v1',source,profile,browser,connectionProvenance(connection,browser),
+   binding?[browser,extensionBindingProvenance(binding)]:null,
+   managed?[managedStampLabel,managed.provenance]:null,
+  ])).digest('hex');
+  return {binding,anchor:managed?.binding,expected:primary,...(binding&&managed?{secondaryExpected:managed.proof}:{}),cacheProvenance};
+ }
  const trustedAnchor=readIdentityAnchor(directory,source,profile,roots);
  const anchor=trustedAnchor?.binding,primary=binding??anchor;
  if(!primary)return {};
- const browser='chrome';
  const cacheProvenance=createHash('sha256').update(JSON.stringify([
   'pa.account-route-cache-provenance.v1',source,profile,browser,connectionProvenance(connection,browser),
   binding?[browser,extensionBindingProvenance(binding)]:null,

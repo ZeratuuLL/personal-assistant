@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {coordinateRoutes,dispatchSource,routePolicy,type FixedRouteCandidate,type SearchOutcome,type RecoveryOutcome,type Route} from '../src/provider-routes.js';
+import {coordinateRoutes,routePolicy,type FixedRouteCandidate,type SearchOutcome,type RecoveryOutcome,type Route} from '../src/provider-routes.js';
 
 type Value={flights:string[]};
-const sources=['delta','united'] as const;
+const sources=['alaska','delta','united'] as const;
 const good=(flights:string[]=[],cache:'live'|'cache'='live'):SearchOutcome<Value>=>({kind:'success',value:{flights},cleanup:'confirmed',provenance:'verified',cache});
 const needs:SearchOutcome<Value>={kind:'failure',phase:'session',reason:'session-required',eligibility:'credentials',cleanup:'confirmed'};
 const unavailable:SearchOutcome<Value>={kind:'failure',phase:'setup',reason:'browser-unavailable',eligibility:'next-route',cleanup:'not-owned'};
@@ -18,8 +18,8 @@ function fixture(route:Route,searches:Step<SearchOutcome<Value>>[],recoveries:St
 function options(controller=new AbortController()){let tick=0;return{signal:controller.signal,now:()=>++tick};}
 function single(searches:Step<SearchOutcome<Value>>[],recoveries:Step<RecoveryOutcome>[]|undefined=[]){const events:string[]=[];return{events,candidates:[fixture('chrome',searches,recoveries,events)]};}
 
-test('Delta and United each have exactly one route, Chrome',()=>{
- assert.deepEqual(routePolicy,{delta:['chrome'],united:['chrome']});
+test('Alaska, Delta and United each have exactly one route, Chrome',()=>{
+ assert.deepEqual(routePolicy,{alaska:['chrome'],delta:['chrome'],united:['chrome']});
 });
 for(const source of sources){
  test(`${source}: a healthy session, including an empty result, succeeds without credentials`,async()=>{
@@ -111,8 +111,4 @@ test('a Firefox route, a duplicate or a second route fails before any operation'
   const events:string[]=[],cs=routes.map(r=>fixture(r,[good()],[],events));const result=await coordinateRoutes(source,cs,options());
   assert.equal(result.ok,false);if(result.ok)throw Error('expected failure');assert.equal(result.reason,'invalid-route-policy');assert.deepEqual(events,[]);
  }
-});
-test('Alaska bypass returns the untouched legacy result and invokes legacy once',async()=>{
- const original={flights:['legacy-synthetic']};let calls=0;const result=await dispatchSource({source:'alaska',legacy:async()=>{calls++;return original;}});
- assert.equal(result,original);assert.equal(calls,1);
 });

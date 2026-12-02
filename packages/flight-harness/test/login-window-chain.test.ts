@@ -57,10 +57,9 @@ fs.writeFileSync(path.join(bundle,'Contents','MacOS','PersonalAssistantKeychainA
 const {main}=await import('../src/cli.js');
 const {profiles}=await import('../src/profile.js');
 const {adapterFor}=await import('../src/providers/registry.js');
-const {alaskaLogin}=await import('../src/providers/alaska.js');
 const {routedSession}=await import('../src/providers/routed-session.js');
 const {routePolicy}=await import('../src/provider-routes.js');
-const {recoverCredentials,recoverRoutedCredentials,callCredentialAccessor:realAccessorCall,accessorExecutable}=await import('../src/credential-accessor.js');
+const {recoverRoutedCredentials,callCredentialAccessor:realAccessorCall,accessorExecutable}=await import('../src/credential-accessor.js');
 const {exitCodes,SignedOutError}=await import('../src/errors.js');
 const {identityDigest}=await import('../src/account-binding.js');
 const {createAccountHost}=await import('../../credential-worker/src/extension-host.js');
@@ -349,7 +348,7 @@ const control=net.createServer(socket=>{
    const started:StandIn={...message.hello,helloAt:Date.now(),signals:[],noted:[],tell:command=>{socket.write(JSON.stringify(command)+'\n');}};
    standIn=started;current.standIns.push(started);everyStandIn.push(started.pid);
    // Every Delta and United recovery names the Chrome route with the allow policy.
-   if(current.source!=='alaska'&&started.argv.includes('recover'))assert.deepEqual(started.argv.slice(started.argv.indexOf('recover')),['recover',current.source,'fixture','--browser','chrome','--human-policy','allow']);
+   if(started.argv.includes('recover'))assert.deepEqual(started.argv.slice(started.argv.indexOf('recover')),current.source==='alaska'?['recover','alaska','fixture']:['recover',current.source,'fixture','--browser','chrome','--human-policy','allow']);
    const {plan}=current;
    if(plan.promptAfter!==undefined)setTimeout(()=>{current.awaiting=()=>current.promptAt===undefined;started.tell({stdout:'verification-ready\n'});},plan.promptAfter);
    for(const at of plan.notes??[])setTimeout(()=>{const noted=started.noted.length;current.awaiting=()=>started.noted.length===noted;started.tell({note:'synthetic accessor note\n'});},at);
@@ -357,7 +356,8 @@ const control=net.createServer(socket=>{
    if(plan.finish){const finish=plan.finish;setTimeout(()=>{
     let record:{file:string;content:string}|undefined;
     if(finish.record){
-     const browser=started.argv[started.argv.indexOf('--browser')+1],humanPolicy=started.argv[started.argv.indexOf('--human-policy')+1];
+     const flagged=started.argv.includes('--browser');
+     const browser=flagged?started.argv[started.argv.indexOf('--browser')+1]:'chrome',humanPolicy=flagged?started.argv[started.argv.indexOf('--human-policy')+1]:'allow';
      const outcome={version:2,helperPid:started.pid,startedAt:started.helloAt,source:current.source,route:{browser,humanPolicy},...finish.record};
      assert.ok(validOutcome(outcome),'The replayed record must be one the worker could write');
      record={file:path.join(current.directory,'.recovery-outcome.json'),content:JSON.stringify(outcome)+'\n'};
@@ -402,98 +402,27 @@ async function assertGone(s:Scene):Promise<void> {
  for(let i=0;i<100&&s.standIns.some(each=>alive(each.pid));i++)await realSleep(20);
  for(const each of s.standIns)assert.equal(alive(each.pid),false,'The stand-in has exited');
 }
-// LW-2: the harness keeps the window around the accessor call for alaska.
-function alaska(t:T,plan:Plan):Scene {
- const s=stage('alaska',plan);
- const login=alaskaLogin({
-  browser:(async()=>assert.fail('The harness opens no browser of its own here')) as typeof withBrowser,
-  // Earlier work in the same command: reading the saved session takes 80 s. With
-  // the accessor's 100 s before its prompt that is three simulated minutes.
-  check:async()=>{if(s.checks++===0){await sleep(EARLIER-100*SECOND);throw new SignedOutError();}},
-  recover:(source,profile,prompts)=>recoverCredentials(source,profile,prompts,observed(s))});
- t.mock.method(adapterFor('alaska'),'login',login);
- return s;
-}
 const runB=(t:T,s:Scene)=>run(t,loginArgs(s.source),()=>holdB(s));
 function assertOneAccessorCall(s:Scene,argv:string[]):StandIn {
  assert.deepEqual(s.calls,['recover'],'No further accessor call');assert.equal(s.standIns.length,1);
  assert.deepEqual(s.standIns[0]!.argv,argv);return s.standIns[0]!;
 }
-test("LW-2 chain B alaska T21a: verification 9 min 59 s after the prompt is accepted; the client's 110 s limit does not end the step",async t=>{
- const s=alaska(t,{promptAfter:100*SECOND,finish:{after:100*SECOND+WINDOW-SECOND,result:'authenticated',exit:0}});
- const r=await runB(t,s);
- assert.equal(r.exit,0,r.err.join('\n'));assert.equal(r.err.length,0);assertNoTimeoutReported(r);
- assert.match(r.out.join('\n'),/alaska profile 'fixture' is authenticated\./);
- const standIn=assertOneAccessorCall(s,['recover','alaska','fixture']);
- assert.equal(r.promptAt,s.promptAt);assert.equal(r.promptAt!-r.startedAt,EARLIER);assert.equal(s.promptAt!-standIn.helloAt,100*SECOND);
- assert.equal(r.endedAt-r.promptAt!,WINDOW-SECOND);
- assert.deepEqual(standIn.signals,[],'Neither the window nor the client limit ended the call');
- assert.equal(s.checks,2,'The session is reopened as after any recovery');
- await assertGone(s);
-});
-test('LW-2 chain B alaska T21b, T22, T24: the window ends the accessor through its cancel signal; it exits and nothing follows',async t=>{
- const listeners=process.listenerCount('SIGTERM')+process.listenerCount('SIGINT');
- const s=alaska(t,{promptAfter:100*SECOND,terminationAt:windowEnd});
- const r=await runB(t,s);
- assertTimeout(r,'alaska');
- const standIn=assertOneAccessorCall(s,['recover','alaska','fixture']);
- assert.equal(r.promptAt,s.promptAt);assert.equal(r.promptAt!-r.startedAt,EARLIER);
- assert.deepEqual(standIn.signals,[{signal:'SIGTERM',at:s.promptAt!+WINDOW}],'One termination, ten minutes after the prompt');
- await assertGone(s);
- assert.equal(s.checks,1,'No session reopen, route or search after the timeout');
- assert.equal(process.listenerCount('SIGTERM')+process.listenerCount('SIGINT'),listeners,'The client released its signal handlers');
- assert.equal(await lockIsFree('alaska'),'free');
-});
-// T21c in chain B. Neither the harness nor the client polls during the accessor
-// call, and the accessor's output protocol allows nothing between
-// `verification-ready` and the result. What the accessor may still do while it
-// waits is write notes on standard error; they neither restart nor extend the window.
+// The installed worker's public manifest, as the harness reads it before an
+// Alaska recovery. `ready` is what a worker built from this source declares.
+const workerManifest=path.join(sandbox,'Library','Application Support','Personal Assistant','PersonalAssistantWorker.app','Contents','Resources','worker','manifest.json');
+const todaysManifest={sources:['alaska','delta','united','marriott','hilton','ihg'],hotelCredentialChannel:1,accessorProtocol:{minimum:4,maximum:4}};
+function installWorkerManifest(contents:string|undefined):void {
+ fs.rmSync(workerManifest,{force:true});
+ if(contents===undefined)return;
+ fs.mkdirSync(path.dirname(workerManifest),{recursive:true});fs.writeFileSync(workerManifest,contents,{mode:0o600});
+}
+const ready=JSON.stringify({...todaysManifest,flightAlaskaRecovery:'extension-v1'});
 const everyMinute=Array.from({length:9},(_,index)=>100*SECOND+(index+1)*MINUTE);
-test("LW-2 chain B alaska T21c: the accessor's activity while it waits never restarts the window",async t=>{
- const s=alaska(t,{promptAfter:100*SECOND,notes:everyMinute,terminationAt:windowEnd});
- const r=await runB(t,s);
- assertTimeout(r,'alaska');
- const standIn=assertOneAccessorCall(s,['recover','alaska','fixture']);
- assert.equal(r.promptAt,s.promptAt);assert.equal(r.promptAt!-r.startedAt,EARLIER);
- assert.deepEqual(standIn.noted.map(at=>at-s.promptAt!),everyMinute.map(at=>at-100*SECOND),'Nine notes, one a minute after the prompt');
- assert.deepEqual(standIn.signals,[{signal:'SIGTERM',at:s.promptAt!+WINDOW}],'One termination, ten minutes after the first prompt');
- await assertGone(s);assert.equal(s.checks,1);
-});
-test('LW-2 chain B alaska T21c evidence: the client refuses a second verification-ready, so a repeated prompt cannot reach the harness here',async t=>{
- const again=100*SECOND+2*MINUTE;
- const s=alaska(t,{promptAfter:100*SECOND,secondPromptAfter:again,terminationAt:each=>each.standIns[0]?each.standIns[0].helloAt+again:undefined});
- const r=await runB(t,s);
- // Base behavior of the unchanged client: a protocol violation ends the call at once.
- assert.equal(r.exit,exitCodes.UNEXPECTED_RESPONSE,r.err.join('\n'));assertNoTimeoutReported(r);
- assert.equal(r.prompts,1,'The second line never becomes a prompt');
- assert.equal(r.endedAt-r.promptAt!,2*MINUTE,'The call ends when the line arrives; the window is neither restarted nor extended');
- const standIn=assertOneAccessorCall(s,['recover','alaska','fixture']);
- assert.deepEqual(standIn.signals,[{signal:'SIGTERM',at:s.promptAt!+2*MINUTE}]);
- await assertGone(s);assert.equal(s.checks,1);
-});
-test("LW-2 chain B alaska: an accessor still busy 15 s after the termination is killed; the outcome is still LOGIN_TIMEOUT",async t=>{
- // The accessor allows its worker 5 s, kills it, allows 5 s more and then up to 6 s
- // for its own threads: at worst a second longer than the client's 15 s.
- const s=alaska(t,{promptAfter:100*SECOND,onTerminate:'ignore',terminationAt:windowEnd});
- const r=await runB(t,s);
- assertTimeout(r,'alaska',WINDOW+CLIENT_KILL);
- const standIn=assertOneAccessorCall(s,['recover','alaska','fixture']);
- assert.deepEqual(standIn.signals,[{signal:'SIGTERM',at:s.promptAt!+WINDOW}]);
- await assertGone(s);assert.equal(s.checks,1);
-});
-test("LW-2 chain B control: before any prompt the client's 110 s limit is in effect and is not a login timeout",async t=>{
- const s=alaska(t,{terminationAt:each=>each.standIns[0]?each.standIns[0].helloAt+CLIENT_LIMIT:undefined});
- const r=await runB(t,s);
- assert.equal(r.exit,exitCodes.UNEXPECTED_RESPONSE,r.err.join('\n'));assert.equal(r.prompts,0);assertNoTimeoutReported(r);
- const standIn=assertOneAccessorCall(s,['recover','alaska','fixture']);
- assert.deepEqual(standIn.signals,[{signal:'SIGTERM',at:standIn.helloAt+CLIENT_LIMIT}]);
- await assertGone(s);
-});
-// LW-3 recovery fallback: the window is the extension's; the accessor returns what
+// Recovery fallback for all three sources: the window is the extension's; the accessor returns what
 // the worker recorded and the harness reports it. The host here only answers the
 // saved-session reads around the recovery (chain A runs the real one).
-function fallback(t:T,source:Routed,plan:Plan):Scene {
- const s=stage(source,plan);
+function fallback(t:T,source:'alaska'|Routed,plan:Plan):Scene {
+ const s=stage(source,plan);installWorkerManifest(ready);
  const store=lockedStore(source,s);
  const answer=():AccountCheck=>s.signedIn?{status:'authenticated',verified:true}:{status:'signed-out',stage:'session',lastPageState:'unobserved'};
  const session=routedSession(source,store,{
@@ -510,9 +439,10 @@ function fallback(t:T,source:Routed,plan:Plan):Scene {
  t.mock.method(adapterFor(source),'login',session.login);
  return s;
 }
-for(const source of ['delta','united'] as const){
- const argv=['recover',source,'fixture','--browser','chrome','--human-policy','allow'];
- test(`LW-3 chain B ${source} fallback T21a: verification 9 min 59 s after the prompt is accepted; the client's 110 s limit does not end the step`,async t=>{
+for(const source of ['alaska','delta','united'] as const){
+ // Alaska's route is implied; the accessor takes no route flags for it.
+ const argv=source==='alaska'?['recover','alaska','fixture']:['recover',source,'fixture','--browser','chrome','--human-policy','allow'];
+ test(`chain B ${source} fallback T21a: verification 9 min 59 s after the prompt is accepted; the client's 110 s limit does not end the step`,async t=>{
   const {result,...record}=authenticatedRecord;
   const s=fallback(t,source,{promptAfter:100*SECOND,finish:{after:100*SECOND+WINDOW-SECOND,result,exit:0,record:{result,...record,events:[...record.events]}}});
   const r=await runB(t,s);
@@ -526,7 +456,7 @@ for(const source of ['delta','united'] as const){
   assert.ok(r.endedAt-r.promptAt!>=WINDOW-SECOND);
   await assertGone(s);assert.equal(await lockIsFree(source),'free');
  });
- test(`LW-3 chain B ${source} fallback T21b, T22, T24: the returned timeout is reported once and nothing follows`,async t=>{
+ test(`chain B ${source} fallback T21b, T22, T24: the returned timeout is reported once and nothing follows`,async t=>{
   const {result,...record}=timeoutRecord;
   const s=fallback(t,source,{promptAfter:100*SECOND,finish:{after:100*SECOND+WINDOW,result,exit:1,record:{result,...record,events:[...record.events]}}});
   const r=await runB(t,s);
@@ -537,7 +467,7 @@ for(const source of ['delta','united'] as const){
   assert.equal(s.requests.length,s.requestsAtPrompt,'No account check, route or search follows the timeout');
   await assertGone(s);assert.equal(await lockIsFree(source),'free');
  });
- test(`LW-3 chain B ${source} fallback T21c: the accessor's activity while it waits never restarts the window`,async t=>{
+ test(`chain B ${source} fallback T21c: the accessor's activity while it waits never restarts the window`,async t=>{
   const {result,...record}=timeoutRecord;
   const s=fallback(t,source,{promptAfter:100*SECOND,notes:everyMinute,finish:{after:100*SECOND+WINDOW,result,exit:1,record:{result,...record,events:[...record.events]}}});
   const r=await runB(t,s);
@@ -549,3 +479,34 @@ for(const source of ['delta','united'] as const){
   await assertGone(s);assert.equal(await lockIsFree(source),'free');
  });
 }
+
+// The readiness gate: a worker that would still recover Alaska in its own managed
+// browser is never started. Checked with the real accessor client and the
+// stand-in process, which records every launch.
+for(const [name,contents] of [
+ ['no worker manifest',undefined],
+ ["today's manifest, whose sources already name alaska",JSON.stringify(todaysManifest)],
+ ['a different marker value',JSON.stringify({...todaysManifest,flightAlaskaRecovery:'extension-v0'})],
+ ['a marker that is not a string',JSON.stringify({...todaysManifest,flightAlaskaRecovery:true})],
+ ['an unreadable manifest','{not json'],
+ ['an oversized manifest',JSON.stringify({...todaysManifest,flightAlaskaRecovery:'extension-v1',padding:'x'.repeat(5000)})],
+] as const)test(`readiness gate: with ${name}, an Alaska recovery stops before the accessor is started`,async t=>{
+ const {result,...record}=authenticatedRecord;
+ const s=fallback(t,'alaska',{promptAfter:100*SECOND,finish:{after:200*SECOND,result,exit:0,record:{result,...record,events:[...record.events]}}});
+ installWorkerManifest(contents);
+ const r=await runB(t,s);
+ assert.equal(r.exit,exitCodes.KEYCHAIN_SETUP_REQUIRED,r.err.join('\n'));assert.equal(r.prompts,0);assertNoTimeoutReported(r);
+ assert.deepEqual(s.standIns,[],'The accessor was never launched');
+ assert.equal(s.requests.length,routePolicy.alaska.length,'Only the saved-session read happened');
+ assert.equal(await lockIsFree('alaska'),'free');
+});
+test('readiness gate: Delta and United recoveries do not depend on the Alaska marker',async t=>{
+ for(const source of ['delta','united'] as const){
+  const {result,...record}=authenticatedRecord;
+  const s=fallback(t,source,{promptAfter:100*SECOND,finish:{after:200*SECOND,result,exit:0,record:{result,...record,events:[...record.events]}}});
+  installWorkerManifest(JSON.stringify(todaysManifest));
+  const r=await run(t,loginArgs(source),()=>holdB(s));
+  assert.equal(r.exit,0,r.err.join('\n'));assert.equal(s.standIns.length,1);
+  await assertGone(s);
+ }
+});

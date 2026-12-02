@@ -18,7 +18,7 @@ interface LegacyRecoveryOutcome extends OutcomeBase {version:1}
 const recoveryDispositions=['authenticated','session-required','browser-unavailable','setup-missing','provider-failure','network-failure','identity-conflict','trust-failure','busy','locked','cancelled','credential-rejected','human-incomplete','recovery-unavailable','unknown-error'] as const;
 export type RecoveryDisposition=typeof recoveryDispositions[number];
 export interface RoutedRecoveryEvidence {
- source:'delta'|'united'; route:RecoveryRoute; passwordSubmission:PasswordSubmission;
+ source:'alaska'|'delta'|'united'; route:RecoveryRoute; passwordSubmission:PasswordSubmission;
  cleanup:'confirmed'|'unknown'; human:'none'|'completed'|'incomplete'; disposition:RecoveryDisposition;
 }
 export interface RoutedRecoveryOutcome extends OutcomeBase,RoutedRecoveryEvidence {version:2}
@@ -44,7 +44,7 @@ export function validOutcome(value:unknown):value is RecoveryOutcome {
     (v.result==='authenticated'?(v.disposition==='authenticated'&&v.cleanup==='confirmed'&&v.human!=='incomplete'):v.disposition!=='authenticated');
 }
 function validRoutedRecoveryEvidence(v:RoutedRecoveryEvidence):boolean {
-  return (v.source==='delta'||v.source==='united')&&validRecoveryRoute(v.source,v.route)&&validPasswordSubmission(v.passwordSubmission)&&
+  return (v.source==='alaska'||v.source==='delta'||v.source==='united')&&validRecoveryRoute(v.source,v.route)&&validPasswordSubmission(v.passwordSubmission)&&
     (v.cleanup==='confirmed'||v.cleanup==='unknown')&&(v.human==='none'||v.human==='completed'||v.human==='incomplete')&&
     typeof v.disposition==='string'&&recoveryDispositions.includes(v.disposition)&&
     !(v.route.humanPolicy==='after-password'&&v.human!=='none'&&v.passwordSubmission===false);
@@ -62,7 +62,7 @@ export function writeRecoveryOutcome(directory:string, outcome:RecoveryOutcome):
 }
 // Open first with NOFOLLOW, then validate the actual descriptor to avoid a
 // pathname check/read race. A concurrent newer recovery gives no method claim.
-export function readRecoveryOutcome(directory:string, expected:{helperPid:number; startedAfter:number; result:string;source?:'delta'|'united';route?:RecoveryRoute}, now=Date.now()):RecoveryOutcome|undefined {
+export function readRecoveryOutcome(directory:string, expected:{helperPid:number; startedAfter:number; result:string;source?:'alaska'|'delta'|'united';route?:RecoveryRoute}, now=Date.now()):RecoveryOutcome|undefined {
   let fd:number|undefined;
   try {
     fd=fs.openSync(path.join(directory,filename),fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);

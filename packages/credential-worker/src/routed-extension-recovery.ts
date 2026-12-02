@@ -4,14 +4,14 @@ import {FlightError} from '../../flight-harness/src/errors.js';
 import {BridgeError} from '../../browser-extension/src/errors.js';
 import {readAccountConnection,readAccountProofs} from '../../flight-harness/src/browser-transport.js';
 import {establishExtensionBinding,extensionAccountMatches} from '../../flight-harness/src/extension-binding.js';
-import {validRoutedAccountResult,validAccountResultForRequest,type AccountRequest,type AccountSource,type LoginCredential} from '../../browser-extension/src/account-protocol.js';
+import {validRoutedAccountResult,validAccountResultForRequest,type AccountRequest,type AccountSource as WireSource,type LoginCredential} from '../../browser-extension/src/account-protocol.js';
 import {createAccountHost,AccountHostError,type AccountHost} from './extension-host.js';
 import {validRecoveryRoute,type RecoveryRoute} from './recovery-route.js';
 import type {RecoveryEvent,RecoveryResult,RecoveryDisposition,RoutedRecoveryEvidence} from './outcome.js';
 
 // This path is deliberately separate from legacy recovery until both browser
 // sessions have been considered by the coordinator. No selector is written.
-export async function recoverRoutedExtensionAccount(directory:string,source:AccountSource,profile:string,credential:LoginCredential,
+export async function recoverRoutedExtensionAccount(directory:string,source:'alaska'|WireSource,profile:string,credential:LoginCredential,
  signal:AbortSignal,route:RecoveryRoute,emit:(event:RecoveryEvent)=>void,onVerificationReady?:()=>void,
  dependencies:{host?:typeof createAccountHost;connection?:typeof readAccountConnection;proofs?:typeof readAccountProofs}={}):Promise<{result:RecoveryResult;evidence:RoutedRecoveryEvidence}> {
  let evidence:RoutedRecoveryEvidence={source,route,passwordSubmission:false,cleanup:'confirmed',human:'none',disposition:'unknown-error'};
@@ -26,7 +26,7 @@ export async function recoverRoutedExtensionAccount(directory:string,source:Acco
   // The transport can lose the reply after dispatch. Only complete, validated
   // browser metadata can subsequently reduce unknown back to false.
   commandStarted=true;evidence={...evidence,passwordSubmission:'unknown',cleanup:'unknown'};
-  const request:AccountRequest={action:'recover',source,profile,credential,expected:proofs.expected??null,humanPolicy:route.humanPolicy,...(proofs.secondaryExpected?{secondaryExpected:proofs.secondaryExpected}:{})};
+  const request:AccountRequest={action:'recover',source:source as WireSource,profile,credential,expected:proofs.expected??null,humanPolicy:route.humanPolicy,...(proofs.secondaryExpected?{secondaryExpected:proofs.secondaryExpected}:{})};
   const response=await host.run(request,signal,undefined,()=>{
    evidence={...evidence,human:'incomplete'};emit('verification-ready');onVerificationReady?.();
   });
