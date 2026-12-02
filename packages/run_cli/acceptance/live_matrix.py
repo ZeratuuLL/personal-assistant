@@ -493,6 +493,42 @@ def hotel_sections(text: str) -> dict[str, str]:
     return {name: "\n".join(lines) for name, lines in sections.items()}
 
 
+# A stay that timed out as a whole is printed in its section as
+# "Stay A → B: timed out: a page took over N s (HOTEL_PAGE_TIMEOUT)." with the code at the end.
+_STAY_CODE = re.compile(r"(?m)^Stay [^\n]*\(([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)\)\.?[ \t]*$")
+# The labels of the hotel utility's failure step lines (packages/hotel-harness/src/failure-steps.ts).
+# Each is printed from a closed, value-free grammar as "Label: token".
+_STEP_LABELS = ("Stage", "Account stage", "Method", "Error", "HTTP", "Identity status", "Member class",
+                "Page", "Page phase", "Connector boundary")
+_STEP_LINE = re.compile(r"^(" + "|".join(_STEP_LABELS) + r"): (.*)$")
+_STEP_TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
+
+
+def hotel_section_codes(section: str) -> list[str]:
+    """The error codes a provider's section shows: failure lines and timed-out stay lines."""
+    return list(dict.fromkeys(_SECTION_CODE.findall(section) + _STAY_CODE.findall(section)))
+
+
+def hotel_step_lines(section: str) -> list[str]:
+    """The value-free step lines that follow the first error code of a section.
+
+    A line is kept as ``Label: token`` only when its value is one plain token (a stage,
+    method or error code). A line whose value is anything else is kept as its label alone,
+    so no address, name or page text can be retained. Lines before the first error code,
+    which may be page content, are never read.
+    """
+    kept: list[str] = []
+    after_code = False
+    for line in section.split("\n"):
+        if _SECTION_CODE.match(line) or _STAY_CODE.match(line):
+            after_code = True
+            continue
+        match = _STEP_LINE.match(line.rstrip()) if after_code else None
+        if match:
+            kept.append(line.rstrip() if _STEP_TOKEN.fullmatch(match.group(2)) else match.group(1))
+    return kept
+
+
 def hotel_json_codes(document: dict, provider: str) -> list[str] | None:
     """The failure code of ``provider``'s section in a hotel ``--json`` document; ``None`` without a section."""
     sections = [section for section in document.get("sections") or []
@@ -942,7 +978,7 @@ class Runner:
 
     def _hotel_unit(self, row_id, provider, exchange, needles, names):
         section = hotel_sections(exchange.text()).get(provider)
-        codes = (_SECTION_CODE.findall(section) if section is not None
+        codes = (hotel_section_codes(section) if section is not None
                  else hotel_json_codes(exchange.document(), provider))
         conditions = {"section_present": section is not None}
         conditions.update({name: needle in (section or "") for name, needle in zip(names, needles)})
@@ -950,8 +986,9 @@ class Runner:
             conditions["section_no_error_code"] = section is not None and not codes
         result, reason, all_codes = classify_unit([exchange], conditions, "hotel", codes)
         self._hold_from(provider, "hotel", all_codes)
+        steps = hotel_step_lines(section) if section is not None and codes else []
         return self._record(row_id, provider, result, reason, conditions=conditions, codes=all_codes,
-                            exchanges=[exchange])
+                            exchanges=[exchange], extra={"failure_steps": steps} if codes else None)
 
     def _run_a11c(self, row_id):
         for provider in HOTELS:
