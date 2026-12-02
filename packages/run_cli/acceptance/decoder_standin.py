@@ -1,6 +1,6 @@
 """The stand-in decoder of the future-decoder test.
 
-Audience: ``run_fixture_tests`` and anyone checking the decoder path by hand.
+Audience: the decoder-path unit tests and anyone checking the decoder path by hand.
 
 ``decode(text, handle)`` finds tool calls in raw model text with the documented call
 encoding, forwards the input of every call to the tool the description names, unchanged,

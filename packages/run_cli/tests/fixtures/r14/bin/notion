@@ -1,0 +1,14 @@
+#!/usr/bin/env python3
+"""Stand-in for bin/notion in the R14 Table B tests. It reaches no service.
+
+Every start appends one JSON line to $PA_FIXTURE_OUT/notion.jsonl with its arguments and
+its whole standard input, then prints {"standin":"notion"} and exits 0.
+"""
+import json
+import os
+import sys
+from pathlib import Path
+
+with open(Path(os.environ["PA_FIXTURE_OUT"]) / "notion.jsonl", "a", encoding="utf-8") as handle:
+    handle.write(json.dumps({"argv": sys.argv[1:], "stdin": sys.stdin.read()}) + "\n")
+print('{"standin":"notion"}')
