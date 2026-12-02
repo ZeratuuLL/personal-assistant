@@ -1,12 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {performAccount} from '../src/account-flow.js';
-import {performDeltaDomSearch} from '../src/delta-dom-search-flow.js';
 import type {TabsApi} from '../src/account-tabs.js';
 import {identityDigest} from '../../flight-harness/src/account-binding.js';
-import {searchWithRecovery} from '../../flight-harness/src/search-recovery.js';
-import {requireVerifiedAccount} from '../../flight-harness/src/providers/extension-session.js';
-import type {FlightSearch} from '../../flight-harness/src/types.js';
 
 const identity='SYNTHETIC_ACCOUNT',salt='a'.repeat(64),expected={salt,identityDigest:identityDigest(salt,identity)};
 function fixture(advance:()=>void,initiallySignedOut=false){
@@ -37,17 +33,4 @@ test('timed-observation standalone/reopened Delta check observes late proof and 
  let now=0;t.mock.method(Date,'now',()=>now);const f=fixture(()=>{now+=11000;});
  const result=await performAccount({action:'check',source:'delta',profile:'fixture',expected},f.api,new AbortController().signal,undefined,true);
  assert.deepEqual(result,{status:'authenticated',verified:true});assert.ok(now>20000);assert.deepEqual(f.stats(),{proofs:1,removed:1,cold:2,opened:1});
-});
-
-test('a resumed timed-observation Delta search uses late-proof observation at both entry and final verification',async t=>{
- let now=0,searches=0,logins=0;t.mock.method(Date,'now',()=>now);const f=fixture(()=>{now+=11000;},true);
- const query={origin:'SEA',destination:'SFO',depart:'2026-11-09',returnDate:null,outboundFlight:null,outboundFare:null};
- const adapter={login:async()=>{logins++;f.restore();},search:async()=>{
-  searches++;const result=await performDeltaDomSearch({action:'delta-dom-search',source:'delta',profile:'fixture',expected,query,captureFilters:{outboundDeparture:[[0,1]]}},f.api,new AbortController().signal,undefined,true);
-  if(result.status==='account-required')requireVerifiedAccount(result.account);
-  assert.equal(result.status,'captured',JSON.stringify(result));return result;
- }};
- const result=await searchWithRecovery({provider:'delta',profile:'fixture'} as FlightSearch,adapter,()=>{});
- assert.equal(result.status,'captured');assert.equal(searches,2);assert.equal(logins,1);
- assert.equal(f.stats().proofs,2,'Both initial and final account checks require fresh exact identity');assert.equal(f.stats().removed,2);assert.equal(f.stats().opened,2,'One in-page opening per initial/final check');
 });

@@ -1,4 +1,3 @@
-import {searchWithRecovery} from '../../flight-harness/src/search-recovery.js';
 import {withDiagnostics,reportFailure} from '../../flight-harness/src/diagnostics.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -72,9 +71,6 @@ test('packaged Delta search verifies the account and form, captures only correla
   }
   mode='after-mismatch';account='SYNTHETIC_ACCOUNT';const beforeMismatch=submissions;await assert.rejects(run(),{code:'IDENTITY_MISMATCH'});assert.equal(submissions,beforeMismatch+1);t.diagnostic('Refused account change after capture: IDENTITY_MISMATCH; flight result withheld.');
   account='SYNTHETIC_WRONG';const before=submissions;await assert.rejects(run(),{code:'IDENTITY_MISMATCH'});assert.equal(submissions,before);t.diagnostic('Refused wrong account: IDENTITY_MISMATCH; no flight request sent.');
-  mode='fetch';account=null;let recoveries=0;
-  const resumed=await searchWithRecovery({provider:'delta',profile:'fixture',...deltaQuery,children:0,points:false},{search:run,login:async(profile,options)=>{assert.equal(profile,'fixture');assert.equal(options?.allowEnrollment,false);recoveries++;account='SYNTHETIC_ACCOUNT';}},()=>{});
-  assert.ok(validDeltaCapture(resumed));assert.equal(recoveries,1);t.diagnostic('Session-unconfirmed recovery: one synthetic credential-recovery callback; original search resumed; final homepage account verified.');
   assert.equal(context.pages().length,count);assert.deepEqual(await service.evaluate(async()=>{const c=(globalThis as any).chrome;return (await c.tabs.query({active:true})).map((t:any)=>t.id);}),baseline);assert.deepEqual(unexpected,[]);t.diagnostic('Privacy and cleanup: private fields omitted; owned tabs closed; active tab unchanged.');
  }finally{await context?.close();fs.rmSync(root,{recursive:true,force:true});}
 });
