@@ -9,6 +9,7 @@
 // packages/browser-extension/test/hotel-connector-login-window.test.ts.
 import assert from 'node:assert/strict';
 import {execFileSync, spawn} from 'node:child_process';
+import {randomUUID} from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -352,12 +353,17 @@ test('a later stay of the same provider in the same command starts no second log
 
 // B14: the command's exit status and printed outcome, through the real CLI entry (src/cli.ts sets the
 // status itself). fixtures/login-window-cli.ts runs that entry in a child process against the composed
-// worker runtime and a synthetic signed-out Hilton, on a simulated clock, under a private temporary HOME
-// and TMPDIR (outside the checkout, as the product requires of connection state).
+// worker runtime and a synthetic signed-out Hilton, on a simulated clock. The child's HOME is a folder of
+// its own under the application's `.test-scratch` folder: outside every checkout (the product refuses
+// connection state inside one) and not a system temporary directory. Its TMPDIR is inside that folder
+// too, so the fixtures the child reuses create nothing in the system one. The folder is removed afterwards.
 test('B14 hilton points through the CLI entry: a sign-in that never completes ends at 600 s with LOGIN_TIMEOUT and the sentence once, and exits non-zero', async t => {
-    const real = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'hotel-login-window-cli-')));
-    fs.chmodSync(real, 0o700); fs.mkdirSync(path.join(real, 'tmp'), {mode: 0o700});
-    t.after(() => fs.rmSync(real, {recursive: true, force: true}));
+    const scratch = path.join(os.homedir(), 'Library', 'Application Support', 'Personal Assistant', '.test-scratch');
+    const created = path.join(scratch, `login-window-cli-${randomUUID()}`);
+    fs.mkdirSync(path.join(created, 'tmp'), {recursive: true, mode: 0o700});
+    const real = fs.realpathSync(created);
+    // Only this test's own folder is removed; the shared scratch folder goes only when it is left empty.
+    t.after(() => { fs.rmSync(real, {recursive: true, force: true}); try { fs.rmdirSync(scratch); } catch { /* in use by another run */ } });
     // The profile lock helper runs through uv: point it at the installed Pythons, as the isolated-HOME fixture does.
     let python = process.env.UV_PYTHON_INSTALL_DIR;
     if (!python) { try { python = execFileSync('uv', ['python', 'dir'], {encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], env: {...process.env, HOME: os.userInfo().homedir}}).trim(); } catch { /* uv's defaults */ } }
