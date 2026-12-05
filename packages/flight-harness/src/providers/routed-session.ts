@@ -116,7 +116,14 @@ export function routedSession(source:AccountSource,store:Pick<ProfileStore,'requ
    // decided here, after the coordinator, because the coordinator rebuilds the final
    // error from the attempt's reason and would report every session-required alike.
    // The recorded attempt, and what login, setup and search do with it, are unchanged.
-   if(!result.ok&&!recover&&alaskaSignedOut){step('session-signed-out');throw new SignedOutError();}
+   // Only that exact outcome qualifies: the coordinator stopped because the one read
+   // needed a session nobody may restore here, its cleanup was confirmed, and nothing
+   // was cancelled. A cancellation, a failed cleanup or any other stop keeps its code.
+   const read=result.attempts.at(-1);
+   if(!recover&&alaskaSignedOut&&!result.ok&&!controller.signal.aborted&&result.reason==='no-eligible-credential-path'&&result.attempts.length===1&&
+    read?.operation==='session-search'&&read.reason==='session-required'&&read.eligibility==='credentials'&&read.cleanup==='confirmed'){
+    step('session-signed-out');throw new SignedOutError();
+   }
    if(!result.ok){const last=result.attempts.at(-1);throw routeFailure(result.reason==='no-eligible-credential-path'&&last&&last.reason!=='none'?last.reason:result.reason);}
    if(!result.attempts.some(a=>a.operation==='recovery'))step('saved-session-reused');
   }finally{process.off('SIGINT',cancel);process.off('SIGTERM',cancel);}

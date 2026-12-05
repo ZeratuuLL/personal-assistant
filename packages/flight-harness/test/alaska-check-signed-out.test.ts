@@ -1,8 +1,10 @@
 // A read-only Alaska `auth check` that finds the everyday Chrome signed out ends as
 // the Alaska check always has: AUTH_INTERACTION_REQUIRED (exit 7) with the
-// `session-signed-out` step. Every case enters through the command entry `main`;
-// only the account host and the recovery call are doubles. HOME and TMPDIR point
-// into the checkout's ignored .dev folder before any harness module loads.
+// `session-signed-out` step. Every case enters through the command entry `main`
+// and runs the real session, classifier and coordinator. The doubles are the
+// account host, the recovery call, the profile lock, the device connection and,
+// for the session, the proof lookup. HOME and TMPDIR point into the checkout's
+// ignored .dev folder before any harness module loads.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -32,7 +34,7 @@ type Status=Exclude<AccountCheck,{status:'authenticated'}>['status'];
 type T=Parameters<NonNullable<Parameters<typeof test>[0]>>[0];
 const proof={salt:'a'.repeat(64),identityDigest:'d'.repeat(64)};
 const authenticated:RecoveryOutcome={kind:'authenticated',reason:'none',evidence:'validated-v2',passwordSubmission:true,cleanup:'confirmed',human:'none',eligibility:'terminal'};
-function scene(source:Source,status:Status) {
+function scene(source:Source,status:Status,onClose?:()=>void|Promise<void>) {
  profiles.create(source,'fixture');
  const directory=profiles.require(source,'fixture'),f={requests:[] as string[],recoveries:0,signedIn:false};
  // The search reads its identity proof from the profile itself.
@@ -41,7 +43,7 @@ function scene(source:Source,status:Status) {
  const store={require:()=>directory,withLock:async<V>(_source:string,_profile:string,work:(directory:string)=>Promise<V>)=>work(directory)};
  const connection=()=>({version:2 as const,token:'0'.repeat(64),port:12345,publicKey:'synthetic-public-key',extensionId:'a'.repeat(32),extensionDirectory:'/synthetic/not-installed'});
  const proofs=()=>({expected:proof,binding:{...proof,version:2 as const,transport:'extension' as const,source,profile:'fixture',extensionId:'a'.repeat(32),establishedAt:1},cacheProvenance:'chrome:synthetic'});
- const host=(async()=>({wait:async()=>{},close:async()=>{},run:(async(request:{action:string})=>{
+ const host=(async()=>({wait:async()=>{},close:async()=>{await onClose?.();},run:(async(request:{action:string})=>{
   f.requests.push(request.action);
   if(request.action==='alaska-search')return f.signedIn?{status:'search-error',reason:'page-unrecognized'}:{status:'account-required',account:failure};
   return f.signedIn?{status:'authenticated',verified:true}:failure;
@@ -109,3 +111,21 @@ test('alaska auth check that is signed in still succeeds without the step',async
  const r=await run(t,args(['auth','check'],'alaska'));
  assert.equal(r.exit,0,r.err);assert.match(r.out,/alaska profile 'fixture' is authenticated\./);
 });
+
+// What ends the command after the signed-out read takes precedence over it.
+for(const status of ['signed-out','login-required'] as const){
+ test(`alaska auth check, ${status} and then interrupted while the host closes: the cancellation outcome`,async t=>{
+  // The session's own handler, as a termination signal reaches it.
+  const f=scene('alaska',status,()=>{process.emit('SIGTERM');});t.mock.method(adapterFor('alaska'),'checkAuthentication',f.session.checkAuthentication);
+  const r=await run(t,args(['auth','check'],'alaska'));
+  assert.equal(r.exit,20);assert.equal(r.code,'LOGIN_CANCELLED');assert.equal(r.steps.includes('session-signed-out'),false);
+  assert.deepEqual(f.requests,['check']);assert.equal(f.recoveries,0);
+ });
+ test(`alaska auth check, ${status} and then the host fails to close: the existing unknown-cleanup outcome`,async t=>{
+  const f=scene('alaska',status,()=>{throw new Error('synthetic lost close reply');});t.mock.method(adapterFor('alaska'),'checkAuthentication',f.session.checkAuthentication);
+  const r=await run(t,args(['auth','check'],'alaska'));
+  assert.equal(r.exit,12);assert.equal(r.code,'UNEXPECTED_RESPONSE');assert.equal(r.steps.includes('session-signed-out'),false);
+  assert.deepEqual(r.attempts.map(a=>[a.operation,a.reason,a.eligibility]),[['session-search','unknown-error','terminal']]);
+  assert.deepEqual(f.requests,['check']);assert.equal(f.recoveries,0);
+ });
+}
