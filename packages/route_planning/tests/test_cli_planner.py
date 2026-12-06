@@ -148,3 +148,29 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(result["modes"][0]["status"], "degraded")
         self.assertEqual(result["modes"][0]["distance_meters"], 26000)
         self.assertEqual(result["modes"][0]["deadline"]["status"], "unknown")
+
+    def test_a_building_centre_endpoint_is_routed_by_place_id_with_a_warning(self):
+        # Observed 2026-12-06, redacted: a street address Google matches at its building's centre.
+        sent = []
+
+        def handle(request):
+            if request.url.host == "geocode.googleapis.com":
+                return httpx.Response(200, json={"results": [{
+                    "location": {"latitude": 47.6088, "longitude": -122.3404}, "placeId": "ChIJ_building",
+                    "formattedAddress": "85 Market St, Seattle, WA 98101, USA", "granularity": "GEOMETRIC_CENTER",
+                    "types": ["premise", "street_address"]}]})
+            sent.append(json.loads(request.content))
+            return httpx.Response(200, json={"routes": [{"distanceMeters": 6874, "duration": "933s", "staticDuration": "900s"}]})
+
+        output = io.StringIO()
+        factory = lambda *_: GoogleClient("synthetic-key", transport=httpx.MockTransport(handle))
+        with patch("packages.route_planning.credentials.get_key", return_value="synthetic-key"), \
+                patch("packages.route_planning.client.GoogleClient", side_effect=factory), redirect_stdout(output):
+            main(["plan", "--json", "--origin", "85 Market St, Seattle, WA 98101",
+                  "--destination-coordinates", "47.6687,-122.3502", "--mode", "drive"])
+        result = json.loads(output.getvalue())
+        self.assertEqual("building_centre", result["resolved_endpoints"]["origin"]["precision"])
+        self.assertIn("The origin address is located at the centre of its building, not at a specific entrance.",
+                      result["warnings"])
+        self.assertTrue(sent)
+        self.assertEqual({"placeId": "ChIJ_building"}, sent[0]["origin"])

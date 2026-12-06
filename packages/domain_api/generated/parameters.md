@@ -570,7 +570,7 @@ An error result may also carry the optional field `detail`, when the tool has co
 | Code | Detail | Meaning |
 | --- | --- | --- |
 | `needs_clarification` | `area` | That place is an area such as a neighborhood or city, not one location, so its place identifier will not work either; give a street address with a building number, a specific venue, or coordinates. |
-| `needs_clarification` | `approximate_location` | Google locates that place only approximately (for example a building's center); give entrance coordinates or a specific venue. |
+| `needs_clarification` | `approximate_location` | Google locates that place only approximately; give entrance coordinates, a specific venue, or the place identifier of a listed candidate. |
 
 ## notion
 
