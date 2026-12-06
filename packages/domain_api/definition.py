@@ -12,6 +12,7 @@ A definition file lives in ``packages/domain_api/definitions/<tool>.json``::
      "fields": {NAME: FIELD, ...},
      "operations": {NAME: OPERATION, ...},
      "errors": {"CODE": "Short line for the assistant.", ...},
+     # or {"CODE": {"line": "...", "details": {"DETAIL": "Line for that confirmed case."}}}
      "readiness": [{"marker": "Sign in in the opened tab", "streams": ["stderr"],
                     "message": "Sign in in the Chrome window that just opened."}]}
 
@@ -123,6 +124,7 @@ import copy
 import datetime
 import json
 import re
+import dataclasses
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -154,7 +156,11 @@ SCHEMA = {
                        {"type": "string", "minLength": 1},
                        {"type": "object", "additionalProperties": False, "required": ["line"],
                         "properties": {"line": {"type": "string", "minLength": 1},
-                                       "uncertain": {"type": "boolean"}}}]}},
+                                       "uncertain": {"type": "boolean"},
+                                       "details": {"type": "object", "minProperties": 1,
+                                                   "propertyNames": {"type": "string",
+                                                                     "pattern": "^[A-Za-z][A-Za-z0-9_]*$"},
+                                                   "additionalProperties": {"type": "string", "minLength": 1}}}}]}},
         "readiness": {"type": "array", "items": {
             "type": "object", "additionalProperties": False, "required": ["marker", "streams", "message"],
             "properties": {"marker": {"type": "string", "minLength": 1},
@@ -299,6 +305,7 @@ class Definition:
     readiness: tuple[dict, ...]
     path: Path | None = None
     uncertain_errors: frozenset = frozenset()  # codes after which a write may already have happened
+    error_details: dict = dataclasses.field(default_factory=dict)  # code -> {detail: line}
 
     def value_schema(self, name: str) -> dict:
         """The JSON Schema a value of field ``name`` must fit."""
@@ -343,6 +350,8 @@ def load(path, *, require_bound: bool = False) -> Definition:
         errors={code: entry if isinstance(entry, str) else entry["line"]
                 for code, entry in document["errors"].items()},
         readiness=tuple(document["readiness"]), path=path,
+        error_details={code: dict(entry["details"]) for code, entry in document["errors"].items()
+                       if isinstance(entry, dict) and entry.get("details")},
         uncertain_errors=frozenset(code for code, entry in document["errors"].items()
                                    if isinstance(entry, dict) and entry.get("uncertain")))
     _check(definition)
