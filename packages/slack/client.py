@@ -5,6 +5,7 @@ from datetime import timedelta
 from contextlib import asynccontextmanager
 import json
 import logging
+import re
 from pathlib import Path
 import secrets
 import sys
@@ -15,11 +16,12 @@ import webbrowser
 import httpx
 from mcp import ClientSession, McpError
 from mcp.client.auth import OAuthClientProvider
+from mcp.client.auth.exceptions import OAuthFlowError
 from mcp.client.streamable_http import streamable_http_client
 from mcp.shared.auth import OAuthClientInformationFull, OAuthClientMetadata, OAuthToken
 
 from packages.slack.storage import DATA, SlackError, connection_directory, validate_config
-from packages.device_state.files import private_directory, read_json, write_json
+from packages.device_state.files import BusyStateError, private_directory, read_json, write_json
 DEPENDENCY = json.loads(Path(__file__).with_name('dependency.json').read_text())
 ENDPOINT = DEPENDENCY['url']
 SCOPES = DEPENDENCY['scopes']
@@ -334,7 +336,7 @@ async def check_connection():
         message = safe_error(error)
         if 'Slack sign-in is required' in message:
             return {'connection': 'needs_sign_in'}
-        return {'connection': 'could_not_check', 'reason': message}
+        return {'connection': 'could_not_check', 'reason': coded_error(error)}
     return {'connection': 'working', 'tool_count': len(tools)}
 
 
@@ -358,6 +360,55 @@ def safe_error(error):
     if isinstance(error, httpx.HTTPStatusError):
         return f'Slack HTTP {error.response.status_code}. Check app approval, scopes, and network access. Any uncertain write must be reconciled before retrying.'
     return f'Slack connection failed ({type(error).__name__}). Check the consent page, callback registration, network access, and app approval. No tokens or raw exceptions are printed; do not blindly retry writes.'
+
+
+# A stable code for each known failure, found from the message the failure carries. The dispatcher keeps a
+# code that the tool's error table lists and treats anything else as unknown, so a new known failure needs a row
+# here and in packages/domain_api/definitions/slack.json.
+ERROR_CODES = (
+    (r'Slack setup is incomplete', 'SLACK_NOT_CONFIGURED'),
+    (r'A Slack client ID is required|Use a fixed loopback callback|Different Slack settings already exist'
+     r'|Use the registered Slack app', 'SLACK_APP_SETTINGS_INVALID'),
+    (r'Saved Slack identity (is malformed|belongs to another app)', 'SLACK_IDENTITY_INVALID'),
+    (r'Slack could not confirm which user', 'SLACK_IDENTITY_UNCONFIRMED'),
+    (r'This Slack sign-in belongs to a different user', 'SLACK_IDENTITY_MISMATCH'),
+    (r'Saved Slack credentials belong to another app', 'SLACK_CREDENTIALS_MISMATCH'),
+    (r'Automatic Slack consent is paused', 'SLACK_CONSENT_PAUSED'),
+    (r'Slack declined authorization', 'SLACK_CONSENT_DECLINED'),
+    (r'Slack sign-in is required|Slack authorization expired', 'SLACK_SIGN_IN_REQUIRED'),
+    (r'Slack rejected access', 'SLACK_ACCESS_REJECTED'),
+    (r'Slack did not answer the tool listing', 'SLACK_LISTING_TIMEOUT'),
+    (r'Slack did not answer within 5 minutes', 'SLACK_OUTCOME_UNKNOWN'),
+    (r'Slack sign-in cancelled', 'SLACK_CANCELLED'),
+    (r'Slack HTTP \d+', 'SLACK_HTTP_ERROR'),
+    (r'Cannot read Slack argument|Slack arguments from|Slack argument file|Use call TOOL|--recover is only|--no-login is only',
+     'SLACK_INVALID_ARGUMENTS'),
+    (r'LOGIN_TIMEOUT: ', 'LOGIN_TIMEOUT'),
+)
+
+
+def error_code(error):
+    """The stable code of a known failure, or None for an unclassified exception."""
+    if isinstance(error, BusyStateError):
+        return 'SLACK_BUSY'
+    if isinstance(error, SlackError):
+        text = str(error)
+        return next((code for pattern, code in ERROR_CODES if re.match(pattern, text)), 'SLACK_CONNECTION_STATE')
+    if isinstance(error, httpx.HTTPStatusError):
+        return 'SLACK_HTTP_ERROR'
+    if isinstance(error, httpx.TransportError):
+        return 'SLACK_NETWORK_ERROR'
+    if isinstance(error, OAuthFlowError):
+        return 'SLACK_SIGN_IN_FAILED'
+    return None
+
+
+def coded_error(error):
+    """The failure's readable text led by its code (``CODE: text``), which is what the commands print."""
+    if isinstance(error, BaseExceptionGroup):
+        return '; '.join(dict.fromkeys(coded_error(child) for child in error.exceptions))
+    text, code = safe_error(error), error_code(error)
+    return text if code is None or text.startswith(code + ':') else f'{code}: {text}'
 
 
 async def serve():
@@ -468,10 +519,10 @@ def main():
                 print(f'Slack MCP access verified; {len(tools)} tools available. The saved connection is shared across this device’s checkouts.')
         return 0
     except KeyboardInterrupt:
-        print('Slack sign-in cancelled; saved files were preserved.', file=sys.stderr)
+        print('SLACK_CANCELLED: Slack sign-in cancelled; saved files were preserved.', file=sys.stderr)
         return 130
     except Exception as error:
-        print(safe_error(error), file=sys.stderr)
+        print(coded_error(error), file=sys.stderr)
         return 1
 
 

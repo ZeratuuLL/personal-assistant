@@ -1,14 +1,22 @@
 """The slack definition: loads, maps every operation to an approved catalog command, and holds the A16 and A19 rows."""
+import contextlib
+import io
 import json
 import shutil
 import unittest
 import uuid
 from pathlib import Path
+from unittest import mock
 
-from packages.domain_api import definition, results
+import httpx
+
+from packages.domain_api import definition, errors, results
 from packages.domain_api.validate import check_examples, validate
 from packages.run_cli import catalog as catalog_module
 from packages.run_cli import classify
+from packages.slack import client
+from packages.slack.storage import SlackError
+from packages.device_state.files import BusyStateError
 
 DEFINITION = Path(__file__).resolve().parents[1] / "definitions" / "slack.json"
 SCRATCH = Path(__file__).resolve().parents[3] / ".dev" / "domain-api-tests"
@@ -124,6 +132,58 @@ class SlackDefinitionTest(unittest.TestCase):
                 self.assertTrue(results.is_rejection(outcome))
                 if name is not None:
                     self.assertEqual(outcome["parameter"], name)
+
+    def printed(self, error):
+        """What the Slack command writes to standard error for this failure."""
+        return client.coded_error(error) + "\n"
+
+    def test_known_failures_keep_their_code_through_the_dispatcher_rules(self):
+        known = {
+            "SLACK_SIGN_IN_REQUIRED": SlackError("Slack sign-in is required. Run ./bin/slack login, then resume the task."),
+            "SLACK_IDENTITY_MISMATCH": SlackError("This Slack sign-in belongs to a different user or workspace than the saved connection."),
+            "SLACK_IDENTITY_UNCONFIRMED": SlackError("Slack could not confirm which user and workspace this sign-in belongs to."),
+            "SLACK_OUTCOME_UNKNOWN": SlackError("Slack did not answer within 5 minutes, so the outcome is unknown."),
+            "SLACK_LISTING_TIMEOUT": SlackError("Slack did not answer the tool listing within 5 minutes. Nothing was changed."),
+            "SLACK_CONSENT_PAUSED": SlackError("Automatic Slack consent is paused because legacy checkout discovery is unavailable."),
+            "SLACK_NOT_CONFIGURED": SlackError("Slack setup is incomplete. Guide the user."),
+            "SLACK_BUSY": BusyStateError("Saved state is busy in another process at /x. Retry later."),
+            "SLACK_INVALID_ARGUMENTS": SlackError("Slack arguments from standard input are not valid JSON."),
+            "SLACK_HTTP_ERROR": httpx.HTTPStatusError("x", request=httpx.Request("POST", "https://x"),
+                                                      response=httpx.Response(500, request=httpx.Request("POST", "https://x"))),
+            "SLACK_NETWORK_ERROR": httpx.ConnectError("synthetic"),
+            "LOGIN_TIMEOUT": SlackError(client.LOGIN_TIMEOUT),
+        }
+        for expected, error in known.items():
+            with self.subTest(expected):
+                stderr = self.printed(error)
+                code = errors.detect_code(self.slack, "", stderr)
+                self.assertEqual(code, expected, stderr)
+                summary = errors.error_summary(code, self.slack, uncertain=False)
+                self.assertEqual(summary["error"], expected)
+                self.assertEqual(summary["message"], errors.message_for(expected, self.slack))
+
+    def test_an_unclassified_exception_becomes_unknown_error(self):
+        stderr = self.printed(ValueError("synthetic"))
+        self.assertIsNone(errors.detect_code(self.slack, "", stderr))
+        summary = errors.error_summary(None, self.slack)
+        self.assertEqual((summary["error"], summary["message"]), ("unknown_error", errors.UNKNOWN_MESSAGE))
+
+    def test_the_command_prints_the_code_and_keeps_its_readable_text(self):
+        with mock.patch.object(client, "read_arguments", side_effect=SlackError("Slack arguments from standard input are not valid JSON. Correct the input before retrying.")), \
+             mock.patch.object(client.sys, "argv", ["slack", "call", "slack_read_canvas", "--arguments-file", "-"]), \
+             contextlib.redirect_stderr(io.StringIO()) as stderr:
+            self.assertEqual(client.main(), 1)
+        text = stderr.getvalue()
+        self.assertEqual(text, "SLACK_INVALID_ARGUMENTS: Slack arguments from standard input are not valid JSON. Correct the input before retrying.\n")
+        self.assertEqual(errors.detect_code(self.slack, "", text), "SLACK_INVALID_ARGUMENTS")
+
+    def test_every_code_the_client_can_print_is_listed_and_every_listed_code_can_be_printed(self):
+        printable = {code for _, code in client.ERROR_CODES} | {
+            "SLACK_BUSY", "SLACK_CONNECTION_STATE", "SLACK_HTTP_ERROR", "SLACK_NETWORK_ERROR", "SLACK_SIGN_IN_FAILED"}
+        self.assertEqual(printable, set(self.slack.errors))
+        for code, line in self.slack.errors.items():
+            self.assertNotEqual(line, errors.UNKNOWN_MESSAGE, code)
+            self.assertNotIn("bin/", line, code)
 
     def test_unknown_operation_is_unsupported(self):
         self.assertEqual(self.check(operation="login"), results.unsupported_operation())
