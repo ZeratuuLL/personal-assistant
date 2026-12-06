@@ -32,6 +32,8 @@ contradictions. An explicit human task override, including a waived stage, takes
 precedence: record it in existing working context and do not reinstate it under
 another name. A task waiver does not change standing policy for later work.
 Investigate failures through the ordinary flow before adding diagnostic tooling.
+Apply the [development principle for combining compatible requests](principles.md)
+when new requirements arrive during active work, before starting affected work.
 
 ## Choose the change process
 
