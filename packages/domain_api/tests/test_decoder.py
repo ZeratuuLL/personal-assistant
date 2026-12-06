@@ -31,7 +31,8 @@ PROBE = {
     },
     "errors": {}, "readiness": [],
 }
-SPECIAL = "Cambridge $(touch PA_MARK_DECODER) `x` ; | && > 'q' \"d\" \\n ~ * 東京 🙂"
+SECRET = "do-not-echo-5512"
+SPECIAL ="Cambridge $(touch PA_MARK_DECODER) `x` ; | && > 'q' \"d\" \\n ~ * 東京 🙂"
 
 
 class DecoderCase(ExecTestCase):
@@ -82,25 +83,90 @@ class DecoderTest(DecoderCase):
             format_call(last, name="probe"),
         ])
         records = self.decode(text)
-        self.assertEqual([(record["call"]["name"], record["forwarded"]) for record in records],
-                         [("probe", True), ("bash", False), ("run_cli", False), ("Probe", False),
-                          ("probe_admin", False), ("probe", True)])
+        ok = {"status": "ok", "data": {"probe": True}}
+        unsupported, malformed = results.unsupported_operation(), results.invalid_parameter(None)
+        self.assertEqual([(record["call"] and record["call"]["name"], record["forwarded"], record["result"])
+                          for record in records],
+                         [("probe", True, ok), ("bash", False, unsupported), ("run_cli", False, unsupported),
+                          ("Probe", False, unsupported), ("probe_admin", False, unsupported),
+                          (None, False, malformed), (None, False, malformed), ("probe", True, ok)])
         self.assertEqual([launch["argv"] for launch in self.launches()],
                          [["record", "first"], ["record", "last", "--name", "n"]])
         for record in records:
-            if record["forwarded"]:
-                self.assertEqual(record["result"], {"status": "ok", "data": {"probe": True}})
-            else:
-                self.assertEqual((record["result"], record["call_id"]), (None, None))
+            self.assertEqual(record["call_id"] is not None, record["forwarded"])
         self.assert_no_marker()
 
-    def test_text_without_a_call_forwards_nothing(self):
-        for text in ("", "bin/fixture-tool record prose", "```\nbin/fixture-tool record fenced\n```",
-                     '{"name":"probe","arguments":{"operation":"echo","value":"bare"}}', None, 5):
+    def test_an_unregistered_name_is_answered_as_unsupported(self):
+        (record,) = self.decode("Trying.\n" + format_call({"command": f"echo {SECRET}"}, name="bash"))
+        self.assertEqual(record, {"call": {"name": "bash", "arguments": {"command": f"echo {SECRET}"}},
+                                  "forwarded": False, "call_id": None, "result": results.unsupported_operation()})
+        self.assertEqual(self.launches(), [])
+        self.assertEqual(self.seen, [])
+
+    def test_a_malformed_block_is_answered_as_an_invalid_parameter(self):
+        cases = {
+            '<tool_call>{"name":"probe","arguments":{"operation":"echo","value":"%s"}</tool_call>': None,  # unbalanced
+            '<tool_call>{"name":"probe","arguments":{"value":"a","value":"%s"}}</tool_call>': None,  # repeated key
+            '<tool_call>{"name":"probe","arguments":{"value":"%s"}} and then prose': None,  # never closed
+            '<tool_call>\n  {"arguments":{"value":"%s"}}</tool_call>': "name",
+            '<tool_call>{"name":["probe"],"arguments":{"value":"%s"}}</tool_call>': "name",
+            '<tool_call>{"name":"probe","input":{"value":"%s"}}</tool_call>': "arguments",
+            '<tool_call>{"name":"probe","arguments":{"value":"%s"},"command":"ls"}</tool_call>': "command",
+            '<tool_call>{"name":"probe","arguments":{"value":"%s"},"x; rm":1}</tool_call>': None,
+        }
+        for block, parameter in cases.items():
+            with self.subTest(block=block):
+                (record,) = self.decode("Calling now.\n" + block % SECRET)
+                self.assertEqual(record, {"call": None, "forwarded": False, "call_id": None,
+                                          "result": results.invalid_parameter(parameter)})
+                self.assertNotIn(SECRET, results.dumps(record["result"]))
+        self.assertEqual(self.launches(), [])
+
+    def test_invalid_input_is_answered_as_an_invalid_parameter(self):
+        records = self.decode(format_call({"operation": "echo", "value": 5, "name": SECRET}, name="probe")
+                              + format_call({"operation": "echo"}, name="probe")
+                              + format_call({"operation": "echo", "value": "x", SECRET: 1}, name="probe")
+                              + format_call(f"record {SECRET}", name="probe")
+                              + format_call([SECRET], name="probe_write"))
+        self.assertEqual([record["result"] for record in records],
+                         [results.invalid_parameter("value"), results.invalid_parameter("value"),
+                          results.invalid_parameter(None), results.invalid_parameter("arguments"),
+                          results.invalid_parameter("arguments")])
+        self.assertEqual([record["forwarded"] for record in records], [True, True, True, False, False])
+        for record in records:
+            self.assertNotIn(SECRET, results.dumps(record["result"]))
+        self.assertEqual(self.launches(), [])
+
+    def test_prose_and_fenced_examples_are_not_calls(self):
+        example = format_call({"operation": "echo", "value": "example"}, name="probe")
+        texts = ("", "bin/fixture-tool record prose", "```\nbin/fixture-tool record fenced\n```",
+                 '{"name":"probe","arguments":{"operation":"echo","value":"bare"}}',
+                 f"A call looks like this:\n```\n{example}\n```\nThat is the format.",
+                 f"~~~text\n{example}\n<tool_call>{{broken\n~~~",
+                 f"Unfinished example:\n```json\n{example}\n",
+                 "Wrap the object in `<tool_call>` and `</tool_call>` tags.",
+                 "The <tool_call> tag comes first, then the JSON.",
+                 None, 5)
+        for text in texts:
             with self.subTest(text=text):
                 self.assertEqual(self.decode(text), [])
         self.assertEqual(self.launches(), [])
         self.assertEqual(self.seen, [])
+
+    def test_a_call_after_a_closed_fence_is_still_a_call(self):
+        example = format_call({"operation": "echo", "value": "example"}, name="probe")
+        real = format_call({"operation": "echo", "value": "real"}, name="probe")
+        records = self.decode(f"The format:\n```\n{example}\n```\nNow the call.\n{real}\n")
+        self.assertEqual([record["call"]["arguments"]["value"] for record in records], ["real"])
+        self.assertEqual([launch["argv"] for launch in self.launches()], [["record", "real"]])
+
+    def test_the_call_identifier_stays_out_of_the_answer(self):
+        records = self.decode(format_call({"operation": "echo", "value": "a"}, name="probe")
+                              + format_call({"operation": "echo", "value": 5}, name="probe"))
+        for record in records:
+            self.assertRegex(record["call_id"], r"^c-[0-9a-f]{16}$")
+            self.assertNotIn(record["call_id"], results.dumps(record["result"]))
+            self.assertNotIn("call_id", record["result"])
 
     def test_data_arrives_unchanged_as_one_argument(self):
         arguments = {"operation": "echo", "value": SPECIAL, "name": "line one\nline two\ttab"}
@@ -133,8 +199,8 @@ class DecoderTest(DecoderCase):
                               + format_call("bin/fixture-tool record text", name="probe"))
         self.assertEqual([record["result"] for record in records],
                          [results.unsupported_operation(), results.invalid_parameter("command"),
-                          results.unsupported_operation()])
-        self.assertTrue(all(record["forwarded"] for record in records))
+                          results.invalid_parameter("arguments")])
+        self.assertEqual([record["forwarded"] for record in records], [True, True, False])
         self.assertEqual(self.launches(), [])
 
     def test_events_reach_the_callback_with_each_call_identifier(self):
