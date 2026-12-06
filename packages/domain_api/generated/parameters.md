@@ -263,6 +263,12 @@ Errors:
 | `KEYCHAIN_AUTHORIZATION_INCOMPLETE` | The saved credentials were kept, but a fresh read of them was not authorised. |
 | `KEYCHAIN_ACCESSOR_UPDATE_REQUIRED` | The device's credential helper has to be updated by the operator. |
 
+An error result may also carry the optional field `detail`, when the tool has confirmed a more specific case of that code. The `error` code is unchanged, and `message` is then the detail's meaning:
+
+| Code | Detail | Meaning |
+| --- | --- | --- |
+| `AUTH_INTERACTION_REQUIRED` | `SESSION_SIGNED_OUT` | The airline shows this saved account signed out right now. It needs sign-in before it can be used; the status check did not sign in. |
+
 ## gmail
 
 Search and read Gmail of a saved Google profile, list its labels, list saved profiles and check a saved connection. Never sends or changes mail.

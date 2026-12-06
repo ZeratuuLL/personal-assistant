@@ -208,6 +208,26 @@ class WordingTest(unittest.TestCase):
         self.assertIn("| `modes` | array | route | `[\"drive\"]` |", markdown)
         self.assertIn("| `profile` | string | all except list_profiles (required) |", markdown)
 
+    def test_reference_lists_each_error_detail_under_its_code(self):
+        definitions = definition.load_all()
+        markdown = generate.reference_markdown(definitions)
+        with_details = [tool for tool, loaded in definitions.items() if loaded.error_details]
+        self.assertIn("flight", with_details)
+        self.assertEqual(len(with_details), markdown.count(generate.ERROR_DETAIL_NOTE))
+        self.assertIn("optional field `detail`", generate.ERROR_DETAIL_NOTE)
+        for tool, loaded in definitions.items():
+            section = markdown.split(f"\n## {tool}\n", 1)[1].split("\n## ", 1)[0]
+            with self.subTest(tool=tool):
+                self.assertEqual(bool(loaded.error_details), "| Code | Detail | Meaning |" in section)
+                for code, listed in loaded.error_details.items():
+                    self.assertEqual(1, section.count(f"\n| `{code}` | {generate._cell(loaded.errors[code])} |"))
+                    for detail, text in listed.items():
+                        self.assertEqual(1, section.count(f"\n| `{code}` | `{detail}` | {generate._cell(text)} |"))
+                if loaded.error_details:  # the detail table follows the error table
+                    self.assertLess(section.index("| Code | Meaning |"), section.index(generate.ERROR_DETAIL_NOTE))
+        flight = definitions["flight"].error_details["AUTH_INTERACTION_REQUIRED"]["SESSION_SIGNED_OUT"]
+        self.assertIn(f"| `AUTH_INTERACTION_REQUIRED` | `SESSION_SIGNED_OUT` | {flight} |", markdown)
+
     def test_reference_declares_its_audience_first(self):
         lines = generate.reference_markdown(definition.load_all()).splitlines()
         self.assertEqual("# Task tool parameter reference", lines[0])
