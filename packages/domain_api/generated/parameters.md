@@ -579,7 +579,7 @@ Operations (`operation`):
 - `search` (read): Search Notion pages and databases, or look up a user.
 - `ai_search` (read): Search with Notion AI, when the connection's tool access says it is available.
 - `fetch` (read): Read a page, database, data source or saved view.
-- `get_comments` (read): Read a page's discussions and comments. A successful result with no discussion entries means the page has no comments (open ones, or resolved ones too with include_resolved); suggested_edits_status only says whether suggested-edit discovery is available on the plan.
+- `get_comments` (read): Read a page's discussions and comments. A successful page-wide read (no discussion_id or cursor) with no discussion entries means no comments in that scope (include_resolved adds resolved ones). suggested_edits_status is about suggested edits only.
 - `list_private_pages` (read): List the pages and databases in the person's Private sidebar section.
 - `list_shared_pages` (read): List the pages and databases in the person's Shared sidebar section.
 - `list_recent_pages` (read): List the pages and databases in the person's recently viewed items.
