@@ -4,10 +4,14 @@ Audience: contributors designing skills and their supporting utilities.
 
 Development workflow belongs in [development practices](workflow.md).
 
-- **Use the shared execution interface.** Assistant operations use
-  [`run_cli`](../../packages/run_cli/README.md) with documented command inputs and
-  JSON payloads. Utilities own provider parsing, authentication and recovery;
-  repository development retains the native coding tools and direct CLIs.
+- **Use typed task tools.** Assistant operations use registered domain tools and
+  their declared parameters. Maintain schemas, validation, effects, private
+  adapter mappings and generated parameter references from one definition
+  source. Each domain chooses its own fields; document required combinations and
+  conflicts. Skills explain task decisions and result interpretation, with only
+  examples that clarify use. Provider parsing, authentication and recovery stay
+  in the backend. Repository development retains native coding tools and direct
+  CLIs.
 - **Keep interfaces simple.** Use explicit inputs, useful defaults, consistent
   results, and actionable errors. Skills express the task; utilities own provider
   parsing, authentication, recovery, and diagnostics.
@@ -15,7 +19,9 @@ Development workflow belongs in [development practices](workflow.md).
   inside the normal interface; involve the user for required consent or verification.
 - **Return useful facts.** Give concise results with units, price meanings,
   freshness, and limitations. Keep raw pages and internal diagnostics out of
-  ordinary responses.
+  ordinary responses. Known errors have short, evidenced summaries; unclassified
+  errors have a generic summary and a private backend trace. Do not ask the
+  personal assistant to investigate logs or call recovery/debugging endpoints.
 - **Avoid unnecessary work.** Apply requirements once the relevant facts are
   verified. Fetch details only for relevant options; reuse saved results only
   when they cover the requested scope.
