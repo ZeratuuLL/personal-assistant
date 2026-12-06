@@ -35,7 +35,8 @@ A single request may use several Google calls; request counts are returned.
 
 Present resolved endpoints, mode, route and approximate straight-line distances,
 departure/arrival, timezone, buffer and deadline result. Retain Google Maps and any
-additional attribution. Explain initial waiting separately from transit journey
+additional attribution. Preserve returned warnings about endpoint precision,
+including building centers. Explain initial waiting separately from transit journey
 time. Driving arrive-by returns a verified estimate among limited samples, never
 a proven latest possible departure. `search_incomplete`, missing timing, coverage
 failure and `no_suitable_departure` are not proof that travel is impossible.

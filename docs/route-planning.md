@@ -71,10 +71,16 @@ queries use Places; addresses/place IDs use Geocoding v4; coordinates need neith
 The tool returns candidates instead of choosing among multiple/coarse matches.
 A precise location or entrance is preferable for airports and large venues.
 
+Geocoded areas, `APPROXIMATE` locations and matches typed only as `premise` need
+clarification. A unique `street_address` at `GEOMETRIC_CENTER` precision is accepted
+using its place ID, with a warning that the endpoint is the building center.
+The same acceptance rule filters returned candidates. Preserve that warning;
+the coordinate does not identify an exact entrance.
+
 ## Structured requests
 
-For assistant calls, use this command and supply the following object as its
-`payload`. The direct CLI also accepts `--request-file path.json`. Do not mix a
+The operator CLI accepts the following object through `--request-file path.json`,
+or `-` for standard input. Do not mix a
 structured request with trip flags. `--json` works with either input style.
 
 ```text
