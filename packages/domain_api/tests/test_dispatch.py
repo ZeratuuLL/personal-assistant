@@ -394,18 +394,101 @@ class ErrorSummaryTest(DispatchCase):
         self.assertIn(log_line, trace.lookup("host-call-1")["trace"]["stderr"])  # the maintainer still has it
         self.assertEqual(len(self.launches()), 5)
 
+    SECTION_LINES = {"HOTEL_BROWSER_ADMISSION_TIMEOUT": ADMISSION_LINE,
+                     "SIGNED_OUT": "The account was signed out during the request.", "LOGIN_TIMEOUT": SENTENCE}
+
     @staticmethod
-    def section(source, code=None, parts=()):
-        """One hotel-style section, as the hotel result prints it; the profile alias is replaced."""
+    def section(source, code=None, parts=(), **failure_fields):
+        """One hotel-style section, as the hotel result prints it; the profile alias is replaced.
+
+        The utility's own sentence carries operator wording, as the source can produce it.
+        """
         section = {"source": source, "profile": "<alias>", "parts": list(parts), "notRun": []}
         if code:
-            section["failure"] = {"code": code, "message": f"{source} could not be read", "step": "admission"}
+            section["failure"] = {
+                "code": code, "step": "admission", **failure_fields,
+                "message": f"{source} could not be read. Run: npm run hotel -- search --source {source} --profile <alias> "
+                           "--page-timeout 90; then open chrome://extensions (see packages/hotel-harness/README.md)."}
         return section
 
+    def as_returned(self, section: dict) -> dict:
+        """The section as the assistant gets it: the table's line, no step, everything else as printed."""
+        if "failure" not in section:
+            return section
+        failure = {key: value for key, value in section["failure"].items() if key != "step"}
+        failure["message"] = self.SECTION_LINES.get(failure["code"], UNKNOWN["message"])
+        return {**section, "failure": failure}
+
     def sections_result(self, *sections, code=1, call_id="host-call-1"):
+        """Dispatch a call that prints these sections; return its result and the sections expected back."""
         document = {"command": "search", "sections": list(sections),
                     "retry": ["npm run hotel -- search --source marriott"], "next": []}
-        return self.failed(json.dumps(document), code=code, call_id=call_id), document["sections"]
+        result = self.failed(json.dumps(document), code=code, call_id=call_id)
+        return result, [self.as_returned(section) for section in sections]
+
+    def test_a_section_failure_carries_the_curated_line_not_the_operator_wording(self):
+        printed = self.section("marriott", "HOTEL_BROWSER_ADMISSION_TIMEOUT")
+        result, _ = self.sections_result(printed)
+        self.assertEqual(result["partial"]["sections"][0]["failure"],
+                         {"code": "HOTEL_BROWSER_ADMISSION_TIMEOUT", "message": ADMISSION_LINE})
+        text = results.dumps(result)
+        for operator_wording in ("npm run", "--page-timeout", "chrome://extensions", "README", "admission\"", "step"):
+            self.assertNotIn(operator_wording, text)
+        self.assertEqual(text.count(ADMISSION_LINE), 2)  # the call's own message and the section's
+        # the maintainer still has what the utility printed
+        self.assertIn("chrome://extensions", trace.lookup("host-call-1")["trace"]["stdout"])
+        self.assertIn("step", trace.lookup("host-call-1")["trace"]["stdout"])
+
+    def test_an_unlisted_section_code_carries_the_unknown_line(self):
+        result, _ = self.sections_result(self.section("ihg", "SOMETHING_NEW"), self.section("hilton", "TOOL_CRASHED"),
+                                         self.section("marriott", "LOGIN_TIMEOUT"))
+        self.assertEqual([part["failure"] for part in result["partial"]["sections"]],
+                         [{"code": "SOMETHING_NEW", "message": UNKNOWN["message"]},
+                          {"code": "TOOL_CRASHED", "message": UNKNOWN["message"]},
+                          {"code": "LOGIN_TIMEOUT", "message": SENTENCE}])
+        self.assertEqual((result["error"], result["message"]), ("LOGIN_TIMEOUT", SENTENCE))
+        self.assertNotIn("npm run", results.dumps(result))
+
+    def test_choices_subject_and_other_fields_of_a_failure_are_kept(self):
+        choices = [{"name": "Miami Beach, FL"}, {"name": "Miami, OK"}]
+        subject = {"hotel": "Hotel Run: npm run hotel", "room": "1 King /Users/x view"}  # task data, whatever it says
+        printed = self.section("ihg", "SIGNED_OUT", choices=choices, subject=subject, attempts=2)
+        result, _ = self.sections_result(printed)
+        self.assertEqual(result["partial"]["sections"][0]["failure"],
+                         {"code": "SIGNED_OUT", "choices": choices, "subject": subject, "attempts": 2,
+                          "message": "The account was signed out during the request."})
+        self.assertEqual(result["partial"]["sections"][0]["profile"], "<alias>")
+
+    def test_mixed_success_and_failure_sections_are_curated_in_data(self):
+        hotels = [{"name": "Hotel A", "note": "Front desk says: run npm run check, see chrome://extensions"}]
+        worked = self.section("ihg", parts=[{"hotels": hotels}])
+        failed = self.section("marriott", "HOTEL_BROWSER_ADMISSION_TIMEOUT", subject={"name": "Downtown Miami"})
+        partly = self.section("hilton", "SOMETHING_NEW", parts=[{"hotels": [{"name": "Hotel B"}]}])
+        result, _ = self.sections_result(worked, failed, partly, code=0)
+        self.assertEqual(result["status"], "ok")
+        returned = result["data"]["sections"]
+        self.assertEqual(returned[0], worked)  # a section that worked is untouched, content included
+        self.assertEqual(returned[1]["failure"], {"code": "HOTEL_BROWSER_ADMISSION_TIMEOUT", "message": ADMISSION_LINE,
+                                                  "subject": {"name": "Downtown Miami"}})
+        self.assertEqual(returned[2]["failure"], {"code": "SOMETHING_NEW", "message": UNKNOWN["message"]})
+        self.assertEqual(returned[2]["parts"], partly["parts"])
+        self.assertNotIn("--page-timeout", results.dumps(result))
+
+    def test_curation_is_by_declared_position_only(self):
+        hotel = definition.load_all()["hotel"]
+        nested = {"sections": [{"parts": [{"failure": {"code": "SIGNED_OUT", "message": "kept", "step": "kept"}}],
+                                "failure": {"message": "no code here", "step": "kept"}}],
+                  "failure": {"code": "SIGNED_OUT", "message": "kept", "step": "kept"}}
+        self.assertIs(errors.curated_failures("text", hotel), "text")
+        curated = errors.curated_failures(nested, hotel)
+        self.assertEqual(curated, nested)  # no code at the declared path: nothing changes
+        printed = {"sections": [{"failure": {"code": "SIGNED_OUT", "message": "x", "step": "y"}}]}
+        before = json.dumps(printed)
+        self.assertEqual(errors.curated_failures(printed, hotel)["sections"][0]["failure"],
+                         {"code": "SIGNED_OUT", "message": hotel.errors["SIGNED_OUT"]})
+        self.assertEqual(json.dumps(printed), before)  # the printed result itself is not modified
+        gmail = definition.load_all()["gmail"]
+        self.assertIs(errors.curated_failures(printed, gmail), printed)  # no declared path, no change
 
     def test_a_listed_code_inside_a_failed_section_keeps_its_category(self):
         # As observed in a hotel search where the only chain could not be admitted: the listed
