@@ -97,14 +97,22 @@ class Store:
                              'resolve the intended connection.')
         self.verified = access_token
 
-    async def bind(self, access_token):
-        """Record the user and workspace once, when none is bound and the token can tell."""
+    async def bind(self, access_token, required=False):
+        """Record the user and workspace once, when none is bound.
+
+        ``required`` is the explicit sign-in: a token whose user and workspace cannot be read is refused, so
+        the failure propagates and the replacement credentials are never written. Without it (a task session
+        that already holds a saved token) an unreadable identity just leaves the connection unbound. The read
+        is made once and never repeated.
+        """
         path = self.directory / 'identity.json'
         if self.identity or path.exists():
             return
         try:
             user, team = await read_identity(access_token)
         except SlackError:
+            if required:
+                raise
             return
         self.identity = {'client_id': self.config['client_id'], 'user_id': user, 'team_id': team}
         private_write(path, self.identity)
@@ -125,7 +133,7 @@ class Store:
         if self.identity:
             await self.verify(tokens.access_token)
         elif self.consenting and self.bind_on_consent:
-            await self.bind(tokens.access_token)
+            await self.bind(tokens.access_token, required=True)
         self.expires_at = time.time() + tokens.expires_in if tokens.expires_in is not None else None
         private_write(self.directory / 'tokens.json', {
             'client_id': self.config['client_id'], 'expires_at': self.expires_at,
