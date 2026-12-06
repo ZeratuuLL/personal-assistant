@@ -57,5 +57,9 @@ const explanations = {
   BROWSER_ERROR: 'The browser operation failed. Check that Google Chrome is installed and the profile is not open elsewhere.',
 } as const;
 export class HotelError extends Error {
+  /** Task data of a failure, kept apart from its wording: alternatives the provider offered for the
+   * request (`choices`), or the requested item the failure is about (`subject`). */
+  choices?: string[];
+  subject?: {name?: string; hotel?: string; room?: string};
   constructor(readonly code: keyof typeof explanations,readonly step?:string) { super(code==='INVALID_SEARCH'&&step==='max-distance'?'Use --max-distance NUMBER together with --distance-unit mi|km.':explanations[code]); }
 }

@@ -14,7 +14,12 @@ import { commandLine,providerPayments,type LayerArgs,type LayerQuery,type LayerR
 
 export interface Part {query?:LayerQuery;observedAt:string;cached:boolean;result:SearchPage|HotelPage[]|RoomPage[]|PointsBalance}
 /** `timedOut`: the stays of a search whose page went over the page step; the other stays continue. */
-export interface Section extends LayerTarget {parts:Part[];failure?:{code:string;message:string;step?:string};notRun:LayerQuery[];timedOut?:LayerQuery[]}
+/** A provider's failure. `code` and `step` are fixed labels and `message` is the utility's own sentence
+ * for a person at the command line. `choices` (alternatives the provider offered) and `subject` (the
+ * requested item the failure is about) are the failure's task data, so a reader that replaces the
+ * sentence loses none of it. */
+export interface SectionFailure {code:string;message:string;step?:string;choices?:string[];subject?:{name?:string;hotel?:string;room?:string}}
+export interface Section extends LayerTarget {parts:Part[];failure?:SectionFailure;notRun:LayerQuery[];timedOut?:LayerQuery[]}
 /** One live read of one provider; `request` (absent for `points`) is its cache key; `since`, the oldest
  * saved observation a verify read builds on. */
 interface Call {query?:LayerQuery;request?:LayerRequest;since?:string;read:(context:LayerContext)=>Promise<Part['result']>}
@@ -64,14 +69,14 @@ function plan(args:LayerArgs,target:LayerTarget,reader:LayerReader,cache:LayerCa
  }
  const pairs=args.rooms!.filter(entry=>entry.source===source).map(entry=>{
   const opened=cache.find(request=>request.command==='open'&&sameQuery(request)&&request.hotels!.some(hotel=>normalName(hotel)===normalName(entry.hotel)));
-  if(!opened)throw new LayerError('OPEN_FIRST',`Run: ${commandLine('open',[target],{query,hotels:[{source,hotel:entry.hotel}]})}`);
+  if(!opened)throw new LayerError('OPEN_FIRST',`Run: ${commandLine('open',[target],{query,hotels:[{source,hotel:entry.hotel}]})}`,{hotel:entry.hotel});
   // Saved open results are complete: every hotel page in them was read.
   const hotel=(opened.result as HotelPage[]).find(page=>normalName(page.hotel)===normalName(entry.hotel)) as HotelPage&{status:'read'};
   const room=resolve(hotel.rooms,roomLabels(hotel.rooms),entry.room,'UNKNOWN_ROOM',`the saved ${label} room types of ${hotel.hotel}`);
   if(!entry.verify)return {hotel,room,verify:[]};
   const sameRoom=(page:{hotel:string;room:string})=>page.hotel===hotel.hotel&&page.room===room.label;
   const seen=cache.find(request=>request.command==='rooms'&&sameQuery(request)&&request.rooms!.some(sameRoom));
-  if(!seen)throw new LayerError('ROOMS_FIRST',`Run: ${commandLine('rooms',[target],{query,rooms:[{source,hotel:hotel.hotel,room:room.label}]})}`);
+  if(!seen)throw new LayerError('ROOMS_FIRST',`Run: ${commandLine('rooms',[target],{query,rooms:[{source,hotel:hotel.hotel,room:room.label}]})}`,{hotel:hotel.hotel,room:room.label});
   // The saved rates stand; the provider performs only the deeper read for the named ones.
   const page=(seen.result as RoomPage[]).find(sameRoom)!,rates=page.status==='read'?page.rates:[];
   return {hotel,room,verify:entry.verify.map(wanted=>resolve(rates,rateLabels(rates),wanted,'UNKNOWN_RATE',`the saved ${label} rates of ${hotel.hotel} | ${room.label}`)),listed:page as RoomPage&ListedRoom,since:seen.observedAt};
@@ -83,7 +88,12 @@ function plan(args:LayerArgs,target:LayerTarget,reader:LayerReader,cache:LayerCa
    return {...page,hotel:pair.hotel.hotel,room:pair.room.label,verify:pair.verify.map(rate=>rate.label),...pair.since&&page.status==='read'?{listedAt:pair.since}:{}};
   })}];
 }
-const failure=(error:unknown)=>{const safe=withConnectorStep(error instanceof HotelError?error:new HotelError('BROWSER_ERROR'));return {code:safe.code,message:safe.message,step:validatedStep(safe.step)};};
+/** Anything that is not one of the utility's own errors becomes BROWSER_ERROR with its fixed sentence: no
+ * exception text, stack or path reaches a section. */
+const failure=(error:unknown):SectionFailure=>{
+ const known=error instanceof HotelError?error:new HotelError('BROWSER_ERROR'),safe=withConnectorStep(known);
+ return {code:safe.code,message:safe.message,step:validatedStep(safe.step),...known.choices?.length?{choices:[...known.choices]}:{},...known.subject?{subject:{...known.subject}}:{}};
+};
 
 /** Plan §1.5: one request per named provider, all providers in parallel, each provider's calls in
  * order. A cache hit loads nothing; a live result is saved only once its read (final proof and
