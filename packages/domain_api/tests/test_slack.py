@@ -10,7 +10,18 @@ from packages.run_cli import classify
 DEFINITION = Path(__file__).resolve().parents[1] / "definitions" / "slack.json"
 CHANNEL = "C024BE7LR"
 THREAD = "1767225600.123456"
-READS = {"search", "find_channel", "find_user", "read_channel", "read_thread", "read_canvas", "connection_status"}
+READS = {"search", "find_channel", "read_channel", "read_thread", "read_canvas", "connection_status"}
+# Input properties and required names of the tools the real server lists (saved `slack tools` output).
+SERVER = {
+    "slack_search_public_and_private": ({"channel_types", "content_types", "cursor", "limit", "sort", "keywords", "filters", "natural_language_query"}, set()),
+    "slack_search_channels": ({"channel_types", "cursor", "limit", "keywords", "natural_language_query"}, set()),
+    "slack_read_channel": ({"channel_id", "limit", "cursor", "latest", "oldest"}, {"channel_id"}),
+    "slack_read_thread": ({"channel_id", "message_ts", "limit", "cursor", "latest", "oldest"}, {"channel_id", "message_ts"}),
+    "slack_read_canvas": ({"canvas_id"}, {"canvas_id"}),
+    "slack_send_message": ({"channel_id", "message", "thread_ts", "reply_broadcast"}, {"channel_id", "message"}),
+    "slack_create_canvas": ({"title", "content"}, {"title", "content"}),
+    "slack_update_canvas": ({"canvas_id", "sections"}, {"canvas_id"}),
+}
 WRITES = {"send_message", "create_canvas", "update_canvas"}
 
 
@@ -27,6 +38,18 @@ class SlackDefinitionTest(unittest.TestCase):
     def test_loads_and_examples_validate(self):
         self.assertEqual(check_examples(self.slack), [])
         self.assertEqual(set(self.slack.operations), READS | WRITES)
+
+    def test_tool_and_argument_names_match_the_server_list(self):
+        for operation in self.slack.operations.values():
+            command = operation.command
+            if command["args"][0] != "call":
+                continue
+            tool = command["args"][1]
+            self.assertIn(tool, SERVER, operation.name)
+            properties, required = SERVER[tool]
+            keys = set(command["payload"])
+            self.assertLessEqual(keys, properties, (operation.name, keys - properties))
+            self.assertLessEqual(required, keys, (operation.name, required - keys))
 
     def test_effect_classes(self):
         for name, operation in self.slack.operations.items():
