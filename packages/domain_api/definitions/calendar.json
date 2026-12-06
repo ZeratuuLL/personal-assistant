@@ -71,7 +71,7 @@
     },
     "event_id": {
       "type": "string",
-      "description": "Event ID returned by list, get or create.",
+      "description": "Event ID returned by list, get or create. On create it is optional: give the eventId a create preview returned to create exactly that reviewed event under the same stable ID.",
       "minLength": 1,
       "maxLength": 1024
     },
@@ -492,7 +492,8 @@
         "attendees",
         "google_meet",
         "send_updates",
-        "preview"
+        "preview",
+        "event_id"
       ],
       "required": [
         "profile",
@@ -546,6 +547,10 @@
             "field": "attendees"
           },
           {
+            "option": "--event-id",
+            "field": "event_id"
+          },
+          {
             "option": "--send-updates",
             "field": "send_updates"
           },
@@ -573,7 +578,7 @@
       ]
     },
     "update": {
-      "description": "Change an event you organize: title, description, location, time or guests. Needs the latest etag.",
+      "description": "Change an event within the selected account's event-specific permissions; needs its current etag.",
       "effect": "write",
       "max_invocation_seconds": 1200,
       "fields": [
@@ -1189,8 +1194,8 @@
     "CONFLICT": "The event changed since it was read; read it again for the latest etag.",
     "WRITE_OUTCOME_UNKNOWN": "The change may or may not have been applied; read the event before trying again.",
     "UNSUPPORTED_EVENT": "This kind of event cannot be changed with this operation.",
-    "ORGANIZER_REQUIRED": "Only the event's organizer can do that.",
-    "ORGANIZER_ACTION_REQUIRED": "This change has to be made by the event's organizer.",
+    "ORGANIZER_REQUIRED": "Only the organizer's copy of an event can be cancelled; decline the invitation instead.",
+    "ORGANIZER_ACTION_REQUIRED": "You organize this event; change it with update or cancel instead of replying.",
     "NOT_PARTICIPANT": "You are not a guest of this event.",
     "AMBIGUOUS_PARTICIPANT": "Your guest entry on this event could not be identified with certainty.",
     "INCOMPLETE_ATTENDEES": "Google did not return the full guest list, so the change was not made.",
