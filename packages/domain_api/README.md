@@ -9,6 +9,8 @@ Use the registered domain tools with their declared parameters. The
 [canonical skills](../../docs/capabilities.md) explain task selection,
 authorization and result interpretation. Each domain has its own parameter set;
 required fields and compatibility rules come from its generated schema.
+The [parameter reference](generated/parameters.md) is generated from the same
+definitions.
 
 An unsupported tool or operation returns `unsupported_operation`. Missing,
 unknown, mistyped or incompatible parameters return `invalid_parameter`, naming
