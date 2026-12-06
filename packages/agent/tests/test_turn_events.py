@@ -150,6 +150,43 @@ class ToolEventTests(EventCase):
         self.assertEqual(stream.finish().names()[-1], "turn_completed")
 
 
+class EndOfTurnTests(EventCase):
+    def test_a_result_that_arrives_just_after_the_runtime_ends_is_delivered_and_can_be_read_again(self):
+        # ``late:result``: the tool server writes the call's result 0.3 s after the runtime has exited.
+        for turn in (1, 2, 3):
+            stream = self.send("say:answer event:started late:result final").finish()
+            names = stream.names()
+            self.assertEqual(names[-1], "turn_completed", names)
+            self.assertEqual(sorted(names), ["text", "tool_progress", "tool_result", "turn_completed", "turn_started"])
+            self.assertLess(names.index("tool_result"), names.index("turn_completed"))
+            before, _, result = stream.wait_for("tool_result")
+            self.assertEqual((result["call_id"], result["status"], result["turn"]), ("stub-call", "completed", turn))
+            # Read again by a listener that had seen everything up to the event before the result.
+            again = self.follow(turn, after=before - 1).finish()
+            self.assertEqual(again.names(), ["tool_result", "turn_completed"])
+            self.assertEqual(again.events, stream.events[-2:])
+            self.assertEqual(self.follow(turn).finish().events, stream.events)
+        self.assertEqual(len(self.ws.invocations()), 3)
+        self.assertEqual(self.server.read(self.conversation)["messages"][-1]["text"], "answer")
+
+    def test_a_result_written_as_the_runtime_ends_is_delivered_every_time(self):
+        # No wait between the result and the end: the sink line and the runtime's exit race each other.
+        for _ in range(12):
+            names = self.send("event:started event:result final").finish().names()
+            self.assertEqual(names, ["turn_started", "tool_progress", "tool_result", "turn_completed"])
+
+    def test_a_cancelled_turn_says_so_and_does_not_wait_for_late_events(self):
+        stream = self.send("say:a event:started late:result hold:never final")
+        self.ws.hold_pid("never")
+        stream.wait_for("tool_progress")
+        self.assertEqual(self.server.post(f"/v1/conversations/{self.conversation}/cancel").status_code, 200)
+        names = stream.finish().names()
+        self.assertEqual(names[-1], "turn_cancelled", names)
+        self.assertNotIn("turn_completed", names)
+        read = self.server.read(self.conversation)
+        self.assertEqual((read["messages"][-1]["status"], read["running_turn"]), ("cancelled", None))
+
+
 class ReconnectTests(EventCase):
     def test_a_listener_that_reconnects_gets_later_events_and_the_end_and_the_task_runs_once(self):
         text = f"say:one event:started {READY_STEP} hold:gate event:output event:result hold:end say:two final"

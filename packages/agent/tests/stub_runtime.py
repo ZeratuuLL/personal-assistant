@@ -22,6 +22,10 @@ prompt may carry ordinary text and a unique marker beside its steps:
                     ``KIND`` is ``started``, ``output``, ``stopping``, ``readiness:WORDS`` (underscores
                     as spaces), ``result`` (completed), ``junk`` (a line that is no event) or ``drop``
                     (close the connection). A second call is named ``event:KIND@NAME``
+- ``late:KIND``     the same event, written by a tool server that outlives the runtime by a moment:
+                    a child process keeps the sink connection, waits until this process has exited
+                    and 0.3 s more, writes the event and exits. The child holds none of this
+                    process's output pipes, so the turn's runtime is over when this process exits
 - ``final``         the end-of-turn line for a successful turn
 - ``fail:CODE``     the end-of-turn line for a failed turn
 - ``stderr:MSG``    write MSG to stderr, underscores as spaces
@@ -111,6 +115,26 @@ class Sink:
     def write(self, line: dict) -> None:
         self.connection.sendall((json.dumps(line) + "\n").encode("utf-8"))
 
+    def late(self, step: str) -> None:
+        """Hand the connection to a child that writes ``step`` just after this process has exited."""
+        if self.connection is None:
+            raise SystemExit("late: needs an earlier event: step, which opens the connection")
+        parent = os.getpid()
+        sys.stdout.flush()
+        if os.fork():
+            return  # this process goes on; its own copy of the connection closes when it exits
+        null = os.open(os.devnull, os.O_RDWR)
+        for descriptor in (0, 1, 2):  # hold none of the runtime's pipes
+            os.dup2(null, descriptor)
+        while os.getppid() == parent:
+            time.sleep(0.01)
+        time.sleep(0.3)
+        try:
+            self.send(step)
+            self.connection.close()
+        finally:
+            os._exit(0)
+
 
 def catalog(stub_dir: Path, name: str, args: list[str]) -> int:
     with open(stub_dir / "catalog-invocations.jsonl", "a", encoding="utf-8") as log:
@@ -188,6 +212,8 @@ def main() -> int:
         kind, _, value = step.partition(":")
         if kind == "event":
             sink.send(value)
+        elif kind == "late":
+            sink.late(value)
         elif kind == "say":
             emit(text=value)
         elif kind == "text":

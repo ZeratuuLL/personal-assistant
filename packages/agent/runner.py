@@ -48,8 +48,17 @@ it to one tool call. They are published on the turn's log as:
 - ``tool_result`` ``{turn, call_id, sequence, time, status}``: the call is over. A
   connection that closes with a call still open ends that call here as ``lost``.
 
-A token is retired when its turn's ``end`` record is saved; lines that arrive later
-are dropped. Events are never saved: they show a running turn and decide nothing.
+**The end of a turn.** When a runtime ends by itself, its tool servers end with it,
+and what they wrote just before may still be on its way to the sink. So the turn
+first waits (``EventSink.drain``) until every connection of its tool servers has
+been read to its end, at most ``DRAIN_SECONDS``, and only then retires its token,
+saves its ``end`` record and publishes the final event. A tool result written at
+or just after the runtime's exit is therefore on the log before the final event,
+every time, and can be read again like any other event. A turn that was cancelled
+or interrupted does not wait: its token is retired at once, events still on their
+way are dropped, and its final event says it was cancelled. Lines that arrive
+after a token is retired are dropped. Events are never saved: they show a running
+turn and decide nothing.
 """
 import json
 import os
@@ -58,6 +67,7 @@ import shutil
 import socket
 import sys
 import threading
+import time
 import traceback
 from datetime import datetime, timezone
 from pathlib import Path
@@ -69,6 +79,8 @@ from .store import Store, open_turn
 STDERR_KEPT_CHARS = 65536
 SINK_ENV, TOKEN_ENV = "PA_EVENT_SINK", "PA_EVENT_TOKEN"
 TOOL_EVENT_VERSION = 1
+# How long a turn that ended by itself waits for its tool servers' last events before its end is saved.
+DRAIN_SECONDS = 5.0
 _PROGRESS_FIELDS = ("stage", "stream", "reason")
 
 # The reason shown for a turn that did not complete: by error code for a failed turn, by status
@@ -179,6 +191,10 @@ class EventSink:
         self.address = f"127.0.0.1:{self._server.getsockname()[1]}"
         self._turns: dict[str, _Turn] = {}
         self._guard = threading.Lock()
+        # Every accepted connection that has not ended yet: its token, or None until its first line is read.
+        self._connections: dict[int, str | None] = {}
+        self._changed = threading.Condition()
+        self._marks: dict[str, threading.Event] = {}
         threading.Thread(target=self._accept, daemon=True).start()
 
     def open(self, turn: _Turn) -> str:
@@ -190,6 +206,41 @@ class EventSink:
     def retire(self, token: str | None) -> None:
         with self._guard:
             self._turns.pop(token, None)
+
+    def drain(self, token: str | None, seconds: float = DRAIN_SECONDS) -> bool:
+        """Wait until everything a turn's tool servers wrote has been published; False when time ran out.
+
+        Called when a runtime has ended by itself. Its tool servers end with it and close
+        their connections; what they wrote before that may still be on its way. Two steps,
+        both waited on and neither polled:
+
+        1. a mark: this method connects to the listener itself. Connections are accepted in
+           the order they were made, so when the mark has been read, every connection a tool
+           server made earlier has been accepted and is counted;
+        2. the end of every counted connection that belongs to this turn or has not yet
+           said which turn it belongs to. A connection ends when its last line was published.
+        """
+        if token is None:
+            return True
+        deadline = time.monotonic() + seconds
+        mark, read = secrets.token_hex(8), threading.Event()
+        with self._changed:
+            self._marks[mark] = read
+        try:
+            host, _, port = self.address.rpartition(":")
+            with socket.create_connection((host, int(port)), timeout=seconds) as connection:
+                connection.sendall((json.dumps({"sink": 1, "mark": mark}) + "\n").encode("utf-8"))
+                if not read.wait(max(0.0, deadline - time.monotonic())):
+                    return False
+        except OSError:
+            return False
+        finally:
+            with self._changed:
+                self._marks.pop(mark, None)
+        with self._changed:
+            return self._changed.wait_for(
+                lambda: not any(owner is None or owner == token for owner in self._connections.values()),
+                max(0.0, deadline - time.monotonic()))
 
     def close(self) -> None:
         self._server.close()
@@ -204,9 +255,19 @@ class EventSink:
                 connection, _ = self._server.accept()
             except OSError:
                 return  # closed
+            with self._changed:  # counted here, in order, before anything of it is read
+                self._connections[id(connection)] = None
             threading.Thread(target=self._serve, args=(connection,), daemon=True).start()
 
     def _serve(self, connection: socket.socket) -> None:
+        try:
+            self._read(connection)
+        finally:
+            with self._changed:
+                self._connections.pop(id(connection), None)
+                self._changed.notify_all()
+
+    def _read(self, connection: socket.socket) -> None:
         open_calls: dict[str, int] = {}     # call -> its last sequence number
         turn, token = None, None
         try:
@@ -217,10 +278,17 @@ class EventSink:
                     return
                 if not isinstance(hello, dict) or hello.get("sink") != 1:
                     return
+                with self._changed:
+                    mark = self._marks.get(hello.get("mark")) if isinstance(hello.get("mark"), str) else None
+                if mark is not None:
+                    mark.set()  # a drain's own connection; it carries no events
+                    return
                 token = hello.get("token")
                 turn = self._current(token)
                 if turn is None:
                     return
+                with self._changed:
+                    self._connections[id(connection)] = token
                 for line in reader:
                     event = _tool_event(line)
                     if event is None:
@@ -374,6 +442,10 @@ class Turns:
             if turn.proc is not None:
                 procs.terminate(turn.proc)
             status, error_code = turn.stop or "failed", None if turn.stop else "runtime_failed"
+        if turn.stop is None:
+            # The runtime ended by itself, so its tool servers are ending too. What they already wrote belongs
+            # to this turn: publish it before the end. A stopped turn does not wait; it says it was stopped.
+            self.sink.drain(turn.token)
         self.sink.retire(turn.token)  # what a tool server still sends is no longer part of this turn
         for path in turn.files:
             try:
