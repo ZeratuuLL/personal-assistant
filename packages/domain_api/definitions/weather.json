@@ -19,6 +19,7 @@
     "search": {
       "description": "List location candidates for a name or postal code; never selects one. Pick one, then ask for its day.",
       "effect": "read",
+      "max_invocation_seconds": 60,
       "fields": ["query", "country"],
       "required": ["query"],
       "command": {
@@ -33,6 +34,7 @@
     "day": {
       "description": "One local day of hourly weather, air quality and alerts for a location a search returned.",
       "effect": "read",
+      "max_invocation_seconds": 60,
       "fields": ["latitude", "longitude", "timezone", "date", "units", "country"],
       "required": ["latitude", "longitude", "timezone", "date"],
       "command": {
