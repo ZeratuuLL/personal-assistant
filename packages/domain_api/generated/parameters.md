@@ -361,6 +361,178 @@ Errors:
 | `PRIMARY_CALENDAR_REQUIRED` | This operation works only on the primary calendar. |
 | `RECURRENCE_SCOPE` | Choose the scope that fits this recurring event. |
 
+## flight
+
+Search flights on Alaska, Delta or United with a saved airline account, reuse a saved copy of an earlier search, list sources and saved accounts, and check a saved connection without signing in. It never books or changes an account.
+
+- `flight` (read): `search`, `list_sources`, `list_profiles`, `connection_status`
+
+### flight.search
+
+Find flights for one journey. A round trip first returns outbound options with starting prices; name one outbound flight and its fare to get priced return choices. The answer says whether it was fetched now or is a saved copy, and when it was saved. Sign-in, if needed, is handled inside the call.
+
+Binding `flight`, effect read. Selector: `operation` = `search`.
+
+| Parameter | Type | Required | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `source` | string | yes |  | one of `alaska`, `delta`, `united` | The airline to use. There is no default; ask when the request does not name one. |
+| `profile` | string | yes |  | matches `^[a-z0-9][a-z0-9_-]{0,31}$` | The saved account alias for that airline, as list_profiles shows it. |
+| `origin` | string | yes |  | matches `^[A-Z]{3}$` | Departure airport, as its three-letter code. |
+| `destination` | string | yes |  | matches `^[A-Z]{3}$` | Arrival airport, as its three-letter code. It differs from the origin. |
+| `depart` | string | yes |  | a date, YYYY-MM-DD | Departure date. Not in the past. |
+| `return` | string | no |  | a date, YYYY-MM-DD | Return date for a round trip, on or after the departure date. Leave it out for one way. |
+| `adults` | integer | no | `1` | at least 1; at most 6 | Number of adults. Adults and children together are at most six. |
+| `children` | integer | no | `0` | at least 0; at most 5 | Number of children. |
+| `payment` | string | no | `"cash"` | one of `cash`, `points` | Prices in cash or in points. Delta and United support cash only. |
+| `cabin` | string | no |  | one of `saver`, `main`, `first` | Keep only fares of exactly this cabin group. Use main for standard economy. |
+| `cabin_at_least` | string | no |  | one of `saver`, `main`, `first` | Keep fares of this cabin group or better (saver, then main, then first). |
+| `max_stops` | integer | no |  | at least 0; at most 3 | Most stops allowed on each leg; 0 keeps nonstop flights only. |
+| `outbound_departure` | string | no |  | matches `^([01][0-9]\|2[0-3]):[0-5][0-9]-([01][0-9]\|2[0-3]):[0-5][0-9]$` | Outbound departure window in airport-local time, HH:MM-HH:MM, minutes included. |
+| `outbound_arrival` | string | no |  | matches `^([01][0-9]\|2[0-3]):[0-5][0-9]-([01][0-9]\|2[0-3]):[0-5][0-9]$` | Outbound arrival window in airport-local time, HH:MM-HH:MM. |
+| `return_departure` | string | no |  | matches `^([01][0-9]\|2[0-3]):[0-5][0-9]-([01][0-9]\|2[0-3]):[0-5][0-9]$` | Return departure window in airport-local time, HH:MM-HH:MM. Round trips only. |
+| `return_arrival` | string | no |  | matches `^([01][0-9]\|2[0-3]):[0-5][0-9]-([01][0-9]\|2[0-3]):[0-5][0-9]$` | Return arrival window in airport-local time, HH:MM-HH:MM. Round trips only. |
+| `max_price` | integer | no |  | at least 0 | Highest cash price per person, in whole units of the currency. |
+| `currency` | string | no |  | matches `^[A-Z]{3}$` | Currency of the price limit, as its three-letter code. Fares whose currency is unverified are left out. |
+| `max_points` | integer | no |  | at least 0 | Highest points price per person. |
+| `max_duration` | integer | no |  | at least 0 | Longest leg, in minutes. |
+| `min_layover` | integer | no |  | at least 0 | Shortest connection, in minutes. |
+| `max_layover` | integer | no |  | at least 0 | Longest connection, in minutes. |
+| `exclude_connections` | array | no |  | 1–10 items; no repeats; items: string, matches `^[A-Z]{3}$` | Airports not to connect through, as three-letter codes. |
+| `operating_airlines` | array | no |  | 1–10 items; no repeats; items: string, matches `^[A-Z0-9]{2}$` | Keep only flights operated by these carriers, as two-character codes. Only Alaska can verify this; Delta and United report that they cannot. |
+| `outbound_flight` | string | no |  | matches `^[A-Z0-9]{2}[0-9]{1,4}(,[A-Z0-9]{2}[0-9]{1,4}){0,3}$` | The chosen outbound flight, to load its priced return choices: its flight numbers joined by commas, such as AS725 or AS123,AS456. |
+| `outbound_fare` | string | no |  | length 1–40 | The chosen fare of that outbound flight, by the exact name the airline's results use, such as Main, Main Classic or Economy Standard. |
+| `sort` | string | no |  | one of `price`, `departure`, `duration` | Order of the options shown. |
+| `limit` | integer | no |  | at least 1; at most 100 | How many options to show. |
+| `fresh` | boolean | no | `false` |  | Fetch from the airline again. When false, a saved copy of the same search from the last week is returned with its saved time, and nothing is fetched. |
+
+Rules:
+
+- `depart` must be on or before `return` when both are given.
+- Give at most one of `cabin` or `cabin_at_least`; if several are given, the rejection names one of them.
+- `outbound_flight` needs `outbound_fare` and `return`.
+- `outbound_fare` needs `outbound_flight` and `return`.
+- `return_departure` needs `return`.
+- `return_arrival` needs `return`.
+- `min_layover` must be on or before `max_layover` when both are given.
+
+Examples:
+
+```json
+{"operation": "search", "source": "alaska", "profile": "home", "origin": "SEA", "destination": "SFO", "depart": "2027-03-10", "return": "2027-03-13", "adults": 1, "cabin": "main", "fresh": true}
+```
+
+```json
+{"operation": "search", "source": "united", "profile": "home", "origin": "SEA", "destination": "SFO", "depart": "2027-03-10", "return": "2027-03-13", "cabin": "main"}
+```
+
+```json
+{"operation": "search", "source": "delta", "profile": "home", "origin": "SEA", "destination": "SFO", "depart": "2027-03-10", "return": "2027-03-13", "cabin": "main", "outbound_flight": "DL3991", "outbound_fare": "Main Classic", "fresh": true}
+```
+
+### flight.list_sources
+
+List the airlines this tool can search and what each currently covers.
+
+Binding `flight`, effect read. Selector: `operation` = `list_sources`.
+
+Examples:
+
+```json
+{"operation": "list_sources"}
+```
+
+### flight.list_profiles
+
+List the saved account aliases for one airline. It reads local names only and does not show whether an account is signed in.
+
+Binding `flight`, effect read. Selector: `operation` = `list_profiles`.
+
+| Parameter | Type | Required | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `source` | string | yes |  | one of `alaska`, `delta`, `united` | The airline to use. There is no default; ask when the request does not name one. |
+
+Examples:
+
+```json
+{"operation": "list_profiles", "source": "united"}
+```
+
+### flight.connection_status
+
+Check whether a saved airline account is signed in right now. It only reads: it never signs in, reads saved credentials, submits a password or asks the person to act. Use it when asked whether a connection works; a search needs no check first.
+
+Binding `flight`, effect read. Selector: `operation` = `connection_status`.
+
+| Parameter | Type | Required | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `source` | string | yes |  | one of `alaska`, `delta`, `united` | The airline to use. There is no default; ask when the request does not name one. |
+| `profile` | string | yes |  | matches `^[a-z0-9][a-z0-9_-]{0,31}$` | The saved account alias for that airline, as list_profiles shows it. |
+
+Examples:
+
+```json
+{"operation": "connection_status", "source": "alaska", "profile": "home"}
+```
+
+Errors:
+
+| Code | Meaning |
+| --- | --- |
+| `INVALID_INPUT` | The flight request could not be used as given. Check the airports, dates, passengers and the chosen outbound flight and fare. |
+| `SOURCE_REQUIRED` | Name the airline to use. |
+| `UNSUPPORTED_SOURCE` | That airline is not supported. |
+| `PROFILE_NOT_FOUND` | That saved account is not registered for this airline. |
+| `PROFILE_SOURCE_MISMATCH` | That saved account belongs to a different airline. |
+| `PROFILE_ALREADY_EXISTS` | That saved account already exists. Nothing was overwritten. |
+| `PROFILE_MIGRATION_REQUIRED` | That saved account is still in an older location and has to be moved by the operator before it can be used. |
+| `PROFILE_BUSY` | Another flight request is using the browser connection or this account right now. Nothing was started; try again once it has finished. |
+| `UNSUPPORTED_SEARCH` | This airline currently supports cash trips for one adult only. Adjust the request or choose another airline. |
+| `OPERATING_AIRLINE_FILTER_UNAVAILABLE` | This airline cannot verify operating-airline restrictions. No search was performed. |
+| `SEARCH_NOT_IMPLEMENTED` | Flight search is not available for this airline. |
+| `NO_RESULTS` | The airline reports no flights for this search. |
+| `SEARCH_TIMEOUT` | The search did not finish before its time limit. No results were returned, and no sign-in is being requested. |
+| `FARE_DATA_UNAVAILABLE` | The airline did not finish loading fares. No results were returned, and no sign-in is being requested. |
+| `SITE_CHANGED` | The airline's page was not recognised. No fares were inferred. |
+| `SOURCE_CONTRACT_UNOBSERVED` | The airline's account or sign-in page was not recognised. Saved credentials are kept. |
+| `NON_JSON_RESPONSE` | The airline returned an unexpected page instead of flight data. This does not show an expired sign-in. |
+| `ACCESS_CHALLENGE` | The airline asked for access verification instead of returning data. Automatic attempts have stopped; this does not show an expired sign-in. |
+| `PAGE_DATA_UNAVAILABLE` | The airline's page opened but its data was blocked. This does not show a sign-in failure. |
+| `NETWORK_ERROR` | The airline could not be reached. |
+| `RATE_LIMITED` | The airline is temporarily limiting requests. Try again later. |
+| `AUTH_INTERACTION_REQUIRED` | Access to the airline could not be confirmed; an expired sign-in is not established. |
+| `AUTH_FAILED` | The airline did not confirm sign-in. |
+| `ACCOUNT_VERIFICATION_REQUIRED` | This saved account needs sign-in or account verification before it can be used. |
+| `ACCOUNT_BINDING_INVALID` | The saved account verification data on this device is invalid. The account and its saved credentials are kept; the operator has to repair it. |
+| `IDENTITY_MISMATCH` | A different airline account is signed in than this saved account. No account data was returned. |
+| `SESSION_UNCONFIRMED` | The session could not be verified. |
+| `VERIFICATION_REQUIRED` | Sign-in needs the airline's verification. Automatic attempts have stopped; saved credentials are kept. |
+| `RECOVERY_FAILED` | Sign-in could not be restored automatically. It was not repeated. |
+| `CREDENTIAL_REJECTED` | The airline rejected the saved credentials. No second attempt was made. |
+| `CREDENTIAL_FIELD_UNUSABLE` | The airline's current sign-in form cannot use the saved identifier. No password was submitted. |
+| `BACKGROUND_LOGIN_UNAVAILABLE` | Automatic sign-in is not available for this airline. |
+| `LOGIN_TIMEOUT` | Human login is still needed. This attempt timed out after 10 minutes. Make sure the person is available to sign in before calling this tool again. |
+| `LOGIN_INCOMPLETE` | Sign-in did not complete before its deadline. It was not retried. |
+| `LOGIN_FLOW_FAILED` | The airline's website reported a sign-in error. This does not show that the credentials are wrong. |
+| `LOGIN_CANCELLED` | The request was cancelled. The saved account is kept; sign-in may be incomplete. |
+| `TERMINAL_REQUIRED` | This step has to be run by the operator. |
+| `BROWSER_CONNECTION_REQUIRED` | Chrome or its flight extension is not connected. This does not show a sign-in failure. |
+| `BROWSER_CLOSED` | The browser closed before sign-in was verified. The saved account is kept. |
+| `BROWSER_CRASHED` | Chrome crashed. The saved account is kept; this does not show a sign-in failure. |
+| `BROWSER_NOT_INSTALLED` | The required browser is not installed on this device. |
+| `EXTENSION_SETUP_REQUIRED` | The flight extension is not set up in Chrome on this device. |
+| `EXTENSION_UPDATE_REQUIRED` | The flight extension in Chrome has to be updated before account operations can continue. |
+| `KEYCHAIN_SETUP_REQUIRED` | Credential setup on this device is incomplete for this account. No password is entered in chat. |
+| `KEYCHAIN_LOCKED` | Keychain is locked or needs approval on the device. No password was submitted. |
+| `KEYCHAIN_ACCESS_DENIED` | Access to the saved credentials was denied or could not be verified. They are kept. |
+| `KEYCHAIN_RECOVERY_UNAVAILABLE` | Automatic sign-in with saved credentials is not available for this airline. |
+| `KEYCHAIN_MIGRATION_REQUIRED` | The saved credentials use an older Keychain name and have to be migrated by the operator. |
+| `KEYCHAIN_MIGRATION_INCOMPLETE` | The saved credentials are partly migrated; the operator has to finish the migration. |
+| `KEYCHAIN_MIGRATION_CONFLICT` | Two differing saved credential records exist for this account. Both were kept. |
+| `KEYCHAIN_MIGRATION_CLEANUP_PENDING` | The saved credentials were migrated, but the older record could not be removed yet. |
+| `KEYCHAIN_INVALID_PAYLOAD` | The saved credential record is not valid and has to be replaced through secure setup. |
+| `KEYCHAIN_AUTHORIZATION_INCOMPLETE` | The saved credentials were kept, but a fresh read of them was not authorised. |
+| `KEYCHAIN_ACCESSOR_UPDATE_REQUIRED` | The device's credential helper has to be updated by the operator. |
+
 ## gmail
 
 Search and read Gmail of a saved Google profile, list its labels, list saved profiles and check a saved connection. Never sends or changes mail.
@@ -512,6 +684,185 @@ Errors:
 | `INVALID_SOURCE` | Only the Google source is supported. |
 | `INVALID_ENDPOINT` | The Google sign-in returned an unexpected address, so it was stopped. |
 
+## hotel
+
+Browse hotels with the person's saved IHG, Hilton and Marriott accounts, in layers: hotels in an area, then chosen hotels' details and room types, then chosen rooms' rates; and read points balances. One to three chains per request, each reported on its own. Nothing is booked.
+
+- `hotel` (read): `hotels`, `details`, `rates`, `points`
+
+### hotel.hotels
+
+List the hotels in an area for a stay: name, location, distance and starting price per chain, with the query object the details and rates views take.
+
+Binding `hotel`, effect read. Selector: `view` = `hotels`.
+
+| Parameter | Type | Required | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `accounts` | array | yes |  | 1–3 items; items: object, properties: `source` (string, required), `profile` (string, required) | The saved accounts to use: one to three, at most one per chain. Each chain is read and reported separately. |
+| `destination` | string | yes |  | length 1–75 | Where to stay: a city or area with its state and country, as specific as the person gave it. |
+| `check_in` | string | no |  | a date, YYYY-MM-DD | Check-in date for one exact stay. Give it together with check_out. |
+| `check_out` | string | no |  | a date, YYYY-MM-DD | Check-out date for one exact stay. It must be after check_in. |
+| `arrival_from` | string | no |  | a date, YYYY-MM-DD | Flexible dates instead of an exact stay: the first possible arrival date. Give it together with arrival_through and nights; one search runs per arrival date. |
+| `arrival_through` | string | no |  | a date, YYYY-MM-DD | Flexible dates: the last possible arrival date, at most 30 days after arrival_from. |
+| `nights` | integer | no |  | at least 1; at most 365 | Flexible dates: length of each stay in nights. |
+| `weekdays_only` | boolean | no |  |  | Keep only stays with no Friday or Saturday night. |
+| `adults` | integer | yes |  | at least 1; at most 3 | Number of adults in the one room. Children are not supported. |
+| `payments` | array | no |  | 1–… items; no repeats; items: string, one of `cash`, `points`, `cash_points` | Which prices to read: cash, points, or points plus cash (cash_points, IHG and Hilton only). Cash and points when omitted. Prices are in USD. |
+| `max_distance` | number | no |  |  | Keep only hotels within this distance of the destination. Give it together with distance_unit. |
+| `distance_unit` | string | no |  | one of `mi`, `km` | Unit of max_distance. |
+| `name` | string | no |  | length 1–128 | Keep only hotels whose name contains this text. |
+| `brand` | string | no |  | length 1–128 | Keep only hotels of this brand within the chain. |
+| `fresh` | boolean | no | `false` |  | Read live even when the same request was answered in the last 60 minutes. Otherwise a repeated request returns the saved result with its saved time. |
+| `page_timeout_seconds` | integer | no |  | at least 1; at most 120 | How long one provider page may take, 20 seconds when omitted. Raise it only to retry an item that came back as timed out. |
+
+Rules:
+
+- Each item of `accounts` must have a different `source`.
+- Give exactly one of `check_in` or `arrival_from`; if several are given, the rejection names one of them.
+- `check_in` needs `check_out`.
+- `check_out` needs `check_in`.
+- `arrival_from` needs `arrival_through` and `nights`.
+- `arrival_through` needs `arrival_from`.
+- `nights` needs `arrival_from`.
+- `check_in` must be before `check_out` when both are given.
+- `arrival_from` must be on or before `arrival_through` when both are given.
+- `max_distance` needs `distance_unit`.
+- `distance_unit` needs `max_distance`.
+
+Examples:
+
+```json
+{"view": "hotels", "accounts": [{"source": "ihg", "profile": "personal"}, {"source": "hilton", "profile": "personal"}, {"source": "marriott", "profile": "personal"}], "destination": "Downtown Miami, FL, USA", "check_in": "2027-03-10", "check_out": "2027-03-13", "adults": 2, "fresh": true}
+```
+
+### hotel.details
+
+Open chosen hotels from a hotels result: address, amenities and policies (parking, breakfast, fees) and the room types of each.
+
+Binding `hotel`, effect read. Selector: `view` = `details`.
+
+| Parameter | Type | Required | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `accounts` | array | yes |  | 1–3 items; items: object, properties: `source` (string, required), `profile` (string, required) | The saved accounts to use: one to three, at most one per chain. Each chain is read and reported separately. |
+| `query` | object | yes |  | properties: `destination` (string, required), `checkIn` (string, required), `checkOut` (string, required), `adults` (integer, required), `currency` (string, required), `payments` (array, required), `maxDistance` (number), `distanceUnit` (string), `name` (string), `brand` (string) | The stay being browsed: the `query` object exactly as the hotels view returned it for that stay. Copy it unchanged; a new place or new dates start again at the hotels view. |
+| `hotels` | array | yes |  | 1–… items; items: object, properties: `source` (string, required), `hotel` (string, required) | The hotels to open: at least one for every chain in accounts, and none for a chain that is not. Use each hotel name exactly as the hotels view returned it. |
+| `fresh` | boolean | no | `false` |  | Read live even when the same request was answered in the last 60 minutes. Otherwise a repeated request returns the saved result with its saved time. |
+| `page_timeout_seconds` | integer | no |  | at least 1; at most 120 | How long one provider page may take, 20 seconds when omitted. Raise it only to retry an item that came back as timed out. |
+
+Rules:
+
+- Each item of `accounts` must have a different `source`.
+
+Examples:
+
+```json
+{"view": "details", "accounts": [{"source": "hilton", "profile": "personal"}], "query": {"destination": "Downtown Miami, FL, USA", "checkIn": "2027-03-10", "checkOut": "2027-03-13", "adults": 2, "currency": "USD", "payments": ["cash", "points"]}, "hotels": [{"source": "hilton", "hotel": "Hampton Inn & Suites Miami Brickell Downtown"}]}
+```
+
+### hotel.rates
+
+Read chosen rooms from a details result: the room's features and every rate with its label, amount and unit, cancellation and payment options.
+
+Binding `hotel`, effect read. Selector: `view` = `rates`.
+
+| Parameter | Type | Required | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `accounts` | array | yes |  | 1–3 items; items: object, properties: `source` (string, required), `profile` (string, required) | The saved accounts to use: one to three, at most one per chain. Each chain is read and reported separately. |
+| `query` | object | yes |  | properties: `destination` (string, required), `checkIn` (string, required), `checkOut` (string, required), `adults` (integer, required), `currency` (string, required), `payments` (array, required), `maxDistance` (number), `distanceUnit` (string), `name` (string), `brand` (string) | The stay being browsed: the `query` object exactly as the hotels view returned it for that stay. Copy it unchanged; a new place or new dates start again at the hotels view. |
+| `rooms` | array | yes |  | 1–… items; items: object, properties: `source` (string, required), `hotel` (string, required), `room` (string, required), `verify` (array) | The rooms to read rates for: at least one for every chain in accounts, and none for a chain that is not. Use the hotel and room names exactly as the details view returned them. Add verify with rate labels an earlier rates result returned to read the site's deeper detail for those rates. |
+| `fresh` | boolean | no | `false` |  | Read live even when the same request was answered in the last 60 minutes. Otherwise a repeated request returns the saved result with its saved time. |
+| `page_timeout_seconds` | integer | no |  | at least 1; at most 120 | How long one provider page may take, 20 seconds when omitted. Raise it only to retry an item that came back as timed out. |
+
+Rules:
+
+- Each item of `accounts` must have a different `source`.
+
+Examples:
+
+```json
+{"view": "rates", "accounts": [{"source": "hilton", "profile": "personal"}], "query": {"destination": "Downtown Miami, FL, USA", "checkIn": "2027-03-10", "checkOut": "2027-03-13", "adults": 2, "currency": "USD", "payments": ["cash", "points"]}, "rooms": [{"source": "hilton", "hotel": "Hampton Inn & Suites Miami Brickell Downtown", "room": "1 King Bed"}]}
+```
+
+### hotel.points
+
+Read the points balance of each named account, live.
+
+Binding `hotel`, effect read. Selector: `view` = `points`.
+
+| Parameter | Type | Required | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `accounts` | array | yes |  | 1–3 items; items: object, properties: `source` (string, required), `profile` (string, required) | The saved accounts to use: one to three, at most one per chain. Each chain is read and reported separately. |
+| `page_timeout_seconds` | integer | no |  | at least 1; at most 120 | How long one provider page may take, 20 seconds when omitted. Raise it only to retry an item that came back as timed out. |
+
+Rules:
+
+- Each item of `accounts` must have a different `source`.
+
+Examples:
+
+```json
+{"view": "points", "accounts": [{"source": "ihg", "profile": "personal"}, {"source": "hilton", "profile": "personal"}, {"source": "marriott", "profile": "personal"}]}
+```
+
+Errors:
+
+| Code | Meaning |
+| --- | --- |
+| `HOTEL_SEARCH_TIMEOUT` | The hotel request timed out. No prices or sign-in state are claimed. |
+| `HOTEL_PAGE_TIMEOUT` | A provider page took longer than the page limit. Nothing was retried; the item may be tried again, with a longer page limit if the person wants to wait. |
+| `INVALID_OCCUPANCY` | Only one room with 1 to 3 adults and no children is supported. |
+| `CURRENCY_UNSUPPORTED` | Prices are read in USD only. Nothing was loaded. |
+| `INVALID_PAYMENT` | Payments must be chosen from cash, points and cash_points, each once. |
+| `PAYMENT_UNSUPPORTED` | This chain does not offer the requested payment type. |
+| `SEARCH_FIRST` | This chain has no saved hotels result for this exact stay from the last 60 minutes. Run the hotels view first, then use its names. |
+| `OPEN_FIRST` | This hotel has no saved details result for this stay from the last 60 minutes. Run the details view first, then use its room names. |
+| `ROOMS_FIRST` | This room has no saved rates result for this stay from the last 60 minutes. Run the rates view without verify first, then use its rate labels. |
+| `UNKNOWN_HOTEL` | That hotel name is not in the saved hotels result. Use a name exactly as it was returned. |
+| `UNKNOWN_ROOM` | That room name is not in the saved details result for the hotel. Use a name exactly as it was returned. |
+| `UNKNOWN_RATE` | That rate label is not in the saved rates result for the room. Use a label exactly as it was returned. |
+| `NAME_AMBIGUOUS` | Several entries share that name and the page gives nothing to tell them apart, so none can be selected. |
+| `INVALID_COMPARISON` | Name one to three different chains, each with its saved account. |
+| `HOTEL_LOCAL_ACCESS_DENIED` | The assistant lacks local permission to read the saved hotel account or browser connection. No provider or Keychain denial is implied. |
+| `HOTEL_BROWSER_SETUP_REQUIRED` | The Hotels browser connector is not set up on this device. The person needs to complete hotel setup first. |
+| `HOTEL_BROWSER_BUILD_REQUIRED` | The Hotels browser connector is not installed on this device. The person needs to install it first. |
+| `HOTEL_BROWSER_STATE_INVALID` | The saved hotel browser connection or sign-in record is invalid. Saved browser data was preserved; setup needs the person's attention. |
+| `HOTEL_BROWSER_CONNECTION_REQUIRED` | The Hotels browser extension did not connect. Chrome must be running with the Hotels extension turned on. |
+| `HOTEL_EXTENSION_NOT_STARTED` | Chrome has not started the Hotels extension. The person needs to reload it in Chrome. |
+| `HOTEL_BROWSER_ADMISSION_TIMEOUT` | The Hotels extension is connected but did not start this request in time; another hotel request for this chain may still be finishing. |
+| `HOTEL_BROWSER_UPDATE_REQUIRED` | The installed Hotels browser connector is missing, older or not paired. The person needs to update it deliberately. |
+| `HOTEL_BROWSER_PERMISSION_REQUIRED` | The Hotels extension is not allowed to access this hotel site. The person needs to allow it in Chrome. |
+| `HOTEL_CLEANUP_FAILED` | The hotel browser did not confirm closing the tabs this request opened. No sign-in or result is claimed. |
+| `PRICING_UNAVAILABLE` | The chain returned no verified prices for this request. This is not proof that nothing is available. |
+| `LOGIN_UNCONFIRMED` | The saved sign-in did not produce a verified session; its result is unknown. No password was retried. |
+| `VERIFICATION_REQUIRED` | The hotel site asked for verification that was not completed in the opened Chrome tab during this request. |
+| `CREDENTIAL_SETUP_REQUIRED` | Saved credentials for this account are not available. The person needs to complete credential setup for it. |
+| `KEYCHAIN_ACCESSOR_UPDATE_REQUIRED` | The Keychain helper on this device needs a deliberate upgrade by the person. |
+| `CREDENTIAL_MIGRATION_REQUIRED` | This account's saved credential still uses the previous Keychain name. The person needs to migrate it once. |
+| `CREDENTIAL_MIGRATION_INCOMPLETE` | Both the previous and the current Keychain records exist. The person needs to finish the migration. |
+| `CREDENTIAL_MIGRATION_CONFLICT` | The previous and current Keychain records differ. Both were preserved; the person needs to update the intended one. |
+| `CREDENTIAL_MIGRATION_CLEANUP_PENDING` | The current credential was verified, but the previous Keychain record could not be removed yet. |
+| `CREDENTIAL_INVALID_PAYLOAD` | The saved Keychain record is not a valid credential. The person needs to replace it. |
+| `CREDENTIAL_LOCKED` | The login Keychain is locked. The person needs to unlock it in macOS. |
+| `CREDENTIAL_ACCESS_DENIED` | macOS did not allow reading this saved credential. |
+| `CREDENTIAL_AUTHORIZATION_NOT_PERSISTED` | Background Keychain authorization is incomplete on this device. Do not repeat the request while it is investigated. |
+| `CREDENTIAL_REJECTED` | The hotel site rejected the saved credential. No password was retried; the person needs to update it. |
+| `CREDENTIAL_RECOVERY_UNAVAILABLE` | Saved sign-in is not available for this chain on this device. |
+| `CREDENTIAL_WORKER_UPDATE_REQUIRED` | The credential helper on this device is too old for hotel sign-in. The person needs to update it. |
+| `LOGIN_TIMEOUT` | Human login is still needed. This attempt timed out after 10 minutes. Make sure the person is available to sign in before calling this tool again. |
+| `LOGIN_CANCELLED` | Sign-in was cancelled; saved state was preserved. |
+| `UNEXPECTED_RESPONSE` | The hotel request got an unexpected response. No sign-in or result is claimed. |
+| `DESTINATION_AMBIGUOUS` | The destination matched more than one place. Give the exact place with city, state and country; none was chosen for you. |
+| `INVALID_SEARCH` | The stay could not be used: check-in must be today or later with a later check-out, and filters must be complete. |
+| `SITE_CHANGED` | The hotel site's search controls or results did not look as expected. No results are claimed. |
+| `INVALID_INPUT` | The request could not be used as given. |
+| `PROFILE_MISMATCH` | The saved account or browser connection does not match the requested chain and account. |
+| `PROFILE_BUSY` | This saved account is already in use by another hotel request. |
+| `ACCESS_DENIED` | The hotel site denied browser access. This does not show whether the sign-in expired. Do not retry automatically. |
+| `NETWORK_ERROR` | The hotel site could not be reached. |
+| `SIGNED_OUT` | The hotel account was signed out during the request. No results are claimed. |
+| `SESSION_UNKNOWN` | The hotel site's sign-in state could not be read reliably. No results are claimed. |
+| `BROWSER_ERROR` | The browser operation failed. Google Chrome must be installed and available. |
+
 ## map
 
 Google Maps facts for one precisely identified place (hours, rating, reviews, website), and driving or transit routes with distance, travel time and arrive-by planning. Uses billed Google Maps APIs.
@@ -621,6 +972,635 @@ Errors:
 | `retry_budget_exceeded` | Google Maps kept failing after the allowed retries. |
 | `cancelled` | The map request was cancelled. |
 | `internal_error` | The map utility failed unexpectedly. |
+
+## notion
+
+Search, read, create and edit pages, comments, databases and views in a saved Notion profile and workspace; check a connection without signing in.
+
+- `notion` (read): `list_profiles`, `list_workspaces`, `status`, `search`, `ai_search`, `fetch`, `get_comments`, `list_private_pages`, `list_shared_pages`, `list_recent_pages`, `list_favorite_pages`, `get_users`, `get_teams`, `query_rows`, `query_view`, `query_sql`
+- `notion_write` (write): `create_private_page`, `create_subpage`, `create_database_page`, `update_page_properties`, `edit_page_content`, `insert_page_content`, `replace_page_content`, `create_comment`, `create_database`, `update_data_source`, `create_view`, `update_view`
+
+### notion.list_profiles
+
+List saved Notion profiles on this device (local; access is not checked).
+
+Binding `notion`, effect read. Selector: `operation` = `list_profiles`.
+
+Examples:
+
+```json
+{"operation": "list_profiles"}
+```
+
+### notion.list_workspaces
+
+List a profile's saved workspace connections (local; access is not checked).
+
+Binding `notion`, effect read. Selector: `operation` = `list_workspaces`.
+
+| Parameter | Type | Required | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `profile` | string | yes |  | matches `^[a-z0-9_-]{1,32}$` | Saved Notion profile name. |
+| `workspace` | string | no |  | matches `^[a-z0-9_-]{1,32}$` | Saved workspace alias of the profile; needed when it has several connections. |
+
+Examples:
+
+```json
+{"operation": "list_workspaces", "profile": "home"}
+```
+
+### notion.status
+
+Check a saved connection without starting any sign-in: working, needs sign-in, or could not check.
+
+Binding `notion`, effect read. Selector: `operation` = `status`.
+
+| Parameter | Type | Required | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `profile` | string | yes |  | matches `^[a-z0-9_-]{1,32}$` | Saved Notion profile name. |
+| `workspace` | string | no |  | matches `^[a-z0-9_-]{1,32}$` | Saved workspace alias of the profile; needed when it has several connections. |
+
+Examples:
+
+```json
+{"operation": "status", "profile": "home"}
+```
+
+```json
+{"operation": "status", "profile": "home", "workspace": "default"}
+```
+
+### notion.search
+
+Search Notion pages and databases, or look up a user.
+
+Binding `notion`, effect read. Selector: `operation` = `search`.
+
+| Parameter | Type | Required | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `profile` | string | yes |  | matches `^[a-z0-9_-]{1,32}$` | Saved Notion profile name. |
+| `workspace` | string | no |  | matches `^[a-z0-9_-]{1,32}$` | Saved workspace alias of the profile; needed when it has several connections. |
+| `query` | string | yes |  | length 0–1000 | Short, specific search words. |
+| `query_type` | string | no |  | one of `internal`, `user` | internal searches pages and databases; user looks up a person by name or email. |
+| `within_page` | string | no |  | length 1–2000 | Restrict search to this page and its descendants (URL or ID). |
+| `within_data_source` | string | no |  | length 1–2000 | Restrict search to a data source URL (collection://...). |
+| `teamspace_id` | string | no |  | length 1–2000 | Restrict search to one teamspace ID. |
+| `filters` | object | no |  | properties: `created_date_range` (object), `last_edited_date_range` (object), `created_by_user_ids` (array), `edited_by_user_ids` (array), `teamspace_ids` (array), `title_only` (boolean) | Exact search filters. Some need a Business plan. |
+| `sort` | string | no |  | one of `relevance`, `last_edited`, `created` | Result order; last_edited and created need a Business plan. |
+| `page_size` | integer | no |  | at least 1; at most 100 | Most results to return. |
+
+Examples:
+
+```json
+{"operation": "search", "profile": "home", "query": "parity main-20261202T1006Z"}
+```
+
+### notion.ai_search
+
+Search with Notion AI, when the connection's tool access says it is available.
+
+Binding `notion`, effect read. Selector: `operation` = `ai_search`.
+
+| Parameter | Type | Required | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `profile` | string | yes |  | matches `^[a-z0-9_-]{1,32}$` | Saved Notion profile name. |
+| `workspace` | string | no |  | matches `^[a-z0-9_-]{1,32}$` | Saved workspace alias of the profile; needed when it has several connections. |
+| `query` | string | yes |  | length 0–1000 | Short, specific search words. |
+
+Examples:
+
+```json
+{"operation": "ai_search", "profile": "home", "query": "travel plans"}
+```
+
+### notion.fetch
+
+Read a page, database, data source or saved view.
+
+Binding `notion`, effect read. Selector: `operation` = `fetch`.
+
+| Parameter | Type | Required | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `profile` | string | yes |  | matches `^[a-z0-9_-]{1,32}$` | Saved Notion profile name. |
+| `workspace` | string | no |  | matches `^[a-z0-9_-]{1,32}$` | Saved workspace alias of the profile; needed when it has several connections. |
+| `id` | string | yes |  | length 1–2000 | Page, database, data source (collection://...) or view URL or ID to read. |
+| `include_discussions` | boolean | no |  |  | Include discussion counts, markers and discussion:// URLs. |
+
+Examples:
+
+```json
+{"operation": "fetch", "profile": "home", "id": "https://app.notion.com/p/42af1c79af2f814fbe40e38bf457072a", "include_discussions": true}
+```
+
+### notion.get_comments
+
+Read a page's discussions and comments.
+
+Binding `notion`, effect read. Selector: `operation` = `get_comments`.
+
+| Parameter | Type | Required | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `profile` | string | yes |  | matches `^[a-z0-9_-]{1,32}$` | Saved Notion profile name. |
+| `workspace` | string | no |  | matches `^[a-z0-9_-]{1,32}$` | Saved workspace alias of the profile; needed when it has several connections. |
+| `page_id` | string | yes |  | length 1–2000 | Page URL or ID. |
+| `include_resolved` | boolean | no |  |  | Include resolved discussions. |
+| `discussion_id` | string | no |  | length 1–2000 | A discussion ID or discussion:// URL. |
+| `cursor` | string | no |  | length 1–2000 | Continuation returned by the previous page of the same operation. |
+
+Rules:
+
+- `cursor` needs `discussion_id`.
+
+Examples:
+
+```json
+{"operation": "get_comments", "profile": "home", "page_id": "https://app.notion.com/p/42af1c79af2f814fbe40e38bf457072a", "include_resolved": true}
+```
+
+### notion.list_private_pages
+
+List the pages and databases in the person's Private sidebar section.
+
+Binding `notion`, effect read. Selector: `operation` = `list_private_pages`.
+
+| Parameter | Type | Required | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `profile` | string | yes |  | matches `^[a-z0-9_-]{1,32}$` | Saved Notion profile name. |
+| `workspace` | string | no |  | matches `^[a-z0-9_-]{1,32}$` | Saved workspace alias of the profile; needed when it has several connections. |
+| `limit` | integer | no |  | at least 1; at most 200 | Most items to return. |
+| `cursor` | string | no |  | length 1–2000 | Continuation returned by the previous page of the same operation. |
+
+Examples:
+
+```json
+{"operation": "list_private_pages", "profile": "home"}
+```
+
+### notion.list_shared_pages
+
+List the pages and databases in the person's Shared sidebar section.
+
+Binding `notion`, effect read. Selector: `operation` = `list_shared_pages`.
+
+| Parameter | Type | Required | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `profile` | string | yes |  | matches `^[a-z0-9_-]{1,32}$` | Saved Notion profile name. |
+| `workspace` | string | no |  | matches `^[a-z0-9_-]{1,32}$` | Saved workspace alias of the profile; needed when it has several connections. |
+| `limit` | integer | no |  | at least 1; at most 200 | Most items to return. |
+| `cursor` | string | no |  | length 1–2000 | Continuation returned by the previous page of the same operation. |
+
+Examples:
+
+```json
+{"operation": "list_shared_pages", "profile": "home"}
+```
+
+### notion.list_recent_pages
+
+List the pages and databases in the person's recently viewed items.
+
+Binding `notion`, effect read. Selector: `operation` = `list_recent_pages`.
+
+| Parameter | Type | Required | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `profile` | string | yes |  | matches `^[a-z0-9_-]{1,32}$` | Saved Notion profile name. |
+| `workspace` | string | no |  | matches `^[a-z0-9_-]{1,32}$` | Saved workspace alias of the profile; needed when it has several connections. |
+| `limit` | integer | no |  | at least 1; at most 200 | Most items to return. |
+| `cursor` | string | no |  | length 1–2000 | Continuation returned by the previous page of the same operation. |
+
+Examples:
+
+```json
+{"operation": "list_recent_pages", "profile": "home"}
+```
+
+### notion.list_favorite_pages
+
+List the pages and databases in the person's favorites.
+
+Binding `notion`, effect read. Selector: `operation` = `list_favorite_pages`.
+
+| Parameter | Type | Required | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `profile` | string | yes |  | matches `^[a-z0-9_-]{1,32}$` | Saved Notion profile name. |
+| `workspace` | string | no |  | matches `^[a-z0-9_-]{1,32}$` | Saved workspace alias of the profile; needed when it has several connections. |
+| `limit` | integer | no |  | at least 1; at most 200 | Most items to return. |
+| `cursor` | string | no |  | length 1–2000 | Continuation returned by the previous page of the same operation. |
+
+Examples:
+
+```json
+{"operation": "list_favorite_pages", "profile": "home"}
+```
+
+### notion.get_users
+
+List or find workspace members and guests.
+
+Binding `notion`, effect read. Selector: `operation` = `get_users`.
+
+| Parameter | Type | Required | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `profile` | string | yes |  | matches `^[a-z0-9_-]{1,32}$` | Saved Notion profile name. |
+| `workspace` | string | no |  | matches `^[a-z0-9_-]{1,32}$` | Saved workspace alias of the profile; needed when it has several connections. |
+| `name_query` | string | no |  | length 1–100 | Filter by name or email. |
+| `user_id` | string | no |  | length 1–100 | One user's ID, or self for the connected person. |
+| `page_size` | integer | no |  | at least 1; at most 100 | Most results to return. |
+| `cursor` | string | no |  | length 1–2000 | Continuation returned by the previous page of the same operation. |
+
+Examples:
+
+```json
+{"operation": "get_users", "profile": "home", "name_query": "alex"}
+```
+
+### notion.get_teams
+
+List or find teamspaces.
+
+Binding `notion`, effect read. Selector: `operation` = `get_teams`.
+
+| Parameter | Type | Required | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `profile` | string | yes |  | matches `^[a-z0-9_-]{1,32}$` | Saved Notion profile name. |
+| `workspace` | string | no |  | matches `^[a-z0-9_-]{1,32}$` | Saved workspace alias of the profile; needed when it has several connections. |
+| `name_query` | string | no |  | length 1–100 | Filter by name or email. |
+
+Examples:
+
+```json
+{"operation": "get_teams", "profile": "home"}
+```
+
+### notion.query_rows
+
+Read up to 100 rows of one data source, with optional sorts and selected properties.
+
+Binding `notion`, effect read. Selector: `operation` = `query_rows`.
+
+| Parameter | Type | Required | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `profile` | string | yes |  | matches `^[a-z0-9_-]{1,32}$` | Saved Notion profile name. |
+| `workspace` | string | no |  | matches `^[a-z0-9_-]{1,32}$` | Saved workspace alias of the profile; needed when it has several connections. |
+| `data_source_url` | string | yes |  | length 1–2000 | One data source URL (collection://...) from fetch. |
+| `return_properties` | array | no |  | 0–100 items; items: string, length 1–… | Exact property names to return per row. |
+| `row_sort` | array | no |  | 0–100 items; items: object, properties: `property` (string, required), `direction` (string, required) | Property sorts, applied in order. |
+| `page_size` | integer | no |  | at least 1; at most 100 | Most results to return. |
+
+Examples:
+
+```json
+{"operation": "query_rows", "profile": "home", "data_source_url": "collection://f336d0bc-b841-465b-8045-024475c079dd", "page_size": 20}
+```
+
+### notion.query_view
+
+Read the rows of a saved database view with its own filters and sorts.
+
+Binding `notion`, effect read. Selector: `operation` = `query_view`.
+
+| Parameter | Type | Required | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `profile` | string | yes |  | matches `^[a-z0-9_-]{1,32}$` | Saved Notion profile name. |
+| `workspace` | string | no |  | matches `^[a-z0-9_-]{1,32}$` | Saved workspace alias of the profile; needed when it has several connections. |
+| `view_url` | string | yes |  | length 1–2000 | URL of a saved database view. |
+| `archive_status` | string | no |  | one of `active`, `archived`, `all` | Active, archived or all rows of a view. |
+| `return_properties` | array | no |  | 0–100 items; items: string, length 1–… | Exact property names to return per row. |
+| `page_size` | integer | no |  | at least 1; at most 100 | Most results to return. |
+| `cursor` | string | no |  | length 1–2000 | Continuation returned by the previous page of the same operation. |
+
+Examples:
+
+```json
+{"operation": "query_view", "profile": "home", "view_url": "https://www.notion.so/f336d0bcb841465b8045024475c079dd?v=0123456789abcdef0123456789abcdef"}
+```
+
+### notion.query_sql
+
+Run a read-only SQLite query over fetched data sources.
+
+Binding `notion`, effect read. Selector: `operation` = `query_sql`.
+
+| Parameter | Type | Required | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `profile` | string | yes |  | matches `^[a-z0-9_-]{1,32}$` | Saved Notion profile name. |
+| `workspace` | string | no |  | matches `^[a-z0-9_-]{1,32}$` | Saved workspace alias of the profile; needed when it has several connections. |
+| `data_source_urls` | array | yes |  | 1–10 items; items: string, length 1–… | Data source URLs (collection://...) the SQL query reads. |
+| `sql` | string | yes |  | length 1–20000 | Read-only SQLite query over the listed data sources; bind values with ? and params. |
+| `params` | array | no |  | 0–100 items; items: string | Values for the ? placeholders, in order. |
+
+Examples:
+
+```json
+{"operation": "query_sql", "profile": "home", "data_source_urls": ["collection://f336d0bc-b841-465b-8045-024475c079dd"], "sql": "SELECT * FROM \"collection://f336d0bc-b841-465b-8045-024475c079dd\" WHERE \"Status\" = ?", "params": ["Done"]}
+```
+
+### notion.create_private_page
+
+Create a private workspace-level page (no parent) with a title and optional content.
+
+Binding `notion_write`, effect write. Selector: `operation` = `create_private_page`.
+
+| Parameter | Type | Required | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `profile` | string | yes |  | matches `^[a-z0-9_-]{1,32}$` | Saved Notion profile name. |
+| `workspace` | string | no |  | matches `^[a-z0-9_-]{1,32}$` | Saved workspace alias of the profile; needed when it has several connections. |
+| `title` | string | yes |  | length 1–2000 | Page title. |
+| `content` | string | no |  | length 0–200000 | Page or inserted content in Notion-flavored Markdown. |
+
+Examples:
+
+```json
+{"operation": "create_private_page", "profile": "home", "title": "parity dev-20261202T1006Z"}
+```
+
+### notion.create_subpage
+
+Create a page under a parent page, with a title and optional content.
+
+Binding `notion_write`, effect write. Selector: `operation` = `create_subpage`.
+
+| Parameter | Type | Required | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `profile` | string | yes |  | matches `^[a-z0-9_-]{1,32}$` | Saved Notion profile name. |
+| `workspace` | string | no |  | matches `^[a-z0-9_-]{1,32}$` | Saved workspace alias of the profile; needed when it has several connections. |
+| `parent_page_id` | string | yes |  | length 1–2000 | The parent page's URL or ID. |
+| `title` | string | yes |  | length 1–2000 | Page title. |
+| `content` | string | no |  | length 0–200000 | Page or inserted content in Notion-flavored Markdown. |
+
+Examples:
+
+```json
+{"operation": "create_subpage", "profile": "home", "parent_page_id": "https://app.notion.com/p/42af1c79af2f814fbe40e38bf457072a", "title": "Notes"}
+```
+
+### notion.create_database_page
+
+Add a page (row) to a data source, with values for its properties.
+
+Binding `notion_write`, effect write. Selector: `operation` = `create_database_page`.
+
+| Parameter | Type | Required | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `profile` | string | yes |  | matches `^[a-z0-9_-]{1,32}$` | Saved Notion profile name. |
+| `workspace` | string | no |  | matches `^[a-z0-9_-]{1,32}$` | Saved workspace alias of the profile; needed when it has several connections. |
+| `data_source_id` | string | yes |  | length 1–2000 | Data source ID or collection:// URL from fetch. |
+| `properties` | object | yes |  | keys of your choice, at most 200 | Values for the page's properties, by exact property name from the data source schema (title included). Keys are checked against the current schema before any change. |
+| `content` | string | no |  | length 0–200000 | Page or inserted content in Notion-flavored Markdown. |
+
+Examples:
+
+```json
+{"operation": "create_database_page", "profile": "home", "data_source_id": "collection://f336d0bc-b841-465b-8045-024475c079dd", "properties": {"Name": "Book flights", "Status": "Not started"}}
+```
+
+### notion.update_page_properties
+
+Change a page's property values (a non-database page has only title).
+
+Binding `notion_write`, effect write. Selector: `operation` = `update_page_properties`.
+
+| Parameter | Type | Required | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `profile` | string | yes |  | matches `^[a-z0-9_-]{1,32}$` | Saved Notion profile name. |
+| `workspace` | string | no |  | matches `^[a-z0-9_-]{1,32}$` | Saved workspace alias of the profile; needed when it has several connections. |
+| `page_id` | string | yes |  | length 1–2000 | Page URL or ID. |
+| `properties` | object | yes |  | keys of your choice, at most 200 | Values for the page's properties, by exact property name from the data source schema (title included). Keys are checked against the current schema before any change. |
+
+Examples:
+
+```json
+{"operation": "update_page_properties", "profile": "home", "page_id": "https://app.notion.com/p/42af1c79af2f814fbe40e38bf457072a", "properties": {"title": "Renamed"}}
+```
+
+### notion.edit_page_content
+
+Replace exact text in a page's content.
+
+Binding `notion_write`, effect write. Selector: `operation` = `edit_page_content`.
+
+| Parameter | Type | Required | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `profile` | string | yes |  | matches `^[a-z0-9_-]{1,32}$` | Saved Notion profile name. |
+| `workspace` | string | no |  | matches `^[a-z0-9_-]{1,32}$` | Saved workspace alias of the profile; needed when it has several connections. |
+| `page_id` | string | yes |  | length 1–2000 | Page URL or ID. |
+| `content_updates` | array | yes |  | 1–100 items; items: object, properties: `old_str` (string, required), `new_str` (string, required), `replace_all_matches` (boolean) | Search-and-replace edits on the page's content. |
+
+Examples:
+
+```json
+{"operation": "edit_page_content", "profile": "home", "page_id": "https://app.notion.com/p/42af1c79af2f814fbe40e38bf457072a", "content_updates": [{"old_str": "draft", "new_str": "final"}]}
+```
+
+### notion.insert_page_content
+
+Insert blocks into a page's content.
+
+Binding `notion_write`, effect write. Selector: `operation` = `insert_page_content`.
+
+| Parameter | Type | Required | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `profile` | string | yes |  | matches `^[a-z0-9_-]{1,32}$` | Saved Notion profile name. |
+| `workspace` | string | no |  | matches `^[a-z0-9_-]{1,32}$` | Saved workspace alias of the profile; needed when it has several connections. |
+| `page_id` | string | yes |  | length 1–2000 | Page URL or ID. |
+| `content` | string | yes |  | length 0–200000 | Page or inserted content in Notion-flavored Markdown. |
+| `position` | object | no |  | properties: `type` (string, required), `anchor` (string) | Where to insert: start, end, or after_content/before_content with an exact anchor from the page. |
+
+Examples:
+
+```json
+{"operation": "insert_page_content", "profile": "home", "page_id": "https://app.notion.com/p/42af1c79af2f814fbe40e38bf457072a", "content": "- one more item", "position": {"type": "end"}}
+```
+
+### notion.replace_page_content
+
+Replace a page's whole content (child pages and databases must be kept with their tags).
+
+Binding `notion_write`, effect write. Selector: `operation` = `replace_page_content`.
+
+| Parameter | Type | Required | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `profile` | string | yes |  | matches `^[a-z0-9_-]{1,32}$` | Saved Notion profile name. |
+| `workspace` | string | no |  | matches `^[a-z0-9_-]{1,32}$` | Saved workspace alias of the profile; needed when it has several connections. |
+| `page_id` | string | yes |  | length 1–2000 | Page URL or ID. |
+| `content` | string | yes |  | length 0–200000 | Page or inserted content in Notion-flavored Markdown. |
+
+Examples:
+
+```json
+{"operation": "replace_page_content", "profile": "home", "page_id": "https://app.notion.com/p/42af1c79af2f814fbe40e38bf457072a", "content": "# Plan\n\nNew text."}
+```
+
+### notion.create_comment
+
+Comment on a page, on selected text, or reply to a discussion or comment.
+
+Binding `notion_write`, effect write. Selector: `operation` = `create_comment`.
+
+| Parameter | Type | Required | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `profile` | string | yes |  | matches `^[a-z0-9_-]{1,32}$` | Saved Notion profile name. |
+| `workspace` | string | no |  | matches `^[a-z0-9_-]{1,32}$` | Saved workspace alias of the profile; needed when it has several connections. |
+| `page_id` | string | yes |  | length 1–2000 | Page URL or ID. |
+| `markdown` | string | yes |  | length 1–20000 | Comment text in inline Notion-flavored Markdown. |
+| `discussion_id` | string | no |  | length 1–2000 | A discussion ID or discussion:// URL. |
+| `reply_to_comment_id` | string | no |  | length 1–2000 | Comment ID to reply to. |
+| `selection_with_ellipsis` | string | no |  | length 3–500 | About ten characters from each end of the commented text, joined by ... |
+
+Rules:
+
+- Give at most one of `discussion_id`, `reply_to_comment_id` or `selection_with_ellipsis`; if several are given, the rejection names one of them.
+
+Examples:
+
+```json
+{"operation": "create_comment", "profile": "home", "page_id": "https://app.notion.com/p/42af1c79af2f814fbe40e38bf457072a", "markdown": "Looks good."}
+```
+
+### notion.create_database
+
+Create a database from a CREATE TABLE schema or a canonical type.
+
+Binding `notion_write`, effect write. Selector: `operation` = `create_database`.
+
+| Parameter | Type | Required | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `profile` | string | yes |  | matches `^[a-z0-9_-]{1,32}$` | Saved Notion profile name. |
+| `workspace` | string | no |  | matches `^[a-z0-9_-]{1,32}$` | Saved workspace alias of the profile; needed when it has several connections. |
+| `database_title` | string | no |  | length 1–2000 | Database title. |
+| `description` | string | no |  | length 0–20000 | Description text. |
+| `schema` | string | no |  | length 1–20000 | CREATE TABLE statement defining the new database's properties. |
+| `database_type` | string | no |  | one of `tasks`, `projects`, `skills` | A canonical typed database instead of a schema. |
+| `parent` | object | no |  | properties: `page_id` (string, required) | Parent page of a new database; leave out for a private workspace-level database. |
+| `is_inline` | boolean | no |  |  | Show the database inline in its parent page. |
+
+Rules:
+
+- Give exactly one of `schema` or `database_type`; if several are given, the rejection names one of them.
+- `is_inline` needs `parent`.
+
+Examples:
+
+```json
+{"operation": "create_database", "profile": "home", "database_title": "Trips", "schema": "CREATE TABLE (\"Name\" TITLE, \"Date\" DATE)"}
+```
+
+### notion.update_data_source
+
+Change a data source's title, description, inline display or columns.
+
+Binding `notion_write`, effect write. Selector: `operation` = `update_data_source`.
+
+| Parameter | Type | Required | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `profile` | string | yes |  | matches `^[a-z0-9_-]{1,32}$` | Saved Notion profile name. |
+| `workspace` | string | no |  | matches `^[a-z0-9_-]{1,32}$` | Saved workspace alias of the profile; needed when it has several connections. |
+| `data_source_id` | string | yes |  | length 1–2000 | Data source ID or collection:// URL from fetch. |
+| `database_title` | string | no |  | length 1–2000 | Database title. |
+| `description` | string | no |  | length 0–20000 | Description text. |
+| `statements` | string | no |  | length 1–20000 | Semicolon-separated ADD, RENAME or ALTER COLUMN statements. |
+| `is_inline` | boolean | no |  |  | Show the database inline in its parent page. |
+
+Rules:
+
+- Give at least one of `database_title`, `description`, `statements` or `is_inline`.
+
+Examples:
+
+```json
+{"operation": "update_data_source", "profile": "home", "data_source_id": "collection://f336d0bc-b841-465b-8045-024475c079dd", "statements": "ADD COLUMN \"Due\" DATE"}
+```
+
+### notion.create_view
+
+Add a view of a data source to a database, a page or a dashboard.
+
+Binding `notion_write`, effect write. Selector: `operation` = `create_view`.
+
+| Parameter | Type | Required | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `profile` | string | yes |  | matches `^[a-z0-9_-]{1,32}$` | Saved Notion profile name. |
+| `workspace` | string | no |  | matches `^[a-z0-9_-]{1,32}$` | Saved workspace alias of the profile; needed when it has several connections. |
+| `data_source_id` | string | yes |  | length 1–2000 | Data source ID or collection:// URL from fetch. |
+| `view_name` | string | yes |  | length 1–500 | View name. |
+| `view_type` | string | yes |  | one of `table`, `board`, `list`, `calendar`, `timeline`, `gallery`, `form`, `chart`, `map`, `dashboard` | Kind of view. |
+| `configure` | string | no |  | length 1–20000 | View configuration in Notion's view DSL (filters, sorts, grouping, display). |
+| `database_id` | string | no |  | length 1–2000 | Database to add a view tab to. |
+| `parent_page_id` | string | no |  | length 1–2000 | The parent page's URL or ID. |
+| `dashboard_view_id` | string | no |  | length 1–2000 | Dashboard view to add this view to as a widget. |
+
+Rules:
+
+- Give exactly one of `database_id`, `parent_page_id` or `dashboard_view_id`; if several are given, the rejection names one of them.
+- `dashboard_view_id` is not allowed when `view_type` is "dashboard".
+
+Examples:
+
+```json
+{"operation": "create_view", "profile": "home", "data_source_id": "collection://f336d0bc-b841-465b-8045-024475c079dd", "view_name": "By status", "view_type": "board", "database_id": "f336d0bcb841465b8045024475c079dd", "configure": "GROUP BY \"Status\""}
+```
+
+### notion.update_view
+
+Rename a view or change its filters, sorts or display.
+
+Binding `notion_write`, effect write. Selector: `operation` = `update_view`.
+
+| Parameter | Type | Required | Default | Constraints | Description |
+| --- | --- | --- | --- | --- | --- |
+| `profile` | string | yes |  | matches `^[a-z0-9_-]{1,32}$` | Saved Notion profile name. |
+| `workspace` | string | no |  | matches `^[a-z0-9_-]{1,32}$` | Saved workspace alias of the profile; needed when it has several connections. |
+| `view_id` | string | yes |  | length 1–2000 | View ID, view:// URI or URL with ?v=. |
+| `view_name` | string | no |  | length 1–500 | View name. |
+| `configure` | string | no |  | length 1–20000 | View configuration in Notion's view DSL (filters, sorts, grouping, display). |
+
+Rules:
+
+- Give at least one of `view_name` or `configure`.
+
+Examples:
+
+```json
+{"operation": "update_view", "profile": "home", "view_id": "view://abc123", "configure": "SORT BY \"Due\" ASC"}
+```
+
+Errors:
+
+| Code | Meaning |
+| --- | --- |
+| `LOGIN_REQUIRED` | Notion sign-in is needed for this profile or workspace. Ask the person before signing in. |
+| `LOGIN_TIMEOUT` | Human login is still needed. This attempt timed out after 10 minutes. Make sure the person is available to sign in before calling this tool again. |
+| `CONSENT_DENIED` | The person declined Notion consent; nothing was changed. |
+| `ACCOUNT_MISMATCH` | Notion returned a different person or workspace than the saved profile; no content was touched. |
+| `IDENTITY_UNAVAILABLE` | Notion did not confirm the signed-in person; no content was touched. |
+| `ACCESS_DENIED` | Notion denied access. Check permissions; nothing was retried. |
+| `RATE_LIMITED` | Notion rate-limited the request. Wait before trying again. |
+| `TIMEOUT` | Notion did not respond in time; nothing was retried. |
+| `CONNECTION_ERROR` | The Notion request failed. Check the network and try a read again. |
+| `BUSY` | Another request is using this Notion profile. Try again when it finishes. |
+| `CANCELLED` | The Notion request was cancelled. |
+| `WRITE_OUTCOME_UNKNOWN` | The change may or may not have been made. Read the target before trying again; it was not repeated. |
+| `STATE_ERROR` | The saved Notion profile state needs repair on this device. |
+| `KEYCHAIN_ERROR` | Secure credential storage failed. Unlock it and try again. |
+| `KEYCHAIN_TIMEOUT` | Secure credential storage did not respond in time. Unlock it and try again. |
+| `KEYCHAIN_CANCELLED` | Secure credential access was cancelled. |
+| `CREDENTIAL_ERROR` | The saved Notion credentials are invalid; the profile needs sign-in again. |
+| `OAUTH_ERROR` | Notion rejected the connection's authorization; the connection needs checking. |
+| `AUTH_ENDPOINT` | Notion returned an unexpected sign-in address; nothing was sent there. |
+| `AMBIENT_OVERRIDE` | A Notion setting in the environment was refused; nothing was sent. |
+| `WORKSPACE_REQUIRED` | This profile has several workspaces; name one. |
+| `WORKSPACE_NOT_FOUND` | That workspace is not saved for this profile. |
+| `INVALID_PROFILE` | That profile name is not valid. |
+| `INVALID_WORKSPACE` | That workspace alias is not valid. |
+| `INVALID_ARGUMENTS` | The request does not match Notion's current tool schema; nothing was sent. |
+| `UNSUPPORTED_SCHEMA` | Notion's current tool schema could not be checked; nothing was sent. |
+| `UNSUPPORTED_OPERATION` | That mode is outside the supported Notion scope; nothing was sent. |
+| `TOOL_UNAVAILABLE` | Notion does not offer that operation on this connection or plan. |
+| `INVALID_RESPONSE` | Notion returned an unusable response. |
+| `RESULT_LIMIT` | The result is too large. Narrow the request. |
+| `PROPERTY_NOT_IN_SCHEMA` | A property name is not in the target's current Notion schema. Read the target's schema and use its exact names; nothing was changed. |
+| `SCHEMA_UNAVAILABLE` | The target's current Notion schema could not be read, so its property names were not checked; nothing was changed. |
+| `NOTION_INTERNAL_ERROR` | The tool encountered an unknown type of error. |
 
 ## slack
 
@@ -792,7 +1772,7 @@ Examples:
 
 ### slack.connection_status
 
-Report whether Slack is set up on this device and a saved sign-in exists. Never contacts Slack or starts sign-in.
+Check whether the saved Slack connection works. Reports working, needs sign-in, or could not check with the reason. Never starts sign-in.
 
 Binding `slack`, effect read. Selector: `operation` = `connection_status`.
 
