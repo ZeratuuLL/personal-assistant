@@ -1,0 +1,137 @@
+{
+  "tool": "gmail",
+  "description": "Search and read Gmail of a saved Google profile, list its labels, list saved profiles and check a saved connection. Never sends or changes mail.",
+  "selector": "operation",
+  "fields": {
+    "profile": {"type": "string", "description": "Saved Google profile: its profile name from list_profiles, or the account's email address. An address that belongs to no saved profile is reported as not set up.", "minLength": 1, "maxLength": 320, "pattern": "^\\S+$"},
+    "keyword": {"type": "string", "description": "Literal phrase the message contains; combined with the other filters.", "minLength": 1, "maxLength": 1000},
+    "from": {"type": "string", "description": "Sender email address.", "minLength": 3, "maxLength": 320},
+    "to": {"type": "string", "description": "Recipient email address.", "minLength": 3, "maxLength": 320},
+    "labels": {"type": "array", "description": "Gmail label IDs that must all apply, for example INBOX and UNREAD.", "minItems": 1, "maxItems": 10, "uniqueItems": true,
+               "items": {"type": "string", "minLength": 1, "maxLength": 256}},
+    "after": {"type": "string", "description": "Inclusive start: an RFC 3339 timestamp with offset, or YYYY-MM-DD together with timezone.", "minLength": 10, "maxLength": 40},
+    "before": {"type": "string", "description": "Exclusive end: an RFC 3339 timestamp with offset, or YYYY-MM-DD together with timezone.", "minLength": 10, "maxLength": 40},
+    "timezone": {"type": "string", "description": "IANA time zone for date-only bounds, for example America/New_York.", "minLength": 1, "maxLength": 64},
+    "limit": {"type": "integer", "description": "Most messages to return.", "minimum": 1, "maximum": 100, "default": 20},
+    "page_token": {"type": "string", "description": "Continuation returned by the same search with identical filters.", "minLength": 1, "maxLength": 4096},
+    "message_id": {"type": "string", "description": "Message ID returned by search.", "minLength": 1, "maxLength": 256},
+    "thread_id": {"type": "string", "description": "Thread ID returned by search or message.", "minLength": 1, "maxLength": 256}
+  },
+  "operations": {
+    "search": {
+      "description": "Find messages, newest first, by phrase, sender, recipient, labels and dates.",
+      "effect": "read",
+      "fields": ["profile", "keyword", "from", "to", "labels", "after", "before", "timezone", "limit", "page_token"],
+      "required": ["profile"],
+      "command": {
+        "launcher": ["bin/google"],
+        "args": ["gmail", "search", "--source", "google", {"option": "--profile", "field": "profile"},
+                 {"option": "--keyword", "field": "keyword"}, {"option": "--from", "field": "from"},
+                 {"option": "--to", "field": "to"}, {"option": "--label", "field": "labels"},
+                 {"option": "--after", "field": "after"}, {"option": "--before", "field": "before"},
+                 {"option": "--timezone", "field": "timezone"}, {"option": "--limit", "field": "limit"},
+                 {"option": "--page-token", "field": "page_token"}, {"flag": "--json"}]
+      },
+      "examples": [{"operation": "search", "profile": "personal", "labels": ["INBOX"], "limit": 1}]
+    },
+    "message": {
+      "description": "Read one message's headers and decoded text.",
+      "effect": "read",
+      "fields": ["profile", "message_id"],
+      "required": ["profile", "message_id"],
+      "command": {
+        "launcher": ["bin/google"],
+        "args": ["gmail", "read", "--source", "google", {"option": "--profile", "field": "profile"},
+                 {"option": "--message", "field": "message_id"}, {"flag": "--json"}]
+      },
+      "examples": [{"operation": "message", "profile": "personal", "message_id": "18c0ffee"}]
+    },
+    "thread": {
+      "description": "Read every message of one conversation.",
+      "effect": "read",
+      "fields": ["profile", "thread_id"],
+      "required": ["profile", "thread_id"],
+      "command": {
+        "launcher": ["bin/google"],
+        "args": ["gmail", "thread", "--source", "google", {"option": "--profile", "field": "profile"},
+                 {"option": "--thread", "field": "thread_id"}, {"flag": "--json"}]
+      },
+      "examples": [{"operation": "thread", "profile": "personal", "thread_id": "18c0ffee"}]
+    },
+    "labels": {
+      "description": "List the mailbox's labels and their IDs.",
+      "effect": "read",
+      "fields": ["profile"],
+      "required": ["profile"],
+      "command": {
+        "launcher": ["bin/google"],
+        "args": ["gmail", "labels", "--source", "google", {"option": "--profile", "field": "profile"}, {"flag": "--json"}]
+      },
+      "examples": [{"operation": "labels", "profile": "someone@example.com"}]
+    },
+    "list_profiles": {
+      "description": "List the saved Google profiles on this device and their saved state, without contacting Google.",
+      "effect": "read",
+      "fields": [],
+      "command": {
+        "launcher": ["bin/google"],
+        "args": ["profile", "list", "--source", "google", {"flag": "--json"}]
+      },
+      "examples": [{"operation": "list_profiles"}]
+    },
+    "connection_status": {
+      "description": "Check, without starting any sign-in, whether a saved profile's connection works.",
+      "effect": "read",
+      "fields": ["profile"],
+      "required": ["profile"],
+      "command": {
+        "launcher": ["bin/google"],
+        "args": ["auth", "check", "--source", "google", {"option": "--profile", "field": "profile"}, {"flag": "--json"}]
+      },
+      "examples": [{"operation": "connection_status", "profile": "personal"}]
+    }
+  },
+  "errors": {
+    "PROFILE_NOT_FOUND": "That Google account or profile is not set up on this device.",
+    "PROFILE_REQUIRED": "Choose one saved Google profile by its profile name.",
+    "INVALID_PROFILE": "That Google profile name is not valid.",
+    "INVALID_ACCOUNT": "That account address is not valid.",
+    "INVALID_INPUT": "The request could not be used as given.",
+    "INVALID_REQUEST": "The request could not be used as given.",
+    "LOGIN_REQUIRED": "The saved Google login needs renewal.",
+    "REAUTHORIZATION_REQUIRED": "The saved Google login needs renewal.",
+    "SCOPE_REQUIRED": "The saved Google login lacks a needed permission and needs renewal.",
+    "LOGIN_TIMEOUT": "Human login is still needed. This attempt timed out after 10 minutes. Make sure the person is available to sign in before calling this tool again.",
+    "LOGIN_CANCELLED": "The Google sign-in was cancelled.",
+    "LOGIN_DENIED": "Google access was declined at the consent page.",
+    "LOGIN_FAILED": "The Google sign-in could not be completed.",
+    "LOGIN_UNAVAILABLE": "The Google sign-in could not start on this device.",
+    "ACCOUNT_MISMATCH": "The signed-in Google account is not the one this profile is saved for; nothing was done.",
+    "GOOGLE_CLIENT_REQUIRED": "This profile's Google sign-in setup is incomplete.",
+    "AMBIENT_AUTH_OVERRIDE": "Google credential overrides in the environment block this request.",
+    "BUSY": "Another Google request is using the saved credentials; try again shortly.",
+    "KEYCHAIN_ERROR": "The saved Google credential could not be read from the Keychain.",
+    "KEYCHAIN_CANCELLED": "Keychain access was cancelled.",
+    "KEYCHAIN_TIMEOUT": "Keychain access did not answer in time.",
+    "STATE_ERROR": "The saved Google profile data is damaged or unsafe; it was left unchanged.",
+    "NETWORK_ERROR": "Google could not be reached.",
+    "DEADLINE_EXCEEDED": "The Google request took too long.",
+    "RATE_LIMITED": "Google is limiting requests; try again later.",
+    "REQUEST_LIMIT": "The request limit for one call was reached; narrow the request.",
+    "ACCESS_DENIED": "Google refused access to that item.",
+    "API_DISABLED": "The Google API is not enabled for this profile's setup.",
+    "NOT_FOUND": "That item was not found.",
+    "PROVIDER_ERROR": "Google returned an error.",
+    "INVALID_RESPONSE": "Google returned data that could not be used.",
+    "RESPONSE_TOO_LARGE": "The result was too large; narrow the request.",
+    "OAUTH_RETRY_BLOCKED": "The Google sign-in was stopped to avoid a repeated attempt.",
+    "TOKEN_REJECTED": "Google rejected the saved login for this request.",
+    "DEPENDENCY_INCOMPATIBLE": "The installed Google client libraries are not compatible with this tool.",
+    "INVALID_SOURCE": "Only the Google source is supported.",
+    "INVALID_ENDPOINT": "The Google sign-in returned an unexpected address, so it was stopped."
+  },
+  "readiness": [
+    {"marker": "Open Google consent", "streams": ["stderr"],
+     "message": "Google sign-in is needed: complete the consent page that just opened in Chrome."}
+  ]
+}
