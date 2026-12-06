@@ -37,12 +37,15 @@ definition's ``failure_paths`` says where. The rule for such a result:
   catch-alls), the call is ``unknown_error`` as for any other unclassified failure.
 - In ``data`` and in ``partial`` alike, each object that holds a code at a declared path
   (each section's ``failure``) is given the same treatment as a top-level error
-  (``curated_failures``): its ``message`` becomes the table's line for that code, or
-  ``UNKNOWN_MESSAGE`` when the code is unlisted or a catch-all, because the utility's own
-  sentence there may carry operator wording such as a command line; and its ``step``, a
-  backend diagnostic label, is dropped. Its ``code`` and every other field (the
-  provider's ``choices``, the ``subject`` it concerns) stay exactly as they came. This is
-  done by position, at the declared paths only; no text is searched.
+  (``curated_failures``). A listed, classified code keeps its name and its ``message``
+  becomes the table's line, because the utility's own sentence there may carry operator
+  wording such as a command line. An unlisted code or a catch-all becomes
+  ``unknown_error`` with ``UNKNOWN_MESSAGE``, so its internal name never leaves; the
+  dispatcher files the original code, message and step in the private trace
+  (``unclassified_failures``). The ``step``, a backend diagnostic label, is dropped in both
+  cases. Every other field (the provider's ``choices``, the ``subject`` it concerns)
+  stays exactly as it came. This is done by position, at the declared paths only; no text
+  is searched.
 
 **A classified detail.** A code keeps its name when the utility has established something
 more specific. The utility then adds a line ``Error detail: DETAIL`` to standard error. When
@@ -154,9 +157,10 @@ def curated_failures(output, definition: Definition):
     """A JSON result whose per-part failures carry the tool's own line and no diagnostic.
 
     For each object that holds a text code at one of the definition's ``failure_paths``:
-    ``message`` is set to the table's line for that code (``UNKNOWN_MESSAGE`` when the code
-    is unlisted or a catch-all) and ``step`` is removed. Nothing else changes, and the
-    given result is not modified; the same object is returned when there is nothing to do.
+    a listed, classified code stays and ``message`` is set to the table's line for it; an
+    unlisted code or a catch-all is replaced by ``UNKNOWN_CODE`` with ``UNKNOWN_MESSAGE``;
+    ``step`` is removed. Nothing else changes, and the given result is not modified; the
+    same object is returned when there is nothing to do.
     """
     if not isinstance(output, dict) or not definition.failure_paths:
         return output
@@ -170,8 +174,11 @@ def curated_failures(output, definition: Definition):
             code = node.get(names[0])
             if not isinstance(code, str) or not code:
                 return node
-            line = UNKNOWN_MESSAGE if is_catch_all(code, definition) else message_for(code, definition)
-            return {**{key: value for key, value in node.items() if key != "step"}, "message": line}
+            if is_catch_all(code, definition):
+                code, line = UNKNOWN_CODE, UNKNOWN_MESSAGE
+            else:
+                line = message_for(code, definition)
+            return {**{key: value for key, value in node.items() if key != "step"}, names[0]: code, "message": line}
         if names[0] not in node:
             return node
         return {**node, names[0]: walk(node[names[0]], names[1:])}
@@ -179,6 +186,34 @@ def curated_failures(output, definition: Definition):
     for path in definition.failure_paths:
         output = walk(output, path.split("."))
     return output
+
+
+def unclassified_failures(output, definition: Definition) -> list[dict]:
+    """What the result reported, as printed, wherever ``curated_failures`` hides the code.
+
+    One entry per object at a declared failure path whose code is unlisted or a catch-all:
+    its original ``code`` and, when present, its ``message`` and ``step``. This is for the
+    private trace only.
+    """
+    found: list[dict] = []
+
+    def walk(node, names: list[str]) -> None:
+        if isinstance(node, list):
+            for item in node:
+                walk(item, names)
+        elif not isinstance(node, dict):
+            return
+        elif len(names) == 1:
+            code = node.get(names[0])
+            if isinstance(code, str) and code and is_catch_all(code, definition):
+                found.append({"code": code, **{key: node[key] for key in ("message", "step") if key in node}})
+        elif names[0] in node:
+            walk(node[names[0]], names[1:])
+
+    if isinstance(output, dict):
+        for path in definition.failure_paths:
+            walk(output, path.split("."))
+    return found
 
 
 def detect_code(definition: Definition, output, stderr: str) -> str | None:

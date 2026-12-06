@@ -416,7 +416,10 @@ class ErrorSummaryTest(DispatchCase):
         if "failure" not in section:
             return section
         failure = {key: value for key, value in section["failure"].items() if key != "step"}
-        failure["message"] = self.SECTION_LINES.get(failure["code"], UNKNOWN["message"])
+        if failure["code"] in self.SECTION_LINES:
+            failure["message"] = self.SECTION_LINES[failure["code"]]
+        else:  # unlisted or a catch-all: its own name never leaves
+            failure.update(code="unknown_error", message=UNKNOWN["message"])
         return {**section, "failure": failure}
 
     def sections_result(self, *sections, code=1, call_id="host-call-1"):
@@ -439,15 +442,24 @@ class ErrorSummaryTest(DispatchCase):
         self.assertIn("chrome://extensions", trace.lookup("host-call-1")["trace"]["stdout"])
         self.assertIn("step", trace.lookup("host-call-1")["trace"]["stdout"])
 
-    def test_an_unlisted_section_code_carries_the_unknown_line(self):
-        result, _ = self.sections_result(self.section("ihg", "SOMETHING_NEW"), self.section("hilton", "TOOL_CRASHED"),
+    def test_an_unlisted_or_catch_all_section_code_is_unknown_error_and_kept_in_the_trace(self):
+        choices = [{"name": "Miami Beach, FL"}]
+        result, _ = self.sections_result(self.section("ihg", "SOMETHING_NEW", choices=choices),
+                                         self.section("hilton", "TOOL_CRASHED"),
                                          self.section("marriott", "LOGIN_TIMEOUT"))
         self.assertEqual([part["failure"] for part in result["partial"]["sections"]],
-                         [{"code": "SOMETHING_NEW", "message": UNKNOWN["message"]},
-                          {"code": "TOOL_CRASHED", "message": UNKNOWN["message"]},
+                         [{"code": "unknown_error", "message": UNKNOWN["message"], "choices": choices},
+                          {"code": "unknown_error", "message": UNKNOWN["message"]},
                           {"code": "LOGIN_TIMEOUT", "message": SENTENCE}])
         self.assertEqual((result["error"], result["message"]), ("LOGIN_TIMEOUT", SENTENCE))
-        self.assertNotIn("npm run", results.dumps(result))
+        text = results.dumps(result)
+        for private in ("SOMETHING_NEW", "TOOL_CRASHED", "npm run", "admission"):
+            self.assertNotIn(private, text)
+        kept = trace.lookup("host-call-1")["trace"]["unclassified_failures"]
+        self.assertEqual([(entry["code"], entry["step"]) for entry in kept],
+                         [("SOMETHING_NEW", "admission"), ("TOOL_CRASHED", "admission")])
+        self.assertIn("ihg could not be read. Run: npm run hotel", kept[0]["message"])
+        self.assertIn("SOMETHING_NEW", trace.lookup("host-call-1")["trace"]["stdout"])
 
     def test_choices_subject_and_other_fields_of_a_failure_are_kept(self):
         choices = [{"name": "Miami Beach, FL"}, {"name": "Miami, OK"}]
@@ -470,9 +482,22 @@ class ErrorSummaryTest(DispatchCase):
         self.assertEqual(returned[0], worked)  # a section that worked is untouched, content included
         self.assertEqual(returned[1]["failure"], {"code": "HOTEL_BROWSER_ADMISSION_TIMEOUT", "message": ADMISSION_LINE,
                                                   "subject": {"name": "Downtown Miami"}})
-        self.assertEqual(returned[2]["failure"], {"code": "SOMETHING_NEW", "message": UNKNOWN["message"]})
+        self.assertEqual(returned[2]["failure"], {"code": "unknown_error", "message": UNKNOWN["message"]})
         self.assertEqual(returned[2]["parts"], partly["parts"])
         self.assertNotIn("--page-timeout", results.dumps(result))
+        self.assertNotIn("SOMETHING_NEW", results.dumps(result))
+        # the call succeeded, yet the original of the hidden code is kept for the maintainer
+        record = trace.lookup("host-call-1")
+        self.assertEqual(record["trace"]["returned"], {"status": "ok"})
+        (kept,) = record["trace"]["unclassified_failures"]
+        self.assertEqual((kept["code"], kept["step"]), ("SOMETHING_NEW", "admission"))
+        self.assertIn("hilton could not be read", kept["message"])
+
+    def test_a_successful_result_with_only_classified_section_failures_records_no_trace(self):
+        result, _ = self.sections_result(self.section("ihg", parts=[{"hotels": ["A"]}]),
+                                         self.section("marriott", "HOTEL_BROWSER_ADMISSION_TIMEOUT"), code=0)
+        self.assertEqual(result["data"]["sections"][1]["failure"]["code"], "HOTEL_BROWSER_ADMISSION_TIMEOUT")
+        self.assertIsNone(trace.lookup("host-call-1"))
 
     def test_curation_is_by_declared_position_only(self):
         hotel = definition.load_all()["hotel"]
