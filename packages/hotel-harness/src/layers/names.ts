@@ -21,10 +21,12 @@ export function labels(items:[name:string,qualifier:string|undefined][],join:(na
 export const hotelLabels=(hotels:{name:string;location?:string}[])=>labels(hotels.map(hotel=>[hotel.name,hotel.location]),(name,location)=>`${name} — ${location}`);
 export const roomLabels=(rooms:{name:string;description?:string}[])=>labels(rooms.map(room=>[room.name,room.description]),(name,description)=>`${name} — ${description}`);
 export const rateLabels=(rates:{label:string;qualifier?:string}[])=>labels(rates.map(rate=>[rate.label,rate.qualifier]),(label,qualifier)=>`${label} [${qualifier}]`);
-/** The item a name selects, by its printed label. */
-export function resolve<T>(items:T[],printed:Label[],wanted:string,unknown:Code,where:string):{item:T;label:string} {
+/** The item a name selects, by its printed label. `within` is what the name was looked up in (the hotel
+ * of a room; the hotel and room of a rate): a failure carries it with the name as its `subject`, so the
+ * same name under two hotels gives two different failures. */
+export function resolve<T>(items:T[],printed:Label[],wanted:string,unknown:Code,where:string,within:{hotel?:string;room?:string}={}):{item:T;label:string} {
  const index=printed.findIndex(entry=>normalName(entry.label)===normalName(wanted));
- if(index<0)throw new LayerError(unknown,`"${wanted}" is not listed in ${where}.`,{name:wanted});
- if(printed[index]!.ambiguous)throw new LayerError('NAME_AMBIGUOUS',`"${wanted}" in ${where} cannot be told apart.`,{name:wanted});
+ if(index<0)throw new LayerError(unknown,`"${wanted}" is not listed in ${where}.`,{...within,name:wanted});
+ if(printed[index]!.ambiguous)throw new LayerError('NAME_AMBIGUOUS',`"${wanted}" in ${where} cannot be told apart.`,{...within,name:wanted});
  return {item:items[index]!,label:printed[index]!.label};
 }

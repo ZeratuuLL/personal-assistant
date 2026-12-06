@@ -80,3 +80,31 @@ test('a section failure carries a fixed code and step, the provider\'s offered c
  f.pages.fail=new HotelError('SITE_CHANGED','hilton-account-/private/var/x.ts');
  assert.deepEqual(Object.keys(layerJSON('search',await f.search({refresh:true})).sections[0].failure).sort(),['code','message']);
 });
+
+test('a room or rate name failure says which hotel, and which room, it belongs to',async t=>{
+ const f=layerFixture(t);
+ await f.search();
+ f.pages.open=hotels=>hotels.map(()=>hotelPage(['King','Twin','Twin']));
+ await f.open(['Alpha','Beta']);
+ // The same unknown room name at two hotels: two distinguishable failures.
+ const alpha=failure(await f.rooms([{hotel:'Alpha',room:'Queen'}])),beta=failure(await f.rooms([{hotel:'Beta',room:'Queen'}]));
+ assert.deepEqual([alpha?.code,beta?.code],['UNKNOWN_ROOM','UNKNOWN_ROOM']);
+ assert.deepEqual(alpha!.subject,{hotel:'Alpha',name:'Queen'});
+ assert.deepEqual(beta!.subject,{hotel:'Beta',name:'Queen'});
+ assert.notDeepEqual(alpha!.subject,beta!.subject);
+ // In one request naming both hotels, the failure names the hotel whose room is not listed.
+ const mixed=failure(await f.rooms([{hotel:'Alpha',room:'King'},{hotel:'Beta',room:'Queen'}]));
+ assert.deepEqual(mixed!.subject,{hotel:'Beta',name:'Queen'});
+ // Room names that cannot be told apart, by hotel.
+ const twin=failure(await f.rooms([{hotel:'Beta',room:'Twin'}]));
+ assert.equal(twin?.code,'NAME_AMBIGUOUS');assert.deepEqual(twin!.subject,{hotel:'Beta',name:'Twin'});
+ // A rate label, by hotel and room.
+ await f.rooms([{hotel:'Alpha',room:'King'}]);await f.rooms([{hotel:'Beta',room:'King'}]);
+ const rateAlpha=failure(await f.rooms([{hotel:'Alpha',room:'King',verify:['Prepaid']}])),rateBeta=failure(await f.rooms([{hotel:'Beta',room:'King',verify:['Prepaid']}]));
+ assert.deepEqual([rateAlpha?.code,rateBeta?.code],['UNKNOWN_RATE','UNKNOWN_RATE']);
+ assert.deepEqual(rateAlpha!.subject,{hotel:'Alpha',room:'King',name:'Prepaid'});
+ assert.deepEqual(rateBeta!.subject,{hotel:'Beta',room:'King',name:'Prepaid'});
+ // A hotel name has no containing item; the JSON carries each subject unchanged.
+ assert.deepEqual(failure(await f.open(['Gamma']))!.subject,{name:'Gamma'});
+ assert.deepEqual(layerJSON('rooms',await f.rooms([{hotel:'Beta',room:'Queen'}])).sections[0].failure.subject,{hotel:'Beta',name:'Queen'});
+});
