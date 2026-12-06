@@ -1,6 +1,7 @@
 """Repository-owned Slack OAuth and MCP client, shared by every agent."""
 import argparse
 import asyncio
+from datetime import timedelta
 from contextlib import asynccontextmanager
 import json
 import logging
@@ -12,7 +13,7 @@ from urllib.parse import parse_qs, urlsplit
 import webbrowser
 
 import httpx
-from mcp import ClientSession
+from mcp import ClientSession, McpError
 from mcp.client.auth import OAuthClientProvider
 from mcp.client.streamable_http import streamable_http_client
 from mcp.shared.auth import OAuthClientInformationFull, OAuthClientMetadata, OAuthToken
@@ -23,6 +24,7 @@ DEPENDENCY = json.loads(Path(__file__).with_name('dependency.json').read_text())
 ENDPOINT = DEPENDENCY['url']
 SCOPES = DEPENDENCY['scopes']
 DEFAULT_CALLBACK = 'http://127.0.0.1:3119/callback/slack'
+ANSWER_LIMIT = 300  # seconds Slack gets to answer one tool listing or one tool call
 LOGIN_WINDOW = 600  # seconds, counted from the moment the sign-in link is shown
 LOGIN_TIMEOUT = ('LOGIN_TIMEOUT: Human login is still needed. This attempt timed out after 10 minutes. '
                  'Make sure the person is available to sign in before calling this tool again.')
@@ -310,13 +312,18 @@ async def session(interactive=False, force_login=False, directory=DATA, *, task=
 
 async def list_tools(interactive=False, force_login=False, check=False):
     async with session(interactive, force_login, check=check) as connected:
-        tools, cursor = [], None
-        while True:
-            page = await connected.list_tools(cursor=cursor)
-            tools.extend(page.tools)
-            cursor = page.nextCursor
-            if not cursor:
-                return tools
+        async def collect():
+            tools, cursor = [], None
+            while True:
+                page = await connected.list_tools(cursor=cursor)
+                tools.extend(page.tools)
+                cursor = page.nextCursor
+                if not cursor:
+                    return tools
+        try:
+            return await asyncio.wait_for(collect(), ANSWER_LIMIT)  # all pages together
+        except asyncio.TimeoutError:
+            raise SlackError('Slack did not answer the tool listing within 5 minutes. Nothing was changed.') from None
 
 
 async def check_connection():
@@ -334,7 +341,13 @@ async def check_connection():
 async def call_tool(name, arguments, recover=False):
     # Verify the bound identity before content; recover through consent only when asked, before dispatch.
     async with session(task=True, recover=recover) as connected:
-        return await connected.call_tool(name, arguments)
+        try:
+            return await connected.call_tool(name, arguments, read_timeout_seconds=timedelta(seconds=ANSWER_LIMIT))
+        except McpError as error:
+            if error.error.code != 408:
+                raise
+            raise SlackError('Slack did not answer within 5 minutes, so the outcome is unknown. Nothing was replayed; '
+                             'check the destination before repeating a write.') from None
 
 
 def safe_error(error):
