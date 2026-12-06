@@ -1,9 +1,9 @@
 # Background browser extension
 
-Audience: assistants handling device setup and developers maintaining browser
-integration. Assistant setup, check and account-operation commands go through
-[`run_cli`](../run_cli/README.md#assistant-use). Maintainer build and test commands
-retain the native coding tools.
+Audience: developers setting up and maintaining browser integration. The commands
+in this guide are operator commands. Personal-assistant tasks use the registered
+domain tools, which own browser access and recovery; they expose no browser
+installation, probe or login operation.
 
 This package connects the assistant to ordinary Chrome. Alaska, Delta and United account
 operations use inactive owned tabs, private Keychain recovery and verified profile
@@ -13,13 +13,13 @@ connection does not establish successful provider login or flight retrieval.
 
 ## Set up on a device
 
-The agent runs repository setup (`bin/run_cli npm run setup`), which installs the locked
+Run repository setup (`npm run setup`), which installs the locked
 Node/uv dependencies and builds this extension from its source. Existing developer
 checkouts can run `npm run build:browser-extension` directly. Chrome 120+ and
-Node 22+ are required. Then the agent runs:
+Node 22+ are required. Then run:
 
 ```bash
-bin/run_cli npm run browser -- setup
+npm run browser -- setup
 ```
 
 Setup prints a stable extension folder and installation instructions. The user
@@ -49,21 +49,23 @@ successful airline login. Routine work does not rebuild the native helper.
 ## Use and update
 
 ```bash
-bin/run_cli npm run browser -- check --source delta --profile NAME
+npm run browser -- check --source delta --profile NAME
 ```
 
 Each command starts its local listener, waits for Chrome to connect, executes the
 fixed requests, and closes. The extension reconnects across separate commands
 without Reload. Connection can take up to 45 seconds; Chrome may delay its wake
 alarm. A closed browser, disabled extension, port conflict or old protocol gets
-an actionable error and a private diagnostic path. A permanently occupied local
+an actionable error and a private diagnostic path under
+`~/Library/Application Support/Personal Assistant/runs/browser-extension/`.
+With `--state-dir`, logs use `runs/browser-extension` beside that state directory.
+They are not written to the system temporary directory. A permanently occupied local
 port currently requires its owner to release it; explicit port-rotation maintenance
-is not implemented, and normal setup will not silently change the port. The agent
-retains the `run_cli` job ID and follows its status. Read the specific diagnostic
-through `run_cli` when troubleshooting. The tool itself shows its existing tab
-only for final human login or verification.
+is not implemented, and normal setup will not silently change the port. These
+private logs are for maintainer investigation. Ordinary flight task tools own
+any final human login or verification and return their result directly.
 
-If the agent's execution environment denies local IPC/listener access before the
+If the development environment denies local IPC/listener access before the
 utility starts (for example, EPERM), use the normal tool approval mechanism for the
 same command. This is an environment failure, not an airline result or a repeated
 provider request. Record both attempts; do not change security settings or ask the
@@ -78,7 +80,7 @@ pass. Request/response bodies, header values and account data are not returned.
 To test whether Delta's current authorization flow can proceed in the background:
 
 ```bash
-bin/run_cli npm run browser -- probe-session --source delta --profile NAME
+npm run browser -- probe-session --source delta --profile NAME
 ```
 
 This is an **active authorization probe**. It checks the known application
@@ -117,8 +119,8 @@ installation's public extension ID and the version in its updated disk manifest.
 The page reloads only when the requested disk version matches and Chrome tears down
 only its own tab. Each explicit activation restarts the worker because setup can
 replace code without changing the semantic version.
-Hotel installation and updates use `bin/run_cli npm run hotel-connector -- install`
-or `bin/run_cli npm run hotel-connector -- upgrade`; if
+Hotel installation and updates use `npm run hotel-connector -- install`
+or `npm run hotel-connector -- upgrade`; if
 Chrome did not load the update, reload the matching extension in `chrome://extensions`. The next connection verifies its
 capability handshake. Do not delete connection state to repair an error or create
 a different profile silently.
@@ -191,10 +193,10 @@ Password-form-action evidence means a validated click, not network transmission.
 A new account binding still needs that action followed by positive server identity.
 
 The public account interface is two separate commands.
-`bin/run_cli npm run flight -- auth check --source SOURCE --profile NAME` is
+`npm run flight -- auth check --source SOURCE --profile NAME` is
 read-only: it reads the selected account in a background tab and reports the
 result. It never signs in, reads Keychain, submits a password or shows a prompt.
-`bin/run_cli npm run flight -- auth login --source SOURCE --profile NAME` verifies
+`npm run flight -- auth login --source SOURCE --profile NAME` verifies
 the selected account, performs at most one Keychain password login if needed, and
 checks again. Account checks return only a verification result; account
 identifiers stay in the extension/signed worker and
