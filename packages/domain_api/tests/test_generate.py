@@ -188,10 +188,31 @@ class WordingTest(unittest.TestCase):
         definitions = definition.load_all()
         markdown = generate.reference_markdown(definitions)
         for tool, loaded in definitions.items():
-            for name in loaded.operations:
-                self.assertIn(f"### {tool}.{name}", markdown)
-        self.assertIn("Binding `slack_write`, effect write.", markdown)
-        self.assertIn("| `modes` | array | no | `[\"drive\"]` |", markdown)
+            section = markdown.split(f"\n## {tool}\n", 1)[1].split("\n## ", 1)[0]
+            with self.subTest(tool=tool):
+                for name, operation in loaded.operations.items():
+                    self.assertIn(f"- `{name}` ({operation.effect}): ", section)
+                # One parameter table per tool, each field listed once.
+                self.assertEqual(1, section.count("| Parameter | Type | Operations |"))
+                fields = {field for operation in loaded.operations.values() for field in operation.fields}
+                for field in fields:
+                    self.assertEqual(1, section.count(f"\n| `{field}` |"), field)
+                # Rules in words; at most one example per operation.
+                for operation in loaded.operations.values():
+                    for rule in operation.rules:
+                        self.assertIn(generate.rule_text(rule), section)
+                examples = section.split("```json\n", 1)[1].split("```", 1)[0].splitlines() if "```json" in section else []
+                self.assertLessEqual(len(examples), len(loaded.operations))
+        self.assertNotIn("\n### ", markdown)
+        self.assertIn("Bindings: `slack` (read); `slack_write` (write).", markdown)
+        self.assertIn("| `modes` | array | route | `[\"drive\"]` |", markdown)
+        self.assertIn("| `profile` | string | all except list_profiles (required) |", markdown)
+
+    def test_reference_declares_its_audience_first(self):
+        lines = generate.reference_markdown(definition.load_all()).splitlines()
+        self.assertEqual("# Task tool parameter reference", lines[0])
+        self.assertEqual(generate.REFERENCE_AUDIENCE, lines[2])
+        self.assertTrue(lines[2].startswith("Audience: "))
 
 
 class SkillIndexTest(unittest.TestCase):
