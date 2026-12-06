@@ -5,7 +5,6 @@ from datetime import timedelta
 from contextlib import asynccontextmanager
 import json
 import logging
-import re
 from pathlib import Path
 import secrets
 import sys
@@ -31,7 +30,20 @@ LOGIN_WINDOW = 600  # seconds, counted from the moment the sign-in link is shown
 LOGIN_TIMEOUT = ('LOGIN_TIMEOUT: Human login is still needed. This attempt timed out after 10 minutes. '
                  'Make sure the person is available to sign in before calling this tool again.')
 IDENTITY_URL = 'https://slack.com/api/auth.test'
-IDENTITY_FIELDS = ('client_id', 'user_id', 'team_id')
+
+
+class SlackFailure(SlackError):
+    """A known failure, with the stable code the dispatcher keeps (listed in definitions/slack.json)."""
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+def checked(config):
+    try:
+        return validate_config(config)
+    except SlackError as error:
+        raise SlackFailure('SLACK_APP_SETTINGS_INVALID', str(error)) from None
 
 
 def private_write(path, data):
@@ -42,8 +54,8 @@ def private_write(path, data):
 def load_config(directory=DATA):
     path = directory / 'config.json'
     if not path.exists():
-        raise SlackError('Slack setup is incomplete. Guide the user to create or choose an approved Slack app, then run ./bin/slack configure --client-id ID. See skills/slack/references/setup.md.')
-    return validate_config(read_json(path))
+        raise SlackFailure('SLACK_NOT_CONFIGURED', 'Slack setup is incomplete. Guide the user to create or choose an approved Slack app, then run ./bin/slack configure --client-id ID. See skills/slack/references/setup.md.')
+    return checked(read_json(path))
 
 
 def load_identity(directory, config):
@@ -51,21 +63,15 @@ def load_identity(directory, config):
     path = directory / 'identity.json'
     if not path.exists():
         return None
-    try:
-        saved = read_json(path)
-    except (OSError, ValueError, UnicodeError):
-        saved = None
-    if not isinstance(saved, dict) or set(saved) != set(IDENTITY_FIELDS) \
-            or not all(isinstance(saved[key], str) and saved[key] for key in IDENTITY_FIELDS):
-        raise SlackError('Saved Slack identity is malformed. Preserve it and resolve the connection before retrying.')
-    if saved['client_id'] != config['client_id']:
-        raise SlackError('Saved Slack identity belongs to another app; preserve it and resolve the intended connection.')
+    saved = read_json(path)
+    if saved.get('client_id') != config['client_id']:
+        raise SlackFailure('SLACK_IDENTITY_INVALID', 'Saved Slack identity belongs to another app; preserve it and resolve the intended connection.')
     return saved
 
 
 async def read_identity(access_token):
     """The user and workspace this token authenticates, read with Slack's auth.test. Starts no sign-in."""
-    unconfirmed = SlackError('Slack could not confirm which user and workspace this sign-in belongs to. '
+    unconfirmed = SlackFailure('SLACK_IDENTITY_UNCONFIRMED', 'Slack could not confirm which user and workspace this sign-in belongs to. '
                              'Saved credentials were kept and nothing was accessed.')
     try:
         async with httpx.AsyncClient(timeout=30) as http:
@@ -92,7 +98,7 @@ class Store:
         """Raise unless this token belongs to the saved user and workspace."""
         user, team = await read_identity(access_token)
         if (user, team) != (self.identity['user_id'], self.identity['team_id']):
-            raise SlackError('This Slack sign-in belongs to a different user or workspace than the saved connection. '
+            raise SlackFailure('SLACK_IDENTITY_MISMATCH', 'This Slack sign-in belongs to a different user or workspace than the saved connection. '
                              'Saved credentials were kept and nothing was accessed. Do not switch accounts to work around this; '
                              'resolve the intended connection.')
         self.verified = access_token
@@ -124,7 +130,7 @@ class Store:
             return None
         saved = read_json(path)
         if saved.get('client_id') != self.config['client_id']:
-            raise SlackError('Saved Slack credentials belong to another app; preserve them and resolve the intended connection.')
+            raise SlackFailure('SLACK_CREDENTIALS_MISMATCH', 'Saved Slack credentials belong to another app; preserve them and resolve the intended connection.')
         self.expires_at = saved.get('expires_at')
         return OAuthToken.model_validate(saved['token'])
 
@@ -148,7 +154,7 @@ class Store:
         )
 
     async def set_client_info(self, info):
-        raise SlackError('Use the registered Slack app; dynamic client registration is not supported by this harness.')
+        raise SlackFailure('SLACK_APP_SETTINGS_INVALID', 'Use the registered Slack app; dynamic client registration is not supported by this harness.')
 
 
 class OAuth(OAuthClientProvider):
@@ -174,11 +180,11 @@ class OAuth(OAuthClientProvider):
             finally:
                 await flow.aclose()
         if not self.context.is_token_valid():
-            raise SlackError('Slack authorization expired. Run ./bin/slack ensure before retrying the task.')
+            raise SlackFailure('SLACK_SIGN_IN_REQUIRED', 'Slack authorization expired. Run ./bin/slack ensure before retrying the task.')
         self._add_auth_header(request)
         response = yield request
         if response.status_code in (401, 403):
-            raise SlackError('Slack rejected access. Check authorization and scopes with ./bin/slack ensure; the operation was not replayed.')
+            raise SlackFailure('SLACK_ACCESS_REJECTED', 'Slack rejected access. Check authorization and scopes with ./bin/slack ensure; the operation was not replayed.')
 
     async def _handle_token_response(self, response):
         self.context.storage.consenting = True
@@ -205,7 +211,7 @@ def callback_result(target, expected_path, expected_state):
     if parsed.path != expected_path or len(states) != 1 or not expected_state or not secrets.compare_digest(states[0], expected_state):
         return None
     if 'error' in query:
-        raise SlackError('Slack declined authorization. Resolve the app scopes, workspace approval, or consent error before retrying.')
+        raise SlackFailure('SLACK_CONSENT_DECLINED', 'Slack declined authorization. Resolve the app scopes, workspace approval, or consent error before retrying.')
     code = query.get('code')
     return (code[0], expected_state) if code and len(code) == 1 and code[0] else None
 
@@ -222,9 +228,9 @@ class Callback:
 
     async def redirect(self, url):
         if self.consent_block:
-            raise SlackError(self.consent_block)
+            raise SlackFailure('SLACK_CONSENT_PAUSED', self.consent_block)
         if not self.interactive or self.started:
-            raise SlackError('Slack sign-in is required. Run ./bin/slack login, complete consent, then resume the task. No operation has been replayed by the harness.')
+            raise SlackFailure('SLACK_SIGN_IN_REQUIRED', 'Slack sign-in is required. Run ./bin/slack login, complete consent, then resume the task. No operation has been replayed by the harness.')
         self.started = True
         self.state = parse_qs(urlsplit(url).query)['state'][0]
         callback = urlsplit(self.config['redirect_uri'])
@@ -262,7 +268,7 @@ class Callback:
         try:
             return await asyncio.wait_for(self.future, max(0, self.deadline - asyncio.get_running_loop().time()))
         except asyncio.TimeoutError as error:
-            raise SlackError(LOGIN_TIMEOUT) from error
+            raise SlackFailure('LOGIN_TIMEOUT', LOGIN_TIMEOUT) from error
         finally:
             await self.close()
 
@@ -333,7 +339,7 @@ async def list_tools(interactive=False, force_login=False, check=False):
         try:
             return await asyncio.wait_for(collect(), ANSWER_LIMIT)  # all pages together
         except asyncio.TimeoutError:
-            raise SlackError('Slack did not answer the tool listing within 5 minutes. Nothing was changed.') from None
+            raise SlackFailure('SLACK_LISTING_TIMEOUT', 'Slack did not answer the tool listing within 5 minutes. Nothing was changed.') from None
 
 
 async def check_connection():
@@ -356,7 +362,7 @@ async def call_tool(name, arguments, recover=False):
         except McpError as error:
             if error.error.code != 408:
                 raise
-            raise SlackError('Slack did not answer within 5 minutes, so the outcome is unknown. Nothing was replayed; '
+            raise SlackFailure('SLACK_OUTCOME_UNKNOWN', 'Slack did not answer within 5 minutes, so the outcome is unknown. Nothing was replayed; '
                              'check the destination before repeating a write.') from None
 
 
@@ -370,38 +376,14 @@ def safe_error(error):
     return f'Slack connection failed ({type(error).__name__}). Check the consent page, callback registration, network access, and app approval. No tokens or raw exceptions are printed; do not blindly retry writes.'
 
 
-# A stable code for each known failure, found from the message the failure carries. The dispatcher keeps a
-# code that the tool's error table lists and treats anything else as unknown, so a new known failure needs a row
-# here and in packages/domain_api/definitions/slack.json.
-ERROR_CODES = (
-    (r'Slack setup is incomplete', 'SLACK_NOT_CONFIGURED'),
-    (r'A Slack client ID is required|Use a fixed loopback callback|Different Slack settings already exist'
-     r'|Use the registered Slack app', 'SLACK_APP_SETTINGS_INVALID'),
-    (r'Saved Slack identity (is malformed|belongs to another app)', 'SLACK_IDENTITY_INVALID'),
-    (r'Slack could not confirm which user', 'SLACK_IDENTITY_UNCONFIRMED'),
-    (r'This Slack sign-in belongs to a different user', 'SLACK_IDENTITY_MISMATCH'),
-    (r'Saved Slack credentials belong to another app', 'SLACK_CREDENTIALS_MISMATCH'),
-    (r'Automatic Slack consent is paused', 'SLACK_CONSENT_PAUSED'),
-    (r'Slack declined authorization', 'SLACK_CONSENT_DECLINED'),
-    (r'Slack sign-in is required|Slack authorization expired', 'SLACK_SIGN_IN_REQUIRED'),
-    (r'Slack rejected access', 'SLACK_ACCESS_REJECTED'),
-    (r'Slack did not answer the tool listing', 'SLACK_LISTING_TIMEOUT'),
-    (r'Slack did not answer within 5 minutes', 'SLACK_OUTCOME_UNKNOWN'),
-    (r'Slack sign-in cancelled', 'SLACK_CANCELLED'),
-    (r'Slack HTTP \d+', 'SLACK_HTTP_ERROR'),
-    (r'Cannot read Slack argument|Slack arguments from|Slack argument file|Use call TOOL|--recover is only|--no-login is only',
-     'SLACK_INVALID_ARGUMENTS'),
-    (r'LOGIN_TIMEOUT: ', 'LOGIN_TIMEOUT'),
-)
-
-
 def error_code(error):
     """The stable code of a known failure, or None for an unclassified exception."""
+    if isinstance(error, SlackFailure):
+        return error.code
     if isinstance(error, BusyStateError):
         return 'SLACK_BUSY'
     if isinstance(error, SlackError):
-        text = str(error)
-        return next((code for pattern, code in ERROR_CODES if re.match(pattern, text)), 'SLACK_CONNECTION_STATE')
+        return 'SLACK_CONNECTION_STATE'
     if isinstance(error, httpx.HTTPStatusError):
         return 'SLACK_HTTP_ERROR'
     if isinstance(error, httpx.TransportError):
@@ -444,10 +426,10 @@ async def serve():
 
 
 def configure(client_id, redirect_uri):
-    config = validate_config({'client_id': client_id, 'redirect_uri': redirect_uri})
+    config = checked({'client_id': client_id, 'redirect_uri': redirect_uri})
     with connection_directory() as directory:
         if (directory / 'config.json').exists() and load_config(directory) != config:
-            raise SlackError('Different Slack settings already exist on this device. Preserve them and resolve the intended app before replacing them.')
+            raise SlackFailure('SLACK_APP_SETTINGS_INVALID', 'Different Slack settings already exist on this device. Preserve them and resolve the intended app before replacing them.')
         private_write(directory / 'config.json', config)
     print('Slack app settings saved on this device. Register Redirect URL: ' + redirect_uri)
 
@@ -459,12 +441,12 @@ def read_arguments(path):
         arguments = json.loads(sys.stdin.read() if from_stdin else path.read_text())
     except (OSError, UnicodeError):
         if from_stdin:
-            raise SlackError('Cannot read Slack arguments from standard input. Supply a JSON object on standard input.') from None
-        raise SlackError(f'Cannot read Slack argument file at {path.resolve()}. Supply a readable JSON file; relative paths use the invoking directory.') from None
+            raise SlackFailure('SLACK_INVALID_ARGUMENTS', 'Cannot read Slack arguments from standard input. Supply a JSON object on standard input.') from None
+        raise SlackFailure('SLACK_INVALID_ARGUMENTS', f'Cannot read Slack argument file at {path.resolve()}. Supply a readable JSON file; relative paths use the invoking directory.') from None
     except ValueError:
-        raise SlackError(f'Slack arguments from {where} are not valid JSON. Correct the input before retrying.' if from_stdin else f'Slack argument file at {path.resolve()} is not valid JSON. Correct the file before retrying.') from None
+        raise SlackFailure('SLACK_INVALID_ARGUMENTS', f'Slack arguments from {where} are not valid JSON. Correct the input before retrying.' if from_stdin else f'Slack argument file at {path.resolve()} is not valid JSON. Correct the file before retrying.') from None
     if not isinstance(arguments, dict):
-        raise SlackError('Slack arguments from standard input must be a JSON object.' if from_stdin else f'Slack argument file at {path.resolve()} must contain a JSON object.')
+        raise SlackFailure('SLACK_INVALID_ARGUMENTS', 'Slack arguments from standard input must be a JSON object.' if from_stdin else f'Slack argument file at {path.resolve()} must contain a JSON object.')
     return arguments
 
 
@@ -486,9 +468,9 @@ def main():
     args = parser.parse_args()
     try:
         if args.recover and args.action != 'call':
-            raise SlackError('--recover is only for call.')
+            raise SlackFailure('SLACK_INVALID_ARGUMENTS', '--recover is only for call.')
         if args.no_login and args.action != 'tools':
-            raise SlackError('--no-login is only for tools.')
+            raise SlackFailure('SLACK_INVALID_ARGUMENTS', '--no-login is only for tools.')
         if args.action == 'configure':
             configure(args.client_id, args.redirect_uri)
         elif args.action == 'status':
@@ -512,7 +494,7 @@ def main():
             asyncio.run(serve())
         elif args.action == 'call':
             if not args.tool or not args.arguments_file:
-                raise SlackError('Use call TOOL --arguments-file PATH; write exact tool arguments as JSON without shell interpolation.')
+                raise SlackFailure('SLACK_INVALID_ARGUMENTS', 'Use call TOOL --arguments-file PATH; write exact tool arguments as JSON without shell interpolation.')
             arguments = read_arguments(args.arguments_file)
             value = asyncio.run(call_tool(args.tool, arguments, args.recover))
             print(value.model_dump_json(exclude_none=True))

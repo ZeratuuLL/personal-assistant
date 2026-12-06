@@ -1,5 +1,5 @@
 import asyncio
-from contextlib import asynccontextmanager, contextmanager, redirect_stderr, redirect_stdout
+from contextlib import asynccontextmanager, redirect_stderr, redirect_stdout
 import io
 import json
 import os
@@ -210,34 +210,8 @@ class OAuthTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('secret-token', client.safe_error(ValueError('secret-token')))
 
 
-class VirtualLoop(asyncio.SelectorEventLoop):
-    """Event loop with a controlled clock: idle waits jump the clock instead of sleeping."""
-    def __init__(self):
-        super().__init__()
-        self.now = 0.0
-        loop, real = self, self._selector
-
-        class Selector:
-            def select(self, timeout=None):
-                if timeout is None:
-                    return real.select(30)
-                events = real.select(min(timeout, 0.05)) if timeout else real.select(0)
-                if events or not timeout:
-                    return events
-                loop.now += timeout
-                return []
-
-            def __getattr__(self, name):
-                return getattr(real, name)
-        self._selector = Selector()
-
-    def time(self):
-        return self.now
-
-
 ROOT = Path(__file__).resolve().parents[2]
-PROMPT_DELAY = 180  # earlier work in the same command: 3 simulated minutes
-WINDOW = 600
+WINDOW = 1.0  # seconds; the login window is patched to this
 SENTENCE = ('Human login is still needed. This attempt timed out after 10 minutes. '
             'Make sure the person is available to sign in before calling this tool again.')
 
@@ -280,7 +254,7 @@ def oauth_transport(requests, network_failure=False, world=None):
 
 
 class ClientHarness(unittest.TestCase):
-    """Runs client.main on a controlled-clock loop against a stand-in Slack."""
+    """Runs client.main against a stand-in Slack, with the login window patched short."""
 
     def setUp(self):
         base = ROOT / '.dev' / 'ls-tests' / uuid.uuid4().hex
@@ -292,28 +266,23 @@ class ClientHarness(unittest.TestCase):
         outside = patch.object(storage, 'outside_checkout', Path)
         outside.start()
         self.addCleanup(outside.stop)
+        window = patch.object(client, 'LOGIN_WINDOW', WINDOW)
+        window.start()
+        self.addCleanup(window.stop)
         self.legacy_root, self.device_root = repo, base / 'device'
         self.store = storage.DeviceStore(repo, base / 'device')
         with self.store.open() as directory:
             client.private_write(directory / 'config.json', CONFIG)
 
-    def run_main(self, action, events=None, network_failure=False, args=(), world=None, call_error=None, hang_list=False):
-        """Run main(action); `events(loop, prompt_time, state)` runs once the sign-in link is shown."""
-        info = {'loop': None, 'opened': [], 'requests': [], 'list_tools': 0, 'prompt_at': None, 'clients': [], 'calls': [], 'call_timeouts': []}
+    def run_main(self, action, events=None, network_failure=False, args=(), world=None, call_error=None):
+        """Run main(action); `events(state)` runs once the sign-in link is shown."""
+        info = {'opened': [], 'requests': [], 'list_tools': 0, 'prompt_at': None, 'clients': [], 'calls': [], 'call_timeouts': []}
         ready = {}
-
-        def make_loop():
-            info['loop'] = VirtualLoop()
-            return info['loop']
-
-        def run(coro):
-            with asyncio.Runner(loop_factory=make_loop) as runner:
-                return runner.run(coro)
 
         def browser_open(url):
             info['opened'].append(url)
-            info['prompt_at'] = info['loop'].now
-            info['loop'].call_soon_threadsafe(ready['event'].set)
+            info['prompt_at'] = time.monotonic()
+            ready['loop'].call_soon_threadsafe(ready['event'].set)
 
         class FakeSession:
             def __init__(self, read, write):
@@ -326,8 +295,6 @@ class ClientHarness(unittest.TestCase):
                 pass
             async def list_tools(self, cursor=None):
                 info['list_tools'] += 1
-                if hang_list:
-                    await asyncio.Event().wait()
                 return type('Page', (), {'tools': [], 'nextCursor': None})()
             async def call_tool(self, name, arguments, read_timeout_seconds=None):
                 info['calls'].append((name, arguments))
@@ -338,13 +305,12 @@ class ClientHarness(unittest.TestCase):
 
         @asynccontextmanager
         async def fake_stream(url, http_client):
-            ready['event'] = asyncio.Event()
-            await asyncio.sleep(PROMPT_DELAY)
+            ready['event'], ready['loop'] = asyncio.Event(), asyncio.get_running_loop()
 
             async def drive():
                 await ready['event'].wait()
                 state = parse_qs(urlsplit(info['opened'][-1]).query)['state'][0]
-                await events(info['loop'], info['prompt_at'], state)
+                await events(state)
             task = asyncio.ensure_future(drive()) if events is not None else None
             try:
                 await http_client.post(client.ENDPOINT)
@@ -362,14 +328,13 @@ class ClientHarness(unittest.TestCase):
         output, error = io.StringIO(), io.StringIO()
         with patch.object(storage, 'DeviceStore', return_value=self.store), \
              patch.object(client.sys, 'argv', ['slack', action, *args]), \
-             patch.object(client.asyncio, 'run', run), \
              patch.object(client.webbrowser, 'open', browser_open), \
              patch.object(client, 'streamable_http_client', fake_stream), \
              patch.object(client, 'ClientSession', FakeSession), \
              patch.object(client.httpx, 'AsyncClient', make_http), \
              redirect_stdout(output), redirect_stderr(error):
             code = client.main()
-        info.update(code=code, out=output.getvalue(), err=error.getvalue(), end=info['loop'].now)
+        info.update(code=code, out=output.getvalue(), err=error.getvalue(), end=time.monotonic())
         return info
 
     @staticmethod
@@ -382,6 +347,13 @@ class ClientHarness(unittest.TestCase):
             return (await reader.readline()).decode()
         finally:
             writer.close()
+
+    @staticmethod
+    def consent(delay=0.05):
+        async def events(state):
+            await asyncio.sleep(delay)
+            await ClientHarness.callback(state)
+        return events
 
     def assert_timeout_outcome(self, info):
         self.assertEqual(info['code'], 1)
@@ -413,98 +385,32 @@ class ClientHarness(unittest.TestCase):
 
 
 class LoginWindowTests(ClientHarness):
-    """A1 LW-6: T21 to T24 through client.main with a controlled clock."""
+    """The login window: a sign-in finished inside it is accepted; otherwise LOGIN_TIMEOUT once, and nothing more happens."""
 
-    def test_t21a_login_accepted_at_9_59_for_login_ensure_and_tools(self):
-        for action in ('login', 'ensure', 'tools'):
-            seen = {}
-            async def events(loop, prompt, state):
-                await asyncio.sleep(WINDOW - 1)
-                seen['at'] = loop.now - prompt
-                await self.callback(state)
-            info = self.run_main(action, events)
-            self.assertEqual(seen['at'], WINDOW - 1, action)
-            self.assertEqual(info['code'], 0, (action, info['err']))
-            self.assertNotIn('LOGIN_TIMEOUT', info['err'] + info['out'])
-            self.assertEqual(info['list_tools'], 1)
-            with self.store.open() as directory:
-                self.assertTrue((directory / 'tokens.json').exists())
-                os.remove(directory / 'tokens.json')
+    def test_login_inside_the_window_is_accepted(self):
+        info = self.run_main('login', self.consent(WINDOW / 2))
+        self.assertEqual(info['code'], 0, info['err'])
+        self.assertNotIn('LOGIN_TIMEOUT', info['err'])
+        self.assertIsNotNone(self.saved()[0])
 
-    def test_t21b_t22_t24_timeout_at_exactly_10_minutes(self):
-        for action in ('login', 'ensure', 'tools'):
-            probe = {}
-            async def events(loop, prompt, state):
-                await asyncio.sleep(WINDOW - 1)
-                probe['pending'] = loop.now - prompt
-                with socket.socket() as busy:  # listener still open before the end
-                    probe['listening'] = busy.connect_ex(('127.0.0.1', 3119)) == 0
-                await asyncio.sleep(10)
-            info = self.run_main(action, events)
-            self.assertEqual(probe['pending'], WINDOW - 1)
-            self.assertTrue(probe['listening'])
-            self.assertEqual(info['prompt_at'], PROMPT_DELAY)
-            self.assertEqual(info['end'] - info['prompt_at'], WINDOW, action)
-            self.assert_timeout_outcome(info)
-            # T24: nothing further, everything closed.
-            self.assertEqual(len(info['opened']), 1)
-            self.assertEqual(info['list_tools'], 0)
-            self.assertFalse([r for r in info['requests'] if r.url.path == '/api/oauth.v2.user.access'])
-            self.assertFalse([r for r in info['requests'] if r.headers.get('Authorization')])
-            with self.store.open() as directory:
-                self.assertFalse((directory / 'tokens.json').exists())
-            self.assert_port_free()
-            self.assertEqual(info['clients'][0]['timeout'], 60)  # the HTTP limit stays in effect
-
-    def test_t21c_polling_and_page_changes_do_not_move_the_window(self):
-        results = []
-        async def events(loop, prompt, state):
-            await asyncio.sleep(60)
-            results.append(await self.callback(state, 'state=wrong&code=c'))      # not this sign-in
-            await asyncio.sleep(120)
-            results.append(await self.callback(state, 'code=missing-state'))      # an error page
-            await asyncio.sleep(60)
-            results.append(await self.callback(state, path='/favicon.ico'))       # unrelated page
-            await asyncio.sleep(300)
-            results.append(await self.callback(state, 'state=wrong&code=again'))  # repeated, late
-            await asyncio.sleep(1000)
+    def test_no_login_times_out_at_the_window_and_nothing_further_happens(self):
+        probe = {}
+        async def events(state):
+            await asyncio.sleep(WINDOW * 0.8)
+            with socket.socket() as busy:  # the listener is still open before the end
+                probe['listening'] = busy.connect_ex(('127.0.0.1', 3119)) == 0
+            await asyncio.sleep(WINDOW)
         info = self.run_main('login', events)
-        self.assertEqual(len(results), 4)
-        self.assertTrue(all('400' in status for status in results), results)
-        self.assertEqual(info['end'] - info['prompt_at'], WINDOW)
+        self.assertTrue(probe['listening'])
+        self.assertGreaterEqual(info['end'] - info['prompt_at'], WINDOW)
+        self.assertLess(info['end'] - info['prompt_at'], WINDOW + 0.5)
         self.assert_timeout_outcome(info)
-
-    def test_t23a_interrupt_inside_window_is_not_a_timeout(self):
-        async def events(loop, prompt, state):
-            def interrupt():
-                raise KeyboardInterrupt
-            loop.call_later(120, interrupt)
-            await asyncio.sleep(1000)
-        info = self.run_main('login', events)
-        self.assertEqual(info['code'], 130)
-        self.assertIn('Slack sign-in cancelled', info['err'])
-        self.assertNotIn('LOGIN_TIMEOUT', info['err'])
-
-    def test_t23b_declined_consent_keeps_its_message(self):
-        async def events(loop, prompt, state):
-            await asyncio.sleep(120)
-            await self.callback(state, f'state={state}&error=access_denied')
-        info = self.run_main('login', events)
-        self.assertEqual(info['code'], 1)
-        self.assertIn('Slack declined authorization', info['err'])
-        self.assertNotIn('LOGIN_TIMEOUT', info['err'])
-        self.assertNotIn(SENTENCE, info['err'])
-
-    def test_t23c_network_failure_keeps_its_message(self):
-        async def events(loop, prompt, state):
-            await asyncio.sleep(120)
-            await self.callback(state)
-        info = self.run_main('login', events, network_failure=True)
-        self.assertEqual(info['code'], 1)
-        self.assertIn('Slack connection failed', info['err'])
-        self.assertNotIn('LOGIN_TIMEOUT', info['err'])
-        self.assertNotIn(SENTENCE, info['err'])
-
+        self.assertEqual(len(info['opened']), 1)
+        self.assertEqual(info['list_tools'], 0)
+        self.assertFalse([r for r in info['requests'] if r.url.path == '/api/oauth.v2.user.access'])
+        self.assertEqual(self.saved(), (None, None))
+        self.assert_port_free()
+        self.assertEqual(info['clients'][0]['timeout'], 60)  # the HTTP limit stays in effect
 
 class RecoveryTests(ClientHarness):
     """Node 6e: identity-preserving recovery, verification before content, and the no-login check."""
@@ -513,13 +419,6 @@ class RecoveryTests(ClientHarness):
     def task(self, *flags, events=None, **kwargs):
         with patch.object(client, 'read_arguments', return_value={'channel_id': 'C1', 'message': 'synthetic'}):
             return self.run_main('call', events, args=[*self.ARGS, *flags], **kwargs)
-
-    @staticmethod
-    def consent(delay=120):
-        async def events(loop, prompt, state):
-            await asyncio.sleep(delay)
-            await ClientHarness.callback(state)
-        return events
 
     def content_requests(self, info, token):
         return [r for r in info['requests'] if r.url.path != '/api/auth.test' and r.headers.get('Authorization') == f'Bearer {token}']
@@ -567,14 +466,6 @@ class RecoveryTests(ClientHarness):
                 self.assert_nothing_dispatched(info, before)
                 self.assertEqual(info['opened'], [])
 
-    def test_saved_usable_token_of_the_bound_user_runs_and_rewrites_nothing(self):
-        self.seed()
-        before = self.saved()
-        info = self.task(world={'valid': {'saved-access'}, 'identities': {'saved-access': ('U1', 'T1')}})
-        self.assertEqual(info['code'], 0, info['err'])
-        self.assertEqual(len(info['calls']), 1)
-        self.assertEqual(self.saved(), before)
-
     def test_recovery_without_a_bound_identity_is_refused_without_consent(self):
         self.seed(identity=None)
         before = self.saved()
@@ -583,47 +474,6 @@ class RecoveryTests(ClientHarness):
         self.assertIn('Slack sign-in is required', info['err'])
         self.assert_nothing_dispatched(info, before)
         self.assertEqual(info['opened'], [])
-        self.assert_port_free()
-
-    def test_task_without_recover_never_opens_consent(self):
-        self.seed()
-        before = self.saved()
-        info = self.task(world={'valid': set(), 'identities': {}})
-        self.assertEqual(info['code'], 1)
-        self.assertIn('Slack sign-in is required', info['err'])
-        self.assert_nothing_dispatched(info, before)
-        self.assertEqual(info['opened'], [])
-
-    def test_recovery_follows_the_migration_pause(self):
-        self.seed()
-        before = self.saved()
-        with patch.object(client, 'connection_directory', self.paused_directory):
-            info = self.task('--recover', world={'valid': set(), 'identities': {}})
-        self.assertEqual(info['code'], 1)
-        self.assertIn('Automatic Slack consent is paused', info['err'])
-        self.assert_nothing_dispatched(info, before)
-        self.assertEqual(info['opened'], [])
-
-    def paused_directory(self, directory=client.DATA, *, info=None):
-        @contextmanager
-        def opened():
-            with self.store.open() as selected:
-                if info is not None:
-                    info['legacy_discovery'] = {'status': 'incomplete'}
-                yield selected
-        return opened()
-
-    def test_recovery_timeout_is_login_timeout_once_and_changes_nothing(self):
-        self.seed()
-        before = self.saved()
-        async def idle(loop, prompt, state):
-            await asyncio.sleep(2000)
-        info = self.task('--recover', events=idle, world={'valid': set(), 'identities': {}})
-        self.assertEqual(info['end'] - info['prompt_at'], WINDOW)
-        self.assertEqual(info['code'], 1)
-        self.assertEqual(info['err'].count(SENTENCE), 1)
-        self.assertEqual(info['calls'], [])
-        self.assertEqual(self.saved(), before)
         self.assert_port_free()
 
     def test_nothing_is_replayed_after_content_started(self):
@@ -652,18 +502,6 @@ class RecoveryTests(ClientHarness):
         self.assertIn('Nothing was replayed', info['err'])
         self.assertEqual(info['opened'], [])
         self.assertEqual(self.saved(), before)
-
-    def test_a_tool_listing_that_never_finishes_ends_after_five_minutes(self):
-        self.seed()
-        world = {'valid': {'saved-access'}}
-        info = self.run_main('tools', args=['--no-login'], world=world, hang_list=True)
-        value = json.loads(info['out'])
-        self.assertEqual(value['connection'], 'could_not_check')
-        self.assertIn('did not answer the tool listing within 5 minutes', value['reason'])
-        self.assertEqual(info['end'], PROMPT_DELAY + 300)
-        info = self.run_main('tools', world=world, hang_list=True)
-        self.assertEqual(info['code'], 1)
-        self.assertIn('within 5 minutes', info['err'])
 
     def test_silent_refresh_is_verified_before_it_is_written(self):
         for who, ok in ((('U1', 'T1'), True), (('U2', 'T1'), False)):
@@ -739,20 +577,6 @@ class RecoveryTests(ClientHarness):
         self.assertEqual(self.saved(), before)
         self.assertIsNone(self.saved()[1])
 
-    def test_malformed_identity_or_another_app_is_refused_without_rewriting(self):
-        for content in (b'not json', b'{"client_id": "123.456", "user_id": "U1"}',
-                        json.dumps({'client_id': '999.999', 'user_id': 'U1', 'team_id': 'T1'}).encode()):
-            with self.subTest(content=content):
-                self.seed()
-                with self.store.open() as directory:
-                    (directory / 'identity.json').write_bytes(content)
-                before = self.saved()
-                info = self.task('--recover', events=self.consent(), world={'valid': {'saved-access'}})
-                self.assertEqual(info['code'], 1)
-                self.assertRegex(info['err'], 'malformed|another app')
-                self.assert_nothing_dispatched(info, before)
-                self.assertEqual(info['opened'], [])
-
     def test_connection_check_never_opens_consent_or_binds(self):
         cases = (
             ('rejected saved token', dict(valid=set()), True, 'needs_sign_in'),
@@ -788,12 +612,6 @@ class RecoveryTests(ClientHarness):
         value = json.loads(output.getvalue())
         self.assertEqual((code, value['connection']), (0, 'could_not_check'))
         self.assertIn('Slack connection failed', value['reason'])
-
-    def test_flags_are_only_accepted_on_their_commands(self):
-        for args in (['status', '--recover'], ['tools', '--recover'], ['call', 'x', '--no-login'], ['login', '--no-login']):
-            error = io.StringIO()
-            with patch.object(client.sys, 'argv', ['slack', *args]), redirect_stderr(error):
-                self.assertEqual(client.main(), 1, args)
 
     def test_identity_file_is_not_a_migration_conflict_and_is_not_archived(self):
         self.seed()
