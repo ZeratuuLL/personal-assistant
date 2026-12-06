@@ -50,7 +50,9 @@
       "words": ["tools"],
       "class": "R",
       "tags": ["J", "H"],
-      "options": []
+      "options": [
+        {"name": "--no-login", "kind": "flag"}
+      ]
     },
     {
       "id": "S-7",
@@ -61,7 +63,8 @@
         {"name": "TOOL", "required": true, "conditional": true, "reason": "The Slack parser leaves TOOL optional because it is shared by every action; call requires it and the utility rejects a call without it."}
       ],
       "options": [
-        {"name": "--arguments-file", "kind": "value", "required": true, "payload": true, "conditional": true, "reason": "The Slack parser leaves --arguments-file optional because it is shared by every action; call requires it and the utility rejects a call without it."}
+        {"name": "--arguments-file", "kind": "value", "required": true, "payload": true, "conditional": true, "reason": "The Slack parser leaves --arguments-file optional because it is shared by every action; call requires it and the utility rejects a call without it."},
+        {"name": "--recover", "kind": "flag"}
       ]
     }
   ]
