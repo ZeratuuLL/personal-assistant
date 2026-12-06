@@ -1,5 +1,8 @@
 # Personal Assistant browser app
 
+Audience: developers maintaining the browser frontend and people running it
+with the local assistant server.
+
 The browser frontend for the local Personal Assistant server. It provides chat
 history, model and effort selection, streaming replies and Markdown rendering.
 It works on a laptop or a phone through private Tailscale access.
@@ -28,6 +31,22 @@ Open <http://127.0.0.1:8377/>. The UI needs no separate frontend server or build
 step. See the [local setup guide](../agent/README.md) for backend login, saved
 sessions and private phone access. Both packages use the existing checkout-based
 execution model.
+
+## Live task progress
+
+The page follows the running turn's event stream. Task progress, sign-in
+readiness and completion arrive without an extra assistant turn or periodic
+conversation reads. After a lost connection or reload, the page rejoins the same
+turn after its last event; it does not repeat the task.
+
+A tool's human-login sentence appears above the running indicator. It is
+display-only: the person completes sign-in in the provider's browser page, and
+the backend verifies and resumes the existing request. No finished button or
+acknowledgement is required. Login timeouts are returned explicitly, with no
+automatic retry.
+
+The [agent integration guide](../agent/README.md#runtime-task-integration-developers)
+owns event routes, private storage, tool registration and runtime settings.
 
 ## Checks
 

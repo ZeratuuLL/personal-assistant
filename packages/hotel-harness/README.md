@@ -113,6 +113,11 @@ value so the original backup is preserved. The CLI retains its Enter prompts
 when its stdin is a terminal. Pairing, discovery publication and handshake
 verification keep their existing order and installation identity.
 
+On macOS the installer opens its reload and installation pages in Chrome when
+possible; otherwise it prints the step to do by hand. Restoring a 1.0 backup
+opens its reload page when possible, falls back to asking for a manual reload,
+and then verifies the handshake.
+
 Failures retain their stage as a value-free step of a closed grammar. No read retry
 repeats a click or password submission.
 

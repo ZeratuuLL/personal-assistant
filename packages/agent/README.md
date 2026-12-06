@@ -1,5 +1,8 @@
 # Personal Assistant agent: local setup guide
 
+Audience: people running the local assistant, and developers maintaining its
+runtime integration.
+
 A server with browser and terminal chat clients that runs on your Mac. Choose
 Codex or Claude Code, a model and a reasoning effort, then start chatting. The
 server saves your sessions so either client can reopen them later. A responsive
@@ -19,10 +22,10 @@ What it is, in short:
   HTTPS requests when you explicitly allow your Tailscale hostname.
 - **No API keys.** The runtimes use the native logins you already have in the
   Codex and Claude Code CLIs. This app asks for and stores no key or password.
-- **The runtimes do the work.** Codex and Claude Code find and run this
-  repository's skills and use their own tools. This app does not load skills,
-  run tools or add an allow list. It starts the runtime in this checkout and
-  records what it says.
+- **Shared task tools.** The app starts the selected runtime in assistant mode
+  with this project's registered task tools and canonical skills. The tool
+  backend owns service access and recovery. Native development sessions retain
+  their coding tools separately.
 
 ## Prerequisites
 
@@ -112,6 +115,12 @@ exchange from the browser conversation, while the backend keeps its saved record
 Sending another message starts a new attempt; failed turns are never resent
 automatically.
 
+Task progress and human sign-in prompts appear while the tool is running.
+Complete sign-in in the provider's browser page; the existing request verifies
+it and resumes automatically. There is no extra finished acknowledgement.
+Human sign-in has a 10-minute window. After a login timeout, make sure the person
+is available before starting another attempt; the app does not retry it.
+
 For phone access, follow [Private access through Tailscale](#private-access-through-tailscale).
 
 ### Terminal alternative (shell B)
@@ -163,20 +172,32 @@ its reason, such as `[turn 1: login required]`, and waits for a new message from
 you. Press Ctrl-D to leave; the printed `Resume with:` command includes the
 saved chat ID when you need it.
 
-### How the runtimes are started
+### Runtime task integration (developers)
 
-The server starts the runtime in this repository's checkout, so the runtime
-discovers the repository's skills on its own.
+The app registers the project task server per turn using private configuration;
+it does not require a project `.mcp.json` or rewrite global CLI registrations.
+The [domain API](../domain_api/README.md) owns generated task bindings and the
+fixed `skill_text` reader for the ten canonical skills. That reader accepts skill
+IDs, not arbitrary file paths. Read/write bindings retain their declared effects.
 
-- **Codex** runs with `--approve-for-me`, Codex's own automatic approval mode:
-  commands run in Codex's workspace-write sandbox, and a command that needs more
-  goes through Codex's automatic approval review.
-- **Claude Code** runs in its own native auto permission mode, with prompts turned
-  off: an action Claude Code's auto mode would have asked about is denied and the
-  turn carries on. Account connector (`mcp__*`) tools are disabled for these chats.
+Claude assistant turns allow the project bindings by exact name, with native
+shell/file-writing actions unavailable and account connectors disabled.
+Skill/context reads remain available. Codex uses scoped per-invocation settings
+and direct project-tool exposure with its code-mode host disabled. These settings
+apply to the app's assistant turn; native development sessions keep their tools.
+The app loads [assistant-mode text](assistant-mode.md) from one maintained source.
 
-The server adds no permissions of its own. A turn the runtime denies or fails is
-reported as it ended.
+The turn stream carries numbered `tool_progress`, `tool_readiness` and
+`tool_result` events. `GET /v1/conversations/{id}/turns/{turn}/events?after=N`
+rejoins a running turn after the last received event; a conversation read names
+its `running_turn`. A page reconnect does not repeat the task or fall back to
+periodic conversation/status reads.
+
+A second loopback listener receives correlated task events using per-turn
+credentials kept out of model parameters. The app's overall call backstop is
+64,800 seconds; each operation and provider keeps its own shorter deadlines,
+including the unchanged 600-second human-login window. Caller cancellation and
+uncertain writes follow the backend's stop-and-settle rules.
 
 ## Where the transcript is saved
 
@@ -210,11 +231,13 @@ To try the app without touching your saved chats, start the server with
 does not read it):
 
 ```bash
-PA_AGENT_HOME="$PWD/.dev/agent-test-home" bin/agent serve
+PA_AGENT_HOME="$HOME/Library/Application Support/Personal Assistant/agent-test" bin/agent serve
 ```
 
 Use an absolute path (or one starting with `~`). The server creates the folder if
-it is missing. `.dev/` is ignored by Git. Shell B needs no change: run
+it is missing. Keep real chat data outside every checkout and system temporary
+directory. Synthetic developer fixtures may use isolated working folders.
+Shell B needs no change: run
 `bin/agent chat` as before.
 
 A test-only folder still uses your normal Codex and Claude Code logins, and the
@@ -239,7 +262,7 @@ transcripts are separate.
    so the storage path does not change:
 
    ```bash
-   PA_AGENT_HOME="$PWD/.dev/agent-test-home" bin/agent serve
+   PA_AGENT_HOME="$HOME/Library/Application Support/Personal Assistant/agent-test" bin/agent serve
    ```
 
 4. In shell B, paste the `Resume with:` command exactly as printed. The chat shows
