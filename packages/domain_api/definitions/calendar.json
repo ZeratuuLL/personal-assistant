@@ -207,6 +207,7 @@
     "calendars": {
       "description": "List the calendars this account can see.",
       "effect": "read",
+      "max_invocation_seconds": 1200,
       "fields": [
         "profile",
         "limit",
@@ -251,6 +252,7 @@
     "list": {
       "description": "List events overlapping an interval in start order. Each event carries its organizer (organizer.self is true when you organize it) and attendees (the entry with self true is you, with your responseStatus), so a received invitation is one where organizer.self is not true and you are an attendee.",
       "effect": "read",
+      "max_invocation_seconds": 1200,
       "fields": [
         "profile",
         "calendar",
@@ -324,6 +326,7 @@
     "get": {
       "description": "Read one event, including its etag.",
       "effect": "read",
+      "max_invocation_seconds": 1200,
       "fields": [
         "profile",
         "calendar",
@@ -370,6 +373,7 @@
     "attendees": {
       "description": "Show an event's guests, their responses and notes.",
       "effect": "read",
+      "max_invocation_seconds": 1200,
       "fields": [
         "profile",
         "calendar",
@@ -416,6 +420,7 @@
     "freebusy": {
       "description": "Read busy intervals of calendars within an interval.",
       "effect": "read",
+      "max_invocation_seconds": 1200,
       "fields": [
         "profile",
         "calendars",
@@ -474,6 +479,7 @@
     "create": {
       "description": "Create an event. Without description, attendees or send_updates it has an empty description, no guests and sends no notifications.",
       "effect": "write",
+      "max_invocation_seconds": 1200,
       "fields": [
         "profile",
         "calendar",
@@ -569,6 +575,7 @@
     "update": {
       "description": "Change an event you organize: title, description, location, time or guests. Needs the latest etag.",
       "effect": "write",
+      "max_invocation_seconds": 1200,
       "fields": [
         "profile",
         "calendar",
@@ -739,6 +746,7 @@
     "cancel": {
       "description": "Cancel an event you organize. Needs the latest etag.",
       "effect": "write",
+      "max_invocation_seconds": 1200,
       "fields": [
         "profile",
         "calendar",
@@ -807,6 +815,7 @@
     "respond": {
       "description": "Reply to an invitation you received: accept, tentative or decline. Needs the latest etag.",
       "effect": "write",
+      "max_invocation_seconds": 1200,
       "fields": [
         "profile",
         "calendar",
@@ -896,6 +905,7 @@
     "respond_preview": {
       "description": "Preview a reply to an invitation without sending or changing anything.",
       "effect": "read",
+      "max_invocation_seconds": 1200,
       "fields": [
         "profile",
         "calendar",
@@ -988,6 +998,7 @@
     "propose_time": {
       "description": "Prepare a new-time proposal for an invitation and a Calendar link to send it yourself. Nothing is sent or changed.",
       "effect": "read",
+      "max_invocation_seconds": 1200,
       "fields": [
         "profile",
         "calendar",
@@ -1079,6 +1090,7 @@
     "list_profiles": {
       "description": "List the saved Google profiles on this device and their saved state, without contacting Google.",
       "effect": "read",
+      "max_invocation_seconds": 120,
       "fields": [],
       "command": {
         "launcher": [
@@ -1103,6 +1115,7 @@
     "connection_status": {
       "description": "Check, without starting any sign-in, whether a saved profile's connection works.",
       "effect": "read",
+      "max_invocation_seconds": 240,
       "fields": [
         "profile"
       ],
