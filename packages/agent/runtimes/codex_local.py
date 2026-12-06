@@ -11,8 +11,12 @@ Launch (the driver prepends the resolved ``codex``; the prompt arrives on stdin)
          -c mcp_servers.pa.enabled_tools=[...] -c mcp_servers.pa.tool_timeout_sec=LIMIT
          -c mcp_servers.pa.startup_timeout_sec=60
          -c mcp_servers.pa.default_tools_approval_mode="approve"
-         -c approval_policy="never" -s read-only -c developer_instructions=TEXT
+         -c approval_policy="never" -c web_search="disabled" -s read-only
+         -c features.code_mode.direct_only_tool_namespaces=["mcp__pa","mcp__pa__","pa"]
+         -c developer_instructions=TEXT --ignore-rules
          --disable shell_tool --disable unified_exec --disable apps --disable plugins
+         --disable code_mode_host --disable multi_agent --disable image_generation
+         --disable goals --disable view_image --disable sleep_tool
          -C CHECKOUT -
 
 A later turn inserts ``resume THREAD`` before the final ``-`` and never starts a
@@ -25,8 +29,10 @@ configuration file is neither changed nor loaded. What each part does:
 - ``enabled_tools`` names each generated binding and ``skill_text`` exactly, write
   bindings included. Their calls need no approval; nothing else is approved
   (``approval_policy="never"`` asks nobody).
-- The shell tools are switched off, as are apps and plugins, and the sandbox is
-  read-only. There is no tool that runs a command or writes a file.
+- The shell tools are switched off, as are apps, plugins, Codex's code host
+  (``code_mode_host``), its agent, image, goal, image-viewing and sleep tools, and
+  web search; the person's command rules are not loaded and the sandbox is
+  read-only.
 - The event sink reaches the tool server through the two environment variables the
   driver sets on Codex; their values never appear on the command line.
 - ``LIMIT`` is the one call limit of ``assistant_mode``, in seconds.
@@ -34,11 +40,31 @@ configuration file is neither changed nor loaded. What each part does:
   skills itself as files to open, which it cannot do here, so the text tells it
   to read a skill with ``skill_text`` instead.
 
-Observed with codex-cli 0.153.4 through ``codex app-server`` and ``codex debug
-prompt-input``, with no task: the server overrides, the exact tool list, the limit,
-the forwarded variables and the switched-off features are honoured, and
-``developer_instructions`` reaches the model's instructions. ``--ignore-user-config``
-is an option of ``exec`` alone and was not observed that way.
+**Observed with codex-cli 0.153.4.** Two discovery requests on this launch, on one
+catalog model: a forecast request made direct calls to ``skill_text`` and the
+weather tool and answered with the forecast; a request to run a command was
+declined, with no command, code or file item and no file written. This is a
+discovery result, not a claim that every task works on Codex.
+
+- Without a task: ``codex mcp list`` shows the ``pa`` server as configured, with the
+  limit; the tool server answers its handshake in under a second with all twelve
+  tools; ``developer_instructions`` reaches the model's instructions, followed by
+  Codex's own skill listing. A listing of twelve tools seen earlier came from
+  ``codex app-server``'s server status, which is the server's catalog and not what a
+  model is offered. ``features list`` reports ``unified_exec`` as on whatever is
+  passed.
+- With ``--ignore-user-config`` a request signs in, uses the chosen model and does
+  not have the person's own tool servers.
+- With the code host left on, a request's model reported Codex's own ``exec`` and
+  ``apply_patch`` tools and none of this project's.
+- With the code host off, every run starts with Codex's notice that code mode is
+  unavailable and fails closed. On these models tools are otherwise called through
+  the code host: without the next setting a forecast request made no tool call, on
+  either catalog model, and its one attempt was rejected by the switched-off host.
+- ``features.code_mode.direct_only_tool_namespaces`` offers this project's tools to
+  the model directly. Three spellings of the server's namespace are passed together
+  (``DIRECT_NAMESPACES``); Codex's log names the tools ``mcp__pa`` plus the tool
+  name and marks the calls ``direct``. Which spelling it matched was not isolated.
 
 A turn Codex denies or fails is reported as it ended.
 
@@ -58,8 +84,11 @@ from .. import assistant_mode
 from .base import CatalogFailed, CatalogModel, Final, Launch, Native, Text, TurnContext
 
 # Codex's own tools that run commands, and the sources of other tools and skills.
-DISABLED_FEATURES = ("shell_tool", "unified_exec", "apps", "plugins")
+DISABLED_FEATURES = ("shell_tool", "unified_exec", "apps", "plugins", "code_mode_host", "multi_agent",
+                     "image_generation", "goals", "view_image", "sleep_tool")
 SERVER_START_SECONDS = 60
+# Candidate spellings of the project server's tool namespace; which one Codex matches is not documented.
+DIRECT_NAMESPACES = (f"mcp__{assistant_mode.SERVER_NAME}", f"mcp__{assistant_mode.SERVER_NAME}__", assistant_mode.SERVER_NAME)
 
 # A turn may hold several whole messages, such as a progress note before the answer.
 # The driver joins text as given, so each message ends its own paragraph.
@@ -111,11 +140,14 @@ class CodexLocal:
             f"{server}.startup_timeout_sec": SERVER_START_SECONDS,
             f"{server}.default_tools_approval_mode": "approve",
             "approval_policy": "never",
+            "web_search": "disabled",
+            # The project tools are offered to the model directly, not through the (switched-off) code host.
+            "features.code_mode.direct_only_tool_namespaces": list(DIRECT_NAMESPACES),
         }
         overrides = [word for key, value in settings.items() for word in ("-c", f"{key}={json.dumps(value)}")]
         session = ["resume", native["thread_id"]] if native else []
         argv = ["exec", "--json", "--model", model, "-c", f'model_reasoning_effort="{effort}"',
-                "--ignore-user-config", *overrides, "-s", "read-only",
+                "--ignore-user-config", "--ignore-rules", *overrides, "-s", "read-only",
                 # JSON text is also a TOML string, so the instructions pass through whole.
                 "-c", f"developer_instructions={json.dumps(assistant_mode.text_with_skills())}",
                 *(word for feature in DISABLED_FEATURES for word in ("--disable", feature)),

@@ -59,7 +59,8 @@ MODE_TEXT = (
     (REPO / "packages" / "agent" / "assistant-mode.md").read_text(encoding="utf-8").rstrip("\n") + "\n\n## Skills\n\n"
     "Before using a tool for a task, read the matching skill's instructions with the `skill_text` tool, giving "
     "the identifier below. Do not open skill files; they cannot be read here, and no other skill listing "
-    "applies in this mode.\n\n" + "\n".join(f"- `{entry['id']}`: {entry['description']}" for entry in SKILLS) + "\n")
+    "applies in this mode. In this mode `exec` is switched off. Call the project tools directly by name.\n\n"
+    + "\n".join(f"- `{entry['id']}`: {entry['description']}" for entry in SKILLS) + "\n")
 
 
 def _print(event: dict, **values: str) -> None:
@@ -154,7 +155,7 @@ def launch_line(model: str, effort: str, thread: str | None = None) -> list[str]
     """The arguments Codex must be given, after the executable itself."""
     session = ["resume", thread] if thread else []
     return ["exec", "--json", "--model", model, "-c", f'model_reasoning_effort="{effort}"',
-            "--ignore-user-config",
+            "--ignore-user-config", "--ignore-rules",
             "-c", f'mcp_servers.pa.command="{REPO}/bin/pa-tools"',
             "-c", "mcp_servers.pa.args=[]",
             "-c", 'mcp_servers.pa.env_vars=["PA_EVENT_SINK", "PA_EVENT_TOKEN"]',
@@ -163,9 +164,13 @@ def launch_line(model: str, effort: str, thread: str | None = None) -> list[str]
             "-c", "mcp_servers.pa.startup_timeout_sec=60",
             "-c", 'mcp_servers.pa.default_tools_approval_mode="approve"',
             "-c", 'approval_policy="never"',
+            "-c", 'web_search="disabled"',
+            "-c", 'features.code_mode.direct_only_tool_namespaces=["mcp__pa", "mcp__pa__", "pa"]',
             "-s", "read-only",
             "-c", "developer_instructions=" + json.dumps(MODE_TEXT),
             "--disable", "shell_tool", "--disable", "unified_exec", "--disable", "apps", "--disable", "plugins",
+            "--disable", "code_mode_host", "--disable", "multi_agent", "--disable", "image_generation",
+            "--disable", "goals", "--disable", "view_image", "--disable", "sleep_tool",
             "-C", str(REPO), *session, "-"]
 
 

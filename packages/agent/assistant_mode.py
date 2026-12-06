@@ -55,7 +55,8 @@ def text_with_skills() -> str:
     return (text().rstrip("\n") + "\n\n## Skills\n\n"
             f"Before using a tool for a task, read the matching skill's instructions with the `{SKILL_TEXT}` "
             "tool, giving the identifier below. Do not open skill files; they cannot be read here, and no "
-            "other skill listing applies in this mode.\n\n" + "\n".join(lines) + "\n")
+            "other skill listing applies in this mode. In this mode `exec` is switched off. Call the project "
+            "tools directly by name.\n\n" + "\n".join(lines) + "\n")
 
 
 def server_command(checkout: Path) -> str:
