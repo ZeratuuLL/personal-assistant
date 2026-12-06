@@ -42,29 +42,19 @@ class ResultsTest(unittest.TestCase):
                     "status": "rejected"}
         self.assertEqual(results.dumps(shuffled), BASELINE_REJ_P_NONE)
 
-    def test_completed_shapes(self):
-        self.assertEqual(results.dumps(results.completed(0, {"a": 1})),
-                         '{"status":"completed","exit_code":0,"output":{"a":1}}')
-        self.assertEqual(results.dumps(results.completed(2, "text\n", stderr="warn\n")),
-                         '{"status":"completed","exit_code":2,"output":"text\\n","stderr":"warn\\n"}')
-        self.assertEqual(results.dumps(results.completed(0, "x", job="j-1")),
-                         '{"status":"completed","exit_code":0,"output":"x","job":"j-1"}')
-
-    def test_running_and_cancelled_shapes(self):
-        self.assertEqual(results.dumps(results.running("j-1", "so far")),
-                         '{"status":"running","job":"j-1","output":"so far","stderr":""}')
-        self.assertEqual(results.dumps(results.cancelled("j-1", "so far")),
-                         '{"status":"cancelled","job":"j-1","output":"so far"}')
-        self.assertEqual(results.dumps(results.cancelled("j-1", "", stderr="e")),
-                         '{"status":"cancelled","job":"j-1","output":"","stderr":"e"}')
-
     def test_non_ascii_is_kept(self):
-        self.assertEqual(results.dumps(results.completed(0, "São Paulo 東京 🌧")),
-                         '{"status":"completed","exit_code":0,"output":"São Paulo 東京 🌧"}')
+        self.assertEqual(results.dumps({"status": "rejected", "note": "São Paulo 東京 🌧"}),
+                         '{"status":"rejected","note":"São Paulo 東京 🌧"}')
 
     def test_is_rejection(self):
         self.assertTrue(results.is_rejection(results.unsupported_command()))
-        self.assertFalse(results.is_rejection(results.completed(0, "")))
+        self.assertTrue(results.is_rejection(results.invalid_parameter("--units")))
+        self.assertFalse(results.is_rejection({"status": "ok"}))
+        self.assertFalse(results.is_rejection(None))
+
+    def test_no_job_or_outcome_shapes_remain(self):
+        for name in ("completed", "running", "cancelled"):
+            self.assertFalse(hasattr(results, name), name)
 
 
 class WeatherCatalogTest(unittest.TestCase):
@@ -90,9 +80,8 @@ class WeatherCatalogTest(unittest.TestCase):
         self.assertEqual([(item.name, item.required) for item in search.positionals], [("QUERY", True)])
         self.assertEqual(search.providers, ("Open-Meteo",))
 
-    def test_wait_limit_is_recorded_once_and_within_bounds(self):
-        self.assertIsInstance(run_cli.WAIT_LIMIT_SECONDS, int)
-        self.assertTrue(0 < run_cli.WAIT_LIMIT_SECONDS <= 60)
+    def test_the_package_records_no_wait_limit(self):
+        self.assertFalse(hasattr(run_cli, "WAIT_LIMIT_SECONDS"))
 
 
 class FixtureCatalogTest(unittest.TestCase):

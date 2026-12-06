@@ -1,14 +1,12 @@
 """Classification: unsupported command, invalid parameter, or a valid invocation.
 
-Audience: the execution backend and the tests of the standard's rejection rules.
+Audience: the task-tool dispatcher and executor (``packages.domain_api``), which confirm
+every command they build against the catalog, and the declaration check. This is a private
+engine: no assistant sends it a command line.
 
 ``classify`` compares already-split words with the catalog and nothing else. It starts no
 process, uses no network and reads no credentials or device state, so a rejection proves
 that no part of the request ran.
-
-A request may be written as the skills write it, as the complete line that starts with
-``bin/run_cli`` or ``./bin/run_cli``. Exactly one such leading word is dropped before
-anything else is decided; a second one, or nothing after it, is an unsupported command.
 
 Order of decisions:
 
@@ -35,7 +33,6 @@ from . import form, results
 from .catalog import HELP_ENTRY_ID, Catalog, CatalogFile, Command
 
 _NAMEABLE_OPTION = re.compile(r"--[A-Za-z0-9-]{1,40}")
-_OWN_PREFIX = ("bin/run_cli", "./bin/run_cli")
 
 
 @dataclass(frozen=True)
@@ -89,10 +86,6 @@ def _launcher(words, catalog: Catalog):
     if not isinstance(words, (list, tuple)) or not words or not all(isinstance(word, str) for word in words):
         return None
     words = tuple(words)
-    if words[0] in _OWN_PREFIX:
-        words = words[1:]  # one only: a second prefix names no launcher and is refused below
-        if not words:
-            return None
     first = words[0]
     for prefix in ("bin/", "./bin/"):
         if first.startswith(prefix):

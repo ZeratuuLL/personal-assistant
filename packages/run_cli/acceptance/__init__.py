@@ -1,11 +1,10 @@
-"""Reference decoder and acceptance data for the ``run_cli`` standard.
+"""Frozen data that the declaration check and the unit tests read.
 
-Audience: maintainers of the decoder path and of the unit tests that read the data.
+Audience: maintainers of the command catalog and its tests.
 
-- ``decoder_standin`` is the reference decoder: it forwards ``run_cli`` calls found in raw model
-  text, unchanged, to the backend's callable contract.
 - ``data/inventory.json`` is the frozen command inventory that ``check.py`` and the launcher
-  tests read; ``data/rows.json`` and ``data/probes.json`` are read by the remaining unit tests.
+  tests read; ``data/rows.json`` and ``data/probes.json`` are read by the unit tests.
 
-Nothing here is imported by the backend.
+Nothing here is imported by the engine. The reference decoder is
+``packages.domain_api.decoder``.
 """

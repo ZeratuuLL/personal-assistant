@@ -363,11 +363,30 @@ class DefinitionFormatTest(SampleCase):
             "array without items": lambda d: d["fields"]["modes"].pop("items"),
             "readiness on an unknown stream": set_path("readiness", 0, "streams", value=["tty"]),
             "error line that is not text": set_path("errors", "INVALID_INPUT", value=5),
+            "error entry without a line": set_path("errors", "INVALID_INPUT", value={"uncertain": True}),
+            "error entry with an empty line": set_path("errors", "INVALID_INPUT", value={"line": ""}),
+            "error entry with an unknown key": set_path("errors", "INVALID_INPUT", value={"line": "x", "retry": True}),
+            "error entry whose mark is not a boolean": set_path("errors", "INVALID_INPUT",
+                                                                value={"line": "x", "uncertain": "yes"}),
         }
         for label, change in changes.items():
             with self.subTest(label):
                 with self.assertRaises(definition.DefinitionError):
                     self.load_changed(change)
+
+    def test_an_error_entry_may_be_text_or_an_object_with_a_line(self):
+        self.assertEqual(self.sample.uncertain_errors, frozenset())  # plain text entries mark nothing
+
+        def change(document):
+            document["errors"]["OUTCOME_UNKNOWN"] = {"line": "The result could not be confirmed.", "uncertain": True}
+            document["errors"]["NETWORK_ERROR"] = {"line": "The service could not be reached."}
+
+        changed = self.load_changed(change)
+        self.assertEqual(changed.errors["OUTCOME_UNKNOWN"], "The result could not be confirmed.")
+        self.assertEqual(changed.errors["NETWORK_ERROR"], "The service could not be reached.")
+        self.assertEqual(changed.errors["INVALID_INPUT"], self.sample.errors["INVALID_INPUT"])
+        self.assertTrue(all(isinstance(line, str) for line in changed.errors.values()))
+        self.assertEqual(changed.uncertain_errors, frozenset({"OUTCOME_UNKNOWN"}))
 
     def test_two_files_for_one_tool_are_refused(self):
         folder = SCRATCH / "duplicate-tool"

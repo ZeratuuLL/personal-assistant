@@ -2183,7 +2183,10 @@
     "CONNECTION_ERROR": "The Notion request failed. Check the network and try a read again.",
     "BUSY": "Another request is using this Notion profile. Try again when it finishes.",
     "CANCELLED": "The Notion request was cancelled.",
-    "WRITE_OUTCOME_UNKNOWN": "The change may or may not have been made. Read the target before trying again; it was not repeated.",
+    "WRITE_OUTCOME_UNKNOWN": {
+      "line": "The change may or may not have been made. Read the target before trying again; it was not repeated.",
+      "uncertain": true
+    },
     "STATE_ERROR": "The saved Notion profile state needs repair on this device.",
     "KEYCHAIN_ERROR": "Secure credential storage failed. Unlock it and try again.",
     "KEYCHAIN_TIMEOUT": "Secure credential storage did not respond in time. Unlock it and try again.",

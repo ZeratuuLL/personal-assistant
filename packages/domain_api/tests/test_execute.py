@@ -1,5 +1,5 @@
 """The awaited executor and its events, against the existing fixture launchers."""
-import ast
+import importlib.util
 import json
 import os
 import signal
@@ -10,7 +10,6 @@ import time
 from pathlib import Path
 
 from packages.domain_api import events, execute
-from packages.run_cli import store as job_store
 from packages.run_cli.tests.fixtures.exec.support import EXEC_DIR, FIXTURE_REPO, ExecTestCase
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -165,20 +164,10 @@ class AwaitedCallTest(ExecuteCase):
 
     def test_the_wait_uses_no_job_record(self):
         self.run_call(slow(0.2), readiness=READINESS)
-        self.assertEqual(job_store.list_jobs(), [])
-        self.assertFalse(job_store.home().exists())
         self.assertFalse(execute.home().exists())  # a call that was not stopped leaves nothing behind
-        tree = ast.parse((Path(execute.__file__)).read_text(encoding="utf-8"))
-        imported = set()
-        for node in ast.walk(tree):
-            if isinstance(node, ast.ImportFrom):
-                imported.update(f"{node.module}.{alias.name}" for alias in node.names)
-            elif isinstance(node, ast.Import):
-                imported.update(alias.name for alias in node.names)
-        for name in imported:
-            for timed in ("jobs", "store", "supervisor", "backend"):
-                self.assertNotIn(f"run_cli.{timed}", name)
-                self.assertFalse(name.endswith(f"run_cli.{timed}"))
+        self.assertEqual(sorted(path.name for path in self.scratch.iterdir()), ["out"])
+        for retired in ("jobs", "store", "supervisor"):  # the timer-based job engine is gone
+            self.assertIsNone(importlib.util.find_spec(f"packages.run_cli.{retired}"))
 
 
 class StopAndSettleTest(ExecuteCase):

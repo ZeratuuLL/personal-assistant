@@ -355,7 +355,7 @@ async function humanStep(deps: CommandDependencies, instruction: string, signal:
     await deps.io.confirm(instruction + ', then press Enter.', signal);
 }
 const plainWord = /^[A-Za-z0-9_.\/:,=+@%-]+$/;
-/** One word in the command-line form `run_cli` accepts: literal single-quoted text, an apostrophe as \'. */
+/** One word of the printed operator command line, quoted for a POSIX shell: literal single-quoted text, an apostrophe as \'. */
 const quoteWord = (word: string) => plainWord.test(word) ? word : word.split("'").map(part => part ? `'${part}'` : '').join("\\'") || "''";
 /** The command to run once the person has acted. An upgrade drops --save-backup and its value: this run
  * already saved the backup, and the rerun must neither refuse that directory nor save the new release. */
