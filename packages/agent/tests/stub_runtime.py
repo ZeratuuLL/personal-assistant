@@ -17,6 +17,11 @@ prompt may carry ordinary text and a unique marker beside its steps:
 - ``remember:WORD`` keep ``WORD`` in this session's own file
 - ``recall``        reply text of the words this session kept, comma-separated, or ``nothing``
 - ``hold:NAME``     write ``hold-NAME.pid`` and wait for ``release-NAME`` in ``$STUB_DIR``
+- ``event:KIND``    act as a tool server: write one task-tool event of the call ``stub-call`` to the
+                    turn's event sink (``PA_EVENT_SINK``, after the line carrying ``PA_EVENT_TOKEN``).
+                    ``KIND`` is ``started``, ``output``, ``stopping``, ``readiness:WORDS`` (underscores
+                    as spaces), ``result`` (completed), ``junk`` (a line that is no event) or ``drop``
+                    (close the connection). A second call is named ``event:KIND@NAME``
 - ``final``         the end-of-turn line for a successful turn
 - ``fail:CODE``     the end-of-turn line for a failed turn
 - ``stderr:MSG``    write MSG to stderr, underscores as spaces
@@ -56,10 +61,12 @@ With no fixture file it prints ``no catalog fixture`` and exits 4.
 import json
 import os
 import signal
+import socket
 import subprocess
 import sys
 import time
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 
 KEY_NAMES = ("OPENAI_API_KEY", "ANTHROPIC_API_KEY")
@@ -67,6 +74,42 @@ KEY_NAMES = ("OPENAI_API_KEY", "ANTHROPIC_API_KEY")
 
 def emit(**line) -> None:
     print(json.dumps(line), flush=True)
+
+
+class Sink:
+    """The stub as a tool server: the turn's sink, the token line, then events in the fixed format."""
+
+    def __init__(self):
+        self.connection = None
+        self.sequences: dict[str, int] = {}
+
+    def send(self, step: str) -> None:
+        kind, _, call_id = step.partition("@")
+        kind, _, words = kind.partition(":")
+        if kind == "drop":
+            if self.connection:
+                self.connection.close()
+                self.connection = None
+            return
+        if self.connection is None:
+            host, _, port = os.environ["PA_EVENT_SINK"].rpartition(":")
+            self.connection = socket.create_connection((host, int(port)))
+            self.write({"sink": 1, "token": os.environ["PA_EVENT_TOKEN"]})
+        if kind == "junk":
+            self.connection.sendall(b"not an event\n")
+            return
+        call_id = call_id or "stub-call"
+        self.sequences[call_id] = self.sequences.get(call_id, 0) + 1
+        fields = {"started": {"kind": "progress", "stage": "started"},
+                  "output": {"kind": "progress", "stage": "output", "stream": "stdout"},
+                  "stopping": {"kind": "progress", "stage": "stopping", "reason": "cancelled"},
+                  "readiness": {"kind": "readiness", "message": words.replace("_", " ")},
+                  "result": {"kind": "result", "status": "completed", "exit_code": 0}}[kind]
+        self.write({"version": 1, "call_id": call_id, "sequence": self.sequences[call_id],
+                    "time": datetime.now(timezone.utc).isoformat(timespec="milliseconds"), **fields})
+
+    def write(self, line: dict) -> None:
+        self.connection.sendall((json.dumps(line) + "\n").encode("utf-8"))
 
 
 def catalog(stub_dir: Path, name: str, args: list[str]) -> int:
@@ -140,9 +183,12 @@ def main() -> int:
         saved.write_text(json.dumps({"turns": earlier + 1, "memory": memory}))
 
     save()
+    sink = Sink()
     for step in prompt.split():
         kind, _, value = step.partition(":")
-        if kind == "say":
+        if kind == "event":
+            sink.send(value)
+        elif kind == "say":
             emit(text=value)
         elif kind == "text":
             emit(text=value.replace("_", " "))

@@ -3,11 +3,21 @@
 Audience: a host that registers this project's tools (``bin/pa-tools``), and the repository
 app, which starts its runtime with this server and shows the events it forwards.
 
-The server lists exactly the bindings in ``generated/tools.json`` and nothing else. A call
-to a binding is one request to the dispatcher for the binding's tool::
+The server lists exactly the bindings in ``generated/tools.json`` plus one documentation
+binding, ``skill_text``, and nothing else. A call to a generated binding is one request to
+the dispatcher for the binding's tool::
 
     host: tools/call  name="slack_write"  arguments={"operation": "send_message", ...}
     here: begin("slack", arguments, sink, call_id)  ->  the dispatcher's result, as JSON text
+
+**Skill text.** ``skill_text`` is read-only. ``generated/skills.json`` contains the
+maintained text of the ten skills and explicitly allowlisted documentation references.
+``skill_text`` selects only that generated text using declared identifiers; it accepts no
+filesystem path or URL and performs no request-time file traversal, arbitrary file read,
+process execution or credential access. Unknown fields and identifiers are refused. Its
+request is ``{"skill": IDENTIFIER}`` and its result is that entry's text as written. The
+index is read once, when the server starts. A host whose runtime cannot open the skill
+files itself reads them this way.
 
 **What is refused here, before the dispatcher and before anything starts:**
 
@@ -71,6 +81,10 @@ SINK_ENV = "PA_EVENT_SINK"
 TOKEN_ENV = "PA_EVENT_TOKEN"
 HOST_CALL_ID_KEYS = ("claudecode/toolUseId",)
 TOOLS_FILE = Path(__file__).resolve().parent / "generated" / "tools.json"
+SKILLS_FILE = Path(__file__).resolve().parent / "generated" / "skills.json"
+# The documentation binding and its one field.
+SKILL_TEXT = "skill_text"
+SKILL_FIELD = "skill"
 _LOOPBACK = ("127.0.0.1", "localhost", "::1")
 _CONNECT_SECONDS = 2.0
 
@@ -78,6 +92,25 @@ _CONNECT_SECONDS = 2.0
 def load_bindings(path: Path = TOOLS_FILE) -> list[dict]:
     """The generated bindings, as the generator wrote them."""
     return json.loads(Path(path).read_text(encoding="utf-8"))["tools"]
+
+
+def load_skills(path: Path = SKILLS_FILE) -> list[dict]:
+    """The generated skill text index, as the generator wrote it."""
+    return json.loads(Path(path).read_text(encoding="utf-8"))["skills"]
+
+
+def skill_text_tool(skills: dict) -> types.Tool:
+    """The documentation binding: one declared identifier in, that entry's text out."""
+    listed = "; ".join(f"`{identifier}` ({entry['kind']})" for identifier, entry in skills.items())
+    return types.Tool(
+        name=SKILL_TEXT,
+        description=("Return the maintained instructions of one of this project's skills, or one of their "
+                     "listed reference documents, as text. Read a skill's instructions before using its "
+                     f"tools. Choose by identifier: {listed}. It takes no path and reads nothing else."),
+        inputSchema={"type": "object", "additionalProperties": False, "required": [SKILL_FIELD],
+                     "properties": {SKILL_FIELD: {"type": "string", "enum": list(skills),
+                                                  "description": "The identifier of the skill or reference."}}},
+        annotations=types.ToolAnnotations(readOnlyHint=True))
 
 
 class Sink:
@@ -139,8 +172,12 @@ class ToolServer:
     """
 
     def __init__(self, bindings: list[dict] | None = None, *, definitions: dict | None = None, catalog=None,
-                 sink=None):
+                 sink=None, skills: list[dict] | None = None):
         self.bindings = {binding["name"]: binding for binding in (load_bindings() if bindings is None else bindings)}
+        if SKILL_TEXT in self.bindings:
+            raise ValueError(f"a generated binding may not be named {SKILL_TEXT}")
+        # Read here, once: a call selects from this text and opens no file.
+        self.skills = {entry["id"]: entry for entry in (load_skills() if skills is None else skills)}
         self._definitions = definitions
         self._catalog = catalog
         self._sink = sink if sink is not None else Sink.from_environment()
@@ -159,7 +196,19 @@ class ToolServer:
         return [types.Tool(name=binding["name"], description=binding["description"],
                            inputSchema=binding["input_schema"],
                            annotations=types.ToolAnnotations(readOnlyHint=binding["effect"] == "read"))
-                for binding in self.bindings.values()]
+                for binding in self.bindings.values()] + [skill_text_tool(self.skills)]
+
+    def skill_text(self, arguments) -> dict | str:
+        """The text of the entry a ``skill_text`` request names, or the rejection for the request."""
+        if not isinstance(arguments, dict):
+            return results.invalid_parameter(SKILL_FIELD)
+        for name in arguments:
+            if name != SKILL_FIELD:  # an unknown field; named only when its name is an ordinary identifier
+                return results.invalid_parameter(name if isinstance(name, str) and name.isidentifier()
+                                                 and len(name) <= 40 else None)
+        identifier = arguments.get(SKILL_FIELD)
+        entry = self.skills.get(identifier) if isinstance(identifier, str) else None
+        return entry["text"] if entry is not None else results.invalid_parameter(SKILL_FIELD)
 
     def refusal(self, name, arguments) -> dict | None:
         """The rejection for a call this server does not forward, or None when it does."""
@@ -188,6 +237,11 @@ class ToolServer:
         # The dispatcher validates against the full definition and words its own rejections.
         @server.call_tool(validate_input=False)
         async def call_tool(name: str, arguments: dict) -> types.CallToolResult:
+            if name == SKILL_TEXT:
+                answer = self.skill_text(arguments)
+                if isinstance(answer, dict):
+                    return _result(answer)
+                return types.CallToolResult(content=[types.TextContent(type="text", text=answer)], isError=False)
             refused = self.refusal(name, arguments)
             if refused is not None:
                 return _result(refused)

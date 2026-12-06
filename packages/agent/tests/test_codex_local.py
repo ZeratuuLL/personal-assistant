@@ -49,6 +49,17 @@ CATALOG = json.loads((Path(__file__).parent / "profiles" / "codex_catalog.json")
 KEY_NAMES = ("OPENAI_API_KEY", "ANTHROPIC_API_KEY")
 EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
 FINALS = {"turn_completed", "turn_failed", "turn_cancelled"}
+# Personal-assistant mode, spelled out here rather than taken from the code under test.
+GENERATED = REPO / "packages" / "domain_api" / "generated"
+CALL_LIMIT_SECONDS = 64800
+BINDINGS = [tool["name"] for tool in json.loads((GENERATED / "tools.json").read_text(encoding="utf-8"))["tools"]]
+BINDINGS.append("skill_text")  # the documentation binding the server lists beside the generated ones
+SKILLS = json.loads((GENERATED / "skills.json").read_text(encoding="utf-8"))["skills"]
+MODE_TEXT = (
+    (REPO / "packages" / "agent" / "assistant-mode.md").read_text(encoding="utf-8").rstrip("\n") + "\n\n## Skills\n\n"
+    "Before using a tool for a task, read the matching skill's instructions with the `skill_text` tool, giving "
+    "the identifier below. Do not open skill files; they cannot be read here, and no other skill listing "
+    "applies in this mode.\n\n" + "\n".join(f"- `{entry['id']}`: {entry['description']}" for entry in SKILLS) + "\n")
 
 
 def _print(event: dict, **values: str) -> None:
@@ -96,7 +107,8 @@ def stand_in(argv: list[str]) -> int:
     prompt = sys.stdin.read()
     with open(stub_dir / "invocations.jsonl", "a", encoding="utf-8") as log:
         log.write(json.dumps({"argv": argv, "prompt": prompt, "pid": os.getpid(), "cwd": os.getcwd(),
-                              "key_names": [name for name in KEY_NAMES if name in os.environ]}) + "\n")
+                              "key_names": [name for name in KEY_NAMES if name in os.environ],
+                              "sink": [os.environ.get("PA_EVENT_SINK"), os.environ.get("PA_EVENT_TOKEN")]}) + "\n")
 
     sessions = stub_dir / "sessions"
     if "resume" in argv:
@@ -142,7 +154,19 @@ def launch_line(model: str, effort: str, thread: str | None = None) -> list[str]
     """The arguments Codex must be given, after the executable itself."""
     session = ["resume", thread] if thread else []
     return ["exec", "--json", "--model", model, "-c", f'model_reasoning_effort="{effort}"',
-            "--approve-for-me", "-C", str(REPO), *session, "-"]
+            "--ignore-user-config",
+            "-c", f'mcp_servers.pa.command="{REPO}/bin/pa-tools"',
+            "-c", "mcp_servers.pa.args=[]",
+            "-c", 'mcp_servers.pa.env_vars=["PA_EVENT_SINK", "PA_EVENT_TOKEN"]',
+            "-c", "mcp_servers.pa.enabled_tools=" + json.dumps(BINDINGS),
+            "-c", f"mcp_servers.pa.tool_timeout_sec={CALL_LIMIT_SECONDS}",
+            "-c", "mcp_servers.pa.startup_timeout_sec=60",
+            "-c", 'mcp_servers.pa.default_tools_approval_mode="approve"',
+            "-c", 'approval_policy="never"',
+            "-s", "read-only",
+            "-c", "developer_instructions=" + json.dumps(MODE_TEXT),
+            "--disable", "shell_tool", "--disable", "unified_exec", "--disable", "apps", "--disable", "plugins",
+            "-C", str(REPO), *session, "-"]
 
 
 class CodexCase(unittest.TestCase):
@@ -188,6 +212,53 @@ class CodexCase(unittest.TestCase):
 
     def catalog_messages(self) -> list[dict]:
         return self._recorded("catalog-messages.jsonl")
+
+
+class AssistantModeTests(CodexCase):
+    def test_the_launch_registers_only_the_project_server_with_exact_tools_and_no_shell(self):
+        import tomllib
+        server = self.serve()
+        conversation = server.create("codex-local", "model-x", "low")
+        self.assertEqual(server.turn(conversation, "say:a final").names()[-1], "turn_completed")
+        [invocation] = self.ws.invocations()
+        argv = invocation["argv"]
+        self.assertEqual(argv, launch_line("model-x", "low"))
+        # Every override is valid TOML, as Codex reads it, and says what is meant.
+        settings = {}
+        for index, word in enumerate(argv):
+            if word == "-c":
+                key, _, value = argv[index + 1].partition("=")
+                settings[key] = tomllib.loads(f"value = {value}")["value"]
+        self.assertEqual({key.split(".")[1] for key in settings if key.startswith("mcp_servers.")}, {"pa"})
+        self.assertIn("--ignore-user-config", argv)  # the person's own servers and plugins are left out
+        self.assertEqual(settings["mcp_servers.pa.command"], str(REPO / "bin" / "pa-tools"))
+        self.assertEqual(settings["mcp_servers.pa.enabled_tools"], BINDINGS)
+        for name in ("calendar_write", "notion_write", "slack_write", "skill_text"):
+            self.assertIn(name, settings["mcp_servers.pa.enabled_tools"])
+        self.assertEqual(settings["mcp_servers.pa.tool_timeout_sec"], CALL_LIMIT_SECONDS)
+        self.assertEqual(settings["mcp_servers.pa.default_tools_approval_mode"], "approve")
+        self.assertEqual(settings["approval_policy"], "never")
+        self.assertEqual(argv[argv.index("-s") + 1], "read-only")
+        self.assertNotIn("--approve-for-me", argv)
+        disabled = {argv[index + 1] for index, word in enumerate(argv) if word == "--disable"}
+        self.assertLessEqual({"shell_tool", "unified_exec"}, disabled)  # no shell
+        self.assertNotIn("--enable", argv)
+
+        # The instructions arrive whole and tell Codex how to read a skill.
+        text = settings["developer_instructions"]
+        self.assertEqual(text, MODE_TEXT)
+        self.assertEqual(len(SKILLS), 10)
+        for entry in SKILLS:
+            self.assertIn(f"- `{entry['id']}`: {entry['description']}", text)
+        self.assertIn("`skill_text`", text)
+
+        # The sink reaches the tool server by name through Codex's environment, never on the command line.
+        sink, token = invocation["sink"]
+        self.assertRegex(sink, r"^127\.0\.0\.1:\d+$")
+        self.assertRegex(token, r"^[0-9a-f]{32}$")
+        self.assertEqual(settings["mcp_servers.pa.env_vars"], ["PA_EVENT_SINK", "PA_EVENT_TOKEN"])
+        self.assertNotIn(token, " ".join(argv))
+        self.assertFalse((self.ws.home / "turns").exists())  # Codex needs no per-turn file
 
 
 class LaunchTests(CodexCase):

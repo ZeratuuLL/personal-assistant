@@ -5,7 +5,8 @@ launch or resume it, what its output lines mean, and how a failed exit is
 classified. The driver never reads a vendor format and never infers success from
 reply text; only an explicit ``Final`` from ``parse`` can complete a turn.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Protocol
 
 # Codes a description may report through ``Final`` or ``exit_error``.
@@ -30,6 +31,36 @@ class Final:
     """The runtime's own end-of-turn indication. Exactly one per turn is expected."""
     ok: bool
     error_code: str | None = None
+
+
+@dataclass(frozen=True)
+class TurnContext:
+    """What the turn driver gives a description for one launch.
+
+    ``private_dir`` is a folder under the app's storage for files only this turn needs.
+    ``sink_address`` (``HOST:PORT`` on loopback) and ``sink_token`` name the turn's event
+    sink: a tool server started for this turn presents the token on its first line and
+    then writes its events there (see ``runner.EventSink``). The driver also puts both in
+    the runtime's environment, as ``PA_EVENT_SINK`` and ``PA_EVENT_TOKEN``.
+    """
+    conversation_id: str
+    turn: int
+    checkout: Path
+    private_dir: Path
+    sink_address: str
+    sink_token: str
+
+
+@dataclass(frozen=True)
+class Launch:
+    """How to start a runtime for one turn, from a description that needs more than arguments.
+
+    ``env`` is added to the runtime's environment. ``files`` are per-turn files the
+    description wrote; the driver removes them when the turn ends, however it ends.
+    """
+    argv: list[str]
+    env: dict[str, str] = field(default_factory=dict)
+    files: tuple[Path, ...] = ()
 
 
 # Reasons a description may give for a model catalog it could not read (``CatalogFailed``,
@@ -115,6 +146,10 @@ class Runtime(Protocol):
 
         An empty ``native`` starts a session; otherwise the line resumes the saved
         one and never starts a fresh session for an existing conversation.
+
+        A description that needs per-turn files, environment or the turn's event sink
+        defines ``launch(model, effort, native, context: TurnContext) -> Launch``
+        instead. The driver looks for it by name and then never calls ``argv``.
         """
 
     def parse(self, line: str) -> list[Text | Native | Final]:

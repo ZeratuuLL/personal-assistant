@@ -1,19 +1,46 @@
 """The installed Codex CLI, described for the shared turn driver.
 
-Codex stays the agent: it finds and runs the repository's skills itself. This
-module only says how to start it, what its output lines mean and how a failure is
-named.
+This module says how to start Codex in personal-assistant mode (``assistant_mode``),
+what its output lines mean and how a failure is named.
 
 Launch (the driver prepends the resolved ``codex``; the prompt arrives on stdin)::
 
-    exec --json --model M -c model_reasoning_effort="E" --approve-for-me -C CHECKOUT -
+    exec --json --model M -c model_reasoning_effort="E" --ignore-user-config
+         -c mcp_servers.pa.command="CHECKOUT/bin/pa-tools" -c mcp_servers.pa.args=[]
+         -c mcp_servers.pa.env_vars=["PA_EVENT_SINK","PA_EVENT_TOKEN"]
+         -c mcp_servers.pa.enabled_tools=[...] -c mcp_servers.pa.tool_timeout_sec=LIMIT
+         -c mcp_servers.pa.startup_timeout_sec=60
+         -c mcp_servers.pa.default_tools_approval_mode="approve"
+         -c approval_policy="never" -s read-only -c developer_instructions=TEXT
+         --disable shell_tool --disable unified_exec --disable apps --disable plugins
+         -C CHECKOUT -
 
 A later turn inserts ``resume THREAD`` before the final ``-`` and never starts a
-fresh session. ``--approve-for-me`` is Codex's own mode for unattended work:
-commands run in its workspace-write sandbox, and a command that needs more goes
-through Codex's automatic approval review. Nothing here adds network access, a
-writable folder or another approval policy, and a turn Codex denies or fails is
-reported as it ended.
+fresh session. Everything is a per-invocation override; the person's Codex
+configuration file is neither changed nor loaded. What each part does:
+
+- ``--ignore-user-config`` leaves the person's own configuration out, and with it
+  their own tool servers and plugins; sign-in still comes from Codex's own home.
+  So the only tool server is this project's, registered here for the one run.
+- ``enabled_tools`` names each generated binding and ``skill_text`` exactly, write
+  bindings included. Their calls need no approval; nothing else is approved
+  (``approval_policy="never"`` asks nobody).
+- The shell tools are switched off, as are apps and plugins, and the sandbox is
+  read-only. There is no tool that runs a command or writes a file.
+- The event sink reaches the tool server through the two environment variables the
+  driver sets on Codex; their values never appear on the command line.
+- ``LIMIT`` is the one call limit of ``assistant_mode``, in seconds.
+- ``TEXT`` is ``assistant-mode.md`` followed by the list of skills. Codex lists
+  skills itself as files to open, which it cannot do here, so the text tells it
+  to read a skill with ``skill_text`` instead.
+
+Observed with codex-cli 0.153.4 through ``codex app-server`` and ``codex debug
+prompt-input``, with no task: the server overrides, the exact tool list, the limit,
+the forwarded variables and the switched-off features are honoured, and
+``developer_instructions`` reaches the model's instructions. ``--ignore-user-config``
+is an option of ``exec`` alone and was not observed that way.
+
+A turn Codex denies or fails is reported as it ended.
 
 Output is one JSON event per stdout line (shapes observed with codex-cli 0.153.4):
 
@@ -27,8 +54,12 @@ stderr on every run.
 """
 import json
 
-from ..server import SKILL_CHECKOUT
-from .base import CatalogFailed, CatalogModel, Final, Native, Text
+from .. import assistant_mode
+from .base import CatalogFailed, CatalogModel, Final, Launch, Native, Text, TurnContext
+
+# Codex's own tools that run commands, and the sources of other tools and skills.
+DISABLED_FEATURES = ("shell_tool", "unified_exec", "apps", "plugins")
+SERVER_START_SECONDS = 60
 
 # A turn may hold several whole messages, such as a progress note before the answer.
 # The driver joins text as given, so each message ends its own paragraph.
@@ -69,10 +100,30 @@ class CodexLocal:
     # Which of them a model accepts is that model's own list in the catalog (``catalog_probe``).
     efforts = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
 
-    def argv(self, model: str, effort: str, native: dict) -> list[str]:
+    def launch(self, model: str, effort: str, native: dict, context: TurnContext) -> Launch:
+        server = f"mcp_servers.{assistant_mode.SERVER_NAME}"
+        settings = {
+            f"{server}.command": assistant_mode.server_command(context.checkout),
+            f"{server}.args": [],
+            f"{server}.env_vars": [assistant_mode.SINK_ENV, assistant_mode.TOKEN_ENV],
+            f"{server}.enabled_tools": assistant_mode.bindings(),
+            f"{server}.tool_timeout_sec": assistant_mode.CALL_LIMIT_SECONDS,
+            f"{server}.startup_timeout_sec": SERVER_START_SECONDS,
+            f"{server}.default_tools_approval_mode": "approve",
+            "approval_policy": "never",
+        }
+        overrides = [word for key, value in settings.items() for word in ("-c", f"{key}={json.dumps(value)}")]
         session = ["resume", native["thread_id"]] if native else []
-        return ["exec", "--json", "--model", model, "-c", f'model_reasoning_effort="{effort}"',
-                "--approve-for-me", "-C", str(SKILL_CHECKOUT), *session, "-"]
+        argv = ["exec", "--json", "--model", model, "-c", f'model_reasoning_effort="{effort}"',
+                "--ignore-user-config", *overrides, "-s", "read-only",
+                # JSON text is also a TOML string, so the instructions pass through whole.
+                "-c", f"developer_instructions={json.dumps(assistant_mode.text_with_skills())}",
+                *(word for feature in DISABLED_FEATURES for word in ("--disable", feature)),
+                "-C", str(context.checkout), *session, "-"]
+        return Launch(argv)
+
+    def argv(self, model: str, effort: str, native: dict) -> list[str]:
+        raise NotImplementedError("Codex is started through launch(), which needs the turn's context")
 
     def parse(self, line: str) -> list[Text | Native | Final]:
         event = json.loads(line)
