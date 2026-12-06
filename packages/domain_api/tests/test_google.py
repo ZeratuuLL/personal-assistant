@@ -176,6 +176,20 @@ class GoogleDefinitionTests(unittest.TestCase):
         self.assertEqual(outcome.effect, "write")
         self.assertNotIn("--dry-run", words)
 
+    def test_reviewed_create_preview_is_submitted_under_its_event_id(self):
+        common = {"profile": "personal", "title": "Planning", "start": "2027-03-08T18:00:00Z",
+                  "end": "2027-03-08T18:30:00Z", "attendees": ["guest@example.com"], "send_updates": "all"}
+        outcome, words, invocation = self.words("calendar", operation="create", preview=True, **common)
+        self.assertIn("--dry-run", words)
+        self.assertNotIn("--event-id", words)
+        outcome, words, invocation = self.words("calendar", operation="create", event_id="a1b2c3d4e5", **common)
+        self.assertEqual((outcome.effect, invocation.command.id), ("write", "C-10"))
+        self.assertEqual(words, ("bin/google", "calendar", "create", "--source", "google", "--profile", "personal",
+                                 "--calendar", "primary", "--title", "Planning", "--start", "2027-03-08T18:00:00Z",
+                                 "--end", "2027-03-08T18:30:00Z", "--attendee", "guest@example.com",
+                                 "--event-id", "a1b2c3d4e5", "--send-updates", "all", "--json"))
+        self.assertEqual(invocation.words, words[1:])
+
     def test_a15_free_busy_then_meet_event_then_cancel(self):
         self.words("calendar", operation="freebusy", profile="personal",
                    after="2027-03-09T16:00:00Z", before="2027-03-09T20:00:00Z")
