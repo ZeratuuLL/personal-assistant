@@ -21,6 +21,7 @@
     "search": {
       "description": "Find messages, newest first, by phrase, sender, recipient, labels and dates.",
       "effect": "read",
+      "max_invocation_seconds": 1200,
       "fields": ["profile", "keyword", "from", "to", "labels", "after", "before", "timezone", "limit", "page_token"],
       "required": ["profile"],
       "command": {
@@ -37,6 +38,7 @@
     "message": {
       "description": "Read one message's headers and decoded text.",
       "effect": "read",
+      "max_invocation_seconds": 1200,
       "fields": ["profile", "message_id"],
       "required": ["profile", "message_id"],
       "command": {
@@ -49,6 +51,7 @@
     "thread": {
       "description": "Read every message of one conversation.",
       "effect": "read",
+      "max_invocation_seconds": 1200,
       "fields": ["profile", "thread_id"],
       "required": ["profile", "thread_id"],
       "command": {
@@ -61,6 +64,7 @@
     "labels": {
       "description": "List the mailbox's labels and their IDs.",
       "effect": "read",
+      "max_invocation_seconds": 1200,
       "fields": ["profile"],
       "required": ["profile"],
       "command": {
@@ -72,6 +76,7 @@
     "list_profiles": {
       "description": "List the saved Google profiles on this device and their saved state, without contacting Google.",
       "effect": "read",
+      "max_invocation_seconds": 120,
       "fields": [],
       "command": {
         "launcher": ["bin/google"],
@@ -82,6 +87,7 @@
     "connection_status": {
       "description": "Check, without starting any sign-in, whether a saved profile's connection works.",
       "effect": "read",
+      "max_invocation_seconds": 240,
       "fields": ["profile"],
       "required": ["profile"],
       "command": {
