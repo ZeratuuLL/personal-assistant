@@ -6,8 +6,7 @@ description: Compare driving and public transit routes, straight-line and route 
 # Route planning
 
 Use the registered `map` tool with `operation: "route"`. Its
-[parameter reference](../../packages/domain_api/generated/parameters.md#map)
-defines inputs and compatibility rules. The backend owns provider calls, place
+declared schema defines inputs and compatibility rules. The backend owns provider calls, place
 resolution, traffic, timing, retries and partial results. Do not scrape maps or
 reproduce routing calculations yourself.
 

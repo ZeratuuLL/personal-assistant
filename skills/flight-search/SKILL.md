@@ -5,8 +5,7 @@ description: Search Alaska, Delta and United flights with explicit accounts, loc
 
 # Flight search
 
-Use the registered `flight` tool and its
-[parameter reference](../../packages/domain_api/generated/parameters.md#flight).
+Use the registered `flight` tool and its declared parameter schema.
 The backend owns everyday Chrome, identity checks, credential recovery, parsing,
 filters and saved results. Do not navigate the airline site yourself, inspect
 browser storage or logs, or call a separate login/setup operation.

@@ -5,8 +5,7 @@ description: Hourly weather for one local day at a chosen place (temperature, co
 
 # Weather
 
-Use the registered `weather` tool. Its [parameter reference](../../packages/domain_api/generated/parameters.md#weather)
-defines the fields and valid combinations. The backend owns providers, fallback,
+Use the registered `weather` tool and its declared parameter schema. The backend owns providers, fallback,
 deadlines, time zones and unit conversion. Do not call providers yourself, convert
 units by hand or work around a failure.
 

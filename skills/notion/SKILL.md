@@ -5,9 +5,7 @@ description: Search, read, edit and comment in Notion using an explicit account 
 
 # Notion
 
-Use `notion` for reads and `notion_write` for authorized changes. The
-[parameter reference](../../packages/domain_api/generated/parameters.md#notion)
-defines a fixed set of operations. Select `profile` explicitly from the user
+Use `notion` for reads and `notion_write` for authorized changes. The declared tool schemas define a fixed set of operations. Select `profile` explicitly from the user
 or established context. The backend owns connection, identity verification,
 provider schemas and recovery. Do not register an app-global connector, discover
 arbitrary provider tools or forward a raw tool name/payload.

@@ -6,8 +6,7 @@ description: Search and read Slack messages, threads, and canvases; send message
 # Slack
 
 Use `slack` for reads and `slack_write` for authorized messages and canvas
-changes. The [parameter reference](../../packages/domain_api/generated/parameters.md#slack)
-defines the fixed operations and their fields. Honor the user's intended
+changes. The declared tool schemas define the fixed operations and their fields. Honor the user's intended
 workspace and destination. Do not discover arbitrary provider tools or forward
 a raw provider request.
 

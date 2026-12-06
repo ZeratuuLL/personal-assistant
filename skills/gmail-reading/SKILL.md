@@ -5,8 +5,7 @@ description: Search and read Gmail through explicit source/profile aliases, with
 
 # Gmail reading
 
-Use the registered `gmail` tool and its
-[parameter reference](../../packages/domain_api/generated/parameters.md#gmail).
+Use the registered `gmail` tool and its declared parameter schema.
 Select `profile` explicitly from the user's request or established context: a
 saved profile name or that account's email address. Ask when unresolved. A
 similarly named airline profile does not establish a Google connection.
@@ -66,5 +65,5 @@ timed out after 10 minutes. Do not retry automatically. Wait until the user is
 available to sign in before another attempt. Permission, scope, network and
 Keychain failures are distinct from expired consent; do not reset credentials.
 
-For meeting coordination use [meeting-scheduling](../meeting-scheduling/SKILL.md);
-for events and invitations use [calendar-events](../calendar-events/SKILL.md).
+For meeting coordination use the `meeting-scheduling` skill; for events and
+invitations use the `calendar-events` skill.

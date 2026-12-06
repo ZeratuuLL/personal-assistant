@@ -5,9 +5,8 @@ description: Read and manage Google Calendar events and invitations with explici
 
 # Calendar events
 
-Use `calendar` for reads and `calendar_write` for authorized mutations. The
-[parameter reference](../../packages/domain_api/generated/parameters.md#calendar)
-defines operations and compatible fields. Resolve `profile` to the user's saved
+Use `calendar` for reads and `calendar_write` for authorized mutations. The declared tool schemas
+define operations and compatible fields. Resolve `profile` to the user's saved
 Google profile or its account email; do not substitute another account.
 Choose the intended calendar explicitly. `primary` selects this account's own
 calendar. The backend owns authentication and identity verification.
@@ -27,7 +26,7 @@ filters when completeness matters, or disclose the limit.
 Use `freebusy` with the actual `calendars` list when event details are
 unnecessary. Missing/private details or per-calendar errors mean unknown
 availability. For scheduling and creation, use
-[meeting-scheduling](../meeting-scheduling/SKILL.md).
+the `meeting-scheduling` skill.
 
 ## Invitations and replies
 
@@ -109,6 +108,6 @@ read-only reconciliation. Preserve uncertainty: matching values do not establish
 which attempt caused them or whether notifications were sent. Do not replay an
 uncertain write or start a login/retry loop.
 
-For connection errors follow [Gmail connection guidance](../gmail-reading/SKILL.md#connection-failures).
+For connection errors follow the `gmail-reading` skill's connection guidance.
 The backend owns eligible recovery within the task. Do not call separate login,
 setup or diagnostic operations, inspect credentials, or reset them.

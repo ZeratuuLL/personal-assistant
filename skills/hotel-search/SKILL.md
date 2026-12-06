@@ -5,9 +5,8 @@ description: Browse supported hotels in layers (hotels in an area, chosen hotels
 
 # Hotels
 
-Use the registered `hotel` tool. Its
-[parameter reference](../../packages/domain_api/generated/parameters.md#hotel)
-defines fields and combinations. Supported chains are IHG, Hilton and Marriott.
+Use the registered `hotel` tool. Its declared schema defines fields and
+combinations. Supported chains are IHG, Hilton and Marriott.
 Every request selects `accounts` explicitly, with a source and saved profile
 for each chain. Resolve the intended profile from the user or established
 context; do not infer a different account or enroll one.
