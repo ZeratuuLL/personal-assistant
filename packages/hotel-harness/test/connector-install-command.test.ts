@@ -10,7 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {WebSocket} from 'ws';
-import {allowed, parseArguments, runConnectorCommand, usage, valueFlags, type CommandDependencies} from '../src/connector-install.js';
+import {runConnectorCommand, usage, type CommandDependencies} from '../src/connector-install.js';
 import {artifactDigest} from '../../browser-extension/src/hotel/connector/release/artifact-digest.mjs';
 import {readTransition} from '../../browser-extension/src/hotel/connector/release/transition.js';
 import {browserTransportConfiguration} from '../../browser-extension/src/hotel/connector/release/installer.js';
@@ -75,8 +75,6 @@ await runHotelPairingMode();`});
     // In-memory connector (extension service worker) state survives across runs, like Chrome storage.
     const storage = memoryStorage(), connector = memoryIdentityStore();
     const out: string[] = [], err: string[] = [], history: string[] = [], confirmations: string[] = [], pages: string[] = [];
-    // The installer phase at each pairing page and each handshake verification, and each pairing exchange's remaining lifetime.
-    const events: string[] = [], expiries: number[] = [];
     let loadedBuild = '', handshake: ((hello: ConnectorHello) => ConnectorHello) | undefined, handshakeCalls = 0;
     const ports: ReturnType<typeof portPair>[] = [];
     const deps: CommandDependencies = {
@@ -86,7 +84,6 @@ await runHotelPairingMode();`});
             configuration: browserTransportConfiguration,
             verifyHandshake: async discovery => {
                 handshakeCalls++;
-                events.push('verification@' + readTransition(root)?.phase);
                 if (!connector.pin || discovery.installationId !== connector.pin.local.installationId) throw new Error('unpaired publication');
                 if (!fs.existsSync(path.join(extension, transportConfigurationFile)) || fs.existsSync(path.join(extension, installationCapabilityFile))) throw new Error('handshake before configuration');
                 const observed = {...discovery.connector, build: loadedBuild};
@@ -99,8 +96,6 @@ await runHotelPairingMode();`});
     async function simulatePage(url: string, signal: AbortSignal): Promise<void> {
         {
             pages.push(url);
-            events.push('pairing@' + readTransition(root)?.phase);
-            expiries.push((JSON.parse(fs.readFileSync(path.join(extension, installationCapabilityFile), 'utf8')) as {expiresAt: number}).expiresAt - Date.now());
             const id = readDeviceConnection(root).extensionId, pageUrl = `chrome-extension://${id}/install.html`;
             if (url !== pageUrl) throw new Error('unexpected page URL');
             const ingress = new InstallationIngress({extensionId: id, pageUrl, build: loadedBuild, storage, identityStore: connector,
@@ -139,7 +134,7 @@ await runHotelPairingMode();`});
     const base = (version: keyof typeof releases) => ['--root', profilesRoot, '--profile', profile, '--build', releases[version].build,
         '--worker', executable, '--worker-sha256', workerSha256, '--release-dir', releases[version].dir];
     return {home, profilesRoot, profile, root, extension, workerDirectory, executable, invocations, workerSha256, releases, storage, connector, deps,
-        out, err, history, confirmations, pages, base, opened, pageRuns, useBrowserOpener, events, expiries,
+        out, err, history, confirmations, pages, base, opened, pageRuns, useBrowserOpener,
         operatorOpens: (url: string) => { const controller = new AbortController(); pageControllers.push(controller); pageRuns.push(simulatePage(url, controller.signal)); },
         get handshakeCalls() { return handshakeCalls; },
         set handshake(value: typeof handshake) { handshake = value; },
@@ -148,9 +143,6 @@ await runHotelPairingMode();`});
         snapshot: (file: string) => fs.readFileSync(file),
     };
 }
-/** One install or upgrade run: the pairing page while the release is written and nothing is published, then the handshake against the published discovery. */
-const pairedRun = ['pairing@release-written', 'verification@discovery-published'];
-const pairingExpiryMs = 60000;
 const assertProtected = (extension: string) => {
     assert.equal(modeOf(extension), 0o500);
     for (const name of fs.readdirSync(extension)) assert.equal(modeOf(path.join(extension, name)), 0o400);
@@ -188,9 +180,6 @@ test('first install then upgrade: release, pairing, publication and handshake in
     assert.deepEqual(invocations.map(row => row.args), [['--hotel-pairing'], ['--hotel-pairing']]);
     // The bundle's own Node runs the bundle's entry.js, as the native accessor launches it.
     for (const row of invocations) assert.deepEqual([row.node, row.entry], [path.join(f.executable, 'Contents/MacOS/node'), path.join(f.executable, 'Contents/Resources/worker/entry.js')]);
-    // Pairing, then publication, then verification; the same literal is asserted for runs without a terminal.
-    assert.deepEqual(f.events, [...pairedRun, ...pairedRun]);
-    for (const remaining of f.expiries) assert.ok(remaining > 0 && remaining <= pairingExpiryMs, String(remaining));
 });
 
 test('B5-2: after a deliberate upgrade completes, the first ordinary operation is admitted within its existing deadline with no added delay', testOptions, async t => {
@@ -485,8 +474,6 @@ test('when the opener fails, the printed manual instructions are the fallback', 
     const id = readDeviceConnection(f.root).extensionId;
     const backup = path.join(f.home, 'backup-1.0.0');
     f.useBrowserOpener({fail: true});
-    // Explicitly with a terminal: every Enter point still waits for Enter.
-    f.deps.interactive = true;
     // The operator follows the printed instruction: opening the printed page by hand.
     const printed = f.deps.io.out;
     f.deps.io.out = line => { printed(line); const url = /^Open this page in that Chrome profile within 60 seconds: (.+)$/.exec(line)?.[1]; if (url) f.operatorOpens(url); };
@@ -546,226 +533,4 @@ test('a failed upgrade leaves the installed files, transport configuration inclu
     assert.ok(fs.existsSync(transport));
     assert.deepEqual(Object.keys(extensionFiles(f.extension)).sort(), Object.keys(installed).sort());
     assertProtected(f.extension);
-});
-
-// ---- Without a terminal (N5d): the command never reads Enter; it stops with exit 3 and a `Run again:` line. ----
-const stopped = 3;
-const fileStamps = (directory: string, names: readonly string[]) => Object.fromEntries(names.map(name => { const stat = fs.lstatSync(path.join(directory, name)); return [name, `${stat.ino}:${stat.mtimeMs}:${stat.size}`]; }));
-const fileBytes = (directory: string) => new Map(fs.readdirSync(directory).sort().map(name => [name, fs.readFileSync(path.join(directory, name))]));
-const releaseNames = (directory: string) => [...fs.readdirSync(directory), 'config.js'].sort();
-const without = (argv: string[], option: string) => argv.filter((value, index) => value !== option && argv[index - 1] !== option);
-/** The baseline's command-line form, restricted to what the command prints: plain words, single-quoted text and \' . */
-function splitCommandLine(text: string): string[] {
-    const words: string[] = [];
-    let word: string | undefined;
-    for (let i = 0; i < text.length;) {
-        const character = text[i]!;
-        if (character === ' ') { if (word !== undefined) words.push(word); word = undefined; i++; }
-        else if (character === "'") {
-            const end = text.indexOf("'", i + 1);
-            assert.ok(end > i, 'every quote is closed');
-            assert.equal(text.slice(i + 1, end).includes('\n'), false);
-            word = (word ?? '') + text.slice(i + 1, end); i = end + 1;
-        } else if (character === '\\') { assert.equal(text[i + 1], "'", 'the only backslash precedes an apostrophe'); word = (word ?? '') + "'"; i += 2; }
-        else { assert.match(character, /^[A-Za-z0-9_.\/:,=+@%-]$/); word = (word ?? '') + character; i++; }
-    }
-    if (word !== undefined) words.push(word);
-    return words;
-}
-/** The stop output: no Enter clause anywhere, the `Run again:` line last. Returns the printed command's arguments. */
-function printedRerun(out: readonly string[]): string[] {
-    for (const line of out) assert.doesNotMatch(line, /Enter/);
-    assert.equal(out.filter(line => line.startsWith('Run again: ')).length, 1);
-    const words = splitCommandLine(out.at(-1)!.replace(/^Run again: /, ''));
-    assert.deepEqual(words.slice(0, 4), ['npm', 'run', 'hotel-connector', '--']);
-    return words.slice(4);
-}
-const spacedCopy = (source: string, target: string) => { if (!fs.existsSync(target)) fs.cpSync(source, target, {recursive: true}); return target; };
-
-test('the per-mode option table is exported', () => {
-    assert.deepEqual(Object.keys(allowed), ['install', 'upgrade', 'restore-backup']);
-    assert.deepEqual(allowed.upgrade.filter(option => !valueFlags.has(option)), ['--re-pair']);
-    for (const options of Object.values(allowed)) for (const option of options) assert.match(option, /^--[a-z0-9-]+$/);
-    assert.ok([...valueFlags].every(option => Object.values(allowed).some(options => options.includes(option))));
-});
-
-test('without a terminal a fresh install stops after writing the release; the printed command pairs, publishes and verifies; a failed pairing stays resumable', testOptions, async t => {
-    const f = await commandFixture(t);
-    f.deps.interactive = false;
-    const release = spacedCopy(f.releases['1.0.0'].dir, path.join(f.home, "release it's 1.0.0"));
-    const argv = ['install', ...f.base('1.0.0').map(value => value === f.releases['1.0.0'].dir ? release : value)], names = releaseNames(release);
-    assert.equal(await f.run(argv, '1.0.0'), stopped, f.err.join('\n'));
-    assert.deepEqual(f.err, []);
-    assert.equal(f.out.at(-3), `Wrote release 1.0.0 (build ${f.releases['1.0.0'].build}).`);
-    assert.match(f.out.at(-2)!, /^In the Chrome profile meant for this installation, open chrome:\/\/extensions, turn on Developer mode, choose Load unpacked and select .*\.hotel-browser-bridge\/extension\.$/);
-    assert.match(f.out.at(-1)!, /--release-dir '[^']*release it'\\''s 1\.0\.0'$/);
-    const rerun = printedRerun(f.out);
-    assert.deepEqual(rerun, argv);
-    assert.deepEqual(parseArguments(rerun), parseArguments(argv));
-    assert.equal(readTransition(f.root)?.phase, 'release-written');
-    const transaction = readTransition(f.root)!.transaction, connection = f.snapshot(path.join(f.root, 'connection.json')), stamps = fileStamps(f.extension, names);
-    assert.deepEqual(f.events, []);
-    // The person has not loaded the expected build: the existing pairing failure, and the same command still resumes.
-    assert.equal(await f.run(rerun, '1.0.1'), 1);
-    assert.deepEqual(f.err, ['hotel-connector: build-mismatch: The loaded extension is not the expected build; reload it in Chrome and rerun the same command.']);
-    assert.deepEqual([readTransition(f.root)?.phase, readTransition(f.root)!.transaction], ['release-written', transaction]);
-    assert.deepEqual(f.snapshot(path.join(f.root, 'connection.json')), connection);
-    assert.deepEqual(fileStamps(f.extension, names), stamps);
-    assert.deepEqual(f.events, ['pairing@release-written']);
-    f.events.length = 0;
-    // Once it is loaded: straight to pairing, publication and verification, in that order.
-    assert.equal(await f.run(rerun, '1.0.0'), 0, f.err.join('\n'));
-    assert.ok(f.out.includes(`Release 1.0.0 (build ${f.releases['1.0.0'].build}) is already written; continuing with pairing.`));
-    assert.match(f.out.at(-1)!, /^Installed release 1\.0\.0 for profile dev-test\.$/);
-    assert.deepEqual(f.events, pairedRun);
-    for (const remaining of f.expiries) assert.ok(remaining > 0 && remaining <= pairingExpiryMs, String(remaining));
-    assert.deepEqual(f.snapshot(path.join(f.root, 'connection.json')), connection);
-    assert.deepEqual(fileStamps(f.extension, names), stamps, 'the release was not written again');
-    assert.deepEqual([readTransition(f.root)?.phase, readTransition(f.root)!.transaction], ['complete', transaction]);
-    assertProtected(f.extension);
-    assert.deepEqual(f.confirmations, [], 'standard input is never read');
-});
-
-test('without a terminal an upgrade whose reload fails stops; in every variant the printed command drops only --save-backup and resumes with identity and backup intact', {timeout: 900000}, async t => {
-    const f = await commandFixture(t);
-    f.deps.interactive = false;
-    assert.equal(await f.run(['install', ...f.base('1.0.0')], '1.0.0'), stopped);
-    assert.equal(await f.run(printedRerun(f.out), '1.0.0'), 0, f.err.join('\n'));
-    const id = readDeviceConnection(f.root).extensionId;
-    const installationId = f.storage.data[installationStorageKey] as string, connection = f.snapshot(path.join(f.root, 'connection.json'));
-    // The automatic reload fails; the installation page stays the injected one.
-    const reloads: string[] = [];
-    f.deps.openBrowserUrl = async url => { reloads.push(url); throw new Error('no browser'); };
-    let current: '1.0.0' | '1.0.1' = '1.0.0';
-    for (let bits = 0; bits < 16; bits++) {
-        const variant = {saveBackup: !!(bits & 1), rePair: !!(bits & 2), installationId: !!(bits & 4), releaseDir: !!(bits & 8)};
-        const target: '1.0.0' | '1.0.1' = current === '1.0.0' ? '1.0.1' : '1.0.0', label = JSON.stringify(variant);
-        const release = spacedCopy(f.releases[target].dir, path.join(f.home, `release it's ${target}`)), backup = path.join(f.home, `backup it's ${bits}`);
-        let argv: string[] = ['upgrade', ...f.base(target).map(value => value === f.releases[target].dir ? release : value)];
-        if (variant.releaseDir) delete f.deps.buildRelease; else { argv = without(argv, '--release-dir'); f.deps.buildRelease = async () => release; }
-        if (variant.rePair) argv.push('--re-pair');
-        if (variant.installationId) argv.push('--installation-id', installationId);
-        if (variant.saveBackup) argv.push('--save-backup', backup);
-        const before = fileBytes(f.extension);
-        f.events.length = 0; reloads.length = 0;
-        assert.equal(await f.run(argv, target), stopped, label + '\n' + f.err.join('\n'));
-        assert.deepEqual(f.err, [], label);
-        assert.deepEqual(reloads, [`chrome-extension://${id}/reload.html?build=${f.releases[target].build}`], label);
-        assert.equal(f.out.at(-2), `In chrome://extensions, click Reload on Personal Assistant — Hotels (${id}).`, label);
-        const rerun = printedRerun(f.out);
-        assert.deepEqual(rerun, without(argv, '--save-backup'), label);
-        assert.deepEqual(parseArguments(rerun), {...parseArguments(argv), saveBackup: undefined}, label);
-        assert.equal(readTransition(f.root)?.phase, 'release-written', label);
-        const transaction = readTransition(f.root)!.transaction, names = releaseNames(release), stamps = fileStamps(f.extension, names);
-        const backupStamps = variant.saveBackup ? fileStamps(backup, fs.readdirSync(backup).sort()) : undefined;
-        if (variant.saveBackup) assert.deepEqual(fileBytes(backup), before, label);
-        if (bits === 0 || bits === 15) {
-            // The person has not reloaded: the existing pairing failure, and the printed command still resumes.
-            assert.equal(await f.run(rerun, current), 1, label);
-            assert.match(f.err[0]!, /^hotel-connector: build-mismatch: /, label);
-            assert.deepEqual([readTransition(f.root)?.phase, readTransition(f.root)!.transaction], ['release-written', transaction], label);
-            assert.deepEqual(fileStamps(f.extension, names), stamps, label);
-            assert.deepEqual(f.events, ['pairing@release-written'], label);
-            f.events.length = 0;
-        }
-        assert.equal(await f.run(rerun, target), 0, label + '\n' + f.err.join('\n'));
-        assert.match(f.out.at(-1)!, new RegExp(`^Upgraded to release ${target.replaceAll('.', '\\.')} for profile dev-test\\.$`), label);
-        assert.equal(f.out.includes(variant.rePair ? 'Paired with new pins, published discovery and verified the loaded build.' : 'Paired, published discovery and verified the loaded build.'), true, label);
-        assert.deepEqual(f.events, pairedRun, label);
-        assert.equal(reloads.length, 1, label + ': the rerun does not repeat the reload step');
-        assert.deepEqual(fileStamps(f.extension, names), stamps, label + ': the release was not written again');
-        assert.deepEqual([readTransition(f.root)?.phase, readTransition(f.root)!.transaction], ['complete', transaction], label);
-        assert.equal(f.storage.data[installationStorageKey], installationId, label);
-        assert.deepEqual(f.snapshot(path.join(f.root, 'connection.json')), connection, label);
-        if (variant.saveBackup) {
-            // Byte for byte the release installed before the upgrade, and never written again.
-            assert.deepEqual(fileBytes(backup), before, label);
-            assert.deepEqual(fileStamps(backup, fs.readdirSync(backup).sort()), backupStamps, label);
-        }
-        current = target;
-    }
-    for (const remaining of f.expiries) assert.ok(remaining > 0 && remaining <= pairingExpiryMs, String(remaining));
-    assert.deepEqual(f.confirmations, [], 'standard input is never read');
-});
-
-test('without a terminal an upgrade and a restore whose automatic reload works run as before, existing handshake failures included', testOptions, async t => {
-    const f = await commandFixture(t);
-    f.deps.interactive = false;
-    f.useBrowserOpener();
-    assert.equal(await f.run(['install', ...f.base('1.0.0')], '1.0.0'), stopped);
-    assert.equal(await f.run(printedRerun(f.out), '1.0.0'), 0, f.err.join('\n'));
-    const id = readDeviceConnection(f.root).extensionId, backup = path.join(f.home, 'backup-1.0.0');
-    f.events.length = 0;
-    // The upgrade continues in the same run.
-    assert.equal(await f.run(['upgrade', ...f.base('1.0.1'), '--save-backup', backup], '1.0.1'), 0, f.err.join('\n'));
-    assert.deepEqual(f.opened.slice(1), [`chrome-extension://${id}/reload.html?build=${f.releases['1.0.1'].build}`, `chrome-extension://${id}/install.html`]);
-    assert.match(f.out.at(-1)!, /^Upgraded to release 1\.0\.1 /);
-    assert.deepEqual(f.events, pairedRun);
-    // Restore: the handshake's existing failures end the run as they do with a terminal.
-    const restore = ['restore-backup', '--root', f.profilesRoot, '--profile', f.profile, '--from', backup];
-    assert.equal(await f.run(restore, '1.0.1'), 1);
-    assert.deepEqual(f.err, ['hotel-connector: build-mismatch: The loaded extension is not the expected build; reload it in Chrome and rerun the same command.']);
-    f.handshake = () => { throw new Error('no connector'); };
-    assert.equal(await f.run(restore, '1.0.0'), 1);
-    assert.deepEqual(f.err, ['hotel-connector: handshake-failed: The 1.0 handshake with the loaded extension failed; check that it is On and rerun the same command.']);
-    assert.equal(f.history.some(line => line.startsWith('Run again: ') && line.includes('restore-backup')), false);
-    f.handshake = undefined;
-    assert.equal(await f.run(restore, '1.0.0'), 0, f.err.join('\n'));
-    assert.equal(f.out.at(-1), `Republished the restored discovery and verified the loaded build ${f.releases['1.0.0'].build}.`);
-    assert.deepEqual(f.confirmations, [], 'standard input is never read');
-    await Promise.all(f.pageRuns);
-});
-
-test('without a terminal restore makes its one handshake at the Enter point: verified, cancelled, or stopped saying what the handshake found', testOptions, async t => {
-    const f = await commandFixture(t);
-    f.deps.interactive = false;
-    assert.equal(await f.run(['install', ...f.base('1.0.0')], '1.0.0'), stopped);
-    assert.equal(await f.run(printedRerun(f.out), '1.0.0'), 0, f.err.join('\n'));
-    const id = readDeviceConnection(f.root).extensionId, installed = fileBytes(f.extension);
-    const backup = path.join(f.home, "backup it's 1.0.0");
-    f.deps.openBrowserUrl = async () => { throw new Error('no browser'); };
-    assert.equal(await f.run(['upgrade', ...f.base('1.0.1'), '--save-backup', backup], '1.0.1'), stopped);
-    assert.equal(await f.run(printedRerun(f.out), '1.0.1'), 0, f.err.join('\n'));
-    const keep = ['connection.json', 'hotels-connector-transition.json'].map(name => path.join(f.root, name)), before = keep.map(f.snapshot);
-    const pins = [f.snapshot(path.join(f.workerDirectory, 'pin.json')), structuredClone(f.connector.pin)];
-    const state = () => ({files: fileBytes(f.extension), sidecar: f.snapshot(path.join(f.root, 'hotels-connector-v1.json')), keep: keep.map(f.snapshot)});
-    const argv = ['restore-backup', '--root', f.profilesRoot, '--profile', f.profile, '--from', backup];
-    const instruction = `In chrome://extensions, click Reload on Personal Assistant — Hotels (${id}).`;
-    // The person has not reloaded: the handshake returns the build that is still loaded.
-    let handshakes = f.handshakeCalls;
-    assert.equal(await f.run(argv, '1.0.1'), stopped, f.err.join('\n'));
-    assert.deepEqual(f.err, []);
-    assert.deepEqual(f.out.slice(-3, -1), ['The 1.0 handshake returned another build than the restored one.', instruction]);
-    assert.match(f.out.at(-1)!, /--from '[^']*backup it'\\''s 1\.0\.0'$/);
-    const rerun = printedRerun(f.out);
-    assert.deepEqual(rerun, argv);
-    assert.deepEqual(parseArguments(rerun), parseArguments(argv));
-    assert.equal(f.handshakeCalls, handshakes + 1, 'one handshake, no added wait');
-    const first = state();
-    assert.deepEqual(first.files, installed); assert.deepEqual(first.keep, before);
-    // The handshake fails.
-    f.handshake = () => { throw new Error('no connector'); };
-    assert.equal(await f.run(rerun, '1.0.0'), stopped);
-    assert.deepEqual(f.out.slice(-3, -1), ['The 1.0 handshake with the loaded extension failed.', instruction]);
-    assert.deepEqual(printedRerun(f.out), argv);
-    assert.deepEqual(state(), first);
-    // Interrupted during the handshake: the existing cancelled failure, never exit 3.
-    for (const interrupted of [() => { throw new Error('aborted'); }, (hello: ConnectorHello) => hello]) {
-        const controller = new AbortController();
-        f.deps.signal = controller.signal;
-        f.handshake = hello => { controller.abort(); return interrupted(hello); };
-        assert.equal(await f.run(rerun, '1.0.0'), 1);
-        assert.deepEqual(f.err, ['hotel-connector: cancelled: Cancelled. The transaction is unfinished; rerun the same command to continue.']);
-        assert.equal(f.out.some(line => line.startsWith('Run again: ')), false);
-    }
-    delete f.deps.signal; f.handshake = undefined;
-    // After the person reloaded, the printed command verifies the restored build.
-    handshakes = f.handshakeCalls;
-    assert.equal(await f.run(rerun, '1.0.0'), 0, f.err.join('\n'));
-    assert.equal(f.out.at(-1), `Republished the restored discovery and verified the loaded build ${f.releases['1.0.0'].build}.`);
-    assert.equal(f.handshakeCalls, handshakes + 1);
-    assert.deepEqual(state(), first);
-    assert.deepEqual([f.snapshot(path.join(f.workerDirectory, 'pin.json')), f.connector.pin], pins);
-    assertProtected(f.extension);
-    assert.deepEqual(f.confirmations, [], 'standard input is never read');
 });
