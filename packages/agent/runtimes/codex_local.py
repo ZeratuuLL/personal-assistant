@@ -11,8 +11,11 @@ Launch (the driver prepends the resolved ``codex``; the prompt arrives on stdin)
          -c mcp_servers.pa.enabled_tools=[...] -c mcp_servers.pa.tool_timeout_sec=LIMIT
          -c mcp_servers.pa.startup_timeout_sec=60
          -c mcp_servers.pa.default_tools_approval_mode="approve"
-         -c approval_policy="never" -s read-only -c developer_instructions=TEXT
+         -c approval_policy="never" -c web_search="disabled" -s read-only
+         -c developer_instructions=TEXT --ignore-rules
          --disable shell_tool --disable unified_exec --disable apps --disable plugins
+         --disable code_mode_host --disable multi_agent --disable image_generation
+         --disable goals --disable view_image --disable sleep_tool
          -C CHECKOUT -
 
 A later turn inserts ``resume THREAD`` before the final ``-`` and never starts a
@@ -25,8 +28,10 @@ configuration file is neither changed nor loaded. What each part does:
 - ``enabled_tools`` names each generated binding and ``skill_text`` exactly, write
   bindings included. Their calls need no approval; nothing else is approved
   (``approval_policy="never"`` asks nobody).
-- The shell tools are switched off, as are apps and plugins, and the sandbox is
-  read-only. There is no tool that runs a command or writes a file.
+- The shell tools are switched off, as are apps, plugins, Codex's code host
+  (``code_mode_host``), its agent, image, goal, image-viewing and sleep tools, and
+  web search; the person's command rules are not loaded and the sandbox is
+  read-only.
 - The event sink reaches the tool server through the two environment variables the
   driver sets on Codex; their values never appear on the command line.
 - ``LIMIT`` is the one call limit of ``assistant_mode``, in seconds.
@@ -34,11 +39,28 @@ configuration file is neither changed nor loaded. What each part does:
   skills itself as files to open, which it cannot do here, so the text tells it
   to read a skill with ``skill_text`` instead.
 
-Observed with codex-cli 0.153.4 through ``codex app-server`` and ``codex debug
-prompt-input``, with no task: the server overrides, the exact tool list, the limit,
-the forwarded variables and the switched-off features are honoured, and
-``developer_instructions`` reaches the model's instructions. ``--ignore-user-config``
-is an option of ``exec`` alone and was not observed that way.
+**Observed with codex-cli 0.153.4, and what does not work yet.** This launch is safe
+but not usable for tasks: started this way, Codex cannot call this project's tools.
+
+- Without a task: ``codex mcp list`` shows the ``pa`` server as configured, with the
+  limit; the tool server answers its handshake in under a second with all twelve
+  tools; ``developer_instructions`` reaches the model's instructions, followed by
+  Codex's own skill listing. A listing of twelve tools seen earlier came from
+  ``codex app-server``'s server status, which is the server's catalog and not what a
+  model is offered. ``features list`` reports ``unified_exec`` as on whatever is
+  passed.
+- With ``--ignore-user-config`` a request signs in, uses the chosen model and does
+  not have the person's own tool servers.
+- With the code host left on, a request's model reported Codex's own ``exec`` and
+  ``apply_patch`` tools and none of this project's.
+- With the code host off (this launch), every run starts with Codex's notice that
+  code mode is unavailable and fails closed. A forecast request then made no tool
+  call at all, on either catalog model, and answered that the tool was
+  unavailable; a request to run a command was declined, with no command or file
+  item and no file written. On these models tools are called through the code
+  host, so switching it off removes this project's tools with it.
+
+A turn Codex denies or fails is reported as it ended.
 
 A turn Codex denies or fails is reported as it ended.
 
@@ -58,7 +80,8 @@ from .. import assistant_mode
 from .base import CatalogFailed, CatalogModel, Final, Launch, Native, Text, TurnContext
 
 # Codex's own tools that run commands, and the sources of other tools and skills.
-DISABLED_FEATURES = ("shell_tool", "unified_exec", "apps", "plugins")
+DISABLED_FEATURES = ("shell_tool", "unified_exec", "apps", "plugins", "code_mode_host", "multi_agent",
+                     "image_generation", "goals", "view_image", "sleep_tool")
 SERVER_START_SECONDS = 60
 
 # A turn may hold several whole messages, such as a progress note before the answer.
@@ -111,11 +134,12 @@ class CodexLocal:
             f"{server}.startup_timeout_sec": SERVER_START_SECONDS,
             f"{server}.default_tools_approval_mode": "approve",
             "approval_policy": "never",
+            "web_search": "disabled",
         }
         overrides = [word for key, value in settings.items() for word in ("-c", f"{key}={json.dumps(value)}")]
         session = ["resume", native["thread_id"]] if native else []
         argv = ["exec", "--json", "--model", model, "-c", f'model_reasoning_effort="{effort}"',
-                "--ignore-user-config", *overrides, "-s", "read-only",
+                "--ignore-user-config", "--ignore-rules", *overrides, "-s", "read-only",
                 # JSON text is also a TOML string, so the instructions pass through whole.
                 "-c", f"developer_instructions={json.dumps(assistant_mode.text_with_skills())}",
                 *(word for feature in DISABLED_FEATURES for word in ("--disable", feature)),

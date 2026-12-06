@@ -154,7 +154,7 @@ def launch_line(model: str, effort: str, thread: str | None = None) -> list[str]
     """The arguments Codex must be given, after the executable itself."""
     session = ["resume", thread] if thread else []
     return ["exec", "--json", "--model", model, "-c", f'model_reasoning_effort="{effort}"',
-            "--ignore-user-config",
+            "--ignore-user-config", "--ignore-rules",
             "-c", f'mcp_servers.pa.command="{REPO}/bin/pa-tools"',
             "-c", "mcp_servers.pa.args=[]",
             "-c", 'mcp_servers.pa.env_vars=["PA_EVENT_SINK", "PA_EVENT_TOKEN"]',
@@ -163,9 +163,12 @@ def launch_line(model: str, effort: str, thread: str | None = None) -> list[str]
             "-c", "mcp_servers.pa.startup_timeout_sec=60",
             "-c", 'mcp_servers.pa.default_tools_approval_mode="approve"',
             "-c", 'approval_policy="never"',
+            "-c", 'web_search="disabled"',
             "-s", "read-only",
             "-c", "developer_instructions=" + json.dumps(MODE_TEXT),
             "--disable", "shell_tool", "--disable", "unified_exec", "--disable", "apps", "--disable", "plugins",
+            "--disable", "code_mode_host", "--disable", "multi_agent", "--disable", "image_generation",
+            "--disable", "goals", "--disable", "view_image", "--disable", "sleep_tool",
             "-C", str(REPO), *session, "-"]
 
 
