@@ -66,6 +66,8 @@ PROBE = {
         "WRITE_OUTCOME_UNKNOWN": {"line": "The change was sent but its result could not be confirmed.", "uncertain": True},
         "NETWORK_ERROR": {"line": "The service could not be reached.", "uncertain": False},
         "TOOL_CRASHED": "The tool encountered an unknown type of error.",
+        "NOT_CONFIRMED": {"line": "Access could not be confirmed; a sign-out is not established.",
+                          "details": {"SIGNED_OUT": "The account is signed out and needs sign-in."}},
     },
     "readiness": [{"marker": "PA_READY sign in in the opened tab", "streams": ["stdout"], "message": READY_MESSAGE}],
 }
@@ -272,6 +274,26 @@ class ErrorSummaryTest(DispatchCase):
         self.assertEqual(result, {"status": "error", "error": "PROFILE_BUSY",
                                   "message": "Another request is using this profile; try again shortly."})
         self.assertEqual(len(self.launches()), 1)
+
+    def test_a_listed_detail_keeps_the_code_and_gives_its_own_line(self):
+        def report(code, detail=None):
+            lines = ["The check could not complete.", f"Error code: {code}"]
+            lines += [f"Error detail: {detail}"] if detail else []
+            return "\n".join([*lines, "Logs saved at /Users/someone/Library/Application Support/x/log.json"]) + "\n"
+
+        generic = {"status": "error", "error": "NOT_CONFIRMED",
+                   "message": "Access could not be confirmed; a sign-out is not established."}
+        # the confirmed case: same code, the detail named, the detail's line as the message
+        result = self.failed(stderr=report("NOT_CONFIRMED", "SIGNED_OUT"), code=7)
+        self.assertEqual(result, {"status": "error", "error": "NOT_CONFIRMED", "detail": "SIGNED_OUT",
+                                  "message": "The account is signed out and needs sign-in."})
+        self.assert_private(result)
+        # every other case of that code stays generic
+        self.assertEqual(self.failed(stderr=report("NOT_CONFIRMED"), code=7), generic)
+        self.assertEqual(self.failed(stderr=report("NOT_CONFIRMED", "SOMETHING_ELSE"), code=7), generic)
+        # a detail belongs to its own code only
+        self.assertEqual(self.failed(stderr=report("INVALID_INPUT", "SIGNED_OUT"), code=2),
+                         {"status": "error", "error": "INVALID_INPUT", "message": "The request could not be used as given."})
 
     def test_flight_style_failures(self):
         def flight(summary, code, last="Logs saved at /Users/someone/Library/Application Support/x/flight-log.json"):

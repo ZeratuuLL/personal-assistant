@@ -175,27 +175,39 @@ class ErrorsAndReadinessTest(FlightCase):
         block = source[source.index("export const exitCodes = {"):source.index("} as const;")]
         codes = set(re.findall(r"\b([A-Z][A-Z0-9_]+)\s*:\s*\d+", block))
         self.assertIn("UNEXPECTED_RESPONSE", codes)
-        # One more code names a confirmed sign-out; it shares exit code 7 and is reported by name.
-        self.assertIn('signedOutCode = "SESSION_SIGNED_OUT"', source)
-        self.assertEqual(set(self.flight.errors), (codes - {"UNEXPECTED_RESPONSE"}) | {"SESSION_SIGNED_OUT"})
+        self.assertEqual(set(self.flight.errors), codes - {"UNEXPECTED_RESPONSE"})
 
-    def test_a_confirmed_sign_out_is_told_apart_from_an_unconfirmed_access(self):
+    def test_a_confirmed_sign_out_keeps_the_code_and_adds_a_detail(self):
         from packages.domain_api import errors as summaries
-        signed_out, unconfirmed = self.flight.errors["SESSION_SIGNED_OUT"], self.flight.errors["AUTH_INTERACTION_REQUIRED"]
-        self.assertIn("signed out", signed_out)
-        self.assertIn("not established", unconfirmed)
-        self.assertNotIn("signed out", unconfirmed)
-        def summary(code):
-            stderr = ("Profile 'home' could not complete auth-check with source 'alaska'. Some reason.\n"
-                      f"Error code: {code}\nLogs saved at x\n")
-            return summaries.error_summary(summaries.detect_code(self.flight, "", stderr), self.flight)
-        self.assertEqual(summary("SESSION_SIGNED_OUT"),
-                         {"status": "error", "error": "SESSION_SIGNED_OUT", "message": signed_out})
-        self.assertEqual(summary("AUTH_INTERACTION_REQUIRED"),
-                         {"status": "error", "error": "AUTH_INTERACTION_REQUIRED", "message": unconfirmed})
+        harness = (HARNESS / "errors.ts").read_text(encoding="utf-8")
+        self.assertIn('signedOutDetail = "SESSION_SIGNED_OUT"', harness)
+        self.assertNotIn("SESSION_SIGNED_OUT", self.flight.errors)
+        generic = self.flight.errors["AUTH_INTERACTION_REQUIRED"]
+        signed_out = self.flight.error_details["AUTH_INTERACTION_REQUIRED"]["SESSION_SIGNED_OUT"]
+        self.assertEqual(self.flight.error_details, {"AUTH_INTERACTION_REQUIRED": {"SESSION_SIGNED_OUT": signed_out}})
+        self.assertIn("not established", generic)
+        self.assertNotIn("signed out", generic)
+        self.assertRegex(signed_out, "signed out.*needs sign-in.*did not sign in")
+
+        def summary(*lines):
+            stderr = "\n".join(["Profile 'home' could not complete auth-check with source 'alaska'. Some reason.",
+                                *lines, "Logs saved at x"]) + "\n"
+            code = summaries.detect_code(self.flight, "", stderr)
+            return summaries.error_summary(code, self.flight, detail=summaries.detect_detail(self.flight, code, stderr))
+
+        self.assertEqual(summary("Error code: AUTH_INTERACTION_REQUIRED", "Error detail: SESSION_SIGNED_OUT"),
+                         {"status": "error", "error": "AUTH_INTERACTION_REQUIRED", "detail": "SESSION_SIGNED_OUT",
+                          "message": signed_out})
+        self.assertEqual(summary("Error code: AUTH_INTERACTION_REQUIRED"),
+                         {"status": "error", "error": "AUTH_INTERACTION_REQUIRED", "message": generic})
+        # the detail does not attach to any other code
+        self.assertEqual(summary("Error code: ACCOUNT_VERIFICATION_REQUIRED", "Error detail: SESSION_SIGNED_OUT"),
+                         {"status": "error", "error": "ACCOUNT_VERIFICATION_REQUIRED",
+                          "message": self.flight.errors["ACCOUNT_VERIFICATION_REQUIRED"]})
 
     def test_error_lines_are_short_and_carry_no_path_or_investigation_request(self):
-        for code, line in self.flight.errors.items():
+        details = {f"{code}.{name}": line for code, entry in self.flight.error_details.items() for name, line in entry.items()}
+        for code, line in {**self.flight.errors, **details}.items():
             self.assertLessEqual(len(line), 200, code)
             self.assertNotRegex(line, r"(?i)\blogs?\b|diagnostic|inspect|trace|/|--|npm|auth (login|check|migrate)", code)
 

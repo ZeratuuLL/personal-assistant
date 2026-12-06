@@ -141,7 +141,8 @@ def _shape(request: Request, outcome: dict, call_id: str) -> dict:
         # table marks the code as one after which the outcome is not known.
         may_have_written = errors.is_catch_all(code, definition) or code in definition.uncertain_errors
         result = errors.error_summary(code, definition, partial=errors.partial_of(output, code, definition),
-                                      uncertain=is_write and may_have_written)
+                                      uncertain=is_write and may_have_written,
+                                      detail=errors.detect_detail(definition, code, stderr))
         original = _original_error(code, stderr, outcome["exit_code"], output)
     elif outcome["status"] == "cancelled":
         code = None

@@ -20,6 +20,12 @@ looked for in the utility's own output, in this order:
    ``errors`` table lists, or that has the upper-case shape of a code (``PROFILE_BUSY``);
 4. a code from the table standing as a word of its own in standard error.
 
+**A classified detail.** A code keeps its name when the utility has established something
+more specific. The utility then adds a line ``Error detail: DETAIL`` to standard error. When
+the tool's table lists that detail under the code that was found, the result carries
+``"detail": DETAIL`` and the detail's line as its message; the ``error`` is unchanged. A
+detail the table does not list under that code is ignored.
+
 **The rule.** A code the tool's ``errors`` table lists keeps its name and meaning. Its
 message is the short line the table gives it; the utility's own wording is not passed on.
 A listed ``LOGIN_TIMEOUT`` always carries the one shared sentence. Everything else is
@@ -52,6 +58,7 @@ CATCH_ALL_CODES = frozenset({"UNEXPECTED_RESPONSE", "GOOGLE_INTERNAL_ERROR", "NO
 
 _CODE_SHAPE = re.compile(r"[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+")
 _ERROR_CODE_LINE = re.compile(r"(?m)^[ \t]*Error code:[ \t]*([A-Za-z][A-Za-z0-9_]{1,63})[ \t]*\r?$")
+_ERROR_DETAIL_LINE = re.compile(r"(?m)^[ \t]*Error detail:[ \t]*([A-Za-z][A-Za-z0-9_]{1,63})[ \t]*\r?$")
 _LABELLED = re.compile(r"(?<![A-Za-z0-9_])([A-Za-z][A-Za-z0-9_]{1,63}):")
 _ERROR_KEYS = ("status", "error", "code", "message", "schema_version")
 _HINT_KEYS = frozenset({"nextstep", "next_step", "requiredinput", "required_input", "traceback", "stack",
@@ -99,10 +106,21 @@ def detect_code(definition: Definition, output, stderr: str) -> str | None:
     return next((word for word in re.findall(r"[A-Za-z][A-Za-z0-9_]+", stderr) if word in known), None)
 
 
-def error_summary(code: str | None, definition: Definition, *, partial=None, uncertain: bool = False) -> dict:
+def detect_detail(definition: Definition, code: str | None, stderr: str) -> str | None:
+    """The detail the command reported for ``code``, when the tool's table lists it under that code."""
+    listed = definition.error_details.get(code, {}) if code else {}
+    named = _ERROR_DETAIL_LINE.findall(stderr or "")
+    return named[-1] if named and named[-1] in listed else None
+
+
+def error_summary(code: str | None, definition: Definition, *, partial=None, uncertain: bool = False,
+                  detail: str | None = None) -> dict:
     """The error object for a failed call. ``code`` is what ``detect_code`` found."""
     if is_catch_all(code, definition):
         result = {"status": "error", "error": UNKNOWN_CODE, "message": UNKNOWN_MESSAGE}
+    elif detail is not None and detail in definition.error_details.get(code, {}):
+        result = {"status": "error", "error": code, "detail": detail,
+                  "message": definition.error_details[code][detail]}
     else:
         result = {"status": "error", "error": code, "message": message_for(code, definition)}
     return _finish(result, partial, uncertain)
