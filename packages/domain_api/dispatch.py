@@ -137,21 +137,29 @@ def _shape(request: Request, outcome: dict, call_id: str) -> dict:
     output = errors.without_readiness(printed, definition)
     if output is not printed:
         output = execute.output_value(output.encode("utf-8"))
-    # A failure the result reports inside one of its parts gets the table's line, like any error.
-    output = errors.curated_failures(output, definition)
+    # A failure the result reports inside one of its parts is shown like any error: the
+    # table's line for a listed code, and unknown_error for anything unclassified. What the
+    # utility reported there is read from the result as printed, and kept for the trace.
+    reported = output
+    unclassified = errors.unclassified_failures(reported, definition)
+    output = errors.curated_failures(reported, definition)
     if outcome["status"] == "completed" and outcome["exit_code"] == 0:
+        if unclassified:  # the call succeeded, but a part of it failed in a way only a maintainer may see
+            trace.record(call_id, "A part of a successful result failed with an unclassified code.", {
+                **_context(request), "outcome": "completed", "exit_code": 0, "returned": {"status": "ok"},
+                "unclassified_failures": unclassified, "stderr": stderr[-_TRACE_OUTPUT_LIMIT:]})
         return {"status": "ok", "data": errors.clean(output)}
 
     is_write = request.effect == "write"
     if outcome["status"] == "completed":
-        code = errors.detect_code(definition, output, stderr)
+        code = errors.detect_code(definition, reported, stderr)
         # A write may have been sent when the failure is unclassified, or when the tool's
         # table marks the code as one after which the outcome is not known.
         may_have_written = errors.is_catch_all(code, definition) or code in definition.uncertain_errors
         result = errors.error_summary(code, definition, partial=errors.partial_of(output, code, definition),
                                       uncertain=is_write and may_have_written,
                                       detail=errors.detect_detail(definition, code, stderr))
-        original = _original_error(code, stderr, outcome["exit_code"], output)
+        original = _original_error(code, stderr, outcome["exit_code"], reported)
     elif outcome["status"] == "cancelled":
         code = None
         result = errors.stopped_summary(partial=errors.partial_of(output, None, definition), uncertain=is_write)
@@ -168,6 +176,7 @@ def _shape(request: Request, outcome: dict, call_id: str) -> dict:
         "stderr": stderr[-_TRACE_OUTPUT_LIMIT:],
         "stdout": (printed if isinstance(printed, str) else results.dumps({"output": printed}))[-_TRACE_OUTPUT_LIMIT:],
         "stopped": execute.stopped_call(call_id),
+        "unclassified_failures": unclassified,
     })
     return result
 
