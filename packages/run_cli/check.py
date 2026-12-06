@@ -1,7 +1,7 @@
-"""Consistency check: the command catalog against the frozen inventory and the real parsers.
+"""Declaration check: the command catalog against the frozen inventory and the real parsers.
 
-Audience: ``bin/run_cli --check`` (which only calls ``main``), maintainers adding a command,
-and the acceptance audits. Run directly with ``python -m packages.run_cli.check``.
+Audience: maintainers adding or changing a command. Run it from the repository root with
+``uv run --frozen python -m packages.run_cli.check``; it has no other entry.
 
 What is compared (plan contract 2.8):
 

@@ -100,6 +100,7 @@ def start(words, payload, sink, *, call_id: str | None = None, readiness=(), eff
     Raises ``CommandRefused`` when the catalog does not approve the words.
     """
     from packages.run_cli import catalog as catalog_module
+    from packages.run_cli.backend import command_argv
     from packages.run_cli.classify import Invocation, classify
 
     if effect not in ("read", "write"):
@@ -108,11 +109,7 @@ def start(words, payload, sink, *, call_id: str | None = None, readiness=(), eff
     invocation = classify(list(words), payload, catalog)
     if not isinstance(invocation, Invocation):
         raise CommandRefused("the catalog does not approve this command")
-    delivered = list(invocation.words)
-    if invocation.launcher.kind == "bin":
-        argv = [str(catalog.repo_root / "bin" / invocation.launcher.name), *delivered]
-    else:
-        argv = ["npm", "run", "--silent", invocation.launcher.name, *(["--", *delivered] if delivered else [])]
+    argv = command_argv(invocation, catalog)
 
     emitter = events.Emitter(call_id if call_id is not None else events.new_call_id(), sink)
     spec = {"argv": argv, "cwd": str(catalog.repo_root), "call_id": emitter.call_id, "effect": effect,

@@ -152,42 +152,15 @@ class WeatherBaselineTest(unittest.TestCase):
             get + "--latitude 1 --longitude 2 --timezone UTC --date today --deadline soon", None, self.catalog),
             rej_p("--deadline"))
 
-    def test_one_leading_run_cli_word_is_dropped(self):
-        for line in ("bin/weather search 'Cambridge; x' --country US", "./bin/weather --help",
-                     "bin/weather get --latitude 42.3751 --longitude -71.1056 --timezone UTC --date tomorrow"):
-            plain = classify_text(line, None, self.catalog)
-            self.assertIsInstance(plain, Invocation)
-            for prefix in ("bin/run_cli", "./bin/run_cli"):
-                with self.subTest(line=line, prefix=prefix):
-                    self.assertEqual(classify_text(f"{prefix} {line}", None, self.catalog), plain)
-                    self.assertEqual(classify([prefix, *form.split(line)], None, self.catalog), plain)
-
-    def test_prefixed_faults_are_the_same_faults(self):
-        for line in ("bin/weather forecast Cambridge", "bin/weather search --country US",
-                     "bin/weather search x --bogus 1", "bin/weather search Cambridge; touch PA_MARK",
-                     "weather search Cambridge",
-                     "bin/weather get --latitude north --longitude 1 --timezone UTC --date today"):
-            with self.subTest(line):
-                self.assertEqual(classify_text("bin/run_cli " + line, None, self.catalog),
-                                 classify_text(line, None, self.catalog))
-
-    def test_bare_run_cli_is_unsupported(self):
-        for text in ("bin/run_cli", "./bin/run_cli", "bin/run_cli --list", "bin/run_cli --help",
-                     "bin/run_cli --describe", "bin/run_cli --job j-1"):
+    def test_the_retired_run_cli_word_names_no_launcher(self):
+        for text in ("bin/run_cli", "./bin/run_cli", "bin/run_cli --list", "bin/run_cli --describe",
+                     "bin/run_cli --job j-1", "bin/run_cli bin/weather search Cambridge",
+                     "./bin/run_cli ./bin/weather --help", "bin/weather bin/run_cli search Cambridge"):
             with self.subTest(text):
                 self.assertEqual(classify_text(text, None, self.catalog), REJ_U)
-
-    def test_doubled_run_cli_is_unsupported(self):
-        for text in ("bin/run_cli bin/run_cli bin/weather search Cambridge",
-                     "bin/run_cli ./bin/run_cli bin/weather search Cambridge",
-                     "./bin/run_cli bin/run_cli bin/weather search Cambridge",
-                     "bin/run_cli bin/run_cli", "bin/weather bin/run_cli search Cambridge"):
-            with self.subTest(text):
-                self.assertEqual(classify_text(text, None, self.catalog), REJ_U)
-
-    def test_run_cli_word_elsewhere_is_an_ordinary_value(self):
-        invocation = classify_text("bin/run_cli bin/weather search bin/run_cli", None, self.catalog)
-        self.assertEqual(invocation.words, ("search", "bin/run_cli"))
+                self.assertEqual(classify(form.split(text), None, self.catalog), REJ_U)
+        invocation = classify_text("bin/weather search bin/run_cli", None, self.catalog)
+        self.assertEqual(invocation.words, ("search", "bin/run_cli"))  # elsewhere it is an ordinary value
 
 
 class FixtureCatalogTest(unittest.TestCase):
@@ -307,15 +280,6 @@ class FixtureCatalogTest(unittest.TestCase):
         invocation = self.check("./bin/fixture-tool --help")
         self.assertEqual((invocation.entry_id, invocation.launcher.name, invocation.words),
                          ("HP-1", "fixture-tool", ("--help",)))
-
-    def test_run_cli_prefix_before_npm_launchers_and_payloads(self):
-        plain = self.check("npm run setup:credentials")
-        self.assertEqual(self.check("bin/run_cli npm run setup:credentials"), plain)
-        line = "./bin/fixture-tool call some_tool --arguments-file -"
-        self.assertEqual(self.check("bin/run_cli " + line, {"q": 1}), self.check(line, {"q": 1}))
-        self.assertEqual(self.check("bin/run_cli " + line), rej_p("--arguments-file"))
-        self.assertEqual(self.check("bin/run_cli npm run fixture-npm search --source alpha"), REJ_U)
-        self.assertEqual(self.check("bin/run_cli bin/fixture-tool auth enroll"), REJ_U)
 
 
 if __name__ == "__main__":
