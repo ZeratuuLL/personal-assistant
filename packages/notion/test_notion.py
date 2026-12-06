@@ -221,6 +221,23 @@ class DispatchTests(Fixture):
         self.assertEqual(caught.exception.code, 'WRITE_OUTCOME_UNKNOWN')
         self.assertEqual(len(session.calls), 2)
 
+    def test_any_failure_after_a_sent_write_is_write_outcome_unknown(self):
+        request = httpx.Request('POST', 'https://mcp.notion.com/mcp')
+        for failure in (TimeoutError(), httpx.ConnectError('down', request=request),
+                        NotionError('INVALID_RESPONSE', 'bad'), NotionError('TIMEOUT', 'late'), RuntimeError('x')):
+            with self.subTest(failure=type(failure).__name__):
+                class Session(FakeSession):
+                    async def call_tool(self, name, arguments):
+                        if arguments == {'id': 'self'}:
+                            return await super().call_tool(name, arguments)
+                        self.calls.append((name, arguments))
+                        raise failure
+                session = Session()
+                with self.assertRaises(NotionError) as caught:
+                    self.run_request(session, command='call', tool_name='notion-create-comment', intent='write', arguments={'id': 'page'})
+                self.assertEqual(caught.exception.code, 'WRITE_OUTCOME_UNKNOWN')
+                self.assertEqual(len(session.calls), 2)
+
     def test_provider_rejection_preserved(self):
         session = FakeSession(result=CallToolResult(isError=True, content=[TextContent(type='text', text='permission denied')]))
         result = self.run_request(session, command='call', tool_name='notion-create-comment', intent='write', arguments={'id': 'page'})
