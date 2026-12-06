@@ -71,11 +71,13 @@ queries use Places; addresses/place IDs use Geocoding v4; coordinates need neith
 The tool returns candidates instead of choosing among multiple/coarse matches.
 A precise location or entrance is preferable for airports and large venues.
 
-Geocoded areas, `APPROXIMATE` locations and matches typed only as `premise` need
-clarification. A unique `street_address` at `GEOMETRIC_CENTER` precision is accepted
-using its place ID, with a warning that the endpoint is the building center.
-The same acceptance rule filters returned candidates. Preserve that warning;
-the coordinate does not identify an exact entrance.
+For address inputs, non-coarse `ROOFTOP` and `RANGE_INTERPOLATED` matches are accepted.
+A unique `GEOMETRIC_CENTER` match is also accepted when typed `street_address`; a
+premise-only center still requires clarification. Candidates use the place-ID rule,
+so an eligible venue or premise center may be offered and accepted by its place ID.
+Coarse areas and `APPROXIMATE` geocodes are not offered. Accepted building-center
+endpoints carry a precision warning; preserve it because the resolved point does
+not identify a specific entrance.
 
 ## Structured requests
 
