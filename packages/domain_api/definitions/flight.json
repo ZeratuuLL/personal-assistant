@@ -39,6 +39,7 @@
     "search": {
       "description": "Find flights for one journey. A round trip first returns outbound options with starting prices; name one outbound flight and its fare to get priced return choices. The answer says whether it was fetched now or is a saved copy, and when it was saved. Sign-in, if needed, is handled inside the call.",
       "effect": "read",
+      "max_invocation_seconds": 1500,
       "fields": ["source", "profile", "origin", "destination", "depart", "return", "adults", "children", "payment", "cabin", "cabin_at_least", "max_stops",
                  "outbound_departure", "outbound_arrival", "return_departure", "return_arrival", "max_price", "currency", "max_points", "max_duration",
                  "min_layover", "max_layover", "exclude_connections", "operating_airlines", "outbound_flight", "outbound_fare", "sort", "limit", "fresh"],
@@ -99,6 +100,7 @@
     "list_sources": {
       "description": "List the airlines this tool can search and what each currently covers.",
       "effect": "read",
+      "max_invocation_seconds": 60,
       "fields": [],
       "command": {"launcher": ["npm", "run", "flight", "--"], "args": ["sources"]},
       "examples": [{"operation": "list_sources"}]
@@ -106,6 +108,7 @@
     "list_profiles": {
       "description": "List the saved account aliases for one airline. It reads local names only and does not show whether an account is signed in.",
       "effect": "read",
+      "max_invocation_seconds": 60,
       "fields": ["source"],
       "required": ["source"],
       "command": {"launcher": ["npm", "run", "flight", "--"], "args": ["profiles", {"option": "--source", "field": "source"}]},
@@ -114,6 +117,7 @@
     "connection_status": {
       "description": "Check whether a saved airline account is signed in right now. It only reads: it never signs in, reads saved credentials, submits a password or asks the person to act. Use it when asked whether a connection works; a search needs no check first.",
       "effect": "read",
+      "max_invocation_seconds": 300,
       "fields": ["source", "profile"],
       "required": ["source", "profile"],
       "command": {"launcher": ["npm", "run", "flight", "--"],
