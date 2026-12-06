@@ -2,6 +2,9 @@
   "tool": "hotel",
   "description": "Browse hotels with the person's saved IHG, Hilton and Marriott accounts, in layers: hotels in an area, then chosen hotels' details and room types, then chosen rooms' rates; and read points balances. One to three chains per request, each reported on its own. Nothing is booked.",
   "selector": "view",
+  "launcher": ["npm", "run", "hotel", "--"],
+  "command": ["$words", "$fields", "--json"],
+  "max_invocation_seconds": 60300,
   "fields": {
     "accounts": {
       "type": "array",
@@ -14,7 +17,8 @@
           "profile": {"type": "string", "description": "Name of the saved account for that chain.", "pattern": "^[a-z0-9_-]{1,32}$"}
         },
         "required": ["source", "profile"]
-      }
+      },
+      "part": {"each": "accounts", "args": [{"option": "--source", "field": "source"}, {"option": "--profile", "field": "profile"}]}
     },
     "destination": {"type": "string", "description": "Where to stay: a city or area with its state and country, as specific as the person gave it.", "minLength": 1, "maxLength": 75},
     "check_in": {"type": "string", "description": "Check-in date for one exact stay. Give it together with check_out.", "format": "date"},
@@ -22,13 +26,14 @@
     "arrival_from": {"type": "string", "description": "Flexible dates instead of an exact stay: the first possible arrival date. Give it together with arrival_through and nights; one search runs per arrival date.", "format": "date"},
     "arrival_through": {"type": "string", "description": "Flexible dates: the last possible arrival date, at most 30 days after arrival_from.", "format": "date"},
     "nights": {"type": "integer", "description": "Flexible dates: length of each stay in nights.", "minimum": 1, "maximum": 365},
-    "weekdays_only": {"type": "boolean", "description": "Keep only stays with no Friday or Saturday night."},
+    "weekdays_only": {"type": "boolean", "description": "Keep only stays with no Friday or Saturday night.", "part": {"flag": "--weekdays-only", "field": "weekdays_only"}},
     "adults": {"type": "integer", "description": "Number of adults in the one room. Children are not supported.", "minimum": 1, "maximum": 3},
     "payments": {
       "type": "array",
       "description": "Which prices to read: cash, points, or points plus cash (cash_points, IHG and Hilton only). Cash and points when omitted. Prices are in USD.",
       "minItems": 1, "uniqueItems": true,
-      "items": {"type": "string", "enum": ["cash", "points", "cash_points"]}
+      "items": {"type": "string", "enum": ["cash", "points", "cash_points"]},
+      "part": {"option": "--payments", "field": "payments", "join": ","}
     },
     "max_distance": {"type": "number", "description": "Keep only hotels within this distance of the destination. Give it together with distance_unit."},
     "distance_unit": {"type": "string", "description": "Unit of max_distance.", "enum": ["mi", "km"]},
@@ -62,7 +67,8 @@
           "hotel": {"type": "string", "minLength": 1}
         },
         "required": ["source", "hotel"]
-      }
+      },
+      "part": {"option": "--hotels", "field": "hotels", "json": true}
     },
     "rooms": {
       "type": "array",
@@ -77,146 +83,67 @@
           "verify": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}}
         },
         "required": ["source", "hotel", "room"]
-      }
+      },
+      "part": {"option": "--rooms", "field": "rooms", "json": true}
     },
-    "fresh": {"type": "boolean", "description": "Read live even when the same request was answered in the last 60 minutes. Otherwise a repeated request returns the saved result with its saved time.", "default": false},
-    "page_timeout_seconds": {"type": "integer", "description": "How long one provider page may take, 20 seconds when omitted. Raise it only to retry an item that came back as timed out.", "minimum": 1, "maximum": 120}
+    "fresh": {"type": "boolean", "description": "Read live even when the same request was answered in the last 60 minutes. Otherwise a repeated request returns the saved result with its saved time.", "default": false, "part": {"flag": "--refresh", "field": "fresh"}},
+    "page_timeout_seconds": {"type": "integer", "description": "How long one provider page may take, 20 seconds when omitted. Raise it only to retry an item that came back as timed out.", "minimum": 1, "maximum": 120, "option": "--page-timeout"}
   },
   "operations": {
     "hotels": {
       "description": "List the hotels in an area for a stay: name, location, distance and starting price per chain, with the query object the details and rates views take.",
-      "effect": "read",
-      "max_invocation_seconds": 60300,
-      "fields": ["accounts", "destination", "check_in", "check_out", "arrival_from", "arrival_through", "nights", "weekdays_only", "adults", "payments", "max_distance", "distance_unit", "name", "brand", "fresh", "page_timeout_seconds"],
+      "effect": "read", "words": ["search"],
+      "fields": ["accounts", "destination", "check_in", "check_out", "arrival_from", "arrival_through", "nights", "weekdays_only",
+                 "adults", "payments", "max_distance", "distance_unit", "name", "brand", "fresh", "page_timeout_seconds"],
       "required": ["accounts", "destination", "adults"],
       "rules": [
-        {"kind": "unique_by", "field": "accounts", "key": "source"},
-        {"kind": "exactly_one_of", "fields": ["check_in", "arrival_from"]},
-        {"kind": "requires", "field": "check_in", "fields": ["check_out"]},
-        {"kind": "requires", "field": "check_out", "fields": ["check_in"]},
-        {"kind": "requires", "field": "arrival_from", "fields": ["arrival_through", "nights"]},
-        {"kind": "requires", "field": "arrival_through", "fields": ["arrival_from"]},
-        {"kind": "requires", "field": "nights", "fields": ["arrival_from"]},
-        {"kind": "before", "first": "check_in", "second": "check_out"},
-        {"kind": "before", "first": "arrival_from", "second": "arrival_through", "allow_equal": true},
-        {"kind": "requires", "field": "max_distance", "fields": ["distance_unit"]},
-        {"kind": "requires", "field": "distance_unit", "fields": ["max_distance"]}
+        {"unique_by": ["accounts", "source"]},
+        {"exactly_one_of": ["check_in", "arrival_from"]},
+        {"requires": ["check_in", "check_out"]}, {"requires": ["check_out", "check_in"]},
+        {"requires": ["arrival_from", "arrival_through", "nights"]},
+        {"requires": ["arrival_through", "arrival_from"]}, {"requires": ["nights", "arrival_from"]},
+        {"before": ["check_in", "check_out"]},
+        {"before": ["arrival_from", "arrival_through"], "allow_equal": true},
+        {"requires": ["max_distance", "distance_unit"]}, {"requires": ["distance_unit", "max_distance"]}
       ],
-      "command": {
-        "launcher": ["npm", "run", "hotel", "--"],
-        "args": [
-          "search",
-          {"each": "accounts", "args": [{"option": "--source", "field": "source"}, {"option": "--profile", "field": "profile"}]},
-          {"option": "--destination", "field": "destination"},
-          {"option": "--check-in", "field": "check_in"},
-          {"option": "--check-out", "field": "check_out"},
-          {"option": "--arrival-from", "field": "arrival_from"},
-          {"option": "--arrival-through", "field": "arrival_through"},
-          {"option": "--nights", "field": "nights"},
-          {"flag": "--weekdays-only", "field": "weekdays_only"},
-          {"option": "--adults", "field": "adults"},
-          {"option": "--payments", "field": "payments", "join": ","},
-          {"option": "--max-distance", "field": "max_distance"},
-          {"option": "--distance-unit", "field": "distance_unit"},
-          {"option": "--name", "field": "name"},
-          {"option": "--brand", "field": "brand"},
-          {"flag": "--refresh", "field": "fresh"},
-          {"option": "--page-timeout", "field": "page_timeout_seconds"},
-          {"flag": "--json"}
-        ]
-      },
       "examples": [
-        {"view": "hotels",
-         "accounts": [{"source": "ihg", "profile": "personal"}, {"source": "hilton", "profile": "personal"}, {"source": "marriott", "profile": "personal"}],
+        {"view": "hotels", "accounts": [{"source": "ihg", "profile": "personal"}, {"source": "hilton", "profile": "personal"}, {"source": "marriott", "profile": "personal"}],
          "destination": "Downtown Miami, FL, USA", "check_in": "2027-03-10", "check_out": "2027-03-13", "adults": 2, "fresh": true}
       ]
     },
     "details": {
       "description": "Open chosen hotels from a hotels result: address, amenities and policies (parking, breakfast, fees) and the room types of each.",
-      "effect": "read",
-      "max_invocation_seconds": 3000,
-      "fields": ["accounts", "query", "hotels", "fresh", "page_timeout_seconds"],
-      "required": ["accounts", "query", "hotels"],
-      "rules": [
-        {"kind": "unique_by", "field": "accounts", "key": "source"}
-      ],
-      "command": {
-        "launcher": ["npm", "run", "hotel", "--"],
-        "args": [
-          "open",
-          {"each": "accounts", "args": [{"option": "--source", "field": "source"}, {"option": "--profile", "field": "profile"}]},
-          {"option": "--query", "field": "query", "json": true},
-          {"option": "--hotels", "field": "hotels", "json": true},
-          {"flag": "--refresh", "field": "fresh"},
-          {"option": "--page-timeout", "field": "page_timeout_seconds"},
-          {"flag": "--json"}
-        ]
-      },
+      "effect": "read", "words": ["open"],
+      "fields": ["accounts", "query", "hotels", "fresh", "page_timeout_seconds"], "required": ["accounts", "query", "hotels"],
+      "rules": [{"unique_by": ["accounts", "source"]}],
       "examples": [
-        {"view": "details",
-         "accounts": [{"source": "hilton", "profile": "personal"}],
+        {"view": "details", "accounts": [{"source": "hilton", "profile": "personal"}],
          "query": {"destination": "Downtown Miami, FL, USA", "checkIn": "2027-03-10", "checkOut": "2027-03-13", "adults": 2, "currency": "USD", "payments": ["cash", "points"]},
          "hotels": [{"source": "hilton", "hotel": "Hampton Inn & Suites Miami Brickell Downtown"}]}
       ]
     },
     "rates": {
       "description": "Read chosen rooms from a details result: the room's features and every rate with its label, amount and unit, cancellation and payment options.",
-      "effect": "read",
-      "max_invocation_seconds": 2700,
-      "fields": ["accounts", "query", "rooms", "fresh", "page_timeout_seconds"],
-      "required": ["accounts", "query", "rooms"],
-      "rules": [
-        {"kind": "unique_by", "field": "accounts", "key": "source"}
-      ],
-      "command": {
-        "launcher": ["npm", "run", "hotel", "--"],
-        "args": [
-          "rooms",
-          {"each": "accounts", "args": [{"option": "--source", "field": "source"}, {"option": "--profile", "field": "profile"}]},
-          {"option": "--query", "field": "query", "json": true},
-          {"option": "--rooms", "field": "rooms", "json": true},
-          {"flag": "--refresh", "field": "fresh"},
-          {"option": "--page-timeout", "field": "page_timeout_seconds"},
-          {"flag": "--json"}
-        ]
-      },
+      "effect": "read", "words": ["rooms"],
+      "fields": ["accounts", "query", "rooms", "fresh", "page_timeout_seconds"], "required": ["accounts", "query", "rooms"],
+      "rules": [{"unique_by": ["accounts", "source"]}],
       "examples": [
-        {"view": "rates",
-         "accounts": [{"source": "hilton", "profile": "personal"}],
+        {"view": "rates", "accounts": [{"source": "hilton", "profile": "personal"}],
          "query": {"destination": "Downtown Miami, FL, USA", "checkIn": "2027-03-10", "checkOut": "2027-03-13", "adults": 2, "currency": "USD", "payments": ["cash", "points"]},
          "rooms": [{"source": "hilton", "hotel": "Hampton Inn & Suites Miami Brickell Downtown", "room": "1 King Bed"}]}
       ]
     },
     "points": {
-      "description": "Read the points balance of each named account, live.",
-      "effect": "read",
-      "max_invocation_seconds": 2700,
-      "fields": ["accounts", "page_timeout_seconds"],
-      "required": ["accounts"],
-      "rules": [
-        {"kind": "unique_by", "field": "accounts", "key": "source"}
-      ],
-      "command": {
-        "launcher": ["npm", "run", "hotel", "--"],
-        "args": [
-          "points",
-          {"each": "accounts", "args": [{"option": "--source", "field": "source"}, {"option": "--profile", "field": "profile"}]},
-          {"option": "--page-timeout", "field": "page_timeout_seconds"},
-          {"flag": "--json"}
-        ]
-      },
-      "examples": [
-        {"view": "points",
-         "accounts": [{"source": "ihg", "profile": "personal"}, {"source": "hilton", "profile": "personal"}, {"source": "marriott", "profile": "personal"}]}
-      ]
+      "description": "Read the points balance of each named account, live.", "effect": "read",
+      "fields": ["accounts", "page_timeout_seconds"], "required": ["accounts"],
+      "rules": [{"unique_by": ["accounts", "source"]}],
+      "examples": [{"view": "points", "accounts": [{"source": "ihg", "profile": "personal"}, {"source": "hilton", "profile": "personal"}, {"source": "marriott", "profile": "personal"}]}]
     }
   },
   "errors": {
     "HOTEL_SEARCH_TIMEOUT": "The hotel request timed out. No prices or sign-in state are claimed.",
     "HOTEL_PAGE_TIMEOUT": "A provider page took longer than the page limit. Nothing was retried; the item may be tried again, with a longer page limit if the person wants to wait.",
-    "INVALID_OCCUPANCY": "Only one room with 1 to 3 adults and no children is supported.",
     "CURRENCY_UNSUPPORTED": "Prices are read in USD only. Nothing was loaded.",
-    "INVALID_PAYMENT": "Payments must be chosen from cash, points and cash_points, each once.",
     "PAYMENT_UNSUPPORTED": "This chain does not offer the requested payment type.",
     "SEARCH_FIRST": "This chain has no saved hotels result for this exact stay from the last 60 minutes. Run the hotels view first, then use its names.",
     "OPEN_FIRST": "This hotel has no saved details result for this stay from the last 60 minutes. Run the details view first, then use its room names.",
@@ -225,7 +152,6 @@
     "UNKNOWN_ROOM": "That room name is not in the saved details result for the hotel. Use a name exactly as it was returned.",
     "UNKNOWN_RATE": "That rate label is not in the saved rates result for the room. Use a label exactly as it was returned.",
     "NAME_AMBIGUOUS": "Several entries share that name and the page gives nothing to tell them apart, so none can be selected.",
-    "INVALID_COMPARISON": "Name one to three different chains, each with its saved account.",
     "HOTEL_LOCAL_ACCESS_DENIED": "The assistant lacks local permission to read the saved hotel account or browser connection. No provider or Keychain denial is implied.",
     "HOTEL_BROWSER_SETUP_REQUIRED": "The Hotels browser connector is not set up on this device. The person needs to complete hotel setup first.",
     "HOTEL_BROWSER_BUILD_REQUIRED": "The Hotels browser connector is not installed on this device. The person needs to install it first.",

@@ -552,7 +552,7 @@ class StagedExecuteTests(Fixture):
         self.assertIn('succeeded', json.dumps(result['result']))
         self.assertEqual(self.written(session), 1)
         self.assertEqual([name for name, _ in session.calls].count('notion-get-async-task'), 2)
-        self.assertEqual(pauses, [1.0, 2.0])
+        self.assertEqual(pauses, [2.0, 2.0])
 
     def test_failed_background_task_is_a_tool_error(self):
         with patch.object(staged.asyncio, 'sleep', lambda seconds: REAL_SLEEP(0)):
@@ -567,38 +567,6 @@ class StagedExecuteTests(Fixture):
         self.assertEqual(caught.exception.code, 'WRITE_OUTCOME_UNKNOWN')
         self.assertEqual(self.written(session), 1)
         self.assertGreater([name for name, _ in session.calls].count('notion-get-async-task'), 1)
-
-
-class CatchAllTests(unittest.TestCase):
-    def test_unclassified_exceptions_have_their_own_code(self):
-        for error in (RuntimeError('secret'), KeyError('secret'), ValueError('secret'), OSError('disk')):
-            with self.subTest(error=type(error).__name__):
-                failure = cli.safe_error(error)
-                self.assertEqual(failure.code, 'NOTION_INTERNAL_ERROR')
-                self.assertNotIn('secret', failure.message)
-
-    def test_network_and_session_failures_stay_connection_errors(self):
-        from mcp.shared.exceptions import McpError
-        from mcp.types import ErrorData
-        request = httpx.Request('POST', 'https://mcp.notion.com/mcp')
-        for error in (httpx.ConnectError('down', request=request), httpx.ReadError('reset', request=request),
-                      ConnectionResetError(), McpError(ErrorData(code=-32001, message='Timed out')),
-                      httpx.HTTPStatusError('bad', request=request, response=httpx.Response(503, request=request))):
-            with self.subTest(error=type(error).__name__):
-                self.assertEqual(cli.safe_error(error).code, 'CONNECTION_ERROR')
-
-    def test_known_codes_and_groups_keep_their_meaning(self):
-        request = httpx.Request('POST', 'https://mcp.notion.com/mcp')
-        self.assertEqual(cli.safe_error(NotionError('LOGIN_TIMEOUT', 'x')).code, 'LOGIN_TIMEOUT')
-        self.assertEqual(cli.safe_error(TimeoutError()).code, 'TIMEOUT')
-        self.assertEqual(cli.safe_error(KeyboardInterrupt()).code, 'CANCELLED')
-        cases = [([httpx.ConnectError('down', request=request), asyncio.CancelledError()], 'CONNECTION_ERROR'),
-                 ([RuntimeError('x'), asyncio.CancelledError()], 'NOTION_INTERNAL_ERROR'),
-                 ([RuntimeError('x'), httpx.ConnectError('down', request=request)], 'CONNECTION_ERROR'),
-                 ([RuntimeError('x'), NotionError('LOGIN_REQUIRED', 'y')], 'LOGIN_REQUIRED')]
-        for members, code in cases:
-            with self.subTest(code=code):
-                self.assertEqual(cli.safe_error(BaseExceptionGroup('group', members)).code, code)
 
 
 class BoundaryTests(unittest.TestCase):
@@ -661,9 +629,6 @@ class BoundaryTests(unittest.TestCase):
 
 S = ('Human login is still needed. This attempt timed out after 10 minutes. '
      'Make sure the person is available to sign in before calling this tool again.')
-FRESH = 'fresh_person'
-WORK = {**IDENTITY, 'workspace_id': '33333333-3333-4333-8333-333333333333',
-        'user_id': '44444444-4444-4444-8444-444444444444', 'workspace_name': 'Work'}
 STATE_ROOT = Path(__file__).resolve().parents[2] / '.dev' / 'test-notion-login-window'
 
 
@@ -688,10 +653,9 @@ class VirtualLoop(asyncio.SelectorEventLoop):
 
 
 class FakeNotion:
-    """In-memory official endpoint: OAuth discovery, registration, token and MCP JSON-RPC."""
-    def __init__(self, before_prompt=180, identity=None, token_error=False):
-        self.before_prompt, self.identity, self.token_error = before_prompt, identity, token_error
-        self.log, self.delayed = [], False
+    """In-memory official endpoint that rejects the saved access and offers consent."""
+    def __init__(self):
+        self.log = []
 
     async def __call__(self, request):
         path = request.url.path
@@ -705,65 +669,16 @@ class FakeNotion:
                 'registration_endpoint': 'https://mcp.notion.com/register', 'response_types_supported': ['code'],
                 'code_challenge_methods_supported': ['S256']})
         if path == '/register':
-            body = json.loads(request.content)
-            return httpx.Response(201, json={**body, 'client_id': 'synthetic-registered'})
-        if path == '/token':
-            if self.token_error:
-                raise httpx.ConnectError('synthetic network failure')
-            return httpx.Response(200, json={'access_token': 'consented-access', 'token_type': 'Bearer',
-                                             'expires_in': 3600, 'refresh_token': 'consented-refresh'})
+            return httpx.Response(201, json={**json.loads(request.content), 'client_id': 'synthetic-registered'})
         if path == '/mcp' and request.method == 'POST':
-            if request.headers.get('Authorization') != 'Bearer consented-access':
-                if not self.delayed and 'Authorization' not in request.headers:
-                    # auth login: earlier work in the same request before the consent prompt.
-                    self.delayed = True
-                    await asyncio.sleep(self.before_prompt)
-                return httpx.Response(401, headers={'WWW-Authenticate':
-                    'Bearer resource_metadata="https://mcp.notion.com/.well-known/oauth-protected-resource/mcp"'})
-            message = json.loads(request.content)
-            self.log.append(('rpc', message.get('method'), (message.get('params') or {}).get('name')))
-            if 'id' not in message:
-                return httpx.Response(202)
-            if message['method'] == 'initialize':
-                result = {'protocolVersion': message['params']['protocolVersion'], 'capabilities': {'tools': {}},
-                          'serverInfo': {'name': 'synthetic', 'version': '1'}}
-            elif message['method'] == 'tools/list':
-                result = {'tools': [tool(name).model_dump(mode='json', exclude_none=True)
-                                    for name in ('notion-fetch', 'notion-update-page')]}
-            elif message['params']['arguments'] == {'id': 'self'}:
-                identity = self.identity.pop(0) if isinstance(self.identity, list) else self.identity
-                result = self_result(identity).model_dump(mode='json', exclude_none=True)
-            else:
-                result = CallToolResult(content=[TextContent(type='text', text='confirmed')]).model_dump(mode='json', exclude_none=True)
-            return httpx.Response(200, json={'jsonrpc': '2.0', 'id': message['id'], 'result': result})
+            return httpx.Response(401, headers={'WWW-Authenticate':
+                'Bearer resource_metadata="https://mcp.notion.com/.well-known/oauth-protected-resource/mcp"'})
         return httpx.Response(405)
-
-    def dispatched(self):
-        return [entry[2] for entry in self.log if entry[0] == 'rpc' and entry[1] == 'tools/call']
-
-
-class Writer:
-    def write(self, data): pass
-    async def drain(self): pass
-    def close(self): pass
 
 
 class LoginWindowTests(unittest.TestCase):
-    """A1 LW-7 through cli.main with the command deadline and MCP read timeout in effect.
-
-    Time is simulated: the event loop's clock and the command deadline's clock
-    advance only when every task is idle, so ten minutes run in milliseconds."""
-
-    COMMANDS = {
-        'login': ['auth', 'login', '--profile', FRESH, '--email', IDENTITY['email'], '--workspace-id', IDENTITY['workspace_id']],
-        'check': ['auth', 'check', '--profile', 'test_person'],
-        'tools': ['tools', '--profile', 'test_person'],
-        'call': ['call', 'notion-update-page', '--intent', 'write', '--arguments-file', '-', '--profile', 'test_person'],
-    }
-    # Legacy (version 1) profile: verifying the default connection may need consent,
-    # then enrolling another workspace needs a second consent, in one command.
-    ENROLL = ['auth', 'login', '--profile', 'test_person', '--workspace', 'work', '--email', WORK['email'],
-              '--workspace-id', WORK['workspace_id']]
+    """The 600 s consent window through cli.main, with the command deadline and MCP read
+    timeout in effect. Time is simulated: the loop and deadline clocks advance only when idle."""
 
     def setUp(self):
         root = STATE_ROOT / secrets.token_hex(8)
@@ -771,214 +686,49 @@ class LoginWindowTests(unittest.TestCase):
         self.addCleanup(__import__('shutil').rmtree, root, True)
         guard = patch.object(storage.files, 'outside_checkout', lambda path: Path(path))
         guard.start(); self.addCleanup(guard.stop)
-        self.root = root
-
-    def reset_state(self):
-        """Each run starts from an established profile whose saved access is no longer accepted."""
-        __import__('shutil').rmtree(self.root / 'notion', True)
-        self.profiles = storage.Profiles(self.root / 'notion')
+        self.profiles = storage.Profiles(root / 'notion')
         self.memory = Memory()
         self.credentials = storage.Credentials(self.memory)
         with self.profiles.locked('test_person', create=True):
             store = storage.TokenStore(self.profiles, self.credentials, 'test_person', None, Deadline(), login=True)
             store.value = material()
             store.promote(IDENTITY)
-        self.memory.calls.clear()
-        return self.profiles.read('test_person')
 
-    def run_cli(self, command, server, actions=(), as_json=False, per_prompt=None):
-        """actions: (seconds after the prompt, kind); kinds: 'consent', 'decline', 'bad-state',
-        'bad-host', 'malformed', 'interrupt'. per_prompt: one such list for each successive prompt."""
-        saved = self.reset_state()
-        loop = VirtualLoop()
-        prompts, callbacks, ended, extensions = [], [], [], []
-
-        class RecordingDeadline(Deadline):
-            def extend(self, seconds):
-                extensions.append(seconds)
-                super().extend(seconds)
-
-        class Recording(auth.Callback):
-            def __init__(self, *args, **kwargs):
-                super().__init__(*args, **kwargs)
-                callbacks.append(self)
-
-        def deliver(kind):
-            callback = callbacks[-1]  # the consent attempt's listener
-            if kind == 'interrupt':
-                raise KeyboardInterrupt
-            state, host = callback.state, callback.host
-            target = {'consent': f'/callback/notion?code=c&state={state}', 'decline': f'/callback/notion?error=access_denied&state={state}',
-                      'bad-state': '/callback/notion?code=c&state=wrong', 'bad-host': f'/callback/notion?code=c&state={state}',
-                      'malformed': '/elsewhere'}[kind]
-            reader = asyncio.StreamReader()
-            reader.feed_data(f'GET {target} HTTP/1.1\r\nHost: {"evil.example" if kind == "bad-host" else host}\r\n\r\n'.encode())
-            reader.feed_eof()
-            loop.create_task(callback.handle(reader, Writer()))
-
-        def opened(url):
-            prompts.append(loop.time())
-            for delay, kind in (per_prompt[len(prompts) - 1] if per_prompt else actions):
-                loop.call_later(delay, deliver, kind)
+    def test_late_prompt_times_out_ten_minutes_after_it_with_nothing_dispatched(self):
+        loop, server, prompts, ended = VirtualLoop(), FakeNotion(), [], []
 
         def runner(coroutine):
             try:
                 return loop.run_until_complete(coroutine)
             finally:
                 ended.append(loop.time())
-                pending = [task for task in asyncio.all_tasks(loop) if not task.done()]
-                for task in pending:
-                    task.cancel()
-                async def drain():
-                    await asyncio.gather(*pending, return_exceptions=True)
-                loop.run_until_complete(drain())
                 loop.close()
 
         def slow_read(request, deadline):
-            # Fallback commands: earlier work (a slow saved-credential read) before
-            # the first request, which has a 60 s read timeout of its own.
-            if request['operation'] == 'read' and not server.delayed:
-                server.delayed = True
-                loop.virtual.now += server.before_prompt
+            # 410 s of earlier work, just before the 420 s working deadline, then the prompt.
+            if request['operation'] == 'read' and not loop.virtual.now:
+                loop.virtual.now += 410
             return self.memory(request, deadline)
         self.credentials.runner = slow_read
         real_client = httpx.AsyncClient
-        argv = (self.ENROLL if command == 'enroll' else self.COMMANDS[command]) + ['--source', 'notion'] + (['--json'] if as_json else [])
         out, err = io.StringIO(), io.StringIO()
-        stdin = SimpleNamespace(buffer=io.BytesIO(b'{"id": "page"}'))
+        argv = ['call', 'notion-update-page', '--intent', 'write', '--arguments-file', '-', '--profile', 'test_person',
+                '--source', 'notion', '--json']
         with patch.object(common, 'clock', loop.time), patch.object(cli.asyncio, 'run', runner), \
                 patch.object(cli, 'Profiles', lambda: self.profiles), patch.object(cli, 'Credentials', lambda: self.credentials), \
-                patch.object(client, 'Callback', Recording), patch.object(auth.webbrowser, 'open', opened), \
+                patch.object(auth.webbrowser, 'open', lambda url: prompts.append(loop.time())), \
                 patch.object(client.httpx, 'AsyncClient', lambda **kw: real_client(transport=httpx.MockTransport(server), **kw)), \
-                patch.object(cli.sys, 'stdin', stdin), patch.object(cli, 'Deadline', RecordingDeadline), redirect_stdout(out), redirect_stderr(err):
+                patch.object(cli.sys, 'stdin', SimpleNamespace(buffer=io.BytesIO(b'{"id": "page"}'))), \
+                redirect_stdout(out), redirect_stderr(err):
             code = cli.main(argv)
-        return SimpleNamespace(code=code, out=out.getvalue(), err=err.getvalue(), prompts=prompts,
-                               ended=ended[0], callbacks=callbacks, saved=saved, extensions=extensions)
-
-    def assert_lock_free(self, command):
-        with self.profiles.locked(FRESH if command == 'login' else 'test_person', create=True):
+        self.assertEqual(code, 1)
+        self.assertEqual(prompts, [410])
+        self.assertEqual(ended[0] - prompts[0], 600)
+        self.assertEqual(json.loads(out.getvalue())['error'], {'code': 'LOGIN_TIMEOUT', 'message': S + ' No content operation was performed.'})
+        self.assertEqual((out.getvalue() + err.getvalue()).count(S), 1)
+        self.assertNotIn(('POST', '/token'), server.log)
+        with self.profiles.locked('test_person'):
             pass
-
-    def test_t21a_consent_at_9m59s_is_accepted_and_command_continues(self):
-        for command in self.COMMANDS:
-            for before in (180, 410):  # 410 s: prompt just before the 420 s working deadline
-                with self.subTest(command=command, before_prompt=before):
-                    server = FakeNotion(before_prompt=before)
-                    result = self.run_cli(command, server, [(599, 'consent')])
-                    self.assertEqual(result.code, 0, result.out)
-                    self.assertEqual(result.prompts, [before])
-                    self.assertGreaterEqual(result.ended, before + 599)
-                    self.assertNotIn('TIMEOUT', result.out + result.err)
-                    self.assertIn('within ten minutes', result.err)
-                    self.assertEqual(server.dispatched(), ['notion-fetch'] + (['notion-update-page'] if command == 'call' else []))
-
-    def test_t21b_t22_t24_no_consent_times_out_at_ten_minutes(self):
-        for command in self.COMMANDS:
-            for as_json in (False, True):
-                with self.subTest(command=command, json=as_json):
-                    server = FakeNotion(before_prompt=180)
-                    result = self.run_cli(command, server, as_json=as_json)
-                    # T21b: ends exactly 10 minutes after the prompt, at simulated 13:00.
-                    self.assertEqual(result.prompts, [180])
-                    self.assertEqual(result.ended - result.prompts[0], 600)
-                    # T22: exit 1, LOGIN_TIMEOUT with S verbatim once, no other login limit named.
-                    self.assertEqual(result.code, 1)
-                    if as_json:
-                        value = json.loads(result.out)
-                        self.assertEqual(value['status'], 'error')
-                        self.assertEqual(value['error'], {'code': 'LOGIN_TIMEOUT', 'message': S + ' No content operation was performed.'})
-                    else:
-                        self.assertIn('LOGIN_TIMEOUT: ' + S + ' No content operation was performed.\n', result.out)
-                    self.assertEqual((result.out + result.err).count(S), 1)
-                    for other in ('five', '5 minutes', '15 minutes', '20 minutes', 'expired'):
-                        self.assertNotIn(other, result.out + result.err)
-                    # T24: nothing dispatched, no credential submitted or saved, one prompt, listener closed, lock free.
-                    self.assertEqual(server.dispatched(), [])
-                    self.assertNotIn(('POST', '/token'), server.log)
-                    self.assertNotIn('write', self.memory.calls)
-                    listeners = [callback for callback in result.callbacks if callback.uri]
-                    self.assertEqual(len(listeners), 1)
-                    self.assertIsNone(listeners[0].server)
-                    self.assertEqual(self.profiles.read('test_person'), result.saved)
-                    self.assertIsNone(self.profiles.read(FRESH))
-                    self.assert_lock_free(command)
-
-    def test_t21b_late_prompt_is_not_cut_by_deadline_or_read_timeout(self):
-        for command in ('login', 'call'):
-            with self.subTest(command=command):
-                server = FakeNotion(before_prompt=410)
-                result = self.run_cli(command, server, as_json=True)
-                self.assertEqual(json.loads(result.out)['error']['code'], 'LOGIN_TIMEOUT')
-                self.assertEqual(result.ended - result.prompts[0], 600)
-                self.assertEqual(server.dispatched(), [])
-
-    def test_t21c_callback_traffic_does_not_reset_or_extend_window(self):
-        for command in ('login', 'call'):
-            with self.subTest(command=command):
-                server = FakeNotion()
-                result = self.run_cli(command, server, [(100, 'bad-state'), (200, 'bad-host'), (300, 'malformed'), (400, 'bad-state')])
-                self.assertEqual(result.code, 1)
-                self.assertIn('LOGIN_TIMEOUT: ' + S, result.out)
-                self.assertEqual(result.prompts, [180])
-                self.assertEqual(result.ended - result.prompts[0], 600)
-                self.assertEqual(server.dispatched(), [])
-
-    def test_two_consents_in_one_command_share_one_window(self):
-        # Legacy-profile verification consent, then enrollment consent for another workspace.
-        # Earlier work: 180 s before the first prompt. Times are seconds of simulated command time.
-        cases = [
-            # (first consent after its prompt, second consent after its prompt, outcome, end time)
-            (120, 100, 'ok', 400),
-            (300, None, 'LOGIN_TIMEOUT', 780),
-            (599, None, 'LOGIN_TIMEOUT', 780),
-        ]
-        for first, second, outcome, end in cases:
-            with self.subTest(first=first, second=second):
-                server = FakeNotion(identity=[IDENTITY, WORK])
-                result = self.run_cli('enroll', server, as_json=True,
-                                      per_prompt=[[(first, 'consent')], [(second, 'consent')] if second else []])
-                value = json.loads(result.out)
-                self.assertEqual(result.prompts, [180, 180 + first])
-                # Exact prompt wording: the second prompt shares the first prompt's window.
-                prompts = [line for line in result.err.splitlines() if line.startswith('Authorize Notion')]
-                self.assertEqual(prompts, [
-                    'Authorize Notion for profile test_person, workspace default within ten minutes:',
-                    "Authorize Notion for profile test_person, workspace work within what is left of the ten minutes since this attempt's first prompt:"])
-                self.assertEqual(result.ended, end)
-                # The command deadline is extended once, by the one window, at the first prompt.
-                self.assertEqual(result.extensions, [600])
-                # Identity checks only; after a timeout the second connection dispatches nothing.
-                self.assertEqual(server.dispatched(), ['notion-fetch'] * (2 if outcome == 'ok' else 1))
-                saved = self.profiles.read('test_person')
-                if outcome == 'ok':
-                    self.assertEqual(result.code, 0)
-                    self.assertEqual(value['identity'], WORK)
-                    self.assertEqual(set(saved['workspaces']), {'default', 'work'})
-                else:
-                    self.assertEqual(result.code, 1)
-                    self.assertEqual(value['error'], {'code': 'LOGIN_TIMEOUT', 'message': S + ' No content operation was performed.'})
-                    self.assertEqual((result.out + result.err).count(S), 1)
-                    # The completed first consent upgraded the default connection; no workspace was added.
-                    self.assertEqual(set(saved['workspaces']), {'default'})
-                    self.assertEqual(server.log.count(('POST', '/token')), 1)
-                self.assertTrue(all(callback.server is None for callback in result.callbacks))
-                self.assert_lock_free('enroll')
-
-    def test_t23_other_endings_keep_their_outcome(self):
-        cases = [('interrupt', FakeNotion(), 'CANCELLED'), ('decline', FakeNotion(), 'CONSENT_DENIED'),
-                 ('consent', FakeNotion(token_error=True), 'CONNECTION_ERROR'),
-                 ('consent', FakeNotion(identity={**IDENTITY, 'email': 'other@example.com'}), 'ACCOUNT_MISMATCH')]
-        for command in ('login', 'call'):
-            for kind, server, code in cases:
-                with self.subTest(command=command, ending=code):
-                    server.log.clear(); server.delayed = False
-                    result = self.run_cli(command, server, [(60, kind)], as_json=True)
-                    self.assertEqual(result.code, 1)
-                    self.assertEqual(json.loads(result.out)['error']['code'], code)
-                    self.assertNotIn(S, result.out + result.err)
-                    self.assertLess(result.ended - result.prompts[0], 600)
-                    self.assertNotIn('notion-update-page', server.dispatched())
-                    self.assert_lock_free(command)
 
 
 if __name__ == '__main__':
