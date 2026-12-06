@@ -19,6 +19,14 @@ from packages.domain_api.mcp_server import Sink, ToolServer
 from packages.domain_api.tests.test_dispatch import PROBE, READY_MESSAGE, DispatchCase
 
 WRITES = sorted(name for name, operation in PROBE["operations"].items() if operation["effect"] == "write")
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
 EMIT = {"operation": "read", "stdout_text": '{"hours":[1,2]}', "stderr_text": "", "exit_code": 0}
 
 
@@ -135,10 +143,11 @@ class ToolServerTest(ServerCase):
         with self.assertRaises(ProcessLookupError):
             os.kill(self.launches()[0]["pid"], 0)
 
-    def test_a_stopping_server_stays_until_a_command_that_ignores_the_interrupt_is_terminated(self):
+    def stop_a_server_running(self, flag: str) -> float:
+        """Stop a server, the way it stops itself, while it runs ``slow FLAG``; how long the stop took."""
         probe = json.loads(json.dumps(PROBE))
         probe["operations"]["stubborn"] = {"description": "Wait.", "effect": "read", "fields": ["seconds"],
-                                           "command": ["slow", "--ignore-interrupt", "$fields"]}
+                                           "command": ["slow", flag, "$fields"]}
         (self.scratch / "definitions" / "probe.json").write_text(json.dumps(probe), encoding="utf-8")
         tools = ToolServer(definitions=definition.load_all(self.scratch / "definitions"), root=self.root,
                            sink=self.tools._sink)
@@ -151,9 +160,21 @@ class ToolServerTest(ServerCase):
                 await anyio.to_thread.run_sync(tools.cancel_all, 10)  # what the server does when it is stopped
                 group.cancel_scope.cancel()
             return time.monotonic() - started
+        with patch.dict(execute.start.__kwdefaults__, {"terminate_after": 0.5, "kill_after": 1.2}):
+            return self.with_client(work, tools)
+
+    def test_a_stopping_server_stays_until_a_command_that_ignores_the_interrupt_is_terminated(self):
         # The interrupt is ignored, so only the later terminate step ends the command: the server must still be there.
-        with patch.dict(execute.start.__kwdefaults__, {"terminate_after": 0.5, "kill_after": 5}):
-            took = self.with_client(work, tools)
-        self.assertTrue(0.4 <= took < 5, took)
+        took = self.stop_a_server_running("--ignore-interrupt")
+        self.assertTrue(0.4 <= took < 1.2, took)  # and it leaves once the group is gone, before the kill step
         with self.assertRaises(ProcessLookupError):
             os.kill(self.launches()[0]["pid"], 0)
+
+    def test_a_stopping_server_stays_for_a_group_member_that_outlives_the_command(self):
+        # The command itself exits at the interrupt; a process it left in its group ignores interrupt and
+        # terminate. The call is over at once, but the server stays until the kill step has run.
+        took = self.stop_a_server_running("--stubborn-child")
+        self.assertTrue(1.1 <= took < 5, took)
+        self.assertTrue((self.out / "interrupted").exists(), "the command itself ended at the interrupt")
+        stubborn = json.loads((self.out / "stubborn.json").read_text())["pid"]
+        self.assertTrue(self.wait_until(lambda: not _alive(stubborn)), "the member left behind was killed")

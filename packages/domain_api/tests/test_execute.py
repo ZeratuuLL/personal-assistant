@@ -2,6 +2,7 @@
 import json
 import os
 import signal
+import time
 
 from packages.domain_api import events, execute
 
@@ -66,14 +67,20 @@ class ExecuteTest(DispatchCase):
         def sink(event):
             self.seen.append(event)
             if event["kind"] == "readiness":
-                stubborn.update(json.loads((self.out / "stubborn.json").read_text()))
+                stubborn.update(json.loads((self.out / "stubborn.json").read_text()), cancelled_at=time.monotonic())
                 call.cancel()
+            elif event["kind"] == "result":  # the result goes out at once, before the later signals
+                stubborn.update(alive_at_result=alive(stubborn["pid"]), result_after=time.monotonic() - stubborn["cancelled_at"])
 
         stubborn = {}
         call = self.start([*SLOW, "30", "--stubborn-child"], sink=sink, readiness=READINESS, effect="write",
                           terminate_after=0.3, kill_after=0.8)
         self.addCleanup(lambda: stubborn and alive(stubborn["pid"]) and os.killpg(stubborn["pgid"], signal.SIGKILL))
         result = call.wait()
+        returned_after = time.monotonic() - stubborn["cancelled_at"]
+        self.assertTrue(stubborn["alive_at_result"])
+        self.assertLess(stubborn["result_after"], 0.7)
+        self.assertGreaterEqual(returned_after, 0.8)  # ``wait`` returns once the kill step has been sent
         self.assertEqual((result["status"], result["exit_code"], result["uncertain"]), ("cancelled", 130, True))
         self.assertTrue((self.out / "interrupted").exists())
         self.assertEqual([event.get("stage") or event.get("status") for event in self.seen][-2:], ["stopping", "cancelled"])

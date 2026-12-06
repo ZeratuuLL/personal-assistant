@@ -44,13 +44,13 @@ class EventTests(unittest.TestCase):
         self.assertEqual(stream.events[3][1], {"turn": 1, "call_id": "stub-call", "status": "completed"})
 
     def test_a_cancellation_accepted_while_the_turn_waits_for_late_events_is_never_a_completion(self):
-        stream = self.server.stream(self.conversation, "say:a event:started linger:4 final")
+        stream = self.server.stream(self.conversation, "event:started linger:4 final")
         self.runtime_ended()
         time.sleep(0.5)  # the turn is now waiting for its tool server's connection to close
         cancelled = self.server.post(f"/v1/conversations/{self.conversation}/cancel")
         self.assertEqual((cancelled.status_code, cancelled.json()), (200, {"cancelled": True}))
-        self.assertEqual(stream.finish().names(), ["turn_started", "text", "tool_progress", "tool_result", "turn_cancelled"])
-        self.assertEqual(stream.events[3][1]["status"], "cancelled")
+        self.assertEqual(stream.finish().names(), ["turn_started", "tool_progress", "tool_result", "turn_cancelled"])
+        self.assertEqual(stream.events[2][1]["status"], "cancelled")
         end = self.ws.records(self.conversation)[-1]
         self.assertEqual((end["status"], "reply" in end), ("cancelled", False))
         late = self.server.post(f"/v1/conversations/{self.conversation}/cancel")  # decided once
@@ -58,9 +58,9 @@ class EventTests(unittest.TestCase):
 
     def test_a_call_whose_result_never_arrives_is_ended_as_lost_when_the_wait_runs_out(self):
         started = time.monotonic()
-        stream = self.server.stream(self.conversation, "say:b event:started linger:9 final").finish()
-        self.assertEqual(stream.names(), ["turn_started", "text", "tool_progress", "tool_result", "turn_completed"])
-        self.assertEqual(stream.events[3][1], {"turn": 1, "call_id": "stub-call", "status": "lost"})
+        stream = self.server.stream(self.conversation, "event:started linger:9 final").finish()
+        self.assertEqual(stream.names(), ["turn_started", "tool_progress", "tool_result", "turn_completed"])
+        self.assertEqual(stream.events[2][1], {"turn": 1, "call_id": "stub-call", "status": "lost"})
         self.assertTrue(4.5 <= time.monotonic() - started < 9, "the wait is bounded at five seconds")
 
     def test_a_stream_that_closes_before_the_turn_settles_stops_the_turn_as_interrupted(self):
@@ -99,6 +99,22 @@ class SinkTests(unittest.TestCase):
         sink.drain(token, lambda: False)
         self.assertEqual([event["kind"] for event in seen], ["progress", "result"])
         self.assertTrue(0.3 <= time.monotonic() - started < 5, "it waited for the reader, within the bound")
+
+    def test_a_drain_waits_for_a_connection_that_has_not_been_accepted_yet(self):
+        class LateAccept(runner.EventSink):
+            def _accept(self):
+                time.sleep(0.6)  # what connects meanwhile waits in the listener's backlog
+                super()._accept()
+        sink, seen = LateAccept(), []
+        token = sink.open(types.SimpleNamespace(tool_event=seen.append))
+        host, port = sink.address.split(":")
+        with socket.create_connection((host, int(port))) as writer:  # a whole stream, before anything is accepted
+            writer.sendall(('{"sink": 1, "token": "%s"}\n{"kind": "progress"}\n{"kind": "result"}\n' % token).encode())
+        self.assertEqual(sink._open, {})
+        started = time.monotonic()
+        sink.drain(token, lambda: False)
+        self.assertEqual([event["kind"] for event in seen], ["progress", "result"])
+        self.assertTrue(0.5 <= time.monotonic() - started < 5, "it waited for the accept, within the bound")
 
 
 if __name__ == "__main__":

@@ -115,14 +115,14 @@ class Call:
         """Stop the command: interrupt its process group now, terminate and kill it later if needed."""
         if self._process is None or self._cancelled or self._process.poll() is not None:
             return
-        self._cancelled = True
-        self._items.put(("stopping", None))
-        self._signal(signal.SIGINT)
         for delay, number in zip(self._escalation, (signal.SIGTERM, signal.SIGKILL)):
             timer = threading.Timer(delay, self._signal, (number,))
             timer.daemon = True
             timer.start()
             self._timers.append(timer)
+        self._cancelled = True  # only now: ``wait`` never sees a cancelled call without its timers
+        self._items.put(("stopping", None))
+        self._signal(signal.SIGINT)
 
     def wait(self) -> dict:
         """Wait for the command to end, pushing events to the sink; return its result."""
@@ -166,6 +166,8 @@ class Call:
         if self._cancelled:
             result["uncertain"] = self._effect == "write"
         emit("result", status=status, exit_code=code)
+        for timer in self._timers:  # a group that outlived the command gets its later signals before this returns
+            timer.join()
         return result
 
 

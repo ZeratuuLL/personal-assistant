@@ -42,6 +42,7 @@ import shutil
 import socket
 import sys
 import threading
+import time
 import traceback
 from pathlib import Path
 
@@ -119,6 +120,7 @@ class EventSink:
         self._turns: dict[str, _Turn] = {}
         # Every accepted connection not yet read to its end -> its token, or None until its first line is read.
         self._open: dict[socket.socket, str | None] = {}
+        self._marks: set = set()                    # the drain markers that have been read
         self._changed = threading.Condition()
         threading.Thread(target=self._accept, daemon=True).start()
 
@@ -130,12 +132,18 @@ class EventSink:
     def drain(self, token: str, stopped) -> None:
         """Wait until the turn's connections are read to their end, it is stopped, or time runs out.
 
-        A connection that was accepted but has not yet said which turn it belongs to counts too:
-        it may be this turn's, with events its reader has not reached.
+        A marker is connected first: once it is read, every earlier connection has been accepted and counted.
         """
+        deadline, mark = time.monotonic() + DRAIN_SECONDS, secrets.token_hex(8)
+        try:
+            with socket.create_connection(self._server.getsockname(), DRAIN_SECONDS) as marker:
+                marker.sendall((json.dumps({"mark": mark}) + "\n").encode("utf-8"))
+        except OSError:
+            self._marks.add(mark)  # no marker could be sent: wait for what is already counted
         with self._changed:
-            self._changed.wait_for(lambda: stopped() or not any(owner in (None, token) for owner in self._open.values()),
-                                   DRAIN_SECONDS)
+            self._changed.wait_for(lambda: stopped() or (mark in self._marks and not any(
+                owner in (None, token) for owner in self._open.values())), max(0.0, deadline - time.monotonic()))
+            self._marks.discard(mark)
         self._turns.pop(token, None)
 
     def wake(self) -> None:
@@ -152,9 +160,10 @@ class EventSink:
     def _read(self, connection: socket.socket) -> None:
         try:
             with connection, connection.makefile("r", encoding="utf-8") as reader:
-                token = json.loads(reader.readline() or "{}").get("token")
-                turn = self._turns.get(token)
+                hello = json.loads(reader.readline() or "{}")
+                token, turn = hello.get("token"), self._turns.get(hello.get("token"))
                 if turn is None:
+                    self._marks.add(hello.get("mark"))  # a drain's marker, or nothing this server knows
                     return
                 with self._changed:
                     self._open[connection] = token
