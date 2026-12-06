@@ -58,6 +58,20 @@ or credential access. Declared open task-data maps, such as Notion properties,
 are structurally validated first and checked against the selected resource's
 current schema before mutation. Provider discovery cannot add callable tools.
 
+`failure_paths` declares failure-code fields in a utility's structured result;
+arrays are traversed in order. Hotel uses `sections.failure.code`. At those
+positions, classified codes keep their names and curated messages; unlisted codes
+and catch-alls become `unknown_error`. The operator `step` is removed, while
+choices and structured hotel, room and rate-name subjects remain.
+
+An exit-zero result can contain both successful and failed provider sections. A
+failed call uses the first classified section code after top-level precedence
+and keeps all sections in `partial`. Unclassified section codes, messages and
+steps are recorded privately even when the overall call succeeds. Shaping applies
+only to declared failure positions in the utility's maintained output format;
+it does not search or filter task content. See [result shaping](errors.py) for
+the full contract.
+
 The dispatcher builds fixed argument vectors from a validated definition and
 checks them against the private utility catalog. The executor awaits the child
 process without a shell. Model data cannot select a program, evaluate code or
