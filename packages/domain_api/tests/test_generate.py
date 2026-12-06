@@ -197,16 +197,40 @@ class WordingTest(unittest.TestCase):
                 fields = {field for operation in loaded.operations.values() for field in operation.fields}
                 for field in fields:
                     self.assertEqual(1, section.count(f"\n| `{field}` |"), field)
-                # Rules in words; at most one example per operation.
+                # Rules in words; a few examples, one per fence.
                 for operation in loaded.operations.values():
                     for rule in operation.rules:
                         self.assertIn(generate.rule_text(rule), section)
-                examples = section.split("```json\n", 1)[1].split("```", 1)[0].splitlines() if "```json" in section else []
-                self.assertLessEqual(len(examples), len(loaded.operations))
+                fences = section.count("```json\n")
+                self.assertLessEqual(fences, min(generate.REFERENCE_EXAMPLES, len(loaded.operations)))
+                if any(op.examples for op in loaded.operations.values()):
+                    self.assertGreaterEqual(fences, 1)
         self.assertNotIn("\n### ", markdown)
         self.assertIn("Bindings: `slack` (read); `slack_write` (write).", markdown)
         self.assertIn("| `modes` | array | route | `[\"drive\"]` |", markdown)
         self.assertIn("| `profile` | string | all except list_profiles (required) |", markdown)
+
+    def test_every_json_fence_in_the_reference_parses(self):
+        definitions = definition.load_all()
+        markdown = generate.reference_markdown(definitions)
+        blocks, current = [], None
+        for line in markdown.splitlines():
+            if current is None and line.strip() == "```json":
+                current = []
+            elif current is not None and line.strip() == "```":
+                blocks.append("\n".join(current))
+                current = None
+            elif current is not None:
+                current.append(line)
+        self.assertIsNone(current, "a json fence is not closed")
+        self.assertTrue(blocks)
+        for block in blocks:
+            with self.subTest(block=block[:80]):
+                example = json.loads(block)
+                self.assertIsInstance(example, dict)
+                tool = next(name for name, loaded in definitions.items()
+                            if example in [ex for op in loaded.operations.values() for ex in op.examples])
+                self.assertEqual("Request", type(validate(tool, example, definitions)).__name__)
 
     def test_reference_lists_each_error_detail_under_its_code(self):
         definitions = definition.load_all()
