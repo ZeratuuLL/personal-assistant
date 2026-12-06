@@ -5,7 +5,7 @@ import re
 import unittest
 from pathlib import Path
 
-from packages.domain_api import definition, results
+from packages.domain_api import definition, errors, results
 from packages.domain_api.validate import Request, check_examples, validate
 
 PACKAGE_DIR = Path(__file__).resolve().parents[1]
@@ -74,6 +74,21 @@ class HotelDefinition(unittest.TestCase):
                         {"view": "rates", "accounts": twice, "query": QUERY, "rooms": ROOMS}):
             self.assertEqual(self.check(request), results.invalid_parameter("accounts"), request["view"])
         self.assertEqual(self.check({"view": "points", "accounts": THREE + THREE[:1]}), results.invalid_parameter("accounts"))
+
+    def test_a_timed_out_stay_keeps_its_known_category_and_the_partial_data(self):
+        # The observed shape: every chain's only stay timed out, so the utility exits 1 with no part read.
+        stay = {"destination": "Downtown Miami, FL, USA", "checkIn": "2027-03-16", "checkOut": "2027-03-19"}
+        section = {"source": "ihg", "profile": "personal", "parts": [], "notRun": [], "timedOut": [stay],
+                   "failure": {"code": "HOTEL_PAGE_TIMEOUT", "message": "utility wording", "step": "page-search-usable-timeout"}}
+        output = {"command": "search", "sections": [section], "retry": ["npm run hotel -- search"], "next": []}
+        code = errors.detect_code(self.hotel, output, "")
+        self.assertEqual(code, "HOTEL_PAGE_TIMEOUT")
+        result = errors.error_summary(code, self.hotel, partial=errors.partial_of(output, code, self.hotel))
+        self.assertEqual((result["error"], result["message"]), ("HOTEL_PAGE_TIMEOUT", self.hotel.errors["HOTEL_PAGE_TIMEOUT"]))
+        self.assertEqual(result["partial"]["sections"][0]["timedOut"], [stay])
+        # Without the section's failure, as before the fix, the same result has no category.
+        del section["failure"]
+        self.assertIsNone(errors.detect_code(self.hotel, output, ""))
 
     def test_errors_and_readiness_agree_with_the_utility(self):
         source = (HARNESS / "errors.ts").read_text(encoding="utf-8")
