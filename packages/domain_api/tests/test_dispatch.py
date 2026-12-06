@@ -249,6 +249,39 @@ class ErrorSummaryTest(DispatchCase):
                                   "message": "Another request is using this profile; try again shortly."})
         self.assertEqual(len(self.launches()), 1)
 
+    def test_flight_style_failures(self):
+        def flight(summary, code, last="Logs saved at /Users/someone/Library/Application Support/x/flight-log.json"):
+            return f"{summary}\nError code: {code}\n{last}\n"
+
+        log_line = "Logs saved at /Users/someone/Library/Application Support/x/flight-log.json"
+        # the summary names other things that look like codes; the Error code line decides
+        result = self.failed(stderr=flight("alaska search failed. CONFLICT with INVALID_INPUT: see the log.",
+                                           "PROFILE_BUSY"), code=75)
+        self.assertEqual(result, {"status": "error", "error": "PROFILE_BUSY",
+                                  "message": "Another request is using this profile; try again shortly."})
+        self.assert_private(result)
+
+        result = self.failed(stderr=flight("The flight tool could not complete the search.", "UNEXPECTED_RESPONSE"))
+        self.assertEqual(result, UNKNOWN)
+        self.assert_private(result)
+
+        result = self.failed(stderr=flight("United needs sign-in.", "LOGIN_TIMEOUT"), code=57)
+        self.assertEqual(result, {"status": "error", "error": "LOGIN_TIMEOUT", "message": SENTENCE})
+
+        result = self.failed(stderr=flight("Delta is unavailable.", "SITE_CHANGED",
+                                           last="Diagnostic log could not be saved."))
+        self.assertEqual(result, {"status": "error", "error": "SITE_CHANGED", "message": "The tool reported this error."})
+
+        # results printed before the failure are kept; the three failure lines never are
+        result = self.failed(stdout="Outbound options\n1. AS 301 $120\n" + flight("Return leg failed.", "INVALID_INPUT"),
+                             stderr=flight("Return leg failed.", "INVALID_INPUT"), code=2)
+        self.assertEqual(result, {"status": "error", "error": "INVALID_INPUT",
+                                  "message": "The request could not be used as given.",
+                                  "partial": "Outbound options\n1. AS 301 $120\nReturn leg failed."})
+        self.assert_private(result)
+        self.assertIn(log_line, trace.lookup("host-call-1")["trace"]["stderr"])  # the maintainer still has it
+        self.assertEqual(len(self.launches()), 5)
+
     def test_partial_results_are_kept(self):
         document = {"status": "no_route", "message": "nothing by transit", "routes": [{"mode": "drive", "minutes": 28}],
                     "retry": ["npm run hotel -- search"]}
