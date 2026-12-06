@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fixture launcher for the run_cli execution tests. It never touches a real service.
+"""Fixture launcher for the task-tool execution tests. It never touches a real service.
 
 Every start appends one JSON line to $PA_FIXTURE_OUT/launches.jsonl with the arguments,
 the whole standard input, the working directory, the process id and the session id.

@@ -10,7 +10,6 @@ Routes (JSON bodies; errors are ``{"error": {"code", "message"}}``):
 - ``GET /v1/conversations`` -> ``{"conversations": [metadata plus preview]}``
 - ``GET /v1/conversations/{id}`` -> metadata plus ``next_actor``, ``messages`` and ``turns``
 - ``POST /v1/conversations/{id}/turns`` ``{text}`` -> ``text/event-stream``
-- ``GET /v1/conversations/{id}/turns/{turn}/events[?after=N]`` -> ``text/event-stream``
 - ``POST /v1/conversations/{id}/settings`` ``{model, effort}`` -> 200 metadata
 - ``POST /v1/conversations/{id}/dismiss`` ``{turn}`` -> 200 ``{turn, dismissed}``
 - ``POST /v1/conversations/{id}/cancel`` -> 200 once the final record is written
@@ -61,21 +60,12 @@ A turn stream carries ``turn_started``, ``text`` events, then one of
 ``turn_completed``, ``turn_failed`` or ``turn_cancelled``. ``text`` events are the
 reply as it arrives and are saved only if the turn completes; the final event
 carries the saved ``next_actor`` and, for a failed turn, ``error_code`` and
-``reason``. While a task tool runs, the stream also carries ``tool_progress``,
-``tool_readiness`` and ``tool_result`` (their fields are in ``runner``); a
-readiness event holds the sentence to show a person who must act now. Closing the
-stream does not cancel the turn.
-
-Every event of a turn has a number, sent as the event's ``id``: 1, 2, 3 and so on.
-``GET /v1/conversations/{id}/turns/{turn}/events?after=N`` is the same stream for a
-listener that joins late or lost its connection: it sends the events after number
-``N`` (all of them without ``after``) and then each new one, and ends after the
-final event. It only reads, so joining again never starts or repeats anything, and
-nothing has to be asked for on a timer. A read of the conversation names the turn
-in progress as ``running_turn`` (null when none runs). For a turn that ended before
-this server's memory of it (an earlier turn, or one an earlier server left), the
-stream is its final event alone, built from the saved record; a turn that was
-interrupted ends with ``turn_interrupted``. An unknown turn is 404.
+``reason``. While a task tool runs it also carries ``tool_progress``,
+``tool_readiness`` and ``tool_result`` (see ``runner``). This stream is the turn's
+only delivery: there is no way to join it again. If it closes before the turn has
+settled, the turn is stopped through the cancellation path and saved as
+``interrupted``; nothing is resubmitted. A comment line is written every
+``KEEPALIVE_SECONDS`` so that a closed stream is noticed while a tool is silent.
 
 The listener binds 127.0.0.1 only. A request is served only when its ``Host`` names
 a loopback name or the one name given with ``serve --allow-host`` (any port), which
@@ -86,6 +76,7 @@ refused, no response carries a cross-origin grant, and a POST is accepted only a
 from it. Every response forbids caching, framing and content loaded from elsewhere.
 """
 import json
+import queue
 import re
 import shutil
 import signal
@@ -93,14 +84,14 @@ import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import urlsplit
 
 from filelock import FileLock, Timeout
 
 from ..app import WEB_DIR
 from . import runtimes, store as storage
 from .model_catalog import Catalogs
-from .runner import Busy, Turns, final_event, recover
+from .runner import Busy, Turns, recover
 
 HOST = "127.0.0.1"
 DEFAULT_PORT = 8377
@@ -109,6 +100,8 @@ MAX_BODY_BYTES = 1 << 20
 # The repository checkout this server runs from; runtimes work here so they find its skills.
 SKILL_CHECKOUT = Path(__file__).resolve().parents[2]
 CONFIG_FIELDS = ("runtime", "model", "effort")
+KEEPALIVE_SECONDS = 2.0
+FINAL_EVENTS = ("turn_completed", "turn_failed", "turn_cancelled")
 # Sent with every response, whatever its status or type.
 RESPONSE_HEADERS = (("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'"),
                     ("X-Content-Type-Options", "nosniff"), ("Cache-Control", "no-store"))
@@ -247,7 +240,7 @@ class Handler(BaseHTTPRequestHandler):
                 {**_public(meta), "preview": store.preview(meta["id"])} for meta in store.all()]})
         if (method, parts) == ("POST", ["v1", "conversations"]):
             return self._create(self._body())
-        if parts[:2] == ["v1", "conversations"] and len(parts) in (3, 4, 6):
+        if parts[:2] == ["v1", "conversations"] and len(parts) in (3, 4):
             try:
                 meta = store.meta(parts[2])
             except KeyError:
@@ -255,11 +248,8 @@ class Handler(BaseHTTPRequestHandler):
             if method == "GET" and len(parts) == 3:
                 records = store.records(meta["id"])
                 return self._json(200, {**_public(meta), "next_actor": storage.next_actor(records),
-                                        "running_turn": turns.running(meta["id"]),
                                         "messages": storage.messages(records),
                                         "turns": storage.turns(records, meta.get("dismissed", ()))})
-            if method == "GET" and len(parts) == 6 and parts[3] == "turns" and parts[5] == "events":
-                return self._follow(meta["id"], parts[4])
             if method == "POST" and parts[3:] == ["turns"]:
                 return self._turn(meta["id"], self._body())
             if method == "POST" and parts[3:] == ["settings"]:
@@ -326,36 +316,28 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(body.get("text"), str) or not body["text"]:
             raise _Reply(400, "invalid_request", "A turn needs non-empty text.")
         try:
-            turn = self.server.turns.start(conversation_id, body["text"])
+            events = self.server.turns.start(conversation_id, body["text"])
         except Busy:
             raise _Reply(409, "turn_in_progress", "This conversation already has a turn in progress.") from None
-        self._stream(turn.follow())
-
-    def _follow(self, conversation_id: str, number: str) -> None:
-        """The events of one turn for a listener that joins late or again; it only reads."""
-        after = parse_qs(urlsplit(self.path).query).get("after", ["0"])[-1]
-        if not number.isdecimal() or not after.isdecimal():
-            raise _Reply(400, "invalid_request", "A turn number and a whole number of events to skip are required.")
-        turn = self.server.turns.find(conversation_id, int(number))
-        if turn is not None:
-            return self._stream(turn.follow(int(after)))
-        end = next((record for record in self.server.store.records(conversation_id)
-                    if record["turn"] == int(number) and record["type"] == "end"), None)
-        if end is None:  # a turn in progress is always one this server can follow
-            raise _Reply(404, "not_found", "No such turn.")
-        self._stream([(None, f"turn_{end['status']}", final_event(end))])
-
-    def _stream(self, events) -> None:
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
-        for number, name, data in events:
-            numbered = f"id: {number}\n" if number is not None else ""
+        while True:
             try:
-                self.wfile.write(f"{numbered}event: {name}\ndata: {json.dumps(data)}\n\n".encode("utf-8"))
+                event = events.get(timeout=KEEPALIVE_SECONDS)
+            except queue.Empty:
+                event = ()
+            if event is None:
+                return
+            block = f"event: {event[0]}\ndata: {json.dumps(event[1])}\n\n" if event else ": keepalive\n\n"
+            try:
+                self.wfile.write(block.encode("utf-8"))
                 self.wfile.flush()
             except OSError:
-                return  # the listener left; the turn continues and is saved
+                # The listener left. A turn that has not settled is stopped and saved as interrupted.
+                if not (event and event[0] in FINAL_EVENTS):
+                    self.server.turns.interrupt(conversation_id)
+                return
 
 
 class Server(ThreadingHTTPServer):

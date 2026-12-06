@@ -1,43 +1,35 @@
-"""Generate the host tool schemas, binding names and parameter reference from the definitions.
+"""Build the host tool schemas, the skill index and the parameter reference from committed sources.
 
-Audience: the owner of the generated JSON (regenerates it when a definition changes), main
-(produces and commits the Markdown reference), and the tool server, which lists exactly the
-bindings in ``generated/tools.json``.
+Audience: the tool server and the app's launch configuration, which call the builders; main,
+which commits the Markdown reference; and maintainers of the definitions.
 
-Run from the repository root::
+**Builders** (pure; they read only the committed definitions and ``skills/<name>/SKILL.md``,
+and need no generated file on disk):
 
-    uv run --frozen python -m packages.domain_api.generate --only json       # write generated/tools.json
-    uv run --frozen python -m packages.domain_api.generate --only markdown   # write generated/parameters.md
-    uv run --frozen python -m packages.domain_api.generate --only skills     # write generated/skills.json
-    uv run --frozen python -m packages.domain_api.generate --check           # exit 1 when any is stale
+- ``tools_document(definitions=None)``: ``{"tools": [...]}``, one entry per binding with its
+  ``name``, ``tool``, ``effect``, ``operations``, ``description`` and ``input_schema``.
+- ``skills_document()``: ``{"skills": [...]}``, the maintained text of the skills in ``SKILLS``,
+  each ``{"id", "skill", "kind", "description", "text"}`` with ``id`` the skill's directory name.
+- ``skill_text(identifier)``: one skill's text; an identifier outside ``SKILLS`` raises
+  ``UnknownSkill`` and nothing is read.
 
-``--check`` (optionally with ``--only``) writes nothing; it exits 0 when the files equal what
-the definitions produce, 1 when one is stale or missing, 2 when a definition cannot be loaded.
+**Bindings.** A tool's read binding is named after it (``weather``) and offers only its read
+operations; its write binding is ``<tool>_write`` and offers only its write operations, so a
+host can allow reads without writes. The dispatcher validates against the full definition.
 
-**Bindings.** Each tool gives one binding per effect class it has: the read binding is named
-after the tool (``weather``) and offers only its read operations; the write binding is named
-``<tool>_write`` and offers only its write operations. A host can therefore allow reads
-without writes. A binding's request is the tool's own request: the dispatcher validates it
-against the full definition, and a binding only ever forwards its own operations.
+**Host schemas.** ``input_schema`` is one flat object: the selector, as an enumeration of the
+binding's operations, plus every field they accept with its constraints, default and
+description; unknown properties are refused. Host schemas take no top-level
+``oneOf``/``anyOf``/``allOf``, so the tool description (under ``DESCRIPTION_LIMIT``) lists each
+operation with what it needs, and each field's description says which operations use it and
+carries every rule about it. The validator stays the authority for every rule.
 
-**Host schemas.** A binding's ``input_schema`` is one flat object: the selector, as an
-enumeration of the binding's operations, plus every field those operations accept, with its
-type, constraints, pattern, format, default and description; unknown properties are refused.
-Host tool schemas accept no ``oneOf``/``anyOf``/``allOf`` at the top level, so the rest is
-text. The tool description stays under ``DESCRIPTION_LIMIT`` characters: the tool, its access
-class, the fields (nearly) every operation needs, and one line per operation with the fields
-it needs. Each field's description says which operations use or require it and carries every
-composition rule about it. The validator stays the authority for every rule.
+**Reference.** ``generated/parameters.md`` is the one committed output. Per tool: a parameters
+table, an operations table (effect, required and other accepted parameters) and the rules in
+words. Regenerate and check it from the repository root::
 
-**Skill text.** ``generated/skills.json`` (``--only skills``) holds the maintained text of the
-ten skills in ``SKILLS`` and of the reference files allowlisted in ``SKILL_REFERENCES``, as
-text: ``{"id", "skill", "kind", "description", "text"}`` per entry, with ``id`` the skill's
-directory name or ``<skill>/<reference file name without .md>``. No path is stored, so the
-``skill_text`` binding can serve an entry by declared identifier with no file read.
-
-**Reference.** The Markdown reference lists, per tool and operation, its binding, effect,
-parameters (type, required or optional, default, constraints) and rules in words, and the
-definition's examples. The output is deterministic: the same definitions give the same bytes.
+    uv run --frozen python -m packages.domain_api.generate           # write generated/parameters.md
+    uv run --frozen python -m packages.domain_api.generate --check   # exit 1 when it is stale
 """
 import argparse
 import json
@@ -47,17 +39,11 @@ from pathlib import Path
 from . import definition as definition_module
 
 PACKAGE_DIR = Path(__file__).resolve().parent
-GENERATED_DIR = PACKAGE_DIR / "generated"
-TOOLS_FILE = GENERATED_DIR / "tools.json"
-REFERENCE_FILE = GENERATED_DIR / "parameters.md"
-SKILLS_FILE = GENERATED_DIR / "skills.json"
+REFERENCE_FILE = PACKAGE_DIR / "generated" / "parameters.md"
 SKILLS_DIR = PACKAGE_DIR.parents[1] / "skills"
 # The skills whose maintained text ``skill_text`` may return, by directory under ``skills/``.
 SKILLS = ("calendar-events", "flight-search", "gmail-reading", "hotel-search", "meeting-scheduling",
           "notion", "place-info", "route-planning", "slack", "weather")
-# Allowlisted reference files under ``skills/<skill>/references/``: file name -> description.
-# Only files listed here are included; nothing else is read.
-SKILL_REFERENCES: dict[str, dict[str, str]] = {}
 WRITE_SUFFIX = "_write"
 # Longest binding description allowed; hosts may cut tool descriptions near 2048 characters.
 DESCRIPTION_LIMIT = 1900
@@ -268,155 +254,19 @@ def binding_entry(definition, name: str, effect: str, operations: list) -> dict:
                              "required": [definition.selector], "additionalProperties": False}}
 
 
-def tools_document(definitions: dict) -> dict:
-    """The generated tool list, ordered by tool then read before write."""
-    return {"generated_by": "packages/domain_api/generate.py; edit the definitions, not this file",
-            "tools": [binding_entry(definitions[tool], name, effect, operations)
+def tools_document(definitions: dict | None = None) -> dict:
+    """The host tool list, by tool then read before write, built from the definitions."""
+    definitions = definition_module.load_all() if definitions is None else definitions
+    return {"tools": [binding_entry(definitions[tool], name, effect, operations)
                       for tool in sorted(definitions)
                       for name, effect, operations in bindings(definitions[tool])]}
 
 
-def tools_json(definitions: dict) -> str:
-    return json.dumps(tools_document(definitions), indent=1, ensure_ascii=False) + "\n"
+# ---------------------------------------------------------------- skill text
 
+class UnknownSkill(KeyError):
+    """An identifier that names none of ``SKILLS``."""
 
-# ---------------------------------------------------------------- Markdown reference
-
-def _constraints(field: dict) -> str:
-    notes = []
-    if "enum" in field:
-        notes.append("one of " + ", ".join(f"`{v}`" for v in field["enum"]))
-    for key, word in (("minimum", "at least"), ("maximum", "at most")):
-        if key in field:
-            notes.append(f"{word} {field[key]}")
-    if "minLength" in field or "maxLength" in field:
-        notes.append(f"length {field.get('minLength', 0)}–{field.get('maxLength', '…')}")
-    if "pattern" in field:
-        notes.append(f"matches `{field['pattern']}`")
-    if "format" in field:
-        notes.append({"date": "a date, YYYY-MM-DD", "date-time": "an ISO 8601 date and time"}[field["format"]])
-    if field["type"] == "array":
-        if "minItems" in field or "maxItems" in field:
-            notes.append(f"{field.get('minItems', 0)}–{field.get('maxItems', '…')} items")
-        if field.get("uniqueItems"):
-            notes.append("no repeats")
-        if "items" in field:
-            inner = _constraints(field["items"])
-            notes.append(f"items: {field['items']['type']}" + (f", {inner}" if inner else ""))
-    if field["type"] == "object":
-        if field.get("open_keys"):
-            notes.append("keys of your choice" + (f", at most {field['maxProperties']}" if "maxProperties" in field else ""))
-        elif field.get("properties"):
-            required = set(field.get("required", ()))
-            notes.append("properties: " + ", ".join(
-                f"`{name}` ({child['type']}{', required' if name in required else ''})"
-                for name, child in field["properties"].items()))
-    return "; ".join(notes)
-
-
-def _cell(text: str) -> str:
-    return text.replace("|", "\\|").replace("\n", " ")
-
-
-REFERENCE_AUDIENCE = ("Audience: assistants choosing task tool parameters, and developers maintaining "
-                      "the tool definitions.")
-
-
-ERROR_DETAIL_NOTE = ("An error result may also carry the optional field `detail`, when the tool has confirmed "
-                     "a more specific case of that code. The `error` code is unchanged, and `message` is then "
-                     "the detail's meaning:")
-
-
-def _field_operations(definition, name: str) -> str:
-    """The operations a field applies to, ``op (required)`` where that operation needs it."""
-    operations = list(definition.operations.values())
-    users = [op for op in operations if name in op.fields]
-    others = [op.name for op in operations if name not in op.fields]
-    needed = [name in op.required for op in users]
-    if len(users) > 1 and len(others) <= 2 and len(others) < len(users) and len(set(needed)) == 1:
-        scope = "all" if not others else "all except " + ", ".join(others)
-        return scope + (" (required)" if needed[0] else "")
-    return ", ".join(f"{op.name} (required)" if name in op.required else op.name for op in users)
-
-
-REFERENCE_EXAMPLES = 3
-
-
-def reference_examples(definition) -> list[dict]:
-    """At most ``REFERENCE_EXAMPLES`` examples for the reference, each one valid request.
-
-    The first example of each operation is a candidate; the ones that carry the most fields
-    show the most and are kept, in operation order.
-    """
-    candidates = [op.examples[0] for op in definition.operations.values() if op.examples]
-    ranked = sorted(range(len(candidates)), key=lambda index: (-len(candidates[index]), index))
-    keep = sorted(ranked[:REFERENCE_EXAMPLES])
-    return [candidates[index] for index in keep]
-
-
-def reference_markdown(definitions: dict) -> str:
-    """The parameter reference, generated from the definitions: one section per tool.
-
-    Each section has the tool's bindings, its operations (the selector's values), one
-    parameter table for the whole tool naming the operations each field applies to, the
-    composition rules in words, the first example of each operation, and the error table.
-    A tool whose error table lists details gets a second table: each detail under its code.
-    """
-    lines = ["# Task tool parameter reference", "", REFERENCE_AUDIENCE, "",
-             "Generated by `packages/domain_api/generate.py` from `packages/domain_api/definitions/`. "
-             "Do not edit by hand: change a definition and regenerate.", "",
-             "Each tool has a read binding named after it and, when it has write operations, a "
-             "separate write binding named `<tool>_write`. Every request names its operation in the "
-             "selector field. A field the chosen operation does not use is rejected.", ""]
-    for tool in sorted(definitions):
-        definition = definitions[tool]
-        lines += [f"## {tool}", "", definition.description, "",
-                  "Bindings: " + "; ".join(f"`{name}` ({effect})" for name, effect, _ in bindings(definition)) + ".",
-                  "", f"Operations (`{definition.selector}`):", ""]
-        lines += [f"- `{op.name}` ({op.effect}): {op.description}" for op in definition.operations.values()]
-        lines.append("")
-        names = []
-        for operation in definition.operations.values():
-            names += [name for name in operation.fields if name not in names]
-        if names:
-            lines += ["| Parameter | Type | Operations | Default | Constraints | Description |",
-                      "| --- | --- | --- | --- | --- | --- |"]
-            for name in names:
-                field = definition.fields[name]
-                default = f"`{_value(field['default'])}`" if "default" in field else ""
-                lines.append("| " + " | ".join(_cell(part) for part in (
-                    f"`{name}`", field["type"], _field_operations(definition, name), default,
-                    _constraints(field), field["description"])) + " |")
-            lines.append("")
-        rules: dict[str, list[str]] = {}
-        for operation in definition.operations.values():
-            for rule in operation.rules:
-                rules.setdefault(rule_text(rule), []).append(operation.name)
-        if rules:
-            lines += ["Rules:", ""]
-            lines += [f"- {', '.join(f'`{op}`' for op in owners)}: {text}" for text, owners in rules.items()]
-            lines.append("")
-        examples = reference_examples(definition)
-        if examples:
-            lines += ["Examples:", ""]
-            for example in examples:
-                lines += ["```json", json.dumps(example, ensure_ascii=False), "```", ""]
-        if definition.errors:
-            lines += ["Errors:", "", "| Code | Meaning |", "| --- | --- |"]
-            lines += [f"| `{code}` | {_cell(text)} |" for code, text in definition.errors.items()]
-            lines.append("")
-        details = [(code, detail, text) for code, listed in definition.error_details.items()
-                   for detail, text in listed.items()]
-        if details:
-            lines += [ERROR_DETAIL_NOTE, "", "| Code | Detail | Meaning |", "| --- | --- | --- |"]
-            lines += [f"| `{code}` | `{detail}` | {_cell(text)} |" for code, detail, text in details]
-            lines.append("")
-    return "\n".join(lines).rstrip("\n") + "\n"
-
-
-# ---------------------------------------------------------------- entry point
-
-# ---------------------------------------------------------------- skill text index
 
 def _front_matter(text: str) -> dict:
     """The ``name`` and ``description`` of a SKILL.md front matter block."""
@@ -433,72 +283,101 @@ def _front_matter(text: str) -> dict:
     raise ValueError("front matter is not closed")
 
 
-def skills_document(skills_dir: Path = SKILLS_DIR) -> dict:
-    """The skill text index: each declared skill's SKILL.md and allowlisted references, as text.
+def skill_text(identifier, skills_dir: Path = SKILLS_DIR) -> str:
+    """The maintained text of one declared skill. Anything else is refused before any read."""
+    if not isinstance(identifier, str) or identifier not in SKILLS:
+        raise UnknownSkill(identifier)
+    return (skills_dir / identifier / "SKILL.md").read_text(encoding="utf-8")
 
-    Identifiers: a skill is its directory name (``weather``); a reference is
-    ``<skill>/<file name without .md>`` (``flight-search/keychain``). Only ``SKILLS`` and
-    ``SKILL_REFERENCES`` are read; nothing is globbed and no path is stored.
-    """
+
+def skills_document(skills_dir: Path = SKILLS_DIR) -> dict:
+    """The skill index: each declared skill's text with its front-matter description."""
     entries = []
     for skill in SKILLS:
-        text = (skills_dir / skill / "SKILL.md").read_text(encoding="utf-8")
+        text = skill_text(skill, skills_dir)
         meta = _front_matter(text)
         if meta.get("name") != skill or not meta.get("description"):
             raise ValueError(f"skills/{skill}/SKILL.md: front matter must name {skill} and describe it")
-        entries.append({"id": skill, "skill": skill, "kind": "skill", "description": meta["description"],
-                        "text": text})
-        for file_name, description in SKILL_REFERENCES.get(skill, {}).items():
-            text = (skills_dir / skill / "references" / file_name).read_text(encoding="utf-8")
-            entries.append({"id": f"{skill}/{file_name.removesuffix('.md')}", "skill": skill, "kind": "reference",
-                            "description": description, "text": text})
-    return {"generated_by": "packages/domain_api/generate.py from skills/; edit the skills, not this file",
-            "skills": entries}
+        entries.append({"id": skill, "skill": skill, "kind": "skill", "description": meta["description"], "text": text})
+    return {"skills": entries}
 
 
-def skills_json(skills_dir: Path = SKILLS_DIR) -> str:
-    return json.dumps(skills_document(skills_dir), indent=1, ensure_ascii=False) + "\n"
+# ---------------------------------------------------------------- Markdown reference
+
+REFERENCE_AUDIENCE = ("Audience: assistants choosing task tool parameters, and developers maintaining "
+                      "the tool definitions.")
 
 
-OUTPUTS = {"json": (TOOLS_FILE, lambda definitions, skills_dir: tools_json(definitions)),
-           "markdown": (REFERENCE_FILE, lambda definitions, skills_dir: reference_markdown(definitions)),
-           "skills": (SKILLS_FILE, lambda definitions, skills_dir: skills_json(skills_dir))}
+def _cell(text: str) -> str:
+    return text.replace("|", "\\|").replace("\n", " ")
+
+
+def _type(field: dict) -> str:
+    """A field's type or allowed values, with its default."""
+    if "enum" in field:
+        text = " \\| ".join(f"`{value}`" for value in field["enum"])
+    elif field["type"] == "array" and "items" in field:
+        inner = field["items"]
+        text = "list of " + (" \\| ".join(f"`{v}`" for v in inner["enum"]) if "enum" in inner else inner["type"])
+    else:
+        text = field["type"] + (f" ({field['format']})" if "format" in field else "")
+    return text + (f", default `{_value(field['default'])}`" if "default" in field else "")
+
+
+def _list(names) -> str:
+    return ", ".join(f"`{name}`" for name in names) or "—"
+
+
+def reference_markdown(definitions: dict) -> str:
+    """The parameter reference: per tool a parameters table, an operations table and the rules."""
+    lines = ["# Task tool parameter reference", "", REFERENCE_AUDIENCE, "",
+             "Generated by `packages/domain_api/generate.py` from `packages/domain_api/definitions/`. "
+             "Do not edit by hand: change a definition and regenerate.", "",
+             "Each tool has a read binding named after it and, when it has write operations, a separate "
+             "write binding named `<tool>_write`. A request names its operation in the selector field; "
+             "a field the chosen operation does not accept is rejected.", ""]
+    for tool in sorted(definitions):
+        definition = definitions[tool]
+        operations = list(definition.operations.values())
+        names = []
+        for operation in operations:
+            names += [name for name in operation.fields if name not in names]
+        lines += [f"## {tool}", "", definition.description, "",
+                  "| Parameter | Type or values | Description |", "| --- | --- | --- |"]
+        lines += [f"| `{name}` | {_type(definition.fields[name])} | {_cell(definition.fields[name]['description'])} |"
+                  for name in names]
+        lines += ["", f"| Operation (`{definition.selector}`) | Effect | Required | Also accepted |", "| --- | --- | --- | --- |"]
+        lines += [f"| `{op.name}` | {op.effect} | {_list(op.required)} | "
+                  f"{_list(name for name in op.fields if name not in op.required)} |" for op in operations]
+        rules: dict[str, list[str]] = {}
+        for operation in operations:
+            for rule in operation.rules:
+                rules.setdefault(rule_text(rule), []).append(operation.name)
+        if rules:
+            lines += ["", "Rules:", ""]
+            lines += [f"- {', '.join(f'`{op}`' for op in owners)}: {text}" for text, owners in rules.items()]
+        lines.append("")
+    return "\n".join(lines).rstrip("\n") + "\n"
 
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description="Generate tool schemas and the parameter reference.")
-    parser.add_argument("--check", action="store_true", help="write nothing; exit 1 when output is stale")
-    parser.add_argument("--only", choices=sorted(OUTPUTS),
-                        help="limit to the tool JSON, the Markdown reference or the skill text index")
+    parser = argparse.ArgumentParser(description="Write or check the parameter reference.")
+    parser.add_argument("--check", action="store_true", help="write nothing; exit 1 when the reference is stale")
     parser.add_argument("--definitions", type=Path, help=argparse.SUPPRESS)
-    parser.add_argument("--skills-dir", type=Path, default=SKILLS_DIR, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     try:
-        definitions = definition_module.load_all(args.definitions)
+        text = reference_markdown(definition_module.load_all(args.definitions))
     except definition_module.DefinitionError as exc:
         print(f"ERROR: {exc}")
         return 2
-    stale = []
-    for name in ([args.only] if args.only else sorted(OUTPUTS)):
-        path, render = OUTPUTS[name]
-        try:
-            text = render(definitions, args.skills_dir)
-        except (OSError, ValueError) as exc:
-            print(f"ERROR: {name}: {exc}")
-            return 2
-        current = path.read_text(encoding="utf-8") if path.exists() else None
-        if args.check:
-            if current != text:
-                stale.append(name)
-                print(f"STALE {path.relative_to(PACKAGE_DIR.parents[1])}: "
-                      f"{'missing' if current is None else 'differs from the definitions'}")
-            else:
-                print(f"OK {path.relative_to(PACKAGE_DIR.parents[1])}")
-        else:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(text, encoding="utf-8")
-            print(f"WROTE {path.relative_to(PACKAGE_DIR.parents[1])}")
-    return 1 if stale else 0
+    where = REFERENCE_FILE.relative_to(PACKAGE_DIR.parents[1])
+    if not args.check:
+        REFERENCE_FILE.write_text(text, encoding="utf-8")
+        print(f"WROTE {where}")
+        return 0
+    current = REFERENCE_FILE.read_text(encoding="utf-8") if REFERENCE_FILE.exists() else None
+    print(f"OK {where}" if current == text else f"STALE {where}: {'missing' if current is None else 'differs from the definitions'}")
+    return 0 if current == text else 1
 
 
 if __name__ == "__main__":

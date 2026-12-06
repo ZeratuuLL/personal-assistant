@@ -70,10 +70,7 @@ globalThis.safeHref = safeHref;
 if (typeof module === 'object' && module && module.exports) module.exports = { rankModels, safeHref };
 
 if (typeof document !== 'undefined') (() => {
-  // How long to wait before connecting again to a running turn's event stream after the
-  // connection was lost. Nothing is read on a timer while a stream is open.
-  const RECONNECT_MS = 2000;
-  const FINAL_EVENTS = ['turn_completed', 'turn_failed', 'turn_cancelled', 'turn_interrupted'];
+  const POLL_MS = 2000;
   const MATCH_LIMIT = 8;
   // The Markdown parser, from commonmark.min.js loaded before this script; null without it.
   const markdownParser = typeof commonmark === 'object' && commonmark && typeof commonmark.Parser === 'function'
@@ -117,10 +114,8 @@ if (typeof document !== 'undefined') (() => {
     settingsEpoch: 0,     // bumps when a save finishes; reads begun before it carry older settings
     draft: { runtime: '', model: '', effort: '', note: '', seeded: false },  // the new-chat choices
     catalogs: new Map(),  // runtime name -> {status, reason, models, seq}
-    // conversation id -> the running turn being followed: {turn, userText, text, model, effort,
-    // n (number of the last event seen), ready ({call, message} while a person must act),
-    // calls (tool calls in progress), ended (the final event arrived)}
-    streams: new Map(),
+    streams: new Map(),   // conversation id -> {turn, userText, text, model, effort}
+    pollTimer: 0,
     creating: false,
   };
 
@@ -358,7 +353,6 @@ if (typeof document !== 'undefined') (() => {
         const block = buffer.slice(0, cut);
         buffer = buffer.slice(cut + 2);
         let name = 'message';
-        let number = null;
         const data = [];
         for (const line of block.split('\n')) {
           const colon = line.indexOf(':');
@@ -368,12 +362,11 @@ if (typeof document !== 'undefined') (() => {
           if (text.startsWith(' ')) text = text.slice(1);
           if (field === 'event') name = text;
           else if (field === 'data') data.push(text);
-          else if (field === 'id' && /^\d+$/.test(text)) number = Number(text);
         }
         if (!data.length) continue;
         let payload;
         try { payload = JSON.parse(data.join('\n')); } catch { continue; }
-        onEvent(name, payload, number);
+        onEvent(name, payload);
       }
     }
   }
@@ -708,75 +701,18 @@ if (typeof document !== 'undefined') (() => {
     }
   }
 
-  function newStream(turn, userText, model, effort) {
-    return { turn, userText, text: '', model, effort, n: 0, ready: null, calls: new Set(), ended: false };
+  function stopPoll() {
+    clearTimeout(state.pollTimer);
+    state.pollTimer = 0;
   }
 
-  // One event of a running turn, from the request that started it or from the stream that
-  // follows it. Events are numbered; one already seen (after joining again) is skipped.
-  function onTurnEvent(id, stream, name, data, number) {
-    if (number !== null) {
-      if (number <= stream.n) return;
-      stream.n = number;
-    }
-    let redraw = false;
-    if (name === 'turn_started') {
-      stream.turn = data.turn;
-      redraw = true;
-    } else if (name === 'text' && typeof data.text === 'string') {
-      stream.text += data.text;
-      scheduleStreamRender(id, stream);
-    } else if (name === 'tool_progress') {
-      if (data.stage === 'started' && !stream.calls.has(data.call_id)) {
-        stream.calls.add(data.call_id);
-        redraw = true;
-      }
-    } else if (name === 'tool_readiness' && typeof data.message === 'string') {
-      // A person must act now. The sentence is shown as given; nothing is answered here.
-      stream.calls.add(data.call_id);
-      stream.ready = { call: data.call_id, message: data.message };
-      redraw = true;
-    } else if (name === 'tool_result') {
-      stream.calls.delete(data.call_id);
-      if (stream.ready && stream.ready.call === data.call_id) stream.ready = null;
-      redraw = true;
-    } else if (FINAL_EVENTS.includes(name)) {
-      stream.ended = true;
-    }
-    if (redraw && viewing(id) && state.streams.get(id) === stream) renderMain({ scroll: name === 'turn_started' });
-  }
-
-  // Follow a running turn on its own event stream until its final event: later events
-  // and the end arrive as they happen. Following only reads, so joining again after a lost
-  // connection repeats nothing; the stream is asked for the events after the last one seen.
-  async function followTurn(id, stream) {
-    while (!stream.ended && state.streams.get(id) === stream) {
-      let response = null;
-      try {
-        response = await request(`v1/conversations/${id}/turns/${stream.turn}/events?after=${stream.n}`);
-      } catch { /* the server cannot be reached right now */ }
-      if (response && !response.ok) break;   // there is no such turn to follow
-      if (response) {
-        try {
-          await readEvents(response, (name, data, number) => onTurnEvent(id, stream, name, data, number));
-        } catch { /* the connection dropped */ }
-      }
-      if (!stream.ended) await new Promise((resolve) => setTimeout(resolve, RECONNECT_MS));
-    }
-    if (state.streams.get(id) !== stream) return;
-    state.streams.delete(id);
-    finishStream(id);
-  }
-
-  // A conversation read with a turn in progress that this page is not yet following.
-  function followIfRunning(conv) {
-    if (state.streams.has(conv.id)) return;
-    const running = (conv.messages || []).find((message) => message.role === 'user' && message.status === 'running');
-    if (!running) return;
-    const turn = Number.isInteger(conv.running_turn) ? conv.running_turn : running.turn;
-    const stream = newStream(turn, running.text, null, null);
-    state.streams.set(conv.id, stream);
-    followTurn(conv.id, stream);
+  function schedulePoll(id, token) {
+    stopPoll();
+    if (token !== state.token || !state.conv || state.conv.id !== id) return;
+    if (state.streams.has(id) || !isRunning(state.conv)) return;
+    state.pollTimer = setTimeout(() => {
+      if (token === state.token) loadConversation(id, token, { quiet: true });
+    }, POLL_MS);
   }
 
   async function loadConversation(id, token = state.token, { quiet = false } = {}) {
@@ -798,6 +734,10 @@ if (typeof document !== 'undefined') (() => {
         return;
       }
       if (!quiet) showBanner(error.message);
+      // Reading is safe to repeat; keep watching a running turn after a dropped connection.
+      if (state.conv && state.conv.id === id && isRunning(state.conv)) {
+        state.pollTimer = setTimeout(() => token === state.token && loadConversation(id, token, { quiet: true }), POLL_MS);
+      }
       return;
     }
     // A save that got no answer is confirmed only by a read, begun after it, that shows the
@@ -830,10 +770,10 @@ if (typeof document !== 'undefined') (() => {
     state.conv = data;
     mergeListItem(data);
     if (fresh) ensureCatalog(data.runtime);
-    followIfRunning(data);
     renderMain({ resetSettings: fresh });
     renderList();
     if (wasRunning && !isRunning(data)) refreshList();
+    schedulePoll(id, token);
   }
 
   // ---------- sending ----------
@@ -888,8 +828,12 @@ if (typeof document !== 'undefined') (() => {
 
   async function startTurn(id, text) {
     const conv = state.conv && state.conv.id === id ? state.conv : null;
-    const stream = newStream(null, text, conv ? conv.model : null, conv ? conv.effort : null);
+    const stream = {
+      turn: null, userText: text, text: '',
+      model: conv ? conv.model : null, effort: conv ? conv.effort : null,
+    };
     state.streams.set(id, stream);
+    stopPoll();
     if (state.saved.id === id) state.saved = { id: '', state: 'idle', message: '' };
     ui.composer.value = '';
     autoGrow();
@@ -913,14 +857,22 @@ if (typeof document !== 'undefined') (() => {
     }
 
     try {
-      await readEvents(response, (name, data, number) => onTurnEvent(id, stream, name, data, number));
+      await readEvents(response, (name, data) => {
+        if (name === 'turn_started') {
+          stream.turn = data.turn;
+          if (viewing(id)) renderMain({ scroll: true });
+        } else if (name === 'text' && typeof data.text === 'string') {
+          stream.text += data.text;
+          scheduleStreamRender(id, stream);
+        } else if (name === 'tool_readiness' || name === 'tool_result') {
+          // What a task tool asks the person to do now, shown as worded until that call is over.
+          if (name === 'tool_readiness') stream.ready = { call: data.call_id, message: String(data.message) };
+          else if (stream.ready && stream.ready.call === data.call_id) stream.ready = null;
+          if (viewing(id)) renderMain({});
+        }
+      });
     } catch {
-      // The connection dropped; the turn keeps running on the server.
-    }
-    if (!stream.ended && stream.turn !== null) {
-      // The stream stopped before the turn's final event: join the running turn again.
-      followTurn(id, stream);
-      return;
+      // The connection dropped. The server stops the turn as interrupted; that is read back below.
     }
     state.streams.delete(id);
     finishStream(id);
@@ -1425,15 +1377,12 @@ if (typeof document !== 'undefined') (() => {
         node.append(message('assistant', text || null, { 'data-stream': '', 'data-empty': text ? null : '' }));
       }
       const started = !exchange.live || exchange.live.turn !== null;
-      const ready = exchange.live && exchange.live.ready;
-      if (ready) {
-        // What a task tool asks the person to do now, as the tool worded it. Display only.
-        node.append(el('p', { class: 'readiness', testid: 'readiness', role: 'status', text: ready.message }));
+      if (exchange.live && exchange.live.ready) {
+        node.append(el('p', { class: 'readiness', testid: 'readiness', role: 'status', text: exchange.live.ready.message }));
       }
-      const working = exchange.live && exchange.live.calls.size ? 'Running a task…' : 'Working on a reply…';
       node.append(el('div', { class: 'running', testid: 'running', role: 'status' },
         el('span', { class: 'dots', 'aria-hidden': 'true' }, el('span'), el('span'), el('span')),
-        el('span', { class: 'running-text', text: started ? working : 'Sending…' }),
+        el('span', { class: 'running-text', text: started ? 'Working on a reply…' : 'Sending…' }),
         started ? el('button', {
           type: 'button', class: 'button subtle',
           onclick: (event) => cancelTurn(conv.id, event.currentTarget),
@@ -1491,6 +1440,7 @@ if (typeof document !== 'undefined') (() => {
     const route = parseRoute();
     const previous = state.route;
     state.token += 1;
+    stopPoll();
     state.route = route;
     ui.app.dataset.route = route.name;
     if (route.name === 'conv') {

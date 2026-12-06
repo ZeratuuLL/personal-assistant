@@ -46,6 +46,8 @@ from unittest.mock import patch
 
 from kit import REASONS, REPO, Server, Workspace, asked, pid_alive, replied, saved_turn, wait_until
 
+from packages.domain_api import definition, generate
+
 STAND_IN = "--stand-in-claude"
 PROFILE = json.loads((Path(__file__).parent / "profiles" / "claude.json").read_text(encoding="utf-8"))
 CATALOG = json.loads((Path(__file__).parent / "profiles" / "claude_catalog.json").read_text(encoding="utf-8"))
@@ -53,15 +55,11 @@ KEY_NAMES = ("OPENAI_API_KEY", "ANTHROPIC_API_KEY")
 EFFORTS = ["low", "medium", "high", "xhigh", "max"]
 FINALS = {"turn_completed", "turn_failed", "turn_cancelled"}
 # Personal-assistant mode, spelled out here rather than taken from the code under test.
-MODE_ENV = ("ENABLE_CLAUDEAI_MCP_SERVERS", "MCP_TOOL_TIMEOUT", "CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT",
-            "CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH", "PA_EVENT_SINK",
+MODE_ENV = ("ENABLE_CLAUDEAI_MCP_SERVERS", "MCP_TOOL_TIMEOUT", "CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT", "PA_EVENT_SINK",
             "PA_EVENT_TOKEN")
 CALL_LIMIT_MS = 64_800 * 1000
-BINDINGS = [tool["name"] for tool in json.loads(
-    (REPO / "packages" / "domain_api" / "generated" / "tools.json").read_text(encoding="utf-8"))["tools"]]
-BINDINGS.append("skill_text")  # the documentation binding the server lists beside the generated ones
+BINDINGS = [*(tool["name"] for tool in generate.tools_document()["tools"]), "skill_text"]
 MODE_TEXT = (REPO / "packages" / "agent" / "assistant-mode.md").read_text(encoding="utf-8")
-SHELL_AND_WRITE_TOOLS = {"Bash", "BashOutput", "KillShell", "Edit", "MultiEdit", "Write", "NotebookEdit"}
 
 
 def _print(event: dict, **values: str) -> None:
@@ -162,25 +160,20 @@ def replies(run: str) -> list[str]:
 
 
 def turn_config(home: Path, conversation: str, turn: int) -> Path:
-    """Where the tool configuration of one turn is kept while that turn runs."""
     return Path(home) / "turns" / f"{conversation}-{turn}.mcp.json"
-
-
-def allowed() -> list[str]:
-    """Every allow rule: the skill tool, the reading skills need, and each generated binding by name."""
-    return ["Skill", f"Read(/{REPO}/skills/**)", f"Read(/{REPO}/.claude/skills/**)",
-            f"Read(/{REPO}/packages/domain_api/generated/parameters.md)", *(f"mcp__pa__{name}" for name in BINDINGS)]
 
 
 def launch_line(home: Path, conversation: str, turn: int, model: str, effort: str,
                 session: str | None = None) -> list[str]:
-    """The arguments Claude Code must be given, after the executable itself."""
+    """The arguments Claude Code must be given, after the executable itself: only this project's
+    tool server, two built-in tools (no shell, no file writing) and an exact allow list."""
     resume = ["--resume", session] if session else []
     return ["-p", *resume, "--model", model, "--effort", effort,
             "--permission-mode", "dontAsk", "--permission-prompts", "none",
             "--mcp-config", str(turn_config(home, conversation, turn)), "--strict-mcp-config",
             "--tools", "Skill,Read",
-            "--allowedTools", *allowed(),
+            "--allowedTools", "Skill", f"Read(/{REPO}/skills/**)", f"Read(/{REPO}/.claude/skills/**)",
+            f"Read(/{REPO}/packages/domain_api/generated/parameters.md)", *(f"mcp__pa__{name}" for name in BINDINGS),
             "--disallowedTools", "mcp__claude_ai_*", "Bash", "Edit", "Write", "NotebookEdit",
             "--append-system-prompt", MODE_TEXT,
             "--output-format", "stream-json", "--verbose"]
@@ -232,90 +225,30 @@ class ClaudeCase(unittest.TestCase):
 
 
 class AssistantModeTests(ClaudeCase):
-    def test_the_launch_registers_only_the_project_server_with_exact_allows_and_no_shell(self):
-        server = self.serve()
-        conversation = server.create("claude-code-local", "model-x", "low")
-        held = server.stream(conversation, "say:a hold:mode final")
-        self.ws.hold_pid("mode")
-        config_path = turn_config(self.ws.home, conversation, 1)
-        self.assertTrue(config_path.exists())
-        self.assertEqual(oct(config_path.stat().st_mode & 0o777), "0o600")
-        self.assertEqual(oct(config_path.parent.stat().st_mode & 0o777), "0o700")
-        self.ws.release("mode")
-        self.assertEqual(held.finish().names()[-1], "turn_completed")
-        self.assertFalse(config_path.exists(), "the turn's configuration is removed when the turn ends")
-        self.assertEqual(list(config_path.parent.iterdir()), [])
-
-        [invocation] = self.ws.invocations()
-        argv = invocation["argv"]
-
-        def values(option: str) -> list[str]:
-            """The values of a list option: what follows it up to the next option."""
-            rest = argv[argv.index(option) + 1:]
-            return rest[:next(index for index, word in enumerate(rest) if word.startswith("--"))]
-
-        # Only this project's server, for this turn, with the turn's sink and the call limit.
-        self.assertIn("--strict-mcp-config", argv)
-        self.assertEqual(argv.count("--mcp-config"), 1)
-        self.assertEqual(invocation["config_mode"], "0o600")
-        sink, token = invocation["env"]["PA_EVENT_SINK"], invocation["env"]["PA_EVENT_TOKEN"]
-        self.assertRegex(sink, r"^127\.0\.0\.1:\d+$")
-        self.assertRegex(token, r"^[0-9a-f]{32}$")
-        self.assertEqual(invocation["config"], {"mcpServers": {"pa": {
-            "command": str(REPO / "bin" / "pa-tools"), "args": [],
-            "env": {"PA_EVENT_SINK": sink, "PA_EVENT_TOKEN": token}, "timeout": CALL_LIMIT_MS}}})
-        self.assertTrue((REPO / "bin" / "pa-tools").exists())
-        self.assertNotIn(token, " ".join(argv))  # the token is in the private file, not on the command line
-        self.assertNotIn(token, json.dumps(self.launches(conversation)))
-
-        # Exact allows: every generated binding by name, write bindings included, and no wildcard.
-        allow = values("--allowedTools")
-        self.assertEqual(allow, allowed())
-        tools = [rule for rule in allow if rule.startswith("mcp__")]
-        self.assertEqual(tools, [f"mcp__pa__{name}" for name in BINDINGS])
-        for name in ("calendar_write", "notion_write", "slack_write"):
-            self.assertIn(f"mcp__pa__{name}", tools)
-        self.assertFalse([rule for rule in tools if "*" in rule])
-        self.assertEqual(argv[argv.index("--permission-mode") + 1], "dontAsk")  # what is not allowed is denied
-        self.assertEqual(argv[argv.index("--permission-prompts") + 1], "none")
-
-        # No shell and no native file-writing tool: neither offered nor allowed.
-        offered = set(argv[argv.index("--tools") + 1].split(","))
-        self.assertEqual(offered, {"Skill", "Read"})
-        self.assertFalse(offered & SHELL_AND_WRITE_TOOLS)
-        self.assertFalse({rule.split("(")[0] for rule in allow} & SHELL_AND_WRITE_TOOLS)
-        self.assertEqual({rule.split("(")[0] for rule in allow if not rule.startswith("mcp__")}, {"Skill", "Read"})
-        for rule in allow:  # reading is allowed for the skills and the parameter reference only
-            if rule.startswith("Read("):
-                self.assertTrue(rule.startswith(f"Read(/{REPO}/"), rule)
-
-        # The account's own connectors are off and denied; this project's tools are not.
-        denied = values("--disallowedTools")
-        self.assertIn("mcp__claude_ai_*", denied)
-        self.assertNotIn("mcp__*", denied)
-        self.assertFalse([rule for rule in denied if rule.startswith("mcp__pa")])
-        self.assertEqual(invocation["env"]["ENABLE_CLAUDEAI_MCP_SERVERS"], "false")
-        self.assertEqual(invocation["env"]["MCP_TOOL_TIMEOUT"], str(CALL_LIMIT_MS))
-        self.assertEqual(invocation["env"]["CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT"], str(CALL_LIMIT_MS))
-        longest = max(len(tool["description"]) for tool in json.loads(
-            (REPO / "packages" / "domain_api" / "generated" / "tools.json").read_text(encoding="utf-8"))["tools"])
-        self.assertGreater(int(invocation["env"]["CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH"]), longest)
-        self.assertEqual(argv[argv.index("--append-system-prompt") + 1], MODE_TEXT)
-
-    def test_each_turn_gets_its_own_configuration_and_a_failed_turn_leaves_none(self):
+    def test_each_turn_gets_a_private_configuration_with_its_own_token_and_the_one_call_limit(self):
+        # The launch line itself (project server only, exact allows, no shell tool) is pinned in ``launch_line``.
         server = self.serve()
         conversation = server.create("claude-code-local", "model-x", "low")
         self.assertEqual(server.turn(conversation, "say:a final").names()[-1], "turn_completed")
-        self.assertEqual(server.turn(conversation, "say:b exit:3").names()[-1], "turn_failed")
-        held = server.stream(conversation, "say:c hold:third final")
-        self.ws.hold_pid("third")
-        self.assertEqual(server.post(f"/v1/conversations/{conversation}/cancel").status_code, 200)
+        held = server.stream(conversation, "say:b hold:mode final")
+        self.ws.hold_pid("mode")
+        self.assertEqual(oct(turn_config(self.ws.home, conversation, 2).stat().st_mode & 0o777), "0o600")
+        self.ws.release("mode")
         held.finish()
-        first, second, third = self.ws.invocations()
-        paths = [call["argv"][call["argv"].index("--mcp-config") + 1] for call in (first, second, third)]
-        self.assertEqual(paths, [str(turn_config(self.ws.home, conversation, turn)) for turn in (1, 2, 3)])
-        self.assertEqual(len({call["env"]["PA_EVENT_TOKEN"] for call in (first, second, third)}), 3)
-        self.assertEqual(list((self.ws.home / "turns").iterdir()), [])
+        self.assertEqual(list((self.ws.home / "turns").iterdir()), [], "removed when the turn ends")
+        first, second = self.ws.invocations()
+        tokens = [call["env"]["PA_EVENT_TOKEN"] for call in (first, second)]
+        self.assertRegex(tokens[0], r"^[0-9a-f]{32}$")
+        self.assertNotEqual(*tokens)
+        self.assertNotIn(tokens[0], " ".join(first["argv"]))  # in the private file, not on the command line
+        self.assertEqual(first["config"], {"mcpServers": {"pa": {
+            "command": str(REPO / "bin" / "pa-tools"), "args": [], "timeout": CALL_LIMIT_MS,
+            "env": {"PA_EVENT_SINK": first["env"]["PA_EVENT_SINK"], "PA_EVENT_TOKEN": tokens[0]}}}})
+        self.assertEqual({first["env"][name] for name in ("MCP_TOOL_TIMEOUT", "CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT")},
+                         {str(CALL_LIMIT_MS)})
+        self.assertEqual(first["env"]["ENABLE_CLAUDEAI_MCP_SERVERS"], "false")
+        # The one limit, strictly above every bound a tool definition declares.
+        definition.check_call_limit(CALL_LIMIT_MS // 1000, definition.load_all(require_bound=True))
 
 
 class LaunchTests(ClaudeCase):

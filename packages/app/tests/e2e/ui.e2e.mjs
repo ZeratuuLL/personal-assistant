@@ -366,43 +366,17 @@ try {
   });
 
   // The stub also plays the tool server (`event:` steps): it writes task-tool events to the turn's sink.
-  await check('E1 a task tool\'s sign-in line shows while the turn runs; a reloaded page joins the running turn and gets its later events and its end with no read on a timer; the task runs once', async () => {
-    const u = uid(), a = `${u}a`, b = `${u}b`, line = `Sign in in the window ${u}`;
-    const text = `${u} task. text:Before_${u} event:started event:readiness:${line.replaceAll(' ', '_')} hold:${a} event:result hold:${b} text:_after_${u}. final`;
-    const reads = [], follows = [], launchedBefore = invocations().length;
-    const watch = request => {
-      if (request.method() !== 'GET') return;
-      if (request.url() === `${base}/v1/conversations/${fresh.id}`) reads.push(request.url());
-      if (/\/turns\/\d+\/events\?after=\d+$/.test(request.url())) follows.push(request.url().split('/v1/')[1]);
-    };
-    await send(text); await held(a);
-    await until(async () => (await T('readiness').innerText()).includes(line), 'the sign-in line');
-    assert.equal(await T('readiness').count(), 1, 'one sign-in line');
+  await check('E1 a task tool\'s sign-in line shows while the turn runs; a page that leaves before the turn settles finds it interrupted, never completed', async () => {
+    const u = uid(), line = `Sign in in the window ${u}`, launched = invocations().length;
+    await send(`${u} task. event:started event:readiness:${line.replaceAll(' ', '_')} hold:${u} text:Never_shown_${u} final`); await held(u);
+    await until(async () => (await T('readiness').innerText()) === line, 'the sign-in line');
     assert.ok(await T('running').isVisible(), 'the turn is still running'); await shot('07a-readiness');
-    assert.equal((await T('readiness').locator('a, button, input').count()), 0, 'the line is for display only');
-
-    // The page is loaded afresh while the tool call is pending: everything it had is gone.
-    page.on('request', watch);
-    try {
-      await page.reload();
-      await until(async () => (await T('readiness').count()) === 1 && (await T('readiness').innerText()).includes(line), 'the sign-in line after a reload');
-      await until(shows(`Before ${u}`), 'the reply so far, sent again by the stream');
-      const turn = (await read(fresh.id)).running_turn;
-      assert.deepEqual(follows, [`conversations/${fresh.id}/turns/${turn}/events?after=0`], 'the page joined the running turn once');
-      await sleep(5000);  // longer than two of the timed reads the page used to make
-      assert.deepEqual([reads.length, follows.length], [1, 1], 'while it waits, the page reads nothing again');
-
-      release(a);
-      await until(async () => (await T('readiness').count()) === 0, 'the sign-in line to go when the call is over');
-      assert.ok(await T('running').isVisible(), 'still running after the tool call');
-      release(b);
-      await until(shows(`Before ${u} after ${u}.`), 'the whole reply'); await idle();
-      assert.deepEqual([reads.length, follows.length], [2, 1], 'one read when the turn ended, and no other');
-    } finally { page.off('request', watch); }
-    assert.equal(invocations().length, launchedBefore + 1, 'the task was launched once');
-    assert.equal(records(fresh.id).filter(record => record.type === 'user' && record.text === text).length, 1, 'one saved user record');
-    assert.equal(records(fresh.id).at(-1).reply, `Before ${u} after ${u}.`, 'saved reply');
-    assert.equal((await texts()).filter(shown => shown.includes(text)).length, 1, 'the message is shown once'); await shot('07b-rejoined');
+    await page.reload();  // the turn's only stream is gone before the turn settled
+    await until(async () => (await T('notice').last().innerText()).includes('Interrupted'), 'the interrupted notice', 30000);
+    assert.equal(records(fresh.id).at(-1).status, 'interrupted', 'saved as interrupted');
+    assert.ok(!(await shows(`Never shown ${u}`)()), 'no reply is shown');
+    assert.equal(invocations().length, launched + 1, 'launched once, and not again');
+    await T('dismiss').last().click(); await shot('07b-interrupted');
   });
 
   await check('T10 markup in a message and in its reply is shown as text and never runs', async () => {
