@@ -11,6 +11,7 @@ from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 from mcp.shared.auth import OAuthClientMetadata
 
+from . import staged
 from .auth import Callback, OAuth, check_request
 from .common import COMMAND_SECONDS, ENDPOINT, LOGIN_WINDOW, MAX_RESULT, NotionError, email, login_required, parse_json, uuid
 from .storage import TokenStore, fingerprint, identity_matches
@@ -252,8 +253,11 @@ async def execute(profiles, credentials, profile, deadline, *, command, expected
                     if tool_name not in tools:
                         raise NotionError('TOOL_UNAVAILABLE', 'Notion did not advertise that tool. Run tools to discover current names.')
                     validate_arguments(tools[tool_name], arguments)
+                    # Property names are checked against the target's current schema
+                    # before the write; background work Notion queues is awaited here.
+                    await staged.check_data_keys(session, tools, tool_name, arguments)
                     dispatched_write = intent == 'write'
-                    result = await session.call_tool(tool_name, arguments)
+                    result = await staged.settle(session, tools, await session.call_tool(tool_name, arguments))
                     data = result_data(result)
                     confirmed = {**base, 'status': 'tool_error' if result.isError else 'ok', 'tool': tool_name, 'result': data}
     except BaseException as error:

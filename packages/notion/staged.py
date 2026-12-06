@@ -202,12 +202,13 @@ def _backoff(task):
     return _DEFAULT_BACKOFF
 
 
-async def settle(session, tools, result, *, sleep=asyncio.sleep):
+async def settle(session, tools, result, *, sleep=None):
     """Return ``result``, or the final result of the background task it announces."""
     task = _task(result)
     if task is None:
         return result
     get_task = _tool(tools, 'get-async-task')
+    sleep = sleep or asyncio.sleep
     while True:
         await sleep(_backoff(task))
         current = await session.call_tool(get_task, {'task_id': task['task_id']})

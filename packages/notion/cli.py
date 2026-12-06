@@ -6,7 +6,9 @@ import logging
 from pathlib import Path
 import sys
 
+import anyio
 import httpx
+from mcp.shared.exceptions import McpError
 from packages.device_state import files
 from . import client
 from .common import COMMAND_SECONDS, Deadline, MAX_ARGUMENTS, NO_LOGIN_SECONDS, NotionError, parse_json, profile_name, workspace_alias
@@ -26,10 +28,20 @@ def read_arguments(path):
         raise NotionError('INVALID_ARGUMENTS', 'Use a JSON object via --arguments-file - (stdin), or a bounded owner-only regular JSON file (0600). No call was made.') from None
 
 
+# Failures reaching Notion: the network, the transport stream or the MCP session.
+NETWORK_ERRORS = (httpx.TransportError, httpx.HTTPStatusError, ConnectionError, McpError,
+                  anyio.ClosedResourceError, anyio.BrokenResourceError, anyio.EndOfStream)
+INTERNAL_ERROR = 'NOTION_INTERNAL_ERROR'  # the catch-all for anything unclassified
+
+
 def safe_error(error):
     if isinstance(error, BaseExceptionGroup):
-        errors = [safe_error(item) for item in error.exceptions]
-        return next((e for e in errors if e.code != 'CONNECTION_ERROR'), errors[0])
+        # Task-group cancellations accompany the real failure; they never decide the code.
+        members = [item for item in error.exceptions if not isinstance(item, asyncio.CancelledError)]
+        errors = [safe_error(item) for item in members or error.exceptions]
+        generic = ('CONNECTION_ERROR', INTERNAL_ERROR)
+        return (next((e for e in errors if e.code not in generic), None)
+                or next((e for e in errors if e.code == 'CONNECTION_ERROR'), errors[0]))
     if isinstance(error, NotionError):
         return error
     if isinstance(error, files.BusyStateError):
@@ -46,7 +58,9 @@ def safe_error(error):
         return NotionError('TIMEOUT', 'Notion did not respond within the request deadline; no automatic retry was made.')
     if isinstance(error, KeyboardInterrupt):
         return NotionError('CANCELLED', 'Notion request was cancelled.')
-    return NotionError('CONNECTION_ERROR', 'Notion request failed. Check network access and profile consent, then retry a read. Details were withheld to protect credentials.')
+    if isinstance(error, NETWORK_ERRORS):
+        return NotionError('CONNECTION_ERROR', 'Notion request failed. Check network access and profile consent, then retry a read. Details were withheld to protect credentials.')
+    return NotionError(INTERNAL_ERROR, 'The Notion tool hit an unexpected internal error; no automatic retry was made. Details were withheld to protect credentials.')
 
 
 def parser():

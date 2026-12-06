@@ -83,6 +83,10 @@ class DefinitionTest(NotionCase):
                     self.assertEqual(intent, notion_client.policy(tool, intent, command.payload))
                     self.assertEqual(["-"], [command.words[command.words.index("--arguments-file") + 1]])
 
+    def test_the_unclassified_catch_all_is_its_own_code(self):
+        self.assertEqual("The tool encountered an unknown type of error.", self.definition.errors["NOTION_INTERNAL_ERROR"])
+        self.assertNotIn("unknown", self.definition.errors["CONNECTION_ERROR"])
+
     def test_every_approved_tool_is_reachable_and_no_other(self):
         tools = {self.definition.operations[name].command["args"][1]
                  for name in self.definition.operations if self.definition.operations[name].command["args"][0] == "call"}
