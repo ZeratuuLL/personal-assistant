@@ -2,98 +2,63 @@
   "tool": "gmail",
   "description": "Search and read Gmail of a saved Google profile, list its labels, list saved profiles and check a saved connection. Never sends or changes mail.",
   "selector": "operation",
+  "launcher": ["bin/google"],
+  "command": ["$words", "--source", "google", "$fields", "--json"],
+  "max_invocation_seconds": 1200,
   "fields": {
     "profile": {"type": "string", "description": "Saved Google profile: its profile name from list_profiles, or the account's email address. An address that belongs to no saved profile is reported as not set up.", "minLength": 1, "maxLength": 320, "pattern": "^\\S+$"},
     "keyword": {"type": "string", "description": "Literal phrase the message contains; combined with the other filters.", "minLength": 1, "maxLength": 1000},
     "from": {"type": "string", "description": "Sender email address.", "minLength": 3, "maxLength": 320},
     "to": {"type": "string", "description": "Recipient email address.", "minLength": 3, "maxLength": 320},
-    "labels": {"type": "array", "description": "Gmail label IDs that must all apply, for example INBOX and UNREAD.", "minItems": 1, "maxItems": 10, "uniqueItems": true,
-               "items": {"type": "string", "minLength": 1, "maxLength": 256}},
+    "labels": {"type": "array", "description": "Gmail label IDs that must all apply, for example INBOX and UNREAD.", "minItems": 1, "maxItems": 10, "uniqueItems": true, "items": {"type": "string", "minLength": 1, "maxLength": 256}, "option": "--label"},
     "after": {"type": "string", "description": "Inclusive start: an RFC 3339 timestamp with offset, or YYYY-MM-DD together with timezone.", "minLength": 10, "maxLength": 40},
     "before": {"type": "string", "description": "Exclusive end: an RFC 3339 timestamp with offset, or YYYY-MM-DD together with timezone.", "minLength": 10, "maxLength": 40},
     "timezone": {"type": "string", "description": "IANA time zone for date-only bounds, for example America/New_York.", "minLength": 1, "maxLength": 64},
     "limit": {"type": "integer", "description": "Most messages to return.", "minimum": 1, "maximum": 100, "default": 20},
     "page_token": {"type": "string", "description": "Continuation returned by the same search with identical filters.", "minLength": 1, "maxLength": 4096},
-    "message_id": {"type": "string", "description": "Message ID returned by search.", "minLength": 1, "maxLength": 256},
-    "thread_id": {"type": "string", "description": "Thread ID returned by search or message.", "minLength": 1, "maxLength": 256}
+    "message_id": {"type": "string", "description": "Message ID returned by search.", "minLength": 1, "maxLength": 256, "option": "--message"},
+    "thread_id": {"type": "string", "description": "Thread ID returned by search or message.", "minLength": 1, "maxLength": 256, "option": "--thread"}
   },
   "operations": {
     "search": {
       "description": "Find messages, newest first, by phrase, sender, recipient, labels and dates.",
-      "effect": "read",
-      "max_invocation_seconds": 1200,
+      "effect": "read", "words": ["gmail", "search"],
       "fields": ["profile", "keyword", "from", "to", "labels", "after", "before", "timezone", "limit", "page_token"],
       "required": ["profile"],
-      "command": {
-        "launcher": ["bin/google"],
-        "args": ["gmail", "search", "--source", "google", {"option": "--profile", "field": "profile"},
-                 {"option": "--keyword", "field": "keyword"}, {"option": "--from", "field": "from"},
-                 {"option": "--to", "field": "to"}, {"option": "--label", "field": "labels"},
-                 {"option": "--after", "field": "after"}, {"option": "--before", "field": "before"},
-                 {"option": "--timezone", "field": "timezone"}, {"option": "--limit", "field": "limit"},
-                 {"option": "--page-token", "field": "page_token"}, {"flag": "--json"}]
-      },
       "examples": [{"operation": "search", "profile": "personal", "labels": ["INBOX"], "limit": 1}]
     },
     "message": {
       "description": "Read one message's headers and decoded text.",
-      "effect": "read",
-      "max_invocation_seconds": 1200,
+      "effect": "read", "words": ["gmail", "read"],
       "fields": ["profile", "message_id"],
       "required": ["profile", "message_id"],
-      "command": {
-        "launcher": ["bin/google"],
-        "args": ["gmail", "read", "--source", "google", {"option": "--profile", "field": "profile"},
-                 {"option": "--message", "field": "message_id"}, {"flag": "--json"}]
-      },
       "examples": [{"operation": "message", "profile": "personal", "message_id": "18c0ffee"}]
     },
     "thread": {
       "description": "Read every message of one conversation.",
-      "effect": "read",
-      "max_invocation_seconds": 1200,
+      "effect": "read", "words": ["gmail", "thread"],
       "fields": ["profile", "thread_id"],
       "required": ["profile", "thread_id"],
-      "command": {
-        "launcher": ["bin/google"],
-        "args": ["gmail", "thread", "--source", "google", {"option": "--profile", "field": "profile"},
-                 {"option": "--thread", "field": "thread_id"}, {"flag": "--json"}]
-      },
       "examples": [{"operation": "thread", "profile": "personal", "thread_id": "18c0ffee"}]
     },
     "labels": {
       "description": "List the mailbox's labels and their IDs.",
-      "effect": "read",
-      "max_invocation_seconds": 1200,
+      "effect": "read", "words": ["gmail", "labels"],
       "fields": ["profile"],
       "required": ["profile"],
-      "command": {
-        "launcher": ["bin/google"],
-        "args": ["gmail", "labels", "--source", "google", {"option": "--profile", "field": "profile"}, {"flag": "--json"}]
-      },
       "examples": [{"operation": "labels", "profile": "someone@example.com"}]
     },
     "list_profiles": {
       "description": "List the saved Google profiles on this device and their saved state, without contacting Google.",
-      "effect": "read",
-      "max_invocation_seconds": 120,
+      "effect": "read", "words": ["profile", "list"],
       "fields": [],
-      "command": {
-        "launcher": ["bin/google"],
-        "args": ["profile", "list", "--source", "google", {"flag": "--json"}]
-      },
       "examples": [{"operation": "list_profiles"}]
     },
     "connection_status": {
       "description": "Check, without starting any sign-in, whether a saved profile's connection works.",
-      "effect": "read",
-      "max_invocation_seconds": 240,
+      "effect": "read", "words": ["auth", "check"],
       "fields": ["profile"],
       "required": ["profile"],
-      "command": {
-        "launcher": ["bin/google"],
-        "args": ["auth", "check", "--source", "google", {"option": "--profile", "field": "profile"}, {"flag": "--json"}]
-      },
       "examples": [{"operation": "connection_status", "profile": "personal"}]
     }
   },
@@ -136,8 +101,5 @@
     "INVALID_SOURCE": "Only the Google source is supported.",
     "INVALID_ENDPOINT": "The Google sign-in returned an unexpected address, so it was stopped."
   },
-  "readiness": [
-    {"marker": "Open Google consent", "streams": ["stderr"],
-     "message": "Google sign-in is needed: complete the consent page that just opened in Chrome."}
-  ]
+  "readiness": [{"marker": "Open Google consent", "streams": ["stderr"], "message": "Google sign-in is needed: complete the consent page that just opened in Chrome."}]
 }
