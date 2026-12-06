@@ -60,3 +60,35 @@ test('setup updates only the Chrome copy and leaves a former firefox-browser fol
   assert.equal(lines.some(line => /firefox/i.test(line)), false);
   assert.deepEqual(snapshot(former), before);
 });
+
+test('a browser command writes its run log under the application folder, never the system temp folder', async (t: TestContext) => {
+  const realHome = os.userInfo().homedir, previousHome = process.env.HOME;
+  const parent = path.join(realHome, 'Library', 'Application Support', 'Personal Assistant', '.test-scratch', 'cli-log-' + process.pid + '-' + randomBytes(6).toString('hex'));
+  fs.mkdirSync(parent, {recursive: true, mode: 0o700});
+  t.after(() => {
+    process.env.HOME = previousHome; fs.rmSync(parent, {recursive: true, force: true});
+    try { fs.rmdirSync(path.dirname(parent)); } catch { /* other scratch folders remain */ }
+  });
+  process.env.HOME = parent;
+  const {main} = await import('../src/cli.js');
+  // Read-only listing of the temp folder: no new browser-extension run folder may appear.
+  const tempRuns = () => fs.readdirSync(os.tmpdir()).filter(name => name.startsWith('browser-extension-')).sort();
+  const tempBefore = tempRuns();
+  const lines: string[] = [];
+  const log = t.mock.method(console, 'log', () => {});
+  const error = t.mock.method(console, 'error', (...args: unknown[]) => { lines.push(args.join(' ')); });
+  // No built bundle in this repository: setup fails after its log starts, and says where the log is.
+  let code: number;
+  try { code = await main(['setup', '--state-dir', path.join(parent, 'browser-bridge')], {repository: () => path.join(parent, 'repository')}); }
+  finally { log.mock.restore(); error.mock.restore(); }
+  assert.equal(code, 1);
+  const runs = path.join(parent, 'runs', 'browser-extension');
+  const folders = fs.readdirSync(runs);
+  assert.equal(folders.length, 1);
+  const file = path.join(runs, folders[0]!, 'diagnostic.json');
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), {events: ['start', 'BRIDGE_BUILD_REQUIRED']});
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  assert.equal(fs.statSync(path.join(runs, folders[0]!)).mode & 0o777, 0o700);
+  assert.ok(lines.some(line => line.includes('Logs: ' + file)), lines.join('\n'));
+  assert.deepEqual(tempRuns(), tempBefore);
+});
