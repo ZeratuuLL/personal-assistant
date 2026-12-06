@@ -90,3 +90,7 @@ useful original error with secrets redacted, indexed by a trusted host call ID
 or an ID assigned by the backend. The assistant receives no trace lookup tool,
 path or debugging identifier. See [device storage](../../docs/device-local-state.md)
 for integration-specific state.
+
+Maintainers can use `bin/pa-trace` with the internal call ID to retrieve a
+redacted record; it does not accept a file path. Trace retention is 24 hours
+after settlement. This operator utility is not registered as an assistant tool.

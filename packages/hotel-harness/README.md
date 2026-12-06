@@ -3,9 +3,10 @@
 Audience: developers maintaining the hotel CLI and its ordinary-Chrome integration.
 Task agents follow the [hotel skill](../../skills/hotel-search/SKILL.md).
 
-Assistant calls use [`run_cli`](../run_cli/README.md#assistant-use) for the existing
-hotel command inputs, including jobs and diagnostic reads. Provider execution and
-the utility's result contract remain in this component.
+Assistant calls use the registered [domain tools](../domain_api/README.md).
+The hotel tool maps typed views to this private CLI; it exposes no job,
+diagnostic or installation operation. Provider execution and the utility's result
+contract remain in this component.
 
 ## Scope
 
@@ -99,14 +100,14 @@ The flight manifest and protocol are independent. Building produces checkout-loc
 artifacts. `hotel browser setup --profile NAME` is a read-only installation
 diagnostic that also records the neutral settings. Installing and
 updating is the deliberate `npm run hotel-connector -- install|upgrade` command (flags,
-including the signed credential worker, are in the [hotel skill](../../skills/hotel-search/SKILL.md#connector-setup));
+including the signed credential worker, belong to the operator
+[browser integration guide](../browser-extension/README.md));
 `restore-backup` rolls back. There is one installation per device, and tool runs never pair.
 One connection, `<profiles-root>/hotels/NAME/.hotel-browser-bridge`, serves the
 Hilton, IHG and Marriott profiles named NAME directly; there are no routes.
 
-Connector maintenance through `run_cli` has no terminal confirmation. At a step
-that needs the user to load or reload the extension, the installer returns exit 3
-and a `Run again:` command. After the user completes the Chrome step, that command
+When the installer returns exit 3 with a `Run again:` continuation for loading or
+reloading the extension, complete that Chrome step first. The continuation
 resumes the installation. Upgrade continuations remove `--save-backup` and its
 value so the original backup is preserved. The CLI retains its Enter prompts
 when its stdin is a terminal. Pairing, discovery publication and handshake

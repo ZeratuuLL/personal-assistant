@@ -1,242 +1,54 @@
-# Shared assistant execution
+# Private utility execution
 
-Audience: assistants using repository skills, and developers integrating or maintaining their execution path.
+Audience: developers maintaining the fixed utility catalog, classifier and
+execution helpers used by the domain-task backend.
 
-`run_cli` recognizes a maintained command, checks its declared interface, and runs
-its existing implementation. The catalog selects specific repository launchers
-and npm scripts. Python and TypeScript utilities keep their provider logic,
-credentials, recovery, and results.
+Personal assistants use the [domain task tools](../domain_api/README.md).
+This package is a private implementation dependency. Do not register a generic
+command runner, forward model command strings to it, or expose job, diagnostic,
+file-reader, login or cancellation modes through the task API.
 
-## Assistant use
+## Catalog and boundary
 
-The canonical workflows are `skills/<name>/SKILL.md` and their linked references
-under [`skills/`](../../skills/). Claude Code and Codex discover those same files
-through `.claude/skills` and `.agents/skills`. A self-managed loop loads these
-canonical files as its model instructions.
+[Catalog declarations](catalog/) identify maintained repository launchers and
+their command words, options, payload delivery, conditional requirements,
+effects and deliberate exclusions. The classifier checks argument vectors built
+by trusted adapters against these declarations before launching a utility.
 
-Each skill writes its commands as complete `bin/run_cli` lines. A coding host
-runs the line in its shell from the repository root. A host with a tool named
-`run_cli` sends the same line as the `command` string. A JSON document shown
-after a command is its input: standard input in a shell, `payload` for the tool.
+The domain definitions are the maintained public tool schemas. They select a
+private utility mapping and build fixed argument vectors from validated task
+data; they do not accept a model-selected executable, shell program or provider
+tool name. The domain executor awaits the selected utility without a shell.
+Provider parsing, credential access and recovery remain with the utility.
 
-```bash
-bin/run_cli bin/weather search 'Cambridge' --country US
-bin/run_cli bin/weather get --latitude 42.3751 --longitude -71.1056 \
-  --timezone America/New_York --date tomorrow --units imperial --country US
-```
+Catalog declarations also cover operator maintenance that is absent from the
+task API. A private declaration is not permission to expose that operation to
+the personal assistant. Read permission cannot authorize a write, and provider
+discovery cannot extend the public catalog.
 
-On coding hosts, use `bin/run_cli --describe` for the tool contract and
-`bin/run_cli --list` for supported commands and parameters. Correct rejected
-inputs using the owning skill and catalog, then submit the corrected input to
-`run_cli` again. The command blocks in skills are complete lines for this interface.
+Native development hosts retain their coding tools and direct utility commands.
+This classifier is an application boundary, not an operating-system sandbox or
+a global restriction on those hosts.
 
-The launcher uses `uv run --frozen` and the repository's locked Python environment.
-Normal repository setup installs the required dependencies. Its allowlist is the
-command catalog, not the `uv` executable or a general interpreter prefix.
+## Maintain declarations
 
-Read the returned `status` first:
-
-- `completed`: execution ended. Inspect `exit_code`, `output`, and any `stderr`.
-  A completed execution can contain a utility failure or a partial result.
-- `running`: keep the opaque `job` identifier and follow that job. The description
-  reports the wait limit; the default is 20 seconds. Relay human-action messages
-  while the same job continues.
-- `cancelled`: cancellation was requested; read any output already produced and
-  preserve any uncertainty the utility reports.
-- `rejected`: the command did not execute. Correct the supported command or the
-  named parameter using the owning skill and the catalog.
-
-Request modes print one JSON result and exit zero when that result was returned.
-The utility's exit code is inside the result. `output` is parsed JSON when stdout
-is one JSON document, and text otherwise. Interpret it using the utility's own
-contract, including useful output returned with a nonzero exit code.
+When a utility's parser or exported TypeScript options change, update its private
+declaration and the corresponding domain mapping, then run:
 
 ```bash
-bin/run_cli --job JOB_ID
-bin/run_cli --job JOB_ID --cancel
-bin/run_cli --diagnostic '/path/printed/by/the/tool'
+uv run --frozen python -m packages.run_cli.check
 ```
 
-Status checks do not launch another operation. Cancel the existing job to stop
-it. A diagnostic read is available for a path a kept job printed with its
-declared diagnostic marker; another path is rejected without being read.
+The check compares the maintained declarations with Python parsers and exported
+TypeScript tables. It exits 0 when consistent, 1 on divergence and 2 when it
+cannot run. Node and the repository's locked dependencies must be installed.
 
-Follow each skill's account selection, authorization, refusal, freshness, and
-retry rules. A draft does not authorize a write. Keep `--intent`, `--confirm`,
-`--dry-run`, profile, and workspace choices explicit where the skill requires
-them. These are assistant workflows; repository development retains the native
-coding tools and direct CLI interfaces.
-
-## JSON payloads
-
-For `--arguments-file` and `--request-file`, use `-` and provide a JSON object as
-`payload`. The maintained interface delivers it to the utility; the calling
-assistant creates no argument file. In a coding host, the object goes on stdin:
-
-```bash
-bin/run_cli ./bin/notion call --source notion --profile NAME notion-fetch \
-  --workspace default --intent read --arguments-file - <<'JSON'
-{"id":"notion://docs/enhanced-markdown-spec"}
-JSON
-```
-
-The same request can be supplied as one JSON object:
-
-```bash
-bin/run_cli --request <<'JSON'
-{"command":"bin/run_cli ./bin/notion call --source notion --profile NAME notion-fetch --workspace default --intent read --arguments-file -","payload":{"id":"notion://docs/enhanced-markdown-spec"}}
-JSON
-```
-
-Replace `NAME` with the user's selected profile. Existing direct clients can
-still use the utilities' file inputs. Assistant calls use the managed payload
-path above.
-
-## Callable and tool contract
-
-`packages.run_cli.backend.handle(request)` returns the same result as the CLI.
-It accepts these request shapes:
-
-| Input | Operation |
-| --- | --- |
-| `{"command":"..."}` | Execute one supported command |
-| `{"command":"...","payload":{}}` | Execute with a JSON payload |
-| `{"job":"..."}` | Read job status |
-| `{"job":"...","cancel":true}` | Cancel that job |
-| `{"diagnostic":"..."}` | Read a reported diagnostic |
-
-For integrations that already hold an argument vector, `handle_words(words,
-payload)` skips text splitting and uses the same classification and execution.
-One leading `bin/run_cli` or `./bin/run_cli` word in the command is dropped
-before checking, so a skill line can be sent unchanged.
-The command-text contract performs no variable expansion, substitution, pipeline,
-redirection, or shell execution:
-
-- Unquoted spaces separate words. Single-quoted text is literal and has no line
-  break. Double-quoted text excludes `$`, backticks, backslashes and line breaks.
-- Outside quotes, use letters, digits and `- _ . / : , = + @ %`. Quote values
-  containing spaces, Unicode or other punctuation.
-- Quoted and unquoted segments can adjoin. The `'\''` form preserves an
-  apostrophe. Outside quotes, a backslash followed by a line break joins lines;
-  other backslashes are invalid except a backslash escaping a single quote.
-
-Coding hosts still use their shell to invoke the executable. Use literal shell
-quoting or the JSON request mode for data containing shell syntax.
-
-Rejections have exactly these shapes and messages:
-
-```json
-{"status":"rejected","error":"unsupported_command","message":"This command is not supported. Check the skill instructions for the right command."}
-```
-
-```json
-{"status":"rejected","error":"invalid_parameter","parameter":"--units","message":"Invalid parameter: --units."}
-```
-
-```json
-{"status":"rejected","error":"invalid_parameter","parameter":null,"message":"Invalid parameter."}
-```
-
-Unsupported commands and invalid command-text forms take precedence over
-parameter faults. Parameter errors name an option or positional when possible,
-never its value. Validation reads the maintained declarations and starts no
-process, network request, credential access, or provider-schema discovery.
-
-The gateway checks required and unknown parameters, surplus positionals, numeric
-types, enumerations, and payload delivery. Utility-owned value checks and dynamic
-Slack/Notion schemas remain with the utilities. Their failures are completed
-executions with the original output and exit code, not rewritten rejections.
-
-## Description and command catalog
-
-```bash
-bin/run_cli --describe
-bin/run_cli --list
-bin/run_cli --check
-```
-
-`--describe` prints the `run_cli` name, description, input schema, and wait limit
-as JSON. `--list` prints supported commands, IDs, entry points, classes, tags,
-providers, and parameter declarations. These are administrative outputs, not
-execution-result envelopes.
-
-`--check` reports interface drift in plain text. It exits 0 when consistent,
-1 on divergence, and 2 when the check could not run. The library entry is
-`uv run --frozen python -m packages.run_cli.check`.
-The check needs Node and the dependencies installed by `npm ci`.
-
-[`catalog/`](catalog/) contains one JSON declaration per launcher. Declarations
-cover aliases, command words, parameters, payloads, conditional requirements,
-diagnostic markers, and deliberate exclusions. Classes describe local information
-(`N`), provider reads (`R`), writes (`W`), sign-in/consent (`A`), and local state or
-installation changes (`L`). Authorization remains with the skill and caller.
-
-The check compares declarations with the Python parsers and exported TypeScript
-tables. It reports conditional requirements and launchers it cannot compare
-instead of claiming full parser equality for them. For example, Slack's `call`
-requires `TOOL` and a payload even though its flat parser leaves them optional
-and the utility enforces them later.
-
-To add a maintained operation:
-
-1. Implement it behind a specific repository entry point and declare its allowed
-   interface in the launcher catalog. Update the maintained command inventory and
-   focused dispatch tests.
-2. Run `bin/run_cli --check` and resolve reported differences.
-3. Update the owning skill's command examples and check them against the catalog.
-4. Run the package's automated suite.
-
-## Self-managed decoder
-
-The reference call encoding is a JSON object inside a `tool_call` block:
-
-```text
-<tool_call>{"name":"run_cli","arguments":{"command":"bin/run_cli bin/weather search 'Cambridge' --country US"}}</tool_call>
-```
-
-`packages.run_cli.encoding.extract_calls(text)` extracts these calls in order.
-A controller forwards `arguments` unchanged to `handle` only when `name` is
-`run_cli`; prose and fenced shell examples are not execution requests. No
-command-specific parsing, quoting, validation, or retry logic belongs in the
-decoder. The backend owns those decisions. The repository provides a reference
-encoding and stand-in decoder tests; model prompting, authentication, billing,
-and a complete agent loop belong to the caller.
-
-## Jobs, storage, and limits
-
-The supervisor runs the selected launcher once, using an argument vector and the
-repository root. For npm it suppresses npm's own banner while preserving utility
-output. It records job progress in the private device store:
-
-```text
-~/Library/Application Support/Personal Assistant/run-cli/
-```
-
-Finished jobs are retained for 24 hours and pruned on a later submission. Status
-requests return the kept result without repeating the command. `PA_RUN_CLI_HOME`
-can select isolated state for tests; use checkout-local folders only for synthetic,
-non-sensitive fixtures. Live account state and results stay outside checkouts.
-
-Cancellation starts with an interrupt. The supervisor allows cleanup and can
-escalate to termination if the process does not exit.
-
-The catalog controls which maintained operation is dispatched. Approved utilities
-keep their ordinary file, network, browser, and child-process access. This adds
-no OS sandbox or network/filesystem policy. Claude Code and Codex keep their
-native tools and can edit the code. A self-managed caller gets an execution
-boundary when it exposes this interface as its only execution path.
-
-## Verification
+Run focused engine checks when changing the classifier or retained launch code:
 
 ```bash
 uv run --frozen python -m unittest discover -s packages/run_cli/tests -t .
-bin/run_cli --check
 ```
 
-Unit tests check command classification, literal arguments, payload delivery,
-jobs, cancellation, diagnostic reads and reference decoding with controlled
-commands. Login-window checks use controlled clocks; a real-clock check observes
-the installed tool separately. These checks do not establish provider access.
-Verify affected assistant workflows with fresh agent tasks against real tools and
-providers, and report the actual outcome, including empty results and login or
-provider failures. A saved result does not establish a fresh provider read.
+Host bindings, raw-model decoding, pushed lifecycle events, concise errors and
+private trace lookup belong to the domain API. Canonical skills describe task
+decisions and result interpretation; they do not contain private command lines.
