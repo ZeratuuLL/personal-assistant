@@ -5,6 +5,7 @@ import io
 import json
 import shutil
 import unittest
+import unittest.mock
 
 import jsonschema
 
@@ -191,6 +192,95 @@ class WordingTest(unittest.TestCase):
                 self.assertIn(f"### {tool}.{name}", markdown)
         self.assertIn("Binding `slack_write`, effect write.", markdown)
         self.assertIn("| `modes` | array | no | `[\"drive\"]` |", markdown)
+
+
+class SkillIndexTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.document = generate.skills_document()
+        cls.committed = json.loads(generate.SKILLS_FILE.read_text(encoding="utf-8"))
+
+    def test_index_lists_exactly_the_ten_skills(self):
+        skills = [entry["id"] for entry in self.document["skills"] if entry["kind"] == "skill"]
+        self.assertEqual(10, len(skills))
+        self.assertEqual(list(generate.SKILLS), skills)
+        on_disk = sorted(path.parent.name for path in generate.SKILLS_DIR.glob("*/SKILL.md"))
+        self.assertEqual(on_disk, sorted(skills))
+
+    def test_entries_carry_declared_ids_descriptions_and_text(self):
+        ids = [entry["id"] for entry in self.document["skills"]]
+        self.assertEqual(len(ids), len(set(ids)))
+        for entry in self.document["skills"]:
+            with self.subTest(entry=entry["id"]):
+                self.assertEqual({"id", "skill", "kind", "description", "text"}, set(entry))
+                self.assertTrue(entry["description"])
+                self.assertIn(entry["kind"], ("skill", "reference"))
+                if entry["kind"] == "skill":
+                    self.assertEqual(entry["id"], entry["skill"])
+                    path = generate.SKILLS_DIR / entry["skill"] / "SKILL.md"
+                else:
+                    self.assertTrue(entry["id"].startswith(entry["skill"] + "/"))
+                    path = generate.SKILLS_DIR / entry["skill"] / "references" / (entry["id"].split("/", 1)[1] + ".md")
+                self.assertEqual(path.read_text(encoding="utf-8"), entry["text"])
+
+    def test_every_allowlisted_reference_is_a_file_under_its_own_skill(self):
+        root = generate.SKILLS_DIR.resolve()
+        for skill, files in generate.SKILL_REFERENCES.items():
+            self.assertIn(skill, generate.SKILLS)
+            for name in files:
+                with self.subTest(skill=skill, reference=name):
+                    self.assertNotIn("/", name)
+                    self.assertTrue(name.endswith(".md"))
+                    path = (generate.SKILLS_DIR / skill / "references" / name).resolve()
+                    self.assertTrue(path.is_file())
+                    self.assertEqual(root / skill / "references", path.parent)
+        references = [entry for entry in self.document["skills"] if entry["kind"] == "reference"]
+        self.assertEqual(sum(len(files) for files in generate.SKILL_REFERENCES.values()), len(references))
+
+    def test_allowlisted_reference_is_included(self):
+        shutil.rmtree(SCRATCH, ignore_errors=True)
+        self.addCleanup(shutil.rmtree, SCRATCH, True)
+        shutil.copytree(generate.SKILLS_DIR, SCRATCH / "skills")
+        (SCRATCH / "skills" / "flight-search" / "references").mkdir()
+        (SCRATCH / "skills" / "flight-search" / "references" / "keychain.md").write_text("# Keychain\n")
+        (SCRATCH / "skills" / "flight-search" / "references" / "other.md").write_text("# Not listed\n")
+        allow = {"flight-search": {"keychain.md": "Saved-credential setup for flight sources."}}
+        with unittest.mock.patch.object(generate, "SKILL_REFERENCES", allow):
+            entries = generate.skills_document(SCRATCH / "skills")["skills"]
+        added = [entry for entry in entries if entry["kind"] == "reference"]
+        self.assertEqual([{"id": "flight-search/keychain", "skill": "flight-search", "kind": "reference",
+                           "description": "Saved-credential setup for flight sources.", "text": "# Keychain\n"}], added)
+
+    def test_committed_index_is_current_and_stores_no_path(self):
+        status, output = run(["--check", "--only", "skills"])
+        self.assertEqual(0, status, output)
+        text = generate.SKILLS_FILE.read_text(encoding="utf-8")
+        self.assertNotIn(str(PACKAGE_DIR.parents[1]), text)
+        for entry in self.committed["skills"]:
+            for key in ("id", "skill", "kind", "description"):
+                self.assertFalse(entry[key].startswith("/"), entry[key])
+        self.assertNotIn("/Users/", text)
+
+    def test_check_detects_a_stale_index(self):
+        shutil.rmtree(SCRATCH, ignore_errors=True)
+        self.addCleanup(shutil.rmtree, SCRATCH, True)
+        shutil.copytree(generate.SKILLS_DIR, SCRATCH / "skills")
+        path = SCRATCH / "skills" / "weather" / "SKILL.md"
+        path.write_text(path.read_text(encoding="utf-8") + "\nOne more line.\n", encoding="utf-8")
+        before = generate.SKILLS_FILE.read_bytes()
+        status, output = run(["--check", "--only", "skills", "--skills-dir", str(SCRATCH / "skills")])
+        self.assertEqual(1, status)
+        self.assertIn("STALE packages/domain_api/generated/skills.json", output)
+        self.assertEqual(before, generate.SKILLS_FILE.read_bytes())
+
+    def test_a_skill_without_front_matter_is_refused(self):
+        shutil.rmtree(SCRATCH, ignore_errors=True)
+        self.addCleanup(shutil.rmtree, SCRATCH, True)
+        shutil.copytree(generate.SKILLS_DIR, SCRATCH / "skills")
+        (SCRATCH / "skills" / "slack" / "SKILL.md").write_text("# Slack\n", encoding="utf-8")
+        status, output = run(["--check", "--only", "skills", "--skills-dir", str(SCRATCH / "skills")])
+        self.assertEqual(2, status)
+        self.assertIn("ERROR: skills:", output)
 
 
 if __name__ == "__main__":
