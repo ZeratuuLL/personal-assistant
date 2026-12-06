@@ -71,22 +71,6 @@
       },
       "examples": [{"operation": "find_channel", "keywords": ["design"], "channel_types": "public_channel,private_channel"}]
     },
-    "find_user": {
-      "description": "Find a person's user ID by name or email.",
-      "effect": "read",
-      "fields": ["keywords", "question", "limit", "cursor"],
-      "required": ["keywords"],
-      "rules": [],
-      "command": {
-        "launcher": ["bin/slack"],
-        "args": ["call", "slack_search_users", "--arguments-file", "-"],
-        "payload": {
-          "keywords": {"$field": "keywords"}, "natural_language_query": {"$field": "question"},
-          "limit": {"$field": "limit"}, "cursor": {"$field": "cursor"}
-        }
-      },
-      "examples": [{"operation": "find_user", "keywords": ["\"John Smith\""]}]
-    },
     "read_channel": {
       "description": "Read a channel's messages, newest first.",
       "effect": "read",
