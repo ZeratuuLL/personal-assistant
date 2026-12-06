@@ -90,7 +90,7 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 1024,
-      "description": "Event ID returned by list, get or create. Used by: get, attendees, respond_preview, propose_time."
+      "description": "Event ID returned by list, get or create. On create it is optional: give the eventId a create preview returned to create exactly that reviewed event under the same stable ID. Used by: get, attendees, respond_preview, propose_time."
      },
      "calendars": {
       "type": "array",
@@ -181,7 +181,7 @@
     "cancel",
     "respond"
    ],
-   "description": "Read Google Calendar events, availability and guests of a saved Google profile; create, change and cancel events, reply to invitations and prepare time proposals, with previews.\nMakes changes; use only for a change the person authorized.\nEvery operation needs `profile`.\nEvery operation except create needs `event_id` and `etag`.\nOperations:\n- create: Create an event. Without description, attendees or send_updates it has an empty description, no guests and sends no notifications. Needs `title`, `start` and `end`.\n- update: Change an event you organize: title, description, location, time or guests. Needs the latest etag. Needs one of `title`, `description`, `clear_description`, `location`, `clear_location`, `start`, `add_attendees` or `remove_attendees`.\n- cancel: Cancel an event you organize. Needs the latest etag.\n- respond: Reply to an invitation you received: accept, tentative or decline. Needs the latest etag. Needs `response`.",
+   "description": "Read Google Calendar events, availability and guests of a saved Google profile; create, change and cancel events, reply to invitations and prepare time proposals, with previews.\nMakes changes; use only for a change the person authorized.\nEvery operation needs `profile`.\nEvery operation except create needs `event_id` and `etag`.\nOperations:\n- create: Create an event. Without description, attendees or send_updates it has an empty description, no guests and sends no notifications. Needs `title`, `start` and `end`.\n- update: Change an event within the selected account's event-specific permissions; needs its current etag. Needs one of `title`, `description`, `clear_description`, `location`, `clear_location`, `start`, `add_attendees` or `remove_attendees`.\n- cancel: Cancel an event you organize. Needs the latest etag.\n- respond: Reply to an invitation you received: accept, tentative or decline. Needs the latest etag. Needs `response`.",
    "input_schema": {
     "type": "object",
     "properties": {
@@ -279,7 +279,7 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 1024,
-      "description": "Event ID returned by list, get or create. Used by: update, cancel, respond."
+      "description": "Event ID returned by list, get or create. On create it is optional: give the eventId a create preview returned to create exactly that reviewed event under the same stable ID. Required by: update, cancel, respond."
      },
      "etag": {
       "type": "string",
