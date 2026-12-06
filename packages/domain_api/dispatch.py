@@ -130,7 +130,13 @@ def _start(request: Request, sink, call_id: str, catalog) -> Dispatched:
 def _shape(request: Request, outcome: dict, call_id: str) -> dict:
     """The assistant's result for what the executor returned; failures are filed in the trace."""
     definition = request.definition
-    output, stderr = outcome.get("output"), outcome.get("stderr", "")
+    printed, stderr = outcome.get("output"), outcome.get("stderr", "")
+    # A prompt the command printed for a person was pushed as a readiness event while the
+    # call ran. It is over now, so it is no part of the result. Without it, what is left
+    # may be the one JSON document the command meant to print.
+    output = errors.without_readiness(printed, definition)
+    if output is not printed:
+        output = execute.output_value(output.encode("utf-8"))
     if outcome["status"] == "completed" and outcome["exit_code"] == 0:
         return {"status": "ok", "data": errors.clean(output)}
 
@@ -158,7 +164,7 @@ def _shape(request: Request, outcome: dict, call_id: str) -> dict:
         **_context(request), "outcome": outcome["status"], "exit_code": outcome["exit_code"], "code": code,
         "returned": {key: result[key] for key in ("error", "uncertain") if key in result},
         "stderr": stderr[-_TRACE_OUTPUT_LIMIT:],
-        "stdout": (output if isinstance(output, str) else results.dumps({"output": output}))[-_TRACE_OUTPUT_LIMIT:],
+        "stdout": (printed if isinstance(printed, str) else results.dumps({"output": printed}))[-_TRACE_OUTPUT_LIMIT:],
         "stopped": execute.stopped_call(call_id),
     })
     return result

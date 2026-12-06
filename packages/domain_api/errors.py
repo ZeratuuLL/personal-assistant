@@ -41,6 +41,9 @@ The utilities' own diagnostics and execution hints are removed only where a util
 them:
 
 - standard error is never returned at all; the dispatcher files it in the private trace;
+- a prompt for a person that the command printed on standard output (a line carrying one
+  of the definition's readiness markers for that stream) was pushed as a readiness event
+  while the call ran, and is left out of the finished result (``without_readiness``);
 - an error is reduced to its code and the table's line, so the utility's wording, its
   ``nextStep`` hint and its "Logs saved at" line never leave;
 - in a JSON document, only the envelope (its top level) is touched: hint keys such as
@@ -147,6 +150,23 @@ def error_summary(code: str | None, definition: Definition, *, partial=None, unc
 def stopped_summary(*, partial=None, uncertain: bool = False) -> dict:
     """The error object for a call that was stopped on request."""
     return _finish({"status": "error", "error": STOPPED_CODE, "message": STOPPED_MESSAGE}, partial, uncertain)
+
+
+def without_readiness(output, definition: Definition):
+    """Text output without the lines that asked a person to act while the call was running.
+
+    Those lines were delivered as readiness events at the time. In a finished call's result
+    they would be an instruction that no longer applies, so they are part of neither
+    ``data`` nor ``partial``. Only whole lines that carry one of the definition's own
+    readiness markers declared for standard output are removed; every other line stays as
+    it is. The same object is returned when nothing was removed.
+    """
+    markers = [item["marker"] for item in definition.readiness if "stdout" in item["streams"]]
+    if not markers or not isinstance(output, str):
+        return output
+    lines = output.split("\n")
+    kept = [line for line in lines if not any(marker in line for marker in markers)]
+    return output if len(kept) == len(lines) else "\n".join(kept)
 
 
 def partial_of(output, code: str | None, definition: Definition):
