@@ -8,13 +8,14 @@ import shutil
 import socket
 import tempfile
 import time
+from datetime import timedelta
 import unittest
 import uuid
 from unittest.mock import AsyncMock, patch
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
-from mcp.types import CallToolResult, TextContent
+from mcp.types import CallToolResult, ErrorData, TextContent
 from filelock import FileLock
 from mcp.shared.auth import OAuthClientMetadata, OAuthToken
 import client
@@ -296,9 +297,9 @@ class ClientHarness(unittest.TestCase):
         with self.store.open() as directory:
             client.private_write(directory / 'config.json', CONFIG)
 
-    def run_main(self, action, events=None, network_failure=False, args=(), world=None, call_error=None):
+    def run_main(self, action, events=None, network_failure=False, args=(), world=None, call_error=None, hang_list=False):
         """Run main(action); `events(loop, prompt_time, state)` runs once the sign-in link is shown."""
-        info = {'loop': None, 'opened': [], 'requests': [], 'list_tools': 0, 'prompt_at': None, 'clients': [], 'calls': []}
+        info = {'loop': None, 'opened': [], 'requests': [], 'list_tools': 0, 'prompt_at': None, 'clients': [], 'calls': [], 'call_timeouts': []}
         ready = {}
 
         def make_loop():
@@ -325,9 +326,12 @@ class ClientHarness(unittest.TestCase):
                 pass
             async def list_tools(self, cursor=None):
                 info['list_tools'] += 1
+                if hang_list:
+                    await asyncio.Event().wait()
                 return type('Page', (), {'tools': [], 'nextCursor': None})()
-            async def call_tool(self, name, arguments):
+            async def call_tool(self, name, arguments, read_timeout_seconds=None):
                 info['calls'].append((name, arguments))
+                info['call_timeouts'].append(read_timeout_seconds)
                 if call_error is not None:
                     raise call_error
                 return CallToolResult(content=[TextContent(type='text', text='ok')])
@@ -634,6 +638,32 @@ class RecoveryTests(ClientHarness):
         self.assertEqual(info['opened'], [])
         self.assertEqual(self.saved(), before)
         self.assertEqual([r for r in info['requests'] if r.url.path == '/api/oauth.v2.user.access'], [])
+
+    def test_a_tool_call_gets_five_minutes_and_a_timed_out_write_is_uncertain_and_not_replayed(self):
+        self.seed()
+        before = self.saved()
+        timeout = client.McpError(ErrorData(code=408, message='Timed out while waiting for response'))
+        info = self.task('--recover', call_error=timeout,
+                         world={'valid': {'saved-access'}, 'identities': {'saved-access': ('U1', 'T1')}})
+        self.assertEqual(info['call_timeouts'], [timedelta(seconds=300)])
+        self.assertEqual(len(info['calls']), 1)  # not repeated
+        self.assertEqual(info['code'], 1)
+        self.assertIn('outcome is unknown', info['err'])
+        self.assertIn('Nothing was replayed', info['err'])
+        self.assertEqual(info['opened'], [])
+        self.assertEqual(self.saved(), before)
+
+    def test_a_tool_listing_that_never_finishes_ends_after_five_minutes(self):
+        self.seed()
+        world = {'valid': {'saved-access'}}
+        info = self.run_main('tools', args=['--no-login'], world=world, hang_list=True)
+        value = json.loads(info['out'])
+        self.assertEqual(value['connection'], 'could_not_check')
+        self.assertIn('did not answer the tool listing within 5 minutes', value['reason'])
+        self.assertEqual(info['end'], PROMPT_DELAY + 300)
+        info = self.run_main('tools', world=world, hang_list=True)
+        self.assertEqual(info['code'], 1)
+        self.assertIn('within 5 minutes', info['err'])
 
     def test_silent_refresh_is_verified_before_it_is_written(self):
         for who, ok in ((('U1', 'T1'), True), (('U2', 'T1'), False)):
