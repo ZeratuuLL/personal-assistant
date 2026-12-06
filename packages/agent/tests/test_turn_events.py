@@ -1,0 +1,86 @@
+"""Task-tool events on a turn's stream, the end of a turn, and a stream that closes early.
+
+The stand-in runtime plays the tool server too (``event:`` and ``linger:`` steps). No real
+runtime, tool or provider runs. Run from the repository root:
+
+    uv run --frozen python -m unittest discover -s packages/agent/tests -v
+"""
+import json
+import socket
+import time
+import unittest
+
+from kit import Server, Workspace, pid_alive, wait_until
+
+READY = "Sign in in the Chrome window that just opened."
+READY_STEP = "event:readiness:" + READY.replace(" ", "_")
+
+
+class EventTests(unittest.TestCase):
+    def setUp(self):
+        self.ws = Workspace()
+        self.addCleanup(self.ws.remove)
+        self.ws.install_stub("stub-one")
+        self.server = Server(self.ws).start()
+        self.addCleanup(self.server.stop)
+        self.conversation = self.server.create()
+
+    def runtime_ended(self) -> int:
+        pid = wait_until(lambda: self.ws.invocations() and self.ws.invocations()[-1]["pid"], "the launch")
+        wait_until(lambda: not pid_alive(pid), "the runtime to end")
+        return pid
+
+    def test_tool_events_arrive_before_the_turn_ends_and_a_result_at_the_exit_is_not_lost(self):
+        stream = self.server.stream(self.conversation, f"event:started {READY_STEP} hold:ready event:result final")
+        self.ws.hold_pid("ready")
+        readiness = stream.wait_for("tool_readiness")
+        self.assertEqual(readiness, {"turn": 1, "call_id": "stub-call", "message": READY})
+        self.assertEqual(stream.names(), ["turn_started", "tool_progress", "tool_readiness"])  # still running
+        self.ws.release("ready")  # the result is written as the runtime exits
+        self.assertEqual(stream.finish().names()[3:], ["tool_result", "turn_completed"])
+        self.assertEqual(stream.events[3][1], {"turn": 1, "call_id": "stub-call", "status": "completed"})
+
+    def test_a_cancellation_accepted_while_the_turn_waits_for_late_events_is_never_a_completion(self):
+        stream = self.server.stream(self.conversation, "say:a event:started linger:4 final")
+        self.runtime_ended()
+        time.sleep(0.5)  # the turn is now waiting for its tool server's connection to close
+        cancelled = self.server.post(f"/v1/conversations/{self.conversation}/cancel")
+        self.assertEqual((cancelled.status_code, cancelled.json()), (200, {"cancelled": True}))
+        self.assertEqual(stream.finish().names(), ["turn_started", "text", "tool_progress", "tool_result", "turn_cancelled"])
+        self.assertEqual(stream.events[3][1]["status"], "cancelled")
+        end = self.ws.records(self.conversation)[-1]
+        self.assertEqual((end["status"], "reply" in end), ("cancelled", False))
+        late = self.server.post(f"/v1/conversations/{self.conversation}/cancel")  # decided once
+        self.assertEqual((late.status_code, late.json()["error"]["code"]), (409, "not_running"))
+
+    def test_a_call_whose_result_never_arrives_is_ended_as_lost_when_the_wait_runs_out(self):
+        started = time.monotonic()
+        stream = self.server.stream(self.conversation, "say:b event:started linger:9 final").finish()
+        self.assertEqual(stream.names(), ["turn_started", "text", "tool_progress", "tool_result", "turn_completed"])
+        self.assertEqual(stream.events[3][1], {"turn": 1, "call_id": "stub-call", "status": "lost"})
+        self.assertTrue(4.5 <= time.monotonic() - started < 9, "the wait is bounded at five seconds")
+
+    def test_a_stream_that_closes_before_the_turn_settles_stops_the_turn_as_interrupted(self):
+        # The listener leaves while a tool call (a write, say) is outstanding: no result for it was seen.
+        text = "say:part event:started hold:never say:rest final"
+        body = json.dumps({"text": text}).encode("utf-8")
+        listener = socket.create_connection(("127.0.0.1", self.server.port))
+        listener.sendall(f"POST /v1/conversations/{self.conversation}/turns HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                         f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n".encode("ascii") + body)
+        pid = self.ws.hold_pid("never")
+        listener.close()
+        wait_until(lambda: self.ws.records(self.conversation)[-1]["type"] == "end", "the turn to be stopped")
+        end = self.ws.records(self.conversation)[-1]
+        self.assertEqual((end["status"], end["reason"], end["next_actor"], "reply" in end),
+                         ("interrupted", "turn interrupted", "agent", False))
+        self.assertFalse(pid_alive(pid), "the runtime's process group was ended")
+        # What the page shows comes from this read: interrupted, with no reply, and never completed.
+        read = self.server.read(self.conversation)
+        self.assertEqual([(message["role"], message["status"]) for message in read["messages"]], [("user", "interrupted")])
+        time.sleep(0.5)
+        self.assertEqual(len(self.ws.invocations()), 1, "nothing was sent again")
+        self.assertEqual(self.ws.records(self.conversation)[-1], end)
+
+
+if __name__ == "__main__":
+    unittest.main()

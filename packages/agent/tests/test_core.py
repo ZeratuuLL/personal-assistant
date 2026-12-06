@@ -386,7 +386,9 @@ class BoundaryTests(CoreCase):
 
         listeners = subprocess.run(["lsof", "-nP", "-a", "-p", str(server.proc.pid), "-iTCP", "-sTCP:LISTEN"],
                                    capture_output=True, text=True).stdout.splitlines()[1:]
-        self.assertEqual([line.split()[-2] for line in listeners], [f"127.0.0.1:{server.port}"])
+        addresses = [line.split()[-2] for line in listeners]  # the HTTP interface and the task-tool event sink
+        self.assertTrue(len(addresses) == 2 and f"127.0.0.1:{server.port}" in addresses, addresses)
+        self.assertTrue(all(address.startswith("127.0.0.1:") for address in addresses), addresses)
 
         foreign = server.client.get(server.url + "/v1/conversations", headers={"Host": "example.com"})
         self.assertEqual((foreign.status_code, foreign.json()["error"]["code"]), (403, "host_not_allowed"))
