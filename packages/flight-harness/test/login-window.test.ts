@@ -78,7 +78,7 @@ const sleep=(ms:number)=>new Promise<void>(resolve=>setTimeout(resolve,ms));
 function assertTimeout(r:Run,operation:string,source:string):void {
  assert.equal(r.exit,57);assert.equal(r.exit,exitCodes.LOGIN_TIMEOUT);assert.equal(r.code,'LOGIN_TIMEOUT');
  assert.equal(r.err.length,1);
- assert.ok(r.err[0]!.startsWith(`Profile 'fixture' could not complete ${operation} with source '${source}'. LOGIN_TIMEOUT: ${S} Logs saved at `),r.err[0]);
+ assert.ok(r.err[0]!.startsWith(`Profile 'fixture' could not complete ${operation} with source '${source}'. LOGIN_TIMEOUT: ${S}\nError code: LOGIN_TIMEOUT\nLogs saved at `),r.err[0]);
  assert.equal(occurrences(r.err.join('\n')+r.out.join('\n'),S),1);
  assert.doesNotMatch(r.err.join('\n')+r.out.join('\n'),/\b(?:5|15|20|five|fifteen|twenty) minutes/i);
  assert.ok(r.promptAt!==undefined);assert.equal(r.prompts,1);

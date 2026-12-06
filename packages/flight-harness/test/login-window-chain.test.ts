@@ -108,7 +108,7 @@ async function run(t:T,argv:string[],hold:()=>boolean,begin?:(startedAt:number)=
 function assertTimeout(r:Run,source:string,after=WINDOW):void {
  assert.equal(r.exit,57,r.err.join('\n'));assert.equal(r.exit,exitCodes.LOGIN_TIMEOUT);assert.equal(r.code,'LOGIN_TIMEOUT');
  assert.equal(r.err.length,1);
- assert.ok(r.err[0]!.startsWith(`Profile 'fixture' could not complete auth-login with source '${source}'. LOGIN_TIMEOUT: ${S} Logs saved at `),r.err[0]);
+ assert.ok(r.err[0]!.startsWith(`Profile 'fixture' could not complete auth-login with source '${source}'. LOGIN_TIMEOUT: ${S}\nError code: LOGIN_TIMEOUT\nLogs saved at `),r.err[0]);
  const all=r.err.join('\n')+r.out.join('\n');
  assert.equal(occurrences(all,S),1);
  assert.doesNotMatch(all,/\b(?:5|15|20|five|fifteen|twenty) minutes/i);
