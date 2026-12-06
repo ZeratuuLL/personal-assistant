@@ -1,8 +1,10 @@
 """The reference decoder: raw model text in, an answer for every tool call the model emitted.
 
 A call is written ``<tool_call>{"name": ..., "arguments": {...}}</tool_call>``. The model
-emitted one wherever the opening tag is followed by ``{``; other text is prose and gets no
-answer. ``decode`` handles the calls in order and returns one record per call::
+emitted one wherever the opening tag stands outside a Markdown fenced block and is followed
+by ``{``. Other text is prose and gets no answer: a fenced block, tags included, is an
+example and is never dispatched. ``decode`` handles the calls in order and returns one
+record per call::
 
     {"call": {"name", "arguments"} | None, "forwarded": BOOL, "call_id": ID | None, "result": {...}}
 
@@ -16,12 +18,15 @@ answer. ``decode`` handles the calls in order and returns one record per call::
 ``call_id`` is for the host's records only; it is never inside ``result``.
 """
 import json
+import re
 
 from . import definition as definition_module
 from . import dispatch as dispatch_module
 from . import results, trace
 
 OPEN, CLOSE = "<tool_call>", "</tool_call>"
+# A Markdown fenced block: from a fence line to the next fence line of the same kind, or to the end.
+_FENCED = re.compile(r"(?ms)^ {0,3}(`{3,}|~{3,}).*?(?:^ {0,3}\1[`~]*[ \t]*$|\Z)")
 
 
 def registered(definitions: dict) -> dict:
@@ -37,7 +42,8 @@ def registered(definitions: dict) -> dict:
 
 def emitted_calls(text) -> list:
     """Every call the model emitted, in order: ``{"name", "arguments"}``, or ``None`` for a malformed block."""
-    found, position = [], text.find(OPEN) if isinstance(text, str) else -1
+    text = _FENCED.sub("", text) if isinstance(text, str) else ""  # a fenced block is an example, not a call
+    found, position = [], text.find(OPEN)
     while position != -1:
         start = position + len(OPEN)
         start += len(text[start:]) - len(text[start:].lstrip())

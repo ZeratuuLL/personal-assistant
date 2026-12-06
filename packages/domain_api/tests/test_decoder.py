@@ -53,6 +53,16 @@ class DecoderTest(DispatchCase):
             self.assertEqual(self.decode(text), [])
         self.assertEqual(self.launches(), [])
 
+    def test_a_fenced_example_is_not_dispatched_and_a_real_call_outside_it_is(self):
+        example = call("probe_write", {"operation": "send", "text": "example"})
+        real = call("probe_write", {"operation": "send", "text": "real"})
+        text = (f"Example only:\n```\n{example}\n```\nAnd in another style:\n~~~json\n{example}\n~~~\n"
+                f"Now the call.\n{real}\nAn unfinished example:\n```\n{example}\n")
+        records = self.decode(text)
+        self.assertEqual([record["call"]["arguments"]["text"] for record in records], ["real"])
+        self.assertEqual([json.loads(launch["stdin"]) for launch in self.launches()], [{"text": "real"}])
+        self.assertEqual(self.decode(f"```\n{example}\n```"), [])
+
     def test_a_read_binding_cannot_reach_a_write(self):
         self.assertEqual(sorted(decoder.registered(self.definitions)), ["probe", "probe_write"])
         records = self.decode(call("probe", {"operation": "send", "text": "x"}) + call("probe_write", emit()))
