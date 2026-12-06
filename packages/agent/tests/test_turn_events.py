@@ -12,9 +12,12 @@ of a running turn waits on an event stream.
 import json
 import socket
 import threading
+import time
 import unittest
 
-from kit import WAIT_SECONDS, Server, Workspace, wait_until
+from kit import WAIT_SECONDS, Server, Workspace, pid_alive, wait_until
+
+FINAL = {"turn_completed", "turn_failed", "turn_cancelled", "turn_interrupted"}
 
 READY = "Sign in in the Chrome window that just opened."
 READY_STEP = "event:readiness:" + READY.replace(" ", "_")
@@ -169,7 +172,7 @@ class EndOfTurnTests(EventCase):
         self.assertEqual(len(self.ws.invocations()), 3)
         self.assertEqual(self.server.read(self.conversation)["messages"][-1]["text"], "answer")
 
-    def test_a_result_written_as_the_runtime_ends_is_delivered_every_time(self):
+    def test_a_result_written_as_the_runtime_ends_is_delivered_before_the_final_event(self):
         # No wait between the result and the end: the sink line and the runtime's exit race each other.
         for _ in range(12):
             names = self.send("event:started event:result final").finish().names()
@@ -185,6 +188,53 @@ class EndOfTurnTests(EventCase):
         self.assertNotIn("turn_completed", names)
         read = self.server.read(self.conversation)
         self.assertEqual((read["messages"][-1]["status"], read["running_turn"]), ("cancelled", None))
+        # The call that had started is ended on the log too, as cancelled, before the turn's final event.
+        result = [data for _, name, data in stream.events if name == "tool_result"]
+        self.assertEqual([(data["call_id"], data["status"]) for data in result], [("stub-call", "cancelled")])
+        self.assertLess(names.index("tool_result"), names.index("turn_cancelled"))
+
+    def test_a_cancellation_accepted_while_the_turn_waits_for_late_events_is_never_reported_as_completed(self):
+        # The runtime ends by itself with a successful final line; its tool server stays connected for 4 s,
+        # so the turn is waiting for late events when the cancellation arrives.
+        stream = self.send("say:a event:started linger:4 final")
+        stream.wait_for("text")
+        runtime = wait_until(lambda: self.ws.invocations() and self.ws.invocations()[-1]["pid"], "the launch")
+        wait_until(lambda: not pid_alive(runtime), "the runtime to end by itself")
+        time.sleep(0.5)  # well inside the wait for the tool server's last events
+        self.assertFalse(set(stream.names()) & FINAL, "the turn is still waiting")
+        asked = time.monotonic()
+        cancelled = self.server.post(f"/v1/conversations/{self.conversation}/cancel")
+        self.assertEqual((cancelled.status_code, cancelled.json()), (200, {"cancelled": True}))
+        self.assertLess(time.monotonic() - asked, 2.0, "the cancellation ends the wait")
+        names = stream.finish().names()
+        self.assertEqual(names[-1], "turn_cancelled", names)
+        self.assertNotIn("turn_completed", names)
+        read = self.server.read(self.conversation)
+        self.assertEqual([message["role"] for message in read["messages"]], ["user"])  # no reply is saved
+        self.assertEqual((read["messages"][-1]["status"], read["next_actor"]), ("cancelled", "agent"))
+        end = self.ws.records(self.conversation)[-1]
+        self.assertEqual((end["type"], end["status"]), ("end", "cancelled"))
+        self.assertNotIn("reply", end)
+        self.assertEqual([data["status"] for _, name, data in stream.events if name == "tool_result"], ["cancelled"])
+        # Once the outcome is decided a cancellation is not accepted, and changes nothing.
+        late = self.server.post(f"/v1/conversations/{self.conversation}/cancel")
+        self.assertEqual((late.status_code, late.json()["error"]["code"]), (409, "not_running"))
+
+    def test_a_call_whose_result_never_arrives_is_ended_as_lost_when_the_wait_runs_out(self):
+        # The tool server stays connected and silent for longer than the turn waits (5 s).
+        started = time.monotonic()
+        stream = self.send("say:b event:started linger:9 final").finish()
+        took = time.monotonic() - started
+        names = stream.names()
+        self.assertEqual(names, ["turn_started", "text", "tool_progress", "tool_result", "turn_completed"])
+        result = stream.events[3][2]
+        self.assertEqual((result["call_id"], result["status"], result["turn"]), ("stub-call", "lost", 1))
+        self.assertTrue(4.5 <= took < 9, f"the wait is bounded: {took:.1f} s")
+        self.assertEqual(self.follow(1, after=3).finish().names(), ["tool_result", "turn_completed"])
+        self.assertEqual(self.server.read(self.conversation)["messages"][-1]["text"], "b")
+        # What the lingering tool server sends or closes afterwards changes nothing.
+        time.sleep(4.5)
+        self.assertEqual(self.follow(1).finish().events, stream.events)
 
 
 class ReconnectTests(EventCase):
