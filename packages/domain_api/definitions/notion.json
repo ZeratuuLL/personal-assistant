@@ -459,7 +459,8 @@
         {
           "operation": "list_profiles"
         }
-      ]
+      ],
+      "max_invocation_seconds": 30
     },
     "list_workspaces": {
       "description": "List a profile's saved workspace connections (local; access is not checked).",
@@ -492,7 +493,8 @@
           "operation": "list_workspaces",
           "profile": "home"
         }
-      ]
+      ],
+      "max_invocation_seconds": 30
     },
     "status": {
       "description": "Check a saved connection without starting any sign-in: working, needs sign-in, or could not check.",
@@ -535,7 +537,8 @@
           "profile": "home",
           "workspace": "default"
         }
-      ]
+      ],
+      "max_invocation_seconds": 380
     },
     "search": {
       "description": "Search Notion pages and databases, or look up a user.",
@@ -612,7 +615,8 @@
           "profile": "home",
           "query": "parity main-20261202T1006Z"
         }
-      ]
+      ],
+      "max_invocation_seconds": 1300
     },
     "ai_search": {
       "description": "Search with Notion AI, when the connection's tool access says it is available.",
@@ -661,7 +665,8 @@
           "profile": "home",
           "query": "travel plans"
         }
-      ]
+      ],
+      "max_invocation_seconds": 1300
     },
     "fetch": {
       "description": "Read a page, database, data source or saved view.",
@@ -715,7 +720,8 @@
           "id": "https://app.notion.com/p/42af1c79af2f814fbe40e38bf457072a",
           "include_discussions": true
         }
-      ]
+      ],
+      "max_invocation_seconds": 1300
     },
     "get_comments": {
       "description": "Read a page's discussions and comments.",
@@ -786,7 +792,8 @@
             "discussion_id"
           ]
         }
-      ]
+      ],
+      "max_invocation_seconds": 1300
     },
     "list_private_pages": {
       "description": "List the pages and databases in the person's Private sidebar section.",
@@ -837,7 +844,8 @@
           "operation": "list_private_pages",
           "profile": "home"
         }
-      ]
+      ],
+      "max_invocation_seconds": 1300
     },
     "list_shared_pages": {
       "description": "List the pages and databases in the person's Shared sidebar section.",
@@ -888,7 +896,8 @@
           "operation": "list_shared_pages",
           "profile": "home"
         }
-      ]
+      ],
+      "max_invocation_seconds": 1300
     },
     "list_recent_pages": {
       "description": "List the pages and databases in the person's recently viewed items.",
@@ -939,7 +948,8 @@
           "operation": "list_recent_pages",
           "profile": "home"
         }
-      ]
+      ],
+      "max_invocation_seconds": 1300
     },
     "list_favorite_pages": {
       "description": "List the pages and databases in the person's favorites.",
@@ -990,7 +1000,8 @@
           "operation": "list_favorite_pages",
           "profile": "home"
         }
-      ]
+      ],
+      "max_invocation_seconds": 1300
     },
     "get_users": {
       "description": "List or find workspace members and guests.",
@@ -1050,7 +1061,8 @@
           "profile": "home",
           "name_query": "alex"
         }
-      ]
+      ],
+      "max_invocation_seconds": 1300
     },
     "get_teams": {
       "description": "List or find teamspaces.",
@@ -1097,7 +1109,8 @@
           "operation": "get_teams",
           "profile": "home"
         }
-      ]
+      ],
+      "max_invocation_seconds": 1300
     },
     "query_rows": {
       "description": "Read up to 100 rows of one data source, with optional sorts and selected properties.",
@@ -1162,7 +1175,8 @@
           "data_source_url": "collection://f336d0bc-b841-465b-8045-024475c079dd",
           "page_size": 20
         }
-      ]
+      ],
+      "max_invocation_seconds": 1300
     },
     "query_view": {
       "description": "Read the rows of a saved database view with its own filters and sorts.",
@@ -1230,7 +1244,8 @@
           "profile": "home",
           "view_url": "https://www.notion.so/f336d0bcb841465b8045024475c079dd?v=0123456789abcdef0123456789abcdef"
         }
-      ]
+      ],
+      "max_invocation_seconds": 1300
     },
     "query_sql": {
       "description": "Run a read-only SQLite query over fetched data sources.",
@@ -1297,7 +1312,8 @@
             "Done"
           ]
         }
-      ]
+      ],
+      "max_invocation_seconds": 1300
     },
     "create_private_page": {
       "description": "Create a private workspace-level page (no parent) with a title and optional content.",
@@ -1358,7 +1374,8 @@
           "profile": "home",
           "title": "parity dev-20261202T1006Z"
         }
-      ]
+      ],
+      "max_invocation_seconds": 1300
     },
     "create_subpage": {
       "description": "Create a page under a parent page, with a title and optional content.",
@@ -1426,7 +1443,8 @@
           "parent_page_id": "https://app.notion.com/p/42af1c79af2f814fbe40e38bf457072a",
           "title": "Notes"
         }
-      ]
+      ],
+      "max_invocation_seconds": 1300
     },
     "create_database_page": {
       "description": "Add a page (row) to a data source, with values for its properties.",
@@ -1495,7 +1513,8 @@
             "Status": "Not started"
           }
         }
-      ]
+      ],
+      "max_invocation_seconds": 1300
     },
     "update_page_properties": {
       "description": "Change a page's property values (a non-database page has only title).",
@@ -1554,7 +1573,8 @@
             "title": "Renamed"
           }
         }
-      ]
+      ],
+      "max_invocation_seconds": 1300
     },
     "edit_page_content": {
       "description": "Replace exact text in a page's content.",
@@ -1616,7 +1636,8 @@
             }
           ]
         }
-      ]
+      ],
+      "max_invocation_seconds": 1300
     },
     "insert_page_content": {
       "description": "Insert blocks into a page's content.",
@@ -1680,7 +1701,8 @@
             "type": "end"
           }
         }
-      ]
+      ],
+      "max_invocation_seconds": 1300
     },
     "replace_page_content": {
       "description": "Replace a page's whole content (child pages and databases must be kept with their tags).",
@@ -1737,7 +1759,8 @@
           "page_id": "https://app.notion.com/p/42af1c79af2f814fbe40e38bf457072a",
           "content": "# Plan\n\nNew text."
         }
-      ]
+      ],
+      "max_invocation_seconds": 1300
     },
     "create_comment": {
       "description": "Comment on a page, on selected text, or reply to a discussion or comment.",
@@ -1814,7 +1837,8 @@
             "selection_with_ellipsis"
           ]
         }
-      ]
+      ],
+      "max_invocation_seconds": 1300
     },
     "create_database": {
       "description": "Create a database from a CREATE TABLE schema or a canonical type.",
@@ -1899,7 +1923,8 @@
             "parent"
           ]
         }
-      ]
+      ],
+      "max_invocation_seconds": 1300
     },
     "update_data_source": {
       "description": "Change a data source's title, description, inline display or columns.",
@@ -1976,7 +2001,8 @@
             "is_inline"
           ]
         }
-      ]
+      ],
+      "max_invocation_seconds": 1300
     },
     "create_view": {
       "description": "Add a view of a data source to a database, a page or a dashboard.",
@@ -2073,7 +2099,8 @@
             "equals": "dashboard"
           }
         }
-      ]
+      ],
+      "max_invocation_seconds": 1300
     },
     "update_view": {
       "description": "Rename a view or change its filters, sorts or display.",
@@ -2140,7 +2167,8 @@
             "configure"
           ]
         }
-      ]
+      ],
+      "max_invocation_seconds": 1300
     }
   },
   "errors": {
