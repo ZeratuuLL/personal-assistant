@@ -1,0 +1,460 @@
+{
+ "generated_by": "packages/domain_api/generate.py; edit the definitions, not this file",
+ "tools": [
+  {
+   "name": "map",
+   "tool": "map",
+   "effect": "read",
+   "operations": [
+    "place",
+    "route"
+   ],
+   "description": "Google Maps facts for one precisely identified place (hours, rating, reviews, website), and driving or transit routes with distance, travel time and arrive-by planning. Uses billed Google Maps APIs.\nReads only; it changes nothing.\nOperations:\n- place: Opening hours, aggregate rating, attributed reviews and website for one place, by query or place identifier. Requires `include`. Optional `query`, `place_id` and `language_code`. Give exactly one of `query` or `place_id`; if several are given, the rejection names one of them.\n- route: Route distance and travel time between two places by driving and/or transit, with depart-at, arrive-by or a deadline. Optional `origin_address`, `origin_query`, `origin_place_id`, `origin_coordinates`, `destination_address`, `destination_query`, `destination_place_id`, `destination_coordinates`, `modes`, `depart_at`, `arrive_by`, `arrival_deadline`, `earliest_departure`, `time_zone`, `buffer_minutes`, `transit_preference`, `rail_only` and `units`. Give exactly one of `origin_address`, `origin_query`, `origin_place_id` or `origin_coordinates`; if several are given, the rejection names one of them. Give exactly one of `destination_address`, `destination_query`, `destination_place_id` or `destination_coordinates`; if several are given, the rejection names one of them. Give at most one of `arrive_by` or `depart_at`; if several are given, the rejection names one of them. Give at most one of `arrive_by` or `arrival_deadline`; if several are given, the rejection names one of them. `earliest_departure` needs `arrive_by`. `earliest_departure` is only allowed when `modes` includes \"drive\". `transit_preference` is only allowed when `modes` includes \"transit\". `rail_only` is only allowed when `modes` includes \"transit\".",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "operation": {
+      "type": "string",
+      "enum": [
+       "place",
+       "route"
+      ],
+      "description": "The operation to run; each accepts only the fields listed for it in the tool description."
+     },
+     "query": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 300,
+      "description": "The place as a name with its city, such as 'Space Needle, Seattle, WA'. (Used by: place.)"
+     },
+     "place_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 300,
+      "pattern": "^[A-Za-z0-9_-]+$",
+      "description": "Google place identifier of the place. (Used by: place.)"
+     },
+     "include": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+       "type": "string",
+       "enum": [
+        "hours",
+        "rating",
+        "reviews",
+        "website"
+       ]
+      },
+      "description": "Which facts to return. (Used by: place.)"
+     },
+     "language_code": {
+      "type": "string",
+      "pattern": "^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$",
+      "description": "Language for the place facts, such as en or fr. (Used by: place.)"
+     },
+     "origin_address": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 300,
+      "description": "Where the trip starts, as a full street address. (Used by: route.)"
+     },
+     "origin_query": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 300,
+      "description": "Where the trip starts, as a named place with its city. (Used by: route.)"
+     },
+     "origin_place_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 300,
+      "pattern": "^[A-Za-z0-9_-]+$",
+      "description": "Where the trip starts, as a Google place identifier. (Used by: route.)"
+     },
+     "origin_coordinates": {
+      "type": "string",
+      "pattern": "^-?[0-9]+(\\.[0-9]+)?,-?[0-9]+(\\.[0-9]+)?$",
+      "description": "Where the trip starts, as latitude,longitude such as 47.6205,-122.3493. (Used by: route.)"
+     },
+     "destination_address": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 300,
+      "description": "Where the trip ends, as a full street address. (Used by: route.)"
+     },
+     "destination_query": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 300,
+      "description": "Where the trip ends, as a named place with its city. (Used by: route.)"
+     },
+     "destination_place_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 300,
+      "pattern": "^[A-Za-z0-9_-]+$",
+      "description": "Where the trip ends, as a Google place identifier. (Used by: route.)"
+     },
+     "destination_coordinates": {
+      "type": "string",
+      "pattern": "^-?[0-9]+(\\.[0-9]+)?,-?[0-9]+(\\.[0-9]+)?$",
+      "description": "Where the trip ends, as latitude,longitude. (Used by: route.)"
+     },
+     "modes": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+       "type": "string",
+       "enum": [
+        "drive",
+        "transit"
+       ]
+      },
+      "description": "Ways to travel; give both to compare driving and transit. (Used by: route.)",
+      "default": [
+       "drive"
+      ]
+     },
+     "depart_at": {
+      "type": "string",
+      "pattern": "^(now|[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt ][0-9]{2}:[0-9]{2}(:[0-9]{2}(\\.[0-9]{1,9})?)?([Zz]|[+-][0-9]{2}:[0-9]{2})?)$",
+      "description": "When to leave: now, or a date and time with an offset or with time_zone. (Used by: route.)"
+     },
+     "arrive_by": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt ][0-9]{2}:[0-9]{2}(:[0-9]{2}(\\.[0-9]{1,9})?)?([Zz]|[+-][0-9]{2}:[0-9]{2})?$",
+      "description": "Arrive no later than this date and time (offset or time_zone); plans the latest departure. (Used by: route.)"
+     },
+     "arrival_deadline": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt ][0-9]{2}:[0-9]{2}(:[0-9]{2}(\\.[0-9]{1,9})?)?([Zz]|[+-][0-9]{2}:[0-9]{2})?$",
+      "description": "A deadline to check a departure against (offset or time_zone). (Used by: route.)"
+     },
+     "earliest_departure": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt ][0-9]{2}:[0-9]{2}(:[0-9]{2}(\\.[0-9]{1,9})?)?([Zz]|[+-][0-9]{2}:[0-9]{2})?$",
+      "description": "For driving arrive-by: do not leave before this date and time. (Used by: route.)"
+     },
+     "time_zone": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[A-Za-z0-9_+/-]+$",
+      "description": "IANA time zone for local times, such as America/Los_Angeles. (Used by: route.)"
+     },
+     "buffer_minutes": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1440,
+      "description": "Spare minutes to keep before the arrival time. (Used by: route.)"
+     },
+     "transit_preference": {
+      "type": "string",
+      "enum": [
+       "any",
+       "rail"
+      ],
+      "description": "Transit vehicles to prefer. (Used by: route.)"
+     },
+     "rail_only": {
+      "type": "boolean",
+      "description": "Keep only rail itineraries when travelling by transit. (Used by: route.)"
+     },
+     "units": {
+      "type": "string",
+      "enum": [
+       "metric",
+       "imperial"
+      ],
+      "description": "Units for distances. (Used by: route.)"
+     }
+    },
+    "required": [
+     "operation"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "slack",
+   "tool": "slack",
+   "effect": "read",
+   "operations": [
+    "search",
+    "find_channel",
+    "find_user",
+    "read_channel",
+    "read_thread",
+    "read_canvas",
+    "connection_status"
+   ],
+   "description": "Search and read Slack messages, channels, threads and canvases; send messages and replies; create and edit canvases; check the saved connection.\nReads only; it changes nothing.\nOperations:\n- search: Search messages and files in every channel the person can see. Optional `keywords`, `filters`, `question`, `channel_types`, `content_types`, `sort`, `limit` and `cursor`. Give at least one of `keywords` or `filters`.\n- find_channel: Find a channel's ID by name or topic. Requires `keywords`. Optional `question`, `channel_types`, `limit` and `cursor`.\n- find_user: Find a person's user ID by name or email. Requires `keywords`. Optional `question`, `limit` and `cursor`.\n- read_channel: Read a channel's messages, newest first. Requires `channel_id`. Optional `oldest`, `latest`, `limit` and `cursor`.\n- read_thread: Read a message and all its replies. Requires `channel_id` and `message_ts`. Optional `oldest`, `latest`, `limit` and `cursor`.\n- read_canvas: Read a canvas's content and section IDs. Requires `canvas_id`.\n- connection_status: Report whether Slack is set up on this device and a saved sign-in exists. Never contacts Slack or starts sign-in.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "operation": {
+      "type": "string",
+      "enum": [
+       "search",
+       "find_channel",
+       "find_user",
+       "read_channel",
+       "read_thread",
+       "read_canvas",
+       "connection_status"
+      ],
+      "description": "The operation to run; each accepts only the fields listed for it in the tool description."
+     },
+     "keywords": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 20,
+      "items": {
+       "type": "string",
+       "minLength": 1
+      },
+      "description": "Search terms, each one word or one quoted phrase; all must match. (Used by: search, find_channel, find_user.)"
+     },
+     "filters": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Slack search modifiers such as from:<@U123> in:<#C456> after:2025-01-01. (Used by: search.)"
+     },
+     "question": {
+      "type": "string",
+      "description": "The request restated as a plain question, used to rank results. (Used by: search, find_channel, find_user.)"
+     },
+     "channel_types": {
+      "type": "string",
+      "pattern": "^(public_channel|private_channel|mpim|im)(,(public_channel|private_channel|mpim|im))*$",
+      "description": "Comma-separated channel types to include: public_channel, private_channel, mpim, im. (Used by: search, find_channel.)"
+     },
+     "content_types": {
+      "type": "string",
+      "pattern": "^(messages|files)(,(messages|files))?$",
+      "description": "What to find: messages, files, or both separated by a comma. (Used by: search.)"
+     },
+     "sort": {
+      "type": "string",
+      "enum": [
+       "score",
+       "timestamp"
+      ],
+      "description": "Result order. (Used by: search.)"
+     },
+     "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 100,
+      "description": "Maximum results or messages to return. (Used by: search, find_channel, find_user, read_channel, read_thread.)"
+     },
+     "cursor": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The next-page cursor a previous result returned. (Used by: search, find_channel, find_user, read_channel, read_thread.)"
+     },
+     "channel_id": {
+      "type": "string",
+      "pattern": "^[A-Z][A-Z0-9]+$",
+      "description": "Slack channel, private group or conversation ID (or a user ID for a direct message). (Used by: read_channel, read_thread.)"
+     },
+     "oldest": {
+      "type": "string",
+      "pattern": "^[0-9]+(\\.[0-9]+)?$",
+      "description": "Start of the time range, as a Slack timestamp string. (Used by: read_channel, read_thread.)"
+     },
+     "latest": {
+      "type": "string",
+      "pattern": "^[0-9]+(\\.[0-9]+)?$",
+      "description": "End of the time range, as a Slack timestamp string. (Used by: read_channel, read_thread.)"
+     },
+     "message_ts": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+$",
+      "description": "Timestamp of the parent message, exactly as Slack gave it, such as 1234567890.123456. (Used by: read_thread.)"
+     },
+     "canvas_id": {
+      "type": "string",
+      "pattern": "^[A-Z][A-Z0-9]+$",
+      "description": "Identifier of a canvas, such as F1234567890. (Used by: read_canvas.)"
+     }
+    },
+    "required": [
+     "operation"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "slack_write",
+   "tool": "slack",
+   "effect": "write",
+   "operations": [
+    "send_message",
+    "create_canvas",
+    "update_canvas"
+   ],
+   "description": "Search and read Slack messages, channels, threads and canvases; send messages and replies; create and edit canvases; check the saved connection.\nMakes changes; use only for a change the person authorized.\nOperations:\n- send_message: Send a message to a channel or person, or reply in a thread. Requires `channel_id` and `message`. Optional `thread_ts` and `reply_broadcast`. `reply_broadcast` needs `thread_ts`.\n- create_canvas: Create a canvas with a title and content. Requires `title` and `content`.\n- update_canvas: Edit sections of an existing canvas; read it first for current section IDs. Requires `canvas_id` and `edits`.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "operation": {
+      "type": "string",
+      "enum": [
+       "send_message",
+       "create_canvas",
+       "update_canvas"
+      ],
+      "description": "The operation to run; each accepts only the fields listed for it in the tool description."
+     },
+     "channel_id": {
+      "type": "string",
+      "pattern": "^[A-Z][A-Z0-9]+$",
+      "description": "Slack channel, private group or conversation ID (or a user ID for a direct message). (Used by: send_message.)"
+     },
+     "message": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 5000,
+      "description": "The message text, in Markdown. (Used by: send_message.)"
+     },
+     "thread_ts": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+$",
+      "description": "Timestamp of the thread's root message; makes the message a reply. (Used by: send_message.)"
+     },
+     "reply_broadcast": {
+      "type": "boolean",
+      "description": "Also show a thread reply in the channel. (Used by: send_message.)"
+     },
+     "title": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255,
+      "description": "Title of the canvas. (Used by: create_canvas.)"
+     },
+     "content": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Canvas content, in canvas-flavored Markdown. (Used by: create_canvas.)"
+     },
+     "canvas_id": {
+      "type": "string",
+      "pattern": "^[A-Z][A-Z0-9]+$",
+      "description": "Identifier of a canvas, such as F1234567890. (Used by: update_canvas.)"
+     },
+     "edits": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 100,
+      "items": {
+       "type": "object",
+       "properties": {
+        "edit_type": {
+         "type": "string",
+         "enum": [
+          "append",
+          "prepend",
+          "replace",
+          "delete"
+         ]
+        },
+        "section_id": {
+         "type": "string",
+         "minLength": 1
+        },
+        "content": {
+         "type": "string",
+         "minLength": 1
+        }
+       },
+       "required": [
+        "edit_type"
+       ],
+       "additionalProperties": false
+      },
+      "description": "Edits applied together to one snapshot of the canvas. (Used by: update_canvas.)"
+     }
+    },
+    "required": [
+     "operation"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "weather",
+   "tool": "weather",
+   "effect": "read",
+   "operations": [
+    "search",
+    "day"
+   ],
+   "description": "Find a location, then read one local day of hourly weather, air quality and official alerts for it, from 1940 through 15 days ahead.\nReads only; it changes nothing.\nOperations:\n- search: List location candidates for a name or postal code; never selects one. Pick one, then ask for its day. Requires `query`. Optional `country`.\n- day: One local day of hourly weather, air quality and alerts for a location a search returned. Requires `latitude`, `longitude`, `timezone` and `date`. Optional `units` and `country`.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "operation": {
+      "type": "string",
+      "enum": [
+       "search",
+       "day"
+      ],
+      "description": "The operation to run; each accepts only the fields listed for it in the tool description."
+     },
+     "query": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200,
+      "pattern": "^[^-]",
+      "description": "Place name or postal code to look up, such as 'Cambridge' or 'Paris'. (Used by: search.)"
+     },
+     "country": {
+      "type": "string",
+      "pattern": "^[A-Za-z]{2}$",
+      "description": "Two-letter ISO 3166-1 country code: narrows a search, or, for a day's weather, the chosen location's country (enables official all-clear alerts)."
+     },
+     "latitude": {
+      "type": "number",
+      "minimum": -90,
+      "maximum": 90,
+      "description": "Latitude of the chosen location, from a search result. (Used by: day.)"
+     },
+     "longitude": {
+      "type": "number",
+      "minimum": -180,
+      "maximum": 180,
+      "description": "Longitude of the chosen location, from a search result. (Used by: day.)"
+     },
+     "timezone": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[A-Za-z0-9_+/-]+$",
+      "description": "IANA time zone of the location, from a search result, such as Europe/Paris. (Used by: day.)"
+     },
+     "date": {
+      "type": "string",
+      "pattern": "^([0-9]{4}-[0-9]{2}-[0-9]{2}|today|tomorrow)$",
+      "description": "Local day in the location's zone: YYYY-MM-DD (past dates back to 1940 are allowed), today or tomorrow. (Used by: day.)"
+     },
+     "units": {
+      "type": "string",
+      "enum": [
+       "metric",
+       "imperial"
+      ],
+      "description": "Unit system for the report; the utility uses metric when omitted. (Used by: day.)"
+     }
+    },
+    "required": [
+     "operation"
+    ],
+    "additionalProperties": false
+   }
+  }
+ ]
+}

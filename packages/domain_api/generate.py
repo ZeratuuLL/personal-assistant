@@ -1,0 +1,322 @@
+"""Generate the host tool schemas, binding names and parameter reference from the definitions.
+
+Audience: the owner of the generated JSON (regenerates it when a definition changes), main
+(produces and commits the Markdown reference), and the tool server, which lists exactly the
+bindings in ``generated/tools.json``.
+
+Run from the repository root::
+
+    uv run --frozen python -m packages.domain_api.generate --only json       # write generated/tools.json
+    uv run --frozen python -m packages.domain_api.generate --only markdown   # write generated/parameters.md
+    uv run --frozen python -m packages.domain_api.generate --check           # exit 1 when either is stale
+
+``--check`` (optionally with ``--only``) writes nothing; it exits 0 when the files equal what
+the definitions produce, 1 when one is stale or missing, 2 when a definition cannot be loaded.
+
+**Bindings.** Each tool gives one binding per effect class it has: the read binding is named
+after the tool (``weather``) and offers only its read operations; the write binding is named
+``<tool>_write`` and offers only its write operations. A host can therefore allow reads
+without writes. A binding's request is the tool's own request: the dispatcher validates it
+against the full definition, and a binding only ever forwards its own operations.
+
+**Host schemas.** A binding's ``input_schema`` is one flat object: the selector, as an
+enumeration of the binding's operations, plus every field those operations accept, with its
+type, constraints, pattern, format, default and description; unknown properties are refused.
+Host tool schemas accept no ``oneOf``/``anyOf``/``allOf`` at the top level, so which fields
+an operation accepts or needs, and every composition rule, are written as text in the tool
+and field descriptions. The validator stays the authority for every rule.
+
+**Reference.** The Markdown reference lists, per tool and operation, its binding, effect,
+parameters (type, required or optional, default, constraints) and rules in words, and the
+definition's examples. The output is deterministic: the same definitions give the same bytes.
+"""
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from . import definition as definition_module
+
+PACKAGE_DIR = Path(__file__).resolve().parent
+GENERATED_DIR = PACKAGE_DIR / "generated"
+TOOLS_FILE = GENERATED_DIR / "tools.json"
+REFERENCE_FILE = GENERATED_DIR / "parameters.md"
+WRITE_SUFFIX = "_write"
+_SCHEMA_KEYS = ("type", "enum", "minimum", "maximum", "minLength", "maxLength", "pattern", "format",
+                "minItems", "maxItems", "uniqueItems", "maxProperties")
+
+
+# ---------------------------------------------------------------- wording
+
+def _names(fields) -> str:
+    quoted = [f"`{name}`" for name in fields]
+    return quoted[0] if len(quoted) == 1 else ", ".join(quoted[:-1]) + " and " + quoted[-1]
+
+
+def _either(fields) -> str:
+    quoted = [f"`{name}`" for name in fields]
+    return quoted[0] if len(quoted) == 1 else ", ".join(quoted[:-1]) + " or " + quoted[-1]
+
+
+def _value(value) -> str:
+    return json.dumps(value, ensure_ascii=False)
+
+
+def condition_text(condition: dict) -> str:
+    """A CONDITION in words."""
+    if "not" in condition:
+        inner = condition["not"]
+        if "present" in inner:
+            return condition_text({"field": inner["field"], "present": not inner["present"]})
+        return "not (" + condition_text(inner) + ")" if "not" in inner else _negated(inner)
+    field = f"`{condition['field']}`"
+    if "present" in condition:
+        return f"{field} is given" if condition["present"] else f"{field} is not given"
+    if "equals" in condition:
+        return f"{field} is {_value(condition['equals'])}"
+    if "in" in condition:
+        return f"{field} is one of {', '.join(_value(v) for v in condition['in'])}"
+    return f"{field} includes {_value(condition['contains'])}"
+
+
+def _negated(condition: dict) -> str:
+    field = f"`{condition['field']}`"
+    if "equals" in condition:
+        return f"{field} is not {_value(condition['equals'])}"
+    if "in" in condition:
+        return f"{field} is none of {', '.join(_value(v) for v in condition['in'])}"
+    return f"{field} does not include {_value(condition['contains'])}"
+
+
+def rule_text(rule: dict) -> str:
+    """A composition RULE in words, as the reference and the host descriptions show it."""
+    kind = rule["kind"]
+    if kind == "exactly_one_of":
+        return f"Give exactly one of {_either(rule['fields'])}; if several are given, the rejection names one of them."
+    if kind == "at_least_one_of":
+        return f"Give at least one of {_either(rule['fields'])}."
+    if kind == "conflicts":
+        return f"Give at most one of {_either(rule['fields'])}; if several are given, the rejection names one of them."
+    if kind == "requires":
+        return f"`{rule['field']}` needs {_names(rule['fields'])}."
+    if kind == "required_if":
+        return f"`{rule['field']}` is required when {condition_text(rule['when'])}."
+    if kind == "forbidden_if":
+        when = rule["when"]
+        if "not" in when:
+            return f"`{rule['field']}` is only allowed when {condition_text(when['not'])}."
+        return f"`{rule['field']}` is not allowed when {condition_text(when)}."
+    if kind == "allowed_values":
+        values = ", ".join(_value(v) for v in rule["values"])
+        return f"`{rule['field']}` may only be {values} when {condition_text(rule['when'])}."
+    if kind == "before":
+        relation = "on or before" if rule.get("allow_equal") else "before"
+        return f"`{rule['first']}` must be {relation} `{rule['second']}` when both are given."
+    if kind == "unique_by":
+        return f"Each item of `{rule['field']}` must have a different `{rule['key']}`."
+    raise ValueError(f"unknown rule kind {kind}")
+
+
+# ---------------------------------------------------------------- bindings and schemas
+
+def binding_name(tool: str, effect: str) -> str:
+    return tool if effect == "read" else tool + WRITE_SUFFIX
+
+
+def bindings(definition) -> list[tuple[str, str, list]]:
+    """``(binding name, effect, operations)`` for each effect class the tool has, reads first."""
+    out = []
+    for effect in ("read", "write"):
+        operations = [op for op in definition.operations.values() if op.effect == effect]
+        if operations:
+            out.append((binding_name(definition.tool, effect), effect, operations))
+    return out
+
+
+def field_schema(field: dict) -> dict:
+    """The host schema of one declared field: its value schema plus description and default."""
+    schema = {key: field[key] for key in _SCHEMA_KEYS if key in field}
+    if "items" in field:
+        schema["items"] = field_schema(field["items"])
+    if field["type"] == "object":
+        if field.get("open_keys"):
+            schema["propertyNames"] = {"minLength": 1}
+            schema["additionalProperties"] = field_schema(field["values"]) if "values" in field else True
+        else:
+            schema["properties"] = {name: field_schema(child) for name, child in field.get("properties", {}).items()}
+            if field.get("required"):
+                schema["required"] = list(field["required"])
+            schema["additionalProperties"] = False
+    if "description" in field:
+        schema["description"] = field["description"]
+    if "default" in field:
+        schema["default"] = field["default"]
+    return schema
+
+
+def _operation_summary(definition, operation) -> str:
+    parts = [f"- {operation.name}: {operation.description}"]
+    required = [name for name in operation.required]
+    optional = [name for name in operation.fields if name not in operation.required]
+    if required:
+        parts.append(f"Requires {_names(required)}.")
+    if optional:
+        parts.append(f"Optional {_names(optional)}.")
+    parts += [rule_text(rule) for rule in operation.rules]
+    return " ".join(parts)
+
+
+def binding_entry(definition, name: str, effect: str, operations: list) -> dict:
+    """One host tool: name, description, input schema, and what the server needs to route it."""
+    fields = []
+    for operation in operations:
+        fields += [field for field in operation.fields if field not in fields]
+    properties = {definition.selector: {
+        "type": "string", "enum": [operation.name for operation in operations],
+        "description": "The operation to run; each accepts only the fields listed for it in the tool description."}}
+    for field in fields:
+        schema = field_schema(definition.fields[field])
+        users = [operation.name for operation in operations if field in operation.fields]
+        if len(users) < len(operations):
+            schema["description"] = f"{schema['description']} (Used by: {', '.join(users)}.)"
+        properties[field] = schema
+    access = "Reads only; it changes nothing." if effect == "read" else \
+        "Makes changes; use only for a change the person authorized."
+    description = "\n".join([definition.description, access, "Operations:",
+                             *(_operation_summary(definition, op) for op in operations)])
+    return {"name": name, "tool": definition.tool, "effect": effect,
+            "operations": [operation.name for operation in operations],
+            "description": description,
+            "input_schema": {"type": "object", "properties": properties,
+                             "required": [definition.selector], "additionalProperties": False}}
+
+
+def tools_document(definitions: dict) -> dict:
+    """The generated tool list, ordered by tool then read before write."""
+    return {"generated_by": "packages/domain_api/generate.py; edit the definitions, not this file",
+            "tools": [binding_entry(definitions[tool], name, effect, operations)
+                      for tool in sorted(definitions)
+                      for name, effect, operations in bindings(definitions[tool])]}
+
+
+def tools_json(definitions: dict) -> str:
+    return json.dumps(tools_document(definitions), indent=1, ensure_ascii=False) + "\n"
+
+
+# ---------------------------------------------------------------- Markdown reference
+
+def _constraints(field: dict) -> str:
+    notes = []
+    if "enum" in field:
+        notes.append("one of " + ", ".join(f"`{v}`" for v in field["enum"]))
+    for key, word in (("minimum", "at least"), ("maximum", "at most")):
+        if key in field:
+            notes.append(f"{word} {field[key]}")
+    if "minLength" in field or "maxLength" in field:
+        notes.append(f"length {field.get('minLength', 0)}–{field.get('maxLength', '…')}")
+    if "pattern" in field:
+        notes.append(f"matches `{field['pattern']}`")
+    if "format" in field:
+        notes.append({"date": "a date, YYYY-MM-DD", "date-time": "an ISO 8601 date and time"}[field["format"]])
+    if field["type"] == "array":
+        if "minItems" in field or "maxItems" in field:
+            notes.append(f"{field.get('minItems', 0)}–{field.get('maxItems', '…')} items")
+        if field.get("uniqueItems"):
+            notes.append("no repeats")
+        if "items" in field:
+            inner = _constraints(field["items"])
+            notes.append(f"items: {field['items']['type']}" + (f", {inner}" if inner else ""))
+    if field["type"] == "object":
+        if field.get("open_keys"):
+            notes.append("keys of your choice" + (f", at most {field['maxProperties']}" if "maxProperties" in field else ""))
+        elif field.get("properties"):
+            required = set(field.get("required", ()))
+            notes.append("properties: " + ", ".join(
+                f"`{name}` ({child['type']}{', required' if name in required else ''})"
+                for name, child in field["properties"].items()))
+    return "; ".join(notes)
+
+
+def _cell(text: str) -> str:
+    return text.replace("|", "\\|").replace("\n", " ")
+
+
+def reference_markdown(definitions: dict) -> str:
+    """The parameter reference, generated from the definitions."""
+    lines = ["# Task tool parameter reference", "",
+             "Generated by `packages/domain_api/generate.py` from `packages/domain_api/definitions/`. "
+             "Do not edit by hand: change a definition and regenerate.", "",
+             "Each tool has a read binding named after it and, when it has write operations, a "
+             "separate write binding named `<tool>_write`. Every request names its operation in the "
+             "selector field. A field an operation does not list is rejected.", ""]
+    for tool in sorted(definitions):
+        definition = definitions[tool]
+        lines += [f"## {tool}", "", definition.description, ""]
+        lines += [f"- `{name}` ({effect}): {', '.join(f'`{op.name}`' for op in operations)}"
+                  for name, effect, operations in bindings(definition)]
+        lines.append("")
+        for operation in definition.operations.values():
+            binding = binding_name(tool, operation.effect)
+            lines += [f"### {tool}.{operation.name}", "", operation.description, "",
+                      f"Binding `{binding}`, effect {operation.effect}. "
+                      f"Selector: `{definition.selector}` = `{operation.name}`.", ""]
+            if operation.fields:
+                lines += ["| Parameter | Type | Required | Default | Constraints | Description |",
+                          "| --- | --- | --- | --- | --- | --- |"]
+                for name in operation.fields:
+                    field = definition.fields[name]
+                    default = f"`{_value(field['default'])}`" if "default" in field else ""
+                    lines.append("| " + " | ".join(_cell(part) for part in (
+                        f"`{name}`", field["type"], "yes" if name in operation.required else "no",
+                        default, _constraints(field), field["description"])) + " |")
+                lines.append("")
+            if operation.rules:
+                lines += ["Rules:", ""] + [f"- {rule_text(rule)}" for rule in operation.rules] + [""]
+            if operation.examples:
+                lines += ["Examples:", ""]
+                for example in operation.examples:
+                    lines += ["```json", json.dumps(example, ensure_ascii=False), "```", ""]
+        if definition.errors:
+            lines += ["Errors:", "", "| Code | Meaning |", "| --- | --- |"]
+            lines += [f"| `{code}` | {_cell(text)} |" for code, text in definition.errors.items()]
+            lines.append("")
+    return "\n".join(lines).rstrip("\n") + "\n"
+
+
+# ---------------------------------------------------------------- entry point
+
+OUTPUTS = {"json": (TOOLS_FILE, tools_json), "markdown": (REFERENCE_FILE, reference_markdown)}
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description="Generate tool schemas and the parameter reference.")
+    parser.add_argument("--check", action="store_true", help="write nothing; exit 1 when output is stale")
+    parser.add_argument("--only", choices=sorted(OUTPUTS), help="limit to the JSON or the Markdown output")
+    parser.add_argument("--definitions", type=Path, help=argparse.SUPPRESS)
+    args = parser.parse_args(argv)
+    try:
+        definitions = definition_module.load_all(args.definitions)
+    except definition_module.DefinitionError as exc:
+        print(f"ERROR: {exc}")
+        return 2
+    stale = []
+    for name in ([args.only] if args.only else sorted(OUTPUTS)):
+        path, render = OUTPUTS[name]
+        text = render(definitions)
+        current = path.read_text(encoding="utf-8") if path.exists() else None
+        if args.check:
+            if current != text:
+                stale.append(name)
+                print(f"STALE {path.relative_to(PACKAGE_DIR.parents[1])}: "
+                      f"{'missing' if current is None else 'differs from the definitions'}")
+            else:
+                print(f"OK {path.relative_to(PACKAGE_DIR.parents[1])}")
+        else:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+            print(f"WROTE {path.relative_to(PACKAGE_DIR.parents[1])}")
+    return 1 if stale else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
