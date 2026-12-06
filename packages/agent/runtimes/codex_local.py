@@ -12,6 +12,7 @@ Launch (the driver prepends the resolved ``codex``; the prompt arrives on stdin)
          -c mcp_servers.pa.startup_timeout_sec=60
          -c mcp_servers.pa.default_tools_approval_mode="approve"
          -c approval_policy="never" -c web_search="disabled" -s read-only
+         -c features.code_mode.direct_only_tool_namespaces=["mcp__pa","mcp__pa__","pa"]
          -c developer_instructions=TEXT --ignore-rules
          --disable shell_tool --disable unified_exec --disable apps --disable plugins
          --disable code_mode_host --disable multi_agent --disable image_generation
@@ -39,8 +40,11 @@ configuration file is neither changed nor loaded. What each part does:
   skills itself as files to open, which it cannot do here, so the text tells it
   to read a skill with ``skill_text`` instead.
 
-**Observed with codex-cli 0.153.4, and what does not work yet.** This launch is safe
-but not usable for tasks: started this way, Codex cannot call this project's tools.
+**Observed with codex-cli 0.153.4.** Two discovery requests on this launch, on one
+catalog model: a forecast request made direct calls to ``skill_text`` and the
+weather tool and answered with the forecast; a request to run a command was
+declined, with no command, code or file item and no file written. This is a
+discovery result, not a claim that every task works on Codex.
 
 - Without a task: ``codex mcp list`` shows the ``pa`` server as configured, with the
   limit; the tool server answers its handshake in under a second with all twelve
@@ -53,14 +57,14 @@ but not usable for tasks: started this way, Codex cannot call this project's too
   not have the person's own tool servers.
 - With the code host left on, a request's model reported Codex's own ``exec`` and
   ``apply_patch`` tools and none of this project's.
-- With the code host off (this launch), every run starts with Codex's notice that
-  code mode is unavailable and fails closed. A forecast request then made no tool
-  call at all, on either catalog model, and answered that the tool was
-  unavailable; a request to run a command was declined, with no command or file
-  item and no file written. On these models tools are called through the code
-  host, so switching it off removes this project's tools with it.
-
-A turn Codex denies or fails is reported as it ended.
+- With the code host off, every run starts with Codex's notice that code mode is
+  unavailable and fails closed. On these models tools are otherwise called through
+  the code host: without the next setting a forecast request made no tool call, on
+  either catalog model, and its one attempt was rejected by the switched-off host.
+- ``features.code_mode.direct_only_tool_namespaces`` offers this project's tools to
+  the model directly. Three spellings of the server's namespace are passed together
+  (``DIRECT_NAMESPACES``); Codex's log names the tools ``mcp__pa`` plus the tool
+  name and marks the calls ``direct``. Which spelling it matched was not isolated.
 
 A turn Codex denies or fails is reported as it ended.
 
@@ -83,6 +87,8 @@ from .base import CatalogFailed, CatalogModel, Final, Launch, Native, Text, Turn
 DISABLED_FEATURES = ("shell_tool", "unified_exec", "apps", "plugins", "code_mode_host", "multi_agent",
                      "image_generation", "goals", "view_image", "sleep_tool")
 SERVER_START_SECONDS = 60
+# Candidate spellings of the project server's tool namespace; which one Codex matches is not documented.
+DIRECT_NAMESPACES = (f"mcp__{assistant_mode.SERVER_NAME}", f"mcp__{assistant_mode.SERVER_NAME}__", assistant_mode.SERVER_NAME)
 
 # A turn may hold several whole messages, such as a progress note before the answer.
 # The driver joins text as given, so each message ends its own paragraph.
@@ -135,6 +141,8 @@ class CodexLocal:
             f"{server}.default_tools_approval_mode": "approve",
             "approval_policy": "never",
             "web_search": "disabled",
+            # The project tools are offered to the model directly, not through the (switched-off) code host.
+            "features.code_mode.direct_only_tool_namespaces": list(DIRECT_NAMESPACES),
         }
         overrides = [word for key, value in settings.items() for word in ("-c", f"{key}={json.dumps(value)}")]
         session = ["resume", native["thread_id"]] if native else []
