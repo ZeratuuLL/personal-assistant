@@ -39,6 +39,7 @@
     "place": {
       "description": "Opening hours, aggregate rating, attributed reviews and website for one place, by query or place identifier.",
       "effect": "read",
+      "max_invocation_seconds": 120,
       "fields": ["query", "place_id", "include", "language_code"],
       "required": ["include"],
       "rules": [{"kind": "exactly_one_of", "fields": ["query", "place_id"]}],
@@ -59,6 +60,7 @@
     "route": {
       "description": "Route distance and travel time between two places by driving and/or transit, with depart-at, arrive-by or a deadline.",
       "effect": "read",
+      "max_invocation_seconds": 120,
       "fields": ["origin_address", "origin_query", "origin_place_id", "origin_coordinates",
                  "destination_address", "destination_query", "destination_place_id", "destination_coordinates",
                  "modes", "depart_at", "arrive_by", "arrival_deadline", "earliest_departure",

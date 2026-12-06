@@ -237,16 +237,29 @@ class SkillIndexTest(unittest.TestCase):
         references = [entry for entry in self.document["skills"] if entry["kind"] == "reference"]
         self.assertEqual(sum(len(files) for files in generate.SKILL_REFERENCES.values()), len(references))
 
-    def test_allowlisted_reference_is_included(self):
+    def scratch_skills(self):
+        """A fresh copy of the declared SKILL.md files only, removed after the test.
+
+        Only the declared files are copied, so stray folders in the checkout (an empty
+        ``references/``, an earlier run's leftovers) never reach the scratch tree.
+        """
         shutil.rmtree(SCRATCH, ignore_errors=True)
         self.addCleanup(shutil.rmtree, SCRATCH, True)
-        shutil.copytree(generate.SKILLS_DIR, SCRATCH / "skills")
-        (SCRATCH / "skills" / "flight-search" / "references").mkdir()
-        (SCRATCH / "skills" / "flight-search" / "references" / "keychain.md").write_text("# Keychain\n")
-        (SCRATCH / "skills" / "flight-search" / "references" / "other.md").write_text("# Not listed\n")
+        root = SCRATCH / "skills"
+        for skill in generate.SKILLS:
+            (root / skill).mkdir(parents=True, exist_ok=True)
+            shutil.copy(generate.SKILLS_DIR / skill / "SKILL.md", root / skill / "SKILL.md")
+        return root
+
+    def test_allowlisted_reference_is_included(self):
+        root = self.scratch_skills()
+        references = root / "flight-search" / "references"
+        references.mkdir(parents=True, exist_ok=True)
+        (references / "keychain.md").write_text("# Keychain\n")
+        (references / "other.md").write_text("# Not listed\n")
         allow = {"flight-search": {"keychain.md": "Saved-credential setup for flight sources."}}
         with unittest.mock.patch.object(generate, "SKILL_REFERENCES", allow):
-            entries = generate.skills_document(SCRATCH / "skills")["skills"]
+            entries = generate.skills_document(root)["skills"]
         added = [entry for entry in entries if entry["kind"] == "reference"]
         self.assertEqual([{"id": "flight-search/keychain", "skill": "flight-search", "kind": "reference",
                            "description": "Saved-credential setup for flight sources.", "text": "# Keychain\n"}], added)
@@ -262,23 +275,19 @@ class SkillIndexTest(unittest.TestCase):
         self.assertNotIn("/Users/", text)
 
     def test_check_detects_a_stale_index(self):
-        shutil.rmtree(SCRATCH, ignore_errors=True)
-        self.addCleanup(shutil.rmtree, SCRATCH, True)
-        shutil.copytree(generate.SKILLS_DIR, SCRATCH / "skills")
-        path = SCRATCH / "skills" / "weather" / "SKILL.md"
+        root = self.scratch_skills()
+        path = root / "weather" / "SKILL.md"
         path.write_text(path.read_text(encoding="utf-8") + "\nOne more line.\n", encoding="utf-8")
         before = generate.SKILLS_FILE.read_bytes()
-        status, output = run(["--check", "--only", "skills", "--skills-dir", str(SCRATCH / "skills")])
+        status, output = run(["--check", "--only", "skills", "--skills-dir", str(root)])
         self.assertEqual(1, status)
         self.assertIn("STALE packages/domain_api/generated/skills.json", output)
         self.assertEqual(before, generate.SKILLS_FILE.read_bytes())
 
     def test_a_skill_without_front_matter_is_refused(self):
-        shutil.rmtree(SCRATCH, ignore_errors=True)
-        self.addCleanup(shutil.rmtree, SCRATCH, True)
-        shutil.copytree(generate.SKILLS_DIR, SCRATCH / "skills")
-        (SCRATCH / "skills" / "slack" / "SKILL.md").write_text("# Slack\n", encoding="utf-8")
-        status, output = run(["--check", "--only", "skills", "--skills-dir", str(SCRATCH / "skills")])
+        root = self.scratch_skills()
+        (root / "slack" / "SKILL.md").write_text("# Slack\n", encoding="utf-8")
+        status, output = run(["--check", "--only", "skills", "--skills-dir", str(root)])
         self.assertEqual(2, status)
         self.assertIn("ERROR: skills:", output)
 

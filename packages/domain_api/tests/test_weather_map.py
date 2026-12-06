@@ -62,6 +62,15 @@ class LoadTest(WeatherMapCase):
         self.assertIn("weather", loaded)
         self.assertIn("map", loaded)
 
+    def test_every_operation_declares_its_call_bound(self):
+        # weather: 4 s network deadline plus start-up and executor margin; map: one 60 s
+        # HTTP budget plus start-up, key read and executor margin. No human window in either.
+        expected = {"weather": {"search": 60, "day": 60}, "map": {"place": 120, "route": 120}}
+        for name, bounds in expected.items():
+            with self.subTest(tool=name):
+                loaded = definition.load(DEFINITIONS / f"{name}.json", require_bound=True)
+                self.assertEqual(bounds, {op.name: op.max_invocation_seconds for op in loaded.operations.values()})
+
 
 class CommandTest(WeatherMapCase):
     def test_every_example_builds_an_approved_command(self):
