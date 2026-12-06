@@ -60,10 +60,8 @@ export const roomEntries=(text:string|undefined,targets:LayerTarget[])=>entries<
 /** The query's payments this provider supports (`cash_points` is IHG/Hilton only). */
 export const providerPayments=(source:HotelSource,query:LayerQuery):PaymentKind[]=>query.payments.filter(kind=>hotelCapabilities[source].payments.includes(kind));
 
-/** Options every layer command accepts (names without `--`). */
-export const commonFlags=['source','profile','json','debug','debug-dir','refresh','page-timeout'];
-/** Per layer command, the options it accepts besides `commonFlags`. */
-export const commandFlags:Record<LayerCommand,string[]>={search:['destination','check-in','check-out','arrival-from','arrival-through','nights','weekdays-only','adults','currency','payments','max-distance','distance-unit','name','brand'],open:['query','hotels'],rooms:['query','rooms'],points:[]};
+const commonFlags=['source','profile','json','debug','debug-dir','refresh','page-timeout'];
+const commandFlags:Record<LayerCommand,string[]>={search:['destination','check-in','check-out','arrival-from','arrival-through','nights','weekdays-only','adults','currency','payments','max-distance','distance-unit','name','brand'],open:['query','hotels'],rooms:['query','rooms'],points:[]};
 /** `search|open|rooms|points` flags (parsed, `--source`/`--profile` repeated) → validated arguments. */
 export function layerArgs(command:string,flags:Record<string,any>):LayerArgs {
  if(!Object.hasOwn(commandFlags,command)||Object.keys(flags).some(flag=>!commonFlags.includes(flag)&&!commandFlags[command as LayerCommand].includes(flag)))throw new HotelError('INVALID_INPUT');

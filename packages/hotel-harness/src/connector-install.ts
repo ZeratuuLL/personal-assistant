@@ -143,13 +143,13 @@ export interface CommandDependencies {
     signal?: AbortSignal;
 }
 
-export type Mode = 'install' | 'upgrade' | 'restore-backup';
-export interface Arguments {
+type Mode = 'install' | 'upgrade' | 'restore-backup';
+interface Arguments {
     mode: Mode; root: string; profile: string; build?: string; worker?: string; workerSha256?: string; releaseDir?: string;
     rePair: boolean; installationId?: string; saveBackup?: string; from?: string;
 }
-export const valueFlags = new Set(['--root', '--profile', '--build', '--worker', '--worker-sha256', '--release-dir', '--installation-id', '--save-backup', '--from']);
-export const allowed: Record<Mode, readonly string[]> = {
+const valueFlags = new Set(['--root', '--profile', '--build', '--worker', '--worker-sha256', '--release-dir', '--installation-id', '--save-backup', '--from']);
+const allowed: Record<Mode, readonly string[]> = {
     install: ['--root', '--profile', '--build', '--worker', '--worker-sha256', '--release-dir'],
     upgrade: ['--root', '--profile', '--build', '--worker', '--worker-sha256', '--release-dir', '--re-pair', '--installation-id', '--save-backup'],
     'restore-backup': ['--root', '--profile', '--from'],
@@ -158,7 +158,7 @@ const digest = /^[a-f0-9]{64}$/;
 const extensionFileName = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const sha256 = (bytes: string | Buffer) => createHash('sha256').update(bytes).digest('hex');
 
-export function parseArguments(argv: readonly string[]): Arguments {
+function parseArguments(argv: readonly string[]): Arguments {
     const [mode, ...rest] = argv;
     if (mode !== 'install' && mode !== 'upgrade' && mode !== 'restore-backup') throw new CommandError('usage', mode === undefined ? 'Name a mode.' : 'Unknown mode.');
     const flags = new Map<string, string>();
