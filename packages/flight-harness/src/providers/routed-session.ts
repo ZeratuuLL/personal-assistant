@@ -122,7 +122,7 @@ export function routedSession(source:AccountSource,store:Pick<ProfileStore,'requ
    const read=result.attempts.at(-1);
    if(!recover&&alaskaSignedOut&&!result.ok&&!controller.signal.aborted&&result.reason==='no-eligible-credential-path'&&result.attempts.length===1&&
     read?.operation==='session-search'&&read.reason==='session-required'&&read.eligibility==='credentials'&&read.cleanup==='confirmed'){
-    step('session-signed-out');throw new SignedOutError();
+    step('session-signed-out');throw new SignedOutError(true);
    }
    if(!result.ok){const last=result.attempts.at(-1);throw routeFailure(result.reason==='no-eligible-credential-path'&&last&&last.reason!=='none'?last.reason:result.reason);}
    if(!result.attempts.some(a=>a.operation==='recovery'))step('saved-session-reused');

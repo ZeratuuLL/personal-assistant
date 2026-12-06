@@ -175,7 +175,24 @@ class ErrorsAndReadinessTest(FlightCase):
         block = source[source.index("export const exitCodes = {"):source.index("} as const;")]
         codes = set(re.findall(r"\b([A-Z][A-Z0-9_]+)\s*:\s*\d+", block))
         self.assertIn("UNEXPECTED_RESPONSE", codes)
-        self.assertEqual(set(self.flight.errors), codes - {"UNEXPECTED_RESPONSE"})
+        # One more code names a confirmed sign-out; it shares exit code 7 and is reported by name.
+        self.assertIn('signedOutCode = "SESSION_SIGNED_OUT"', source)
+        self.assertEqual(set(self.flight.errors), (codes - {"UNEXPECTED_RESPONSE"}) | {"SESSION_SIGNED_OUT"})
+
+    def test_a_confirmed_sign_out_is_told_apart_from_an_unconfirmed_access(self):
+        from packages.domain_api import errors as summaries
+        signed_out, unconfirmed = self.flight.errors["SESSION_SIGNED_OUT"], self.flight.errors["AUTH_INTERACTION_REQUIRED"]
+        self.assertIn("signed out", signed_out)
+        self.assertIn("not established", unconfirmed)
+        self.assertNotIn("signed out", unconfirmed)
+        def summary(code):
+            stderr = ("Profile 'home' could not complete auth-check with source 'alaska'. Some reason.\n"
+                      f"Error code: {code}\nLogs saved at x\n")
+            return summaries.error_summary(summaries.detect_code(self.flight, "", stderr), self.flight)
+        self.assertEqual(summary("SESSION_SIGNED_OUT"),
+                         {"status": "error", "error": "SESSION_SIGNED_OUT", "message": signed_out})
+        self.assertEqual(summary("AUTH_INTERACTION_REQUIRED"),
+                         {"status": "error", "error": "AUTH_INTERACTION_REQUIRED", "message": unconfirmed})
 
     def test_error_lines_are_short_and_carry_no_path_or_investigation_request(self):
         for code, line in self.flight.errors.items():

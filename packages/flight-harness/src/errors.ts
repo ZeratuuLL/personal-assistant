@@ -130,8 +130,13 @@ export class FlightError extends Error {
 export class IdentityRequiredError extends FlightError {
   constructor() { super("ACCOUNT_VERIFICATION_REQUIRED"); }
 }
+// `confirmed` marks the one case where a read-only check positively saw the account
+// signed out. The exit code is unchanged; the failure report names it with
+// `signedOutCode` so a caller can tell it from an access that merely went unconfirmed.
+export const signedOutCode = "SESSION_SIGNED_OUT";
+export const signedOutReason = "SESSION_SIGNED_OUT: The source shows this profile signed out. The check did not sign in.";
 export class SignedOutError extends FlightError {
-  constructor() { super("AUTH_INTERACTION_REQUIRED"); }
+  constructor(readonly confirmed = false) { super("AUTH_INTERACTION_REQUIRED"); }
 }
 export function renderError(error: unknown): { text: string; exitCode: number } {
   const safe = error instanceof FlightError ? error : new FlightError("UNEXPECTED_RESPONSE");

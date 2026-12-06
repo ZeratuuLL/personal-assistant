@@ -230,6 +230,7 @@ Errors:
 | `NETWORK_ERROR` | The airline could not be reached. |
 | `RATE_LIMITED` | The airline is temporarily limiting requests. Try again later. |
 | `AUTH_INTERACTION_REQUIRED` | Access to the airline could not be confirmed; an expired sign-in is not established. |
+| `SESSION_SIGNED_OUT` | The airline shows this saved account signed out right now. It needs sign-in before it can be used; the status check did not sign in. |
 | `AUTH_FAILED` | The airline did not confirm sign-in. |
 | `ACCOUNT_VERIFICATION_REQUIRED` | This saved account needs sign-in or account verification before it can be used. |
 | `ACCOUNT_BINDING_INVALID` | The saved account verification data on this device is invalid. The account and its saved credentials are kept; the operator has to repair it. |

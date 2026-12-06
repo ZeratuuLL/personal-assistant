@@ -26,7 +26,7 @@ const {adapterFor}=await import('../src/providers/registry.js');
 const {routedSession}=await import('../src/providers/routed-session.js');
 const {routedSearch}=await import('../src/route-search.js');
 const {searchAlaska}=await import('../src/providers/alaska-search.js');
-const {exitCodes,failureReasons}=await import('../src/errors.js');
+const {exitCodes,failureReasons,signedOutReason}=await import('../src/errors.js');
 const {establishExtensionBinding,readExtensionBinding}=await import('../src/extension-binding.js');
 
 type Source='alaska'|'delta'|'united';
@@ -70,7 +70,9 @@ for(const status of ['signed-out','login-required'] as const){
   const f=scene('alaska',status);t.mock.method(adapterFor('alaska'),'checkAuthentication',f.session.checkAuthentication);
   const r=await run(t,args(['auth','check'],'alaska'));
   assert.equal(r.exit,7);assert.equal(r.exit,exitCodes.AUTH_INTERACTION_REQUIRED);assert.equal(r.code,'AUTH_INTERACTION_REQUIRED');
-  assert.ok(r.err.startsWith(`Profile 'fixture' could not complete auth-check with source 'alaska'. ${failureReasons.AUTH_INTERACTION_REQUIRED}\nError code: AUTH_INTERACTION_REQUIRED\nLogs saved at `),r.err);
+  // The confirmed sign-out is named in the report; the exit code and the logged code are not changed.
+  assert.ok(r.err.startsWith(`Profile 'fixture' could not complete auth-check with source 'alaska'. ${signedOutReason}\nError code: SESSION_SIGNED_OUT\nLogs saved at `),r.err);
+  assert.equal(signedOutReason,'SESSION_SIGNED_OUT: The source shows this profile signed out. The check did not sign in.');
   assert.equal(failureReasons.AUTH_INTERACTION_REQUIRED,'Source access could not be confirmed; an expired login is not established.');
   assert.ok(r.steps.includes('session-signed-out'),r.steps.join(','));assert.equal(r.steps.filter(step=>step==='session-signed-out').length,1);
   // The read itself is recorded as before, and nothing was recovered.

@@ -15,7 +15,7 @@ import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { FlightError, renderError, failureReasons } from './errors.js';
+import { FlightError, SignedOutError, renderError, failureReasons, signedOutCode, signedOutReason } from './errors.js';
 export type DiagnosticStep = `united-execution-${UnitedExecution['stage']}-${UnitedExecution['cause']}` | 'united-lock-acquired' | 'united-connect-start' | 'united-connected' | 'united-browser-result' | `delta-dom-search-${DeltaDomSearchFailure}` | 'delta-dom-search-captured' | `united-search-${UnitedSearchFailure}` | 'united-search-captured' | `delta-search-${DeltaSearchFailure}` | 'delta-search-captured' | 'account-verified' | `extension-page-${LastPageState}` | `extension-${AccountStage}-${AccountFailure}` | 'search-auth-recovery' | 'search-recovery-exhausted' | 'search-resumed' | 'search-network-retry' | 'credential-missing' | `recovery-${RecoveryEvent}` | 'credential-verification' | 'credential-enrollment' | 'credential-migration' | 'credential-recovery' | 'session-renewal' | 'saved-session-reused' | 'manual-browser-ready' | 'browser-native-crash' | 'browser-disconnected' | 'session-login-error' | 'login-identifier-error' | 'login-password-error' | 'login-form-error' | 'network-http-400' | 'network-http-409' | 'network-http-412' | 'network-http-428' | 'network-http-4xx' | 'manual-login-confirmed' | 'session-reopen' | 'manual-browser-launch' | 'manual-browser-close' | 'login-reported-failure' | 'network-http2-error' | 'network-dns-error' | 'network-connection-reset' | 'network-timeout' | 'network-http-401' | 'network-http-403' | 'network-http-429' | 'network-http-444' | 'network-http-5xx' | 'network-request-failed' | 'operation-started' | 'profile-lock' | 'browser-launch' | 'navigation' | 'session-check' | 'session-authenticated' | 'session-signed-out' | 'session-challenge' | 'session-unknown' | 'http-forbidden' | 'search-submit' | 'return-search' | 'return-continue-saver' | 'return-continue-flights' | 'response-parse' | 'response-html' | 'response-access-challenge' | 'response-invalid-json' | 'cache-hit' | 'cache-miss' | 'forced-refresh';
 type Event = { at: string; step: DiagnosticStep };
 export interface FailureContext { operation?: string; source?: string; profile?: string }
@@ -113,7 +113,11 @@ export function reportFailure(error: unknown, context: FailureContext = {}, root
   const trace = traces.getStore();
   const contextSummary = source && profile ? `Profile '${profile}' could not complete ${operation ?? 'this operation'} with source '${source}'.` :
     source ? `Source '${source}' could not complete ${operation ?? 'this operation'}.` : safe.text;
-  const reason = source ? failureReasons[code] : undefined;
+  // A confirmed signed-out check keeps its exit code and logged code; only the reported
+  // reason and code line name it, so it is not read as an unconfirmed access.
+  const signedOut = error instanceof SignedOutError && error.confirmed;
+  const reported = signedOut ? signedOutCode : code;
+  const reason = source ? (signedOut ? signedOutReason : failureReasons[code]) : undefined;
   const summary = reason ? `${contextSummary} ${reason}` : contextSummary;
   try {
     let logPath: string;
@@ -130,9 +134,9 @@ export function reportFailure(error: unknown, context: FailureContext = {}, root
         ...filtered, code, explanation, browserPid: trace?.browserPid, events: trace?.events ?? [], routeAttempts:trace?.routeAttempts, readiness:trace?.readiness,deltaLayout:trace?.deltaLayout,deltaQuery:trace?.deltaQuery,deltaList:trace?.deltaList,deltaCurrency:trace?.deltaCurrency, deltaFarePanel:trace?.deltaFarePanel, deltaInjection:trace?.deltaInjection, deltaTimings:trace?.deltaTimings, unitedList:trace?.unitedList, unitedTimings:trace?.unitedTimings, unitedCost:trace?.unitedCost, unitedResponseComparison:trace?.unitedResponseComparison, note}, null, 2) + '\n',
         {mode: 0o600, flag: 'wx'});
     }
-    return {text: `${summary}\nError code: ${code}\nLogs saved at ${logPath}`, exitCode: safe.exitCode, logPath};
+    return {text: `${summary}\nError code: ${reported}\nLogs saved at ${logPath}`, exitCode: safe.exitCode, logPath};
   } catch {
-    return {text: `${summary}\nError code: ${code}\nDiagnostic log could not be saved.`, exitCode: safe.exitCode};
+    return {text: `${summary}\nError code: ${reported}\nDiagnostic log could not be saved.`, exitCode: safe.exitCode};
   }
 }
 
