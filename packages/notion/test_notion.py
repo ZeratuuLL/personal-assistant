@@ -17,7 +17,7 @@ from mcp.shared.auth import OAuthClientMetadata, OAuthToken
 from mcp.types import CallToolResult, TextContent, Tool
 
 from packages.device_state import files
-from packages.notion import auth, client, cli, common, storage, _keychain_helper, _keychain_process
+from packages.notion import auth, client, cli, common, staged, storage, _keychain_helper, _keychain_process
 from packages.notion.common import Deadline, NotionError
 
 IDENTITY = {'email': 'person@example.com', 'workspace_id': '11111111-1111-4111-8111-111111111111',
@@ -469,6 +469,119 @@ class RecoveryTests(Fixture):
 
     def test_mixed_exception_group_is_not_login_recovery(self):
         self.assertFalse(client.needs_login(ExceptionGroup('mixed', [NotionError('LOGIN_REQUIRED', 'Expired'), OSError('Network')])) )
+
+
+REAL_SLEEP = asyncio.sleep  # staged.asyncio is this module; patches replace its sleep
+DATA_SOURCE = 'collection://f336d0bc-b841-465b-8045-024475c079dd'
+SCHEMA_TEXT = ('<data-source url="%s"><data-source-state>{"name":"Trips","schema":{"Name":{"type":"title"},'
+               '"Status":{"type":"status"}}}</data-source-state></data-source>' % DATA_SOURCE)
+
+
+def open_tool(name):
+    return Tool(name=name, description='Synthetic.', inputSchema={'type': 'object'})
+
+
+class StagedSession:
+    """A verified session whose create-pages answers with a background task."""
+    def __init__(self, statuses=('succeeded',)):
+        self.statuses, self.calls = list(statuses), []
+
+    async def list_tools(self, cursor=None):
+        return SimpleNamespace(tools=[open_tool(name) for name in ('notion-fetch', 'notion-create-pages', 'notion-get-async-task')],
+                               nextCursor=None)
+
+    async def call_tool(self, name, arguments):
+        self.calls.append((name, arguments))
+        if name == 'notion-fetch':
+            return self_result() if arguments == {'id': 'self'} else CallToolResult(content=[TextContent(type='text', text=SCHEMA_TEXT)])
+        if name == 'notion-create-pages':
+            return CallToolResult(content=[TextContent(type='text', text=json.dumps(
+                {'async_task': {'task_id': 'task_1', 'status': 'queued', 'suggested_backoff_ms': 1000}}))])
+        status = self.statuses.pop(0) if len(self.statuses) > 1 else self.statuses[0]
+        return CallToolResult(content=[TextContent(type='text', text=json.dumps(
+            {'status': status, 'result': {'pages': [{'url': 'https://app.notion.com/p/new'}]}}))])
+
+
+class StagedExecuteTests(Fixture):
+    """The staged steps inside the real execute() path: check, write once, await."""
+    def run_create(self, session, properties, deadline=None):
+        @asynccontextmanager
+        async def connect(store, login=False):
+            yield session
+        arguments = {'pages': [{'properties': properties}], 'parent': {'data_source_id': DATA_SOURCE}, 'allow_async': False}
+        with self.profiles.locked(self.profile):
+            return asyncio.run(client.execute(self.profiles, self.credentials, self.profile, deadline or Deadline(),
+                command='call', tool_name='notion-create-pages', intent='write', arguments=arguments, connect=connect))
+
+    def written(self, session):
+        return [name for name, _ in session.calls].count('notion-create-pages')
+
+    def test_unknown_property_is_refused_with_nothing_written(self):
+        session = StagedSession()
+        with self.assertRaises(NotionError) as caught:
+            self.run_create(session, {'Name': 'Lisbon', 'Budget': 5})
+        self.assertEqual(caught.exception.code, 'PROPERTY_NOT_IN_SCHEMA')
+        self.assertNotIn('Budget', caught.exception.message)
+        self.assertEqual(self.written(session), 0)
+        self.assertEqual([name for name, _ in session.calls], ['notion-fetch', 'notion-fetch'])
+
+    def test_background_task_is_settled_inside_the_call(self):
+        session, pauses = StagedSession(['running', 'succeeded']), []
+        async def sleep(seconds):
+            pauses.append(seconds)
+        with patch.object(staged.asyncio, 'sleep', sleep):
+            result = self.run_create(session, {'Name': 'Lisbon', 'Status': 'Planned'})
+        self.assertEqual(result['status'], 'ok')
+        self.assertIn('succeeded', json.dumps(result['result']))
+        self.assertEqual(self.written(session), 1)
+        self.assertEqual([name for name, _ in session.calls].count('notion-get-async-task'), 2)
+        self.assertEqual(pauses, [1.0, 2.0])
+
+    def test_failed_background_task_is_a_tool_error(self):
+        with patch.object(staged.asyncio, 'sleep', lambda seconds: REAL_SLEEP(0)):
+            result = self.run_create(StagedSession(['failed']), {'Name': 'Lisbon'})
+        self.assertEqual(result['status'], 'tool_error')
+
+    def test_deadline_during_the_wait_is_write_outcome_unknown(self):
+        session = StagedSession(['running'])
+        with patch.object(staged.asyncio, 'sleep', lambda seconds: REAL_SLEEP(.05)):
+            with self.assertRaises(NotionError) as caught:
+                self.run_create(session, {'Name': 'Lisbon'}, deadline=Deadline(.5))
+        self.assertEqual(caught.exception.code, 'WRITE_OUTCOME_UNKNOWN')
+        self.assertEqual(self.written(session), 1)
+        self.assertGreater([name for name, _ in session.calls].count('notion-get-async-task'), 1)
+
+
+class CatchAllTests(unittest.TestCase):
+    def test_unclassified_exceptions_have_their_own_code(self):
+        for error in (RuntimeError('secret'), KeyError('secret'), ValueError('secret'), OSError('disk')):
+            with self.subTest(error=type(error).__name__):
+                failure = cli.safe_error(error)
+                self.assertEqual(failure.code, 'NOTION_INTERNAL_ERROR')
+                self.assertNotIn('secret', failure.message)
+
+    def test_network_and_session_failures_stay_connection_errors(self):
+        from mcp.shared.exceptions import McpError
+        from mcp.types import ErrorData
+        request = httpx.Request('POST', 'https://mcp.notion.com/mcp')
+        for error in (httpx.ConnectError('down', request=request), httpx.ReadError('reset', request=request),
+                      ConnectionResetError(), McpError(ErrorData(code=-32001, message='Timed out')),
+                      httpx.HTTPStatusError('bad', request=request, response=httpx.Response(503, request=request))):
+            with self.subTest(error=type(error).__name__):
+                self.assertEqual(cli.safe_error(error).code, 'CONNECTION_ERROR')
+
+    def test_known_codes_and_groups_keep_their_meaning(self):
+        request = httpx.Request('POST', 'https://mcp.notion.com/mcp')
+        self.assertEqual(cli.safe_error(NotionError('LOGIN_TIMEOUT', 'x')).code, 'LOGIN_TIMEOUT')
+        self.assertEqual(cli.safe_error(TimeoutError()).code, 'TIMEOUT')
+        self.assertEqual(cli.safe_error(KeyboardInterrupt()).code, 'CANCELLED')
+        cases = [([httpx.ConnectError('down', request=request), asyncio.CancelledError()], 'CONNECTION_ERROR'),
+                 ([RuntimeError('x'), asyncio.CancelledError()], 'NOTION_INTERNAL_ERROR'),
+                 ([RuntimeError('x'), httpx.ConnectError('down', request=request)], 'CONNECTION_ERROR'),
+                 ([RuntimeError('x'), NotionError('LOGIN_REQUIRED', 'y')], 'LOGIN_REQUIRED')]
+        for members, code in cases:
+            with self.subTest(code=code):
+                self.assertEqual(cli.safe_error(BaseExceptionGroup('group', members)).code, code)
 
 
 class BoundaryTests(unittest.TestCase):

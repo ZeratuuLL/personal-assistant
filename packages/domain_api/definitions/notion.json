@@ -2175,7 +2175,8 @@
     "INVALID_RESPONSE": "Notion returned an unusable response.",
     "RESULT_LIMIT": "The result is too large. Narrow the request.",
     "PROPERTY_NOT_IN_SCHEMA": "A property name is not in the target's current Notion schema. Read the target's schema and use its exact names; nothing was changed.",
-    "SCHEMA_UNAVAILABLE": "The target's current Notion schema could not be read, so its property names were not checked; nothing was changed."
+    "SCHEMA_UNAVAILABLE": "The target's current Notion schema could not be read, so its property names were not checked; nothing was changed.",
+    "NOTION_INTERNAL_ERROR": "The tool encountered an unknown type of error."
   },
   "readiness": [
     {
