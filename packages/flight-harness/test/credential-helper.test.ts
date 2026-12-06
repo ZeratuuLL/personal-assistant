@@ -32,4 +32,3 @@ test('helper progress permits one genuine verification prompt followed by one fi
   const callbackError=new Error('verification callback failed');
   assert.throws(()=>new AccessorOutput(true,()=>{throw callbackError;}).push(Buffer.from('verification-ready\n')),error=>error===callbackError);
 });
-

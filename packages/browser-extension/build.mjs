@@ -10,4 +10,3 @@ await build({entryPoints:[path.join(directory,'src/worker.ts')], outfile:path.jo
 fs.copyFileSync(path.join(directory,'manifest.json'), path.join(output,'manifest.json'));
 for(const name of ['reload.html','reload.js'])fs.copyFileSync(path.join(directory,'assets',name),path.join(output,name));
 console.log('Browser extension built from repository source.');
-
