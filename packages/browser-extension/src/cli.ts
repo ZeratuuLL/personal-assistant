@@ -1,7 +1,7 @@
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
+import {randomBytes} from 'node:crypto';
 import {createHost} from './host.js';
 import {binding, legacyBinding, requestContext, commandPolicy, resourceSummary, sessionProbe, type ResourceSummary, type SessionProbe} from './protocol.js';
 import {BridgeError, bridgeError} from './errors.js';
@@ -68,7 +68,13 @@ export async function main(args: string[], dependencies: {repository?: () => str
       return 0;
     }
     scope = command.kind === 'setup' ? 'Browser extension: ' : `${command.source}/${command.profile}: `;
-    const scratch = fs.mkdtempSync(path.join(os.tmpdir(),'browser-extension-')); fs.chmodSync(scratch,0o700);
+    // The run log lives under the application folder, in runs/browser-extension beside
+    // the state folder (as the hotel debug logs use runs/debug), never in the system
+    // temp folder. With --state-dir it follows that directory's parent.
+    const runs = path.join(path.dirname(command.root),'runs','browser-extension');
+    fs.mkdirSync(runs,{recursive:true,mode:0o700});
+    const scratch = path.join(runs,new Date().toISOString().replace(/[:.]/g,'-')+'-'+process.pid+'-'+randomBytes(4).toString('hex'));
+    fs.mkdirSync(scratch,{mode:0o700});
     log = path.join(scratch,'diagnostic.json'); note('start');
     if (command.kind === 'setup') {
       const bundle = path.join((dependencies.repository ?? repositoryRoot)(),'dist/browser-extension');
