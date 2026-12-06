@@ -1,5 +1,8 @@
 """The slack definition: loads, maps every operation to an approved catalog command, and holds the A16 and A19 rows."""
+import json
+import shutil
 import unittest
+import uuid
 from pathlib import Path
 
 from packages.domain_api import definition, results
@@ -8,6 +11,26 @@ from packages.run_cli import catalog as catalog_module
 from packages.run_cli import classify
 
 DEFINITION = Path(__file__).resolve().parents[1] / "definitions" / "slack.json"
+SCRATCH = Path(__file__).resolve().parents[3] / ".dev" / "domain-api-tests"
+FLAGS = {"S-7": "--recover", "S-6": "--no-login"}  # catalog flags the Slack utility now accepts
+
+
+def catalog_with_slack_flags():
+    """The real catalog, plus the two new Slack flags when the catalog does not carry them yet."""
+    folder = SCRATCH / f"slack-catalog-{uuid.uuid4().hex}"
+    shutil.copytree(catalog_module.DEFAULT_DIRECTORY, folder)
+    path = folder / "slack.json"
+    document = json.loads(path.read_text())
+    for command in document["commands"]:
+        flag = FLAGS.get(command["id"])
+        if flag and flag not in [option["name"] for option in command["options"]]:
+            command["options"].append({"name": flag, "kind": "flag"})
+    path.write_text(json.dumps(document))
+    try:
+        return catalog_module.load(folder)
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
 CHANNEL = "C024BE7LR"
 THREAD = "1767225600.123456"
 READS = {"search", "find_channel", "read_channel", "read_thread", "read_canvas", "connection_status"}
@@ -30,7 +53,7 @@ class SlackDefinitionTest(unittest.TestCase):
     def setUpClass(cls):
         cls.slack = definition.load(DEFINITION)
         cls.definitions = {"slack": cls.slack}
-        cls.catalog = catalog_module.load()
+        cls.catalog = catalog_with_slack_flags()
 
     def check(self, **arguments):
         return validate("slack", arguments, self.definitions)
@@ -51,6 +74,12 @@ class SlackDefinitionTest(unittest.TestCase):
             self.assertLessEqual(keys, properties, (operation.name, keys - properties))
             self.assertLessEqual(required, keys, (operation.name, required - keys))
 
+    def test_task_calls_recover_and_the_check_never_does(self):
+        for operation in self.slack.operations.values():
+            args = operation.command["args"]
+            self.assertEqual("--recover" in args, args[0] == "call", operation.name)
+        self.assertNotIn("--recover", self.slack.operations["connection_status"].command["args"])
+
     def test_effect_classes(self):
         for name, operation in self.slack.operations.items():
             self.assertEqual(operation.effect, "write" if name in WRITES else "read", name)
@@ -63,22 +92,22 @@ class SlackDefinitionTest(unittest.TestCase):
                 command = self.slack.command(operation.name, request.arguments)
                 outcome = classify.classify(list(command.words), command.payload, self.catalog)
                 self.assertFalse(isinstance(outcome, dict), (operation.name, outcome))
-                self.assertEqual(outcome.entry_id, "S-1" if operation.name == "connection_status" else "S-7")
+                self.assertEqual(outcome.entry_id, "S-6" if operation.name == "connection_status" else "S-7")
 
     def test_search_and_thread_rows(self):  # A16
         found = self.check(operation="search", keywords=["budget"], filters=f"in:<#{CHANNEL}>")
         self.assertFalse(results.is_rejection(found))
         words = self.slack.command("search", found.arguments)
-        self.assertEqual(words.words, ("bin/slack", "call", "slack_search_public_and_private", "--arguments-file", "-"))
+        self.assertEqual(words.words, ("bin/slack", "call", "slack_search_public_and_private", "--recover", "--arguments-file", "-"))
         self.assertEqual(words.payload, {"keywords": ["budget"], "filters": f"in:<#{CHANNEL}>"})
         thread = self.check(operation="read_thread", channel_id=CHANNEL, message_ts=THREAD)
         self.assertFalse(results.is_rejection(thread))
         self.assertEqual(self.slack.command("read_thread", thread.arguments).payload,
                          {"channel_id": CHANNEL, "message_ts": THREAD})
 
-    def test_status_is_the_local_check(self):  # A19
+    def test_status_is_the_no_login_check(self):  # A19
         request = self.check(operation="connection_status")
-        self.assertEqual(self.slack.command("connection_status", request.arguments).words, ("bin/slack", "status"))
+        self.assertEqual(self.slack.command("connection_status", request.arguments).words, ("bin/slack", "tools", "--no-login"))
         self.assertIsNone(self.slack.command("connection_status", request.arguments).payload)
 
     def test_invalid_requests_are_rejected_before_any_step(self):

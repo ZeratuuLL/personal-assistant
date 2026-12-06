@@ -43,7 +43,7 @@
       "rules": [{"kind": "at_least_one_of", "fields": ["keywords", "filters"]}],
       "command": {
         "launcher": ["bin/slack"],
-        "args": ["call", "slack_search_public_and_private", "--arguments-file", "-"],
+        "args": ["call", "slack_search_public_and_private", "--recover", "--arguments-file", "-"],
         "payload": {
           "keywords": {"$field": "keywords"}, "filters": {"$field": "filters"},
           "natural_language_query": {"$field": "question"}, "channel_types": {"$field": "channel_types"},
@@ -63,7 +63,7 @@
       "rules": [],
       "command": {
         "launcher": ["bin/slack"],
-        "args": ["call", "slack_search_channels", "--arguments-file", "-"],
+        "args": ["call", "slack_search_channels", "--recover", "--arguments-file", "-"],
         "payload": {
           "keywords": {"$field": "keywords"}, "natural_language_query": {"$field": "question"},
           "channel_types": {"$field": "channel_types"}, "limit": {"$field": "limit"}, "cursor": {"$field": "cursor"}
@@ -79,7 +79,7 @@
       "rules": [],
       "command": {
         "launcher": ["bin/slack"],
-        "args": ["call", "slack_read_channel", "--arguments-file", "-"],
+        "args": ["call", "slack_read_channel", "--recover", "--arguments-file", "-"],
         "payload": {
           "channel_id": {"$field": "channel_id"}, "oldest": {"$field": "oldest"}, "latest": {"$field": "latest"},
           "limit": {"$field": "limit"}, "cursor": {"$field": "cursor"}
@@ -95,7 +95,7 @@
       "rules": [],
       "command": {
         "launcher": ["bin/slack"],
-        "args": ["call", "slack_read_thread", "--arguments-file", "-"],
+        "args": ["call", "slack_read_thread", "--recover", "--arguments-file", "-"],
         "payload": {
           "channel_id": {"$field": "channel_id"}, "message_ts": {"$field": "message_ts"},
           "oldest": {"$field": "oldest"}, "latest": {"$field": "latest"},
@@ -112,7 +112,7 @@
       "rules": [],
       "command": {
         "launcher": ["bin/slack"],
-        "args": ["call", "slack_read_canvas", "--arguments-file", "-"],
+        "args": ["call", "slack_read_canvas", "--recover", "--arguments-file", "-"],
         "payload": {"canvas_id": {"$field": "canvas_id"}}
       },
       "examples": [{"operation": "read_canvas", "canvas_id": "F0123456789"}]
@@ -125,7 +125,7 @@
       "rules": [{"kind": "requires", "field": "reply_broadcast", "fields": ["thread_ts"]}],
       "command": {
         "launcher": ["bin/slack"],
-        "args": ["call", "slack_send_message", "--arguments-file", "-"],
+        "args": ["call", "slack_send_message", "--recover", "--arguments-file", "-"],
         "payload": {
           "channel_id": {"$field": "channel_id"}, "message": {"$field": "message"},
           "thread_ts": {"$field": "thread_ts"}, "reply_broadcast": {"$field": "reply_broadcast"}
@@ -141,7 +141,7 @@
       "rules": [],
       "command": {
         "launcher": ["bin/slack"],
-        "args": ["call", "slack_create_canvas", "--arguments-file", "-"],
+        "args": ["call", "slack_create_canvas", "--recover", "--arguments-file", "-"],
         "payload": {"title": {"$field": "title"}, "content": {"$field": "content"}}
       },
       "examples": [{"operation": "create_canvas", "title": "Meeting notes", "content": "# Notes\n- First item"}]
@@ -154,18 +154,18 @@
       "rules": [],
       "command": {
         "launcher": ["bin/slack"],
-        "args": ["call", "slack_update_canvas", "--arguments-file", "-"],
+        "args": ["call", "slack_update_canvas", "--recover", "--arguments-file", "-"],
         "payload": {"canvas_id": {"$field": "canvas_id"}, "sections": {"$field": "edits"}}
       },
       "examples": [{"operation": "update_canvas", "canvas_id": "F0123456789", "edits": [{"edit_type": "append", "content": "Added line."}]}]
     },
     "connection_status": {
-      "description": "Report whether Slack is set up on this device and a saved sign-in exists. Never contacts Slack or starts sign-in.",
+      "description": "Check whether the saved Slack connection works. Reports working, needs sign-in, or could not check with the reason. Never starts sign-in.",
       "effect": "read",
       "fields": [],
       "required": [],
       "rules": [],
-      "command": {"launcher": ["bin/slack"], "args": ["status"]},
+      "command": {"launcher": ["bin/slack"], "args": ["tools", "--no-login"]},
       "examples": [{"operation": "connection_status"}]
     }
   },
