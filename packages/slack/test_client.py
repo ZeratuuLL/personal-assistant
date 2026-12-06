@@ -244,14 +244,14 @@ SENTENCE = ('Human login is still needed. This attempt timed out after 10 minute
 
 def oauth_transport(requests, network_failure=False, world=None):
     """A stand-in Slack. ``world``: valid (MCP access tokens), issue (token a consent code buys),
-    refresh_issue, identities (access token to (user, team) for auth.test)."""
+    refresh_issue, identities (access token to (user, team) for auth.test; by default the issued 'test-access' is U1/T1)."""
     world = world if world is not None else {}
     valid = world.get('valid', {'test-access'})
 
     def handler(request):
         requests.append(request)
         if request.url.path == '/api/auth.test':
-            who = world.get('identities', {}).get(request.headers.get('Authorization', '')[7:])
+            who = world.get('identities', {'test-access': ('U1', 'T1')}).get(request.headers.get('Authorization', '')[7:])
             if who is None:
                 return httpx.Response(200, json={'ok': False, 'error': 'invalid_auth'})
             return httpx.Response(200, json={'ok': True, 'user_id': who[0], 'team_id': who[1]})
@@ -710,6 +710,34 @@ class RecoveryTests(ClientHarness):
         self.assertEqual(info['code'], 0, info['err'])
         self.assertIn(b'again', self.saved()[0])
         self.assertEqual(self.saved()[1], before[1])
+
+    def test_first_login_that_cannot_confirm_the_identity_fails_and_writes_nothing(self):
+        for saved in (False, True):  # no saved connection, and an existing unbound saved connection
+            with self.subTest(saved=saved):
+                if saved:
+                    self.seed(identity=None)
+                before = self.saved()
+                info = self.run_main('login', self.consent(), world={'valid': {'new-access'}, 'issue': 'new-access',
+                                                                      'identities': {}})
+                self.assertEqual(info['code'], 1)
+                self.assertIn('SLACK_IDENTITY_UNCONFIRMED', info['err'])
+                self.assertEqual(self.saved(), before)
+                self.assertIsNone(self.saved()[1])
+                self.assertEqual(len([r for r in info['requests'] if r.url.path == '/api/auth.test']), 1)  # read once
+                self.assertEqual(self.content_requests(info, 'new-access'), [])
+                with self.store.open() as directory:
+                    for name in ('tokens.json', 'identity.json'):
+                        if (directory / name).exists():
+                            (directory / name).unlink()
+
+    def test_a_task_session_with_a_saved_token_stays_unbound_when_the_identity_cannot_be_read(self):
+        self.seed(identity=None)
+        before = self.saved()
+        info = self.task(world={'valid': {'saved-access'}, 'identities': {}})
+        self.assertEqual(info['code'], 0, info['err'])
+        self.assertEqual(len(info['calls']), 1)
+        self.assertEqual(self.saved(), before)
+        self.assertIsNone(self.saved()[1])
 
     def test_malformed_identity_or_another_app_is_refused_without_rewriting(self):
         for content in (b'not json', b'{"client_id": "123.456", "user_id": "U1"}',
