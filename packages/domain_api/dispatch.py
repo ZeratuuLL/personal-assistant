@@ -26,8 +26,9 @@ Steps, in order. Nothing before step 4 starts a process or touches a credential.
    operation's effect class. Progress, readiness and the outcome go to ``sink``.
 5. **Shape the result** (``errors``): ``{"status": "ok", "data": ...}``, or
    ``{"status": "error", "error": CODE, "message": LINE}`` with ``partial`` data and write
-   uncertainty kept. A write-classed call that ends as ``unknown_error`` or was stopped is
-   marked ``uncertain``; nothing is ever run again.
+   uncertainty kept. A write-classed call is marked ``uncertain`` when it ends as
+   ``unknown_error``, when it was stopped, or when it fails with a code the tool's error
+   table marks as uncertain; nothing is ever run again.
 
 **Privacy.** The assistant's result carries no call identifier, path, standard error,
 traceback or hint. For every call that does not end ``ok`` the original error, the
@@ -136,9 +137,11 @@ def _shape(request: Request, outcome: dict, call_id: str) -> dict:
     is_write = request.effect == "write"
     if outcome["status"] == "completed":
         code = errors.detect_code(definition, output, stderr)
-        unknown = errors.is_catch_all(code, definition)
+        # A write may have been sent when the failure is unclassified, or when the tool's
+        # table marks the code as one after which the outcome is not known.
+        may_have_written = errors.is_catch_all(code, definition) or code in definition.uncertain_errors
         result = errors.error_summary(code, definition, partial=errors.partial_of(output, code, definition),
-                                      uncertain=is_write and unknown)
+                                      uncertain=is_write and may_have_written)
         original = _original_error(code, stderr, outcome["exit_code"], output)
     elif outcome["status"] == "cancelled":
         code = None

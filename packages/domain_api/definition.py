@@ -111,7 +111,12 @@ for the command's standard input: any JSON in which ``{"$field": PATH}`` is repl
 that value, and a key or element whose value is absent is dropped.
 
 ``errors`` maps each code the tool's utility can report to the short line the assistant
-sees. ``readiness`` lists the output lines that mean a person must act now; the executor
+sees. An entry is that line as text, or ``{"line": "...", "uncertain": true}`` for a code
+after which a write may already have taken effect (an outcome that could not be read
+back, a connection lost after sending). A write-classed call that fails with such a code
+is returned marked uncertain, with the fixed note not to repeat it blindly; for a
+read-classed call the mark changes nothing. ``Definition.errors`` gives the line in
+either form and ``Definition.uncertain_errors`` the marked codes. ``readiness`` lists the output lines that mean a person must act now; the executor
 pushes ``message`` to the host when ``marker`` appears on one of ``streams``.
 """
 import copy
@@ -145,7 +150,11 @@ SCHEMA = {
         "operations": {"type": "object", "minProperties": 1, "propertyNames": _NAME,
                        "additionalProperties": {"$ref": "#/$defs/operation"}},
         "errors": {"type": "object", "propertyNames": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]*$"},
-                   "additionalProperties": {"type": "string", "minLength": 1}},
+                   "additionalProperties": {"oneOf": [
+                       {"type": "string", "minLength": 1},
+                       {"type": "object", "additionalProperties": False, "required": ["line"],
+                        "properties": {"line": {"type": "string", "minLength": 1},
+                                       "uncertain": {"type": "boolean"}}}]}},
         "readiness": {"type": "array", "items": {
             "type": "object", "additionalProperties": False, "required": ["marker", "streams", "message"],
             "properties": {"marker": {"type": "string", "minLength": 1},
@@ -286,9 +295,10 @@ class Definition:
     selector: str
     fields: dict  # name -> FIELD as written
     operations: dict  # name -> Operation
-    errors: dict  # code -> short line
+    errors: dict  # code -> short line, whichever form the file used
     readiness: tuple[dict, ...]
     path: Path | None = None
+    uncertain_errors: frozenset = frozenset()  # codes after which a write may already have happened
 
     def value_schema(self, name: str) -> dict:
         """The JSON Schema a value of field ``name`` must fit."""
@@ -330,7 +340,11 @@ def load(path, *, require_bound: bool = False) -> Definition:
             command=raw["command"], examples=tuple(raw.get("examples", ())),
             max_invocation_seconds=raw.get("max_invocation_seconds"))
             for name, raw in document["operations"].items()},
-        errors=document["errors"], readiness=tuple(document["readiness"]), path=path)
+        errors={code: entry if isinstance(entry, str) else entry["line"]
+                for code, entry in document["errors"].items()},
+        readiness=tuple(document["readiness"]), path=path,
+        uncertain_errors=frozenset(code for code, entry in document["errors"].items()
+                                   if isinstance(entry, dict) and entry.get("uncertain")))
     _check(definition)
     if require_bound:
         missing = missing_bounds({definition.tool: definition})

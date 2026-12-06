@@ -63,6 +63,8 @@ PROBE = {
         "LOGIN_TIMEOUT": SENTENCE,
         "PROFILE_BUSY": "Another request is using this profile; try again shortly.",
         "CONFLICT": "The item changed since it was read.",
+        "WRITE_OUTCOME_UNKNOWN": {"line": "The change was sent but its result could not be confirmed.", "uncertain": True},
+        "NETWORK_ERROR": {"line": "The service could not be reached.", "uncertain": False},
         "TOOL_CRASHED": "The tool encountered an unknown type of error.",
     },
     "readiness": [{"marker": "PA_READY sign in in the opened tab", "streams": ["stdout"], "message": READY_MESSAGE}],
@@ -319,6 +321,23 @@ class ErrorSummaryTest(DispatchCase):
         known = self.failed(stderr="CONFLICT: changed\n", operation="write")  # a known code says what happened
         self.assertEqual(known, {"status": "error", "error": "CONFLICT", "message": "The item changed since it was read."})
         self.assertEqual(len(self.launches()), 3)
+
+    def test_a_listed_code_can_declare_that_the_outcome_is_uncertain(self):
+        note = "A change may already have been made. Check before trying again; nothing was retried."
+        self.assertEqual(self.definitions["probe"].uncertain_errors, frozenset({"WRITE_OUTCOME_UNKNOWN"}))
+        self.assertEqual(self.definitions["probe"].errors["WRITE_OUTCOME_UNKNOWN"],
+                         "The change was sent but its result could not be confirmed.")  # the line, in either form
+        written = self.failed(stderr="Probe | WRITE_OUTCOME_UNKNOWN: connection lost after sending\n", operation="write")
+        self.assertEqual(written, {"status": "error", "error": "WRITE_OUTCOME_UNKNOWN",
+                                   "message": "The change was sent but its result could not be confirmed.",
+                                   "uncertain": True, "note": note})
+        read = self.failed(stderr="Probe | WRITE_OUTCOME_UNKNOWN: connection lost\n", operation="read")
+        self.assertEqual(read, {"status": "error", "error": "WRITE_OUTCOME_UNKNOWN",
+                                "message": "The change was sent but its result could not be confirmed."})
+        plain = self.failed(stderr="NETWORK_ERROR: unreachable\n", operation="write")  # declared uncertain: false
+        self.assertEqual(plain, {"status": "error", "error": "NETWORK_ERROR", "message": "The service could not be reached."})
+        self.assertEqual(trace.lookup("host-call-1")["trace"]["returned"], {"error": "NETWORK_ERROR"})
+        self.assertEqual(len(self.launches()), 3)  # nothing is run again
 
 
 class ConfirmationTest(DispatchCase):
