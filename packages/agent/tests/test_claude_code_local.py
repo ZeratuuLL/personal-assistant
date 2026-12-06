@@ -53,11 +53,13 @@ KEY_NAMES = ("OPENAI_API_KEY", "ANTHROPIC_API_KEY")
 EFFORTS = ["low", "medium", "high", "xhigh", "max"]
 FINALS = {"turn_completed", "turn_failed", "turn_cancelled"}
 # Personal-assistant mode, spelled out here rather than taken from the code under test.
-MODE_ENV = ("ENABLE_CLAUDEAI_MCP_SERVERS", "MCP_TOOL_TIMEOUT", "CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT", "PA_EVENT_SINK",
+MODE_ENV = ("ENABLE_CLAUDEAI_MCP_SERVERS", "MCP_TOOL_TIMEOUT", "CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT",
+            "CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH", "PA_EVENT_SINK",
             "PA_EVENT_TOKEN")
 CALL_LIMIT_MS = 64_800 * 1000
 BINDINGS = [tool["name"] for tool in json.loads(
     (REPO / "packages" / "domain_api" / "generated" / "tools.json").read_text(encoding="utf-8"))["tools"]]
+BINDINGS.append("skill_text")  # the documentation binding the server lists beside the generated ones
 MODE_TEXT = (REPO / "packages" / "agent" / "assistant-mode.md").read_text(encoding="utf-8")
 SHELL_AND_WRITE_TOOLS = {"Bash", "BashOutput", "KillShell", "Edit", "MultiEdit", "Write", "NotebookEdit"}
 
@@ -295,6 +297,9 @@ class AssistantModeTests(ClaudeCase):
         self.assertEqual(invocation["env"]["ENABLE_CLAUDEAI_MCP_SERVERS"], "false")
         self.assertEqual(invocation["env"]["MCP_TOOL_TIMEOUT"], str(CALL_LIMIT_MS))
         self.assertEqual(invocation["env"]["CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT"], str(CALL_LIMIT_MS))
+        longest = max(len(tool["description"]) for tool in json.loads(
+            (REPO / "packages" / "domain_api" / "generated" / "tools.json").read_text(encoding="utf-8"))["tools"])
+        self.assertGreater(int(invocation["env"]["CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH"]), longest)
         self.assertEqual(argv[argv.index("--append-system-prompt") + 1], MODE_TEXT)
 
     def test_each_turn_gets_its_own_configuration_and_a_failed_turn_leaves_none(self):

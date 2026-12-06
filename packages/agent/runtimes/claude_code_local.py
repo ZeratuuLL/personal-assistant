@@ -66,6 +66,8 @@ from .base import CatalogFailed, CatalogModel, Final, Launch, Native, Text, Turn
 BUILT_IN_TOOLS = ("Skill", "Read")
 # The account's own connectors, and the tools this mode never offers.
 DENIED_TOOLS = ("mcp__claude_ai_*", "Bash", "Edit", "Write", "NotebookEdit")
+# Longer than any generated tool description, so each arrives whole.
+DESCRIPTION_LIMIT = 20_000
 
 
 def allowed_tools(checkout: Path) -> list[str]:
@@ -111,7 +113,9 @@ class ClaudeCodeLocal:
                 "--output-format", "stream-json", "--verbose"]
         # The limit three ways: the server's own hard limit (in its configuration), the global one and the idle one.
         env = {"ENABLE_CLAUDEAI_MCP_SERVERS": "false", "MCP_TOOL_TIMEOUT": str(limit_ms),
-               "CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT": str(limit_ms)}
+               "CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT": str(limit_ms),
+               # Tool descriptions are the tools' whole contract; they are not to be cut short.
+               "CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH": str(DESCRIPTION_LIMIT)}
         return Launch(argv, env, (config,))
 
     def argv(self, model: str, effort: str, native: dict) -> list[str]:

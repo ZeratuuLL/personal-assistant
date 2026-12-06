@@ -13,12 +13,19 @@ from mcp.shared.memory import create_connected_server_and_client_session
 
 from packages.domain_api import definition, events, execute, generate, results
 from packages.domain_api.dispatch import dispatch
-from packages.domain_api.mcp_server import Sink, ToolServer, load_bindings
+from packages.domain_api.mcp_server import Sink, ToolServer, load_bindings, load_skills
 from packages.domain_api.tests.test_dispatch import PROBE, READY_MESSAGE, DispatchCase
 
 READ_OPERATIONS = sorted(name for name, operation in PROBE["operations"].items() if operation["effect"] == "read")
 WRITE_OPERATIONS = sorted(name for name, operation in PROBE["operations"].items() if operation["effect"] == "write")
 OK_DOCUMENT = '{"schema_version":"probe.v1","hours":[1,2]}'
+# A fixture skill index in the generator's format: one skill and one of its references.
+SKILLS = [
+    {"id": "probe-skill", "skill": "probe-skill", "kind": "skill", "description": "A fixture skill.",
+     "text": "---\nname: probe-skill\n---\n\n# Probe\n\nUse the `probe` tool. Ünïcode stays as written.\n"},
+    {"id": "probe-skill/notes", "skill": "probe-skill", "kind": "reference", "description": "Fixture notes.",
+     "text": "# Notes\n\nA reference document.\n"},
+]
 
 
 class Listener:
@@ -60,7 +67,8 @@ class ServerCase(DispatchCase):
         self.addCleanup(self.listener.close)
         self.sink = Sink(self.listener.address, "turn-token")
         self.addCleanup(self.sink.close)
-        self.tools = ToolServer(self.bindings, definitions=self.definitions, catalog=self.catalog, sink=self.sink)
+        self.tools = ToolServer(self.bindings, definitions=self.definitions, catalog=self.catalog, sink=self.sink,
+                                skills=SKILLS)
 
     def with_client(self, work):
         """Run ``await work(session)`` against the server and return its value."""
@@ -87,7 +95,13 @@ class ListTest(ServerCase):
         async def work(session):
             return (await session.list_tools()).tools
         listed = self.with_client(work)
-        self.assertEqual([tool.name for tool in listed], ["probe", "probe_write"])
+        self.assertEqual([tool.name for tool in listed], ["probe", "probe_write", "skill_text"])
+        documentation = listed[-1]
+        self.assertTrue(documentation.annotations.readOnlyHint)
+        self.assertEqual(documentation.inputSchema, {
+            "type": "object", "additionalProperties": False, "required": ["skill"],
+            "properties": {"skill": {"type": "string", "enum": ["probe-skill", "probe-skill/notes"],
+                                     "description": "The identifier of the skill or reference."}}})
         for tool, binding in zip(listed, self.bindings):
             self.assertEqual(tool.description, binding["description"])
             self.assertEqual(tool.inputSchema, binding["input_schema"])
@@ -104,9 +118,15 @@ class ListTest(ServerCase):
             async with create_connected_server_and_client_session(tools.server) as session:
                 return (await session.list_tools()).tools
         listed = anyio.run(main)
-        self.assertEqual([tool.name for tool in listed], [binding["name"] for binding in generated])
+        # Exactly the generated tools and the one named documentation binding, which comes last.
+        self.assertEqual([tool.name for tool in listed], [*(binding["name"] for binding in generated), "skill_text"])
         self.assertEqual(len({tool.name for tool in listed}), len(listed))
-        self.assertEqual([tool.inputSchema for tool in listed], [binding["input_schema"] for binding in generated])
+        self.assertEqual([tool.inputSchema for tool in listed[:-1]], [binding["input_schema"] for binding in generated])
+        index = load_skills()
+        self.assertEqual(listed[-1].inputSchema["properties"]["skill"]["enum"], [entry["id"] for entry in index])
+        self.assertEqual(len([entry for entry in index if entry["kind"] == "skill"]), 10)
+        for entry in index:  # every declared identifier returns its generated text, whole
+            self.assertEqual(tools.skill_text({"skill": entry["id"]}), entry["text"])
         definitions = definition.load_all()
         for binding in generated:
             operations = definitions[binding["tool"]].operations
@@ -119,6 +139,53 @@ class ListTest(ServerCase):
             for name in others:
                 self.assertEqual(tools.refusal(binding["name"], {definitions[binding["tool"]].selector: name}),
                                  results.unsupported_operation())
+
+
+class SkillTextTest(ServerCase):
+    def test_a_declared_identifier_returns_that_text_as_written(self):
+        for entry in SKILLS:
+            result = self.call("skill_text", {"skill": entry["id"]})
+            self.assertFalse(result.isError)
+            self.assertEqual([content.text for content in result.content], [entry["text"]])
+        self.assertEqual(self.launches(), [])       # nothing is started
+        self.assertEqual(self.listener.lines, [])   # and it is not a task: no events
+
+    def test_unknown_identifiers_and_fields_are_refused(self):
+        here = os.path.abspath(__file__)
+        for identifier in ("nope", "probe-skill/", "probe-skill/other", "PROBE-SKILL", "", "../probe-skill", here,
+                           "skills/weather/SKILL.md", "file://" + here, "https://example.com/x", 7, None,
+                           ["probe-skill"], {"id": "probe-skill"}):
+            result = self.call("skill_text", {"skill": identifier})
+            self.assertTrue(result.isError, identifier)
+            self.assertEqual(self.document(result), results.invalid_parameter("skill"))
+        self.assertEqual(self.document(self.call("skill_text", {})), results.invalid_parameter("skill"))
+        for field in ("path", "file", "url", "operation"):
+            result = self.call("skill_text", {"skill": "probe-skill", field: here})
+            self.assertTrue(result.isError)
+            self.assertEqual(self.document(result), results.invalid_parameter(field))
+        unnamed = self.call("skill_text", {"skill": "probe-skill", "../x": 1})
+        self.assertEqual(self.document(unnamed), results.invalid_parameter(None))
+        self.assertEqual(self.launches(), [])
+
+    def test_a_request_opens_no_file(self):
+        opened = []
+        real_open = open
+
+        def watching(file, *args, **kwargs):
+            opened.append(str(file))
+            return real_open(file, *args, **kwargs)
+
+        import builtins
+        from unittest.mock import patch
+        with patch.object(builtins, "open", watching), patch("pathlib.Path.read_text", side_effect=AssertionError):
+            self.assertEqual(self.tools.skill_text({"skill": "probe-skill"}), SKILLS[0]["text"])
+            self.assertEqual(self.tools.skill_text({"skill": "/etc/hosts"}), results.invalid_parameter("skill"))
+        self.assertEqual(opened, [])
+
+    def test_a_generated_binding_cannot_take_the_name(self):
+        taken = [{**self.bindings[0], "name": "skill_text"}]
+        with self.assertRaises(ValueError):
+            ToolServer(taken, definitions=self.definitions, catalog=self.catalog, sink=self.sink, skills=SKILLS)
 
 
 class CallTest(ServerCase):
