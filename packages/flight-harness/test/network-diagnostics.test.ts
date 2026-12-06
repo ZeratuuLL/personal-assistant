@@ -1,8 +1,8 @@
+import {scratch} from './isolated-home.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import type { Page, Request, Response } from 'playwright-core';
 import { observeNetwork, hasBlockedPageData } from '../src/network-diagnostics.js';
@@ -10,7 +10,7 @@ import { withDiagnostics, reportFailure } from '../src/diagnostics.js';
 import { FlightError } from '../src/errors.js';
 
 test('network diagnostics capture only bounded categories and never URLs or identifiers', async () => {
-  const root=fs.mkdtempSync(path.join(os.tmpdir(),'flight-network-'));
+  const root=scratch('flight-network');
   const page=new EventEmitter();
   try {
     await withDiagnostics(async () => {
