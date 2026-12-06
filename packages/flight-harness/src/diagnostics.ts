@@ -11,6 +11,7 @@ import type {DeltaSearchFailure} from '../../browser-extension/src/delta-search-
 import type {AccountStage,AccountFailure,LastPageState} from '../../browser-extension/src/account-protocol.js';
 import type {RecoveryEvent} from '../../credential-worker/src/outcome.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -25,6 +26,15 @@ const safeContext = (context: FailureContext): FailureContext => ({
   operation: label(context.operation), source: label(context.source), profile: label(context.profile),
 });
 const note = 'Safe operation diagnostics only. Unknown exception details are intentionally omitted.';
+// Run logs live under the application folder, in runs/flight beside the other tools'
+// run folders, never in the system temp folder. Each run gets its own private folder.
+export const flightRunsDir = (): string => path.join(os.homedir(), 'Library', 'Application Support', 'Personal Assistant', 'runs', 'flight');
+function runDirectory(root: string | undefined): string {
+  if (root === undefined) { root = flightRunsDir(); fs.mkdirSync(root, {recursive: true, mode: 0o700}); }
+  const directory = path.join(root, new Date().toISOString().replace(/[:.]/g, '-') + '-' + process.pid + '-' + randomBytes(4).toString('hex'));
+  fs.mkdirSync(directory, {mode: 0o700});
+  return directory;
+}
 export function withDiagnostics<T>(work: () => Promise<T>): Promise<T> {
   return traces.run({events: []}, work);
 }
@@ -44,13 +54,12 @@ function snapshot(trace: Trace): boolean {
 }
 // Begin before launching a manual flow. Checkpoints survive a killed npm/Node
 // process; "running" is the last recorded status, never an assertion of liveness.
-export function startDiagnosticLog(context: FailureContext, tmpRoot = os.tmpdir()): string | undefined {
+export function startDiagnosticLog(context: FailureContext, root?: string): string | undefined {
   const trace = traces.getStore();
   if (!trace) return undefined;
   if (trace.live) return trace.live.logPath;
   try {
-    const directory = fs.mkdtempSync(path.join(tmpRoot, 'flight-harness-run-'));
-    fs.chmodSync(directory, 0o700);
+    const directory = runDirectory(root);
     trace.live = {logPath: path.join(directory, 'diagnostic.json'), context: safeContext(context), status: 'running'};
     return snapshot(trace) ? trace.live.logPath : undefined;
   } catch { return undefined; }
@@ -93,7 +102,9 @@ export function diagnosticBrowserProcess(pid: number): void {
 }
 // Allowlisted fields only: no raw exceptions, argv, URLs, account data, HTML,
 // request headers, response bodies, or browser storage enter these writers.
-export function reportFailure(error: unknown, context: FailureContext = {}, tmpRoot = os.tmpdir()): {text: string; exitCode: number; logPath?: string} {
+// The text is the summary, then the code and the log location each on a line of its
+// own, so a caller can read the code and drop the log line without parsing the summary.
+export function reportFailure(error: unknown, context: FailureContext = {}, root?: string): {text: string; exitCode: number; logPath?: string} {
   const safe = renderError(error);
   const filtered = safeContext(context);
   const {source, profile, operation} = filtered;
@@ -113,16 +124,15 @@ export function reportFailure(error: unknown, context: FailureContext = {}, tmpR
       if (!snapshot(trace)) throw Error();
       logPath = trace.live.logPath;
     } else {
-      const directory = fs.mkdtempSync(path.join(tmpRoot, 'flight-harness-error-'));
-      fs.chmodSync(directory, 0o700);
+      const directory = runDirectory(root);
       logPath = path.join(directory, 'diagnostic.json');
       fs.writeFileSync(logPath, JSON.stringify({version: 1, at: new Date().toISOString(),
         ...filtered, code, explanation, browserPid: trace?.browserPid, events: trace?.events ?? [], routeAttempts:trace?.routeAttempts, readiness:trace?.readiness,deltaLayout:trace?.deltaLayout,deltaQuery:trace?.deltaQuery,deltaList:trace?.deltaList,deltaCurrency:trace?.deltaCurrency, deltaFarePanel:trace?.deltaFarePanel, deltaInjection:trace?.deltaInjection, deltaTimings:trace?.deltaTimings, unitedList:trace?.unitedList, unitedTimings:trace?.unitedTimings, unitedCost:trace?.unitedCost, unitedResponseComparison:trace?.unitedResponseComparison, note}, null, 2) + '\n',
         {mode: 0o600, flag: 'wx'});
     }
-    return {text: `${summary} Logs saved at ${logPath}`, exitCode: safe.exitCode, logPath};
+    return {text: `${summary}\nError code: ${code}\nLogs saved at ${logPath}`, exitCode: safe.exitCode, logPath};
   } catch {
-    return {text: `${summary} Diagnostic log could not be saved. Error code: ${code}.`, exitCode: safe.exitCode};
+    return {text: `${summary}\nError code: ${code}\nDiagnostic log could not be saved.`, exitCode: safe.exitCode};
   }
 }
 
