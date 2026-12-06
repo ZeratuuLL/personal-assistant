@@ -26,6 +26,8 @@ prompt may carry ordinary text and a unique marker beside its steps:
                     a child process keeps the sink connection, waits until this process has exited
                     and 0.3 s more, writes the event and exits. The child holds none of this
                     process's output pipes, so the turn's runtime is over when this process exits
+- ``linger:SECONDS`` a tool server that stays connected and silent: the child keeps the sink connection
+                    for SECONDS after this process has exited, then closes it having written nothing
 - ``final``         the end-of-turn line for a successful turn
 - ``fail:CODE``     the end-of-turn line for a failed turn
 - ``stderr:MSG``    write MSG to stderr, underscores as spaces
@@ -115,7 +117,7 @@ class Sink:
     def write(self, line: dict) -> None:
         self.connection.sendall((json.dumps(line) + "\n").encode("utf-8"))
 
-    def late(self, step: str) -> None:
+    def late(self, step: str, wait: float = 0.3) -> None:
         """Hand the connection to a child that writes ``step`` just after this process has exited."""
         if self.connection is None:
             raise SystemExit("late: needs an earlier event: step, which opens the connection")
@@ -128,9 +130,10 @@ class Sink:
             os.dup2(null, descriptor)
         while os.getppid() == parent:
             time.sleep(0.01)
-        time.sleep(0.3)
+        time.sleep(wait)
         try:
-            self.send(step)
+            if step:
+                self.send(step)
             self.connection.close()
         finally:
             os._exit(0)
@@ -212,6 +215,8 @@ def main() -> int:
         kind, _, value = step.partition(":")
         if kind == "event":
             sink.send(value)
+        elif kind == "linger":
+            sink.late("", float(value))
         elif kind == "late":
             sink.late(value)
         elif kind == "say":
