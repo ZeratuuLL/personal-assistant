@@ -64,12 +64,11 @@ criteria. Unexamined retries are not progress.
 
 ## Claude Code sessions
 
-Use rolling `sonnet`, `opus` and `fable` aliases. For complex development, disable
-autonomous background tasks so scheduling and file ownership stay explicit:
-
-```bash
-CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 claude
-```
+Use rolling `sonnet`, `opus` and `fable` aliases. Keep native background tasks
+available so independent assignments can run concurrently. Scheduling and file
+ownership remain the orchestrator's responsibility. Follow
+[orchestrator startup](agent-sessions.md#orchestrator-startup) for invocation-scoped
+lifetime and realtime human-input handling.
 
 Do not launch a nested Claude CLI from Claude Code; use native delegation. Obtain
 the hosting ID from `/status`; inspect that session's native worker traces to
