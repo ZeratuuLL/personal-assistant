@@ -54,6 +54,11 @@ class DefinitionTest(FlightCase):
         self.assertEqual(sorted(self.flight.operations), ["connection_status", "list_profiles", "list_sources", "search"])
         self.assertEqual(check_examples(self.flight), [])
 
+    def test_every_operation_declares_its_whole_invocation_bound(self):
+        bounded = definition.load(PACKAGE_DIR / "definitions" / "flight.json", require_bound=True)
+        self.assertEqual({name: operation.max_invocation_seconds for name, operation in bounded.operations.items()},
+                         {"search": 1500, "list_sources": 60, "list_profiles": 60, "connection_status": 300})
+
     def test_every_operation_is_a_read_and_its_examples_reach_a_catalog_command(self):
         expected = {"search": "F-11", "list_sources": "F-1", "list_profiles": "F-2", "connection_status": "F-9"}
         for name, operation in self.flight.operations.items():
