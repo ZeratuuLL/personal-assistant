@@ -1,30 +1,9 @@
-"""Staged steps around one Notion content call: the data-key check before a write, and
-awaiting provider background work after it.
+"""Staged steps around one Notion content call, run by ``client.execute`` on its session.
 
-Audience: ``client.execute``, which runs both on its verified session, and their tests.
-
-**Data-key check.** Property names in a write (``properties`` of create-pages and of
-update-page) are task data chosen by the caller. Before the write is dispatched, they are
-compared with the selected resource's current schema, read on the same session:
-
-- a page created in a data source: that data source's properties;
-- an existing page: its data source's properties when it is a database page, otherwise
-  only ``title``;
-- a page created privately, under a page or in a teamspace: only ``title``.
-
-Notion's split names count as their property (``date:Due:start`` is ``Due``,
-``place:Office:name`` is ``Office``, ``userDefined:URL`` is ``URL``). A name that is not
-in the schema raises ``PROPERTY_NOT_IN_SCHEMA``; a schema that cannot be read raises
-``SCHEMA_UNAVAILABLE``. Neither echoes a key, and in both cases nothing was written. The
-keys only ever fill the ``properties`` object of the fixed tool and target the request
-already selected; they never choose a tool, an operation or a target.
-
-**Awaiting background work.** The fixed requests ask for synchronous results
-(``allow_async: false``). Notion may still queue the work and answer with an
-``async_task``. ``settle`` then waits on that one task with ``get-async-task`` at the
-provider's suggested pace and returns its final result, all inside the same call and the
-command deadline. A failed task comes back as a tool error. The waiting is not public: no
-operation exposes a task identifier.
+``check_data_keys``: before a write, caller-chosen property names must be in the target's
+current schema (a data-source parent's, an existing database page's data source's, else only
+``title``). ``settle``: if Notion still answers a write with an ``async_task``, wait on it
+inside the call and return its final result.
 """
 import asyncio
 import re
@@ -35,7 +14,7 @@ from .common import NotionError, parse_json
 
 _TITLE_ONLY = frozenset({'title'})
 _SPLIT = re.compile(r'(?:date|place):(.+):[a-z_]+')
-_DEFAULT_BACKOFF = 2.0
+_BACKOFF = 2.0
 _FINAL = {'succeeded', 'failed'}
 
 
@@ -51,7 +30,7 @@ def _tool(tools, name):
 
 
 def property_name(key):
-    """The schema property a Notion property key refers to."""
+    """The schema property a Notion property key refers to (``date:Due:start`` is ``Due``)."""
     match = _SPLIT.fullmatch(key)
     if match:
         return match.group(1)
@@ -59,9 +38,7 @@ def property_name(key):
 
 
 def data_keys(tool_name, arguments):
-    """(target, keys) of a write's caller-chosen property names, or (None, empty) when none.
-
-    ``target`` is ``('data_source', id)``, ``('page', id)``, or ``None`` for title-only."""
+    """(target, keys): target is ``('data_source', id)``, ``('page', id)`` or ``None`` for title-only."""
     canonical = _canonical(tool_name)
     if canonical == 'create-pages':
         keys = set()
@@ -71,8 +48,6 @@ def data_keys(tool_name, arguments):
         parent = arguments.get('parent')
         if isinstance(parent, dict) and parent.get('data_source_id'):
             return ('data_source', parent['data_source_id']), keys
-        if isinstance(parent, dict) and parent.get('database_id'):
-            return ('database', parent['database_id']), keys
         return None, keys
     if canonical == 'update-page' and isinstance(arguments.get('properties'), dict):
         return ('page', arguments['page_id']), set(arguments['properties'])
@@ -93,17 +68,10 @@ async def check_data_keys(session, tools, tool_name, arguments):
 async def _schema(session, tools, kind, identifier):
     fetch = _tool(tools, 'fetch')
     if kind == 'page':
-        text = await _fetch_text(session, fetch, identifier)
-        source = _ancestor_data_source(text)
+        source = _ancestor_data_source(await _fetch_text(session, fetch, identifier))
         if source is None:
             return _TITLE_ONLY
         identifier = source
-    elif kind == 'database':
-        text = await _fetch_text(session, fetch, identifier)
-        sources = sorted(set(re.findall(r'collection://[0-9A-Za-z-]+', text)))
-        if len(sources) != 1:
-            raise _unavailable()
-        identifier = sources[0]
     if not str(identifier).startswith('collection://'):
         identifier = 'collection://' + str(identifier)
     names = schema_names(await _fetch_text(session, fetch, identifier))
@@ -143,7 +111,7 @@ def _ancestor_data_source(text):
 
 
 def schema_names(text):
-    """Property names of a fetched data source: its state's schema, else its SQLite columns."""
+    """Property names in a fetched data source's ``<data-source-state>`` schema."""
     names = set()
     for block in re.findall(r'<data-source-state>(.*?)</data-source-state>', text, re.S):
         try:
@@ -152,13 +120,6 @@ def schema_names(text):
             continue
         if isinstance(state, dict) and isinstance(state.get('schema'), dict):
             names.update(name for name in state['schema'] if isinstance(name, str))
-    if names:
-        return frozenset(names)
-    for block in re.findall(r'<sqlite-table>(.*?)</sqlite-table>', text, re.S):
-        columns = re.search(r'\((.*)\)', block, re.S)
-        for name in re.findall(r'"([^"]+)"', columns.group(1) if columns else ''):
-            if not name.startswith('collection://'):
-                names.add(property_name(name))
     return frozenset(names)
 
 
@@ -176,12 +137,11 @@ def _payloads(result):
                 yield value
 
 
-def _task(result):
-    """The ``async_task`` a result announces, as a dict with ``task_id``, or None."""
+def _task_id(result):
     for payload in _payloads(result):
         task = payload.get('async_task')
         if isinstance(task, dict) and isinstance(task.get('task_id'), str) and task['task_id']:
-            return task
+            return task['task_id']
     return None
 
 
@@ -193,31 +153,18 @@ def _status(result):
     return None
 
 
-def _backoff(task):
-    for key, scale in (('suggested_backoff_ms', .001), ('backoff_ms', .001), ('retry_after_ms', .001),
-                       ('suggested_backoff_seconds', 1), ('retry_after_seconds', 1)):
-        value = task.get(key)
-        if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
-            return min(max(value * scale, .5), 30)
-    return _DEFAULT_BACKOFF
-
-
 async def settle(session, tools, result, *, sleep=None):
     """Return ``result``, or the final result of the background task it announces."""
-    task = _task(result)
-    if task is None:
+    task_id = _task_id(result)
+    if task_id is None:
         return result
     get_task = _tool(tools, 'get-async-task')
     sleep = sleep or asyncio.sleep
     while True:
-        await sleep(_backoff(task))
-        current = await session.call_tool(get_task, {'task_id': task['task_id']})
+        await sleep(_BACKOFF)
+        current = await session.call_tool(get_task, {'task_id': task_id})
         status = _status(current)
         if current.isError or status in _FINAL:
             if status == 'failed' and not current.isError:
                 return CallToolResult(content=current.content, structuredContent=current.structuredContent, isError=True)
             return current
-        # Keep waiting on the same task, at the pace this answer suggests.
-        answer = next(_payloads(current), {})
-        task = {**(answer.get('async_task') if isinstance(answer.get('async_task'), dict) else answer),
-                'task_id': task['task_id']}
