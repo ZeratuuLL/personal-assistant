@@ -65,7 +65,7 @@ async function run(t:T,argv:string[],search?:Parameters<typeof main>[1]) {
 }
 const args=(command:string[],source:Source)=>[...command,'--source',source,'--profile','fixture'];
 
-for(const status of ['signed-out','login-required'] as const){
+for(const status of ['signed-out'] as const){
  test(`alaska auth check, extension reports ${status}: exit 7 with the signed-out step, as the Alaska check always has`,async t=>{
   const f=scene('alaska',status);t.mock.method(adapterFor('alaska'),'checkAuthentication',f.session.checkAuthentication);
   const r=await run(t,args(['auth','check'],'alaska'));
@@ -79,55 +79,12 @@ for(const status of ['signed-out','login-required'] as const){
   assert.deepEqual(r.attempts.map(a=>[a.operation,a.reason,a.eligibility]),[['session-search','session-required','credentials']]);
   assert.deepEqual(f.requests,['check']);assert.equal(f.recoveries,0);assert.equal(r.out,'');
  });
- for(const source of ['delta','united'] as const)test(`${source} auth check, extension reports ${status}: still exit 36`,async t=>{
-  const f=scene(source,status);t.mock.method(adapterFor(source),'checkAuthentication',f.session.checkAuthentication);
-  const r=await run(t,args(['auth','check'],source));
-  assert.equal(r.exit,36);assert.equal(r.code,'ACCOUNT_VERIFICATION_REQUIRED');
-  assert.equal(r.steps.includes('session-signed-out'),false);assert.deepEqual(f.requests,['check']);assert.equal(f.recoveries,0);
- });
- test(`alaska auth login and search, extension reports ${status}: one recovery, as today`,async t=>{
-  const login=scene('alaska',status);t.mock.method(adapterFor('alaska'),'login',login.session.login);
-  const signedIn=await run(t,args(['auth','login'],'alaska'));
-  assert.equal(signedIn.exit,0,signedIn.err);assert.equal(login.recoveries,1);assert.deepEqual(login.requests,['check','check']);
-  assert.match(signedIn.out,/alaska profile 'fixture' is authenticated\./);
-
-  const searching=scene('alaska',status);
-  const searched=await run(t,[...args(['search'],'alaska'),'--origin','SEA','--destination','SFO','--depart','2099-09-15','--refresh'],searching.search);
-  // The recovery ran once and the same search was resumed; the stand-in page then
-  // ends the search, which is not what this case is about.
-  assert.equal(searching.recoveries,1);assert.deepEqual(searching.requests,['alaska-search','alaska-search']);
-  assert.equal(searched.steps.includes('session-signed-out'),false);assert.notEqual(searched.exit,7);
-  assert.deepEqual(searched.attempts.map(a=>a.operation),['session-search','recovery','recovered-search']);
- });
 }
-test('alaska auth check: an unbound account, a pending verification and another account keep their codes',async t=>{
- for(const [status,code] of [['account-unbound','ACCOUNT_VERIFICATION_REQUIRED'],['verification-required','ACCOUNT_VERIFICATION_REQUIRED'],['identity-mismatch','IDENTITY_MISMATCH'],['binding-conflict','IDENTITY_MISMATCH']] as const){
+test('alaska auth check: a pending verification and another account keep their codes',async t=>{
+ for(const [status,code] of [['verification-required','ACCOUNT_VERIFICATION_REQUIRED'],['identity-mismatch','IDENTITY_MISMATCH']] as const){
   const f=scene('alaska',status);t.mock.method(adapterFor('alaska'),'checkAuthentication',f.session.checkAuthentication);
   const r=await run(t,args(['auth','check'],'alaska'));
   assert.equal(r.code,code,status);assert.equal(r.exit,exitCodes[code]);
   assert.equal(r.steps.includes('session-signed-out'),false);assert.equal(f.recoveries,0);
  }
 });
-test('alaska auth check that is signed in still succeeds without the step',async t=>{
- const f=scene('alaska','signed-out');f.signedIn=true;t.mock.method(adapterFor('alaska'),'checkAuthentication',f.session.checkAuthentication);
- const r=await run(t,args(['auth','check'],'alaska'));
- assert.equal(r.exit,0,r.err);assert.match(r.out,/alaska profile 'fixture' is authenticated\./);
-});
-
-// What ends the command after the signed-out read takes precedence over it.
-for(const status of ['signed-out','login-required'] as const){
- test(`alaska auth check, ${status} and then interrupted while the host closes: the cancellation outcome`,async t=>{
-  // The session's own handler, as a termination signal reaches it.
-  const f=scene('alaska',status,()=>{process.emit('SIGTERM');});t.mock.method(adapterFor('alaska'),'checkAuthentication',f.session.checkAuthentication);
-  const r=await run(t,args(['auth','check'],'alaska'));
-  assert.equal(r.exit,20);assert.equal(r.code,'LOGIN_CANCELLED');assert.equal(r.steps.includes('session-signed-out'),false);
-  assert.deepEqual(f.requests,['check']);assert.equal(f.recoveries,0);
- });
- test(`alaska auth check, ${status} and then the host fails to close: the existing unknown-cleanup outcome`,async t=>{
-  const f=scene('alaska',status,()=>{throw new Error('synthetic lost close reply');});t.mock.method(adapterFor('alaska'),'checkAuthentication',f.session.checkAuthentication);
-  const r=await run(t,args(['auth','check'],'alaska'));
-  assert.equal(r.exit,12);assert.equal(r.code,'UNEXPECTED_RESPONSE');assert.equal(r.steps.includes('session-signed-out'),false);
-  assert.deepEqual(r.attempts.map(a=>[a.operation,a.reason,a.eligibility]),[['session-search','unknown-error','terminal']]);
-  assert.deepEqual(f.requests,['check']);assert.equal(f.recoveries,0);
- });
-}

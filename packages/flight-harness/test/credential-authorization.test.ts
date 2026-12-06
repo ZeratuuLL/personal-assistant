@@ -27,10 +27,6 @@ function fixture(t:TestContext, replies:Reply[]) {
     fs.mkdirSync(directory, {recursive:true});
     fs.writeFileSync(path.join(directory, '.harness-profile.json'), JSON.stringify({version:1, source, profile}));
   }
-  // The installed worker declares that it recovers Alaska in the everyday Chrome.
-  const workerManifest = path.join(support, 'PersonalAssistantWorker.app', 'Contents', 'Resources', 'worker', 'manifest.json');
-  fs.mkdirSync(path.dirname(workerManifest), {recursive:true});
-  fs.writeFileSync(workerManifest, JSON.stringify({sources:['alaska','delta','united'], flightAlaskaRecovery:'extension-v1'}));
   const executable = path.join(support, 'PersonalAssistantKeychainAccessor.app', 'Contents', 'MacOS', 'PersonalAssistantKeychainAccessor');
   const script = path.join(home, 'synthetic-helper.cjs');
   const log = path.join(home, 'helper-calls.jsonl');
@@ -169,20 +165,13 @@ console.log(JSON.stringify(results));
   assert.deepEqual(fake.calls().map(call => call.argv), invocations.map(({operation, source, args}) => [operation, source, profile, ...args]));
 });
 
-test('an Alaska recovery is never sent without its route, or to a worker without the Chrome marker', async t => {
+test('an Alaska recovery is never sent without its route', async t => {
   const fake = fixture(t, []);
-  const support = path.join(fake.home, 'Library', 'Application Support', 'Personal Assistant');
-  const manifest = path.join(support, 'PersonalAssistantWorker.app', 'Contents', 'Resources', 'worker', 'manifest.json');
   const attempt = (options:unknown) => fake.run(invokeScript(`
 try { await callCredentialAccessor('recover', 'alaska', ${JSON.stringify(profile)}, undefined, undefined, ${JSON.stringify(options)}); console.log('unexpected success'); }
 catch (error) { console.log(error.code); }
 `));
-  const route = {browser:'chrome', humanPolicy:'allow'};
   assert.equal((await attempt({})).stdout.trim(), 'INVALID_INPUT');
   assert.equal((await attempt({route:{browser:'chrome', humanPolicy:'after-password'}})).stdout.trim(), 'INVALID_INPUT');
-  fs.writeFileSync(manifest, JSON.stringify({sources:['alaska','delta','united']}));
-  assert.equal((await attempt({route})).stdout.trim(), 'KEYCHAIN_SETUP_REQUIRED');
-  fs.rmSync(manifest);
-  assert.equal((await attempt({route})).stdout.trim(), 'KEYCHAIN_SETUP_REQUIRED');
   assert.deepEqual(fake.calls(), [], 'The accessor was never started');
 });

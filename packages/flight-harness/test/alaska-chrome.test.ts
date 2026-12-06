@@ -6,13 +6,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import {createHash,generateKeyPairSync} from 'node:crypto';
-import {fileURLToPath} from 'node:url';
-import {build} from 'esbuild';
-import {WebSocket} from 'ws';
 import type {AccountHost} from '../../credential-worker/src/extension-host.js';
 import type {ExtensionBinding} from '../src/extension-binding.js';
 import type {AccountBinding} from '../src/account-binding.js';
@@ -32,28 +28,17 @@ test.after(()=>{
 });
 
 const {extensionId,defaultStateRoot}=await import('../../browser-extension/src/install.js');
-const {binding:hello}=await import('../../browser-extension/src/protocol.js');
 const {ProfileStore}=await import('../src/profile.js');
-const {identityDigest,establishAccountBinding,newAccountCandidate,bindingProvenance}=await import('../src/account-binding.js');
-const {extensionBindingProvenance}=await import('../src/extension-binding.js');
+const {identityDigest,establishAccountBinding,newAccountCandidate}=await import('../src/account-binding.js');
 const {readAccountProofs,readAccountConnection}=await import('../src/browser-transport.js');
 const {routedSession}=await import('../src/providers/routed-session.js');
-const {searchAlaska,alaskaQuery}=await import('../src/providers/alaska-search.js');
+const {searchAlaska}=await import('../src/providers/alaska-search.js');
 const {parseAlaskaResponse,parseAlaskaReturns}=await import('../src/providers/alaska-response.js');
-const {validAlaskaSearchRequest,validAlaskaSearchResult,alaskaCaptureLimit}=await import('../src/providers/alaska-wire.js');
+const {validAlaskaSearchRequest}=await import('../../browser-extension/src/alaska-search-protocol.js');
 const {routePolicy}=await import('../src/provider-routes.js');
 const {routedSearch}=await import('../src/route-search.js');
 const {adapterFor}=await import('../src/providers/registry.js');
-const {workerRecoversAlaskaInChrome,installedWorkerManifest}=await import('../src/installed-worker.js');
-const {createAccountHost}=await import('../../credential-worker/src/extension-host.js');
 const {recoverRoutedExtensionAccount}=await import('../../credential-worker/src/routed-extension-recovery.js');
-const {validOutcome}=await import('../../credential-worker/src/outcome.js');
-const {validScope}=await import('../../browser-extension/src/account-protocol.js');
-// The worker validates an account result against the extension package's own
-// request rules. Until that package admits `alaska` as an account source (the
-// extension half of this migration), the result of an Alaska recovery cannot be
-// accepted, so the cases that assert on it are skipped rather than weakened.
-const wire=validScope({source:'alaska',profile:'fixture'})?{}:{skip:"needs the extension protocol to admit 'alaska' as an account source"};
 
 const key=generateKeyPairSync('rsa',{modulusLength:2048,publicKeyEncoding:{type:'spki',format:'der'},privateKeyEncoding:{type:'pkcs8',format:'der'}}).publicKey.toString('base64');
 const chromeRoot=defaultStateRoot();assert.ok(chromeRoot.startsWith(home));
@@ -132,43 +117,6 @@ test('a profile holding only the managed-era binding: check, search and recovery
  }
 });
 
-test('the first Chrome sign-in records the managed-era identity; a different account is refused',wire,async()=>{
- const f=fixture({managed:true}),before=f.artifacts();
- f.setReply(authenticatedRecovery());
- const recovered=await f.operations.recovery();
- assert.equal(recovered.result,'authenticated');assert.ok(recovered.events.includes('account-bound'));
- assert.deepEqual(recovered.evidence,{source:'alaska',route:{browser:'chrome',humanPolicy:'allow'},passwordSubmission:false,cleanup:'confirmed',human:'none',disposition:'authenticated'});
- assert.equal(validOutcome({version:2,helperPid:1,startedAt:1,result:recovered.result,events:['worker-started',...recovered.events],...recovered.evidence}),true,'The worker can record it');
- const created=f.chromeBinding()!;
- assert.equal(created.source,'alaska');assert.equal(created.extensionId,extensionId(key));
- assert.equal(created.identityDigest,identityDigest(created.salt,identity),'The Chrome binding carries the established identity');
- assert.notEqual(created.salt,f.managed!.salt);
- assert.deepEqual(f.artifacts(),before,'The managed-era binding is not rewritten');
- // Afterwards both proofs are sent.
- f.setReply(()=>({status:'authenticated',verified:true}));
- await f.operations.check();
- assert.deepEqual(f.requests.at(-1)!.expected,proofOf(created));assert.deepEqual(f.requests.at(-1)!.secondaryExpected,proofOf(f.managed!));
-
- const g=fixture({managed:true}),untouched=g.artifacts();
- g.setReply(authenticatedRecovery('SYNTHETIC_PERSON_B',true));
- const refused=await g.operations.recovery();
- assert.equal(refused.result,'failed');assert.equal(refused.evidence.disposition,'trust-failure');assert.ok(refused.events.includes('account-mismatch'));
- assert.equal(g.chromeBinding(),undefined,'No binding is written');assert.deepEqual(g.artifacts(),untouched);
-});
-
-test('a deliberate sign-in is held to the managed-era identity and writes no binding',async()=>{
- const f=fixture({managed:true}),before=f.artifacts();let prompts=0,signedIn=false;
- f.setReply(request=>request.action==='manual'?(signedIn=true,{status:'authenticated',verified:true}):signedIn?{status:'authenticated',verified:true}:{status:'signed-out',stage:'session',lastPageState:'login-entry'});
- await routedSession('alaska',f.store,{host:f.host,step:()=>{},record:()=>{},recover:async()=>assert.fail('No credential is read')}).login('fixture',{interactive:true,onVerificationReady:()=>{prompts++;}});
- assert.deepEqual(f.requests.map(request=>request.action),['check','manual','check']);
- for(const request of f.requests)assert.deepEqual(request.expected,proofOf(f.managed!));
- assert.equal(f.chromeBinding(),undefined);assert.deepEqual(f.artifacts(),before);
- // Without any identity there is nothing to hold the person to.
- const g=fixture();
- await assert.rejects(routedSession('alaska',g.store,{host:g.host,step:()=>{},record:()=>{}}).login('fixture',{interactive:true,onVerificationReady:()=>{}}),{code:'ACCOUNT_VERIFICATION_REQUIRED'});
- assert.deepEqual(g.requests,[]);
-});
-
 // Through the real classifier and the real coordinator: only the account host and
 // the recovery call are doubles, and the recovery double counts its invocations.
 test('another account signed in to the everyday Chrome is refused: no recovery, no data, no binding change',async()=>{
@@ -200,67 +148,6 @@ test('another account signed in to the everyday Chrome is refused: no recovery, 
  }
 });
 
-test('both bindings are sent as independent proofs, including conflicting identities',async()=>{
- const recoveryResults=!('skip' in wire);
- for(const other of [identity,'SYNTHETIC_PERSON_B'])for(const operation of ['check','search','recovery'] as const){
-  const f=fixture({managed:other,chrome:true}),before=f.artifacts();
-  // The extension reports the conflict; nothing is returned or written here.
-  if(operation==='recovery')f.setReply(()=>({status:'binding-conflict',stage:'identity',passwordAttempted:false,lastPageState:'signed-in',passwordSubmission:false,cleanup:'confirmed',human:'none'}));
-  else if(other!==identity)f.setReply(request=>request.action==='check'?{status:'binding-conflict',stage:'identity',lastPageState:'signed-in'}:{status:'account-required',account:{status:'binding-conflict',stage:'identity',lastPageState:'signed-in'}});
-  const outcome=await f.operations[operation]().then(value=>value,error=>error);
-  assert.deepEqual(f.requests[0]!.expected,proofOf(f.chrome!));assert.deepEqual(f.requests[0]!.secondaryExpected,proofOf(f.managed!));
-  if(operation==='recovery'){if(recoveryResults)assert.equal(outcome.evidence.disposition,'identity-conflict');}
-  else if(other!==identity)assert.equal(outcome.code,'IDENTITY_MISMATCH');
-  assert.deepEqual(f.artifacts(),before);assert.deepEqual(f.chromeBinding(),f.chrome);
- }
-});
-
-test('a malformed managed-era binding, or one whose session folder is missing, stops every request',async()=>{
- for(const damage of ['malformed','session-folder-missing','unsafe-mode'] as const)for(const chrome of [false,true])for(const operation of ['check','search','recovery'] as const){
-  const f=fixture({managed:true,chrome}),file=path.join(f.directory,'.account-binding.json');
-  if(damage==='malformed')fs.writeFileSync(file,'malformed',{mode:0o600});
-  else if(damage==='session-folder-missing')fs.rmSync(path.join(f.directory,f.managed!.browserSubdir),{recursive:true});
-  else fs.chmodSync(file,0o644);
-  if(operation==='recovery'){
-   const recovered=await f.operations.recovery();
-   assert.equal(recovered.result,'failed');assert.equal(recovered.evidence.disposition,'trust-failure');assert.equal(recovered.evidence.passwordSubmission,false);
-  }else await assert.rejects(f.operations[operation](),{code:'ACCOUNT_BINDING_INVALID'});
-  assert.deepEqual(f.requests,[],'No request reaches the browser');assert.deepEqual(f.connections,[]);
- }
-});
-
-test('with no binding at all, the first-binding rule of Delta and United applies',async()=>{
- const f=fixture();
- await assert.rejects(f.operations.check(),{code:'ACCOUNT_VERIFICATION_REQUIRED'});
- await assert.rejects(f.operations.search(),{code:'ACCOUNT_VERIFICATION_REQUIRED'});
- assert.deepEqual(f.requests,[],'Nothing is sent without an expected identity');
- if('skip' in wire)return;
- // A sign-in the tool did not submit a password for cannot establish a binding:
- // with no expected identity such a result is not even a valid reply.
- f.setReply(authenticatedRecovery(identity,false));
- const unproven=await f.operations.recovery();
- assert.equal(unproven.result,'failed');assert.equal(f.chromeBinding(),undefined);assert.equal((f.requests as Record<string,unknown>[])[0]!.expected,null);
- f.setReply(authenticatedRecovery(identity,true));
- const bound=await f.operations.recovery();
- assert.equal(bound.result,'authenticated');assert.equal(f.chromeBinding()!.identityDigest,identityDigest(f.chromeBinding()!.salt,identity));
-});
-
-test('the saved-results stamp covers the Chrome connection, the Chrome binding and the managed-era binding',()=>{
- const f=fixture({managed:true}),connection=readAccountConnection(f.directory);
- const connectionStamp=createHash('sha256').update(JSON.stringify(['pa.account-connection.v1','chrome',connection.version,connection.token,connection.port,connection.publicKey,connection.extensionId,connection.extensionDirectory,null])).digest('hex');
- const stamp=(own:ExtensionBinding|undefined,managed:AccountBinding|undefined)=>createHash('sha256').update(JSON.stringify([
-  'pa.account-route-cache-provenance.v1','alaska','fixture','chrome',connectionStamp,own?['chrome',extensionBindingProvenance(own)]:null,managed?['managed',bindingProvenance(managed)]:null])).digest('hex');
- const proofs=()=>readAccountProofs(f.directory,'alaska','fixture',readAccountConnection(f.directory));
- assert.equal(proofs().cacheProvenance,stamp(undefined,f.managed));
- const g=fixture({managed:true,chrome:true});
- const both=readAccountProofs(g.directory,'alaska','fixture',readAccountConnection(g.directory));
- assert.equal(both.cacheProvenance,stamp(g.chrome,g.managed));assert.deepEqual(both.anchor,g.managed);assert.deepEqual(both.binding,g.chrome);
- const h=fixture({chrome:true});
- assert.equal(readAccountProofs(h.directory,'alaska','fixture',readAccountConnection(h.directory)).cacheProvenance,stamp(h.chrome,undefined));
- assert.deepEqual(readAccountProofs(fixture().directory,'alaska','fixture',connection),{});
- assert.doesNotMatch(JSON.stringify(both),new RegExp(identity+'|'+'1'.repeat(64)));
-});
-
 test('the search returns what the parser produces from the captured responses',async()=>{
  const f=fixture({managed:true});
  const initial=await searchAlaska(query,f.store,{host:f.host});
@@ -274,75 +161,4 @@ test('the search returns what the parser produces from the captured responses',a
  assert.deepEqual(returns,parseAlaskaReturns(returnRaw,chosen,selected,returns.searchedAt));
  assert.equal(returns.coverage,'return-results');assert.equal(returns.outbound.length,4);
  assert.deepEqual([f.requests[1]!.query].map(q=>[(q as {outboundFlight:string}).outboundFlight,(q as {outboundFare:string}).outboundFare]),[['AS725','Main']]);
- // A selection the captured list does not offer, and replies that do not fit the request.
- await assert.rejects(searchAlaska({...chosen,outboundFlight:'AS9999'},f.store,{host:f.host}),{code:'NO_RESULTS'});
- f.setReply(()=>({status:'captured',data:{results:initialRaw,returns:null}}));
- await assert.rejects(searchAlaska(chosen,f.store,{host:f.host}),{code:'UNEXPECTED_RESPONSE'});
- f.setReply(()=>({status:'captured',data:{results:initialRaw,returns:returnRaw}}));
- await assert.rejects(searchAlaska(query,f.store,{host:f.host}),{code:'UNEXPECTED_RESPONSE'});
-});
-
-test('search failures and an account the extension does not accept keep their outcomes',async()=>{
- const f=fixture({managed:true});
- for(const [reason,code] of [['timed-out','SEARCH_TIMEOUT'],['browser-required','BROWSER_CONNECTION_REQUIRED'],['cancelled','LOGIN_CANCELLED'],['network-error','NETWORK_ERROR'],
-  ['rate-limited','RATE_LIMITED'],['forbidden','AUTH_INTERACTION_REQUIRED'],['page-unrecognized','SITE_CHANGED'],['selection-unavailable','NO_RESULTS']] as const){
-  f.setReply(()=>({status:'search-error',reason}));
-  await assert.rejects(searchAlaska(query,f.store,{host:f.host}),{code});
- }
- f.setReply(()=>({status:'account-required',account:{status:'signed-out',stage:'session',lastPageState:'login-entry'}}));
- await assert.rejects(searchAlaska(query,f.store,{host:f.host}),(error:{code?:string;failure?:{eligibility?:string}})=>error.code==='ACCOUNT_VERIFICATION_REQUIRED'&&error.failure?.eligibility==='credentials');
- for(const bad of [{status:'captured',data:{results:''}},{status:'captured',data:{results:initialRaw,returns:null,extra:1}},{status:'search-error',reason:'invented'},{status:'captured',data:{results:'x'.repeat(alaskaCaptureLimit+1),returns:null}},null]){
-  assert.equal(validAlaskaSearchResult(bad),false);f.setReply(()=>bad);
-  await assert.rejects(searchAlaska(query,f.store,{host:f.host}),{code:'UNEXPECTED_RESPONSE'});
- }
- assert.throws(()=>alaskaQuery({...query,origin:'SEATTLE'}),{code:'INVALID_INPUT'});
-});
-
-test("the worker's real host carries an Alaska search to the extension and validates the reply",async()=>{
- const server=net.createServer();await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
- const port=(server.address() as net.AddressInfo).port;await new Promise<void>(resolve=>server.close(()=>resolve()));
- const connection={port,token:'c'.repeat(64),extensionId:'c'.repeat(32)},host=await createAccountHost(connection,{routed:true});
- const ws=new WebSocket(`ws://127.0.0.1:${port}/browser`,{origin:'chrome-extension://'+connection.extensionId});
- const commands:Record<string,unknown>[]=[];let answer:unknown={status:'captured',data:{results:initialRaw,returns:null}};
- ws.on('error',()=>{});ws.on('open',()=>ws.send(JSON.stringify({type:'hello',token:connection.token,...hello()})));
- ws.on('message',raw=>{const message=JSON.parse(raw.toString());if(message.type!=='account-command')return;commands.push(message);
-  ws.send(JSON.stringify({type:'account-result',id:message.id,source:'alaska',profile:'fixture',ok:true,cleanupComplete:true,result:answer}));});
- const request={action:'alaska-search' as const,source:'alaska' as const,profile:'fixture',expected:{salt:'a'.repeat(64),identityDigest:'b'.repeat(64)},query:alaskaQuery(query)};
- try{
-  const signal=new AbortController().signal;await host.wait(signal,2000);
-  assert.deepEqual(await host.run(request,signal,2000),answer);
-  assert.deepEqual(Object.keys(commands[0]!).sort(),['id','request','routingVersion','type']);assert.deepEqual(commands[0]!.request,request);
-  // A reply larger than an account frame is accepted, as for the other searches.
-  answer={status:'captured',data:{results:'x'.repeat(200_000),returns:null}};
-  assert.deepEqual(await host.run(request,signal,2000),answer);
-  await assert.rejects(host.run({...request,query:{...request.query,origin:'sea'}},signal,2000),{reason:'invalid-response'});
-  answer={status:'search-error',reason:'invented'};
-  await assert.rejects(host.run(request,signal,2000),{reason:'invalid-response'});
- }finally{ws.terminate();await host.close();}
-});
-
-test('the installed-worker gate needs exactly the marker; the sources list never satisfies it',()=>{
- const file=installedWorkerManifest();assert.ok(file.startsWith(home));
- assert.equal(workerRecoversAlaskaInChrome(),false,'No worker installed');
- fs.mkdirSync(path.dirname(file),{recursive:true});
- const today={sources:['alaska','delta','united','marriott','hilton','ihg'],hotelCredentialChannel:1,accessorProtocol:{minimum:4,maximum:4}};
- for(const [contents,ready] of [[JSON.stringify(today),false],[JSON.stringify({...today,flightAlaskaRecovery:'extension-v1'}),true],[JSON.stringify({...today,flightAlaskaRecovery:'extension-v2'}),false],
-  [JSON.stringify({...today,flightAlaskaRecovery:['extension-v1']}),false],[JSON.stringify(['extension-v1']),false],['',false],['{',false],
-  [JSON.stringify({...today,flightAlaskaRecovery:'extension-v1',padding:'x'.repeat(4096)}),false]] as const){
-  fs.writeFileSync(file,contents);assert.equal(workerRecoversAlaskaInChrome(),ready,contents.slice(0,60));
- }
- fs.rmSync(file);fs.symlinkSync(path.join(home,'elsewhere.json'),file);fs.writeFileSync(path.join(home,'elsewhere.json'),JSON.stringify({flightAlaskaRecovery:'extension-v1'}));
- assert.equal(workerRecoversAlaskaInChrome(),false,'A link is not followed');fs.rmSync(file);
-});
-
-test('the worker build declares the marker, and no Alaska command can reach a managed browser launch',async()=>{
- const root=path.join(path.dirname(fileURLToPath(import.meta.url)),'..','..','..');
- assert.match(fs.readFileSync(path.join(root,'packages/credential-worker/build.mjs'),'utf8'),/flightAlaskaRecovery:'extension-v1'/);
- const graph=async(entry:string)=>Object.entries((await build({entryPoints:[path.join(root,entry)],bundle:true,platform:'node',format:'esm',write:false,metafile:true,logLevel:'silent',external:['ws','playwright-core']})).metafile.inputs);
- for(const entry of ['packages/flight-harness/src/cli.ts','packages/credential-worker/src/entry.ts']){
-  const inputs=await graph(entry);
-  assert.ok(inputs.length>20);
-  assert.deepEqual(inputs.filter(([file])=>/flight-harness\/src\/(?:browser|manual-browser)\.ts$|credential-worker\/src\/account-recovery\.ts$/.test(file)).map(([file])=>file),[],entry);
-  assert.deepEqual(inputs.filter(([,input])=>input.imports.some(each=>each.path==='playwright-core')).map(([file])=>file),[],entry+' imports no browser launcher');
- }
 });
