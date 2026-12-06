@@ -1,8 +1,0 @@
-{
-  "launcher": {"kind": "bin", "name": "missing-tool"},
-  "entry_point": null,
-  "help": false,
-  "diagnostics": [],
-  "excluded": [],
-  "commands": [{"id": "FM-1", "words": ["run"], "class": "R", "tags": []}]
-}

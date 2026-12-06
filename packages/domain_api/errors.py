@@ -1,88 +1,27 @@
 """Error summaries and result shaping: what a finished command becomes for the assistant.
 
-Audience: the dispatcher. This module reads what a command printed; it starts nothing.
+The assistant gets ``{"status": "ok", "data": ...}`` or ``{"status": "error", "error": CODE,
+"message": LINE}``, the latter with ``detail`` for a classified detail, ``partial`` for task
+data that came with the failure, and ``uncertain`` plus ``note`` when a write may have been sent.
 
-**What the assistant gets.** One of::
-
-    {"status": "ok", "data": ...}
-    {"status": "error", "error": CODE, "message": LINE}
-        plus "partial": ...   when the command also returned task data
-        plus "uncertain": true and "note": UNCERTAIN_NOTE   when a write may have been sent
-
-**Finding the code.** A command failed when its exit status is not zero. Its code is
-looked for in the utility's own output, in this order:
-
-1. a JSON object on standard output: ``error.code``, a text ``error``, ``code``, or a
-   ``status`` the tool's table lists; then the codes at the definition's ``failure_paths``
-   in that object (see below); then the same top-level fields of the last JSON object on
-   standard error;
-2. a line ``Error code: CODE`` in standard error, then in standard output text (the last
-   such line; this is how the flight utility names its code);
-3. a ``CODE:`` word in standard error, then in standard output text, that the tool's
-   ``errors`` table lists, or that has the upper-case shape of a code (``PROFILE_BUSY``);
-4. a code from the table standing as a word of its own in standard error.
-
-**A result in parts.** Some tools answer in parts and report a failure inside each part
-(the hotel result has one section per account, with ``sections[].failure.code``). The
-definition's ``failure_paths`` says where. The rule for such a result:
-
-- The command's exit status still decides. When it is zero, at least one part returned
-  something: the call is ``ok`` and the whole result is ``data``, with each failed part's
-  own ``failure`` left in place beside the parts that worked. Nothing is promoted.
-- When it is not zero, the call failed as a whole and gets one error. The codes at the
-  declared paths are read in the result's own order. The error is the first of them that
-  the tool's table lists as a classified code, whichever part it came from; the parts and
-  all their failures are kept in ``partial``, so a different failure in another part stays
-  visible there. When none of the reported codes is classified (unlisted codes, or only
-  catch-alls), the call is ``unknown_error`` as for any other unclassified failure.
-- In ``data`` and in ``partial`` alike, each object that holds a code at a declared path
-  (each section's ``failure``) is given the same treatment as a top-level error
-  (``curated_failures``). A listed, classified code keeps its name and its ``message``
-  becomes the table's line, because the utility's own sentence there may carry operator
-  wording such as a command line. An unlisted code or a catch-all becomes
-  ``unknown_error`` with ``UNKNOWN_MESSAGE``, so its internal name never leaves; the
-  dispatcher files the original code, message and step in the private trace
-  (``unclassified_failures``). The ``step``, a backend diagnostic label, is dropped in both
-  cases. Every other field (the provider's ``choices``, the ``subject`` it concerns)
-  stays exactly as it came. This is done by position, at the declared paths only; no text
-  is searched.
-
-**A classified detail.** A code keeps its name when the utility has established something
-more specific. The utility then adds a line ``Error detail: DETAIL`` to standard error. When
-the tool's table lists that detail under the code that was found, the result carries
-``"detail": DETAIL`` and the detail's line as its message; the ``error`` is unchanged. A
-detail the table does not list under that code is ignored.
-
-**The rule.** A code the tool's ``errors`` table lists keeps its name and meaning. Its
-message is the short line the table gives it; the utility's own wording is not passed on.
-A listed ``LOGIN_TIMEOUT`` always carries the one shared sentence. Everything else is
-unclassified and becomes ``unknown_error`` with ``UNKNOWN_MESSAGE``: no code at all, a
-code the table does not list, one of the utilities' own catch-alls (``CATCH_ALL_CODES``),
-or a code whose line in the table is ``UNKNOWN_MESSAGE`` itself (that is how a definition
-lists a catch-all of its own). The code that was found is kept for the private trace only.
-
-**What never passes, and what always does.** Task content is data: the text of a message,
-a page, an event, a search hit or a review is returned exactly as the provider gave it,
-whatever it mentions, including commands and file paths. Nothing searches inside it.
-The utilities' own diagnostics and execution hints are removed only where a utility puts
-them:
-
-- standard error is never returned at all; the dispatcher files it in the private trace;
-- a prompt for a person that the command printed on standard output (a line carrying one
-  of the definition's readiness markers for that stream) was pushed as a readiness event
-  while the call ran, and is left out of the finished result (``without_readiness``);
-- an error is reduced to its code and the table's line, so the utility's wording, its
-  ``nextStep`` hint and its "Logs saved at" line never leave;
-- in a JSON document, only the envelope (its top level) is touched: hint keys such as
-  ``nextStep``, ``requiredInput`` and log or traceback keys are dropped there and inside a
-  top-level ``error`` object and its ``details``; and the top-level ``next`` and ``retry``
-  lists lose the entries that are command lines (the hotel layers print those). Every
-  other key and every nested value passes untouched;
-- in text output, only whole lines of three kinds are dropped: a labelled hint that is a
-  command line (``Next: npm run ...``, ``Retry: ...``), a pointer to a local log
-  (``Logs saved at /...``, ``Diagnostic: /...``), and traceback lines. From the text a
-  failed command printed, the line that states its error code or repeats the error's
-  message is dropped as well, so the message is said once.
+- **Code.** A command failed when its exit status is not zero. Its code is read from its
+  JSON on standard output (``error.code``, ``error``, ``code``, a listed ``status``, then
+  the definition's ``failure_paths``), from the last JSON object on standard error, from a
+  line ``Error code: CODE``, from a ``CODE:`` word, and last from a listed code standing alone
+  in standard error.
+- **Rule.** A code the tool's ``errors`` table lists keeps its name and gets the table's
+  line; ``LOGIN_TIMEOUT`` gets the one shared sentence. Anything else (no code, an unlisted
+  code, a catch-all) is ``unknown_error``; the original stays in the private trace.
+- **Detail.** ``Error detail: NAME`` on standard error, when listed under the code, sets
+  ``detail`` and that detail's line.
+- **A result in parts** (``failure_paths``). Exit zero: the result is data, each part's
+  failure left in place. Otherwise the call's error is the first classified code in the
+  result's order. Either way each failure object is curated by position: the table's line
+  as ``message``, ``unknown_error`` for an unclassified code, no ``step``; other fields stay.
+- **Content.** Task content is never searched or changed. Only the utility's own hints go:
+  standard error is never returned; hint keys (``nextStep``...) and command-line entries of
+  ``next``/``retry`` at the top level of a JSON result; in text, labelled command hints, log
+  pointers and traceback lines; and lines carrying a standard-output readiness marker.
 """
 import json
 import re
@@ -97,10 +36,10 @@ UNCERTAIN_NOTE = "A change may already have been made. Check before trying again
 LOGIN_TIMEOUT_CODE = "LOGIN_TIMEOUT"
 LOGIN_TIMEOUT_MESSAGE = ("Human login is still needed. This attempt timed out after 10 minutes. "
                          "Make sure the person is available to sign in before calling this tool again.")
-# The utilities' own catch-alls for an exception they did not classify.
 CATCH_ALL_CODES = frozenset({"UNEXPECTED_RESPONSE", "GOOGLE_INTERNAL_ERROR", "NOTION_INTERNAL_ERROR"})
 
 _CODE_SHAPE = re.compile(r"[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+")
+_FIELD_CODE = re.compile(_CODE_SHAPE.pattern + r"|[a-z][a-z0-9]*(?:_[a-z0-9]+)+")
 _ERROR_CODE_LINE = re.compile(r"(?m)^[ \t]*Error code:[ \t]*([A-Za-z][A-Za-z0-9_]{1,63})[ \t]*\r?$")
 _ERROR_DETAIL_LINE = re.compile(r"(?m)^[ \t]*Error detail:[ \t]*([A-Za-z][A-Za-z0-9_]{1,63})[ \t]*\r?$")
 _LABELLED = re.compile(r"(?<![A-Za-z0-9_])([A-Za-z][A-Za-z0-9_]{1,63}):")
@@ -108,16 +47,13 @@ _ERROR_KEYS = ("status", "error", "code", "message", "schema_version")
 _HINT_KEYS = frozenset({"nextstep", "next_step", "requiredinput", "required_input", "traceback", "stack",
                         "stacktrace", "logpath", "log_path", "logfile", "log_file", "diagnostic",
                         "diagnostics", "debuglog", "debug_log"})
-# The utility envelope's lists of follow-up command lines (the hotel layers print them).
-_COMMAND_LIST_KEYS = frozenset({"next", "retry"})
-# A command line: how a utility's own hint starts.
-_COMMAND_START = re.compile(r"\s*(?:\./)?(?:bin/[a-z][a-z0-9-]*(?:\s|$)|npm\s+run\s+\S|uv\s+run\s+\S)")
-# In text output: a labelled hint that is a command line, a pointer to a local log, a traceback.
-_HINT_LINE = re.compile(r"\s*(?:next(?: step)?|nextStep|retry|run(?: again)?)\s*:\s*(?:\./)?"
-                        r"(?:bin/[a-z][a-z0-9-]*(?:\s|$)|npm\s+run\s+\S|uv\s+run\s+\S)", re.IGNORECASE)
-_LOG_LINE = re.compile(r"(?:Logs saved at|Details saved at|Diagnostic:|Debug log:|Setup log:|Logs:|"
-                       r"[A-Za-z]+(?: [a-z]+)? diagnostics:)\s*(?:/|~/)\S|^\s*Diagnostic log could not be (?:saved|written)\.")
-_TRACEBACK_LINE = re.compile(r"Traceback \(most recent call last\):|\s+File \".*\", line \d+")
+_COMMAND = r"(?:\./)?(?:bin/[a-z][a-z0-9-]*(?:\s|$)|npm\s+run\s+\S|uv\s+run\s+\S)"
+_COMMAND_START = re.compile(r"\s*" + _COMMAND)
+_BACKEND_LINE = re.compile(
+    r"\s*(?:next(?: step)?|nextStep|retry|run(?: again)?)\s*:\s*" + _COMMAND
+    + r"|.*(?:Logs saved at|Details saved at|Diagnostic:|Debug log:|Setup log:|Logs:|[A-Za-z]+(?: [a-z]+)? diagnostics:)\s*(?:/|~/)\S"
+    + r"|\s*Diagnostic log could not be (?:saved|written)\.|Traceback \(most recent call last\):|\s+File \".*\", line \d+",
+    re.IGNORECASE)
 
 
 def is_catch_all(code: str | None, definition: Definition) -> bool:
@@ -127,126 +63,78 @@ def is_catch_all(code: str | None, definition: Definition) -> bool:
 
 
 def message_for(code: str, definition: Definition) -> str:
-    """The short line of a listed code."""
-    if code == LOGIN_TIMEOUT_CODE:
-        return LOGIN_TIMEOUT_MESSAGE
-    return definition.errors[code]
+    return LOGIN_TIMEOUT_MESSAGE if code == LOGIN_TIMEOUT_CODE else definition.errors[code]
 
 
-def reported_codes(definition: Definition, output) -> list[str]:
-    """The failure codes a JSON result reports at the definition's ``failure_paths``, in order."""
-    found: list[str] = []
+def _failures(output, definition: Definition, change=None):
+    """Visit each object holding a text code at a declared failure path.
 
-    def walk(node, names: list[str]) -> None:
-        if isinstance(node, list):
-            for item in node:
-                walk(item, names)
-        elif not names:
-            if isinstance(node, str) and node:
-                found.append(node)
-        elif isinstance(node, dict) and names[0] in node:
-            walk(node[names[0]], names[1:])
-
-    if isinstance(output, dict):
-        for path in definition.failure_paths:
-            walk(output, path.split("."))
-    return found
-
-
-def curated_failures(output, definition: Definition):
-    """A JSON result whose per-part failures carry the tool's own line and no diagnostic.
-
-    For each object that holds a text code at one of the definition's ``failure_paths``:
-    a listed, classified code stays and ``message`` is set to the table's line for it; an
-    unlisted code or a catch-all is replaced by ``UNKNOWN_CODE`` with ``UNKNOWN_MESSAGE``;
-    ``step`` is removed. Nothing else changes, and the given result is not modified; the
-    same object is returned when there is nothing to do.
+    Returns each object with its code, and the result with ``change(object, key)`` put in their place.
     """
-    if not isinstance(output, dict) or not definition.failure_paths:
-        return output
+    found: list[tuple] = []
 
     def walk(node, names: list[str]):
         if isinstance(node, list):
             return [walk(item, names) for item in node]
-        if not isinstance(node, dict):
+        if not isinstance(node, dict) or names[0] not in node:
             return node
-        if len(names) == 1:
-            code = node.get(names[0])
-            if not isinstance(code, str) or not code:
-                return node
-            if is_catch_all(code, definition):
-                code, line = UNKNOWN_CODE, UNKNOWN_MESSAGE
-            else:
-                line = message_for(code, definition)
-            return {**{key: value for key, value in node.items() if key != "step"}, names[0]: code, "message": line}
-        if names[0] not in node:
+        if len(names) > 1:
+            return {**node, names[0]: walk(node[names[0]], names[1:])}
+        if not isinstance(node[names[0]], str) or not node[names[0]]:
             return node
-        return {**node, names[0]: walk(node[names[0]], names[1:])}
+        found.append((node, node[names[0]]))
+        return change(node, names[0]) if change else node
 
-    for path in definition.failure_paths:
+    for path in definition.failure_paths if isinstance(output, dict) else ():
         output = walk(output, path.split("."))
-    return output
+    return found, output
+
+
+def reported_codes(definition: Definition, output) -> list[str]:
+    """The failure codes a JSON result reports at the definition's ``failure_paths``, in order."""
+    return [code for _, code in _failures(output, definition)[0]]
 
 
 def unclassified_failures(output, definition: Definition) -> list[dict]:
-    """What the result reported, as printed, wherever ``curated_failures`` hides the code.
+    """For the private trace: the original code, message and step of each failure ``curated_failures`` hides."""
+    return [{"code": code, **{key: node[key] for key in ("message", "step") if key in node}}
+            for node, code in _failures(output, definition)[0] if is_catch_all(code, definition)]
 
-    One entry per object at a declared failure path whose code is unlisted or a catch-all:
-    its original ``code`` and, when present, its ``message`` and ``step``. This is for the
-    private trace only.
-    """
-    found: list[dict] = []
 
-    def walk(node, names: list[str]) -> None:
-        if isinstance(node, list):
-            for item in node:
-                walk(item, names)
-        elif not isinstance(node, dict):
-            return
-        elif len(names) == 1:
-            code = node.get(names[0])
-            if isinstance(code, str) and code and is_catch_all(code, definition):
-                found.append({"code": code, **{key: node[key] for key in ("message", "step") if key in node}})
-        elif names[0] in node:
-            walk(node[names[0]], names[1:])
+def curated_failures(output, definition: Definition):
+    """The result with each per-part failure carrying the table's line, or ``unknown_error``, and no ``step``."""
+    def change(node: dict, key: str) -> dict:
+        code = node[key]
+        code, line = (UNKNOWN_CODE, UNKNOWN_MESSAGE) if is_catch_all(code, definition) else (code, message_for(code, definition))
+        return {**{name: value for name, value in node.items() if name != "step"}, key: code, "message": line}
 
-    if isinstance(output, dict):
-        for path in definition.failure_paths:
-            walk(output, path.split("."))
-    return found
+    return _failures(output, definition, change)[1]
 
 
 def detect_code(definition: Definition, output, stderr: str) -> str | None:
     """The error code a failed command reported, or ``None`` when it reported none."""
     known = set(definition.errors) | CATCH_ALL_CODES
-    code = _code_in(output, known)
-    if code:
-        return code
     reported = reported_codes(definition, output)
-    if reported:
-        return next((found for found in reported if not is_catch_all(found, definition)), reported[0])
-    code = _code_in(last_json_object(stderr), known)
+    in_parts = next((found for found in reported if not is_catch_all(found, definition)), reported[0] if reported else None)
+    code = _code_in(output, known) or in_parts or _code_in(last_json_object(stderr), known)
     if code:
         return code
     texts = [stderr, output if isinstance(output, str) else ""]
     for text in texts:
-        named = _ERROR_CODE_LINE.findall(text)
-        if named:
+        if named := _ERROR_CODE_LINE.findall(text):
             return named[-1]
     for text in texts:
         labelled = _LABELLED.findall(text)
         for accept in (known.__contains__, _CODE_SHAPE.fullmatch):
-            code = next((word for word in labelled if accept(word)), None)
-            if code:
+            if code := next((word for word in labelled if accept(word)), None):
                 return code
     return next((word for word in re.findall(r"[A-Za-z][A-Za-z0-9_]+", stderr) if word in known), None)
 
 
 def detect_detail(definition: Definition, code: str | None, stderr: str) -> str | None:
     """The detail the command reported for ``code``, when the tool's table lists it under that code."""
-    listed = definition.error_details.get(code, {}) if code else {}
     named = _ERROR_DETAIL_LINE.findall(stderr or "")
-    return named[-1] if named and named[-1] in listed else None
+    return named[-1] if named and named[-1] in definition.error_details.get(code, {}) else None
 
 
 def error_summary(code: str | None, definition: Definition, *, partial=None, uncertain: bool = False,
@@ -255,8 +143,7 @@ def error_summary(code: str | None, definition: Definition, *, partial=None, unc
     if is_catch_all(code, definition):
         result = {"status": "error", "error": UNKNOWN_CODE, "message": UNKNOWN_MESSAGE}
     elif detail is not None and detail in definition.error_details.get(code, {}):
-        result = {"status": "error", "error": code, "detail": detail,
-                  "message": definition.error_details[code][detail]}
+        result = {"status": "error", "error": code, "detail": detail, "message": definition.error_details[code][detail]}
     else:
         result = {"status": "error", "error": code, "message": message_for(code, definition)}
     return _finish(result, partial, uncertain)
@@ -268,13 +155,9 @@ def stopped_summary(*, partial=None, uncertain: bool = False) -> dict:
 
 
 def without_readiness(output, definition: Definition):
-    """Text output without the lines that asked a person to act while the call was running.
+    """Text output without the prompt lines that were pushed as readiness events while the call ran.
 
-    Those lines were delivered as readiness events at the time. In a finished call's result
-    they would be an instruction that no longer applies, so they are part of neither
-    ``data`` nor ``partial``. Only whole lines that carry one of the definition's own
-    readiness markers declared for standard output are removed; every other line stays as
-    it is. The same object is returned when nothing was removed.
+    Returns the same object when no line carried a standard-output readiness marker.
     """
     markers = [item["marker"] for item in definition.readiness if "stdout" in item["streams"]]
     if not markers or not isinstance(output, str):
@@ -285,30 +168,21 @@ def without_readiness(output, definition: Definition):
 
 
 def partial_of(output, code: str | None, definition: Definition):
-    """The task data a failed command still returned, cleaned; ``None`` when there is none.
-
-    A JSON object that only describes the error is not data. The error's own line and the
-    code are removed from text, so the message is said once.
-    """
+    """The task data a failed command still returned, cleaned; ``None`` when there is none."""
     if isinstance(output, dict):
         output = {key: value for key, value in output.items() if key not in _ERROR_KEYS}
     cleaned = clean(output)
-    if isinstance(cleaned, str):
-        drop = [text for text in (code and f"{code}:", code and definition.errors.get(code), LOGIN_TIMEOUT_MESSAGE)
-                if text]
+    if isinstance(cleaned, str):  # the error's own line is said once, in the message
+        drop = [text for text in (code and f"{code}:", code and definition.errors.get(code), LOGIN_TIMEOUT_MESSAGE) if text]
         cleaned = "\n".join(line for line in cleaned.split("\n")
                             if not any(text in line for text in drop) and not _ERROR_CODE_LINE.match(line)).strip("\n")
     return None if cleaned in (None, "", {}, []) else cleaned
 
 
 def clean(value):
-    """A command's standard output without the utility's own hints and diagnostics.
-
-    Task content is never searched or altered: see "What never passes" in the module text
-    for the few places that are.
-    """
+    """A command's standard output without the utility's own hints and diagnostics (see the module text)."""
     if isinstance(value, str):
-        return "\n".join(line for line in value.split("\n") if not _backend_line(line))
+        return "\n".join(line for line in value.split("\n") if not _BACKEND_LINE.match(line))
     if not isinstance(value, dict):
         return value
     cleaned = {}
@@ -316,10 +190,14 @@ def clean(value):
         name = key.lower() if isinstance(key, str) else ""
         if name in _HINT_KEYS:
             continue
-        if name in _COMMAND_LIST_KEYS:
-            item = _without_command_lines(item)
-            if item is _DROP:
+        if name in ("next", "retry"):  # the envelope's follow-up command lines; a cursor or a note stays
+            if isinstance(item, str) and _COMMAND_START.match(item):
                 continue
+            if isinstance(item, list):
+                kept = [entry for entry in item if not (isinstance(entry, str) and _COMMAND_START.match(entry))]
+                if item and not kept:
+                    continue
+                item = kept
         elif name == "error" and isinstance(item, dict):
             item = _without_hint_keys(item)
             if isinstance(item.get("details"), dict):
@@ -330,9 +208,7 @@ def clean(value):
 
 def last_json_object(text: str):
     """The last JSON object printed in ``text`` (alone, or after other lines), or ``None``."""
-    if not isinstance(text, str):
-        return None
-    lines = text.split("\n")
+    lines = text.split("\n") if isinstance(text, str) else []
     for index in range(len(lines) - 1, -1, -1):
         if lines[index].startswith("{"):
             try:
@@ -343,40 +219,16 @@ def last_json_object(text: str):
     return None
 
 
-_DROP = object()
-
-
 def _without_hint_keys(document: dict) -> dict:
-    return {key: item for key, item in document.items()
-            if not (isinstance(key, str) and key.lower() in _HINT_KEYS)}
-
-
-def _without_command_lines(item):
-    """An envelope's ``next`` or ``retry`` value without its command lines; ``_DROP`` when none is left.
-
-    Anything that is not a command line stays: a page cursor, a number, another object.
-    """
-    if isinstance(item, str):
-        return _DROP if _COMMAND_START.match(item) else item
-    if isinstance(item, list):
-        kept = [entry for entry in item if not (isinstance(entry, str) and _COMMAND_START.match(entry))]
-        return _DROP if item and not kept else kept
-    return item
-
-
-def _backend_line(line: str) -> bool:
-    """Whether a line of text output is the utility's own hint, log pointer or traceback."""
-    return bool(_HINT_LINE.match(line) or _LOG_LINE.search(line) or _TRACEBACK_LINE.match(line))
+    return {key: item for key, item in document.items() if not (isinstance(key, str) and key.lower() in _HINT_KEYS)}
 
 
 def _code_in(document, known: set) -> str | None:
     if not isinstance(document, dict):
         return None
     error = document.get("error")
-    candidates = [error.get("code") if isinstance(error, dict) else error, document.get("code")]
-    for candidate in candidates:
-        if isinstance(candidate, str) and (candidate in known or _CODE_SHAPE.fullmatch(candidate)
-                                           or re.fullmatch(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)+", candidate)):
+    for candidate in (error.get("code") if isinstance(error, dict) else error, document.get("code")):
+        if isinstance(candidate, str) and (candidate in known or _FIELD_CODE.fullmatch(candidate)):
             return candidate
     status = document.get("status")
     return status if isinstance(status, str) and status in known else None
@@ -386,6 +238,5 @@ def _finish(result: dict, partial, uncertain: bool) -> dict:
     if partial is not None:
         result["partial"] = partial
     if uncertain:
-        result["uncertain"] = True
-        result["note"] = UNCERTAIN_NOTE
+        result.update(uncertain=True, note=UNCERTAIN_NOTE)
     return result
