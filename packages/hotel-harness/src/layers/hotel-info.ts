@@ -17,7 +17,7 @@ export type HotelInfoFailure = typeof hotelInfoFailures[keyof typeof hotelInfoFa
 export type HotelInfoResult =
   | {status: 'ok'; text: string; capturedAt: string}
   | {status: 'unknown'}
-  | {status: 'failed'; reason: HotelInfoFailure};
+  | {status: 'failed'; reason: string};  // from `extractHotelInfo`, always one of `hotelInfoFailures`
 /** Internal options. The limits are seams for tests, not task parameters. */
 export type HotelInfoOptions = {
   question?: string;

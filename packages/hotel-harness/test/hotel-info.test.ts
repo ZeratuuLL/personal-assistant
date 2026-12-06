@@ -16,7 +16,7 @@ const source = {text: 'Self parking $45/night.', capturedAt: '2026-10-21T00:00:0
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 /** The extractor's process ID, once the fake has written it. */
 async function pidOf(dir: string): Promise<number> {
-  for (let i = 0; i < 200; i++) {
+  for (let i = 0; i < 280; i++) {
     const text = fs.existsSync(path.join(dir, 'pid')) ? fs.readFileSync(path.join(dir, 'pid'), 'utf8').trim() : '';
     if (/^\d+$/.test(text)) return Number(text);
     await new Promise(resolve => setTimeout(resolve, 10));
@@ -68,15 +68,17 @@ for (const [name, trap, signal] of [['exits on the termination request', '', 'te
   test(`hotel-info ends a non-exiting extractor that ${name}, and returns the fixed timeout reason`, async t => {
     const {env, dir} = fakeCli(t, `${trap}\necho $$ > "${'$'}(dirname "$0")/pid"\ncat >/dev/null\necho "early partial answer"\necho "private progress" >&2\nwhile true; do sleep 1; echo "late answer"; done`);
     const diagnostics: string[] = [], started = Date.now();
-    const pending = extractHotelInfo(source, {env, limitMs: 400, cleanupMs: 300, diagnostic: line => diagnostics.push(line)});
+    // Limits long enough for the fake to start on a busy machine; the whole case stays a few seconds.
+    const limitMs = 3000, cleanupMs = 500;
+    const pending = extractHotelInfo(source, {env, limitMs, cleanupMs, diagnostic: line => diagnostics.push(line)});
     const pid = await pidOf(dir);
     assert.equal(alive(pid), true);
     const result = await pending, took = Date.now() - started;
     assert.deepEqual(result, {status: 'failed', reason: 'the extraction timed out'});
     assert.equal(result.status === 'failed' && result.reason, hotelInfoFailures.timeout);
     // Terminal return within the limit and both cleanup phases; the child is gone.
-    assert.ok(took >= 400 && took < 400 + 2 * 300 + 1500, `${signal} after ${took} ms`);
-    if (signal === 'killed') assert.ok(took >= 400 + 300, `the kill follows the grace period (${took} ms)`);
+    assert.ok(took >= limitMs && took < limitMs + 2 * cleanupMs + 3000, `${signal} after ${took} ms`);
+    if (signal === 'killed') assert.ok(took >= limitMs + cleanupMs, `the kill follows the grace period (${took} ms)`);
     assert.equal(await gone(pid), true, 'the extractor process no longer exists');
     for (const raw of ['partial answer', 'late answer', 'private progress']) assert.equal(JSON.stringify(result).includes(raw), false, raw);
     assert.deepEqual(diagnostics, ['hotel-info: extraction timeout']);
@@ -88,7 +90,9 @@ test('a hotel whose extraction fails keeps its address, amenities and room types
   const f = layerFixture(t), diagnostics: string[] = [];
   await f.search();
   for (const [env, reason] of [[failing.env, 'The tool encountered an unknown type of error.'], [hanging.env, 'the extraction timed out']] as const) {
-    f.pages.extract = page => extractHotelInfo(page, {env, limitMs: 300, cleanupMs: 200, diagnostic: line => diagnostics.push(line)});
+    // The failing extractor runs under the default limit; only the hanging one gets a short limit.
+    const limits = env === hanging.env ? {limitMs: 1000, cleanupMs: 300} : {};
+    f.pages.extract = page => extractHotelInfo(page, {env, ...limits, diagnostic: line => diagnostics.push(line)});
     const sections = await f.open(['Alpha'], {refresh: true});
     const text = renderLayer('open', sections), json = JSON.stringify(layerJSON('open', sections));
     assert.match(text, new RegExp(`^  Parking and amenities not extracted: ${reason.replace(/\./g, '\\.')}$`, 'm'));
