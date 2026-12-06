@@ -137,6 +137,8 @@ def _shape(request: Request, outcome: dict, call_id: str) -> dict:
     output = errors.without_readiness(printed, definition)
     if output is not printed:
         output = execute.output_value(output.encode("utf-8"))
+    # A failure the result reports inside one of its parts gets the table's line, like any error.
+    output = errors.curated_failures(output, definition)
     if outcome["status"] == "completed" and outcome["exit_code"] == 0:
         return {"status": "ok", "data": errors.clean(output)}
 

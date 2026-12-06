@@ -35,6 +35,14 @@ definition's ``failure_paths`` says where. The rule for such a result:
   all their failures are kept in ``partial``, so a different failure in another part stays
   visible there. When none of the reported codes is classified (unlisted codes, or only
   catch-alls), the call is ``unknown_error`` as for any other unclassified failure.
+- In ``data`` and in ``partial`` alike, each object that holds a code at a declared path
+  (each section's ``failure``) is given the same treatment as a top-level error
+  (``curated_failures``): its ``message`` becomes the table's line for that code, or
+  ``UNKNOWN_MESSAGE`` when the code is unlisted or a catch-all, because the utility's own
+  sentence there may carry operator wording such as a command line; and its ``step``, a
+  backend diagnostic label, is dropped. Its ``code`` and every other field (the
+  provider's ``choices``, the ``subject`` it concerns) stay exactly as they came. This is
+  done by position, at the declared paths only; no text is searched.
 
 **A classified detail.** A code keeps its name when the utility has established something
 more specific. The utility then adds a line ``Error detail: DETAIL`` to standard error. When
@@ -140,6 +148,37 @@ def reported_codes(definition: Definition, output) -> list[str]:
         for path in definition.failure_paths:
             walk(output, path.split("."))
     return found
+
+
+def curated_failures(output, definition: Definition):
+    """A JSON result whose per-part failures carry the tool's own line and no diagnostic.
+
+    For each object that holds a text code at one of the definition's ``failure_paths``:
+    ``message`` is set to the table's line for that code (``UNKNOWN_MESSAGE`` when the code
+    is unlisted or a catch-all) and ``step`` is removed. Nothing else changes, and the
+    given result is not modified; the same object is returned when there is nothing to do.
+    """
+    if not isinstance(output, dict) or not definition.failure_paths:
+        return output
+
+    def walk(node, names: list[str]):
+        if isinstance(node, list):
+            return [walk(item, names) for item in node]
+        if not isinstance(node, dict):
+            return node
+        if len(names) == 1:
+            code = node.get(names[0])
+            if not isinstance(code, str) or not code:
+                return node
+            line = UNKNOWN_MESSAGE if is_catch_all(code, definition) else message_for(code, definition)
+            return {**{key: value for key, value in node.items() if key != "step"}, "message": line}
+        if names[0] not in node:
+            return node
+        return {**node, names[0]: walk(node[names[0]], names[1:])}
+
+    for path in definition.failure_paths:
+        output = walk(output, path.split("."))
+    return output
 
 
 def detect_code(definition: Definition, output, stderr: str) -> str | None:
