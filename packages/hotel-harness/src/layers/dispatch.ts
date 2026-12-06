@@ -72,14 +72,14 @@ function plan(args:LayerArgs,target:LayerTarget,reader:LayerReader,cache:LayerCa
   if(!opened)throw new LayerError('OPEN_FIRST',`Run: ${commandLine('open',[target],{query,hotels:[{source,hotel:entry.hotel}]})}`,{hotel:entry.hotel});
   // Saved open results are complete: every hotel page in them was read.
   const hotel=(opened.result as HotelPage[]).find(page=>normalName(page.hotel)===normalName(entry.hotel)) as HotelPage&{status:'read'};
-  const room=resolve(hotel.rooms,roomLabels(hotel.rooms),entry.room,'UNKNOWN_ROOM',`the saved ${label} room types of ${hotel.hotel}`);
+  const room=resolve(hotel.rooms,roomLabels(hotel.rooms),entry.room,'UNKNOWN_ROOM',`the saved ${label} room types of ${hotel.hotel}`,{hotel:hotel.hotel});
   if(!entry.verify)return {hotel,room,verify:[]};
   const sameRoom=(page:{hotel:string;room:string})=>page.hotel===hotel.hotel&&page.room===room.label;
   const seen=cache.find(request=>request.command==='rooms'&&sameQuery(request)&&request.rooms!.some(sameRoom));
   if(!seen)throw new LayerError('ROOMS_FIRST',`Run: ${commandLine('rooms',[target],{query,rooms:[{source,hotel:hotel.hotel,room:room.label}]})}`,{hotel:hotel.hotel,room:room.label});
   // The saved rates stand; the provider performs only the deeper read for the named ones.
   const page=(seen.result as RoomPage[]).find(sameRoom)!,rates=page.status==='read'?page.rates:[];
-  return {hotel,room,verify:entry.verify.map(wanted=>resolve(rates,rateLabels(rates),wanted,'UNKNOWN_RATE',`the saved ${label} rates of ${hotel.hotel} | ${room.label}`)),listed:page as RoomPage&ListedRoom,since:seen.observedAt};
+  return {hotel,room,verify:entry.verify.map(wanted=>resolve(rates,rateLabels(rates),wanted,'UNKNOWN_RATE',`the saved ${label} rates of ${hotel.hotel} | ${room.label}`,{hotel:hotel.hotel,room:room.label})),listed:page as RoomPage&ListedRoom,since:seen.observedAt};
  });
  const since=pairs.flatMap(pair=>pair.since??[]).sort()[0];
  return [{query,since,request:{command:'rooms',...input,rooms:pairs.map(pair=>({hotel:pair.hotel.hotel,room:pair.room.label,verify:pair.verify.map(rate=>rate.label)}))},
