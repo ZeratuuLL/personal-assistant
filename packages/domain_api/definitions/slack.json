@@ -1,0 +1,195 @@
+{
+  "tool": "slack",
+  "description": "Search and read Slack messages, channels, threads and canvases; send messages and replies; create and edit canvases; check the saved connection.",
+  "selector": "operation",
+  "fields": {
+    "keywords": {"type": "array", "description": "Search terms, each one word or one quoted phrase; all must match.", "minItems": 1, "maxItems": 20, "items": {"type": "string", "minLength": 1}},
+    "filters": {"type": "string", "description": "Slack search modifiers such as from:<@U123> in:<#C456> after:2025-01-01.", "minLength": 1},
+    "question": {"type": "string", "description": "The request restated as a plain question, used to rank results."},
+    "channel_types": {"type": "string", "description": "Comma-separated channel types to include: public_channel, private_channel, mpim, im.", "pattern": "^(public_channel|private_channel|mpim|im)(,(public_channel|private_channel|mpim|im))*$"},
+    "content_types": {"type": "string", "description": "What to find: messages, files, or both separated by a comma.", "pattern": "^(messages|files)(,(messages|files))?$"},
+    "sort": {"type": "string", "description": "Result order.", "enum": ["score", "timestamp"]},
+    "limit": {"type": "integer", "description": "Maximum results or messages to return.", "minimum": 1, "maximum": 100},
+    "cursor": {"type": "string", "description": "The next-page cursor a previous result returned.", "minLength": 1},
+    "channel_id": {"type": "string", "description": "Slack channel, private group or conversation ID (or a user ID for a direct message).", "pattern": "^[A-Z][A-Z0-9]+$"},
+    "message_ts": {"type": "string", "description": "Timestamp of the parent message, exactly as Slack gave it, such as 1234567890.123456.", "pattern": "^[0-9]+\\.[0-9]+$"},
+    "oldest": {"type": "string", "description": "Start of the time range, as a Slack timestamp string.", "pattern": "^[0-9]+(\\.[0-9]+)?$"},
+    "latest": {"type": "string", "description": "End of the time range, as a Slack timestamp string.", "pattern": "^[0-9]+(\\.[0-9]+)?$"},
+    "canvas_id": {"type": "string", "description": "Identifier of a canvas, such as F1234567890.", "pattern": "^[A-Z][A-Z0-9]+$"},
+    "message": {"type": "string", "description": "The message text, in Markdown.", "minLength": 1, "maxLength": 5000},
+    "thread_ts": {"type": "string", "description": "Timestamp of the thread's root message; makes the message a reply.", "pattern": "^[0-9]+\\.[0-9]+$"},
+    "reply_broadcast": {"type": "boolean", "description": "Also show a thread reply in the channel."},
+    "title": {"type": "string", "description": "Title of the canvas.", "minLength": 1, "maxLength": 255},
+    "content": {"type": "string", "description": "Canvas content, in canvas-flavored Markdown.", "minLength": 1},
+    "edits": {
+      "type": "array", "description": "Edits applied together to one snapshot of the canvas.", "minItems": 1, "maxItems": 100,
+      "items": {
+        "type": "object",
+        "properties": {
+          "edit_type": {"type": "string", "enum": ["append", "prepend", "replace", "delete"]},
+          "section_id": {"type": "string", "minLength": 1},
+          "content": {"type": "string", "minLength": 1}
+        },
+        "required": ["edit_type"]
+      }
+    }
+  },
+  "operations": {
+    "search": {
+      "description": "Search messages and files in every channel the person can see.",
+      "effect": "read",
+      "fields": ["keywords", "filters", "question", "channel_types", "content_types", "sort", "limit", "cursor"],
+      "required": [],
+      "rules": [{"kind": "at_least_one_of", "fields": ["keywords", "filters"]}],
+      "command": {
+        "launcher": ["bin/slack"],
+        "args": ["call", "slack_search_public_and_private", "--arguments-file", "-"],
+        "payload": {
+          "keywords": {"$field": "keywords"}, "filters": {"$field": "filters"},
+          "natural_language_query": {"$field": "question"}, "channel_types": {"$field": "channel_types"},
+          "content_types": {"$field": "content_types"}, "sort": {"$field": "sort"},
+          "limit": {"$field": "limit"}, "cursor": {"$field": "cursor"}
+        }
+      },
+      "examples": [
+        {"operation": "search", "keywords": ["budget", "\"Q3 plan\""], "filters": "in:<#C024BE7LR> after:2026-01-01", "question": "What was decided about the Q3 budget?"}
+      ]
+    },
+    "find_channel": {
+      "description": "Find a channel's ID by name or topic.",
+      "effect": "read",
+      "fields": ["keywords", "question", "channel_types", "limit", "cursor"],
+      "required": ["keywords"],
+      "rules": [],
+      "command": {
+        "launcher": ["bin/slack"],
+        "args": ["call", "slack_search_channels", "--arguments-file", "-"],
+        "payload": {
+          "keywords": {"$field": "keywords"}, "natural_language_query": {"$field": "question"},
+          "channel_types": {"$field": "channel_types"}, "limit": {"$field": "limit"}, "cursor": {"$field": "cursor"}
+        }
+      },
+      "examples": [{"operation": "find_channel", "keywords": ["design"], "channel_types": "public_channel,private_channel"}]
+    },
+    "find_user": {
+      "description": "Find a person's user ID by name or email.",
+      "effect": "read",
+      "fields": ["keywords", "question", "limit", "cursor"],
+      "required": ["keywords"],
+      "rules": [],
+      "command": {
+        "launcher": ["bin/slack"],
+        "args": ["call", "slack_search_users", "--arguments-file", "-"],
+        "payload": {
+          "keywords": {"$field": "keywords"}, "natural_language_query": {"$field": "question"},
+          "limit": {"$field": "limit"}, "cursor": {"$field": "cursor"}
+        }
+      },
+      "examples": [{"operation": "find_user", "keywords": ["\"John Smith\""]}]
+    },
+    "read_channel": {
+      "description": "Read a channel's messages, newest first.",
+      "effect": "read",
+      "fields": ["channel_id", "oldest", "latest", "limit", "cursor"],
+      "required": ["channel_id"],
+      "rules": [],
+      "command": {
+        "launcher": ["bin/slack"],
+        "args": ["call", "slack_read_channel", "--arguments-file", "-"],
+        "payload": {
+          "channel_id": {"$field": "channel_id"}, "oldest": {"$field": "oldest"}, "latest": {"$field": "latest"},
+          "limit": {"$field": "limit"}, "cursor": {"$field": "cursor"}
+        }
+      },
+      "examples": [{"operation": "read_channel", "channel_id": "C024BE7LR", "limit": 20}]
+    },
+    "read_thread": {
+      "description": "Read a message and all its replies.",
+      "effect": "read",
+      "fields": ["channel_id", "message_ts", "oldest", "latest", "limit", "cursor"],
+      "required": ["channel_id", "message_ts"],
+      "rules": [],
+      "command": {
+        "launcher": ["bin/slack"],
+        "args": ["call", "slack_read_thread", "--arguments-file", "-"],
+        "payload": {
+          "channel_id": {"$field": "channel_id"}, "message_ts": {"$field": "message_ts"},
+          "oldest": {"$field": "oldest"}, "latest": {"$field": "latest"},
+          "limit": {"$field": "limit"}, "cursor": {"$field": "cursor"}
+        }
+      },
+      "examples": [{"operation": "read_thread", "channel_id": "C024BE7LR", "message_ts": "1767225600.123456"}]
+    },
+    "read_canvas": {
+      "description": "Read a canvas's content and section IDs.",
+      "effect": "read",
+      "fields": ["canvas_id"],
+      "required": ["canvas_id"],
+      "rules": [],
+      "command": {
+        "launcher": ["bin/slack"],
+        "args": ["call", "slack_read_canvas", "--arguments-file", "-"],
+        "payload": {"canvas_id": {"$field": "canvas_id"}}
+      },
+      "examples": [{"operation": "read_canvas", "canvas_id": "F0123456789"}]
+    },
+    "send_message": {
+      "description": "Send a message to a channel or person, or reply in a thread.",
+      "effect": "write",
+      "fields": ["channel_id", "message", "thread_ts", "reply_broadcast"],
+      "required": ["channel_id", "message"],
+      "rules": [{"kind": "requires", "field": "reply_broadcast", "fields": ["thread_ts"]}],
+      "command": {
+        "launcher": ["bin/slack"],
+        "args": ["call", "slack_send_message", "--arguments-file", "-"],
+        "payload": {
+          "channel_id": {"$field": "channel_id"}, "message": {"$field": "message"},
+          "thread_ts": {"$field": "thread_ts"}, "reply_broadcast": {"$field": "reply_broadcast"}
+        }
+      },
+      "examples": [{"operation": "send_message", "channel_id": "C024BE7LR", "message": "Thanks, noted.", "thread_ts": "1767225600.123456"}]
+    },
+    "create_canvas": {
+      "description": "Create a canvas with a title and content.",
+      "effect": "write",
+      "fields": ["title", "content"],
+      "required": ["title", "content"],
+      "rules": [],
+      "command": {
+        "launcher": ["bin/slack"],
+        "args": ["call", "slack_create_canvas", "--arguments-file", "-"],
+        "payload": {"title": {"$field": "title"}, "content": {"$field": "content"}}
+      },
+      "examples": [{"operation": "create_canvas", "title": "Meeting notes", "content": "# Notes\n- First item"}]
+    },
+    "update_canvas": {
+      "description": "Edit sections of an existing canvas; read it first for current section IDs.",
+      "effect": "write",
+      "fields": ["canvas_id", "edits"],
+      "required": ["canvas_id", "edits"],
+      "rules": [],
+      "command": {
+        "launcher": ["bin/slack"],
+        "args": ["call", "slack_update_canvas", "--arguments-file", "-"],
+        "payload": {"canvas_id": {"$field": "canvas_id"}, "sections": {"$field": "edits"}}
+      },
+      "examples": [{"operation": "update_canvas", "canvas_id": "F0123456789", "edits": [{"edit_type": "append", "content": "Added line."}]}]
+    },
+    "connection_status": {
+      "description": "Report whether Slack is set up on this device and a saved sign-in exists. Never contacts Slack or starts sign-in.",
+      "effect": "read",
+      "fields": [],
+      "required": [],
+      "rules": [],
+      "command": {"launcher": ["bin/slack"], "args": ["status"]},
+      "examples": [{"operation": "connection_status"}]
+    }
+  },
+  "errors": {
+    "LOGIN_TIMEOUT": "Human login is still needed. This attempt timed out after 10 minutes. Make sure the person is available to sign in before calling this tool again."
+  },
+  "readiness": [
+    {"marker": "Open this Slack sign-in link", "streams": ["stderr"],
+     "message": "Sign in to Slack in the browser tab that just opened."}
+  ]
+}
