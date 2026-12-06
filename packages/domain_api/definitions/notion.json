@@ -1,0 +1,2189 @@
+{
+  "tool": "notion",
+  "description": "Search, read, create and edit pages, comments, databases and views in a saved Notion profile and workspace; check a connection without signing in.",
+  "selector": "operation",
+  "fields": {
+    "profile": {
+      "type": "string",
+      "pattern": "^[a-z0-9_-]{1,32}$",
+      "description": "Saved Notion profile name."
+    },
+    "workspace": {
+      "type": "string",
+      "pattern": "^[a-z0-9_-]{1,32}$",
+      "description": "Saved workspace alias of the profile; needed when it has several connections."
+    },
+    "query": {
+      "type": "string",
+      "maxLength": 1000,
+      "description": "Short, specific search words."
+    },
+    "query_type": {
+      "type": "string",
+      "enum": [
+        "internal",
+        "user"
+      ],
+      "description": "internal searches pages and databases; user looks up a person by name or email."
+    },
+    "within_page": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2000,
+      "description": "Restrict search to this page and its descendants (URL or ID)."
+    },
+    "within_data_source": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2000,
+      "description": "Restrict search to a data source URL (collection://...)."
+    },
+    "teamspace_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2000,
+      "description": "Restrict search to one teamspace ID."
+    },
+    "filters": {
+      "type": "object",
+      "properties": {
+        "created_date_range": {
+          "type": "object",
+          "properties": {
+            "start_date": {
+              "type": "string",
+              "format": "date"
+            },
+            "end_date": {
+              "type": "string",
+              "format": "date"
+            }
+          }
+        },
+        "last_edited_date_range": {
+          "type": "object",
+          "properties": {
+            "start_date": {
+              "type": "string",
+              "format": "date"
+            },
+            "end_date": {
+              "type": "string",
+              "format": "date"
+            }
+          }
+        },
+        "created_by_user_ids": {
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "edited_by_user_ids": {
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "teamspace_ids": {
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "title_only": {
+          "type": "boolean"
+        }
+      },
+      "description": "Exact search filters. Some need a Business plan."
+    },
+    "sort": {
+      "type": "string",
+      "enum": [
+        "relevance",
+        "last_edited",
+        "created"
+      ],
+      "description": "Result order; last_edited and created need a Business plan."
+    },
+    "page_size": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 100,
+      "description": "Most results to return."
+    },
+    "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 200,
+      "description": "Most items to return."
+    },
+    "cursor": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2000,
+      "description": "Continuation returned by the previous page of the same operation."
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2000,
+      "description": "Page, database, data source (collection://...) or view URL or ID to read."
+    },
+    "include_discussions": {
+      "type": "boolean",
+      "description": "Include discussion counts, markers and discussion:// URLs."
+    },
+    "page_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2000,
+      "description": "Page URL or ID."
+    },
+    "include_resolved": {
+      "type": "boolean",
+      "description": "Include resolved discussions."
+    },
+    "discussion_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2000,
+      "description": "A discussion ID or discussion:// URL."
+    },
+    "user_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100,
+      "description": "One user's ID, or self for the connected person."
+    },
+    "name_query": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100,
+      "description": "Filter by name or email."
+    },
+    "data_source_url": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2000,
+      "description": "One data source URL (collection://...) from fetch."
+    },
+    "data_source_urls": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 10,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "description": "Data source URLs (collection://...) the SQL query reads."
+    },
+    "view_url": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2000,
+      "description": "URL of a saved database view."
+    },
+    "sql": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 20000,
+      "description": "Read-only SQLite query over the listed data sources; bind values with ? and params."
+    },
+    "params": {
+      "type": "array",
+      "maxItems": 100,
+      "items": {
+        "type": "string"
+      },
+      "description": "Values for the ? placeholders, in order."
+    },
+    "return_properties": {
+      "type": "array",
+      "maxItems": 100,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "description": "Exact property names to return per row."
+    },
+    "row_sort": {
+      "type": "array",
+      "maxItems": 100,
+      "items": {
+        "type": "object",
+        "properties": {
+          "property": {
+            "type": "string",
+            "minLength": 1
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "ascending",
+              "descending"
+            ]
+          }
+        },
+        "required": [
+          "property",
+          "direction"
+        ]
+      },
+      "description": "Property sorts, applied in order."
+    },
+    "archive_status": {
+      "type": "string",
+      "enum": [
+        "active",
+        "archived",
+        "all"
+      ],
+      "description": "Active, archived or all rows of a view."
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2000,
+      "description": "Page title."
+    },
+    "content": {
+      "type": "string",
+      "maxLength": 200000,
+      "description": "Page or inserted content in Notion-flavored Markdown."
+    },
+    "parent_page_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2000,
+      "description": "The parent page's URL or ID."
+    },
+    "data_source_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2000,
+      "description": "Data source ID or collection:// URL from fetch."
+    },
+    "properties": {
+      "type": "object",
+      "open_keys": true,
+      "maxProperties": 200,
+      "description": "Values for the page's properties, by exact property name from the data source schema (title included). Keys are checked against the current schema before any change."
+    },
+    "content_updates": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 100,
+      "items": {
+        "type": "object",
+        "properties": {
+          "old_str": {
+            "type": "string",
+            "minLength": 1
+          },
+          "new_str": {
+            "type": "string"
+          },
+          "replace_all_matches": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "old_str",
+          "new_str"
+        ]
+      },
+      "description": "Search-and-replace edits on the page's content."
+    },
+    "position": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "start",
+            "end",
+            "after_content",
+            "before_content"
+          ]
+        },
+        "anchor": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "description": "Where to insert: start, end, or after_content/before_content with an exact anchor from the page."
+    },
+    "markdown": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 20000,
+      "description": "Comment text in inline Notion-flavored Markdown."
+    },
+    "reply_to_comment_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2000,
+      "description": "Comment ID to reply to."
+    },
+    "selection_with_ellipsis": {
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 500,
+      "description": "About ten characters from each end of the commented text, joined by ..."
+    },
+    "database_title": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2000,
+      "description": "Database title."
+    },
+    "description": {
+      "type": "string",
+      "maxLength": 20000,
+      "description": "Description text."
+    },
+    "schema": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 20000,
+      "description": "CREATE TABLE statement defining the new database's properties."
+    },
+    "database_type": {
+      "type": "string",
+      "enum": [
+        "tasks",
+        "projects",
+        "skills"
+      ],
+      "description": "A canonical typed database instead of a schema."
+    },
+    "parent": {
+      "type": "object",
+      "properties": {
+        "page_id": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "page_id"
+      ],
+      "description": "Parent page of a new database; leave out for a private workspace-level database."
+    },
+    "is_inline": {
+      "type": "boolean",
+      "description": "Show the database inline in its parent page."
+    },
+    "statements": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 20000,
+      "description": "Semicolon-separated ADD, RENAME or ALTER COLUMN statements."
+    },
+    "view_name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 500,
+      "description": "View name."
+    },
+    "view_type": {
+      "type": "string",
+      "enum": [
+        "table",
+        "board",
+        "list",
+        "calendar",
+        "timeline",
+        "gallery",
+        "form",
+        "chart",
+        "map",
+        "dashboard"
+      ],
+      "description": "Kind of view."
+    },
+    "configure": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 20000,
+      "description": "View configuration in Notion's view DSL (filters, sorts, grouping, display)."
+    },
+    "database_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2000,
+      "description": "Database to add a view tab to."
+    },
+    "dashboard_view_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2000,
+      "description": "Dashboard view to add this view to as a widget."
+    },
+    "view_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2000,
+      "description": "View ID, view:// URI or URL with ?v=."
+    }
+  },
+  "operations": {
+    "list_profiles": {
+      "description": "List saved Notion profiles on this device (local; access is not checked).",
+      "effect": "read",
+      "fields": [],
+      "required": [],
+      "command": {
+        "launcher": [
+          "bin/notion"
+        ],
+        "args": [
+          "profile",
+          "list",
+          "--source",
+          "notion",
+          "--json"
+        ]
+      },
+      "examples": [
+        {
+          "operation": "list_profiles"
+        }
+      ]
+    },
+    "list_workspaces": {
+      "description": "List a profile's saved workspace connections (local; access is not checked).",
+      "effect": "read",
+      "fields": [
+        "profile",
+        "workspace"
+      ],
+      "required": [
+        "profile"
+      ],
+      "command": {
+        "launcher": [
+          "bin/notion"
+        ],
+        "args": [
+          "workspace",
+          "list",
+          "--source",
+          "notion",
+          {
+            "option": "--profile",
+            "field": "profile"
+          },
+          "--json"
+        ]
+      },
+      "examples": [
+        {
+          "operation": "list_workspaces",
+          "profile": "home"
+        }
+      ]
+    },
+    "status": {
+      "description": "Check a saved connection without starting any sign-in: working, needs sign-in, or could not check.",
+      "effect": "read",
+      "fields": [
+        "profile",
+        "workspace"
+      ],
+      "required": [
+        "profile"
+      ],
+      "command": {
+        "launcher": [
+          "bin/notion"
+        ],
+        "args": [
+          "auth",
+          "check",
+          "--no-login",
+          "--source",
+          "notion",
+          {
+            "option": "--profile",
+            "field": "profile"
+          },
+          {
+            "option": "--workspace",
+            "field": "workspace"
+          },
+          "--json"
+        ]
+      },
+      "examples": [
+        {
+          "operation": "status",
+          "profile": "home"
+        },
+        {
+          "operation": "status",
+          "profile": "home",
+          "workspace": "default"
+        }
+      ]
+    },
+    "search": {
+      "description": "Search Notion pages and databases, or look up a user.",
+      "effect": "read",
+      "fields": [
+        "profile",
+        "workspace",
+        "query",
+        "query_type",
+        "within_page",
+        "within_data_source",
+        "teamspace_id",
+        "filters",
+        "sort",
+        "page_size"
+      ],
+      "required": [
+        "profile",
+        "query"
+      ],
+      "command": {
+        "launcher": [
+          "bin/notion"
+        ],
+        "args": [
+          "call",
+          "notion-search",
+          "--intent",
+          "read",
+          "--source",
+          "notion",
+          {
+            "option": "--profile",
+            "field": "profile"
+          },
+          {
+            "option": "--workspace",
+            "field": "workspace"
+          },
+          "--arguments-file",
+          "-",
+          "--json"
+        ],
+        "payload": {
+          "query": {
+            "$field": "query"
+          },
+          "query_type": {
+            "$field": "query_type"
+          },
+          "page_url": {
+            "$field": "within_page"
+          },
+          "data_source_url": {
+            "$field": "within_data_source"
+          },
+          "teamspace_id": {
+            "$field": "teamspace_id"
+          },
+          "filters": {
+            "$field": "filters"
+          },
+          "sort": {
+            "$field": "sort"
+          },
+          "page_size": {
+            "$field": "page_size"
+          }
+        }
+      },
+      "examples": [
+        {
+          "operation": "search",
+          "profile": "home",
+          "query": "parity main-20261202T1006Z"
+        }
+      ]
+    },
+    "ai_search": {
+      "description": "Search with Notion AI, when the connection's tool access says it is available.",
+      "effect": "read",
+      "fields": [
+        "profile",
+        "workspace",
+        "query"
+      ],
+      "required": [
+        "profile",
+        "query"
+      ],
+      "command": {
+        "launcher": [
+          "bin/notion"
+        ],
+        "args": [
+          "call",
+          "notion-ai-search",
+          "--intent",
+          "read",
+          "--source",
+          "notion",
+          {
+            "option": "--profile",
+            "field": "profile"
+          },
+          {
+            "option": "--workspace",
+            "field": "workspace"
+          },
+          "--arguments-file",
+          "-",
+          "--json"
+        ],
+        "payload": {
+          "query": {
+            "$field": "query"
+          }
+        }
+      },
+      "examples": [
+        {
+          "operation": "ai_search",
+          "profile": "home",
+          "query": "travel plans"
+        }
+      ]
+    },
+    "fetch": {
+      "description": "Read a page, database, data source or saved view.",
+      "effect": "read",
+      "fields": [
+        "profile",
+        "workspace",
+        "id",
+        "include_discussions"
+      ],
+      "required": [
+        "profile",
+        "id"
+      ],
+      "command": {
+        "launcher": [
+          "bin/notion"
+        ],
+        "args": [
+          "call",
+          "notion-fetch",
+          "--intent",
+          "read",
+          "--source",
+          "notion",
+          {
+            "option": "--profile",
+            "field": "profile"
+          },
+          {
+            "option": "--workspace",
+            "field": "workspace"
+          },
+          "--arguments-file",
+          "-",
+          "--json"
+        ],
+        "payload": {
+          "id": {
+            "$field": "id"
+          },
+          "include_discussions": {
+            "$field": "include_discussions"
+          }
+        }
+      },
+      "examples": [
+        {
+          "operation": "fetch",
+          "profile": "home",
+          "id": "https://app.notion.com/p/42af1c79af2f814fbe40e38bf457072a",
+          "include_discussions": true
+        }
+      ]
+    },
+    "get_comments": {
+      "description": "Read a page's discussions and comments.",
+      "effect": "read",
+      "fields": [
+        "profile",
+        "workspace",
+        "page_id",
+        "include_resolved",
+        "discussion_id",
+        "cursor"
+      ],
+      "required": [
+        "profile",
+        "page_id"
+      ],
+      "command": {
+        "launcher": [
+          "bin/notion"
+        ],
+        "args": [
+          "call",
+          "notion-get-comments",
+          "--intent",
+          "read",
+          "--source",
+          "notion",
+          {
+            "option": "--profile",
+            "field": "profile"
+          },
+          {
+            "option": "--workspace",
+            "field": "workspace"
+          },
+          "--arguments-file",
+          "-",
+          "--json"
+        ],
+        "payload": {
+          "page_id": {
+            "$field": "page_id"
+          },
+          "include_resolved": {
+            "$field": "include_resolved"
+          },
+          "discussion_id": {
+            "$field": "discussion_id"
+          },
+          "cursor": {
+            "$field": "cursor"
+          }
+        }
+      },
+      "examples": [
+        {
+          "operation": "get_comments",
+          "profile": "home",
+          "page_id": "https://app.notion.com/p/42af1c79af2f814fbe40e38bf457072a",
+          "include_resolved": true
+        }
+      ],
+      "rules": [
+        {
+          "kind": "requires",
+          "field": "cursor",
+          "fields": [
+            "discussion_id"
+          ]
+        }
+      ]
+    },
+    "list_private_pages": {
+      "description": "List the pages and databases in the person's Private sidebar section.",
+      "effect": "read",
+      "fields": [
+        "profile",
+        "workspace",
+        "limit",
+        "cursor"
+      ],
+      "required": [
+        "profile"
+      ],
+      "command": {
+        "launcher": [
+          "bin/notion"
+        ],
+        "args": [
+          "call",
+          "notion-list-private-pages",
+          "--intent",
+          "read",
+          "--source",
+          "notion",
+          {
+            "option": "--profile",
+            "field": "profile"
+          },
+          {
+            "option": "--workspace",
+            "field": "workspace"
+          },
+          "--arguments-file",
+          "-",
+          "--json"
+        ],
+        "payload": {
+          "limit": {
+            "$field": "limit"
+          },
+          "cursor": {
+            "$field": "cursor"
+          }
+        }
+      },
+      "examples": [
+        {
+          "operation": "list_private_pages",
+          "profile": "home"
+        }
+      ]
+    },
+    "list_shared_pages": {
+      "description": "List the pages and databases in the person's Shared sidebar section.",
+      "effect": "read",
+      "fields": [
+        "profile",
+        "workspace",
+        "limit",
+        "cursor"
+      ],
+      "required": [
+        "profile"
+      ],
+      "command": {
+        "launcher": [
+          "bin/notion"
+        ],
+        "args": [
+          "call",
+          "notion-list-shared-pages",
+          "--intent",
+          "read",
+          "--source",
+          "notion",
+          {
+            "option": "--profile",
+            "field": "profile"
+          },
+          {
+            "option": "--workspace",
+            "field": "workspace"
+          },
+          "--arguments-file",
+          "-",
+          "--json"
+        ],
+        "payload": {
+          "limit": {
+            "$field": "limit"
+          },
+          "cursor": {
+            "$field": "cursor"
+          }
+        }
+      },
+      "examples": [
+        {
+          "operation": "list_shared_pages",
+          "profile": "home"
+        }
+      ]
+    },
+    "list_recent_pages": {
+      "description": "List the pages and databases in the person's recently viewed items.",
+      "effect": "read",
+      "fields": [
+        "profile",
+        "workspace",
+        "limit",
+        "cursor"
+      ],
+      "required": [
+        "profile"
+      ],
+      "command": {
+        "launcher": [
+          "bin/notion"
+        ],
+        "args": [
+          "call",
+          "notion-list-recent-pages",
+          "--intent",
+          "read",
+          "--source",
+          "notion",
+          {
+            "option": "--profile",
+            "field": "profile"
+          },
+          {
+            "option": "--workspace",
+            "field": "workspace"
+          },
+          "--arguments-file",
+          "-",
+          "--json"
+        ],
+        "payload": {
+          "limit": {
+            "$field": "limit"
+          },
+          "cursor": {
+            "$field": "cursor"
+          }
+        }
+      },
+      "examples": [
+        {
+          "operation": "list_recent_pages",
+          "profile": "home"
+        }
+      ]
+    },
+    "list_favorite_pages": {
+      "description": "List the pages and databases in the person's favorites.",
+      "effect": "read",
+      "fields": [
+        "profile",
+        "workspace",
+        "limit",
+        "cursor"
+      ],
+      "required": [
+        "profile"
+      ],
+      "command": {
+        "launcher": [
+          "bin/notion"
+        ],
+        "args": [
+          "call",
+          "notion-list-favorite-pages",
+          "--intent",
+          "read",
+          "--source",
+          "notion",
+          {
+            "option": "--profile",
+            "field": "profile"
+          },
+          {
+            "option": "--workspace",
+            "field": "workspace"
+          },
+          "--arguments-file",
+          "-",
+          "--json"
+        ],
+        "payload": {
+          "limit": {
+            "$field": "limit"
+          },
+          "cursor": {
+            "$field": "cursor"
+          }
+        }
+      },
+      "examples": [
+        {
+          "operation": "list_favorite_pages",
+          "profile": "home"
+        }
+      ]
+    },
+    "get_users": {
+      "description": "List or find workspace members and guests.",
+      "effect": "read",
+      "fields": [
+        "profile",
+        "workspace",
+        "name_query",
+        "user_id",
+        "page_size",
+        "cursor"
+      ],
+      "required": [
+        "profile"
+      ],
+      "command": {
+        "launcher": [
+          "bin/notion"
+        ],
+        "args": [
+          "call",
+          "notion-get-users",
+          "--intent",
+          "read",
+          "--source",
+          "notion",
+          {
+            "option": "--profile",
+            "field": "profile"
+          },
+          {
+            "option": "--workspace",
+            "field": "workspace"
+          },
+          "--arguments-file",
+          "-",
+          "--json"
+        ],
+        "payload": {
+          "query": {
+            "$field": "name_query"
+          },
+          "user_id": {
+            "$field": "user_id"
+          },
+          "page_size": {
+            "$field": "page_size"
+          },
+          "start_cursor": {
+            "$field": "cursor"
+          }
+        }
+      },
+      "examples": [
+        {
+          "operation": "get_users",
+          "profile": "home",
+          "name_query": "alex"
+        }
+      ]
+    },
+    "get_teams": {
+      "description": "List or find teamspaces.",
+      "effect": "read",
+      "fields": [
+        "profile",
+        "workspace",
+        "name_query"
+      ],
+      "required": [
+        "profile"
+      ],
+      "command": {
+        "launcher": [
+          "bin/notion"
+        ],
+        "args": [
+          "call",
+          "notion-get-teams",
+          "--intent",
+          "read",
+          "--source",
+          "notion",
+          {
+            "option": "--profile",
+            "field": "profile"
+          },
+          {
+            "option": "--workspace",
+            "field": "workspace"
+          },
+          "--arguments-file",
+          "-",
+          "--json"
+        ],
+        "payload": {
+          "query": {
+            "$field": "name_query"
+          }
+        }
+      },
+      "examples": [
+        {
+          "operation": "get_teams",
+          "profile": "home"
+        }
+      ]
+    },
+    "query_rows": {
+      "description": "Read up to 100 rows of one data source, with optional sorts and selected properties.",
+      "effect": "read",
+      "fields": [
+        "profile",
+        "workspace",
+        "data_source_url",
+        "return_properties",
+        "row_sort",
+        "page_size"
+      ],
+      "required": [
+        "profile",
+        "data_source_url"
+      ],
+      "command": {
+        "launcher": [
+          "bin/notion"
+        ],
+        "args": [
+          "call",
+          "notion-query-data-sources",
+          "--intent",
+          "read",
+          "--source",
+          "notion",
+          {
+            "option": "--profile",
+            "field": "profile"
+          },
+          {
+            "option": "--workspace",
+            "field": "workspace"
+          },
+          "--arguments-file",
+          "-",
+          "--json"
+        ],
+        "payload": {
+          "data": {
+            "mode": "rows",
+            "data_source_url": {
+              "$field": "data_source_url"
+            },
+            "filter_properties": {
+              "$field": "return_properties"
+            },
+            "sort": {
+              "$field": "row_sort"
+            },
+            "limit": {
+              "$field": "page_size"
+            }
+          }
+        }
+      },
+      "examples": [
+        {
+          "operation": "query_rows",
+          "profile": "home",
+          "data_source_url": "collection://f336d0bc-b841-465b-8045-024475c079dd",
+          "page_size": 20
+        }
+      ]
+    },
+    "query_view": {
+      "description": "Read the rows of a saved database view with its own filters and sorts.",
+      "effect": "read",
+      "fields": [
+        "profile",
+        "workspace",
+        "view_url",
+        "archive_status",
+        "return_properties",
+        "page_size",
+        "cursor"
+      ],
+      "required": [
+        "profile",
+        "view_url"
+      ],
+      "command": {
+        "launcher": [
+          "bin/notion"
+        ],
+        "args": [
+          "call",
+          "notion-query-data-sources",
+          "--intent",
+          "read",
+          "--source",
+          "notion",
+          {
+            "option": "--profile",
+            "field": "profile"
+          },
+          {
+            "option": "--workspace",
+            "field": "workspace"
+          },
+          "--arguments-file",
+          "-",
+          "--json"
+        ],
+        "payload": {
+          "data": {
+            "mode": "view",
+            "view_url": {
+              "$field": "view_url"
+            },
+            "archive_status": {
+              "$field": "archive_status"
+            },
+            "filter_properties": {
+              "$field": "return_properties"
+            },
+            "page_size": {
+              "$field": "page_size"
+            },
+            "start_cursor": {
+              "$field": "cursor"
+            }
+          }
+        }
+      },
+      "examples": [
+        {
+          "operation": "query_view",
+          "profile": "home",
+          "view_url": "https://www.notion.so/f336d0bcb841465b8045024475c079dd?v=0123456789abcdef0123456789abcdef"
+        }
+      ]
+    },
+    "query_sql": {
+      "description": "Run a read-only SQLite query over fetched data sources.",
+      "effect": "read",
+      "fields": [
+        "profile",
+        "workspace",
+        "data_source_urls",
+        "sql",
+        "params"
+      ],
+      "required": [
+        "profile",
+        "data_source_urls",
+        "sql"
+      ],
+      "command": {
+        "launcher": [
+          "bin/notion"
+        ],
+        "args": [
+          "call",
+          "notion-query-data-sources",
+          "--intent",
+          "read",
+          "--source",
+          "notion",
+          {
+            "option": "--profile",
+            "field": "profile"
+          },
+          {
+            "option": "--workspace",
+            "field": "workspace"
+          },
+          "--arguments-file",
+          "-",
+          "--json"
+        ],
+        "payload": {
+          "data": {
+            "mode": "sql",
+            "data_source_urls": {
+              "$field": "data_source_urls"
+            },
+            "query": {
+              "$field": "sql"
+            },
+            "params": {
+              "$field": "params"
+            }
+          }
+        }
+      },
+      "examples": [
+        {
+          "operation": "query_sql",
+          "profile": "home",
+          "data_source_urls": [
+            "collection://f336d0bc-b841-465b-8045-024475c079dd"
+          ],
+          "sql": "SELECT * FROM \"collection://f336d0bc-b841-465b-8045-024475c079dd\" WHERE \"Status\" = ?",
+          "params": [
+            "Done"
+          ]
+        }
+      ]
+    },
+    "create_private_page": {
+      "description": "Create a private workspace-level page (no parent) with a title and optional content.",
+      "effect": "write",
+      "fields": [
+        "profile",
+        "workspace",
+        "title",
+        "content"
+      ],
+      "required": [
+        "profile",
+        "title"
+      ],
+      "command": {
+        "launcher": [
+          "bin/notion"
+        ],
+        "args": [
+          "call",
+          "notion-create-pages",
+          "--intent",
+          "write",
+          "--source",
+          "notion",
+          {
+            "option": "--profile",
+            "field": "profile"
+          },
+          {
+            "option": "--workspace",
+            "field": "workspace"
+          },
+          "--arguments-file",
+          "-",
+          "--json"
+        ],
+        "payload": {
+          "pages": [
+            {
+              "properties": {
+                "title": {
+                  "$field": "title"
+                }
+              },
+              "content": {
+                "$field": "content"
+              }
+            }
+          ],
+          "creation_mode": "draft",
+          "allow_async": false
+        }
+      },
+      "examples": [
+        {
+          "operation": "create_private_page",
+          "profile": "home",
+          "title": "parity dev-20261202T1006Z"
+        }
+      ]
+    },
+    "create_subpage": {
+      "description": "Create a page under a parent page, with a title and optional content.",
+      "effect": "write",
+      "fields": [
+        "profile",
+        "workspace",
+        "parent_page_id",
+        "title",
+        "content"
+      ],
+      "required": [
+        "profile",
+        "parent_page_id",
+        "title"
+      ],
+      "command": {
+        "launcher": [
+          "bin/notion"
+        ],
+        "args": [
+          "call",
+          "notion-create-pages",
+          "--intent",
+          "write",
+          "--source",
+          "notion",
+          {
+            "option": "--profile",
+            "field": "profile"
+          },
+          {
+            "option": "--workspace",
+            "field": "workspace"
+          },
+          "--arguments-file",
+          "-",
+          "--json"
+        ],
+        "payload": {
+          "pages": [
+            {
+              "properties": {
+                "title": {
+                  "$field": "title"
+                }
+              },
+              "content": {
+                "$field": "content"
+              }
+            }
+          ],
+          "parent": {
+            "page_id": {
+              "$field": "parent_page_id"
+            }
+          },
+          "allow_async": false
+        }
+      },
+      "examples": [
+        {
+          "operation": "create_subpage",
+          "profile": "home",
+          "parent_page_id": "https://app.notion.com/p/42af1c79af2f814fbe40e38bf457072a",
+          "title": "Notes"
+        }
+      ]
+    },
+    "create_database_page": {
+      "description": "Add a page (row) to a data source, with values for its properties.",
+      "effect": "write",
+      "fields": [
+        "profile",
+        "workspace",
+        "data_source_id",
+        "properties",
+        "content"
+      ],
+      "required": [
+        "profile",
+        "data_source_id",
+        "properties"
+      ],
+      "command": {
+        "launcher": [
+          "bin/notion"
+        ],
+        "args": [
+          "call",
+          "notion-create-pages",
+          "--intent",
+          "write",
+          "--source",
+          "notion",
+          {
+            "option": "--profile",
+            "field": "profile"
+          },
+          {
+            "option": "--workspace",
+            "field": "workspace"
+          },
+          "--arguments-file",
+          "-",
+          "--json"
+        ],
+        "payload": {
+          "pages": [
+            {
+              "properties": {
+                "$field": "properties"
+              },
+              "content": {
+                "$field": "content"
+              }
+            }
+          ],
+          "parent": {
+            "data_source_id": {
+              "$field": "data_source_id"
+            }
+          },
+          "allow_async": false
+        }
+      },
+      "examples": [
+        {
+          "operation": "create_database_page",
+          "profile": "home",
+          "data_source_id": "collection://f336d0bc-b841-465b-8045-024475c079dd",
+          "properties": {
+            "Name": "Book flights",
+            "Status": "Not started"
+          }
+        }
+      ]
+    },
+    "update_page_properties": {
+      "description": "Change a page's property values (a non-database page has only title).",
+      "effect": "write",
+      "fields": [
+        "profile",
+        "workspace",
+        "page_id",
+        "properties"
+      ],
+      "required": [
+        "profile",
+        "page_id",
+        "properties"
+      ],
+      "command": {
+        "launcher": [
+          "bin/notion"
+        ],
+        "args": [
+          "call",
+          "notion-update-page",
+          "--intent",
+          "write",
+          "--source",
+          "notion",
+          {
+            "option": "--profile",
+            "field": "profile"
+          },
+          {
+            "option": "--workspace",
+            "field": "workspace"
+          },
+          "--arguments-file",
+          "-",
+          "--json"
+        ],
+        "payload": {
+          "page_id": {
+            "$field": "page_id"
+          },
+          "command": "update_properties",
+          "properties": {
+            "$field": "properties"
+          },
+          "allow_async": false
+        }
+      },
+      "examples": [
+        {
+          "operation": "update_page_properties",
+          "profile": "home",
+          "page_id": "https://app.notion.com/p/42af1c79af2f814fbe40e38bf457072a",
+          "properties": {
+            "title": "Renamed"
+          }
+        }
+      ]
+    },
+    "edit_page_content": {
+      "description": "Replace exact text in a page's content.",
+      "effect": "write",
+      "fields": [
+        "profile",
+        "workspace",
+        "page_id",
+        "content_updates"
+      ],
+      "required": [
+        "profile",
+        "page_id",
+        "content_updates"
+      ],
+      "command": {
+        "launcher": [
+          "bin/notion"
+        ],
+        "args": [
+          "call",
+          "notion-update-page",
+          "--intent",
+          "write",
+          "--source",
+          "notion",
+          {
+            "option": "--profile",
+            "field": "profile"
+          },
+          {
+            "option": "--workspace",
+            "field": "workspace"
+          },
+          "--arguments-file",
+          "-",
+          "--json"
+        ],
+        "payload": {
+          "page_id": {
+            "$field": "page_id"
+          },
+          "command": "update_content",
+          "content_updates": {
+            "$field": "content_updates"
+          },
+          "allow_async": false
+        }
+      },
+      "examples": [
+        {
+          "operation": "edit_page_content",
+          "profile": "home",
+          "page_id": "https://app.notion.com/p/42af1c79af2f814fbe40e38bf457072a",
+          "content_updates": [
+            {
+              "old_str": "draft",
+              "new_str": "final"
+            }
+          ]
+        }
+      ]
+    },
+    "insert_page_content": {
+      "description": "Insert blocks into a page's content.",
+      "effect": "write",
+      "fields": [
+        "profile",
+        "workspace",
+        "page_id",
+        "content",
+        "position"
+      ],
+      "required": [
+        "profile",
+        "page_id",
+        "content"
+      ],
+      "command": {
+        "launcher": [
+          "bin/notion"
+        ],
+        "args": [
+          "call",
+          "notion-update-page",
+          "--intent",
+          "write",
+          "--source",
+          "notion",
+          {
+            "option": "--profile",
+            "field": "profile"
+          },
+          {
+            "option": "--workspace",
+            "field": "workspace"
+          },
+          "--arguments-file",
+          "-",
+          "--json"
+        ],
+        "payload": {
+          "page_id": {
+            "$field": "page_id"
+          },
+          "command": "insert_content",
+          "content": {
+            "$field": "content"
+          },
+          "position": {
+            "$field": "position"
+          },
+          "allow_async": false
+        }
+      },
+      "examples": [
+        {
+          "operation": "insert_page_content",
+          "profile": "home",
+          "page_id": "https://app.notion.com/p/42af1c79af2f814fbe40e38bf457072a",
+          "content": "- one more item",
+          "position": {
+            "type": "end"
+          }
+        }
+      ]
+    },
+    "replace_page_content": {
+      "description": "Replace a page's whole content (child pages and databases must be kept with their tags).",
+      "effect": "write",
+      "fields": [
+        "profile",
+        "workspace",
+        "page_id",
+        "content"
+      ],
+      "required": [
+        "profile",
+        "page_id",
+        "content"
+      ],
+      "command": {
+        "launcher": [
+          "bin/notion"
+        ],
+        "args": [
+          "call",
+          "notion-update-page",
+          "--intent",
+          "write",
+          "--source",
+          "notion",
+          {
+            "option": "--profile",
+            "field": "profile"
+          },
+          {
+            "option": "--workspace",
+            "field": "workspace"
+          },
+          "--arguments-file",
+          "-",
+          "--json"
+        ],
+        "payload": {
+          "page_id": {
+            "$field": "page_id"
+          },
+          "command": "replace_content",
+          "new_str": {
+            "$field": "content"
+          },
+          "allow_async": false
+        }
+      },
+      "examples": [
+        {
+          "operation": "replace_page_content",
+          "profile": "home",
+          "page_id": "https://app.notion.com/p/42af1c79af2f814fbe40e38bf457072a",
+          "content": "# Plan\n\nNew text."
+        }
+      ]
+    },
+    "create_comment": {
+      "description": "Comment on a page, on selected text, or reply to a discussion or comment.",
+      "effect": "write",
+      "fields": [
+        "profile",
+        "workspace",
+        "page_id",
+        "markdown",
+        "discussion_id",
+        "reply_to_comment_id",
+        "selection_with_ellipsis"
+      ],
+      "required": [
+        "profile",
+        "page_id",
+        "markdown"
+      ],
+      "command": {
+        "launcher": [
+          "bin/notion"
+        ],
+        "args": [
+          "call",
+          "notion-create-comment",
+          "--intent",
+          "write",
+          "--source",
+          "notion",
+          {
+            "option": "--profile",
+            "field": "profile"
+          },
+          {
+            "option": "--workspace",
+            "field": "workspace"
+          },
+          "--arguments-file",
+          "-",
+          "--json"
+        ],
+        "payload": {
+          "page_id": {
+            "$field": "page_id"
+          },
+          "markdown": {
+            "$field": "markdown"
+          },
+          "discussion_id": {
+            "$field": "discussion_id"
+          },
+          "reply_to_comment_id": {
+            "$field": "reply_to_comment_id"
+          },
+          "selection_with_ellipsis": {
+            "$field": "selection_with_ellipsis"
+          }
+        }
+      },
+      "examples": [
+        {
+          "operation": "create_comment",
+          "profile": "home",
+          "page_id": "https://app.notion.com/p/42af1c79af2f814fbe40e38bf457072a",
+          "markdown": "Looks good."
+        }
+      ],
+      "rules": [
+        {
+          "kind": "conflicts",
+          "fields": [
+            "discussion_id",
+            "reply_to_comment_id",
+            "selection_with_ellipsis"
+          ]
+        }
+      ]
+    },
+    "create_database": {
+      "description": "Create a database from a CREATE TABLE schema or a canonical type.",
+      "effect": "write",
+      "fields": [
+        "profile",
+        "workspace",
+        "database_title",
+        "description",
+        "schema",
+        "database_type",
+        "parent",
+        "is_inline"
+      ],
+      "required": [
+        "profile"
+      ],
+      "command": {
+        "launcher": [
+          "bin/notion"
+        ],
+        "args": [
+          "call",
+          "notion-create-database",
+          "--intent",
+          "write",
+          "--source",
+          "notion",
+          {
+            "option": "--profile",
+            "field": "profile"
+          },
+          {
+            "option": "--workspace",
+            "field": "workspace"
+          },
+          "--arguments-file",
+          "-",
+          "--json"
+        ],
+        "payload": {
+          "title": {
+            "$field": "database_title"
+          },
+          "description": {
+            "$field": "description"
+          },
+          "schema": {
+            "$field": "schema"
+          },
+          "database_type": {
+            "$field": "database_type"
+          },
+          "parent": {
+            "$field": "parent"
+          },
+          "is_inline": {
+            "$field": "is_inline"
+          }
+        }
+      },
+      "examples": [
+        {
+          "operation": "create_database",
+          "profile": "home",
+          "database_title": "Trips",
+          "schema": "CREATE TABLE (\"Name\" TITLE, \"Date\" DATE)"
+        }
+      ],
+      "rules": [
+        {
+          "kind": "exactly_one_of",
+          "fields": [
+            "schema",
+            "database_type"
+          ]
+        },
+        {
+          "kind": "requires",
+          "field": "is_inline",
+          "fields": [
+            "parent"
+          ]
+        }
+      ]
+    },
+    "update_data_source": {
+      "description": "Change a data source's title, description, inline display or columns.",
+      "effect": "write",
+      "fields": [
+        "profile",
+        "workspace",
+        "data_source_id",
+        "database_title",
+        "description",
+        "statements",
+        "is_inline"
+      ],
+      "required": [
+        "profile",
+        "data_source_id"
+      ],
+      "command": {
+        "launcher": [
+          "bin/notion"
+        ],
+        "args": [
+          "call",
+          "notion-update-data-source",
+          "--intent",
+          "write",
+          "--source",
+          "notion",
+          {
+            "option": "--profile",
+            "field": "profile"
+          },
+          {
+            "option": "--workspace",
+            "field": "workspace"
+          },
+          "--arguments-file",
+          "-",
+          "--json"
+        ],
+        "payload": {
+          "data_source_id": {
+            "$field": "data_source_id"
+          },
+          "title": {
+            "$field": "database_title"
+          },
+          "description": {
+            "$field": "description"
+          },
+          "statements": {
+            "$field": "statements"
+          },
+          "is_inline": {
+            "$field": "is_inline"
+          }
+        }
+      },
+      "examples": [
+        {
+          "operation": "update_data_source",
+          "profile": "home",
+          "data_source_id": "collection://f336d0bc-b841-465b-8045-024475c079dd",
+          "statements": "ADD COLUMN \"Due\" DATE"
+        }
+      ],
+      "rules": [
+        {
+          "kind": "at_least_one_of",
+          "fields": [
+            "database_title",
+            "description",
+            "statements",
+            "is_inline"
+          ]
+        }
+      ]
+    },
+    "create_view": {
+      "description": "Add a view of a data source to a database, a page or a dashboard.",
+      "effect": "write",
+      "fields": [
+        "profile",
+        "workspace",
+        "data_source_id",
+        "view_name",
+        "view_type",
+        "configure",
+        "database_id",
+        "parent_page_id",
+        "dashboard_view_id"
+      ],
+      "required": [
+        "profile",
+        "data_source_id",
+        "view_name",
+        "view_type"
+      ],
+      "command": {
+        "launcher": [
+          "bin/notion"
+        ],
+        "args": [
+          "call",
+          "notion-create-view",
+          "--intent",
+          "write",
+          "--source",
+          "notion",
+          {
+            "option": "--profile",
+            "field": "profile"
+          },
+          {
+            "option": "--workspace",
+            "field": "workspace"
+          },
+          "--arguments-file",
+          "-",
+          "--json"
+        ],
+        "payload": {
+          "data_source_id": {
+            "$field": "data_source_id"
+          },
+          "name": {
+            "$field": "view_name"
+          },
+          "type": {
+            "$field": "view_type"
+          },
+          "configure": {
+            "$field": "configure"
+          },
+          "database_id": {
+            "$field": "database_id"
+          },
+          "parent_page_id": {
+            "$field": "parent_page_id"
+          },
+          "dashboard_view_id": {
+            "$field": "dashboard_view_id"
+          }
+        }
+      },
+      "examples": [
+        {
+          "operation": "create_view",
+          "profile": "home",
+          "data_source_id": "collection://f336d0bc-b841-465b-8045-024475c079dd",
+          "view_name": "By status",
+          "view_type": "board",
+          "database_id": "f336d0bcb841465b8045024475c079dd",
+          "configure": "GROUP BY \"Status\""
+        }
+      ],
+      "rules": [
+        {
+          "kind": "exactly_one_of",
+          "fields": [
+            "database_id",
+            "parent_page_id",
+            "dashboard_view_id"
+          ]
+        },
+        {
+          "kind": "forbidden_if",
+          "field": "dashboard_view_id",
+          "when": {
+            "field": "view_type",
+            "equals": "dashboard"
+          }
+        }
+      ]
+    },
+    "update_view": {
+      "description": "Rename a view or change its filters, sorts or display.",
+      "effect": "write",
+      "fields": [
+        "profile",
+        "workspace",
+        "view_id",
+        "view_name",
+        "configure"
+      ],
+      "required": [
+        "profile",
+        "view_id"
+      ],
+      "command": {
+        "launcher": [
+          "bin/notion"
+        ],
+        "args": [
+          "call",
+          "notion-update-view",
+          "--intent",
+          "write",
+          "--source",
+          "notion",
+          {
+            "option": "--profile",
+            "field": "profile"
+          },
+          {
+            "option": "--workspace",
+            "field": "workspace"
+          },
+          "--arguments-file",
+          "-",
+          "--json"
+        ],
+        "payload": {
+          "view_id": {
+            "$field": "view_id"
+          },
+          "name": {
+            "$field": "view_name"
+          },
+          "configure": {
+            "$field": "configure"
+          }
+        }
+      },
+      "examples": [
+        {
+          "operation": "update_view",
+          "profile": "home",
+          "view_id": "view://abc123",
+          "configure": "SORT BY \"Due\" ASC"
+        }
+      ],
+      "rules": [
+        {
+          "kind": "at_least_one_of",
+          "fields": [
+            "view_name",
+            "configure"
+          ]
+        }
+      ]
+    }
+  },
+  "errors": {
+    "LOGIN_REQUIRED": "Notion sign-in is needed for this profile or workspace. Ask the person before signing in.",
+    "LOGIN_TIMEOUT": "Human login is still needed. This attempt timed out after 10 minutes. Make sure the person is available to sign in before calling this tool again.",
+    "CONSENT_DENIED": "The person declined Notion consent; nothing was changed.",
+    "ACCOUNT_MISMATCH": "Notion returned a different person or workspace than the saved profile; no content was touched.",
+    "IDENTITY_UNAVAILABLE": "Notion did not confirm the signed-in person; no content was touched.",
+    "ACCESS_DENIED": "Notion denied access. Check permissions; nothing was retried.",
+    "RATE_LIMITED": "Notion rate-limited the request. Wait before trying again.",
+    "TIMEOUT": "Notion did not respond in time; nothing was retried.",
+    "CONNECTION_ERROR": "The Notion request failed. Check the network and try a read again.",
+    "BUSY": "Another request is using this Notion profile. Try again when it finishes.",
+    "CANCELLED": "The Notion request was cancelled.",
+    "WRITE_OUTCOME_UNKNOWN": "The change may or may not have been made. Read the target before trying again; it was not repeated.",
+    "STATE_ERROR": "The saved Notion profile state needs repair on this device.",
+    "KEYCHAIN_ERROR": "Secure credential storage failed. Unlock it and try again.",
+    "KEYCHAIN_TIMEOUT": "Secure credential storage did not respond in time. Unlock it and try again.",
+    "KEYCHAIN_CANCELLED": "Secure credential access was cancelled.",
+    "CREDENTIAL_ERROR": "The saved Notion credentials are invalid; the profile needs sign-in again.",
+    "OAUTH_ERROR": "Notion rejected the connection's authorization; the connection needs checking.",
+    "AUTH_ENDPOINT": "Notion returned an unexpected sign-in address; nothing was sent there.",
+    "AMBIENT_OVERRIDE": "A Notion setting in the environment was refused; nothing was sent.",
+    "WORKSPACE_REQUIRED": "This profile has several workspaces; name one.",
+    "WORKSPACE_NOT_FOUND": "That workspace is not saved for this profile.",
+    "INVALID_PROFILE": "That profile name is not valid.",
+    "INVALID_WORKSPACE": "That workspace alias is not valid.",
+    "INVALID_ARGUMENTS": "The request does not match Notion's current tool schema; nothing was sent.",
+    "UNSUPPORTED_SCHEMA": "Notion's current tool schema could not be checked; nothing was sent.",
+    "UNSUPPORTED_OPERATION": "That mode is outside the supported Notion scope; nothing was sent.",
+    "TOOL_UNAVAILABLE": "Notion does not offer that operation on this connection or plan.",
+    "INVALID_RESPONSE": "Notion returned an unusable response.",
+    "RESULT_LIMIT": "The result is too large. Narrow the request.",
+    "PROPERTY_NOT_IN_SCHEMA": "A property name is not in the target's current Notion schema. Read the target's schema and use its exact names; nothing was changed.",
+    "SCHEMA_UNAVAILABLE": "The target's current Notion schema could not be read, so its property names were not checked; nothing was changed."
+  },
+  "readiness": [
+    {
+      "marker": "Authorize Notion for profile",
+      "streams": [
+        "stderr"
+      ],
+      "message": "Notion needs the person to approve access in the browser page that just opened."
+    }
+  ]
+}
