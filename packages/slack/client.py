@@ -26,6 +26,8 @@ DEFAULT_CALLBACK = 'http://127.0.0.1:3119/callback/slack'
 LOGIN_WINDOW = 600  # seconds, counted from the moment the sign-in link is shown
 LOGIN_TIMEOUT = ('LOGIN_TIMEOUT: Human login is still needed. This attempt timed out after 10 minutes. '
                  'Make sure the person is available to sign in before calling this tool again.')
+IDENTITY_URL = 'https://slack.com/api/auth.test'
+IDENTITY_FIELDS = ('client_id', 'user_id', 'team_id')
 
 
 def private_write(path, data):
@@ -40,10 +42,69 @@ def load_config(directory=DATA):
     return validate_config(read_json(path))
 
 
+def load_identity(directory, config):
+    """The saved user and workspace, or None when none is bound. Never rewrites a bad record."""
+    path = directory / 'identity.json'
+    if not path.exists():
+        return None
+    try:
+        saved = read_json(path)
+    except (OSError, ValueError, UnicodeError):
+        saved = None
+    if not isinstance(saved, dict) or set(saved) != set(IDENTITY_FIELDS) \
+            or not all(isinstance(saved[key], str) and saved[key] for key in IDENTITY_FIELDS):
+        raise SlackError('Saved Slack identity is malformed. Preserve it and resolve the connection before retrying.')
+    if saved['client_id'] != config['client_id']:
+        raise SlackError('Saved Slack identity belongs to another app; preserve it and resolve the intended connection.')
+    return saved
+
+
+async def read_identity(access_token):
+    """The user and workspace this token authenticates, read with Slack's auth.test. Starts no sign-in."""
+    unconfirmed = SlackError('Slack could not confirm which user and workspace this sign-in belongs to. '
+                             'Saved credentials were kept and nothing was accessed.')
+    try:
+        async with httpx.AsyncClient(timeout=30) as http:
+            response = await http.post(IDENTITY_URL, headers={'Authorization': f'Bearer {access_token}'})
+        body = response.json()
+    except (httpx.HTTPError, ValueError):
+        raise unconfirmed from None
+    good = response.status_code == 200 and isinstance(body, dict) and body.get('ok') is True
+    user, team = (body.get('user_id'), body.get('team_id')) if good else (None, None)
+    if not isinstance(user, str) or not user or not isinstance(team, str) or not team:
+        raise unconfirmed
+    return user, team
+
+
 class Store:
-    def __init__(self, directory, config, force_login=False):
+    def __init__(self, directory, config, force_login=False, identity=None, bind_on_consent=False):
         self.directory, self.config, self.force_login = directory, config, force_login
+        self.identity, self.bind_on_consent = identity, bind_on_consent
+        self.consenting = False  # set by OAuth while a consent code is being exchanged
+        self.verified = None  # the access token whose user and workspace matched the identity
         self.expires_at = None
+
+    async def verify(self, access_token):
+        """Raise unless this token belongs to the saved user and workspace."""
+        user, team = await read_identity(access_token)
+        if (user, team) != (self.identity['user_id'], self.identity['team_id']):
+            raise SlackError('This Slack sign-in belongs to a different user or workspace than the saved connection. '
+                             'Saved credentials were kept and nothing was accessed. Do not switch accounts to work around this; '
+                             'resolve the intended connection.')
+        self.verified = access_token
+
+    async def bind(self, access_token):
+        """Record the user and workspace once, when none is bound and the token can tell."""
+        path = self.directory / 'identity.json'
+        if self.identity or path.exists():
+            return
+        try:
+            user, team = await read_identity(access_token)
+        except SlackError:
+            return
+        self.identity = {'client_id': self.config['client_id'], 'user_id': user, 'team_id': team}
+        private_write(path, self.identity)
+        self.verified = access_token
 
     async def get_tokens(self):
         path = self.directory / 'tokens.json'
@@ -56,6 +117,11 @@ class Store:
         return OAuthToken.model_validate(saved['token'])
 
     async def set_tokens(self, tokens):
+        # Replacement credentials stay in memory until they are shown to belong to the saved user and workspace.
+        if self.identity:
+            await self.verify(tokens.access_token)
+        elif self.consenting and self.bind_on_consent:
+            await self.bind(tokens.access_token)
         self.expires_at = time.time() + tokens.expires_in if tokens.expires_in is not None else None
         private_write(self.directory / 'tokens.json', {
             'client_id': self.config['client_id'], 'expires_at': self.expires_at,
@@ -101,6 +167,13 @@ class OAuth(OAuthClientProvider):
         response = yield request
         if response.status_code in (401, 403):
             raise SlackError('Slack rejected access. Check authorization and scopes with ./bin/slack ensure; the operation was not replayed.')
+
+    async def _handle_token_response(self, response):
+        self.context.storage.consenting = True
+        try:
+            await super()._handle_token_response(response)
+        finally:
+            self.context.storage.consenting = False
 
     async def _initialize(self):
         await super()._initialize()
@@ -188,18 +261,28 @@ class Callback:
 
 
 @asynccontextmanager
-async def session(interactive=False, force_login=False, directory=DATA):
+async def session(interactive=False, force_login=False, directory=DATA, *, task=False, recover=False, check=False):
+    """Open a connected MCP session.
+
+    A task session (``task``) may recover through consent only when ``recover`` is set, an identity is
+    already bound and the saved tokens are unusable; it verifies the bound user and workspace before
+    yielding. A connection check (``check``) never opens consent and never binds. Other sessions are
+    explicit sign-ins (``interactive``) that bind an identity when none exists and otherwise verify it.
+    """
     info = {}
     with connection_directory(directory, info=info) as selected:
         directory = selected
         config = load_config(directory)
+        identity = load_identity(directory, config)
         incomplete = info.get('legacy_discovery', {}).get('status') == 'incomplete'
         consent_block = ('Automatic Slack consent is paused because legacy checkout discovery is unavailable. '
                          'Repair Git access or use bin/device-state migrate-slack --from OLD_CHECKOUT for known old state; '
-                         'if a new sign-in is intended, run ./bin/slack login explicitly.') if incomplete and not force_login else None
-        callback = Callback(config, interactive, consent_block)
+                         'if a new sign-in is intended, run ./bin/slack login explicitly.') if incomplete and not force_login and not check else None
+        if task:
+            interactive = recover and identity is not None
+        callback = Callback(config, interactive and not check, consent_block)
         try:
-            store = Store(directory, config, force_login)
+            store = Store(directory, config, force_login, identity, bind_on_consent=interactive and not task and not check)
             auth = OAuth(
                 server_url=ENDPOINT, storage=store,
                 client_metadata=OAuthClientMetadata(
@@ -214,14 +297,19 @@ async def session(interactive=False, force_login=False, directory=DATA):
                         await connected.initialize()
                         # SDK auth retries include 403 responses. Never replay content operations.
                         auth.allow_reauthorization = False
+                        if task:
+                            token = auth.context.current_tokens.access_token if auth.context.current_tokens else None
+                            if store.identity and store.verified != token:
+                                await store.verify(token)  # saved or silently refreshed credentials, before any content
+                            elif not store.identity and not callback.started and token:
+                                await store.bind(token)
                         yield connected
         finally:
             await callback.close()
 
 
-
-async def list_tools(interactive=False, force_login=False):
-    async with session(interactive, force_login) as connected:
+async def list_tools(interactive=False, force_login=False, check=False):
+    async with session(interactive, force_login, check=check) as connected:
         tools, cursor = [], None
         while True:
             page = await connected.list_tools(cursor=cursor)
@@ -231,9 +319,21 @@ async def list_tools(interactive=False, force_login=False):
                 return tools
 
 
-async def call_tool(name, arguments):
-    # Establish/refresh auth before a write; no automatic interactive login here.
-    async with session() as connected:
+async def check_connection():
+    """Report whether the saved connection works, without ever starting sign-in or binding an identity."""
+    try:
+        tools = await list_tools(check=True)
+    except Exception as error:
+        message = safe_error(error)
+        if 'Slack sign-in is required' in message:
+            return {'connection': 'needs_sign_in'}
+        return {'connection': 'could_not_check', 'reason': message}
+    return {'connection': 'working', 'tool_count': len(tools)}
+
+
+async def call_tool(name, arguments, recover=False):
+    # Verify the bound identity before content; recover through consent only when asked, before dispatch.
+    async with session(task=True, recover=recover) as connected:
         return await connected.call_tool(name, arguments)
 
 
@@ -303,6 +403,8 @@ def build_parser():
     parser.add_argument('--client-id')
     parser.add_argument('--redirect-uri', default=DEFAULT_CALLBACK)
     parser.add_argument('--arguments-file', type=Path, help="JSON object file for call, or '-' to read it from standard input")
+    parser.add_argument('--recover', action='store_true', help='call only: renew consent before dispatch when the saved sign-in is unusable and an identity is bound')
+    parser.add_argument('--no-login', action='store_true', help='tools only: check the connection without ever starting sign-in')
     return parser
 
 
@@ -311,6 +413,10 @@ def main():
     parser = build_parser()
     args = parser.parse_args()
     try:
+        if args.recover and args.action != 'call':
+            raise SlackError('--recover is only for call.')
+        if args.no_login and args.action != 'tools':
+            raise SlackError('--no-login is only for tools.')
         if args.action == 'configure':
             configure(args.client_id, args.redirect_uri)
         elif args.action == 'status':
@@ -336,9 +442,11 @@ def main():
             if not args.tool or not args.arguments_file:
                 raise SlackError('Use call TOOL --arguments-file PATH; write exact tool arguments as JSON without shell interpolation.')
             arguments = read_arguments(args.arguments_file)
-            value = asyncio.run(call_tool(args.tool, arguments))
+            value = asyncio.run(call_tool(args.tool, arguments, args.recover))
             print(value.model_dump_json(exclude_none=True))
             return 1 if value.isError else 0
+        elif args.action == 'tools' and args.no_login:
+            print(json.dumps(asyncio.run(check_connection())))
         else:
             tools = asyncio.run(list_tools(interactive=True, force_login=args.action == 'login'))
             if args.action == 'tools':
