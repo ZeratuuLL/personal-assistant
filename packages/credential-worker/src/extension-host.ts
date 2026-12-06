@@ -1,7 +1,7 @@
 import {validDeltaDomSearchRequest,validDeltaDomSearchResult,type DeltaDomSearchRequest,type DeltaDomSearchResult} from '../../browser-extension/src/delta-dom-search-protocol.js';
 import {validUnitedSearchRequest,validUnitedSearchResult,type UnitedSearchRequest,type UnitedSearchResult} from '../../browser-extension/src/united-search-protocol.js';
 import {validDeltaSearchRequest,validDeltaSearchResult,type DeltaSearchRequest,type DeltaSearchResult} from '../../browser-extension/src/delta-search-protocol.js';
-import {validAlaskaSearchRequest,validAlaskaSearchResult,type AlaskaSearchRequest,type AlaskaSearchResult} from '../../flight-harness/src/providers/alaska-wire.js';
+import {validAlaskaSearchRequest,validAlaskaSearchResult,type AlaskaSearchRequest,type AlaskaSearchResult} from '../../browser-extension/src/alaska-search-protocol.js';
 import http from 'node:http';
 import {randomBytes,timingSafeEqual} from 'node:crypto';
 import {WebSocket,WebSocketServer} from 'ws';
