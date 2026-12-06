@@ -123,6 +123,17 @@ class AwaitedCallTest(ExecuteCase):
         self.assertEqual(json.loads(second["stdin"]), payload)
         self.assertEqual(second["argv"], ["call", "tool", "--arguments-file", "-"])
 
+    def test_standard_input_ends_so_a_command_that_reads_it_all_can_proceed(self):
+        # The fixture reads standard input to its end before it answers. With a payload the
+        # pipe is closed after the document; without one the input is empty from the start.
+        started = time.monotonic()
+        with_payload = self.run_call(["bin/fixture-tool", "call", "tool", "--arguments-file", "-"], {"id": "x"})
+        without = self.run_call(["bin/fixture-tool", "record", "v"])
+        ignored = self.run_call(["bin/fixture-tool", "record", "v"], {"not": "wanted"})  # no payload option
+        self.assertLess(time.monotonic() - started, 20)
+        self.assertEqual([result["output"] for result in (with_payload, without, ignored)], [{"probe": True}] * 3)
+        self.assertEqual([launch["stdin"] for launch in self.launches()], ['{"id": "x"}', "", ""])
+
     def test_large_output_and_text_output(self):
         text = "line é\n" * 60_000
         result = self.run_call(emit(text, "warn\n"))
