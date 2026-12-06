@@ -44,6 +44,24 @@ Audience: contributors designing or changing this repository.
    [task event log](working-plans.md#task-event-log) lives under the main
    checkout's `.dev/tasks/`. Private state follows principle 2.
 
+7. **Combine compatible requests and replan before affected work.** When a feature
+   request arrives during active work, combine it with that effort when it serves
+   the same objective and can be delivered and validated together. Maintain one
+   current scope and working plan. Reassess the combined change's process, update
+   its success criteria and execution dependencies as applicable, and obtain the
+   required reviews and human baseline approval before affected work starts or
+   resumes. Earlier approval does not automatically cover added requirements.
+   Unaffected work may continue only while its prerequisites and approved scope
+   still hold. Record the reason when a request must remain separate. Follow the
+   [change workflow](workflow.md#choose-the-change-process) for the combined scope.
+
+8. **Give the human only the success-test table to approve.** Human acceptance
+   review uses a Markdown file containing exactly one table: what to test, why
+   to test it, and the expected behavior or observation that verifies success.
+   Keep audience metadata, architecture, assignments and execution plans in
+   agent-owned documents. Follow the
+   [human review format](acceptance-and-review.md#human-review-file).
+
 For capability and utility design, read [skill-design practices](skill-design.md).
 
 ## Current credential setup

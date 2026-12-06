@@ -24,8 +24,8 @@ units, tolerances, boundaries, missing-data behavior and real-service needs.
 Manual/E2E scenarios are valid; vague qualities alone are not pass criteria.
 
 The reviewer checks coverage, ambiguity and unnecessary requirements. Resolve
-findings in the same sessions, then main presents the exact proposed text to the
-human with rationale and exclusions. The human approves the exact baseline;
+findings in the same sessions, then main presents the exact success-test table
+using the [human review format](#human-review-file). The human approves that table;
 silence, project approval or a mentor verdict is insufficient. Revised text must
 be presented again. Record approved text, its digest, human approval and mentor
 outcome in the working plan before task breakdown or implementation.
@@ -34,6 +34,28 @@ Adding/removing/changing any required test, inputs, expectations, thresholds or
 pass/fail meaning requires renewed human approval, even when a test seems wrong
 or infeasible. Keep the baseline unchanged meanwhile. Additional implementation
 checks may diagnose work but cannot create new acceptance gates.
+
+#### Human review file
+
+Give the human a Markdown file containing exactly one table, with these three
+columns in this order:
+
+| What to test | Why test it | Expected behavior / how to verify success |
+| --- | --- | --- |
+| Stable test ID, concrete inputs or setup, and action | The user outcome or requirement this verifies | Observable result and the evidence or comparison that establishes pass or fail |
+
+The review file contains only this table: no heading, frontmatter, audience label,
+surrounding prose, appendix or additional table. Put necessary boundaries,
+thresholds, missing-data behavior and coverage exclusions in the relevant cells.
+Keep rows concise and split independent behaviors into separate rows. Include the
+inputs and pass meaning the human needs in the table itself; do not ask them to
+find those details in a longer proposal or implementation document.
+
+Human approval concerns this final success-test baseline. Scope matters here when
+it changes required coverage or excludes a requested outcome. Audience metadata,
+architecture, file ownership, assignments and the execution DAG stay in separate
+agent-owned documents and follow mentor review; they are not separate human
+approval gates. A supporting design document is not the human approval artifact.
 
 ### 2. Discuss the backward task breakdown
 
