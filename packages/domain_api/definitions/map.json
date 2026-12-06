@@ -115,7 +115,7 @@
       "line": "The place or time is ambiguous: choose one of the listed candidates by its place identifier, or give a more specific place, coordinates, or a time zone.",
       "details": {
         "area": "That place is an area such as a neighborhood or city, not one location, so its place identifier will not work either; give a street address with a building number, a specific venue, or coordinates.",
-        "approximate_location": "Google locates that place only approximately (for example a building's center); give entrance coordinates or a specific venue."
+        "approximate_location": "Google locates that place only approximately; give entrance coordinates, a specific venue, or the place identifier of a listed candidate."
       }
     },
     "not_found": "No place matched; give a more specific name with its city, or a place identifier.",

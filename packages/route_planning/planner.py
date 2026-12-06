@@ -34,6 +34,10 @@ def plan(request: Request, client) -> dict:
     try:
         origin, destination = client.resolve(request.origin), client.resolve(request.destination)
         result["resolved_endpoints"] = {"origin": origin, "destination": destination}
+        for name, endpoint in (("origin", origin), ("destination", destination)):
+            if endpoint.get("precision") == "building_centre":
+                result["warnings"].append(f"The {name} address is located at the centre of its building, "
+                                          "not at a specific entrance.")
         result["straight_line_distance_meters"] = straight_line(origin, destination)
         result["straight_line_basis"] = "Approximate surface great-circle distance between resolved points; route endpoints may be snapped to roads or stations."
     except RouteError as error:
