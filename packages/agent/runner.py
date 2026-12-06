@@ -132,8 +132,7 @@ class EventSink:
     def drain(self, token: str, stopped) -> None:
         """Wait until the turn's connections are read to their end, it is stopped, or time runs out.
 
-        It first connects a marker: connections are accepted in order, so once the marker has
-        been read, every earlier one, even one that was still waiting to be accepted, is counted.
+        A marker is connected first: once it is read, every earlier connection has been accepted and counted.
         """
         deadline, mark = time.monotonic() + DRAIN_SECONDS, secrets.token_hex(8)
         try:
