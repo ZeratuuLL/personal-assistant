@@ -138,6 +138,29 @@ class HotelDefinition(unittest.TestCase):
         words, _ = self.classified(details(query=filtered))
         self.assertEqual(json.loads(words[words.index("--query") + 1]), filtered)
 
+    # -- the bound on one complete invocation
+
+    def test_every_view_declares_its_whole_invocation_bound(self):
+        bounded = definition.load(PACKAGE_DIR / "definitions" / "hotel.json", require_bound=True)
+        self.assertEqual({name: operation.max_invocation_seconds for name, operation in bounded.operations.items()},
+                         {"hotels": 60300, "details": 3000, "rates": 2700, "points": 2700})
+        # One provider call: 1,800 s of working time, one 600 s human window, 120 s for locks and
+        # cleanup outside the working time, 60 s for the process. Chains run in parallel.
+        work, human, overhead, process, extraction = 1800, 600, 120, 60, 300
+        one_call = work + human + overhead + process
+        self.assertEqual(one_call, 2580)  # also the exact-date `hotels` bound the paired-run driver uses
+        self.assertGreaterEqual(bounded.operations["points"].max_invocation_seconds, one_call)
+        self.assertGreaterEqual(bounded.operations["rates"].max_invocation_seconds, one_call)
+        # `details` adds one extraction limit and its cleanup; hotels are extracted in parallel.
+        self.assertGreaterEqual(bounded.operations["details"].max_invocation_seconds, one_call + extraction + overhead)
+        # `hotels` with flexible dates: up to 31 arrival dates, one call after another, one human window.
+        flexible = 31 * (work + overhead) + human + process
+        self.assertEqual(flexible, 60180)
+        self.assertGreaterEqual(bounded.operations["hotels"].max_invocation_seconds, flexible)
+        harness = REPO / "packages" / "hotel-harness" / "src"
+        self.assertIn("count>31", (harness / "request.ts").read_text(encoding="utf-8"))
+        self.assertIn("hotelInfoLimitMs = 300_000", (harness / "layers" / "hotel-info.ts").read_text(encoding="utf-8"))
+
     # -- the rows
 
     def test_a8_search_names_each_chain_and_fetches_fresh(self):

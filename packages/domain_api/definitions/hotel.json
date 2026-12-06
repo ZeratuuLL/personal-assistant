@@ -86,6 +86,7 @@
     "hotels": {
       "description": "List the hotels in an area for a stay: name, location, distance and starting price per chain, with the query object the details and rates views take.",
       "effect": "read",
+      "max_invocation_seconds": 60300,
       "fields": ["accounts", "destination", "check_in", "check_out", "arrival_from", "arrival_through", "nights", "weekdays_only", "adults", "payments", "max_distance", "distance_unit", "name", "brand", "fresh", "page_timeout_seconds"],
       "required": ["accounts", "destination", "adults"],
       "rules": [
@@ -133,6 +134,7 @@
     "details": {
       "description": "Open chosen hotels from a hotels result: address, amenities and policies (parking, breakfast, fees) and the room types of each.",
       "effect": "read",
+      "max_invocation_seconds": 3000,
       "fields": ["accounts", "query", "hotels", "fresh", "page_timeout_seconds"],
       "required": ["accounts", "query", "hotels"],
       "rules": [
@@ -160,6 +162,7 @@
     "rates": {
       "description": "Read chosen rooms from a details result: the room's features and every rate with its label, amount and unit, cancellation and payment options.",
       "effect": "read",
+      "max_invocation_seconds": 2700,
       "fields": ["accounts", "query", "rooms", "fresh", "page_timeout_seconds"],
       "required": ["accounts", "query", "rooms"],
       "rules": [
@@ -187,6 +190,7 @@
     "points": {
       "description": "Read the points balance of each named account, live.",
       "effect": "read",
+      "max_invocation_seconds": 2700,
       "fields": ["accounts", "page_timeout_seconds"],
       "required": ["accounts"],
       "rules": [
