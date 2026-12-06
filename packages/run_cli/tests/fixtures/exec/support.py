@@ -1,8 +1,8 @@
-"""Shared set-up for the execution tests: a fixture repository, a scratch store, no real utility.
+"""Shared set-up for tests that start fixture launchers: a fixture repository, no real utility.
 
-Each test gets its own folder under the worktree's ignored ``.dev/run-cli-tests/``:
-``home`` is the job store (``PA_RUN_CLI_HOME``) and ``out`` is where the fixture launchers
-record their starts. A stand-in ``npm`` is put first on ``PATH``.
+Each test gets its own folder under the worktree's ignored ``.dev/run-cli-tests/``; ``out``
+is where the fixture launchers record their starts. A stand-in ``npm`` is put first on
+``PATH``, and ``self.catalog`` is the fixture catalog with the fixture repository as its root.
 """
 import itertools
 import json
@@ -13,8 +13,7 @@ import time
 import unittest
 from pathlib import Path
 
-from packages.run_cli import catalog, jobs, store
-from packages.run_cli.backend import Backend
+from packages.run_cli import catalog
 
 EXEC_DIR = Path(__file__).resolve().parent
 FIXTURE_REPO = EXEC_DIR / "repo"
@@ -23,37 +22,26 @@ _counter = itertools.count()
 
 
 class ExecTestCase(unittest.TestCase):
-    wait_limit = 10.0
-
     def setUp(self):
         self.scratch = SCRATCH_ROOT / f"{os.getpid()}-{next(_counter)}"
         self.out = self.scratch / "out"
         self.out.mkdir(parents=True)
         self._environment = dict(os.environ)
-        os.environ[store.HOME_ENV] = str(self.scratch / "home")
         os.environ["PA_FIXTURE_OUT"] = str(self.out)
         os.environ["PATH"] = f"{EXEC_DIR / 'path'}{os.pathsep}{os.environ['PATH']}"
         self.catalog = catalog.load(EXEC_DIR / "catalog", repo_root=FIXTURE_REPO)
-        self.backend = self.make_backend()
 
     def tearDown(self):
-        if not all(store.supervisor_gone(job) for job in store.list_jobs()):
-            for launch in self.launches():
-                # Only a slow fixture that is still the leader of the session it recorded.
-                try:
-                    if launch["argv"][:1] == ["slow"] and os.getsid(launch["pid"]) == launch["sid"]:
-                        os.killpg(launch["pid"], signal.SIGKILL)
-                except OSError:
-                    pass
-        deadline = time.monotonic() + 5
-        while time.monotonic() < deadline and not all(store.supervisor_gone(job) for job in store.list_jobs()):
-            time.sleep(0.02)
+        for launch in self.launches():
+            # Only this test's own slow fixture, by its exact process group, while it still leads its session.
+            try:
+                if launch["argv"][:1] == ["slow"] and os.getsid(launch["pid"]) == launch["sid"] == launch["pid"]:
+                    os.killpg(launch["pid"], signal.SIGKILL)
+            except OSError:
+                pass
         os.environ.clear()
         os.environ.update(self._environment)
         shutil.rmtree(self.scratch, ignore_errors=True)
-
-    def make_backend(self, **timings) -> Backend:
-        return Backend(self.catalog, jobs.Timings(**{"wait_limit": self.wait_limit, **timings}))
 
     def launches(self) -> list[dict]:
         return self._lines("launches.jsonl")

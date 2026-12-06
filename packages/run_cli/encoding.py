@@ -1,6 +1,6 @@
 """The reference call encoding for a decoder that reads raw model text.
 
-Audience: the future decoder and the acceptance stand-in decoder.
+Audience: the reference decoder (``packages.domain_api.decoder``) and its tests.
 
 A call is the text ``<tool_call>``, one JSON object ``{"name": ..., "arguments": ...}``,
 then ``</tool_call>``; whitespace is allowed around the object. ``extract_calls(text)``
@@ -42,7 +42,7 @@ def extract_calls(text) -> list[dict]:
     return calls
 
 
-def format_call(arguments, name: str = "run_cli") -> str:
+def format_call(arguments, name: str) -> str:
     """The encoded text of one call."""
     return OPEN + json.dumps({"name": name, "arguments": arguments}, ensure_ascii=False) + CLOSE
 

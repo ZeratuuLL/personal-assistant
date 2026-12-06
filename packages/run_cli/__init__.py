@@ -1,14 +1,16 @@
-"""The ``run_cli`` standard: one controlled way to run the repository's documented commands.
+"""The private command engine behind the task tools.
 
-Audience: the backend, executable and check modules of this package, and their tests.
+Audience: ``packages.domain_api``, which confirms and starts every command through this
+package, and maintainers who add a command. No assistant reaches this package: there is no
+executable, no command-line request, no job, and no describe, list or diagnostic mode.
 
-- ``form`` splits a command line written in the standard's command-line form.
 - ``catalog`` loads the maintained command definitions (one JSON file per launcher).
-- ``classify`` decides whether a request is unsupported, has an invalid parameter, or is a
-  valid invocation. It starts nothing and reads only the catalog.
-- ``results`` builds and serializes the model-facing result objects.
+- ``form`` splits a command line written in the catalog's command-line form.
+- ``classify`` decides whether words are an approved catalog command. It starts nothing and
+  reads only the catalog. ``results`` holds its two rejections.
+- ``backend`` is the launch helper: the fixed argument vector for a classified command.
+- ``check`` is the declaration check, catalog against the utilities' real parsers
+  (``python -m packages.run_cli.check``); ``tools/describe-ts.ts`` prints the TypeScript
+  tables for it.
+- ``encoding`` is the reference tool-call encoding the reference decoder reads.
 """
-
-# The documented wait limit W, in seconds: a command still running after this long is
-# answered with a Running result. It never exceeds 60.
-WAIT_LIMIT_SECONDS = 20

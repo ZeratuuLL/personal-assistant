@@ -1,7 +1,7 @@
 /**
  * Print the option tables the TypeScript launchers export, as one JSON document on stdout.
  *
- * Audience: `packages/run_cli/check.py` (the consistency check, `bin/run_cli --check`).
+ * Audience: `packages/run_cli/check.py`, the declaration check. It is a private dependency of that check.
  * Run from the repository root with `node --import tsx packages/run_cli/tools/describe-ts.ts`.
  * It only imports tables; it never runs a command (every imported module guards its own
  * entry point, and the hotel table lives apart from `cli.ts` for that reason).
