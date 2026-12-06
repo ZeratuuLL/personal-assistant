@@ -5,7 +5,6 @@ import type {RecoveryOutcome as RoutedOutcome,Reason} from './provider-routes.js
 import fs from 'node:fs';
 import path from 'node:path';
 import {FlightError,humanLoginWindowMs} from './errors.js';
-import {workerRecoversAlaskaInChrome} from './installed-worker.js';
 import {diagnosticStep} from './diagnostics.js';
 import {validateProfileName, profiles} from './profile.js';
 import type {SourceName} from './sources.js';
@@ -27,12 +26,8 @@ export async function callCredentialAccessor(operation:AccessorOperation, source
   if(options.route&&operation!=='recover')throw new FlightError('INVALID_INPUT');
   if(options.verifyAccess!==undefined&&(operation!=='status'||typeof options.verifyAccess!=='boolean'))throw new FlightError('INVALID_INPUT');
   let routeArgs:string[];try{routeArgs=recoveryRouteArguments(source,options.route);}catch{throw new FlightError('INVALID_INPUT');}
-  if(operation==='recover'&&source==='alaska'){
-    // Alaska is recovered only in the everyday Chrome, on its implied route. A
-    // worker that cannot do that is never started: it would use its own browser.
-    if(!options.route)throw new FlightError('INVALID_INPUT');
-    if(!workerRecoversAlaskaInChrome())throw new FlightError('KEYCHAIN_SETUP_REQUIRED');
-  }
+  // Alaska is recovered only in the everyday Chrome, on its implied route.
+  if(operation==='recover'&&source==='alaska'&&!options.route)throw new FlightError('INVALID_INPUT');
   if(options.signal?.aborted)throw new FlightError('LOGIN_CANCELLED');
   const directory=profiles.require(source,profile);
   try{

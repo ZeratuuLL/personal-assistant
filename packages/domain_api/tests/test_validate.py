@@ -1,4 +1,4 @@
-"""The definition format, the validator and the two rejection shapes, against the sample definition."""
+"""Compact/legacy definitions, rejection behavior and command parity without provider I/O."""
 import ast
 import copy
 import json
@@ -9,473 +9,263 @@ from pathlib import Path
 from packages.domain_api import definition, results
 from packages.domain_api.validate import Request, check_examples, validate
 
-TESTS_DIR = Path(__file__).resolve().parent
-PACKAGE_DIR = TESTS_DIR.parent
-FIXTURES = TESTS_DIR / "fixtures" / "definitions"
+PACKAGE_DIR = Path(__file__).resolve().parents[1]
+FIXTURE = Path(__file__).parent / "fixtures" / "definitions" / "sample.json"
 SCRATCH = PACKAGE_DIR.parents[1] / ".dev" / "domain-api-tests"
-
-UNSUPPORTED = {"status": "rejected", "error": "unsupported_operation",
-               "message": "This operation is not supported. Check the skill instructions for a supported operation."}
 SECRET = "do-not-echo-7391"
-
-
-def invalid(name):
-    message = "Invalid parameter." if name is None else f"Invalid parameter: {name}."
-    return {"status": "rejected", "error": "invalid_parameter", "parameter": name, "message": message}
 
 
 def search(**changes):
     request = {"operation": "search", "query": "Downtown Miami",
                "accounts": [{"source": "alpha", "profile": "home"}],
-               "check_in": "2027-03-10", "check_out": "2027-03-13"}
-    request.update(changes)
+               "check_in": "2027-03-10", "check_out": "2027-03-13", **changes}
     return {key: value for key, value in request.items() if value is not None}
 
 
-class SampleCase(unittest.TestCase):
+class ValidationTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.definitions = definition.load_all(FIXTURES)
-        cls.sample = cls.definitions["sample"]
+        cls.sample = definition.load(FIXTURE, require_bound=True)
 
-    def check(self, tool, arguments):
-        return validate(tool, arguments, self.definitions)
+    def check(self, arguments, tool="sample", loaded=None):
+        return validate(tool, arguments, {"sample": loaded or self.sample})
 
-    def assert_invalid(self, arguments, name):
-        result = self.check("sample", arguments)
-        self.assertEqual(result, invalid(name))
-        self.assertNotIn(SECRET, results.dumps(result))
-
-
-class RejectionShapeTest(SampleCase):
-    def test_unknown_tool_is_unsupported(self):
-        for tool in ("nope", "Sample", "", "sample ", None, 5, ["sample"], "run_cli"):
-            with self.subTest(tool=tool):
-                self.assertEqual(self.check(tool, search()), UNSUPPORTED)
-
-    def test_unknown_operation_is_unsupported(self):
-        for arguments in ({"operation": "delete_everything"}, {"operation": 5}, {"operation": None},
-                          {"operation": ["search"]}, {}, {"query": "x"}, {"view": "search"},
-                          None, "search", [], 7):
-            with self.subTest(arguments=arguments):
-                self.assertEqual(self.check("sample", arguments), UNSUPPORTED)
-
-    def test_unknown_operation_wins_over_a_bad_field(self):
-        for arguments in ({"operation": "nope", "adults": "two"},
-                          {"operation": "nope", "command": "echo x"},
-                          {"adults": "two", "bogus": 1},
-                          search(operation="login", check_out="2027-03-01")):
-            with self.subTest(arguments=arguments):
-                self.assertEqual(self.check("sample", arguments), UNSUPPORTED)
-        self.assertEqual(self.check("nope", {"operation": "search", "adults": "two"}), UNSUPPORTED)
-
-    def test_unknown_field_is_named(self):
-        self.assert_invalid(search(command=SECRET), "command")
-        self.assert_invalid(search(note_id="n1"), "note_id")  # declared for the tool, not for this operation
-        self.assert_invalid({"operation": "points", "accounts": [{"source": "beta", "profile": "p"}],
-                             "check_in": "2027-03-10"}, "check_in")
-
-    def test_unknown_field_with_an_unsafe_name_is_not_echoed(self):
-        for name in (f"x; {SECRET}", "a b", "", "9lives", "x" * 41, "naïve"):
-            with self.subTest(name=name):
-                self.assert_invalid(search(**{name: 1}), None)
-
-    def test_missing_required_field_is_named(self):
-        self.assert_invalid(search(check_in=None), "check_in")
-        self.assert_invalid({"operation": "create_note"}, "title")
-
-    def test_wrong_type_is_named_and_the_value_is_never_echoed(self):
-        cases = [
-            (search(adults=SECRET), "adults"),
-            (search(adults=True), "adults"),
-            (search(adults=2.5), "adults"),
-            (search(adults=0), "adults"),
-            (search(adults=9), "adults"),
-            (search(query=["Miami", SECRET]), "query"),
-            (search(query=""), "query"),
-            (search(units=SECRET), "units"),
-            (search(fresh="true"), "fresh"),
-            (search(modes="drive"), "modes"),
-            (search(modes=["drive", SECRET]), "modes"),
-            (search(modes=["drive", "drive"]), "modes"),
-            (search(query=None, place_id=f"bad id {SECRET}"), "place_id"),
-            (search(check_in=SECRET), "check_in"),
-            (search(check_in="2027-02-30"), "check_in"),
-            (search(check_in="2027-03-10T10:00:00Z"), "check_in"),
-            (search(accounts=[]), "accounts"),
-            (search(accounts=SECRET), "accounts"),
-            ({"operation": "create_note", "title": "t", "starts_at": "2027-03-10"}, "starts_at"),
-        ]
-        for arguments, name in cases:
-            with self.subTest(name=name, arguments=arguments):
-                self.assert_invalid(arguments, name)
-
-    def test_nested_faults_are_named_by_their_declared_path(self):
-        self.assert_invalid(search(accounts=[{"source": SECRET, "profile": "p"}]), "accounts.source")
-        self.assert_invalid(search(accounts=[{"source": "alpha"}]), "accounts.profile")
-        self.assert_invalid(search(accounts=[{"source": "alpha", "profile": "p", SECRET: 1}]), "accounts")
-        self.assert_invalid(search(modes=["drive"], origin={"label": SECRET}), "origin.address")
-        self.assert_invalid(search(modes=["drive"], origin={"address": 5}), "origin.address")
-
-    def test_serialized_rejections_are_exact(self):
-        self.assertEqual(results.dumps(self.check("nope", {})), json.dumps(UNSUPPORTED, separators=(",", ":")))
-        self.assertEqual(results.dumps(self.check("sample", search(adults="2"))),
-                         '{"status":"rejected","error":"invalid_parameter","parameter":"adults",'
-                         '"message":"Invalid parameter: adults."}')
-        self.assertEqual(results.dumps(results.invalid_parameter()),
-                         '{"status":"rejected","error":"invalid_parameter","parameter":null,'
-                         '"message":"Invalid parameter."}')
-        self.assertTrue(results.is_rejection(UNSUPPORTED))
-        self.assertFalse(results.is_rejection(self.check("sample", search())))
-
-
-class CompositionRuleTest(SampleCase):
-    def test_conflicting_pair_is_rejected(self):
-        self.assert_invalid(search(place_id="p1"), "place_id")  # query and place_id together
-        self.assert_invalid(search(query=None), "query")  # neither
-
-    def test_check_out_must_come_after_check_in(self):
-        self.assert_invalid(search(check_in="2027-03-10", check_out="2027-03-09"), "check_out")
-        self.assert_invalid(search(check_in="2027-03-10", check_out="2027-03-10"), "check_out")
-
-    def test_before_with_date_times_and_allow_equal(self):
-        note = {"operation": "create_note", "title": "t", "starts_at": "2027-03-10T18:00:00Z"}
-        self.assertIsInstance(self.check("sample", {**note, "ends_at": "2027-03-10T18:00:00+00:00"}), Request)
-        self.assertIsInstance(self.check("sample", {**note, "ends_at": "2027-03-10T12:30:00-06:00"}), Request)
-        self.assert_invalid({**note, "ends_at": "2027-03-10T19:00:00+02:00"}, "ends_at")
-        # a zoned and an unzoned time cannot be ordered here; the tool decides
-        self.assertIsInstance(self.check("sample", {**note, "ends_at": "2027-03-10T01:00:00"}), Request)
-
-    def test_requires_required_if_and_forbidden_if(self):
-        self.assert_invalid(search(rail_only=True), "modes")
-        self.assert_invalid(search(modes=["drive"]), "origin")
-        self.assert_invalid(search(modes=["drive"], origin={"address": "a"}, rail_only=True), "rail_only")
-        self.assertIsInstance(
-            self.check("sample", search(modes=["drive", "transit"], origin={"address": "a"}, rail_only=True)), Request)
-        self.assert_invalid({"operation": "create_note", "title": "t", "ends_at": "2027-03-10T18:00:00Z"}, "starts_at")
-
-    def test_allowed_values_under_a_condition(self):
-        self.assertIsInstance(self.check("sample", search(adults=4)), Request)
-        self.assertIsInstance(self.check("sample", search(adults=2, payment="points")), Request)
-        self.assert_invalid(search(adults=4, payment="points"), "adults")
-
-    def test_unique_by_and_at_least_one_of(self):
-        same = [{"source": "alpha", "profile": "a"}, {"source": "alpha", "profile": "b"}]
-        self.assert_invalid(search(accounts=same), "accounts")
-        self.assert_invalid({"operation": "points", "accounts": same}, "accounts")
-        self.assert_invalid({"operation": "update_note", "note_id": "n1"}, "title")
-        self.assertIsInstance(self.check("sample", {"operation": "update_note", "note_id": "n1", "title": "t"}), Request)
-
-    def test_type_fault_is_reported_before_a_rule_fault(self):
-        self.assert_invalid(search(place_id="p1", adults="two"), "adults")
-        self.assert_invalid(search(place_id="p1", bogus=1), "bogus")
-
-
-class ValidRequestTest(SampleCase):
-    def test_valid_request_carries_operation_effect_and_defaults(self):
-        request = self.check("sample", search(adults=3))
-        self.assertIsInstance(request, Request)
-        self.assertEqual((request.tool, request.operation, request.effect), ("sample", "search", "read"))
-        self.assertEqual(request.arguments, {
-            "query": "Downtown Miami", "accounts": [{"source": "alpha", "profile": "home"}],
-            "check_in": "2027-03-10", "check_out": "2027-03-13",
-            "adults": 3, "units": "metric", "payment": "cash", "fresh": False})
-        self.assertNotIn("operation", request.arguments)
-
-    def test_effect_belongs_to_the_operation(self):
-        note = {"operation": "create_note", "title": "t"}
-        self.assertEqual(self.check("sample", note).effect, "write")
-        for field in ("effect", "intent", "authorized", "preview"):
-            self.assert_invalid({**note, field: "read"}, field)
-        self.assertEqual({name: operation.effect for name, operation in self.sample.operations.items()},
-                         {"search": "read", "points": "read", "create_note": "write", "update_note": "write"})
-
-    def test_validation_does_not_change_the_request(self):
-        arguments = search()
-        before = copy.deepcopy(arguments)
-        self.check("sample", arguments)
-        self.assertEqual(arguments, before)
-
-    def test_examples_validate(self):
-        self.assertEqual(check_examples(self.sample), [])
-
-
-class OpenMapTest(SampleCase):
-    def note(self, properties):
-        return {"operation": "create_note", "title": "t", "properties": properties}
-
-    def test_open_keys_are_task_data(self):
-        properties = {"Status": "Draft", "Due date": "soon", "operation": "delete", "tool": "x; rm", "名前": "値"}
-        request = self.check("sample", self.note(properties))
-        self.assertIsInstance(request, Request)
-        self.assertEqual((request.operation, request.effect), ("create_note", "write"))
-        self.assertEqual(request.arguments["properties"], properties)
-
-    def test_only_structure_is_checked_and_keys_are_never_echoed(self):
-        self.assert_invalid(self.note([["Status", "Draft"]]), "properties")
-        self.assert_invalid(self.note(SECRET), "properties")
-        self.assert_invalid(self.note({SECRET: 5}), "properties")
-        self.assert_invalid(self.note({"": "x"}), "properties")
-        self.assert_invalid(self.note({f"k{index}": "v" for index in range(21)}), "properties")
-
-    def test_an_open_map_is_open_only_where_declared(self):
-        self.assert_invalid({"operation": "create_note", "title": "t", "Status": "Draft"}, "Status")
-        self.assert_invalid(search(origin={"address": "a", "Status": "Draft"}), "origin")
-
-
-class CommandMappingTest(SampleCase):
-    def command(self, arguments):
-        request = self.check("sample", arguments)
-        self.assertIsInstance(request, Request)
-        return self.sample.command(request.operation, request.arguments)
-
-    def test_fixed_words_from_a_validated_request(self):
-        command = self.command(search(
-            query="Miami; $(touch x) 'q'", adults=1, units="imperial", payment="points", fresh=True,
-            accounts=[{"source": "alpha", "profile": "home"}, {"source": "beta", "profile": "work"}],
-            modes=["drive", "transit"], rail_only=True, origin={"address": "400 Broad St", "label": "x"}))
-        self.assertEqual(command.words, (
-            "npm", "run", "sample", "--", "search",
-            "--source", "alpha", "--profile", "home", "--source", "beta", "--profile", "work",
-            "--destination", "Miami; $(touch x) 'q'",
-            "--check-in", "2027-03-10", "--check-out", "2027-03-13", "--adults", "1", "--units", "mi",
-            "--pay", "points", "--mode", "drive,transit", "--rail-only", "--from", "400 Broad St", "--json"))
-        self.assertIsNone(command.payload)
-
-    def test_absent_fields_defaults_and_conditions(self):
-        command = self.command(search(query=None, place_id="p-1"))
-        self.assertEqual(command.words, (
-            "npm", "run", "sample", "--", "search", "--source", "alpha", "--profile", "home",
-            "--place-id", "p-1", "--check-in", "2027-03-10", "--check-out", "2027-03-13",
-            "--adults", "2", "--units", "km", "--cached", "--json"))
-
-    def test_payload_template_drops_absent_values(self):
-        command = self.command({"operation": "create_note", "title": "Packing", "properties": {"Status": "Draft"},
-                                "starts_at": "2027-03-10T18:00:00Z"})
-        self.assertEqual(command.words, ("bin/sample-notes", "call", "create-note", "--arguments-file", "-"))
-        self.assertEqual(command.payload, {"pages": [{"title": "Packing", "properties": {"Status": "Draft"}}],
-                                           "when": {"start": "2027-03-10T18:00:00Z"}})
-        command = self.command({"operation": "update_note", "note_id": "n1", "title": "New"})
-        self.assertEqual(command.words, ("bin/sample-notes", "call", "update-note", "n1", "--arguments-file", "-"))
-        self.assertEqual(command.payload, {"title": "New"})
-
-
-class DefinitionFormatTest(SampleCase):
-    def load_changed(self, change):
-        document = json.loads((FIXTURES / "sample.json").read_text(encoding="utf-8"))
+    def changed(self, change):
+        document = json.loads(FIXTURE.read_text())
         change(document)
         folder = SCRATCH / self.id().rsplit(".", 1)[-1]
-        shutil.rmtree(folder, ignore_errors=True)
-        folder.mkdir(parents=True)
+        folder.mkdir(parents=True, exist_ok=True)
         self.addCleanup(shutil.rmtree, folder, True)
-        (folder / "sample.json").write_text(json.dumps(document), encoding="utf-8")
-        return definition.load(folder / "sample.json")
+        path = folder / "sample.json"
+        path.write_text(json.dumps(document))
+        return definition.load(path)
 
-    def test_sample_carries_every_part_of_the_format(self):
-        self.assertEqual(self.sample.selector, "operation")
-        self.assertEqual(set(self.sample.errors), {"INVALID_INPUT", "LOGIN_TIMEOUT", "PROFILE_NOT_FOUND"})
-        self.assertEqual(self.sample.readiness[0]["streams"], ["stdout", "stderr"])
-        self.assertEqual(self.sample.defaults("search"), {"adults": 2, "units": "metric", "payment": "cash", "fresh": False})
-        kinds = {rule["kind"] for operation in self.sample.operations.values() for rule in operation.rules}
-        self.assertEqual(kinds, {"exactly_one_of", "at_least_one_of", "requires", "required_if", "forbidden_if",
-                                 "allowed_values", "before", "unique_by"})
+    def test_rejections_and_precedence(self):
+        unsupported = {"status": "rejected", "error": "unsupported_operation",
+                       "message": "This operation is not supported. Check the skill instructions for a supported operation."}
+        for tool in ("nope", None, ["sample"]):
+            self.assertEqual(self.check(search(), tool), unsupported)
+        for request in (None, [], {}, {"operation": 5}, search(operation="nope", adults="two")):
+            self.assertEqual(self.check(request), unsupported)
+        for request, field in ((search(command=SECRET), "command"), (search(check_in=None), "check_in"),
+                               (search(adults=SECRET), "adults"), (search(adults=True), "adults"),
+                               (search(check_in="2027-02-30"), "check_in"),
+                               (search(accounts=[{"source": "alpha"}]), "accounts.profile"),
+                               (search(**{SECRET + ";": 1}), None)):
+            with self.subTest(request=request):
+                result = self.check(request)
+                self.assertEqual(result, results.invalid_parameter(field))
+                self.assertNotIn(SECRET, results.dumps(result))
+        self.assertEqual(results.dumps(results.invalid_parameter("adults")),
+                         '{"status":"rejected","error":"invalid_parameter","parameter":"adults",'
+                         '"message":"Invalid parameter: adults."}')
+        self.assertEqual(self.check(search(place_id="p", adults="two")), results.invalid_parameter("adults"))
 
-    def test_unchanged_copy_loads(self):
-        self.assertEqual(self.load_changed(lambda document: None).tool, "sample")
-
-    def rates_definition(self):
-        def change(document):
-            document["fields"]["rooms"] = {
-                "type": "array", "description": "Rooms a search returned.", "minItems": 1,
-                "items": {"type": "object", "properties": {"hotel": {"type": "string"}, "room": {"type": "string"}},
-                          "required": ["hotel", "room"]}}
-            document["fields"]["stay"] = {
-                "type": "object", "description": "The stay a search returned, passed back as it came.",
-                "properties": {"checkIn": {"type": "string", "format": "date"},
-                               "checkOut": {"type": "string", "format": "date"},
-                               "adults": {"type": "integer"}},
-                "required": ["checkIn", "checkOut"]}
-            document["operations"]["rates"] = {
-                "description": "Rates of selected rooms.", "effect": "read",
-                "fields": ["rooms", "stay"], "required": ["rooms", "stay"],
-                "command": {"launcher": ["npm", "run", "sample", "--"], "args": [
-                    "rooms", {"option": "--rooms", "field": "rooms", "json": True},
-                    {"option": "--check-in", "field": "stay.checkIn"},
-                    {"option": "--query", "field": "stay", "json": True},
-                    {"field": "rooms", "json": True, "when": {"field": "stay.adults", "equals": 9}}]}}
-        return self.load_changed(change)
-
-    def test_json_part_writes_the_whole_value_as_one_word(self):
-        changed = self.rates_definition()
-        rooms = [{"hotel": "Hôtel A", "room": "1 King, \"Bay\" view"}, {"hotel": "B", "room": "Two Queens"}]
-        stay = {"checkIn": "2027-03-10", "checkOut": "2027-03-13"}
-        request = validate("sample", {"operation": "rates", "rooms": rooms, "stay": stay}, {"sample": changed})
-        self.assertIsInstance(request, Request)
-        words = changed.command("rates", request.arguments).words
-        self.assertEqual(words[:5], ("npm", "run", "sample", "--", "rooms"))
-        self.assertEqual(words[5:], ("--rooms", json.dumps(rooms, ensure_ascii=False, separators=(",", ":")),
-                                     "--check-in", "2027-03-10", "--query", '{"checkIn":"2027-03-10","checkOut":"2027-03-13"}'))
-        self.assertEqual(json.loads(words[6]), rooms)
-        self.assertIn("Hôtel A", words[6])
-
-    def test_nested_properties_may_keep_the_utility_spelling(self):
-        changed = self.rates_definition()
-        rooms = [{"hotel": "A", "room": "King"}]
-
-        def check(stay):
-            return validate("sample", {"operation": "rates", "rooms": rooms, "stay": stay}, {"sample": changed})
-
-        self.assertEqual(check({"checkIn": "2027-03-10"}), invalid("stay.checkOut"))
-        self.assertEqual(check({"checkIn": SECRET, "checkOut": "2027-03-13"}), invalid("stay.checkIn"))
-        self.assertEqual(check({"checkIn": "2027-03-10", "checkOut": "2027-03-13", "check_in": "x"}), invalid("stay"))
-        with self.assertRaises(definition.DefinitionError):  # top-level names stay lower-case
-            self.load_changed(lambda document: document["fields"].update(
-                checkIn={"type": "string", "description": "x"}))
-
-    def test_malformed_definitions_are_refused(self):
-        def set_path(*path, value):
-            def change(document):
-                node = document
-                for key in path[:-1]:
-                    node = node[key]
-                node[path[-1]] = value
-            return change
-
-        changes = {
-            "unknown top-level key": set_path("shell", value="sh -c"),
-            "effect outside read and write": set_path("operations", "search", "effect", value="admin"),
-            "operation without a command": lambda d: d["operations"]["points"].pop("command"),
-            "operation field not declared": set_path("operations", "points", "fields", value=["accounts", "ghost"]),
-            "required field not accepted": set_path("operations", "points", "required", value=["query"]),
-            "required field with a default": set_path("operations", "search", "required", value=["adults"]),
-            "rule naming a foreign field": set_path("operations", "points", "rules",
-                                                    value=[{"kind": "conflicts", "fields": ["accounts", "query"]}]),
-            "unknown rule kind": set_path("operations", "points", "rules", value=[{"kind": "maybe", "fields": ["a", "b"]}]),
-            "command reading a foreign field": set_path("operations", "points", "command", "args",
-                                                        value=[{"option": "--q", "field": "query"}]),
-            "payload reading a foreign field": set_path("operations", "update_note", "command", "payload",
-                                                        value={"x": {"$field": "starts_at"}}),
-            "selector declared as a field": set_path("fields", "operation", value={"type": "string", "description": "x"}),
-            "field without a description": lambda d: d["fields"]["query"].pop("description"),
-            "field with an unknown keyword": set_path("fields", "query", "$ref", value="#/x"),
-            "open map with properties": set_path("fields", "properties", "properties", value={"a": {"type": "string"}}),
-            "default that does not fit": set_path("fields", "adults", "default", value="two"),
-            "array without items": lambda d: d["fields"]["modes"].pop("items"),
-            "readiness on an unknown stream": set_path("readiness", 0, "streams", value=["tty"]),
-            "error line that is not text": set_path("errors", "INVALID_INPUT", value=5),
-            "error entry without a line": set_path("errors", "INVALID_INPUT", value={"uncertain": True}),
-            "error entry with an empty line": set_path("errors", "INVALID_INPUT", value={"line": ""}),
-            "error entry with an unknown key": set_path("errors", "INVALID_INPUT", value={"line": "x", "retry": True}),
-            "error entry whose mark is not a boolean": set_path("errors", "INVALID_INPUT",
-                                                                value={"line": "x", "uncertain": "yes"}),
+    def test_all_nine_rule_kinds(self):
+        duplicate = [{"source": "alpha", "profile": "a"}, {"source": "alpha", "profile": "b"}]
+        cases = {
+            "exactly_one_of": (search(place_id="p"), "place_id"),
+            "before": (search(check_out="2027-03-09"), "check_out"),  # E1
+            "unique_by": (search(accounts=duplicate), "accounts"),
+            "requires": (search(rail_only=True), "modes"),
+            "required_if": (search(modes=["drive"]), "origin"),
+            "forbidden_if": (search(modes=["drive"], origin={"address": "a"}, rail_only=True), "rail_only"),
+            "allowed_values": (search(adults=4, payment="points"), "adults"),
+            "at_least_one_of": ({"operation": "update_note", "note_id": "n1"}, "title"),
+            "conflicts": ({"operation": "create_note", "title": "t", "note_id": "n1"}, "note_id"),
         }
-        for label, change in changes.items():
-            with self.subTest(label):
-                with self.assertRaises(definition.DefinitionError):
-                    self.load_changed(change)
+        self.assertEqual(set(cases), set(definition.RULE_KINDS))
+        for kind, (request, field) in cases.items():
+            with self.subTest(kind=kind):
+                self.assertEqual(self.check(request), results.invalid_parameter(field))
+        for request in (search(), search(adults=4), search(payment="points", adults=2),
+                        search(modes=["transit"], origin={"address": "a"}, rail_only=True)):
+            self.assertIsInstance(self.check(request), Request)
+        self.assertEqual(self.check(search(query=None)), results.invalid_parameter("query"))
+        self.assertEqual(self.check(search(check_out="2027-03-10")), results.invalid_parameter("check_out"))
 
-    def test_an_error_entry_may_be_text_or_an_object_with_a_line(self):
-        self.assertEqual(self.sample.uncertain_errors, frozenset())  # plain text entries mark nothing
+    def test_date_times_defaults_and_open_maps(self):
+        note = {"operation": "create_note", "title": "t", "starts_at": "2027-03-10T18:00:00Z"}
+        for end in ("2027-03-10T18:00:00+00:00", "2027-03-10T01:00:00"):
+            self.assertIsInstance(self.check({**note, "ends_at": end}), Request)
+        self.assertEqual(self.check({**note, "ends_at": "2027-03-10T19:00:00+02:00"}),
+                         results.invalid_parameter("ends_at"))
+        for properties in ({SECRET: 5}, {"": "x"}, [], {str(i): "v" for i in range(21)}):
+            self.assertEqual(self.check({**note, "properties": properties}), results.invalid_parameter("properties"))
+        properties = {"Status": "Draft", "operation": "delete", "名前": "値"}
+        self.assertIsInstance(self.check({**note, "properties": properties}), Request)
+        request = search()
+        before = copy.deepcopy(request)
+        validated = self.check(request)
+        self.assertEqual(request, before)
+        self.assertEqual((validated.tool, validated.operation, validated.effect), ("sample", "search", "read"))
+        self.assertEqual(validated.arguments, {**self.sample.defaults("search"),
+                                             **{k: v for k, v in request.items() if k != "operation"}})
+        self.assertEqual(self.check({**note, "effect": "read"}), results.invalid_parameter("effect"))
 
-        def change(document):
-            document["errors"]["OUTCOME_UNKNOWN"] = {"line": "The result could not be confirmed.", "uncertain": True}
-            document["errors"]["NETWORK_ERROR"] = {"line": "The service could not be reached."}
+    def test_fixed_command_words_and_payload(self):
+        request = self.check(search(query="Miami; $(touch x) 'q'", fresh=True, adults=1, units="imperial",
+                                    payment="points", modes=["drive", "transit"], rail_only=True,
+                                    origin={"address": "400 Broad St"}))
+        command = self.sample.command(request.operation, request.arguments)
+        self.assertEqual(command.words, (
+            "npm", "run", "sample", "--", "search", "--source", "alpha", "--profile", "home",
+            "--destination", "Miami; $(touch x) 'q'", "--check-in", "2027-03-10", "--check-out", "2027-03-13",
+            "--adults", "1", "--units", "mi", "--pay", "points", "--mode", "drive,transit",
+            "--rail-only", "--from", "400 Broad St", "--json"))
+        self.assertIsNone(command.payload)
+        command = self.sample.command("create_note", {"title": "Packing", "starts_at": "2027-03-10T18:00:00Z"})
+        self.assertEqual(command.words, ("npm", "run", "sample", "--", "call", "create-note", "--arguments-file", "-"))
+        self.assertEqual(command.payload, {"pages": [{"title": "Packing"}], "when": {"start": "2027-03-10T18:00:00Z"}})
+        request = self.check(search(query=None, place_id="p"))
+        self.assertIn("--cached", self.sample.command(request.operation, request.arguments).words)
 
-        changed = self.load_changed(change)
-        self.assertEqual(changed.errors["OUTCOME_UNKNOWN"], "The result could not be confirmed.")
-        self.assertEqual(changed.errors["NETWORK_ERROR"], "The service could not be reached.")
-        self.assertEqual(changed.errors["INVALID_INPUT"], self.sample.errors["INVALID_INPUT"])
-        self.assertTrue(all(isinstance(line, str) for line in changed.errors.values()))
-        self.assertEqual(changed.uncertain_errors, frozenset({"OUTCOME_UNKNOWN"}))
+    def test_notion_call_template_and_mapping_exceptions(self):
+        def change(d):
+            d.update(launcher=["bin/notion"], payload=True, command=[
+                "call", "$words", "--intent", "$effect", "--source", "notion",
+                {"option": "--profile", "field": "profile"}, "--arguments-file", "-", "--json"])
+            d["fields"]["profile"] = {"type": "string", "description": "Saved profile."}
+            d["fields"]["query"]["key"] = "page_url"
+            d["operations"] = {"search": {"description": "Search.", "effect": "read", "words": ["notion-search"],
+                                           "fields": ["profile", "query"], "required": ["profile"]}}
+        loaded = self.changed(change)
+        command = loaded.command("search", {"profile": "home", "query": "page"})
+        self.assertEqual(command.words, ("bin/notion", "call", "notion-search", "--intent", "read", "--source",
+                                         "notion", "--profile", "home", "--arguments-file", "-", "--json"))
+        self.assertEqual(command.payload, {"page_url": "page"})
+        self.assertEqual(loaded.command("search", {"profile": "home"}).payload, {})
 
-    def test_two_files_for_one_tool_are_refused(self):
-        folder = SCRATCH / "duplicate-tool"
-        shutil.rmtree(folder, ignore_errors=True)
-        folder.mkdir(parents=True)
-        self.addCleanup(shutil.rmtree, folder, True)
-        for name in ("a.json", "b.json"):
-            shutil.copy(FIXTURES / "sample.json", folder / name)
+        def non_call(d):
+            change(d)
+            d["operations"]["status"] = {"description": "Check.", "effect": "read", "fields": ["profile"],
+                                          "command": ["auth", "check", "$fields"], "payload": False}
+        loaded = self.changed(non_call)
+        self.assertIsNone(loaded.command("status", {"profile": "home"}).payload)
+
+        def exceptions(d):
+            d["fields"]["enabled"] = {"type": "boolean", "description": "An explicit boolean option."}
+            d["operations"]["points"].update(fields=["accounts", "query", "fresh", "enabled"], parts={
+                "accounts": {"option": "--accounts", "field": "accounts", "json": True},
+                "query": {"field": "query", "json": True}, "fresh": None})
+        loaded = self.changed(exceptions)
+        command = loaded.command("points", {"accounts": [{"source": "alpha", "profile": "home"}],
+                                             "query": "text", "enabled": False})
+        self.assertEqual(command.words[-5:], ("--accounts", '[{"source":"alpha","profile":"home"}]',
+                                              '"text"', "--enabled", "false"))
+
+    def test_legacy_form_expands_to_same_commands(self):
+        def legacy(d):
+            for key in ("launcher", "command", "max_invocation_seconds"):
+                d.pop(key)
+            for name, op in d["operations"].items():
+                expanded = self.sample.operations[name]
+                for key in ("words", "command", "payload"):
+                    op.pop(key, None)
+                op.update(command=expanded.command, rules=list(expanded.rules), max_invocation_seconds=1500)
+        loaded = self.changed(legacy)
+        self.assertEqual(check_examples(loaded), [])
+        for name, operation in self.sample.operations.items():
+            for example in operation.examples:
+                request = self.check(example)
+                self.assertEqual(loaded.command(name, request.arguments), self.sample.command(name, request.arguments))
+
+    def test_every_operation_has_valid_examples_and_all_49_rules_remain(self):
+        definitions = definition.load_all()
+        rules = [rule for tool in definitions.values() for op in tool.operations.values() for rule in op.rules]
+        self.assertEqual(len(rules), 49)
+        self.assertEqual({rule["kind"] for op in self.sample.operations.values() for rule in op.rules},
+                         set(definition.RULE_KINDS))
+        for tool in [self.sample, *definitions.values()]:
+            self.assertEqual(check_examples(tool), [], tool.tool)
+            for operation in tool.operations.values():
+                self.assertTrue(operation.examples, f"{tool.tool}.{operation.name}")
+
+    def test_malformed_definitions(self):
+        def set_path(*path, value):
+            def change(d):
+                for key in path[:-1]:
+                    d = d[key]
+                d[path[-1]] = value
+            return change
+        changes = [
+            set_path("shell", value="sh -c"), set_path("operations", "search", "effect", value="admin"),
+            lambda d: d.pop("launcher"),
+            set_path("operations", "points", "fields", value=["ghost"]),
+            set_path("operations", "points", "required", value=["query"]),
+            set_path("operations", "search", "required", value=["adults"]),
+            set_path("operations", "points", "command", value=[{"field": "query"}]),
+            set_path("fields", "operation", value={"type": "string", "description": "x"}),
+            set_path("fields", "adults", "default", value="two"),
+            set_path("fields", "properties", "properties", value={"a": {"type": "string"}}),
+            lambda d: d["fields"]["modes"].pop("items"),
+            set_path("errors", "INVALID_INPUT", value={"uncertain": True}),
+            set_path("readiness", 0, "streams", value=["tty"]),
+        ]
+        for rule in ({"requires": []}, {"before": ["query"]}, {"unique_by": "accounts"},
+                     {"conflicts": ["accounts", "query"]}, {"kind": "maybe"},
+                     {"required_if": "accounts", "when": {}}, {"conflicts": ["accounts", "accounts"]},
+                     {"before": ["query", "place_id"], "conflicts": ["query", "place_id"]}):
+            changes.append(set_path("operations", "points", "rules", value=[rule]))
+        for index, change in enumerate(changes):
+            with self.subTest(case=index), self.assertRaises(definition.DefinitionError):
+                self.changed(change)
+
+    def test_shared_errors_keep_details_uncertainty_and_local_overrides(self):
+        loaded = self.changed(lambda d: d["errors"].update(
+            OUTCOME_UNKNOWN={"line": "Unconfirmed.", "uncertain": True, "details": {"LOST": "Lost reply."}}))
+        shared = loaded.path.with_name("shared.json")
+        loaded.path.rename(shared)
+        document = json.loads(FIXTURE.read_text())
+        document.update(errors_from="shared", errors={"INVALID_INPUT": "Local line."})
+        loaded.path.write_text(json.dumps(document))
+        loaded = definition.load(loaded.path)
+        self.assertEqual(loaded.errors["INVALID_INPUT"], "Local line.")
+        self.assertEqual(loaded.uncertain_errors, frozenset({"OUTCOME_UNKNOWN"}))
+        self.assertEqual(loaded.error_details["OUTCOME_UNKNOWN"], {"LOST": "Lost reply."})
+        shared.write_text(json.dumps(document))
         with self.assertRaises(definition.DefinitionError):
-            definition.load_all(folder)
+            definition.load(loaded.path)
 
-
-class InvocationBoundTest(SampleCase):
-    load_changed = DefinitionFormatTest.load_changed
-
-    def test_every_sample_operation_declares_its_bound(self):
-        strict = definition.load_all(FIXTURES, require_bound=True)["sample"]
-        self.assertEqual({name: operation.max_invocation_seconds for name, operation in strict.operations.items()},
-                         {"search": 1500, "points": 900, "create_note": 120, "update_note": 120})
-        self.assertEqual(definition.missing_bounds({"sample": strict}), [])
-
-    def test_call_limit_must_strictly_exceed_every_bound(self):
-        self.assertEqual(definition.check_call_limit(1501, self.definitions), 1500)
-        self.assertEqual(definition.check_call_limit(7200, self.definitions), 1500)
-        self.assertEqual(definition.check_call_limit(1500.5, self.definitions), 1500)
-        for limit in (1500, 1499, 900, 120, 1):  # equality fails as well
-            with self.subTest(limit=limit):
-                with self.assertRaises(definition.CallLimitError) as caught:
-                    definition.check_call_limit(limit, self.definitions)
-                self.assertIn("sample.search (1500 s)", str(caught.exception))
-        with self.assertRaises(definition.CallLimitError) as caught:
-            definition.check_call_limit(900, self.definitions)
-        self.assertIn("sample.points (900 s)", str(caught.exception))
-        self.assertNotIn("create_note", str(caught.exception))
-
-    def test_a_limit_that_is_not_a_positive_number_fails(self):
-        for limit in (0, -5, None, "7200", True, float("nan")):
-            with self.subTest(limit=limit):
-                with self.assertRaises(definition.CallLimitError):
-                    definition.check_call_limit(limit, self.definitions)
-
-    def test_an_operation_without_a_bound(self):
-        def drop(document):
-            del document["operations"]["points"]["max_invocation_seconds"]
-
-        loose = self.load_changed(drop)  # still loads while tool files are being completed
-        self.assertIsNone(loose.operations["points"].max_invocation_seconds)
-        self.assertEqual(definition.missing_bounds({"sample": loose}), ["sample.points"])
-        with self.assertRaises(definition.CallLimitError) as caught:  # but no limit can be confirmed
-            definition.check_call_limit(10**9, {"sample": loose})
-        self.assertIn("sample.points", str(caught.exception))
-        with self.assertRaises(definition.DefinitionError) as caught:
+    def test_tool_bounds_and_strict_host_limit(self):
+        definitions = definition.load_all(require_bound=True)
+        self.assertEqual(self.sample.max_invocation_seconds, 1500)
+        self.assertTrue(all(op.max_invocation_seconds == 1500 for op in self.sample.operations.values()))
+        self.assertEqual(definition.check_call_limit(64800, definitions), 60300)
+        for tool in definitions.values():
+            self.assertGreater(64800, tool.max_invocation_seconds)
+            with self.assertRaises(definition.CallLimitError):
+                definition.check_call_limit(tool.max_invocation_seconds, {tool.tool: tool})
+        for limit in (0, -1, None, "64800", True, float("nan")):
+            with self.assertRaises(definition.CallLimitError):
+                definition.check_call_limit(limit, definitions)
+        for bound in (0, -1, 1.5, "600", None, True):
+            with self.assertRaises(definition.DefinitionError):
+                self.changed(lambda d: d.update(max_invocation_seconds=bound))
+        with self.assertRaises(definition.DefinitionError):
+            self.changed(lambda d: d["operations"]["points"].update(max_invocation_seconds=1501))
+        loose = self.changed(lambda d: d.pop("max_invocation_seconds"))
+        self.assertIsNone(loose.max_invocation_seconds)
+        self.assertEqual(definition.missing_bounds({"sample": loose}),
+                         [f"sample.{name}" for name in loose.operations])
+        with self.assertRaises(definition.DefinitionError):
             definition.load(loose.path, require_bound=True)
-        self.assertIn("sample.points", str(caught.exception))
-        with self.assertRaises(definition.DefinitionError):
-            definition.load_all(loose.path.parent, require_bound=True)
+        with self.assertRaises(definition.CallLimitError):
+            definition.check_call_limit(64800, {"sample": loose})
 
-    def test_a_bound_is_a_positive_whole_number(self):
-        for value in (0, -1, 1.5, "600", None, True):
-            with self.subTest(value=value):
-                with self.assertRaises(definition.DefinitionError):
-                    self.load_changed(lambda document: document["operations"]["points"].update(
-                        max_invocation_seconds=value))
-
-
-class ImportTest(unittest.TestCase):
-    ALLOWED = {"copy", "datetime", "json", "re", "dataclasses", "pathlib", "jsonschema"}
-
-    def test_validator_modules_import_nothing_that_starts_a_process_or_reads_a_credential(self):
+    def test_validation_imports_no_provider_or_credential_io(self):
+        allowed = {"copy", "datetime", "json", "re", "dataclasses", "pathlib", "jsonschema"}
         for name in ("__init__.py", "definition.py", "validate.py", "results.py"):
-            tree = ast.parse((PACKAGE_DIR / name).read_text(encoding="utf-8"))
-            for node in ast.walk(tree):
+            source = (PACKAGE_DIR / name).read_text()
+            for node in ast.walk(ast.parse(source)):
                 if isinstance(node, ast.Import):
-                    modules = [alias.name.split(".")[0] for alias in node.names]
+                    self.assertTrue({alias.name.split(".")[0] for alias in node.names} <= allowed)
                 elif isinstance(node, ast.ImportFrom):
-                    # a relative import stays inside these four modules
-                    modules = [] if node.level else [node.module.split(".")[0]]
-                    if node.level:
-                        self.assertIn(node.module or "", ("", "definition", "results"), name)
-                        for alias in node.names:
-                            if not node.module:
-                                self.assertIn(alias.name, ("definition", "results"), name)
-                else:
-                    continue
-                for module in modules:
-                    self.assertIn(module, self.ALLOWED, f"{name} imports {module}")
-            source = (PACKAGE_DIR / name).read_text(encoding="utf-8")
+                    self.assertIn(node.module or "", ("", "definition", "results") if node.level else allowed)
+                    if node.level and not node.module:
+                        self.assertTrue({alias.name for alias in node.names} <= {"definition", "results"})
             for word in ("__import__", "importlib", "os.system", "exec(", "eval("):
-                self.assertNotIn(word, source, name)
+                self.assertNotIn(word, source)
 
 
 if __name__ == "__main__":

@@ -7,7 +7,7 @@ import {type Connection} from '../../../browser-extension/src/install.js';
 import {createAccountHost} from '../../../credential-worker/src/extension-host.js';
 import {diagnosticStep,startDiagnosticLog} from '../diagnostics.js';
 import {parseAlaskaResponse,parseAlaskaReturns} from './alaska-response.js';
-import {validAlaskaSearchQuery,validAlaskaSearchResult,type AlaskaSearchQuery,type AlaskaSearchFailure} from './alaska-wire.js';
+import {validAlaskaSearchQuery,validAlaskaSearchResult,type AlaskaSearchQuery,type AlaskaSearchFailure} from '../../../browser-extension/src/alaska-search-protocol.js';
 import type {Reason} from '../provider-routes.js';
 import type {FlightSearch,SearchResult} from '../types.js';
 
