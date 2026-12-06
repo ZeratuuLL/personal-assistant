@@ -2,10 +2,14 @@
   "tool": "slack",
   "description": "Search and read Slack messages, channels, threads and canvases; send messages and replies; create and edit canvases; check the saved connection.",
   "selector": "operation",
+  "launcher": ["bin/slack"],
+  "payload": true,
+  "command": ["call", "$words", "--recover", "--arguments-file", "-"],
+  "max_invocation_seconds": 3300,
   "fields": {
     "keywords": {"type": "array", "description": "Search terms, each one word or one quoted phrase; all must match.", "minItems": 1, "maxItems": 20, "items": {"type": "string", "minLength": 1}},
     "filters": {"type": "string", "description": "Slack search modifiers such as from:<@U123> in:<#C456> after:2025-01-01.", "minLength": 1},
-    "question": {"type": "string", "description": "The request restated as a plain question, used to rank results."},
+    "question": {"type": "string", "description": "The request restated as a plain question, used to rank results.", "key": "natural_language_query"},
     "channel_types": {"type": "string", "description": "Comma-separated channel types to include: public_channel, private_channel, mpim, im.", "pattern": "^(public_channel|private_channel|mpim|im)(,(public_channel|private_channel|mpim|im))*$"},
     "content_types": {"type": "string", "description": "What to find: messages, files, or both separated by a comma.", "pattern": "^(messages|files)(,(messages|files))?$"},
     "sort": {"type": "string", "description": "Result order.", "enum": ["score", "timestamp"]},
@@ -22,7 +26,7 @@
     "title": {"type": "string", "description": "Title of the canvas.", "minLength": 1, "maxLength": 255},
     "content": {"type": "string", "description": "Canvas content, in canvas-flavored Markdown.", "minLength": 1},
     "edits": {
-      "type": "array", "description": "Edits applied together to one snapshot of the canvas.", "minItems": 1, "maxItems": 100,
+      "type": "array", "description": "Edits applied together to one snapshot of the canvas.", "minItems": 1, "maxItems": 100, "key": "sections",
       "items": {
         "type": "object",
         "properties": {
@@ -38,143 +42,74 @@
     "search": {
       "description": "Search messages and files in every channel the person can see.",
       "effect": "read",
-      "max_invocation_seconds": 3300,
+      "words": ["slack_search_public_and_private"],
       "fields": ["keywords", "filters", "question", "channel_types", "content_types", "sort", "limit", "cursor"],
-      "required": [],
-      "rules": [{"kind": "at_least_one_of", "fields": ["keywords", "filters"]}],
-      "command": {
-        "launcher": ["bin/slack"],
-        "args": ["call", "slack_search_public_and_private", "--recover", "--arguments-file", "-"],
-        "payload": {
-          "keywords": {"$field": "keywords"}, "filters": {"$field": "filters"},
-          "natural_language_query": {"$field": "question"}, "channel_types": {"$field": "channel_types"},
-          "content_types": {"$field": "content_types"}, "sort": {"$field": "sort"},
-          "limit": {"$field": "limit"}, "cursor": {"$field": "cursor"}
-        }
-      },
-      "examples": [
-        {"operation": "search", "keywords": ["budget", "\"Q3 plan\""], "filters": "in:<#C024BE7LR> after:2026-01-01", "question": "What was decided about the Q3 budget?"}
-      ]
+      "rules": [{"at_least_one_of": ["keywords", "filters"]}],
+      "examples": [{"operation": "search", "keywords": ["budget", "\"Q3 plan\""], "filters": "in:<#C024BE7LR> after:2026-01-01", "question": "What was decided about the Q3 budget?"}]
     },
     "find_channel": {
       "description": "Find a channel's ID by name or topic.",
       "effect": "read",
-      "max_invocation_seconds": 3300,
+      "words": ["slack_search_channels"],
       "fields": ["keywords", "question", "channel_types", "limit", "cursor"],
       "required": ["keywords"],
-      "rules": [],
-      "command": {
-        "launcher": ["bin/slack"],
-        "args": ["call", "slack_search_channels", "--recover", "--arguments-file", "-"],
-        "payload": {
-          "keywords": {"$field": "keywords"}, "natural_language_query": {"$field": "question"},
-          "channel_types": {"$field": "channel_types"}, "limit": {"$field": "limit"}, "cursor": {"$field": "cursor"}
-        }
-      },
       "examples": [{"operation": "find_channel", "keywords": ["design"], "channel_types": "public_channel,private_channel"}]
     },
     "read_channel": {
       "description": "Read a channel's messages, newest first.",
       "effect": "read",
-      "max_invocation_seconds": 3300,
+      "words": ["slack_read_channel"],
       "fields": ["channel_id", "oldest", "latest", "limit", "cursor"],
       "required": ["channel_id"],
-      "rules": [],
-      "command": {
-        "launcher": ["bin/slack"],
-        "args": ["call", "slack_read_channel", "--recover", "--arguments-file", "-"],
-        "payload": {
-          "channel_id": {"$field": "channel_id"}, "oldest": {"$field": "oldest"}, "latest": {"$field": "latest"},
-          "limit": {"$field": "limit"}, "cursor": {"$field": "cursor"}
-        }
-      },
       "examples": [{"operation": "read_channel", "channel_id": "C024BE7LR", "limit": 20}]
     },
     "read_thread": {
       "description": "Read a message and all its replies.",
       "effect": "read",
-      "max_invocation_seconds": 3300,
+      "words": ["slack_read_thread"],
       "fields": ["channel_id", "message_ts", "oldest", "latest", "limit", "cursor"],
       "required": ["channel_id", "message_ts"],
-      "rules": [],
-      "command": {
-        "launcher": ["bin/slack"],
-        "args": ["call", "slack_read_thread", "--recover", "--arguments-file", "-"],
-        "payload": {
-          "channel_id": {"$field": "channel_id"}, "message_ts": {"$field": "message_ts"},
-          "oldest": {"$field": "oldest"}, "latest": {"$field": "latest"},
-          "limit": {"$field": "limit"}, "cursor": {"$field": "cursor"}
-        }
-      },
       "examples": [{"operation": "read_thread", "channel_id": "C024BE7LR", "message_ts": "1767225600.123456"}]
     },
     "read_canvas": {
       "description": "Read a canvas's content and section IDs.",
       "effect": "read",
-      "max_invocation_seconds": 3300,
+      "words": ["slack_read_canvas"],
       "fields": ["canvas_id"],
       "required": ["canvas_id"],
-      "rules": [],
-      "command": {
-        "launcher": ["bin/slack"],
-        "args": ["call", "slack_read_canvas", "--recover", "--arguments-file", "-"],
-        "payload": {"canvas_id": {"$field": "canvas_id"}}
-      },
       "examples": [{"operation": "read_canvas", "canvas_id": "F0123456789"}]
     },
     "send_message": {
       "description": "Send a message to a channel or person, or reply in a thread.",
       "effect": "write",
-      "max_invocation_seconds": 3300,
+      "words": ["slack_send_message"],
       "fields": ["channel_id", "message", "thread_ts", "reply_broadcast"],
       "required": ["channel_id", "message"],
-      "rules": [{"kind": "requires", "field": "reply_broadcast", "fields": ["thread_ts"]}],
-      "command": {
-        "launcher": ["bin/slack"],
-        "args": ["call", "slack_send_message", "--recover", "--arguments-file", "-"],
-        "payload": {
-          "channel_id": {"$field": "channel_id"}, "message": {"$field": "message"},
-          "thread_ts": {"$field": "thread_ts"}, "reply_broadcast": {"$field": "reply_broadcast"}
-        }
-      },
+      "rules": [{"requires": ["reply_broadcast", "thread_ts"]}],
       "examples": [{"operation": "send_message", "channel_id": "C024BE7LR", "message": "Thanks, noted.", "thread_ts": "1767225600.123456"}]
     },
     "create_canvas": {
       "description": "Create a canvas with a title and content.",
       "effect": "write",
-      "max_invocation_seconds": 3300,
+      "words": ["slack_create_canvas"],
       "fields": ["title", "content"],
       "required": ["title", "content"],
-      "rules": [],
-      "command": {
-        "launcher": ["bin/slack"],
-        "args": ["call", "slack_create_canvas", "--recover", "--arguments-file", "-"],
-        "payload": {"title": {"$field": "title"}, "content": {"$field": "content"}}
-      },
       "examples": [{"operation": "create_canvas", "title": "Meeting notes", "content": "# Notes\n- First item"}]
     },
     "update_canvas": {
       "description": "Edit sections of an existing canvas; read it first for current section IDs.",
       "effect": "write",
-      "max_invocation_seconds": 3300,
+      "words": ["slack_update_canvas"],
       "fields": ["canvas_id", "edits"],
       "required": ["canvas_id", "edits"],
-      "rules": [],
-      "command": {
-        "launcher": ["bin/slack"],
-        "args": ["call", "slack_update_canvas", "--recover", "--arguments-file", "-"],
-        "payload": {"canvas_id": {"$field": "canvas_id"}, "sections": {"$field": "edits"}}
-      },
       "examples": [{"operation": "update_canvas", "canvas_id": "F0123456789", "edits": [{"edit_type": "append", "content": "Added line."}]}]
     },
     "connection_status": {
       "description": "Check whether the saved Slack connection works. Reports working, needs sign-in, or could not check with the reason. Never starts sign-in.",
       "effect": "read",
-      "max_invocation_seconds": 1300,
+      "command": ["tools", "--no-login"],
+      "payload": false,
       "fields": [],
-      "required": [],
-      "rules": [],
-      "command": {"launcher": ["bin/slack"], "args": ["tools", "--no-login"]},
       "examples": [{"operation": "connection_status"}]
     }
   },
@@ -187,7 +122,7 @@
     "SLACK_CANCELLED": {"line": "The Slack request was cancelled before it finished. Saved files were kept.", "uncertain": true},
     "SLACK_IDENTITY_MISMATCH": "This sign-in belongs to a different Slack user or workspace than the saved connection. Nothing was accessed and the saved connection was kept.",
     "SLACK_IDENTITY_UNCONFIRMED": "Slack could not confirm which user and workspace this sign-in belongs to. Nothing was accessed and the saved connection was kept.",
-    "SLACK_IDENTITY_INVALID": "The saved Slack identity record is malformed or belongs to another app. It was left unchanged.",
+    "SLACK_IDENTITY_INVALID": "The saved Slack identity record belongs to another app. It was left unchanged.",
     "SLACK_CREDENTIALS_MISMATCH": "The saved Slack credentials belong to another app. They were left unchanged.",
     "SLACK_NOT_CONFIGURED": "Slack is not set up on this device yet. Tell the user.",
     "SLACK_APP_SETTINGS_INVALID": "The Slack app settings are missing, invalid or conflict with the saved ones.",
