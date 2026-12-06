@@ -144,9 +144,9 @@ export class LocalHotelOperation {
     get reference(): OperationReference { return immutableAccountSnapshot({...this.referenceValue, deadline: this.deadline}); }
     /** The working end: the requested end plus the time spent in the human step (the working clock
      * stands still while the person signs in), never past the connector's own end. */
-    get deadline(): number { return Math.min(this.requestedDeadline + this.humanMs, this.referenceValue?.deadline ?? Infinity); }
+    get deadline(): number { return Math.min(this.humanStarted === undefined ? this.requestedDeadline + this.humanSpent : Infinity, this.referenceValue?.deadline ?? Infinity); }
     /** Time spent in this operation's human sign-in step so far; it is outside the working time. */
-    get humanMs(): number { return this.humanSpent + (this.humanStarted === undefined ? 0 : Date.now() - this.humanStarted); }
+    get humanMs(): number { return this.humanSpent; }
     get snapshot(): LocalStateSnapshot { return immutableAccountSnapshot(this.current); }
     get purpose(): LocalOperationOptions['purpose'] { return this.options.purpose; }
     /** The attempt ID this operation reserved before its one credential dispatch. */
@@ -215,35 +215,21 @@ export class LocalHotelOperation {
         const started = Date.now();
         this.humanEnd ??= started + humanLoginWindowMs;
         const end = this.humanEnd;
-        if (end <= started) throw this.humanTimedOut();
-        this.issued++;
-        this.humanStarted = started;
-        let timer: ReturnType<typeof setTimeout> | undefined, abort: () => void = () => {};
-        let result: Results<'human.wait'>;
         try {
-            result = await marked(Promise.race([
-                this.client.call({owner: this.referenceValue.owner, deadline: Math.min(end, this.referenceValue.deadline)}, 'human.wait', {tab, purpose: 'sign-in', durationMs: end - started}, {timeoutMs: end - started}),
-                new Promise<never>((_resolve, reject) => {
-                    timer = setTimeout(() => reject(new ConnectorError('timeout')), Math.max(0, end - Date.now()));
-                    abort = () => {this.terminal = true; this.stoppedBy ??= 'cancelled'; reject(new ConnectorError(this.stoppedBy));};
-                    this.signal.addEventListener('abort', abort, {once: true});
-                    if (this.signal.aborted) abort();
-                })]), {at: 'call', method: 'human.wait'});
+            if (end <= started) throw new ConnectorError('timeout');
+            this.issued++;
+            this.humanStarted = started; // from here the working end does not bound the wait
+            const result = await this.remote('human.wait', () => this.client.call({owner: this.referenceValue.owner, deadline: end}, 'human.wait', {tab, purpose: 'sign-in', durationMs: end - started}, {timeoutMs: end - started}), end);
+            if (result.ended !== 'completed') throw new ConnectorError('cancelled');
         } catch (error) {
-            // The window is this call's only time limit, here and in the connector.
-            if (error instanceof ConnectorError && error.code === 'timeout') throw this.humanTimedOut();
-            throw error;
+            // The window is this call's only time limit, here and in the connector: nothing further runs.
+            if (!(error instanceof ConnectorError && error.code === 'timeout')) throw error;
+            this.terminal = true; this.stoppedBy ??= 'timeout';
+            this.controller.abort();
+            throw new HotelError('LOGIN_TIMEOUT');
         } finally {
-            clearTimeout(timer); this.signal.removeEventListener('abort', abort);
             this.humanSpent += Date.now() - started; this.humanStarted = undefined;
         }
-        if (result.ended !== 'completed') throw new ConnectorError('cancelled');
-    }
-    /** The human window ended without a sign-in: nothing further runs in this operation. */
-    private humanTimedOut(): HotelError {
-        this.terminal = true; this.stoppedBy ??= 'timeout';
-        this.controller.abort();
-        return new HotelError('LOGIN_TIMEOUT');
     }
     async retain(tab: Params<'tab.retain'>['tab']): Promise<RetainedReference> {
         const {resource} = await this.call('tab.retain', {tab, purpose: 'ihg-anchor'});
