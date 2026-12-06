@@ -70,7 +70,7 @@ A single credential manager across all integrations is a design principle, not
 universally implemented current behavior. Browser sessions use protected device
 storage; Keychain is the current macOS choice for saved passwords and supported
 API/OAuth credentials. Follow the existing enrollment owners:
-[airlines](../../skills/flight-search/references/keychain.md),
+[airlines](../flight-accounts.md),
 [Google](../google-workspace.md), [Notion](../notion.md), and
-[Slack](../../skills/slack/references/setup.md). Provider-specific fallback
+[Slack](../slack.md). Provider-specific fallback
 availability is documented in those guides.

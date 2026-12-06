@@ -1,8 +1,8 @@
 # Connecting Slack
 
-Use [`run_cli`](../../../packages/run_cli/README.md#assistant-use) for the Slack
-commands below. Maintainer checks and deliberate legacy bridge registration
-use the native development tools.
+Audience: operators setting up or maintaining the saved Slack connection.
+Personal-assistant tasks use the registered [domain tools](../packages/domain_api/README.md);
+the commands below are for operator setup and maintenance.
 
 The shared CLI uses Slack's official hosted MCP server. Its endpoint and scopes
 are declared in `packages/slack/dependency.json`; Python dependencies are locked
@@ -10,12 +10,12 @@ in `uv.lock`. All harnesses and checkouts use the same device-local connection.
 
 ## Setup
 
-1. Run `bin/run_cli ./bin/slack ensure`. If app settings are missing, help the user select
+1. Run `./bin/slack ensure`. If app settings are missing, help the user select
    an existing approved Slack app or create an internal app at
    https://api.slack.com/apps using **Create New App → From a manifest**.
-   Generate its manifest with `bin/run_cli ./bin/slack manifest`.
+   Generate its manifest with `./bin/slack manifest`.
 2. Find **Client ID** under the app's **Basic Information**, then run
-   `bin/run_cli ./bin/slack configure --client-id CLIENT_ID`. A client secret is not needed
+   `./bin/slack configure --client-id CLIENT_ID`. A client secret is not needed
    for this PKCE flow. The user's app identity stays in private device storage.
    For an existing app, open **App Manifest**, set `settings.is_mcp_enabled` to
    `true`, and save while preserving other settings. Successful OAuth alone does
@@ -24,7 +24,7 @@ in `uv.lock`. All harnesses and checkouts use the same device-local connection.
    by configure. The default is `http://127.0.0.1:3119/callback/slack`.
    For an existing registered callback, pass `--redirect-uri URL` to configure.
    The callback remains fixed across login attempts and harnesses.
-4. Run `bin/run_cli ./bin/slack ensure`. Have the user follow the printed sign-in link and
+4. Run `./bin/slack ensure`. Have the user follow the printed sign-in link and
    choose the intended workspace. Do not open the callback URL directly. A
    redirect mismatch means the app's saved URL must match exactly, including
    port and path. Obtain workspace admin approval when Slack requires it.
@@ -37,6 +37,16 @@ unlisted distributed app is not eligible. A different user connects their own
 eligible app and workspace. Setup cannot automate provider consent or approval.
 
 ## Saved connection
+
+The owner-only `identity.json` beside `tokens.json` binds the saved Slack user
+and workspace. An established binding is verified before task content is read
+or written, including after refresh. Recovery stages replacement tokens and
+checks that identity before promotion. A mismatch does not authorize switching
+accounts. The identity file is written once and is not imported or archived by
+legacy-token migration. A migration pause also blocks recovery consent.
+
+Ordinary task calls own eligible recovery. For an operator's no-login live check,
+use `./bin/slack tools --no-login`; local `status` alone does not verify access.
 
 On macOS the default directory is
 `~/Library/Application Support/Personal Assistant/slack/`. Its `config.json`
@@ -56,7 +66,7 @@ checkout's code does not understand the new storage path. Conflicting saved
 connections stop explicitly, including different tokens for the same app. Do not
 copy whichever token looks newest or trigger new consent to bypass the conflict.
 For an unrelated old clone, run
-`bin/run_cli ./bin/device-state migrate-slack --from /absolute/old/checkout`.
+`./bin/device-state migrate-slack --from /absolute/old/checkout`.
 
 `status` reports local setup without network calls or token output. `ensure`
 verifies access and starts consent only when necessary. `login` explicitly requests
@@ -65,19 +75,20 @@ can still require consent. A shared device lock prevents concurrent token refres
 retry a busy connection after the other operation finishes.
 
 Human consent has a 10-minute window from the first prompt. For `LOGIN_TIMEOUT`,
-follow the [Slack skill](../SKILL.md#connection-and-tools); do not start another
+follow the [Slack skill](../skills/slack/SKILL.md#connection-and-tools); do not start another
 attempt automatically.
 
-## Calling from any harness
+## Operator calls and legacy bridge
 
-The shared skill uses `run_cli`. Pass the discovered tool's JSON arguments on
-standard input; replace `TOOL` and the example fields with the current schema:
+The canonical skill uses the registered task tools. For deliberate maintenance,
+the direct CLI can inspect provider schemas and accept JSON on standard input;
+replace `TOOL` and the example fields with the current provider schema:
 
 ```text
-bin/run_cli ./bin/slack status
-bin/run_cli ./bin/slack ensure
-bin/run_cli ./bin/slack tools
-bin/run_cli ./bin/slack call TOOL --arguments-file -
+./bin/slack status
+./bin/slack ensure
+./bin/slack tools
+./bin/slack call TOOL --arguments-file -
 ```
 
 ```json
@@ -89,14 +100,14 @@ For deliberate compatibility setup in an MCP-capable harness, configure a
 absolute path to this checkout's `bin/slack` and whose arguments are `["serve"]`.
 The launcher resolves its own repository, so its working directory is irrelevant.
 The adapter contains no app ID or token and does not perform OAuth itself. Run
-`ensure` through `run_cli` before starting the bridge when consent is needed.
+`ensure` before starting the legacy bridge when consent is needed.
 Do not configure the hosted Slack URL directly in an agent.
 
 The old `bin/slack-setup` name forwards to `bin/slack`; agent-specific flags have
 been removed. Existing native agent registrations are not consumed or overwritten
 by this tool. Remove an obsolete registration separately after checking its identity.
 
-Update app user scopes from `bin/run_cli ./bin/slack manifest` and run `login` when expanding
+Update app user scopes from `./bin/slack manifest` and run `login` when expanding
 permissions. Writes require an actual user-requested operation. On a timeout,
 check the destination before retrying; the client does not replay content operations.
 

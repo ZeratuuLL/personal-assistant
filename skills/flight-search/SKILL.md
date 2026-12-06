@@ -82,7 +82,7 @@ remain unauthenticated probes. Actual account operations use `auth check`
 signed-worker updates must match. Chrome Reload activates changed extension code.
 Account acceptance is source-specific as listed above. A connection error is not
 sign-out.
-The older [United selected-tab connection](references/united-browser.md) remains
+The older [United selected-tab connection](../../docs/united-selected-tab.md) remains
 an experimental path; do not use it as the reusable background extension.
 
 Delta and United searches are experimental; use the installed source registry
@@ -193,7 +193,7 @@ or changing the binding. A check that finds a sign-in entry instead of a verifie
 session returns ACCOUNT_VERIFICATION_REQUIRED. One auth login request handles the saved-credential attempt and fresh
 check internally; it does not assert that the earlier session was signed out.
 Other unknown account responses remain terminal, not a password retry trigger.
-Never claim password submission from a session-reuse result. Read [Keychain setup and recovery](references/keychain.md)
+Never claim password submission from a session-reuse result. Read [Keychain setup and recovery](../../docs/flight-accounts.md)
 when setup is needed. Respect the user's choice
 of Remember me; its effect on United's session persistence is not yet verified.
 Do not change it or claim it fixes persistence without a controlled comparison.

@@ -1,12 +1,14 @@
 # United selected-tab connection (development)
 
+Audience: developers maintaining the experimental selected-tab compatibility path.
+This is not a personal-assistant task interface.
+
 Use this when investigating United in the user's regular Chrome browser. It is a
 direct United connection, not a Google Flights source. The current prototype
 supports page inspection and opening United's login/search UI; flight extraction
 is still under development.
 
-These development commands are outside the assistant `run_cli` catalog. Run
-them with the host's native coding tools from the worktree root:
+Run these operator commands with native development tools from the worktree root:
 
 ```bash
 npm run flight -- browser start --source united --profile NAME
@@ -17,7 +19,7 @@ npm run flight -- browser open --source united --profile NAME
 ```
 
 Keep the start process alive and retain its session ID. It generates an unpacked
-extension under the selected profile's ignored .bridge/extension directory.
+extension under the selected profile's private .bridge/extension directory.
 The user loads this folder once at chrome://extensions (Developer mode, Load
 unpacked), then clicks Personal Assistant — United on the United tab they want
 to connect. The badge changes to ON. The user chooses the account in that tab;

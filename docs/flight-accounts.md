@@ -1,7 +1,8 @@
 # Keychain setup and recovery
 
-Use [`run_cli`](../../../packages/run_cli/README.md#assistant-use) for the command
-inputs here, retaining the returned job while the human completes a secure step.
+Audience: operators enrolling credentials or maintaining airline account access.
+The commands here use native development tools. Personal-assistant tasks use the
+registered domain tools and expose no enrollment or login operation.
 
 Each source/profile pair has an independent credential entry under the shared
 service `personal-assistant.credential`; its account is `SOURCE/PROFILE`. The
@@ -11,18 +12,18 @@ Another source or alias never implicitly uses those credentials.
 The native Keychain Accessor enrolls `alaska`, `delta`, `united`, `marriott`, `hilton` and
 `ihg`. Storage does not prove that a password works or that an accessor exists.
 The flight CLI accepts the airline sources; hotel enrollment uses the installed
-accessor's [package instructions](../../../packages/credential-accessor/README.md).
+accessor's [package instructions](../packages/credential-accessor/README.md).
 
-The agent handles device setup with `bin/run_cli npm run setup:credentials`. It preserves the
+Device setup uses `npm run setup:credentials`. It preserves the
 installed native accessor identity during routine worker updates. Users complete
 only native secure enrollment or genuine macOS/provider verification, never
 terminal commands or passwords in chat. For airline enrollment:
 
 ```text
-bin/run_cli npm run flight -- auth enroll --source SOURCE --profile NAME
+npm run flight -- auth enroll --source SOURCE --profile NAME
 ```
 
-Keep the job ID and follow its status until completion. Enrolling updates only that source/profile
+Keep the command active until completion. Enrolling updates only that source/profile
 entry and does not log into the website. Reuse already enrolled credentials.
 For all three airlines, `auth setup` combines enrollment if missing with account
 verification. Ordinary search does not open credential enrollment.
@@ -31,7 +32,7 @@ When status reports a legacy record or access needs migration, use the normal
 maintenance command for the affected source/profile:
 
 ```text
-bin/run_cli npm run flight -- auth migrate --source SOURCE --profile NAME
+npm run flight -- auth migrate --source SOURCE --profile NAME
 ```
 
 The accessor permits one normal macOS authorization dialog when necessary, then
@@ -39,7 +40,7 @@ verifies access in a separate noninteractive process. If the OS offers Always Al
 can select it for future background access. A one-time approval may fail the
 second check; relay that failure rather than claiming setup is complete or
 re-enrolling. A successful command verifies credential access, not provider login.
-Keep the job ID and follow its status until it exits. No credential value is printed.
+Keep the command active until it exits. No credential value is printed.
 
 A normal login request verifies a reusable session, then attempts saved credentials
 once if recovery is needed, followed by a separate account check. All three
@@ -54,9 +55,9 @@ Only the verified provider identity can establish or match the selected alias.
 Recognized airline verification, login errors and stalled login forms may
 show the same owned page for human completion, then verify the account and resume.
 Closing the tab cancels; the human step allows 10 minutes from its first prompt.
-For `LOGIN_TIMEOUT`, follow the [flight skill](../SKILL.md#profiles-and-session-checks).
+For `LOGIN_TIMEOUT`, follow the [flight skill](../skills/flight-search/SKILL.md#profiles-and-session-checks).
 Relay the actual readiness
-message and follow the existing job. Do not start another login or ask for a code
+message while the existing command remains active. Do not start another login or ask for a code
 in chat. Before-password fallback requires a previously verified account binding.
 `auth login --source SOURCE --profile NAME --interactive` uses manual login;
 Delta and United require a Chrome account binding. Alaska accepts its Chrome
@@ -78,4 +79,4 @@ Chrome binding. A missing binding needs secure initial setup.
 
 Successful credential access and verified sign-in do not establish successful
 flight retrieval. Follow each source's current scope and limitations in
-[SKILL.md](../SKILL.md). Multi-account switching remains unverified live.
+[SKILL.md](../skills/flight-search/SKILL.md). Multi-account switching remains unverified live.
