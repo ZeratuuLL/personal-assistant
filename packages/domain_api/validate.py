@@ -1,27 +1,9 @@
-"""Validation: decide, from the definitions alone, whether a request may run.
+"""Reject unsupported requests and field/rule faults before provider or credential I/O.
 
-Audience: the dispatcher and the tests of the rejection rules.
-
-``validate(tool, arguments)`` compares a request with the tool definitions and nothing
-else. It starts no process, uses no network and reads no credential or device state, so a
-rejection proves that no part of the request ran.
-
-Order of decisions:
-
-1. Unsupported operation: the tool is not registered, the arguments are not an object, or
-   the selector field is missing or names no operation of that tool. This comes before
-   every field fault.
-2. Invalid parameter, naming one field, in this order: a field the operation does not
-   accept; a missing required field; a value of the wrong type or outside the field's
-   declared constraints; a broken composition rule. A nested fault is named by its dotted
-   path through declared object properties (``origin.address``). Values are never echoed,
-   and neither are the caller-chosen keys of an open map; an unknown field is named only
-   when its name is an ordinary identifier.
-3. Otherwise a ``Request``: the tool, the operation, its effect class and the arguments
-   with declared defaults applied.
-
-An open map (``open_keys``) is checked only for structure here. Checking its keys against
-the selected resource belongs to the owning tool, after this step and before any mutation.
+Validation returns a Request with defaults, or a rejection naming one safe field path.
+Unknown operation precedes unknown/missing fields, value faults, then composition rules.
+Caller values and open-map keys are never echoed. Resource-specific map keys are checked
+later by the owning utility, before mutation.
 """
 import re
 from dataclasses import dataclass
@@ -156,10 +138,10 @@ def _rule_fault(rule: dict, supplied: dict, complete: dict, definition: Definiti
         if rule["field"] not in supplied:
             return None
         return next((name for name in rule["fields"] if name not in supplied), None)
-    if kind == "required_if":
-        return rule["field"] if rule["field"] not in supplied and holds(rule["when"], complete) else None
-    if kind == "forbidden_if":
-        return rule["field"] if rule["field"] in supplied and holds(rule["when"], complete) else None
+    if kind in ("required_if", "forbidden_if"):
+        present = rule["field"] in supplied
+        wrong_presence = present if kind == "forbidden_if" else not present
+        return rule["field"] if wrong_presence and holds(rule["when"], complete) else None
     if kind == "allowed_values":
         value = lookup(complete, rule["field"])
         if value is ABSENT or not holds(rule["when"], complete):

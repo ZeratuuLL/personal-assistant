@@ -2,8 +2,11 @@
   "tool": "sample",
   "description": "A made-up lodging and notes tool that exercises every part of the definition format.",
   "selector": "operation",
+  "launcher": ["npm", "run", "sample", "--"],
+  "command": ["$words", "$fields", "--json"],
+  "max_invocation_seconds": 1500,
   "fields": {
-    "query": {"type": "string", "description": "Free-text area to search.", "minLength": 1},
+    "query": {"type": "string", "description": "Free-text area to search.", "minLength": 1, "option": "--destination"},
     "place_id": {"type": "string", "description": "Identifier of a place a search returned.", "pattern": "^[A-Za-z0-9_-]+$"},
     "accounts": {
       "type": "array", "description": "One to three saved accounts, one per source.",
@@ -15,21 +18,39 @@
           "profile": {"type": "string", "minLength": 1}
         },
         "required": ["source", "profile"]
-      }
+      },
+      "part": {"each": "accounts", "args": [
+        {"option": "--source", "field": "source"}, {"option": "--profile", "field": "profile"}
+      ]}
     },
     "check_in": {"type": "string", "description": "First night, as a calendar date.", "format": "date"},
     "check_out": {"type": "string", "description": "Day of departure, as a calendar date.", "format": "date"},
     "adults": {"type": "integer", "description": "Number of adults.", "minimum": 1, "maximum": 8, "default": 2},
-    "units": {"type": "string", "description": "Units for distances.", "enum": ["metric", "imperial"], "default": "metric"},
-    "payment": {"type": "string", "description": "What prices are shown in.", "enum": ["cash", "points"], "default": "cash"},
-    "modes": {"type": "array", "description": "Ways to travel there.", "uniqueItems": true,
-              "items": {"type": "string", "enum": ["drive", "transit"]}},
-    "rail_only": {"type": "boolean", "description": "Keep only rail when travelling by transit."},
-    "fresh": {"type": "boolean", "description": "Fetch again instead of using the saved copy.", "default": false},
+    "units": {
+      "type": "string", "description": "Units for distances.", "enum": ["metric", "imperial"], "default": "metric",
+      "part": {"option": "--units", "field": "units", "map": {"imperial": "mi", "metric": "km"}}
+    },
+    "payment": {
+      "type": "string", "description": "What prices are shown in.", "enum": ["cash", "points"], "default": "cash",
+      "part": {"option": "--pay", "field": "payment", "when": {"field": "payment", "equals": "points"}}
+    },
+    "modes": {
+      "type": "array", "description": "Ways to travel there.", "uniqueItems": true,
+      "items": {"type": "string", "enum": ["drive", "transit"]},
+      "part": {"option": "--mode", "field": "modes", "join": ","}
+    },
+    "rail_only": {
+      "type": "boolean", "description": "Keep only rail when travelling by transit.",
+      "part": {"flag": "--rail-only", "field": "rail_only"}
+    },
+    "fresh": {
+      "type": "boolean", "description": "Fetch again instead of using the saved copy.", "default": false,
+      "part": {"flag": "--cached", "field": "fresh", "equals": false}
+    },
     "origin": {
       "type": "object", "description": "Where the trip starts: an address.",
       "properties": {"address": {"type": "string", "minLength": 1}, "label": {"type": "string"}},
-      "required": ["address"]
+      "required": ["address"], "part": {"option": "--from", "field": "origin.address"}
     },
     "note_id": {"type": "string", "description": "Identifier of a note.", "minLength": 1},
     "title": {"type": "string", "description": "Title of the note.", "minLength": 1, "maxLength": 200},
@@ -37,95 +58,59 @@
     "ends_at": {"type": "string", "description": "When the noted event ends.", "format": "date-time"},
     "properties": {
       "type": "object", "description": "Values for the note's own columns, by column name.",
-      "open_keys": true, "maxProperties": 20,
-      "values": {"type": "string"}
+      "open_keys": true, "maxProperties": 20, "values": {"type": "string"}
     }
   },
   "operations": {
     "search": {
-      "description": "Find places to stay for a stay.",
-      "max_invocation_seconds": 1500,
-      "effect": "read",
-      "fields": ["query", "place_id", "accounts", "check_in", "check_out", "adults", "units", "payment", "modes", "rail_only", "fresh", "origin"],
+      "description": "Find places to stay for a stay.", "effect": "read",
+      "fields": ["accounts", "query", "place_id", "check_in", "check_out", "adults", "units", "payment",
+                 "modes", "rail_only", "origin", "fresh"],
       "required": ["accounts", "check_in", "check_out"],
       "rules": [
-        {"kind": "exactly_one_of", "fields": ["query", "place_id"]},
-        {"kind": "before", "first": "check_in", "second": "check_out"},
-        {"kind": "unique_by", "field": "accounts", "key": "source"},
-        {"kind": "requires", "field": "rail_only", "fields": ["modes"]},
-        {"kind": "forbidden_if", "field": "rail_only", "when": {"not": {"field": "modes", "contains": "transit"}}},
-        {"kind": "required_if", "field": "origin", "when": {"field": "modes", "present": true}},
-        {"kind": "allowed_values", "field": "adults", "values": [1, 2], "when": {"field": "payment", "equals": "points"}}
+        {"exactly_one_of": ["query", "place_id"]},
+        {"before": ["check_in", "check_out"]},
+        {"unique_by": ["accounts", "source"]},
+        {"requires": ["rail_only", "modes"]},
+        {"forbidden_if": "rail_only", "when": {"not": {"field": "modes", "contains": "transit"}}},
+        {"required_if": "origin", "when": {"field": "modes", "present": true}},
+        {"allowed_values": "adults", "values": [1, 2], "when": {"field": "payment", "equals": "points"}}
       ],
-      "command": {
-        "launcher": ["npm", "run", "sample", "--"],
-        "args": [
-          "search",
-          {"each": "accounts", "args": [{"option": "--source", "field": "source"}, {"option": "--profile", "field": "profile"}]},
-          {"option": "--destination", "field": "query"},
-          {"option": "--place-id", "field": "place_id"},
-          {"option": "--check-in", "field": "check_in"},
-          {"option": "--check-out", "field": "check_out"},
-          {"option": "--adults", "field": "adults"},
-          {"option": "--units", "field": "units", "map": {"imperial": "mi", "metric": "km"}},
-          {"option": "--pay", "field": "payment", "when": {"field": "payment", "equals": "points"}},
-          {"option": "--mode", "field": "modes", "join": ","},
-          {"flag": "--rail-only", "field": "rail_only"},
-          {"option": "--from", "field": "origin.address"},
-          {"flag": "--cached", "field": "fresh", "equals": false},
-          {"flag": "--json"}
-        ]
-      },
       "examples": [
         {"operation": "search", "query": "Downtown Miami", "accounts": [{"source": "alpha", "profile": "home"}],
          "check_in": "2027-03-10", "check_out": "2027-03-13"}
       ]
     },
     "points": {
-      "description": "Read the points balance of saved accounts.",
-      "max_invocation_seconds": 900,
-      "effect": "read",
-      "fields": ["accounts"],
-      "required": ["accounts"],
-      "rules": [{"kind": "unique_by", "field": "accounts", "key": "source"}],
-      "command": {
-        "launcher": ["npm", "run", "sample", "--"],
-        "args": ["points", {"each": "accounts", "args": [{"option": "--source", "field": "source"}, {"option": "--profile", "field": "profile"}]}]
-      },
+      "description": "Read the points balance of saved accounts.", "effect": "read",
+      "fields": ["accounts"], "required": ["accounts"],
+      "rules": [{"unique_by": ["accounts", "source"]}],
+      "command": ["$words", "$fields"],
       "examples": [{"operation": "points", "accounts": [{"source": "beta", "profile": "work"}]}]
     },
     "create_note": {
-      "description": "Create a note with a title and optional column values.",
-      "max_invocation_seconds": 120,
-      "effect": "write",
-      "fields": ["title", "starts_at", "ends_at", "properties"],
-      "required": ["title"],
+      "description": "Create a note with a title and optional column values.", "effect": "write",
+      "fields": ["title", "starts_at", "ends_at", "properties", "note_id"], "required": ["title"],
       "rules": [
-        {"kind": "requires", "field": "ends_at", "fields": ["starts_at"]},
-        {"kind": "before", "first": "starts_at", "second": "ends_at", "allow_equal": true}
+        {"requires": ["ends_at", "starts_at"]},
+        {"before": ["starts_at", "ends_at"], "allow_equal": true},
+        {"conflicts": ["title", "note_id"]}
       ],
-      "command": {
-        "launcher": ["bin/sample-notes"],
-        "args": ["call", "create-note", "--arguments-file", "-"],
-        "payload": {
-          "pages": [{"title": {"$field": "title"}, "properties": {"$field": "properties"}}],
-          "when": {"start": {"$field": "starts_at"}, "end": {"$field": "ends_at"}}
-        }
+      "words": ["create-note"], "command": ["call", "$words", "--arguments-file", "-"],
+      "payload": {
+        "pages": [{"title": {"$field": "title"}, "properties": {"$field": "properties"}}],
+        "when": {"start": {"$field": "starts_at"}, "end": {"$field": "ends_at"}},
+        "note_id": {"$field": "note_id"}
       },
       "examples": [{"operation": "create_note", "title": "Packing list", "properties": {"Status": "Draft"}}]
     },
     "update_note": {
-      "description": "Change a note's title or column values.",
-      "max_invocation_seconds": 120,
-      "effect": "write",
-      "fields": ["note_id", "title", "properties"],
-      "required": ["note_id"],
-      "rules": [{"kind": "at_least_one_of", "fields": ["title", "properties"]}],
-      "command": {
-        "launcher": ["bin/sample-notes"],
-        "args": ["call", "update-note", {"field": "note_id"}, "--arguments-file", "-"],
-        "payload": {"title": {"$field": "title"}, "properties": {"$field": "properties"}}
-      }
+      "description": "Change a note's title or column values.", "effect": "write",
+      "fields": ["note_id", "title", "properties"], "required": ["note_id"],
+      "rules": [{"at_least_one_of": ["title", "properties"]}],
+      "words": ["update-note"], "command": ["call", "$words", {"field": "note_id"}, "--arguments-file", "-"],
+      "payload": {"title": {"$field": "title"}, "properties": {"$field": "properties"}},
+      "examples": [{"operation": "update_note", "note_id": "n1", "title": "New"}]
     }
   },
   "errors": {
