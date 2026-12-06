@@ -112,6 +112,14 @@ class GoogleDefinitionTests(unittest.TestCase):
         for loaded in self.definitions.values():
             self.assertEqual(loaded.errors["LOGIN_TIMEOUT"], TIMEOUT_SENTENCE)
 
+    def test_codes_that_can_follow_a_sent_write_are_uncertain(self):
+        # The utility turns a lost connection, an expired budget or an unreadable answer
+        # after a write was sent into WRITE_OUTCOME_UNKNOWN (transport.py _SdkHttp.request,
+        # _execute). PROVIDER_ERROR is the one other code a sent write can end with (an
+        # unexpected redirect or an unmapped HTTP status), and it is not reconciled.
+        self.assertEqual(self.definitions["calendar"].uncertain_errors, {"WRITE_OUTCOME_UNKNOWN", "PROVIDER_ERROR"})
+        self.assertEqual(self.definitions["gmail"].uncertain_errors, frozenset())
+
     def test_readiness_marker_is_the_consent_prompt(self):
         oauth = (GOOGLE / "oauth.py").read_text()
         for loaded in self.definitions.values():
