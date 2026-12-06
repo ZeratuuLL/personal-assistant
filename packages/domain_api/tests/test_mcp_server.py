@@ -7,11 +7,13 @@ import json
 import os
 import socket
 import threading
+import time
+from unittest.mock import patch
 
 import anyio
 from mcp.shared.memory import create_connected_server_and_client_session
 
-from packages.domain_api import definition, generate, results, trace
+from packages.domain_api import definition, execute, generate, results, trace
 from packages.domain_api.dispatch import dispatch
 from packages.domain_api.mcp_server import Sink, ToolServer
 from packages.domain_api.tests.test_dispatch import PROBE, READY_MESSAGE, DispatchCase
@@ -130,5 +132,28 @@ class ToolServerTest(ServerCase):
         filed = trace.lookup(call_id)["trace"]
         self.assertEqual((filed["outcome"], filed["returned"]), ("cancelled", {"error": "cancelled", "uncertain": True}))
         self.assertEqual(len(self.launches()), 1)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(self.launches()[0]["pid"], 0)
+
+    def test_a_stopping_server_stays_until_a_command_that_ignores_the_interrupt_is_terminated(self):
+        probe = json.loads(json.dumps(PROBE))
+        probe["operations"]["stubborn"] = {"description": "Wait.", "effect": "read", "fields": ["seconds"],
+                                           "command": ["slow", "--ignore-interrupt", "$fields"]}
+        (self.scratch / "definitions" / "probe.json").write_text(json.dumps(probe), encoding="utf-8")
+        tools = ToolServer(definitions=definition.load_all(self.scratch / "definitions"), root=self.root,
+                           sink=self.tools._sink)
+
+        async def work(session):
+            async with anyio.create_task_group() as group:
+                group.start_soon(session.call_tool, "probe", {"operation": "stubborn", "seconds": 30})
+                await self.until_ready()
+                started = time.monotonic()
+                await anyio.to_thread.run_sync(tools.cancel_all, 10)  # what the server does when it is stopped
+                group.cancel_scope.cancel()
+            return time.monotonic() - started
+        # The interrupt is ignored, so only the later terminate step ends the command: the server must still be there.
+        with patch.dict(execute.start.__kwdefaults__, {"terminate_after": 0.5, "kill_after": 5}):
+            took = self.with_client(work, tools)
+        self.assertTrue(0.4 <= took < 5, took)
         with self.assertRaises(ProcessLookupError):
             os.kill(self.launches()[0]["pid"], 0)

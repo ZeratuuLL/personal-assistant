@@ -8,9 +8,12 @@ runtime, tool or provider runs. Run from the repository root:
 import json
 import socket
 import time
+import types
 import unittest
 
 from kit import Server, Workspace, pid_alive, wait_until
+
+from packages.agent import runner
 
 READY = "Sign in in the Chrome window that just opened."
 READY_STEP = "event:readiness:" + READY.replace(" ", "_")
@@ -80,6 +83,22 @@ class EventTests(unittest.TestCase):
         time.sleep(0.5)
         self.assertEqual(len(self.ws.invocations()), 1, "nothing was sent again")
         self.assertEqual(self.ws.records(self.conversation)[-1], end)
+
+
+class SinkTests(unittest.TestCase):
+    def test_a_drain_waits_for_an_accepted_connection_whose_reader_has_not_run_yet(self):
+        sink, seen = runner.EventSink(), []
+        token = sink.open(types.SimpleNamespace(tool_event=seen.append))
+        read = sink._read
+        sink._read = lambda connection: (time.sleep(0.6), read(connection))  # the reader is late
+        host, port = sink.address.split(":")
+        with socket.create_connection((host, int(port))) as writer:  # a start and a result, written and closed
+            writer.sendall(('{"sink": 1, "token": "%s"}\n{"kind": "progress"}\n{"kind": "result"}\n' % token).encode())
+        wait_until(lambda: sink._open, "the connection to be accepted")
+        started = time.monotonic()
+        sink.drain(token, lambda: False)
+        self.assertEqual([event["kind"] for event in seen], ["progress", "result"])
+        self.assertTrue(0.3 <= time.monotonic() - started < 5, "it waited for the reader, within the bound")
 
 
 if __name__ == "__main__":

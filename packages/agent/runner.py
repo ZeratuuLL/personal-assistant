@@ -117,7 +117,8 @@ class EventSink:
         self._server = socket.create_server(("127.0.0.1", 0))
         self.address = f"127.0.0.1:{self._server.getsockname()[1]}"
         self._turns: dict[str, _Turn] = {}
-        self._open: dict[str, int] = {}             # token -> its connections not yet read to their end
+        # Every accepted connection not yet read to its end -> its token, or None until its first line is read.
+        self._open: dict[socket.socket, str | None] = {}
         self._changed = threading.Condition()
         threading.Thread(target=self._accept, daemon=True).start()
 
@@ -127,9 +128,14 @@ class EventSink:
         return token
 
     def drain(self, token: str, stopped) -> None:
-        """Wait until the turn's connections are read to their end, it is stopped, or time runs out."""
+        """Wait until the turn's connections are read to their end, it is stopped, or time runs out.
+
+        A connection that was accepted but has not yet said which turn it belongs to counts too:
+        it may be this turn's, with events its reader has not reached.
+        """
         with self._changed:
-            self._changed.wait_for(lambda: not self._open.get(token) or stopped(), DRAIN_SECONDS)
+            self._changed.wait_for(lambda: stopped() or not any(owner in (None, token) for owner in self._open.values()),
+                                   DRAIN_SECONDS)
         self._turns.pop(token, None)
 
     def wake(self) -> None:
@@ -139,23 +145,25 @@ class EventSink:
     def _accept(self) -> None:
         while True:
             connection, _ = self._server.accept()
+            with self._changed:  # counted here, before its reader runs
+                self._open[connection] = None
             threading.Thread(target=self._read, args=(connection,), daemon=True).start()
 
     def _read(self, connection: socket.socket) -> None:
-        with connection, connection.makefile("r", encoding="utf-8") as reader:
-            token = json.loads(reader.readline() or "{}").get("token")
-            turn = self._turns.get(token)
-            if turn is None:
-                return
-            with self._changed:
-                self._open[token] = self._open.get(token, 0) + 1
-            try:
+        try:
+            with connection, connection.makefile("r", encoding="utf-8") as reader:
+                token = json.loads(reader.readline() or "{}").get("token")
+                turn = self._turns.get(token)
+                if turn is None:
+                    return
+                with self._changed:
+                    self._open[connection] = token
                 for line in reader:
                     turn.tool_event(json.loads(line))
-            finally:
-                with self._changed:
-                    self._open[token] -= 1
-                    self._changed.notify_all()
+        finally:
+            with self._changed:
+                del self._open[connection]
+                self._changed.notify_all()
 
 
 def _classified(code) -> str:
