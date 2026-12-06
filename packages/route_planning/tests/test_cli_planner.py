@@ -14,9 +14,11 @@ POINTS = ["--origin-coordinates", "47.6205,-122.3493", "--destination-coordinate
 
 
 class CommandTests(unittest.TestCase):
-    def invoke(self, args, handler=None, key_error=None):
+    def invoke(self, args, handler=None, key_error=None, raw=False):
         calls = []
         def handle(request):
+            if raw:
+                return handler(request)
             calls.append(json.loads(request.content))
             return handler(calls[-1])
         client_factory = lambda *_: GoogleClient("synthetic-key", transport=httpx.MockTransport(handle))
@@ -151,26 +153,14 @@ class CommandTests(unittest.TestCase):
 
     def test_a_building_centre_endpoint_is_routed_by_place_id_with_a_warning(self):
         # Observed 2026-12-06, redacted: a street address Google matches at its building's centre.
+        found = {"location": {"latitude": 47.6088, "longitude": -122.3404}, "placeId": "ChIJ_building",
+                 "formattedAddress": "85 Market St", "granularity": "GEOMETRIC_CENTER", "types": ["premise", "street_address"]}
         sent = []
-
-        def handle(request):
-            if request.url.host == "geocode.googleapis.com":
-                return httpx.Response(200, json={"results": [{
-                    "location": {"latitude": 47.6088, "longitude": -122.3404}, "placeId": "ChIJ_building",
-                    "formattedAddress": "85 Market St, Seattle, WA 98101, USA", "granularity": "GEOMETRIC_CENTER",
-                    "types": ["premise", "street_address"]}]})
-            sent.append(json.loads(request.content))
-            return httpx.Response(200, json={"routes": [{"distanceMeters": 6874, "duration": "933s", "staticDuration": "900s"}]})
-
-        output = io.StringIO()
-        factory = lambda *_: GoogleClient("synthetic-key", transport=httpx.MockTransport(handle))
-        with patch("packages.route_planning.credentials.get_key", return_value="synthetic-key"), \
-                patch("packages.route_planning.client.GoogleClient", side_effect=factory), redirect_stdout(output):
-            main(["plan", "--json", "--origin", "85 Market St, Seattle, WA 98101",
-                  "--destination-coordinates", "47.6687,-122.3502", "--mode", "drive"])
-        result = json.loads(output.getvalue())
+        handle = lambda request: httpx.Response(200, json={"results": [found]}) if request.method == "GET" else (
+            sent.append(json.loads(request.content)) or httpx.Response(200, json={"routes": [{"distanceMeters": 6874, "duration": "933s"}]}))
+        code, output, _, _ = self.invoke(["plan", "--json", "--origin", "85 Market St", "--destination-coordinates",
+                                          "47.6687,-122.3502"], handler=handle, raw=True)
+        result = json.loads(output)
         self.assertEqual("building_centre", result["resolved_endpoints"]["origin"]["precision"])
-        self.assertIn("The origin address is located at the centre of its building, not at a specific entrance.",
-                      result["warnings"])
-        self.assertTrue(sent)
+        self.assertIn("The origin address is located at the centre of its building, not at a specific entrance.", result["warnings"])
         self.assertEqual({"placeId": "ChIJ_building"}, sent[0]["origin"])
