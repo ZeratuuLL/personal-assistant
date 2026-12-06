@@ -83,6 +83,13 @@ class DefinitionTest(NotionCase):
                     self.assertEqual(intent, notion_client.policy(tool, intent, command.payload))
                     self.assertEqual(["-"], [command.words[command.words.index("--arguments-file") + 1]])
 
+    def test_comments_description_says_what_an_empty_result_means(self):
+        # A18: for a page with no discussions Notion returns only suggested_edits_status
+        # (seen through both bin/notion and the dispatcher); the model must read that as no comments.
+        description = self.definition.operations["get_comments"].description
+        self.assertIn("no discussion entries means the page has no comments", description)
+        self.assertIn("suggested_edits_status only says whether suggested-edit discovery is available", description)
+
     def test_only_write_outcome_unknown_is_uncertain(self):
         # The utility turns every failure after a write was sent into WRITE_OUTCOME_UNKNOWN
         # (packages/notion/client.py execute), so no other code can follow a sent write.
