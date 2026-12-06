@@ -70,9 +70,9 @@ for(const status of ['signed-out','login-required'] as const){
   const f=scene('alaska',status);t.mock.method(adapterFor('alaska'),'checkAuthentication',f.session.checkAuthentication);
   const r=await run(t,args(['auth','check'],'alaska'));
   assert.equal(r.exit,7);assert.equal(r.exit,exitCodes.AUTH_INTERACTION_REQUIRED);assert.equal(r.code,'AUTH_INTERACTION_REQUIRED');
-  // The confirmed sign-out is named in the report; the exit code and the logged code are not changed.
-  assert.ok(r.err.startsWith(`Profile 'fixture' could not complete auth-check with source 'alaska'. ${signedOutReason}\nError code: SESSION_SIGNED_OUT\nLogs saved at `),r.err);
-  assert.equal(signedOutReason,'SESSION_SIGNED_OUT: The source shows this profile signed out. The check did not sign in.');
+  // The code is unchanged everywhere; the confirmed sign-out is a reason and one classified detail line.
+  assert.ok(r.err.startsWith(`Profile 'fixture' could not complete auth-check with source 'alaska'. ${signedOutReason}\nError code: AUTH_INTERACTION_REQUIRED\nError detail: SESSION_SIGNED_OUT\nLogs saved at `),r.err);
+  assert.equal(signedOutReason,'The source shows this profile signed out. The check did not sign in.');
   assert.equal(failureReasons.AUTH_INTERACTION_REQUIRED,'Source access could not be confirmed; an expired login is not established.');
   assert.ok(r.steps.includes('session-signed-out'),r.steps.join(','));assert.equal(r.steps.filter(step=>step==='session-signed-out').length,1);
   // The read itself is recorded as before, and nothing was recovered.
