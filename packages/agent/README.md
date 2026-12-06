@@ -349,7 +349,7 @@ folder says so and exits.
 | Open browser chat | Browser | `http://127.0.0.1:8377/` |
 | Allow private Tailscale access | A | `bin/agent serve --allow-host your-mac.your-tailnet.ts.net` |
 | Start it on another port | A | `bin/agent serve --port 8400` |
-| Start it with a test-only folder | A | `PA_AGENT_HOME="$PWD/.dev/agent-test-home" bin/agent serve` |
+| Start it with a separate private folder | A | `PA_AGENT_HOME="$HOME/Library/Application Support/Personal Assistant/agent-test" bin/agent serve` |
 | New Claude Code chat | B | `bin/agent chat --runtime claude-code-local --model sonnet --effort high` |
 | New Codex chat | B | `bin/agent chat --runtime codex-local --model gpt-5.6-sol --effort high` |
 | Reopen a chat | B | the `Resume with:` command printed when you left it |

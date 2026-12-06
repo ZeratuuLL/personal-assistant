@@ -77,6 +77,44 @@ definitions. The repository app loads
 [assistant-mode instructions](../agent/assistant-mode.md) only for its assistant
 runtime. Native development sessions retain their coding tools.
 
+The repository app registers the project server per turn. For another MCP host,
+launch `bin/pa-tools` as a local stdio server and register its generated bindings
+in that host's supported configuration. Set the host's call limit to cover the
+registered operations, including their human-login windows. No global client
+registration is performed automatically.
+
+### A self-managed loop
+
+Load the trusted generated tool schemas and canonical skill text in your host.
+The model supplies a registered binding name and typed arguments, for example:
+
+```text
+<tool_call>{"name":"weather","arguments":{"operation":"search","query":"Cambridge","country":"US"}}</tool_call>
+```
+
+`packages.domain_api.decoder.decode` accepts completed model text and dispatches
+recognized calls in order. Your host supplies the event sink and the code that
+returns public tool results to the model:
+
+```python
+from packages.domain_api.decoder import decode
+
+for record in decode(model_output, sink=host_event_sink):
+    reply_to_model(record["result"])
+```
+
+`model_output`, `host_event_sink` and `reply_to_model` belong to your loop.
+Keep the record's private call ID and trace correlation in host records; do not
+feed the whole record to the assistant. Prose and fenced examples are not calls.
+Unsupported emitted calls and invalid emitted input receive concise rejections,
+without being executed. No string is evaluated as Python, JavaScript or shell.
+
+The host owns model context, authorized bindings and lifecycle delivery. Trusted
+definitions/catalogs are local configuration, never model parameters. Preserve
+the read/write boundary when selecting the bindings to expose and execute.
+
+### Delivery and evidence
+
 Readiness events carry a human-readable prompt while passwords and verification
 codes remain in the provider's page. The app delivers progress and terminal
 events through its turn stream, including after a page reconnect, without
