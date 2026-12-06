@@ -171,5 +171,37 @@ class RejectionTest(WeatherMapCase):
         self.assertEqual(results.unsupported_operation(), self.check("weather", {"operation": "forecast"}))
 
 
+class RouteClarificationTest(WeatherMapCase):
+    """Observed 2026-12-06 (redacted): a named market that Google resolves only to a neighborhood."""
+
+    STDOUT = {"schema_version": "route-plan.v1", "status": "needs_clarification",
+              "message": "This place is an area such as a neighborhood or city, not one location; give a street "
+                         "address with a building number, a specific venue, or coordinates.",
+              "request": {"origin": {"query": "Market, Seattle, WA"}, "destination": {"place_id": "ChIJ_zoo"},
+                          "modes": ["drive"], "arrive_by": "2026-12-12T18:30:00Z", "time_zone": "America/Los_Angeles"},
+              "source": "Google Maps", "modes": [], "candidates": [], "clarification": "area",
+              "matched": "Market — Market, Seattle, WA, USA"}
+
+    def summary(self, stderr):
+        from packages.domain_api import errors
+        loaded = self.definitions["map"]
+        code = errors.detect_code(loaded, self.STDOUT, stderr)
+        return errors.error_summary(code, loaded, partial=errors.partial_of(self.STDOUT, code, loaded),
+                                    detail=errors.detect_detail(loaded, code, stderr))
+
+    def test_an_area_says_why_and_lists_no_place_id_to_resubmit(self):
+        result = self.summary("Error detail: area\n")
+        self.assertEqual(("error", "needs_clarification", "area"), (result["status"], result["error"], result["detail"]))
+        self.assertIn("not one location, so its place identifier will not work either", result["message"])
+        self.assertEqual([], result["partial"]["candidates"])
+        self.assertEqual("area", result["partial"]["clarification"])
+        self.assertNotIn("message", result["partial"])
+
+    def test_without_a_detail_the_general_line_applies(self):
+        result = self.summary("")
+        self.assertNotIn("detail", result)
+        self.assertIn("choose one of the listed candidates", result["message"])
+
+
 if __name__ == "__main__":
     unittest.main()

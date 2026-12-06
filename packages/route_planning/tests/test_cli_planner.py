@@ -1,4 +1,4 @@
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from datetime import timedelta
 import io
 import json
@@ -34,6 +34,23 @@ class CommandTests(unittest.TestCase):
             self.assertEqual(reads, 0)
             self.assertNotIn("synthetic-do-not-print", output)
             self.assertFalse(calls)
+
+    def test_an_area_endpoint_names_its_kind_on_stderr(self):
+        # Observed 2026-12-06, redacted: a named market resolved only to a neighborhood.
+        area = {"places": [{"location": {"latitude": 47.609, "longitude": -122.342}, "id": "ChIJ_area",
+                            "formattedAddress": "Market, Seattle, WA, USA", "displayName": {"text": "Market"},
+                            "types": ["neighborhood", "political"]}]}
+        errors = io.StringIO()
+        with redirect_stderr(errors):
+            code, output, calls, _ = self.invoke(
+                ["plan", "--json", "--origin-query", "Market, Seattle, WA", "--destination-coordinates",
+                 "47.6687,-122.3502", "--mode", "drive", "--arrive-by", utc_iso(utc_now() + timedelta(days=6)),
+                 "--time-zone", "America/Los_Angeles"], handler=lambda _: httpx.Response(200, json=area))
+        result = json.loads(output)
+        self.assertEqual((2, "needs_clarification", "area", []),
+                         (code, result["status"], result["clarification"], result["candidates"]))
+        self.assertEqual(1, len(calls))
+        self.assertEqual("Error detail: area\n", errors.getvalue())
 
     def test_missing_setup_returns_actionable_safe_json(self):
         code, output, calls, _ = self.invoke(["plan", "--json", *POINTS], key_error=RouteError("setup_required", "Run bin/route-plan auth enroll."))

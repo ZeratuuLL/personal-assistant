@@ -312,7 +312,7 @@ def _candidate(item: dict, places: bool, *, allow_center: bool = True) -> dict:
                              or (allow_center and granularity == "GEOMETRIC_CENTER" and bool(set(types) & {"point_of_interest", "establishment", "premise"})))
     return {"label": f"{name} — {address}" if name and name != address else address,
             **coords, "place_id": place_id, "attributions": _attributions(item.get("attributions")),
-            "_precise": precise}
+            "_precise": precise, "_coarse": coarse}
 
 
 ERROR_REASONS = {
@@ -490,11 +490,23 @@ class GoogleClient:
             raise _invalid()
         candidates = [_candidate(row, places, allow_center="address" not in location) for row in rows[:3]]
         if len(rows) != 1 or more or (candidates and not candidates[0]["_precise"]):
-            raise RouteError("needs_clarification", "Provide a precise full address, entrance coordinates, or choose a labeled place ID.",
-                             {"candidates": [{"label": c["label"], "place_id": c["place_id"],
-                                              "attributions": c["attributions"]} for c in candidates]})
+            # Only precise matches are offered as choices: an imprecise one would fail the same way
+            # if it were submitted again by its place ID. One imprecise match says why.
+            details = {"candidates": [{"label": c["label"], "place_id": c["place_id"],
+                                       "attributions": c["attributions"]} for c in candidates if c["_precise"]]}
+            if len(rows) == 1 and not more and candidates:
+                details["clarification"] = "area" if candidates[0]["_coarse"] else "approximate_location"
+                details["matched"] = candidates[0]["label"]
+            message = {"area": "This place is an area such as a neighborhood or city, not one location; give a street "
+                               "address with a building number, a specific venue, or coordinates.",
+                       "approximate_location": "Google locates this only approximately; give entrance coordinates or "
+                                               "a specific venue."}.get(details.get("clarification"),
+                                                                        "Provide a precise full address, entrance coordinates, "
+                                                                        "or choose a labeled place ID.")
+            raise RouteError("needs_clarification", message, details)
         result = candidates[0]
         result.pop("_precise")
+        result.pop("_coarse")
         return result
 
     def search_places(self, fields: tuple[str, ...], body: dict) -> dict:
