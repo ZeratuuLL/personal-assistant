@@ -28,8 +28,8 @@ Read Google Calendar events, availability and guests of a saved Google profile; 
 | `description` | string | Event description; leave it out for an empty description. |
 | `location` | string | Event location. |
 | `attendees` | list of string | Guest email addresses to invite; leave it out for an event with no guests. |
-| `google_meet` | boolean, default `false` | Add a Google Meet link. |
 | `send_updates` | `none` \| `externalOnly` \| `all`, default `"none"` | Who Google emails about the change: none (no notifications), externalOnly or all. |
+| `google_meet` | boolean, default `false` | Add a Google Meet link. |
 | `preview` | boolean, default `false` | Validate and show the result without changing anything. |
 | `etag` | string | The event's latest etag from get or list, with its double quotes. |
 | `scope` | `event` \| `instance` \| `series`, default `"event"` | For a recurring event: this event only, one instance, or the whole series. |
@@ -48,7 +48,7 @@ Read Google Calendar events, availability and guests of a saved Google profile; 
 | `get` | read | `profile`, `event_id` | `calendar` |
 | `attendees` | read | `profile`, `event_id` | `calendar` |
 | `freebusy` | read | `profile`, `after`, `before` | `calendars`, `timezone` |
-| `create` | write | `profile`, `title`, `start`, `end` | `calendar`, `timezone`, `description`, `location`, `attendees`, `google_meet`, `send_updates`, `preview`, `event_id` |
+| `create` | write | `profile`, `title`, `start`, `end` | `calendar`, `timezone`, `description`, `location`, `attendees`, `event_id`, `send_updates`, `google_meet`, `preview` |
 | `update` | write | `profile`, `event_id`, `etag` | `calendar`, `scope`, `send_updates`, `title`, `description`, `clear_description`, `location`, `clear_location`, `start`, `end`, `timezone`, `add_attendees`, `remove_attendees`, `preview` |
 | `cancel` | write | `profile`, `event_id`, `etag` | `calendar`, `scope`, `send_updates`, `preview` |
 | `respond` | write | `profile`, `event_id`, `etag`, `response` | `calendar`, `scope`, `send_updates`, `comment`, `clear_comment` |
@@ -302,7 +302,7 @@ Search, read, create and edit pages, comments, databases and views in a saved No
 | Operation (`operation`) | Effect | Required | Also accepted |
 | --- | --- | --- | --- |
 | `list_profiles` | read | — | — |
-| `list_workspaces` | read | `profile` | `workspace` |
+| `list_workspaces` | read | `profile` | — |
 | `status` | read | `profile` | `workspace` |
 | `search` | read | `profile`, `query` | `workspace`, `query_type`, `within_page`, `within_data_source`, `teamspace_id`, `filters`, `sort`, `page_size` |
 | `ai_search` | read | `profile`, `query` | `workspace` |
