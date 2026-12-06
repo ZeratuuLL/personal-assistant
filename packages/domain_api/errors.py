@@ -14,9 +14,11 @@ looked for in the utility's own output, in this order:
 
 1. a JSON object on standard output, then one on standard error (the last one printed):
    ``error.code``, a text ``error``, ``code``, or a ``status`` the tool's table lists;
-2. a ``CODE:`` word in standard error, then in standard output text, that the tool's
+2. a line ``Error code: CODE`` in standard error, then in standard output text (the last
+   such line; this is how the flight utility names its code);
+3. a ``CODE:`` word in standard error, then in standard output text, that the tool's
    ``errors`` table lists, or that has the upper-case shape of a code (``PROFILE_BUSY``);
-3. a code from the table standing as a word of its own in standard error.
+4. a code from the table standing as a word of its own in standard error.
 
 **The rule.** A code found this way keeps its name and meaning. Its message is the short
 line the tool's ``errors`` table gives it (a code the table does not list gets
@@ -50,6 +52,7 @@ LOGIN_TIMEOUT_MESSAGE = ("Human login is still needed. This attempt timed out af
 CATCH_ALL_CODES = frozenset({"UNEXPECTED_RESPONSE", "GOOGLE_INTERNAL_ERROR", "NOTION_INTERNAL_ERROR"})
 
 _CODE_SHAPE = re.compile(r"[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+")
+_ERROR_CODE_LINE = re.compile(r"(?m)^[ \t]*Error code:[ \t]*([A-Za-z][A-Za-z0-9_]{1,63})[ \t]*\r?$")
 _LABELLED = re.compile(r"(?<![A-Za-z0-9_])([A-Za-z][A-Za-z0-9_]{1,63}):")
 _ERROR_KEYS = ("status", "error", "code", "message", "schema_version")
 _HINT_KEYS = frozenset({"nextstep", "next_step", "requiredinput", "required_input", "traceback", "stack",
@@ -81,6 +84,10 @@ def detect_code(definition: Definition, output, stderr: str) -> str | None:
         if code:
             return code
     texts = [stderr, output if isinstance(output, str) else ""]
+    for text in texts:
+        named = _ERROR_CODE_LINE.findall(text)
+        if named:
+            return named[-1]
     for text in texts:
         labelled = _LABELLED.findall(text)
         for accept in (known.__contains__, _CODE_SHAPE.fullmatch):
@@ -116,7 +123,8 @@ def partial_of(output, code: str | None, definition: Definition):
     if isinstance(cleaned, str):
         drop = [text for text in (code and f"{code}:", code and definition.errors.get(code), LOGIN_TIMEOUT_MESSAGE)
                 if text]
-        cleaned = "\n".join(line for line in cleaned.split("\n") if not any(text in line for text in drop)).strip("\n")
+        cleaned = "\n".join(line for line in cleaned.split("\n")
+                            if not any(text in line for text in drop) and not _ERROR_CODE_LINE.match(line)).strip("\n")
     return None if cleaned in (None, "", {}, []) else cleaned
 
 
