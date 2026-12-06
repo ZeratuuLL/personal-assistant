@@ -330,11 +330,17 @@ def _helper_main() -> int:
         control.put("caller_lost")
 
     def feed() -> None:
+        # The command may read standard input to its end before it does anything else, so
+        # the pipe is always closed, whether or not the whole payload could be written.
         try:
             child.stdin.write(payload.encode("utf-8"))
-            child.stdin.close()
         except OSError:
             pass
+        finally:
+            try:
+                child.stdin.close()
+            except OSError:
+                pass
 
     pumps = [threading.Thread(target=pump, args=(child.stdout, "stdout"), daemon=True),
              threading.Thread(target=pump, args=(child.stderr, "stderr"), daemon=True)]

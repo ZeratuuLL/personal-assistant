@@ -380,6 +380,59 @@ class DefinitionFormatTest(SampleCase):
             definition.load_all(folder)
 
 
+class InvocationBoundTest(SampleCase):
+    load_changed = DefinitionFormatTest.load_changed
+
+    def test_every_sample_operation_declares_its_bound(self):
+        strict = definition.load_all(FIXTURES, require_bound=True)["sample"]
+        self.assertEqual({name: operation.max_invocation_seconds for name, operation in strict.operations.items()},
+                         {"search": 1500, "points": 900, "create_note": 120, "update_note": 120})
+        self.assertEqual(definition.missing_bounds({"sample": strict}), [])
+
+    def test_call_limit_must_strictly_exceed_every_bound(self):
+        self.assertEqual(definition.check_call_limit(1501, self.definitions), 1500)
+        self.assertEqual(definition.check_call_limit(7200, self.definitions), 1500)
+        self.assertEqual(definition.check_call_limit(1500.5, self.definitions), 1500)
+        for limit in (1500, 1499, 900, 120, 1):  # equality fails as well
+            with self.subTest(limit=limit):
+                with self.assertRaises(definition.CallLimitError) as caught:
+                    definition.check_call_limit(limit, self.definitions)
+                self.assertIn("sample.search (1500 s)", str(caught.exception))
+        with self.assertRaises(definition.CallLimitError) as caught:
+            definition.check_call_limit(900, self.definitions)
+        self.assertIn("sample.points (900 s)", str(caught.exception))
+        self.assertNotIn("create_note", str(caught.exception))
+
+    def test_a_limit_that_is_not_a_positive_number_fails(self):
+        for limit in (0, -5, None, "7200", True, float("nan")):
+            with self.subTest(limit=limit):
+                with self.assertRaises(definition.CallLimitError):
+                    definition.check_call_limit(limit, self.definitions)
+
+    def test_an_operation_without_a_bound(self):
+        def drop(document):
+            del document["operations"]["points"]["max_invocation_seconds"]
+
+        loose = self.load_changed(drop)  # still loads while tool files are being completed
+        self.assertIsNone(loose.operations["points"].max_invocation_seconds)
+        self.assertEqual(definition.missing_bounds({"sample": loose}), ["sample.points"])
+        with self.assertRaises(definition.CallLimitError) as caught:  # but no limit can be confirmed
+            definition.check_call_limit(10**9, {"sample": loose})
+        self.assertIn("sample.points", str(caught.exception))
+        with self.assertRaises(definition.DefinitionError) as caught:
+            definition.load(loose.path, require_bound=True)
+        self.assertIn("sample.points", str(caught.exception))
+        with self.assertRaises(definition.DefinitionError):
+            definition.load_all(loose.path.parent, require_bound=True)
+
+    def test_a_bound_is_a_positive_whole_number(self):
+        for value in (0, -1, 1.5, "600", None, True):
+            with self.subTest(value=value):
+                with self.assertRaises(definition.DefinitionError):
+                    self.load_changed(lambda document: document["operations"]["points"].update(
+                        max_invocation_seconds=value))
+
+
 class ImportTest(unittest.TestCase):
     ALLOWED = {"copy", "datetime", "json", "re", "dataclasses", "pathlib", "jsonschema"}
 
