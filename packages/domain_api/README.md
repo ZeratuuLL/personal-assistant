@@ -120,8 +120,9 @@ for record in decode(model_output, sink=host_event_sink):
 
 `model_output`, `host_event_sink` and `reply_to_model` belong to your loop.
 Keep the record's private call ID and trace correlation in host records; do not
-feed the whole record to the assistant. The call tags are reserved framing:
-tagged calls are decoded even inside surrounding prose or Markdown fences.
+feed the whole record to the assistant. A call starts with its opening tag
+outside a Markdown fence, followed by `{`. Calls in surrounding prose or inline
+single-backtick text are decoded; fenced examples are never dispatched or answered.
 Unsupported emitted calls and invalid emitted input receive concise rejections,
 without being executed. No string is evaluated as Python, JavaScript or shell.
 
