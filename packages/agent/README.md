@@ -193,6 +193,11 @@ rejoins a running turn after the last received event; a conversation read names
 its `running_turn`. A page reconnect does not repeat the task or fall back to
 periodic conversation/status reads.
 
+When a turn ends normally, the runner keeps its event listener active for up to
+five seconds while the tool server closes, delivering received tool events
+before the turn's final event. A cancelled turn does not wait and may omit late
+tool events.
+
 A second loopback listener receives correlated task events using per-turn
 credentials kept out of model parameters. The app's overall call backstop is
 64,800 seconds; each operation and provider keeps its own shorter deadlines,
