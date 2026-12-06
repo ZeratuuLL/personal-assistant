@@ -1,0 +1,180 @@
+"""The tool server, driven by a stub client over the protocol's in-memory transport.
+
+The fixture definition and launcher are the dispatcher tests' own; no real tool or provider
+runs. The sink is a listener on a loopback port that this test opens.
+"""
+import json
+import os
+import socket
+import threading
+import time
+from unittest.mock import patch
+
+import anyio
+from mcp.shared.memory import create_connected_server_and_client_session
+
+from packages.domain_api import definition, execute, generate, results, trace
+from packages.domain_api.dispatch import dispatch
+from packages.domain_api.mcp_server import Sink, ToolServer
+from packages.domain_api.tests.test_dispatch import PROBE, READY_MESSAGE, DispatchCase
+
+WRITES = sorted(name for name, operation in PROBE["operations"].items() if operation["effect"] == "write")
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+EMIT = {"operation": "read", "stdout_text": '{"hours":[1,2]}', "stderr_text": "", "exit_code": 0}
+
+
+class ServerCase(DispatchCase):
+    def setUp(self):
+        super().setUp()
+        self.lines = []
+        listener = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(listener.close)
+
+        def accept():
+            try:
+                connection, _ = listener.accept()
+            except OSError:
+                return
+            with connection, connection.makefile("r", encoding="utf-8") as reader:
+                for line in reader:
+                    self.lines.append(json.loads(line))
+        threading.Thread(target=accept, daemon=True).start()
+        self.tools = ToolServer(definitions=self.definitions, root=self.root,
+                                sink=Sink("127.0.0.1:%d" % listener.getsockname()[1], "turn-token"))
+
+    def with_client(self, work, tools=None):
+        async def main():
+            async with create_connected_server_and_client_session((tools or self.tools).server) as session:
+                return await work(session)
+        return anyio.run(main)
+
+    def call(self, name, arguments, **options):
+        return self.with_client(lambda session: session.call_tool(name, arguments, **options))
+
+    def document(self, result) -> dict:
+        return json.loads(result.content[0].text)
+
+    async def until_ready(self):
+        with anyio.fail_after(10):
+            while not any(line.get("kind") == "readiness" for line in self.lines):
+                await anyio.sleep(0.01)
+
+
+class ToolServerTest(ServerCase):
+    def test_a_stub_client_lists_exactly_the_bindings_and_skill_text(self):
+        async def names(session):
+            return [tool.name for tool in (await session.list_tools()).tools]
+        self.assertEqual(self.with_client(names), ["probe", "probe_write", "skill_text"])
+        # The repository's own server: every binding the definitions give, then the documentation binding.
+        built = [binding["name"] for binding in generate.tools_document()["tools"]]
+        self.assertEqual(self.with_client(names, ToolServer(sink=Sink(None))), [*built, "skill_text"])
+        for name in ("calendar_write", "notion_write", "slack_write"):
+            self.assertIn(name, built)
+
+    def test_a_call_returns_the_dispatchers_result(self):
+        result = self.call("probe", EMIT)
+        expected = dispatch("probe", EMIT, None, definitions=self.definitions, root=self.root)
+        self.assertEqual((result.isError, result.content[0].text), (False, results.dumps(expected)))
+        failed = self.call("probe", {**EMIT, "stdout_text": "", "stderr_text": "INVALID_INPUT: bad\n", "exit_code": 2})
+        self.assertEqual((failed.isError, self.document(failed)["error"]), (True, "INVALID_INPUT"))
+
+    def test_an_unregistered_name_and_an_operation_outside_the_binding_are_refused(self):
+        for name, arguments in [("nope", EMIT), ("PROBE", EMIT), ("probe_write", EMIT), ("probe", {}),
+                                *(("probe", {"operation": operation, "text": "x", "seconds": 1}) for operation in WRITES)]:
+            result = self.call(name, arguments)
+            self.assertEqual((result.isError, self.document(result)), (True, results.unsupported_operation()), name)
+        self.assertEqual(self.launches(), [])
+        self.assertEqual(self.document(self.call("probe_write", {**EMIT, "operation": "write"}))["status"], "ok")
+
+    def test_skill_text_returns_a_declared_skill_and_refuses_everything_else(self):
+        result = self.call("skill_text", {"skill": "weather"})
+        self.assertEqual((result.isError, result.content[0].text), (False, generate.skill_text("weather")))
+        for arguments, field in [({"skill": "nope"}, "skill"), ({"skill": "../weather"}, "skill"), ({}, "skill"),
+                                 ({"skill": __file__}, "skill"), ({"skill": "weather", "path": __file__}, "path")]:
+            refused = self.call("skill_text", arguments)
+            self.assertEqual((refused.isError, self.document(refused)), (True, results.invalid_parameter(field)))
+
+    def test_readiness_reaches_the_sink_and_the_host_before_the_result(self):
+        progress = []
+
+        async def note(sequence, total, message):
+            progress.append(message)
+
+        async def work(session):
+            outcome = {}
+
+            async def call():
+                outcome["result"] = await session.call_tool("probe", {"operation": "slow_read", "seconds": 0.6},
+                                                            progress_callback=note, meta={"claudecode/toolUseId": "toolu_1"})
+            async with anyio.create_task_group() as group:
+                group.start_soon(call)
+                await self.until_ready()
+                outcome["pending"] = "result" not in outcome
+            return outcome
+        outcome = self.with_client(work)
+        self.assertTrue(outcome["pending"], "the readiness line arrived while the call was pending")
+        self.assertEqual(self.document(outcome["result"])["status"], "ok")
+        self.assertTrue(self.wait_until(lambda: self.lines[-1].get("kind") == "result"))
+        self.assertEqual(self.lines[0], {"sink": 1, "token": "turn-token"})
+        self.assertEqual({line["call_id"] for line in self.lines[1:]}, {"toolu_1"})  # the host's own identifier
+        self.assertEqual([line["sequence"] for line in self.lines[1:]], list(range(1, len(self.lines))))
+        self.assertEqual((progress[0], progress[-1]), ("started", "completed"))
+        self.assertIn(READY_MESSAGE, progress)
+
+    def test_a_closed_connection_stops_the_call_and_a_stopped_write_is_uncertain(self):
+        async def work(session):
+            async with anyio.create_task_group() as group:
+                group.start_soon(session.call_tool, "probe_write", {"operation": "slow_write", "seconds": 30})
+                await self.until_ready()
+                group.cancel_scope.cancel()  # the client leaves with the write pending
+        self.with_client(work)
+        call_id = self.lines[1]["call_id"]
+        self.assertTrue(self.wait_until(lambda: trace.lookup(call_id) is not None, 20))
+        filed = trace.lookup(call_id)["trace"]
+        self.assertEqual((filed["outcome"], filed["returned"]), ("cancelled", {"error": "cancelled", "uncertain": True}))
+        self.assertEqual(len(self.launches()), 1)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(self.launches()[0]["pid"], 0)
+
+    def stop_a_server_running(self, flag: str) -> float:
+        """Stop a server, the way it stops itself, while it runs ``slow FLAG``; how long the stop took."""
+        probe = json.loads(json.dumps(PROBE))
+        probe["operations"]["stubborn"] = {"description": "Wait.", "effect": "read", "fields": ["seconds"],
+                                           "command": ["slow", flag, "$fields"]}
+        (self.scratch / "definitions" / "probe.json").write_text(json.dumps(probe), encoding="utf-8")
+        tools = ToolServer(definitions=definition.load_all(self.scratch / "definitions"), root=self.root,
+                           sink=self.tools._sink)
+
+        async def work(session):
+            async with anyio.create_task_group() as group:
+                group.start_soon(session.call_tool, "probe", {"operation": "stubborn", "seconds": 30})
+                await self.until_ready()
+                started = time.monotonic()
+                await anyio.to_thread.run_sync(tools.cancel_all, 10)  # what the server does when it is stopped
+                group.cancel_scope.cancel()
+            return time.monotonic() - started
+        with patch.dict(execute.start.__kwdefaults__, {"terminate_after": 0.5, "kill_after": 1.2}):
+            return self.with_client(work, tools)
+
+    def test_a_stopping_server_stays_until_a_command_that_ignores_the_interrupt_is_terminated(self):
+        # The interrupt is ignored, so only the later terminate step ends the command: the server must still be there.
+        took = self.stop_a_server_running("--ignore-interrupt")
+        self.assertTrue(0.4 <= took < 1.2, took)  # and it leaves once the group is gone, before the kill step
+        with self.assertRaises(ProcessLookupError):
+            os.kill(self.launches()[0]["pid"], 0)
+
+    def test_a_stopping_server_stays_for_a_group_member_that_outlives_the_command(self):
+        # The command itself exits at the interrupt; a process it left in its group ignores interrupt and
+        # terminate. The call is over at once, but the server stays until the kill step has run.
+        took = self.stop_a_server_running("--stubborn-child")
+        self.assertTrue(1.1 <= took < 5, took)
+        self.assertTrue((self.out / "interrupted").exists(), "the command itself ended at the interrupt")
+        stubborn = json.loads((self.out / "stubborn.json").read_text())["pid"]
+        self.assertTrue(self.wait_until(lambda: not _alive(stubborn)), "the member left behind was killed")

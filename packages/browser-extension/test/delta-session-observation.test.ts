@@ -5,7 +5,7 @@ import {identityDigest} from '../../flight-harness/src/account-binding.js';
 
 const identity='SYNTHETIC_ACCOUNT',salt='a'.repeat(64),expected={salt,identityDigest:identityDigest(salt,identity)};
 for(const state of ['unknown','signed-in','login-entry'] as const)for(const outcome of ['matching','wrong','unbound','signed-out','cancelled'] as const){
- test(`Firefox Delta observes late account proof from ${state}: ${outcome}`,async t=>{
+ test(`timed-observation Delta observes late account proof from ${state}: ${outcome}`,async t=>{
   let now=0,cold=0,passive=0,opened=0;const controller=new AbortController();t.mock.method(Date,'now',()=>now);
   const driver:AccountDriver={
    identity:async()=>{cold++;return {state:'unavailable'};},
@@ -20,7 +20,7 @@ for(const state of ['unknown','signed-in','login-entry'] as const)for(const outc
   assert.equal(cold,1,'No repeated direct reads while waiting for the page');assert.equal(passive,3);assert.equal(now,30000);assert.equal(result.passwordAttempted,false);assert.equal(opened,state==='login-entry'?1:0);
  });
 }
-for(const state of ['identifier','password','credentials','verification-required','credential-rejected','site-error'] as const)test('Firefox observation retains explicit terminal page state: '+state,async()=>{
+for(const state of ['identifier','password','credentials','verification-required','credential-rejected','site-error'] as const)test('timed observation retains explicit terminal page state: '+state,async()=>{
  const driver:AccountDriver={identity:async()=>({state:'unavailable'}),page:async()=>state,beforePassword:async()=>assert.fail('No password'),wait:async()=>assert.fail('Must not wait past an explicit state'),observeIdentity:async()=>assert.fail('No passive wait needed')};
  const result=await runAccountFlow({action:'check',source:'delta',profile:'fixture',expected},driver,new AbortController().signal,undefined,true);
  assert.equal(result.status,['identifier','password','credentials'].includes(state)?'signed-out':state);
@@ -32,7 +32,7 @@ test('ordinary Chrome Delta checks retain their existing bound and recoverable e
  assert.equal(result.status,'login-required');assert.equal(now,20000);assert.equal(probes,1);
 });
 
-for(const outcome of ['form','matching','wrong','unbound','click-failed'] as const)test(`Firefox Delta known login entry: ${outcome}`,async()=>{
+for(const outcome of ['form','matching','wrong','unbound','click-failed'] as const)test(`timed-observation Delta known login entry: ${outcome}`,async()=>{
  let opened=0,waits=0;const actions:string[]=[];
  const driver:AccountDriver={
   identity:async()=>({state:'unavailable'}),

@@ -54,3 +54,15 @@ test('a missing or expired parent names the command to repeat',async t=>{
  assert.equal(failure(await f.rooms([{hotel:'Alpha',room:'King'}]))?.code,'OPEN_FIRST');
  assert.deepEqual(f.calls.map(call=>call.command),['search','open']);
 });
+
+test('a section failure carries its task data apart from the sentence: the hotel of a room name, offered choices, never an exception\'s text',async t=>{
+ const {HotelError}=await import('../src/errors.js');
+ const f=layerFixture(t);
+ await f.search();await f.open(['Alpha','Beta']);
+ assert.deepEqual(failure(await f.rooms([{hotel:'Alpha',room:'Queen'}]))!.subject,{hotel:'Alpha',name:'Queen'});
+ assert.deepEqual(failure(await f.rooms([{hotel:'Beta',room:'Queen'}]))!.subject,{hotel:'Beta',name:'Queen'});
+ f.pages.fail=Object.assign(new HotelError('DESTINATION_AMBIGUOUS','ihg-layer-destination'),{choices:['Miami, FL, USA','Miami Beach, FL, USA']});
+ assert.deepEqual(failure(await f.search({refresh:true}))!.choices,['Miami, FL, USA','Miami Beach, FL, USA']);
+ f.pages.fail=new Error('boom at /private/var/x.ts:12');
+ assert.deepEqual(failure(await f.search({refresh:true})),{code:'BROWSER_ERROR',message:'The browser operation failed. Check that Google Chrome is installed and the profile is not open elsewhere.',step:undefined});
+});

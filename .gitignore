@@ -9,3 +9,4 @@ __pycache__/
 /.dev/
 # Generated hotel connector injections (generate-hotel-primitives.mjs)
 packages/browser-extension/src/hotel/connector/primitives/generated/
+/experiments/

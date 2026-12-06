@@ -1,0 +1,145 @@
+{
+  "tool": "flight",
+  "description": "Search flights on Alaska, Delta or United with a saved airline account, reuse a saved copy of an earlier search, list sources and saved accounts, and check a saved connection without signing in. It never books or changes an account.",
+  "selector": "operation",
+  "launcher": ["npm", "run", "flight", "--"],
+  "command": ["$words", "$fields"],
+  "max_invocation_seconds": 1500,
+  "fields": {
+    "source": {"type": "string", "description": "The airline to use. There is no default; ask when the request does not name one.", "enum": ["alaska", "delta", "united"]},
+    "profile": {"type": "string", "description": "The saved account alias for that airline, as list_profiles shows it.", "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$"},
+    "origin": {"type": "string", "description": "Departure airport, as its three-letter code.", "pattern": "^[A-Z]{3}$"},
+    "destination": {"type": "string", "description": "Arrival airport, as its three-letter code. It differs from the origin.", "pattern": "^[A-Z]{3}$"},
+    "depart": {"type": "string", "description": "Departure date. Not in the past.", "format": "date"},
+    "return": {"type": "string", "description": "Return date for a round trip, on or after the departure date. Leave it out for one way.", "format": "date"},
+    "adults": {"type": "integer", "description": "Number of adults. Adults and children together are at most six.", "minimum": 1, "maximum": 6, "default": 1},
+    "children": {"type": "integer", "description": "Number of children.", "minimum": 0, "maximum": 5, "default": 0},
+    "payment": {
+      "type": "string", "description": "Prices in cash or in points. Delta and United support cash only.", "enum": ["cash", "points"], "default": "cash",
+      "part": {"flag": "--points", "when": {"field": "payment", "equals": "points"}}
+    },
+    "cabin": {
+      "type": "string", "description": "Keep only fares of exactly this cabin group. Use main for standard economy.", "enum": ["saver", "main", "first"],
+      "part": {"option": "--cabin", "field": "cabin", "map": {"saver": "=Saver", "main": "=Main", "first": "=First"}}
+    },
+    "cabin_at_least": {
+      "type": "string", "description": "Keep fares of this cabin group or better (saver, then main, then first).", "enum": ["saver", "main", "first"],
+      "part": {"option": "--cabin", "field": "cabin_at_least", "map": {"saver": ">=Saver", "main": ">=Main", "first": ">=First"}}
+    },
+    "max_stops": {
+      "type": "integer", "description": "Most stops allowed on each leg; 0 keeps nonstop flights only.", "minimum": 0, "maximum": 3,
+      "part": {"option": "--stops", "field": "max_stops", "map": {"0": "<=0", "1": "<=1", "2": "<=2", "3": "<=3"}}
+    },
+    "outbound_departure": {"type": "string", "description": "Outbound departure window in airport-local time, HH:MM-HH:MM, minutes included.", "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]-([01][0-9]|2[0-3]):[0-5][0-9]$"},
+    "outbound_arrival": {"type": "string", "description": "Outbound arrival window in airport-local time, HH:MM-HH:MM.", "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]-([01][0-9]|2[0-3]):[0-5][0-9]$"},
+    "return_departure": {"type": "string", "description": "Return departure window in airport-local time, HH:MM-HH:MM. Round trips only.", "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]-([01][0-9]|2[0-3]):[0-5][0-9]$"},
+    "return_arrival": {"type": "string", "description": "Return arrival window in airport-local time, HH:MM-HH:MM. Round trips only.", "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]-([01][0-9]|2[0-3]):[0-5][0-9]$"},
+    "max_price": {"type": "integer", "description": "Highest cash price per person, in whole units of the currency.", "minimum": 0},
+    "currency": {"type": "string", "description": "Currency of the price limit, as its three-letter code. Fares whose currency is unverified are left out.", "pattern": "^[A-Z]{3}$"},
+    "max_points": {"type": "integer", "description": "Highest points price per person.", "minimum": 0},
+    "max_duration": {"type": "integer", "description": "Longest leg, in minutes.", "minimum": 0},
+    "min_layover": {"type": "integer", "description": "Shortest connection, in minutes.", "minimum": 0},
+    "max_layover": {"type": "integer", "description": "Longest connection, in minutes.", "minimum": 0},
+    "exclude_connections": {
+      "type": "array", "description": "Airports not to connect through, as three-letter codes.", "minItems": 1, "maxItems": 10, "uniqueItems": true,
+      "items": {"type": "string", "pattern": "^[A-Z]{3}$"},
+      "part": {"option": "--exclude-connections", "field": "exclude_connections", "join": ","}
+    },
+    "operating_airlines": {
+      "type": "array", "description": "Keep only flights operated by these carriers, as two-character codes. Only Alaska can verify this; Delta and United report that they cannot.", "minItems": 1, "maxItems": 10, "uniqueItems": true,
+      "items": {"type": "string", "pattern": "^[A-Z0-9]{2}$"},
+      "part": {"option": "--airlines", "field": "operating_airlines", "join": ","}
+    },
+    "outbound_flight": {"type": "string", "description": "The chosen outbound flight, to load its priced return choices: its flight numbers joined by commas, such as AS725 or AS123,AS456.", "pattern": "^[A-Z0-9]{2}[0-9]{1,4}(,[A-Z0-9]{2}[0-9]{1,4}){0,3}$"},
+    "outbound_fare": {"type": "string", "description": "The chosen fare of that outbound flight, by the exact name the airline's results use, such as Main, Main Classic or Economy Standard.", "minLength": 1, "maxLength": 40},
+    "sort": {"type": "string", "description": "Order of the options shown.", "enum": ["price", "departure", "duration"]},
+    "limit": {"type": "integer", "description": "How many options to show.", "minimum": 1, "maximum": 100},
+    "fresh": {
+      "type": "boolean", "description": "Fetch from the airline again. When false, a saved copy of the same search from the last week is returned with its saved time, and nothing is fetched.", "default": false,
+      "part": {"flag": "--refresh", "field": "fresh"}
+    }
+  },
+  "operations": {
+    "search": {
+      "description": "Find flights for one journey. A round trip first returns outbound options with starting prices; name one outbound flight and its fare to get priced return choices. The answer says whether it was fetched now or is a saved copy, and when it was saved. Sign-in, if needed, is handled inside the call.",
+      "effect": "read",
+      "fields": ["source", "profile", "origin", "destination", "depart", "return", "adults", "children", "payment", "cabin", "cabin_at_least", "max_stops",
+                 "outbound_departure", "outbound_arrival", "return_departure", "return_arrival", "max_price", "currency", "max_points", "max_duration",
+                 "min_layover", "max_layover", "exclude_connections", "operating_airlines", "outbound_flight", "outbound_fare", "sort", "limit", "fresh"],
+      "required": ["source", "profile", "origin", "destination", "depart"],
+      "rules": [
+        {"before": ["depart", "return"], "allow_equal": true},
+        {"conflicts": ["cabin", "cabin_at_least"]},
+        {"requires": ["outbound_flight", "outbound_fare", "return"]},
+        {"requires": ["outbound_fare", "outbound_flight", "return"]},
+        {"requires": ["return_departure", "return"]},
+        {"requires": ["return_arrival", "return"]},
+        {"before": ["min_layover", "max_layover"], "allow_equal": true}
+      ],
+      "examples": [
+        {"operation": "search", "source": "alaska", "profile": "home", "origin": "SEA", "destination": "SFO",
+         "depart": "2027-03-10", "return": "2027-03-13", "adults": 1, "cabin": "main", "fresh": true},
+        {"operation": "search", "source": "delta", "profile": "home", "origin": "SEA", "destination": "SFO",
+         "depart": "2027-03-10", "return": "2027-03-13", "cabin": "main", "outbound_flight": "DL3991", "outbound_fare": "Main Classic", "fresh": true}
+      ]
+    },
+    "list_sources": {
+      "description": "List the airlines this tool can search and what each currently covers.",
+      "effect": "read", "fields": [], "words": ["sources"],
+      "examples": [{"operation": "list_sources"}]
+    },
+    "list_profiles": {
+      "description": "List the saved account aliases for one airline. It reads local names only and does not show whether an account is signed in.",
+      "effect": "read", "fields": ["source"], "required": ["source"], "words": ["profiles"],
+      "examples": [{"operation": "list_profiles", "source": "united"}]
+    },
+    "connection_status": {
+      "description": "Check whether a saved airline account is signed in right now. It only reads: it never signs in, reads saved credentials, submits a password or asks the person to act. Use it when asked whether a connection works; a search needs no check first.",
+      "effect": "read", "fields": ["source", "profile"], "required": ["source", "profile"], "words": ["auth", "check"],
+      "examples": [{"operation": "connection_status", "source": "alaska", "profile": "home"}]
+    }
+  },
+  "errors": {
+    "INVALID_INPUT": "The flight request could not be used as given. Check the airports, dates, passengers and the chosen outbound flight and fare.",
+    "SOURCE_REQUIRED": "Name the airline to use.",
+    "UNSUPPORTED_SOURCE": "That airline is not supported.",
+    "PROFILE_NOT_FOUND": "That saved account is not registered for this airline.",
+    "PROFILE_SOURCE_MISMATCH": "That saved account belongs to a different airline.",
+    "PROFILE_MIGRATION_REQUIRED": "That saved account is still in an older location and has to be moved by the operator before it can be used.",
+    "PROFILE_BUSY": "Another flight request is using the browser connection or this account right now. Nothing was started; try again once it has finished.",
+    "UNSUPPORTED_SEARCH": "This airline currently supports cash trips for one adult only. Adjust the request or choose another airline.",
+    "OPERATING_AIRLINE_FILTER_UNAVAILABLE": "This airline cannot verify operating-airline restrictions. No search was performed.",
+    "NO_RESULTS": "The airline reports no flights for this search.",
+    "SEARCH_TIMEOUT": "The search did not finish before its time limit. No results were returned, and no sign-in is being requested.",
+    "FARE_DATA_UNAVAILABLE": "The airline did not finish loading fares. No results were returned, and no sign-in is being requested.",
+    "SITE_CHANGED": "The airline's page was not recognised. No fares were inferred.",
+    "SOURCE_CONTRACT_UNOBSERVED": "The airline's account or sign-in page was not recognised. Saved credentials are kept.",
+    "NON_JSON_RESPONSE": "The airline returned an unexpected page instead of flight data. This does not show an expired sign-in.",
+    "ACCESS_CHALLENGE": "The airline asked for access verification instead of returning data. Automatic attempts have stopped; this does not show an expired sign-in.",
+    "NETWORK_ERROR": "The airline could not be reached.",
+    "RATE_LIMITED": "The airline is temporarily limiting requests. Try again later.",
+    "AUTH_INTERACTION_REQUIRED": {
+      "line": "Access to the airline could not be confirmed; an expired sign-in is not established.",
+      "details": {"SESSION_SIGNED_OUT": "The airline shows this saved account signed out right now. It needs sign-in before it can be used; the status check did not sign in."}
+    },
+    "ACCOUNT_VERIFICATION_REQUIRED": "This saved account needs sign-in or account verification before it can be used.",
+    "ACCOUNT_BINDING_INVALID": "The saved account verification data on this device is invalid. The account and its saved credentials are kept; the operator has to repair it.",
+    "IDENTITY_MISMATCH": "A different airline account is signed in than this saved account. No account data was returned.",
+    "VERIFICATION_REQUIRED": "Sign-in needs the airline's verification. Automatic attempts have stopped; saved credentials are kept.",
+    "RECOVERY_FAILED": "Sign-in could not be restored automatically. It was not repeated.",
+    "CREDENTIAL_REJECTED": "The airline rejected the saved credentials. No second attempt was made.",
+    "LOGIN_TIMEOUT": "Human login is still needed. This attempt timed out after 10 minutes. Make sure the person is available to sign in before calling this tool again.",
+    "LOGIN_CANCELLED": "The request was cancelled. The saved account is kept; sign-in may be incomplete.",
+    "BROWSER_CONNECTION_REQUIRED": "Chrome or its flight extension is not connected. This does not show a sign-in failure.",
+    "EXTENSION_SETUP_REQUIRED": "The flight extension is not set up in Chrome on this device.",
+    "EXTENSION_UPDATE_REQUIRED": "The flight extension in Chrome has to be updated before account operations can continue.",
+    "KEYCHAIN_SETUP_REQUIRED": "Credential setup on this device is incomplete for this account. No password is entered in chat.",
+    "KEYCHAIN_LOCKED": "Keychain is locked or needs approval on the device. No password was submitted.",
+    "KEYCHAIN_ACCESS_DENIED": "Access to the saved credentials was denied or could not be verified. They are kept.",
+    "KEYCHAIN_RECOVERY_UNAVAILABLE": "Automatic sign-in with saved credentials is not available for this airline."
+  },
+  "readiness": [
+    {"marker": "Complete login or verification for profile", "streams": ["stdout"],
+     "message": "Sign in or complete verification in the airline tab that just opened in Chrome. The request continues by itself afterwards; close the tab to cancel."}
+  ]
+}

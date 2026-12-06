@@ -1,10 +1,6 @@
-import type {CaptureScope} from '../../browser-extension/src/capture-scope.js';
-import path from 'node:path';
-import {searchWithRecovery} from './search-recovery.js';
 import {routedSearch} from './route-search.js';
 import {FlightError} from './errors.js';
 import type { LoginOptions } from './providers/airline-session.js';
-import { SearchCache, cachedSearch } from './cache.js';
 import type { SearchOptions } from './filters.js';
 import { profiles } from './profile.js';
 import { adapterFor } from './providers/registry.js';
@@ -34,19 +30,8 @@ export function createSearchService(store=profiles, resolveAdapter=adapterFor) {
     adapter.validateSearch?.(query);
     adapter.validateFilters?.(options.filters??{});
     const dir=store.require(source,query.profile);
-    if(source!=='alaska'&&adapter.routeAdapters)return routedSearch(source,dir,query,options,adapter.routeAdapters());
-    const provenance=()=>adapter.cacheProvenance(dir,query.profile);
-    const cache=new SearchCache(path.join(dir,'.flight-cache'),Date.now,provenance);
-    const guarded={...adapter,search:async(q:FlightSearch,capture?:CaptureScope)=>{
-      const before=provenance();
-      const result=await adapter.search(q,capture);
-      const after=provenance();
-      if(!before||after!==before)throw new FlightError('ACCOUNT_VERIFICATION_REQUIRED');
-      cache.expectedWriteProvenance=after;
-      return result;
-    }};
-    return cachedSearch(query,options,cache,
-      (q,capture)=>searchWithRecovery(q,{...guarded,search:q=>guarded.search(q,capture)},()=>cache.clear()));
+    // Every source searches through its fixed route; there is no other path.
+    return routedSearch(source,dir,query,options,adapter.routeAdapters());
   };
 }
 export const searchFlights = createSearchService();

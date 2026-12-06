@@ -17,6 +17,10 @@ prompt may carry ordinary text and a unique marker beside its steps:
 - ``remember:WORD`` keep ``WORD`` in this session's own file
 - ``recall``        reply text of the words this session kept, comma-separated, or ``nothing``
 - ``hold:NAME``     write ``hold-NAME.pid`` and wait for ``release-NAME`` in ``$STUB_DIR``
+- ``event:KIND``    act as a tool server: write one task-tool event of the call ``stub-call`` to the turn's
+                    sink. ``KIND`` is ``started``, ``readiness:WORDS`` (underscores as spaces) or ``result``
+- ``linger:N``      a tool server that outlives the runtime: a child keeps the sink connection, silent, for N
+                    seconds after this process has exited
 - ``final``         the end-of-turn line for a successful turn
 - ``fail:CODE``     the end-of-turn line for a failed turn
 - ``stderr:MSG``    write MSG to stderr, underscores as spaces
@@ -56,6 +60,7 @@ With no fixture file it prints ``no catalog fixture`` and exits 4.
 import json
 import os
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -67,6 +72,35 @@ KEY_NAMES = ("OPENAI_API_KEY", "ANTHROPIC_API_KEY")
 
 def emit(**line) -> None:
     print(json.dumps(line), flush=True)
+
+
+class Sink:
+    """The stub as a tool server: the turn's sink, the token line, then events."""
+    connection = None
+
+    def send(self, kind: str) -> None:
+        if self.connection is None:
+            host, _, port = os.environ["PA_EVENT_SINK"].rpartition(":")
+            self.connection = socket.create_connection((host, int(port)))
+            self.write({"sink": 1, "token": os.environ["PA_EVENT_TOKEN"]})
+        kind, _, words = kind.partition(":")
+        fields = {"started": {"kind": "progress", "stage": "started"}, "result": {"kind": "result", "status": "completed"},
+                  "readiness": {"kind": "readiness", "message": words.replace("_", " ")}}[kind]
+        self.write({"version": 1, "call_id": "stub-call", **fields})
+
+    def write(self, line: dict) -> None:
+        self.connection.sendall((json.dumps(line) + "\n").encode("utf-8"))
+
+    def linger(self, seconds: float) -> None:
+        parent = os.getpid()
+        if os.fork():
+            return
+        for descriptor in (0, 1, 2):  # hold none of the runtime's pipes
+            os.dup2(os.open(os.devnull, os.O_RDWR), descriptor)
+        while os.getppid() == parent:
+            time.sleep(0.01)
+        time.sleep(seconds)
+        os._exit(0)
 
 
 def catalog(stub_dir: Path, name: str, args: list[str]) -> int:
@@ -140,9 +174,14 @@ def main() -> int:
         saved.write_text(json.dumps({"turns": earlier + 1, "memory": memory}))
 
     save()
+    sink = Sink()
     for step in prompt.split():
         kind, _, value = step.partition(":")
-        if kind == "say":
+        if kind == "event":
+            sink.send(value)
+        elif kind == "linger":
+            sink.linger(float(value))
+        elif kind == "say":
             emit(text=value)
         elif kind == "text":
             emit(text=value.replace("_", " "))

@@ -132,6 +132,37 @@ class ClientTests(unittest.TestCase):
         client = self.make_client(lambda _: httpx.Response(200, json={"results": [geocode(granularity="GEOMETRIC_CENTER", types=["premise"])]}))
         self.assert_error("needs_clarification", client.resolve, {"address": "400 Broad St Seattle"})
 
+    def test_address_precision_rule(self):
+        # Observed 2026-12-06 (redacted): a street address matched at its building's centre is
+        # precise; a premise-only centre, an approximate match and an area are not.
+        for granularity, types in (("ROOFTOP", ["street_address"]), ("GEOMETRIC_CENTER", ["premise", "street_address"])):
+            client = self.make_client(lambda _, g=granularity, t=types: httpx.Response(
+                200, json={"results": [geocode(placeId="ChIJ_address", granularity=g, types=t)]}))
+            endpoint = client.resolve({"address": "85 Market St, Seattle, WA"})
+            self.assertEqual(("ChIJ_address", granularity == "GEOMETRIC_CENTER"),
+                             (endpoint["place_id"], endpoint.get("precision") == "building_centre"))
+        for granularity, types, reason in (("GEOMETRIC_CENTER", ["premise"], "approximate_location"),
+                                           ("APPROXIMATE", ["street_address"], "approximate_location"),
+                                           ("GEOMETRIC_CENTER", ["route"], "area")):
+            client = self.make_client(lambda _, g=granularity, t=types: httpx.Response(
+                200, json={"results": [geocode(granularity=g, types=t)]}))
+            error = self.assert_error("needs_clarification", client.resolve, {"address": "Market St"})
+            self.assertEqual(reason, error.details["clarification"])
+
+    def test_an_area_is_never_offered_back_and_candidates_follow_the_place_id_rule(self):
+        # Observed 2026-12-06 (redacted): a market's place ID was Google's neighborhood entity, so
+        # offering it back made the caller resubmit it in a loop.
+        client = self.make_client(lambda _: httpx.Response(200, json=geocode(
+            placeId="ChIJ_area", granularity="APPROXIMATE", types=["neighborhood", "political"])))
+        error = self.assert_error("needs_clarification", client.resolve, {"place_id": "ChIJ_area"})
+        self.assertEqual(("area", []), (error.details["clarification"], error.details["candidates"]))
+        client = self.make_client(lambda _: httpx.Response(200, json={"results": [
+            geocode(placeId="premise", granularity="GEOMETRIC_CENTER", types=["premise"]),
+            geocode(placeId="rough", granularity="APPROXIMATE", types=["street_address"]),
+            geocode(placeId="area", granularity="APPROXIMATE", types=["neighborhood", "political"])]}))
+        error = self.assert_error("needs_clarification", client.resolve, {"address": "Market"})
+        self.assertEqual(["premise"], [c["place_id"] for c in error.details["candidates"]])
+
     def test_malformed_locations_are_controlled_errors(self):
         for change in ({"location": None}, {"location": {"latitude": "47", "longitude": 20}},
                        {"location": {"latitude": 91, "longitude": 20}}, {"types": "street_address"},

@@ -2,13 +2,10 @@ import {recoverSealedHotel} from './hotel-credential-channel/native-recovery.js'
 import {runHotelPairingMode} from './hotel-credential-channel/pairing-mode.js';
 import {recoverExtensionAccount} from './extension-recovery.js';
 import {recoverRoutedExtensionAccount} from './routed-extension-recovery.js';
-import {recoverManagedAccount} from './account-recovery.js';
-import {readAlaskaIdentity} from '../../flight-harness/src/providers/alaska-identity.js';
-import {chromium, type BrowserContext} from 'playwright-core';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {recoverySources, validCredential, type Credential} from './recovery.js';
+import {validCredential, type Credential} from './recovery.js';
 import {writeRecoveryOutcome, type RecoveryEvent, type RecoveryResult,type RoutedRecoveryEvidence} from './outcome.js';
 import {parseRecoveryRoute,type RecoveryRoute} from './recovery-route.js';
 
@@ -19,20 +16,18 @@ async function run(): Promise<RecoveryResult> {
   if ((source!=='alaska' && source!=='delta' && source!=='united' && source!=='ihg' && source!=='hilton' && source!=='marriott') || !profile || !/^[a-z0-9_-]{1,32}$/.test(profile)) return 'failed';
   let route:RecoveryRoute|undefined;
   try{route=parseRecoveryRoute(source,extra);}catch{return 'failed';}
-  const config=recoverySources.alaska;
   const directory=path.join(os.homedir(),'Library','Application Support','Personal Assistant','browser-profiles',source,profile);
   const startedAt=Date.now();
   const events:RecoveryEvent[]=['worker-started'];
   const emit=(event:RecoveryEvent)=>{if(!events.includes(event) && events.length<24)events.push(event);};
-  let context:BrowserContext|undefined;
   let credential:Credential|undefined;
   let bytes=Buffer.alloc(0);
   let cancelled=false;
   const controller=new AbortController();
   let bound=false;
   let result:RecoveryResult='failed';
-  let routedEvidence:RoutedRecoveryEvidence|undefined=route&&(source==='delta'||source==='united')?{source,route,passwordSubmission:false,cleanup:'confirmed',human:'none',disposition:'unknown-error'}:undefined;
-  const close=()=>{cancelled=true;controller.abort();process.stdin.destroy();void context?.close().catch(()=>{});};
+  let routedEvidence:RoutedRecoveryEvidence|undefined=route&&(source==='alaska'||source==='delta'||source==='united')?{source,route,passwordSubmission:false,cleanup:'confirmed',human:'none',disposition:'unknown-error'}:undefined;
+  const close=()=>{cancelled=true;controller.abort();process.stdin.destroy();};
   // Hotel recovery's overall bound starts before reading the private credential pipe.
   // Its adapter cancels earlier to leave owned-tab cleanup time within this cap.
   const hiltonDeadline=source==='hilton'||source==='ihg'||source==='marriott'?setTimeout(close,88000):undefined;
@@ -50,30 +45,24 @@ async function run(): Promise<RecoveryResult> {
     const binding=JSON.parse(fs.readFileSync(path.join(directory,'.harness-profile.json'),'utf8'));
     if(binding.source!==source || binding.profile!==profile)return result;
     bound=true;
-    const launch=(data:string,visible=false)=>chromium.launchPersistentContext(data,{
-      executablePath:'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-      headless:!visible,chromiumSandbox:true,
-      ignoreDefaultArgs:['--password-store=basic','--use-mock-keychain','about:blank'],
-      args:['--restore-last-session'],viewport:{width:1440,height:1000},
-    });
     if(source==='hilton'||source==='ihg'||source==='marriott'){
       result=await recoverSealedHotel(directory,source,profile,credential,controller.signal,step=>emit(`hotel-sealed-${step}`));
-    } else if(source==='alaska') {
-      result=await recoverManagedAccount(directory,source,profile,credential,{launch,onVerificationReady:()=>process.stdout.write('verification-ready\n'),inspectIdentity:readAlaskaIdentity,config,cancelled:()=>cancelled,onContext:value=>{context=value;},onEvent:emit});
     } else {
+      // Alaska always has its implied route, so it is recovered in the everyday
+      // Chrome like the others. This worker starts no browser of its own for it.
       if(route){
         // If the routed operation itself throws, no absent event can authorize
         // another password. Its returned receipt must establish safe evidence.
         routedEvidence={source,route,passwordSubmission:'unknown',cleanup:'unknown',human:'none',disposition:'unknown-error'};
         const recovered=await recoverRoutedExtensionAccount(directory,source,profile,credential,controller.signal,route,emit,()=>process.stdout.write('verification-ready\n'));
         result=recovered.result;routedEvidence=recovered.evidence;
-      }else result=await recoverExtensionAccount(directory,source,profile,credential,controller.signal,emit,()=>process.stdout.write('verification-ready\n'));
+      }else if(source==='alaska')result='failed';
+      else result=await recoverExtensionAccount(directory,source,profile,credential,controller.signal,emit,()=>process.stdout.write('verification-ready\n'));
     }
   } catch {result='failed';}
   finally {
     bytes.fill(0);
     if(credential){credential.username='';credential.password='';}
-    try {await context?.close();} catch {result='failed';}
     if(cancelled){result='failed';if(routedEvidence)routedEvidence={...routedEvidence,disposition:'cancelled'};}
     if(bound)writeRecoveryOutcome(directory,routedEvidence?{version:2,helperPid:process.ppid,startedAt,result,events,...routedEvidence}:{version:1,helperPid:process.ppid,startedAt,result,events});
     clearTimeout(hiltonDeadline);

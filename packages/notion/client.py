@@ -11,8 +11,9 @@ from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 from mcp.shared.auth import OAuthClientMetadata
 
+from . import staged
 from .auth import Callback, OAuth, check_request
-from .common import ENDPOINT, MAX_RESULT, NotionError, email, login_required, parse_json, uuid
+from .common import COMMAND_SECONDS, ENDPOINT, LOGIN_WINDOW, MAX_RESULT, NotionError, email, login_required, parse_json, uuid
 from .storage import TokenStore, fingerprint, identity_matches
 
 READ = {'search', 'ai-search', 'fetch', 'get-comments', 'get-users', 'get-teams',
@@ -137,7 +138,7 @@ def validate_arguments(tool, arguments):
 
 @asynccontextmanager
 async def connected(store, *, login=False):
-    callback = Callback(store.profile, workspace=store.profiles.alias)
+    callback = Callback(store.profile, workspace=store.profiles.alias, deadline=store.deadline)
     try:
         uri = await callback.bind() if login else str((await store.get_client_info()).redirect_uris[0])
         auth = OAuth(server_url=ENDPOINT, storage=store,
@@ -148,7 +149,10 @@ async def connected(store, *, login=False):
         async with httpx.AsyncClient(auth=auth, timeout=60, follow_redirects=False, trust_env=False,
                                      event_hooks={'request': [check_request]}) as http:
             async with streamable_http_client(ENDPOINT, http_client=http) as (read, write, _):
-                async with ClientSession(read, write, read_timeout_seconds=timedelta(seconds=360 if login else 60)) as session:
+                # Consent runs inside the first request; its read timeout outlasts
+                # the longest command deadline, so it never ends consent early.
+                read_timeout = COMMAND_SECONDS + LOGIN_WINDOW if login else 60
+                async with ClientSession(read, write, read_timeout_seconds=timedelta(seconds=read_timeout)) as session:
                     await session.initialize()
                     auth.frozen = True
                     yield session
@@ -214,7 +218,8 @@ async def execute(profiles, credentials, profile, deadline, *, command, expected
     confirmed = None
     dispatched_write = False
     try:
-        async with asyncio.timeout(deadline.remaining()):
+        async with asyncio.timeout(deadline.remaining()) as timer:
+            deadline.bind(timer)
             selected = profiles.select(profile, workspace, login=command == 'login')
             if command == 'login':
                 expected_email, expected_workspace = email(expected_email), uuid(expected_workspace)
@@ -248,8 +253,11 @@ async def execute(profiles, credentials, profile, deadline, *, command, expected
                     if tool_name not in tools:
                         raise NotionError('TOOL_UNAVAILABLE', 'Notion did not advertise that tool. Run tools to discover current names.')
                     validate_arguments(tools[tool_name], arguments)
+                    # Property names are checked against the target's current schema
+                    # before the write; background work Notion queues is awaited here.
+                    await staged.check_data_keys(session, tools, tool_name, arguments)
                     dispatched_write = intent == 'write'
-                    result = await session.call_tool(tool_name, arguments)
+                    result = await staged.settle(session, tools, await session.call_tool(tool_name, arguments))
                     data = result_data(result)
                     confirmed = {**base, 'status': 'tool_error' if result.isError else 'ok', 'tool': tool_name, 'result': data}
     except BaseException as error:

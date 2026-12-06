@@ -1,20 +1,23 @@
 # Weather component
 
-Audience: agents following the [weather skill](../../skills/weather/SKILL.md) who
-need the exact public contract (sections "Commands" through "Terms and
-attribution"), and maintainers of `packages.weather` ("Architecture" onward).
+Audience: developers maintaining `packages.weather` and consumers of its private
+utility contract. Personal assistants use the registered weather task tool and
+the canonical weather skill. The command inputs and JSON contract below describe
+the underlying utility.
 
 `bin/weather` returns one local day of hourly weather, modeled air quality and
 current official alerts for a point, in one versioned JSON document whose shape,
 vocabularies, units and exit codes do not depend on which backend answered. Weather
 comes as two collections: `hourly` point rows for instants inside the day, and
 `periods` for the amounts and chances that belong to an interval of time. This file
-is the single owner of that contract and of every provider detail; the skill links
-here instead of restating it.
+is the owner of the utility contract and provider details; the self-contained
+skill describes task choices and result interpretation.
 
 ## Commands
 
-```bash
+Underlying operator utility synopsis:
+
+```text
 bin/weather search QUERY [--country XX]
 bin/weather get --latitude N --longitude N --timezone IANA --date YYYY-MM-DD|today|tomorrow \
     [--units metric|imperial] [--country XX] [--deadline SECONDS]

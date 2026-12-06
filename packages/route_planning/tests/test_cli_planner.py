@@ -1,4 +1,4 @@
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from datetime import timedelta
 import io
 import json
@@ -14,9 +14,11 @@ POINTS = ["--origin-coordinates", "47.6205,-122.3493", "--destination-coordinate
 
 
 class CommandTests(unittest.TestCase):
-    def invoke(self, args, handler=None, key_error=None):
+    def invoke(self, args, handler=None, key_error=None, raw=False):
         calls = []
         def handle(request):
+            if raw:
+                return handler(request)
             calls.append(json.loads(request.content))
             return handler(calls[-1])
         client_factory = lambda *_: GoogleClient("synthetic-key", transport=httpx.MockTransport(handle))
@@ -34,6 +36,23 @@ class CommandTests(unittest.TestCase):
             self.assertEqual(reads, 0)
             self.assertNotIn("synthetic-do-not-print", output)
             self.assertFalse(calls)
+
+    def test_an_area_endpoint_names_its_kind_on_stderr(self):
+        # Observed 2026-12-06, redacted: a named market resolved only to a neighborhood.
+        area = {"places": [{"location": {"latitude": 47.609, "longitude": -122.342}, "id": "ChIJ_area",
+                            "formattedAddress": "Market, Seattle, WA, USA", "displayName": {"text": "Market"},
+                            "types": ["neighborhood", "political"]}]}
+        errors = io.StringIO()
+        with redirect_stderr(errors):
+            code, output, calls, _ = self.invoke(
+                ["plan", "--json", "--origin-query", "Market, Seattle, WA", "--destination-coordinates",
+                 "47.6687,-122.3502", "--mode", "drive", "--arrive-by", utc_iso(utc_now() + timedelta(days=6)),
+                 "--time-zone", "America/Los_Angeles"], handler=lambda _: httpx.Response(200, json=area))
+        result = json.loads(output)
+        self.assertEqual((2, "needs_clarification", "area", []),
+                         (code, result["status"], result["clarification"], result["candidates"]))
+        self.assertEqual(1, len(calls))
+        self.assertEqual("Error detail: area\n", errors.getvalue())
 
     def test_missing_setup_returns_actionable_safe_json(self):
         code, output, calls, _ = self.invoke(["plan", "--json", *POINTS], key_error=RouteError("setup_required", "Run bin/route-plan auth enroll."))
@@ -131,3 +150,17 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(result["modes"][0]["status"], "degraded")
         self.assertEqual(result["modes"][0]["distance_meters"], 26000)
         self.assertEqual(result["modes"][0]["deadline"]["status"], "unknown")
+
+    def test_a_building_centre_endpoint_is_routed_by_place_id_with_a_warning(self):
+        # Observed 2026-12-06, redacted: a street address Google matches at its building's centre.
+        found = {"location": {"latitude": 47.6088, "longitude": -122.3404}, "placeId": "ChIJ_building",
+                 "formattedAddress": "85 Market St", "granularity": "GEOMETRIC_CENTER", "types": ["premise", "street_address"]}
+        sent = []
+        handle = lambda request: httpx.Response(200, json={"results": [found]}) if request.method == "GET" else (
+            sent.append(json.loads(request.content)) or httpx.Response(200, json={"routes": [{"distanceMeters": 6874, "duration": "933s"}]}))
+        code, output, _, _ = self.invoke(["plan", "--json", "--origin", "85 Market St", "--destination-coordinates",
+                                          "47.6687,-122.3502"], handler=handle, raw=True)
+        result = json.loads(output)
+        self.assertEqual("building_centre", result["resolved_endpoints"]["origin"]["precision"])
+        self.assertIn("The origin address is located at the centre of its building, not at a specific entrance.", result["warnings"])
+        self.assertEqual({"placeId": "ChIJ_building"}, sent[0]["origin"])

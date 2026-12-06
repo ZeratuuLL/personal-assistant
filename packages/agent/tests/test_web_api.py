@@ -218,7 +218,9 @@ class HostOriginTests(WebCase):
 
         listeners = subprocess.run(["lsof", "-nP", "-a", "-p", str(server.proc.pid), "-iTCP", "-sTCP:LISTEN"],
                                    capture_output=True, text=True).stdout.splitlines()[1:]
-        self.assertEqual([line.split()[-2] for line in listeners], [f"127.0.0.1:{server.port}"])
+        addresses = [line.split()[-2] for line in listeners]  # the HTTP interface and the task-tool event sink
+        self.assertTrue(len(addresses) == 2 and f"127.0.0.1:{server.port}" in addresses, addresses)
+        self.assertTrue(all(address.startswith("127.0.0.1:") for address in addresses), addresses)
 
     def test_a_foreign_origin_can_change_and_launch_nothing(self):
         server = self.serve()

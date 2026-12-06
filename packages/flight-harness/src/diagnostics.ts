@@ -11,10 +11,11 @@ import type {DeltaSearchFailure} from '../../browser-extension/src/delta-search-
 import type {AccountStage,AccountFailure,LastPageState} from '../../browser-extension/src/account-protocol.js';
 import type {RecoveryEvent} from '../../credential-worker/src/outcome.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { FlightError, renderError, failureReasons } from './errors.js';
+import { FlightError, SignedOutError, renderError, failureReasons, signedOutDetail, signedOutReason } from './errors.js';
 export type DiagnosticStep = `united-execution-${UnitedExecution['stage']}-${UnitedExecution['cause']}` | 'united-lock-acquired' | 'united-connect-start' | 'united-connected' | 'united-browser-result' | `delta-dom-search-${DeltaDomSearchFailure}` | 'delta-dom-search-captured' | `united-search-${UnitedSearchFailure}` | 'united-search-captured' | `delta-search-${DeltaSearchFailure}` | 'delta-search-captured' | 'account-verified' | `extension-page-${LastPageState}` | `extension-${AccountStage}-${AccountFailure}` | 'search-auth-recovery' | 'search-recovery-exhausted' | 'search-resumed' | 'search-network-retry' | 'credential-missing' | `recovery-${RecoveryEvent}` | 'credential-verification' | 'credential-enrollment' | 'credential-migration' | 'credential-recovery' | 'session-renewal' | 'saved-session-reused' | 'manual-browser-ready' | 'browser-native-crash' | 'browser-disconnected' | 'session-login-error' | 'login-identifier-error' | 'login-password-error' | 'login-form-error' | 'network-http-400' | 'network-http-409' | 'network-http-412' | 'network-http-428' | 'network-http-4xx' | 'manual-login-confirmed' | 'session-reopen' | 'manual-browser-launch' | 'manual-browser-close' | 'login-reported-failure' | 'network-http2-error' | 'network-dns-error' | 'network-connection-reset' | 'network-timeout' | 'network-http-401' | 'network-http-403' | 'network-http-429' | 'network-http-444' | 'network-http-5xx' | 'network-request-failed' | 'operation-started' | 'profile-lock' | 'browser-launch' | 'navigation' | 'session-check' | 'session-authenticated' | 'session-signed-out' | 'session-challenge' | 'session-unknown' | 'http-forbidden' | 'search-submit' | 'return-search' | 'return-continue-saver' | 'return-continue-flights' | 'response-parse' | 'response-html' | 'response-access-challenge' | 'response-invalid-json' | 'cache-hit' | 'cache-miss' | 'forced-refresh';
 type Event = { at: string; step: DiagnosticStep };
 export interface FailureContext { operation?: string; source?: string; profile?: string }
@@ -25,6 +26,15 @@ const safeContext = (context: FailureContext): FailureContext => ({
   operation: label(context.operation), source: label(context.source), profile: label(context.profile),
 });
 const note = 'Safe operation diagnostics only. Unknown exception details are intentionally omitted.';
+// Run logs live under the application folder, in runs/flight beside the other tools'
+// run folders, never in the system temp folder. Each run gets its own private folder.
+export const flightRunsDir = (): string => path.join(os.homedir(), 'Library', 'Application Support', 'Personal Assistant', 'runs', 'flight');
+function runDirectory(root: string | undefined): string {
+  if (root === undefined) { root = flightRunsDir(); fs.mkdirSync(root, {recursive: true, mode: 0o700}); }
+  const directory = path.join(root, new Date().toISOString().replace(/[:.]/g, '-') + '-' + process.pid + '-' + randomBytes(4).toString('hex'));
+  fs.mkdirSync(directory, {mode: 0o700});
+  return directory;
+}
 export function withDiagnostics<T>(work: () => Promise<T>): Promise<T> {
   return traces.run({events: []}, work);
 }
@@ -44,13 +54,12 @@ function snapshot(trace: Trace): boolean {
 }
 // Begin before launching a manual flow. Checkpoints survive a killed npm/Node
 // process; "running" is the last recorded status, never an assertion of liveness.
-export function startDiagnosticLog(context: FailureContext, tmpRoot = os.tmpdir()): string | undefined {
+export function startDiagnosticLog(context: FailureContext, root?: string): string | undefined {
   const trace = traces.getStore();
   if (!trace) return undefined;
   if (trace.live) return trace.live.logPath;
   try {
-    const directory = fs.mkdtempSync(path.join(tmpRoot, 'flight-harness-run-'));
-    fs.chmodSync(directory, 0o700);
+    const directory = runDirectory(root);
     trace.live = {logPath: path.join(directory, 'diagnostic.json'), context: safeContext(context), status: 'running'};
     return snapshot(trace) ? trace.live.logPath : undefined;
   } catch { return undefined; }
@@ -93,7 +102,9 @@ export function diagnosticBrowserProcess(pid: number): void {
 }
 // Allowlisted fields only: no raw exceptions, argv, URLs, account data, HTML,
 // request headers, response bodies, or browser storage enter these writers.
-export function reportFailure(error: unknown, context: FailureContext = {}, tmpRoot = os.tmpdir()): {text: string; exitCode: number; logPath?: string} {
+// The text is the summary, then the code and the log location each on a line of its
+// own, so a caller can read the code and drop the log line without parsing the summary.
+export function reportFailure(error: unknown, context: FailureContext = {}, root?: string): {text: string; exitCode: number; logPath?: string} {
   const safe = renderError(error);
   const filtered = safeContext(context);
   const {source, profile, operation} = filtered;
@@ -102,7 +113,11 @@ export function reportFailure(error: unknown, context: FailureContext = {}, tmpR
   const trace = traces.getStore();
   const contextSummary = source && profile ? `Profile '${profile}' could not complete ${operation ?? 'this operation'} with source '${source}'.` :
     source ? `Source '${source}' could not complete ${operation ?? 'this operation'}.` : safe.text;
-  const reason = source ? failureReasons[code] : undefined;
+  // A confirmed signed-out check keeps its code everywhere. Its reason says what was
+  // seen, and one more line classifies it, so it is not read as an unconfirmed access.
+  const signedOut = error instanceof SignedOutError && error.confirmed;
+  const reported = signedOut ? `${code}\nError detail: ${signedOutDetail}` : code;
+  const reason = source ? (signedOut ? signedOutReason : failureReasons[code]) : undefined;
   const summary = reason ? `${contextSummary} ${reason}` : contextSummary;
   try {
     let logPath: string;
@@ -113,16 +128,15 @@ export function reportFailure(error: unknown, context: FailureContext = {}, tmpR
       if (!snapshot(trace)) throw Error();
       logPath = trace.live.logPath;
     } else {
-      const directory = fs.mkdtempSync(path.join(tmpRoot, 'flight-harness-error-'));
-      fs.chmodSync(directory, 0o700);
+      const directory = runDirectory(root);
       logPath = path.join(directory, 'diagnostic.json');
       fs.writeFileSync(logPath, JSON.stringify({version: 1, at: new Date().toISOString(),
         ...filtered, code, explanation, browserPid: trace?.browserPid, events: trace?.events ?? [], routeAttempts:trace?.routeAttempts, readiness:trace?.readiness,deltaLayout:trace?.deltaLayout,deltaQuery:trace?.deltaQuery,deltaList:trace?.deltaList,deltaCurrency:trace?.deltaCurrency, deltaFarePanel:trace?.deltaFarePanel, deltaInjection:trace?.deltaInjection, deltaTimings:trace?.deltaTimings, unitedList:trace?.unitedList, unitedTimings:trace?.unitedTimings, unitedCost:trace?.unitedCost, unitedResponseComparison:trace?.unitedResponseComparison, note}, null, 2) + '\n',
         {mode: 0o600, flag: 'wx'});
     }
-    return {text: `${summary} Logs saved at ${logPath}`, exitCode: safe.exitCode, logPath};
+    return {text: `${summary}\nError code: ${reported}\nLogs saved at ${logPath}`, exitCode: safe.exitCode, logPath};
   } catch {
-    return {text: `${summary} Diagnostic log could not be saved. Error code: ${code}.`, exitCode: safe.exitCode};
+    return {text: `${summary}\nError code: ${reported}\nDiagnostic log could not be saved.`, exitCode: safe.exitCode};
   }
 }
 
@@ -131,7 +145,7 @@ export function diagnosticRouteAttempts(attempts:readonly Attempt[]):void {
  const trace=traces.getStore();if(!trace)return;
  const safe:Attempt[]=[];
  for(const a of attempts.slice(0,12)){
-  if(!a||!['firefox','chrome'].includes(a.route)||!['session-search','recovery','recovered-search'].includes(a.operation)||!['setup','session','search','cache-guard','recovery'].includes(a.phase)||!['success','failure'].includes(a.outcome)||!(a.reason==='none'||routeReasons.includes(a.reason))||!['next-route','credentials','terminal'].includes(a.eligibility)||!['confirmed','not-owned','unknown'].includes(a.cleanup)||!Number.isSafeInteger(a.durationMs)||a.durationMs<0)continue;
+  if(!a||a.route!=='chrome'||!['session-search','recovery','recovered-search'].includes(a.operation)||!['setup','session','search','cache-guard','recovery'].includes(a.phase)||!['success','failure'].includes(a.outcome)||!(a.reason==='none'||routeReasons.includes(a.reason))||!['next-route','credentials','terminal'].includes(a.eligibility)||!['confirmed','not-owned','unknown'].includes(a.cleanup)||!Number.isSafeInteger(a.durationMs)||a.durationMs<0)continue;
   const row:Attempt={route:a.route,operation:a.operation,phase:a.phase,outcome:a.outcome,reason:a.reason,eligibility:a.eligibility,cleanup:a.cleanup,durationMs:a.durationMs};
   if(a.cache==='live'||a.cache==='cache')row.cache=a.cache;
   if(a.humanPolicy==='allow'||a.humanPolicy==='after-password')row.humanPolicy=a.humanPolicy;

@@ -1,19 +1,23 @@
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
+import {randomBytes} from 'node:crypto';
 import {createHost} from './host.js';
 import {binding, legacyBinding, requestContext, commandPolicy, resourceSummary, sessionProbe, type ResourceSummary, type SessionProbe} from './protocol.js';
 import {BridgeError, bridgeError} from './errors.js';
 import {defaultStateRoot, install, readConnection, repositoryRoot} from './install.js';
+/** Command names; `parseArgs` accepts these as the first word. */
+export const commands = ['setup','check','probe-session'];
+/** Option names; each takes a value. */
+export const options = ['--source','--profile','--state-dir'];
 export function parseArgs(args: string[]) {
   if (args.length === 0 || (args.length === 1 && args[0] === '--help')) return {kind:'help'} as const;
   const [kind,...rest] = args;
-  if (!['setup','check','probe-session'].includes(kind!)) throw new BridgeError('INVALID_INPUT');
+  if (!commands.includes(kind!)) throw new BridgeError('INVALID_INPUT');
   const flags = new Map<string,string>();
   for (let i=0;i<rest.length;i+=2) {
     const key=rest[i],value=rest[i+1];
-    if (!['--source','--profile','--state-dir'].includes(key!) || !value || value.startsWith('--') || flags.has(key!)) throw new BridgeError('INVALID_INPUT');
+    if (!options.includes(key!) || !value || value.startsWith('--') || flags.has(key!)) throw new BridgeError('INVALID_INPUT');
     flags.set(key!,value);
   }
   const source=flags.get('--source')??'',profile=flags.get('--profile')??'';
@@ -52,7 +56,8 @@ export function renderProbe(source: string, profile: string, result: SessionProb
     'Authentication unverified. The requested profile has not been authenticated by this probe.',
     'This active probe may create server flow or device-risk records. Avoid repeated probes without a diagnostic need.'].join('\n');
 }
-export async function main(args: string[]): Promise<number> {
+// `repository` is a test seam for the built bundle's location, never a CLI option.
+export async function main(args: string[], dependencies: {repository?: () => string} = {}): Promise<number> {
   let log: string | undefined, scope = '';
   const events: string[] = [];
   const note = (event: string) => { events.push(event); if (log) fs.writeFileSync(log,JSON.stringify({events})+'\n',{mode:0o600}); };
@@ -63,10 +68,16 @@ export async function main(args: string[]): Promise<number> {
       return 0;
     }
     scope = command.kind === 'setup' ? 'Browser extension: ' : `${command.source}/${command.profile}: `;
-    const scratch = fs.mkdtempSync(path.join(os.tmpdir(),'browser-extension-')); fs.chmodSync(scratch,0o700);
+    // The run log lives under the application folder, in runs/browser-extension beside
+    // the state folder (as the hotel debug logs use runs/debug), never in the system
+    // temp folder. With --state-dir it follows that directory's parent.
+    const runs = path.join(path.dirname(command.root),'runs','browser-extension');
+    fs.mkdirSync(runs,{recursive:true,mode:0o700});
+    const scratch = path.join(runs,new Date().toISOString().replace(/[:.]/g,'-')+'-'+process.pid+'-'+randomBytes(4).toString('hex'));
+    fs.mkdirSync(scratch,{mode:0o700});
     log = path.join(scratch,'diagnostic.json'); note('start');
     if (command.kind === 'setup') {
-      const bundle = path.join(repositoryRoot(),'dist/browser-extension');
+      const bundle = path.join((dependencies.repository ?? repositoryRoot)(),'dist/browser-extension');
       let assets: Map<string,string>;
       try {
         assets = new Map(['reload.html','reload.js'].map(name=>{

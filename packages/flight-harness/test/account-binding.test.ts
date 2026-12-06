@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {managedAlaskaStamp} from './account-fixture.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -10,7 +11,6 @@ import {ProfileStore} from '../src/profile.js';
 import {createAuthSetup} from '../src/auth-setup.js';
 import {adapterFor} from '../src/providers/registry.js';
 import {FlightError,IdentityRequiredError} from '../src/errors.js';
-import {searchWithRecovery} from '../src/search-recovery.js';
 import {parseArgs} from '../src/args.js';
 const proof={passwordSubmitted:true,browserClosed:true};
 const query={provider:'alaska' as const,profile:'a',origin:'SEA',destination:'SFO',depart:'2099-09-21',adults:1,children:0,points:false};
@@ -63,7 +63,7 @@ test('cache rejects missing/changed binding and provenance changes between fetch
 test('consolidated setup creates only supported profile, enrolls only if missing and reports reuse honestly',async t=>{
   const {store}=fixture(t);const calls:string[]=[];
   let stored=false;let submitted=true,manual=false;
-  const adapter={...adapterFor('alaska'),login:async(profile:string,options?:import('../src/providers/airline-session.js').LoginOptions)=>{
+  const adapter={...adapterFor('alaska'),...managedAlaskaStamp,login:async(profile:string,options?:import('../src/providers/airline-session.js').LoginOptions)=>{
     const d=store.require('alaska',profile);
     if(!readAccountBinding(d,'alaska',profile))establishAccountBinding(d,'alaska',profile,newAccountCandidate(d),'synthetic-'+profile,proof);
     calls.push('login:'+profile);assert.equal(options?.allowEnrollment,false);assert.equal(options?.interactive,false);
@@ -78,12 +78,6 @@ test('consolidated setup creates only supported profile, enrolls only if missing
   await assert.rejects(setup('alaska','new'),{code:'VERIFICATION_REQUIRED'});
   assert.equal(parseArgs(['auth','setup','--source','alaska','--profile','new']).kind,'auth-setup');
 });
-test('account verification recovery has the same single attempt budget as sign-out',async()=>{
-  let recoveries=0;
-  const adapter={...adapterFor('alaska'),search:async()=>{throw new IdentityRequiredError();},login:async()=>{recoveries++;}};
-  await assert.rejects(searchWithRecovery(query,adapter,()=>{}),{code:'RECOVERY_FAILED'});assert.equal(recoveries,1);
-});
-
 test('human enrollment requires both a fresh candidate and an explicit handoff plus a clean close',t=>{
  const {dir}=fixture(t);const candidate=newAccountCandidate(dir);
  for(const humanEnrollment of [undefined,{freshCandidate:false,handoffRequested:true},{freshCandidate:true,handoffRequested:false}]){

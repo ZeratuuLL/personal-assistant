@@ -43,12 +43,24 @@ from unittest.mock import patch
 
 from kit import REASONS, REPO, Server, Workspace, asked, pid_alive, replied, saved_turn, wait_until
 
+from packages.domain_api import generate
+
 STAND_IN = "--stand-in-codex"
 PROFILE = json.loads((Path(__file__).parent / "profiles" / "codex.json").read_text(encoding="utf-8"))
 CATALOG = json.loads((Path(__file__).parent / "profiles" / "codex_catalog.json").read_text(encoding="utf-8"))
 KEY_NAMES = ("OPENAI_API_KEY", "ANTHROPIC_API_KEY")
 EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
 FINALS = {"turn_completed", "turn_failed", "turn_cancelled"}
+# Personal-assistant mode, spelled out here rather than taken from the code under test.
+CALL_LIMIT_SECONDS = 64800
+BINDINGS = [*(tool["name"] for tool in generate.tools_document()["tools"]), "skill_text"]
+SKILLS = generate.skills_document()["skills"]
+MODE_TEXT = (
+    (REPO / "packages" / "agent" / "assistant-mode.md").read_text(encoding="utf-8").rstrip("\n") + "\n\n## Skills\n\n"
+    "Before using a tool for a task, read the matching skill's instructions with the `skill_text` tool, giving "
+    "the identifier below. Do not open skill files; they cannot be read here, and no other skill listing "
+    "applies in this mode. In this mode `exec` is switched off. Call the project tools directly by name.\n\n"
+    + "\n".join(f"- `{entry['id']}`: {entry['description']}" for entry in SKILLS) + "\n")
 
 
 def _print(event: dict, **values: str) -> None:
@@ -142,7 +154,23 @@ def launch_line(model: str, effort: str, thread: str | None = None) -> list[str]
     """The arguments Codex must be given, after the executable itself."""
     session = ["resume", thread] if thread else []
     return ["exec", "--json", "--model", model, "-c", f'model_reasoning_effort="{effort}"',
-            "--approve-for-me", "-C", str(REPO), *session, "-"]
+            "--ignore-user-config", "--ignore-rules",
+            "-c", f'mcp_servers.pa.command="{REPO}/bin/pa-tools"',
+            "-c", "mcp_servers.pa.args=[]",
+            "-c", 'mcp_servers.pa.env_vars=["PA_EVENT_SINK", "PA_EVENT_TOKEN"]',
+            "-c", "mcp_servers.pa.enabled_tools=" + json.dumps(BINDINGS),
+            "-c", f"mcp_servers.pa.tool_timeout_sec={CALL_LIMIT_SECONDS}",
+            "-c", "mcp_servers.pa.startup_timeout_sec=60",
+            "-c", 'mcp_servers.pa.default_tools_approval_mode="approve"',
+            "-c", 'approval_policy="never"',
+            "-c", 'web_search="disabled"',
+            "-c", 'features.code_mode.direct_only_tool_namespaces=["mcp__pa", "mcp__pa__", "pa"]',
+            "-s", "read-only",
+            "-c", "developer_instructions=" + json.dumps(MODE_TEXT),
+            "--disable", "shell_tool", "--disable", "unified_exec", "--disable", "apps", "--disable", "plugins",
+            "--disable", "code_mode_host", "--disable", "multi_agent", "--disable", "image_generation",
+            "--disable", "goals", "--disable", "view_image", "--disable", "sleep_tool",
+            "-C", str(REPO), *session, "-"]
 
 
 class CodexCase(unittest.TestCase):

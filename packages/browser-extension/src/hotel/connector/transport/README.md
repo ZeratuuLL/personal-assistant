@@ -111,7 +111,10 @@ successful read reply replaced by a refusal (`buffer-exhausted` at delivery or
 outbound, or an invalid result) discards its private result through
 `discardResult`, so no unreachable capture stays charged. A `buffer-exhausted`
 refusal carries a value-free budget diagnostic (stage and KiB counts) to an opted-in
-peer. Per-operation metadata and outstanding requests also have fixed caps. Human waits share one non-renewing 15-minute window.
+peer. Per-operation metadata and outstanding requests also have fixed caps. The
+hotel harness requests one non-renewing 10-minute human-login window per provider
+and profile, beginning at the first prompt. The transport's existing maxima
+support this request, and the operation deadline allows the full window.
 
 Supply a private connector-local `LeaseStore` (for example a namespaced
 `chrome.storage.local` record) before constructing sessions. Acquire persists the

@@ -1,0 +1,71 @@
+// The human sign-in window through the layer command path (`runLayer`), with IHG's production reader
+// and driver, the real operation and recovery policy, a connector double over the IHG page model and a
+// simulated clock. No real wait, browser, account or provider is involved.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {randomHex} from '../../browser-extension/src/hotel/connector/transport/wire.js';
+import {ConnectorError} from '../src/connector/client.js';
+import {runLayer} from '../src/layers/dispatch.js';
+import type {LayerReader} from '../src/layers/reader.js';
+import {renderLayer} from '../src/layers/render.js';
+import {ihgLayers} from '../src/providers/ihg/layers.js';
+import {localFixture} from './fixtures/connector-operation.js';
+import {IhgFixtureOperation} from './fixtures/ihg-connector.js';
+
+const S = 'Human login is still needed. This attempt timed out after 10 minutes. Make sure the person is available to sign in before calling this tool again.';
+const turn = () => new Promise<void>(resolve => setImmediate(resolve));
+
+test('a sign-in that never completes ends as LOGIN_TIMEOUT 600 s after the prompt, even late in the operation, with one prompt and no retry', async t => {
+    // Simulated time runs four times faster than real time until the prompt, then only as the test moves it.
+    t.mock.timers.enable({apis: ['setTimeout', 'Date'], now: Date.now()});
+    let held = false, last = performance.now(), stopped = false;
+    const pump = () => { if (stopped) return; const now = performance.now(); if (!held) t.mock.timers.tick(Math.floor((now - last) * 4)); last = now; setImmediate(pump); };
+    setImmediate(pump); t.after(() => { stopped = true; });
+
+    const f = await localFixture(t, 'ihg'), pages = new IhgFixtureOperation({account: 'signed-out'});
+    t.after(() => pages.close());
+    const calls: {method: string; at: number}[] = [], notices: string[] = [], cancelled: number[] = [];
+    let operations = 0, promptedAt = 0, endedAt = 0, waitingAt599 = false;
+    const connect = async (options: {hello: {clientId: string}}) => {
+        const reference = {owner: {clientId: options.hello.clientId, operationId: randomHex(), epoch: randomHex()}, resumeProof: 'f'.repeat(64), deadline: 0};
+        const mine = new Set<string>(), operation = ++operations;
+        return {
+            async open(params: {durationMs: number}) {
+                pages.beginOperation(); reference.deadline = Date.now() + params.durationMs;
+                // The authentication operation's earlier work: the prompt comes 25 simulated minutes in.
+                if (operation === 2) t.mock.timers.tick(25 * 60000);
+                return reference;
+            },
+            async call(_reference: unknown, method: string, params: any, callOptions: any) {
+                calls.push({method, at: Date.now()});
+                if (params?.tab && !mine.has(params.tab.id)) throw new ConnectorError('ownership-mismatch');
+                if (method === 'human.wait') {
+                    held = true; promptedAt = Date.now();
+                    assert.deepEqual([params.durationMs, callOptions.timeoutMs], [600000, 600000]);
+                    await turn();
+                    t.mock.timers.tick(599000); for (let i = 0; i < 20; i++) await turn();
+                    waitingAt599 = cancelled.length === 0;
+                    t.mock.timers.tick(1000); endedAt = Date.now(); held = false; last = performance.now();
+                    return new Promise(() => {}); // the person is still on the page: the connector never answers
+                }
+                const result: any = await (pages.call as any)(method, params, callOptions);
+                if ((method === 'tab.create' || method === 'tab.adopt') && result?.tab?.id) mine.add(result.tab.id);
+                return result;
+            },
+            async cancel() { if (operation === 2) cancelled.push(Date.now()); return {cancelled: true, effects: 'none', cleanup: 'complete'}; },
+            async finish() { return {closed: true, cleanup: 'complete'}; },
+            async close() {},
+        } as any;
+    };
+    const connector = {assertWorker: () => undefined, sessions: f.sessions, connect, credentials: async () => ({invoke: async () => 'not-enrolled' as const, receipts: {consume: async () => 'submitted'} as never})};
+    const reader = {points: (input: any, context: any) => ihgLayers.points!(input, {...context, connector, onHumanLogin: (message: string) => notices.push(message)})} as unknown as LayerReader;
+    const sections = await runLayer({command: 'points', targets: [{source: 'ihg', profile: f.profile}], queries: []} as never, {sessions: f.sessions, readers: () => reader});
+
+    assert.deepEqual([sections[0]!.failure?.code, sections[0]!.failure?.message, sections[0]!.parts.length], ['LOGIN_TIMEOUT', S, 0]);
+    assert.equal(renderLayer('points', sections).split('LOGIN_TIMEOUT: ' + S).length - 1, 1);
+    assert.equal(waitingAt599, true, 'still waiting 599 s after the prompt, past the operation\'s 30 minutes of working time');
+    assert.equal(endedAt - promptedAt, 600000);
+    // One prompt, then nothing further: no later connector call, no second operation, the authentication operation cancelled.
+    assert.equal(notices.length, 1); assert.equal(operations, 2); assert.equal(cancelled.length, 1);
+    assert.deepEqual(calls.filter(call => call.at >= endedAt && call.method !== 'human.wait'), []);
+});

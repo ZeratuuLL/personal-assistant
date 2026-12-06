@@ -1,0 +1,104 @@
+"""The builders and the parameter reference: bindings follow the definitions, reads stay apart
+from writes, the committed reference is current, and nothing needs a generated file on disk."""
+import contextlib
+import io
+import unittest
+from unittest import mock
+
+import jsonschema
+
+from packages.domain_api import definition, generate
+from packages.domain_api.validate import check_examples
+
+
+def run(argv):
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        status = generate.main(argv)
+    return status, out.getvalue()
+
+
+class BuilderTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.definitions = definition.load_all()
+        cls.tools = {tool["name"]: tool for tool in generate.tools_document(cls.definitions)["tools"]}
+
+    def test_bindings_follow_the_definitions_and_split_reads_from_writes(self):
+        expected = {}
+        for name, loaded in self.definitions.items():
+            self.assertEqual([], check_examples(loaded))
+            for operation in loaded.operations.values():
+                binding = name if operation.effect == "read" else name + "_write"
+                expected.setdefault(binding, (name, operation.effect, []))[2].append(operation.name)
+        self.assertEqual(set(expected), set(self.tools))
+        for binding, (tool, effect, operations) in expected.items():
+            entry = self.tools[binding]
+            self.assertEqual((tool, effect, operations), (entry["tool"], entry["effect"], entry["operations"]))
+            self.assertEqual(operations, entry["input_schema"]["properties"][self.definitions[tool].selector]["enum"])
+            self.assertLessEqual(len(entry["description"]), generate.DESCRIPTION_LIMIT, binding)
+
+    def test_schemas_are_flat_accept_examples_and_refuse_other_operations(self):
+        for tool, loaded in self.definitions.items():
+            for operation in loaded.operations.values():
+                entry = self.tools[generate.binding_name(tool, operation.effect)]
+                jsonschema.Draft202012Validator.check_schema(entry["input_schema"])
+                self.assertFalse({"oneOf", "anyOf", "allOf", "not"} & set(entry["input_schema"]))
+                for example in operation.examples:
+                    jsonschema.validate(example, entry["input_schema"])
+        write = next(op for op in self.definitions["slack"].operations.values() if op.effect == "write")
+        with self.assertRaises(jsonschema.ValidationError):
+            jsonschema.validate(write.examples[0], self.tools["slack"]["input_schema"])
+
+    def test_every_rule_is_described_on_one_of_its_fields(self):
+        for entry in self.tools.values():
+            properties = entry["input_schema"]["properties"]
+            for operation in entry["operations"]:
+                for rule in self.definitions[entry["tool"]].operations[operation].rules:
+                    text = generate.rule_text(rule)
+                    self.assertTrue(any(text in properties[f]["description"] for f in generate.rule_subjects(rule)), text)
+
+    def test_skill_index_and_skill_text(self):
+        skills = generate.skills_document()["skills"]
+        self.assertEqual(list(generate.SKILLS), [entry["id"] for entry in skills])
+        self.assertEqual(skills[0]["text"], generate.skill_text(generate.SKILLS[0]))
+        for refused in ("unknown", "../weather", "skills/weather/SKILL.md", "/etc/passwd", None, ["weather"]):
+            with self.assertRaises(generate.UnknownSkill):
+                generate.skill_text(refused)
+
+    def test_builders_need_no_generated_file(self):
+        self.assertFalse((generate.PACKAGE_DIR / "generated" / "tools.json").exists())
+        self.assertFalse((generate.PACKAGE_DIR / "generated" / "skills.json").exists())
+        with mock.patch("pathlib.Path.exists", side_effect=AssertionError("no file lookup")):
+            self.assertEqual(len(self.tools), len(generate.tools_document(self.definitions)["tools"]))
+
+
+class ReferenceTest(unittest.TestCase):
+    def test_committed_reference_is_current(self):
+        status, output = run(["--check"])
+        self.assertEqual(0, status, output)
+
+    def test_reference_layout(self):
+        definitions = definition.load_all()
+        markdown = generate.reference_markdown(definitions)
+        self.assertEqual(generate.REFERENCE_AUDIENCE, markdown.splitlines()[2])
+        for tool, loaded in definitions.items():
+            section = markdown.split(f"\n## {tool}\n", 1)[1].split("\n## ", 1)[0]
+            self.assertEqual(1, section.count("| Parameter | Type or values | Description |"))
+            self.assertEqual(1, section.count(f"| Operation (`{loaded.selector}`) |"))
+            for operation in loaded.operations.values():
+                self.assertIn(f"| `{operation.name}` | {operation.effect} |", section)
+                for rule in operation.rules:
+                    self.assertIn(generate.rule_text(rule), section)
+            self.assertNotIn("Errors:", section)
+
+    def test_rule_wording(self):
+        self.assertEqual("Give exactly one of `a` or `b`; if several are given, the rejection names one of them.",
+                         generate.rule_text({"kind": "exactly_one_of", "fields": ["a", "b"]}))
+        self.assertEqual("`a` is only allowed when `b` includes \"x\".",
+                         generate.rule_text({"kind": "forbidden_if", "field": "a",
+                                             "when": {"not": {"field": "b", "contains": "x"}}}))
+
+
+if __name__ == "__main__":
+    unittest.main()

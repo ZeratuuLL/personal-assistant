@@ -46,12 +46,20 @@ from unittest.mock import patch
 
 from kit import REASONS, REPO, Server, Workspace, asked, pid_alive, replied, saved_turn, wait_until
 
+from packages.domain_api import definition, generate
+
 STAND_IN = "--stand-in-claude"
 PROFILE = json.loads((Path(__file__).parent / "profiles" / "claude.json").read_text(encoding="utf-8"))
 CATALOG = json.loads((Path(__file__).parent / "profiles" / "claude_catalog.json").read_text(encoding="utf-8"))
 KEY_NAMES = ("OPENAI_API_KEY", "ANTHROPIC_API_KEY")
 EFFORTS = ["low", "medium", "high", "xhigh", "max"]
 FINALS = {"turn_completed", "turn_failed", "turn_cancelled"}
+# Personal-assistant mode, spelled out here rather than taken from the code under test.
+MODE_ENV = ("ENABLE_CLAUDEAI_MCP_SERVERS", "MCP_TOOL_TIMEOUT", "CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT", "PA_EVENT_SINK",
+            "PA_EVENT_TOKEN")
+CALL_LIMIT_MS = 64_800 * 1000
+BINDINGS = [*(tool["name"] for tool in generate.tools_document()["tools"]), "skill_text"]
+MODE_TEXT = (REPO / "packages" / "agent" / "assistant-mode.md").read_text(encoding="utf-8")
 
 
 def _print(event: dict, **values: str) -> None:
@@ -94,9 +102,14 @@ def stand_in(argv: list[str]) -> int:
     if "--input-format" in argv:
         return list_models(argv, stub_dir)
     prompt = sys.stdin.read()
+    # The per-turn tool configuration as it is while the turn runs, and what the launch set in the environment.
+    config = Path(argv[argv.index("--mcp-config") + 1])
     with open(stub_dir / "invocations.jsonl", "a", encoding="utf-8") as log:
         log.write(json.dumps({"argv": argv, "prompt": prompt, "pid": os.getpid(), "cwd": os.getcwd(),
-                              "key_names": [name for name in KEY_NAMES if name in os.environ]}) + "\n")
+                              "key_names": [name for name in KEY_NAMES if name in os.environ],
+                              "config": json.loads(config.read_text(encoding="utf-8")),
+                              "config_mode": oct(config.stat().st_mode & 0o777),
+                              "env": {name: os.environ.get(name) for name in MODE_ENV}}) + "\n")
 
     sessions = stub_dir / "sessions"
     if "--resume" in argv:
@@ -146,12 +159,24 @@ def replies(run: str) -> list[str]:
             for block in event["message"]["content"] if block["type"] == "text"]
 
 
-def launch_line(model: str, effort: str, session: str | None = None) -> list[str]:
-    """The arguments Claude Code must be given, after the executable itself."""
+def turn_config(home: Path, conversation: str, turn: int) -> Path:
+    return Path(home) / "turns" / f"{conversation}-{turn}.mcp.json"
+
+
+def launch_line(home: Path, conversation: str, turn: int, model: str, effort: str,
+                session: str | None = None) -> list[str]:
+    """The arguments Claude Code must be given, after the executable itself: only this project's
+    tool server, two built-in tools (no shell, no file writing) and an exact allow list."""
     resume = ["--resume", session] if session else []
     return ["-p", *resume, "--model", model, "--effort", effort,
-            "--permission-mode", "auto", "--permission-prompts", "none",
-            "--disallowedTools", "mcp__*", "--output-format", "stream-json", "--verbose"]
+            "--permission-mode", "dontAsk", "--permission-prompts", "none",
+            "--mcp-config", str(turn_config(home, conversation, turn)), "--strict-mcp-config",
+            "--tools", "Skill,Read",
+            "--allowedTools", "Skill", f"Read(/{REPO}/skills/**)", f"Read(/{REPO}/.claude/skills/**)",
+            f"Read(/{REPO}/packages/domain_api/generated/parameters.md)", *(f"mcp__pa__{name}" for name in BINDINGS),
+            "--disallowedTools", "mcp__claude_ai_*", "Bash", "Edit", "Write", "NotebookEdit",
+            "--append-system-prompt", MODE_TEXT,
+            "--output-format", "stream-json", "--verbose"]
 
 
 class ClaudeCase(unittest.TestCase):
@@ -199,6 +224,33 @@ class ClaudeCase(unittest.TestCase):
         return self._recorded("catalog-messages.jsonl")
 
 
+class AssistantModeTests(ClaudeCase):
+    def test_each_turn_gets_a_private_configuration_with_its_own_token_and_the_one_call_limit(self):
+        # The launch line itself (project server only, exact allows, no shell tool) is pinned in ``launch_line``.
+        server = self.serve()
+        conversation = server.create("claude-code-local", "model-x", "low")
+        self.assertEqual(server.turn(conversation, "say:a final").names()[-1], "turn_completed")
+        held = server.stream(conversation, "say:b hold:mode final")
+        self.ws.hold_pid("mode")
+        self.assertEqual(oct(turn_config(self.ws.home, conversation, 2).stat().st_mode & 0o777), "0o600")
+        self.ws.release("mode")
+        held.finish()
+        self.assertEqual(list((self.ws.home / "turns").iterdir()), [], "removed when the turn ends")
+        first, second = self.ws.invocations()
+        tokens = [call["env"]["PA_EVENT_TOKEN"] for call in (first, second)]
+        self.assertRegex(tokens[0], r"^[0-9a-f]{32}$")
+        self.assertNotEqual(*tokens)
+        self.assertNotIn(tokens[0], " ".join(first["argv"]))  # in the private file, not on the command line
+        self.assertEqual(first["config"], {"mcpServers": {"pa": {
+            "command": str(REPO / "bin" / "pa-tools"), "args": [], "timeout": CALL_LIMIT_MS,
+            "env": {"PA_EVENT_SINK": first["env"]["PA_EVENT_SINK"], "PA_EVENT_TOKEN": tokens[0]}}}})
+        self.assertEqual({first["env"][name] for name in ("MCP_TOOL_TIMEOUT", "CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT")},
+                         {str(CALL_LIMIT_MS)})
+        self.assertEqual(first["env"]["ENABLE_CLAUDEAI_MCP_SERVERS"], "false")
+        # The one limit, strictly above every bound a tool definition declares.
+        definition.check_call_limit(CALL_LIMIT_MS // 1000, definition.load_all(require_bound=True))
+
+
 class LaunchTests(ClaudeCase):
     def test_launch_carries_the_exact_model_and_effort_and_later_turns_resume(self):
         server = self.serve()
@@ -214,17 +266,17 @@ class LaunchTests(ClaudeCase):
             # the result line repeats "hello"; it is delivered once
             self.assertEqual((first.names(), first.text()), (["turn_started", "text", "turn_completed"], said("hello")))
             [launch] = self.launches(conversation)
-            self.assertEqual(launch["argv"], [str(self.claude), *launch_line(model, effort)])
+            self.assertEqual(launch["argv"], [str(self.claude), *launch_line(self.ws.home, conversation, 1, model, effort)])
             self.assertEqual((launch["model"], launch["effort"]), (model, effort))
             invocation = self.ws.invocations()[-1]
-            self.assertEqual((invocation["argv"], Path(invocation["cwd"])), (launch_line(model, effort), REPO))
+            self.assertEqual((invocation["argv"], Path(invocation["cwd"])), (launch_line(self.ws.home, conversation, 1, model, effort), REPO))
 
             session = self.native(conversation)["session_id"]
             sessions.append(session)
             second = server.turn(conversation, "count say:again final")
             self.assertEqual((second.names()[-1], second.text()), ("turn_completed", said("turns=1", "again")))
-            self.assertEqual(self.launches(conversation)[1]["argv"][1:], launch_line(model, effort, session))
-            self.assertEqual(self.ws.invocations()[-1]["argv"], launch_line(model, effort, session))
+            self.assertEqual(self.launches(conversation)[1]["argv"][1:], launch_line(self.ws.home, conversation, 2, model, effort, session))
+            self.assertEqual(self.ws.invocations()[-1]["argv"], launch_line(self.ws.home, conversation, 2, model, effort, session))
             self.assertEqual(self.native(conversation), {"session_id": session})
         self.assertEqual(self.sessions(), sorted(sessions))  # one session per conversation, none started by a resume
 
@@ -305,13 +357,13 @@ class SessionTests(ClaudeCase):
         shutil.rmtree(self.ws.stub_dir / "sessions")  # Claude Code's own record of the session is gone
         server = self.serve()
         self.assertEqual(server.read(conversation), read_before)
-        for _ in range(2):  # the first failure does not turn the next send into a fresh session either
+        for turn in (3, 4):  # the first failure does not turn the next send into a fresh session either
             lost = server.turn(conversation, "say:fabricated final")
             self.assertEqual(lost.names(), ["turn_started", "turn_failed"])
             failure = lost.events[-1][1]
             self.assertEqual((failure["error_code"], failure["reason"], failure["next_actor"]),
                              ("session_unavailable", "runtime session unavailable", "agent"))
-            self.assertEqual(self.ws.invocations()[-1]["argv"], launch_line("model-x", "high", session))
+            self.assertEqual(self.ws.invocations()[-1]["argv"], launch_line(self.ws.home, conversation, turn, "model-x", "high", session))
         self.assertEqual(self.sessions(), [])
         self.assertEqual(self.native(conversation), {"session_id": session})
         read = server.read(conversation)  # the earlier messages, then two unanswered ones and no reply
@@ -406,7 +458,7 @@ class LifecycleTests(ClaudeCase):
         session = self.native(c)["session_id"]  # saved from Claude Code's first line, before the turn was cancelled
         after = server.turn(c, "count say:d final")
         self.assertEqual((after.names()[-1], after.text()), ("turn_completed", said("turns=1", "d")))
-        self.assertEqual(self.ws.invocations()[-1]["argv"], launch_line("model-x", "low", session))
+        self.assertEqual(self.ws.invocations()[-1]["argv"], launch_line(self.ws.home, c, 2, "model-x", "low", session))
 
 
 if __name__ == "__main__":

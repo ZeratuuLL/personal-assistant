@@ -1,4 +1,5 @@
 import {AccountTab,AccountTabError,pause,type TabsApi} from './account-tabs.js';
+import {alaskaAccountPage,alaskaIdentity} from './alaska-account-page.js';
 import {accountPage,airlineIdentity,unitedAccountMenu,deltaLoginEntryUnavailable,type PageAction,type PageState,type PageInspection} from './account-page.js';
 import {diagnoseUnitedSummary,observeUnitedSummary,unitedAccountSummaryIdentity} from './united-account-summary.js';
 import {classifyAccountProofs,type AccountProof,type AccountDiagnostic,type AccountObservation,type FormShape,type LastPageState,type AccountFailure,type AccountStage,type AccountRequest,type AccountResult,type LegacyAccountResult,type AccountRecoveryMetadata,type AccountCheck,type LoginCredential} from './account-protocol.js';
@@ -63,6 +64,9 @@ async function runAccountFlowTracked(request:Exclude<AccountRequest,{action:'dia
     const proof=await classifyAccountProofs(request.expected,secondaryExpected,identity.identity);
     if(proof==='match')return measured({status:'authenticated',identity:identity.identity,passwordAttempted:false});
     if(proof==='binding-conflict')return fail(proof);
+    // The everyday Chrome is shared: a different Alaska account signed in there is
+    // refused, never signed out or replaced. No form action follows.
+    if(request.source==='alaska')return fail('identity-mismatch');
    }
    if(request.action==='check')return fail(request.expected?'identity-mismatch':'account-unbound');
   }
@@ -125,7 +129,7 @@ async function runAccountFlowTracked(request:Exclude<AccountRequest,{action:'dia
      if(request.expected){const proof=await classifyAccountProofs(request.expected,secondaryExpected,after.identity);if(proof!=='match')return fail(proof);}
      return measured({status:'authenticated',identity:after.identity,passwordAttempted:true});
     }
-   } else if(state==='password'||request.source==='united'&&state==='credentials'){
+   } else if(state==='password'||(request.source==='united'||request.source==='alaska')&&state==='credentials'){
     // A displayed full account target can authorize one bound password attempt;
     // it never counts as an identifier submission or authenticated identity.
     if(request.source==='united'&&state==='password'&&!identifierSubmitted){
@@ -148,6 +152,15 @@ async function runAccountFlowTracked(request:Exclude<AccountRequest,{action:'dia
       }
      }
      await driver.wait();continue;
+    }
+    // Alaska types a password only beside the identifier it submitted in this flow,
+    // or in the same form as that identifier ('credentials'). Its proof is a server
+    // id that no sign-in page shows, so a remembered account cannot be verified and
+    // a password-only form is never answered automatically.
+    if(request.source==='alaska'&&state==='password'&&!identifierSubmitted){
+     stage='identifier';
+     if(request.expected&&canHandoff())return await handoff();
+     return fail('contract-unobserved');
     }
     stage='password';await driver.beforePassword();
     // A thrown submission RPC exits this flow, so an ambiguous reply is never
@@ -210,7 +223,7 @@ export async function performAccount(request:AccountRequest,api:TabsApi,signal:A
  let creationStarted=false,createdId:number|undefined,removalConfirmed=false;
  // close() also tolerates a failed lookup after failed removal. Routed replay
  // needs stronger evidence: no creation dispatched, or removal acknowledged by
- // the supplied API (including Firefox's scoped positive-absence check).
+ // the supplied API (including a scoped positive-absence check).
  const ownedApi:TabsApi=routed?{...api,tabs:{...api.tabs,
   create:async options=>{creationStarted=true;const created=await api.tabs.create(options);createdId=created.id;return created;},
   remove:async id=>{await api.tabs.remove(id);if(id===createdId)removalConfirmed=true;},
@@ -221,20 +234,27 @@ export async function performAccount(request:AccountRequest,api:TabsApi,signal:A
   {status,stage:'browser',passwordAttempted:routed?progress.passwordAttempted:false,lastPageState:'unobserved',...(routed?recoveryMetadata(progress):{})};
  try {
   const summary=request.action==='diagnose'&&request.source==='united';
-  tab=await AccountTab.open(ownedApi,request.source,signal,summary?undefined:airlineIdentity,summary?'united-summary':'default');
+  // Alaska has no page initializer: its identity is a same-origin server read.
+  tab=await AccountTab.open(ownedApi,request.source,signal,summary||request.source==='alaska'?undefined:airlineIdentity,summary?'united-summary':'default');
   if(summary){result=await diagnoseUnitedSummary(tab,signal);}
+  else if(request.source==='alaska'){
+   const driver=alaskaDriver(tab,request,signal,onVerificationReady,shape=>{lastFormShape=shape;});
+   result=request.action==='diagnose'?await diagnoseAccount(driver,signal):await runAccountFlowTracked(request,driver,signal,45000,false,progress);
+  }
   else if(observeDeltaSession&&request.source==='delta'&&request.action==='check'){
    result=await checkDeltaSession(tab,request.profile,request.expected,signal,true,request.secondaryExpected);
   }else {
   const owned=tab;let initialIdentityRead=true;
+  // Delta and United only: Alaska took its own driver above.
+  const wireSource=request.source as 'delta'|'united';
   let rememberedDocument:string|undefined;
   const driver:AccountDriver={
    observeIdentity:request.source==='delta'?()=>owned.run('MAIN',airlineIdentity,'delta','observe'):undefined,
    recoveryEntryUnavailable:request.source==='delta'?()=>owned.run('ISOLATED',deltaLoginEntryUnavailable):undefined,
    identity:async()=>{
-    if(!initialIdentityRead)return readAccountIdentity(owned,request.source);
+    if(!initialIdentityRead)return readAccountIdentity(owned,wireSource);
     initialIdentityRead=false;
-    const identity=await initialAccountIdentity(owned,request.source,signal);
+    const identity=await initialAccountIdentity(owned,wireSource,signal);
     return request.source==='delta'?restoreDeltaAccountEntry(owned,identity,request.action):identity;
    },
    page:async(action,credential)=>{
@@ -271,7 +291,7 @@ export async function performAccount(request:AccountRequest,api:TabsApi,signal:A
    formShape:()=>lastFormShape,
    diagnostic:async()=>{
     const origin=await owned.diagnosticOrigin();let identity:AccountObservation['identity']=null;
-    if(origin==='allowed')try{identity=await owned.run('MAIN',airlineIdentity as (source:'delta'|'united',action:'diagnose')=>Promise<NonNullable<AccountObservation['identity']>>,request.source,'diagnose');}catch{}
+    if(origin==='allowed')try{identity=await owned.run('MAIN',airlineIdentity as (source:'delta'|'united',action:'diagnose')=>Promise<NonNullable<AccountObservation['identity']>>,wireSource,'diagnose');}catch{}
     return {origin,identity,menu:null,sessionRequest:null,sessionRequestFailure:'none'};
    },
    beforePassword:async()=>{await owned.run('MAIN',airlineIdentity,request.source,'install');},
@@ -282,10 +302,10 @@ export async function performAccount(request:AccountRequest,api:TabsApi,signal:A
      inspect:async()=>owned.run('ISOLATED',accountPage,request.source,'inspect') as Promise<PageState>,
      identity:async()=>{
       await owned.run('MAIN',airlineIdentity,request.source,'install');
-      return readAccountIdentity(owned,request.source);
+      return readAccountIdentity(owned,wireSource);
      },
      wait:()=>pause(1000,signal),
-    },signal,15*60*1000,expected??undefined,request.action==='recover'?request.secondaryExpected:undefined);
+    },signal,humanLoginWindowMs,expected??undefined,request.action==='recover'?request.secondaryExpected:undefined);
    }:undefined,
    wait:async()=>{await pause(400,signal);await owned.ready(10000);},
   };
@@ -305,7 +325,10 @@ export async function performAccount(request:AccountRequest,api:TabsApi,signal:A
  return routed?{...result,...recoveryMetadata(progress,cleanup)}:result;
 }
 
-export async function waitForHumanVerification(driver:{ready():Promise<boolean>;inspect():Promise<PageState>;identity:AccountDriver['identity'];wait():Promise<void>},signal:AbortSignal,timeout=15*60*1000,expected?:AccountProof,secondaryExpected?:AccountProof):Promise<{state:'authenticated';identity:string}> {
+// One human login or verification step: 10 minutes from the moment the owned
+// tab is shown to the person. Polling and page changes never extend it.
+export const humanLoginWindowMs=10*60*1000;
+export async function waitForHumanVerification(driver:{ready():Promise<boolean>;inspect():Promise<PageState>;identity:AccountDriver['identity'];wait():Promise<void>},signal:AbortSignal,timeout=humanLoginWindowMs,expected?:AccountProof,secondaryExpected?:AccountProof):Promise<{state:'authenticated';identity:string}> {
  const deadline=Date.now()+timeout;let mismatch=false;
  while(Date.now()<deadline){
   if(signal.aborted)throw new AccountTabError('cancelled');
@@ -333,6 +356,37 @@ export async function waitForHumanVerification(driver:{ready():Promise<boolean>;
   await driver.wait();
  }
  throw new AccountTabError(mismatch?'identity-mismatch':'flow-timeout');
+}
+
+// Alaska's driver: the same flow rules as Delta and United, with its own page
+// adapter and identity read. The login page is reached by navigating to it; the
+// human step uses the same 10-minute window.
+export function alaskaDriver(owned:AccountTab,request:Exclude<AccountRequest,{action:'diagnose'}>|Extract<AccountRequest,{action:'diagnose'}>,signal:AbortSignal,onVerificationReady:(()=>void)|undefined,onShape:(shape:FormShape|null)=>void):AccountDriver {
+ const identity=()=>owned.run('MAIN',alaskaIdentity);
+ return {
+  identity,
+  page:async(action,credential)=>{
+   if(action==='inspect'){
+    await owned.ready(10000);
+    const inspection=await owned.run('ISOLATED',alaskaAccountPage,'inspect-shape') as PageInspection;
+    onShape(inspection.formShape);return inspection.state;
+   }
+   if(action==='open-login'){await owned.openLogin();return 'submitted';}
+   return owned.run('ISOLATED',alaskaAccountPage,action,credential??null) as Promise<PageState>;
+  },
+  diagnostic:async()=>({origin:await owned.diagnosticOrigin(),identity:null,menu:null,sessionRequest:null,sessionRequestFailure:'none'}),
+  beforePassword:async()=>{},
+  verifyWithHuman:onVerificationReady?async(expected,onReady)=>{
+   await owned.showForVerification();onReady?.();onVerificationReady();
+   return waitForHumanVerification({
+    ready:()=>owned.humanPageReady(),
+    inspect:async()=>owned.run('ISOLATED',alaskaAccountPage,'inspect') as Promise<PageState>,
+    identity,
+    wait:()=>pause(1000,signal),
+   },signal,humanLoginWindowMs,expected??undefined,request.action==='recover'?request.secondaryExpected:undefined);
+  }:undefined,
+  wait:async()=>{await pause(400,signal);await owned.ready(10000);},
+ };
 }
 
 export async function initialAccountIdentity(owned:AccountTab,source:'delta'|'united',signal:AbortSignal):ReturnType<AccountDriver['identity']> {
@@ -396,7 +450,7 @@ export async function restoreDeltaAccountEntry(owned:AccountTab,identity:Awaited
 }
 
 // Session checks share the same proof observation before and after a search.
-// Firefox observation never turns an empty login shell into credential permission.
+// Timed observation never turns an empty login shell into credential permission.
 export async function checkDeltaSession(owned:AccountTab,profile:string,expected:AccountProof|null,signal:AbortSignal,observeTiming=false,secondaryExpected?:AccountProof):Promise<AccountResult> {
  owned.observeSearchTiming(observeTiming);let loginOpened=false;
  try{return await runAccountFlow({action:'check',source:'delta',profile,expected,...(secondaryExpected?{secondaryExpected}:{})},{

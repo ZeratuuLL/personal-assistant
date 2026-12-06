@@ -32,7 +32,11 @@ TOKEN_URI = "https://oauth2.googleapis.com/token"
 TOKENINFO_URI = "https://oauth2.googleapis.com/tokeninfo"
 AUTH_URI = "https://accounts.google.com/o/oauth2/auth"
 CALLBACK_PATH = "/oauth2/callback"
-CONSENT_SECONDS = 20 * 60
+CONSENT_SECONDS = 10 * 60
+LOGIN_TIMEOUT_MESSAGE = (
+    "Human login is still needed. This attempt timed out after 10 minutes. "
+    "Make sure the person is available to sign in before calling this tool again."
+)
 MAX_HEADERS = 16384
 
 
@@ -164,10 +168,14 @@ def launch_browser(url: str) -> None:
 
 
 class ConsentListener:
-    """Small exact-path IPv4 listener, with an absolute human-consent window."""
+    """Small exact-path IPv4 listener, with an absolute human-consent window.
+
+    The window is created immediately before the consent prompt is printed and
+    is never extended by stray callbacks or by the surrounding operation.
+    """
     def __init__(self, *, seconds=CONSENT_SECONDS, clock=time.monotonic):
         if not 0 < seconds <= CONSENT_SECONDS:
-            raise ValueError("Consent may only reduce its twenty-minute limit.")
+            raise ValueError("Consent may only reduce its ten-minute limit.")
         self.clock, self.ends = clock, clock() + seconds
         self.socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         try:
@@ -261,7 +269,7 @@ class ConsentListener:
                     if denial:
                         raise GoogleError("LOGIN_DENIED", "Google consent was declined; run auth login when ready to grant access.")
                     return code
-            raise GoogleError("LOGIN_TIMEOUT", "Google login was not completed within twenty minutes; retry auth login when ready.")
+            raise GoogleError("LOGIN_TIMEOUT", LOGIN_TIMEOUT_MESSAGE)
         except KeyboardInterrupt:
             raise GoogleError("LOGIN_CANCELLED", "Google login was cancelled; run auth login when ready.") from None
         finally:

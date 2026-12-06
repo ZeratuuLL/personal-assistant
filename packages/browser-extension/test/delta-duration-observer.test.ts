@@ -16,7 +16,7 @@ const endpoint='https://offer-api-prd.delta.com/prd/rm-offer-gql';
 const serialized=(async()=>{
  const source=await readFile(new URL('../src/delta-search-page.ts',import.meta.url),'utf8');
  const body=source.slice(source.indexOf('export function deltaSearchObserver('),source.indexOf('\n// Chrome scripting omits null object properties;'));
- const compiled=await transform(body,{loader:'ts',format:'cjs',target:'firefox140'});
+ const compiled=await transform(body,{loader:'ts',format:'cjs',target:'chrome120'});
  return vm.runInNewContext('(()=>{const module={exports:{}};'+compiled.code+';return module.exports.deltaSearchObserver.toString();})()') as string;
 })();
 function fixture(over24=false){

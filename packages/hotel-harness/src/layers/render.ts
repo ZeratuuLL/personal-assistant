@@ -101,5 +101,7 @@ export function renderLayer(command:LayerCommand,sections:Section[]):string {
  if(next.length)lines.push('Next (examples with the first selectable names; list the names you choose, exactly as printed above):',...next.map(line=>`Next: ${line}`));
  return lines.join('\n').trimEnd();
 }
-/** Ordinary JSON: the same sections without any provider's private records. */
-export const layerJSON=(command:LayerCommand,sections:Section[])=>JSON.parse(JSON.stringify({command,sections,retry:retryLines(command,sections),next:nextLines(command,sections)},(key,value)=>key==='ref'?undefined:value));
+/** Ordinary JSON: the same sections without any provider's private records. A section whose only failure is
+ * a timed-out stay reports it as its `failure`, so a reader finds HOTEL_PAGE_TIMEOUT where it finds every
+ * other code; the stays themselves stay in `timedOut`. */
+export const layerJSON=(command:LayerCommand,sections:Section[])=>JSON.parse(JSON.stringify({command,sections:sections.map(({late,...section})=>late&&!section.failure?{...section,failure:late}:section),retry:retryLines(command,sections),next:nextLines(command,sections)},(key,value)=>key==='ref'?undefined:value));

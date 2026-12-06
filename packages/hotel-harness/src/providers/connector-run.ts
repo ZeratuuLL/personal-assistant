@@ -114,6 +114,7 @@ function lazyCredentials(operation: LocalHotelOperation, directory: string, huma
 
 async function execute<T>(run: ConnectorRun, body: (operation: LocalHotelOperation, parts: RunParts) => Promise<T>, purpose: 'search' | 'authentication', deadline: number, invocation: InvocationAuth): Promise<T> {
  // The original absolute request deadline bounds every operation of the command; none opens after it.
+ // It is working time: the time the person spent in the human sign-in step is added to it below.
  if (deadline - Date.now() <= 0) throw new ConnectorError('timeout');
  const seams = run.seams ?? {};
  const sessions = seams.sessions ?? new Sessions();
@@ -135,8 +136,10 @@ async function execute<T>(run: ConnectorRun, body: (operation: LocalHotelOperati
   const previous = operation!;
   operation = undefined;
   await previous.close();
-  if (deadline - Date.now() <= 0) throw new ConnectorError('timeout');
-  return operation = await open(deadline - Date.now());
+  // The human step happens only in the first operation, before the work that rotates.
+  const end = deadline + first.humanMs;
+  if (end - Date.now() <= 0) throw new ConnectorError('timeout');
+  return operation = await open(end - Date.now());
  };
  let result: T;
  try {
@@ -167,7 +170,8 @@ async function execute<T>(run: ConnectorRun, body: (operation: LocalHotelOperati
  * repairs; an absent or incompatible connector fails. Every command starts as a shared `search`
  * operation. Only validated signed-out evidence before any work (the policy's
  * `InitialRecovery`) reopens it once as an exclusive `authentication` operation, within
- * the original request deadline: the saved password, then the human sign-in. */
+ * the original request deadline: the saved password, then the human sign-in (whose own window is
+ * outside that deadline's working time). */
 async function runConnector<T>(run: ConnectorRun, body: (operation: LocalHotelOperation, parts: RunParts) => Promise<T>): Promise<T> {
  const deadline = Date.now() + bounds.operationDefaultMs;
  const invocation = run.invocation ?? new InvocationAuth();

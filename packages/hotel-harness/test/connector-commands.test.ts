@@ -177,5 +177,6 @@ test('the reopened authentication operation inherits the remaining original budg
     f.hooks.proof = async (operation, salt) => ++proofs === 1 ? {status: 'signed-out'} : f.authenticated(operation, salt);
     f.hooks.event = async (event, params) => { if (event === 'admission') durations.push((params as {durationMs: number}).durationMs); };
     await runWork({source: 'hilton', profile: 'transport', methods: ['human.wait'], driver: () => f.driver, seams: {assertWorker: noGate, sessions: f.sessions, connect: f.connect, credentials: spy().credentials}}, async () => 1);
-    assert.equal(durations.length, 2); assert.ok(durations[1]! <= durations[0]!, JSON.stringify(durations));
+    // A1: the authentication operation is opened with room for one ten-minute human step on top of the remaining budget.
+    assert.equal(durations.length, 2); assert.ok(durations[1]! <= durations[0]! + 600000, JSON.stringify(durations));
 });

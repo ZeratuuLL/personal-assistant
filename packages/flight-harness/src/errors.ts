@@ -1,4 +1,5 @@
 export const exitCodes = {
+  LOGIN_TIMEOUT:57,
   KEYCHAIN_ACCESSOR_UPDATE_REQUIRED:56,
   KEYCHAIN_AUTHORIZATION_INCOMPLETE:55,
   KEYCHAIN_INVALID_PAYLOAD:54,
@@ -26,7 +27,12 @@ export const exitCodes = {
   UNEXPECTED_RESPONSE: 12, SEARCH_NOT_IMPLEMENTED: 13, ACCESS_CHALLENGE: 17, NON_JSON_RESPONSE: 18,
 } as const;
 export type ErrorCode = keyof typeof exitCodes;
+// One sentence for every human-login window that ends without a completed login.
+export const loginTimeoutMessage = "Human login is still needed. This attempt timed out after 10 minutes. Make sure the person is available to sign in before calling this tool again.";
+// Each human login, consent or verification step gets this long from its first prompt.
+export const humanLoginWindowMs = 10 * 60 * 1000;
 const messages: Record<ErrorCode, string> = {
+  LOGIN_TIMEOUT: loginTimeoutMessage,
   KEYCHAIN_ACCESSOR_UPDATE_REQUIRED:"The Personal Assistant Keychain Accessor needs a deliberate --upgrade-accessor installation; routine npm run setup:credentials does not replace it. Follow packages/credential-accessor/README.md. macOS may then ask once per saved account to allow Keychain access.",
   KEYCHAIN_AUTHORIZATION_INCOMPLETE:"The credential was preserved, but a fresh accessor process could not read it. Run auth migrate again after unlocking Keychain.",
   KEYCHAIN_INVALID_PAYLOAD:"The saved Keychain record is not a valid Personal Assistant credential. Replace it through native enrollment.",
@@ -85,6 +91,7 @@ const messages: Record<ErrorCode, string> = {
 // Short, allowlisted terminal reasons belong in the public result as well as the
 // detailed diagnostic. Never derive these from provider bodies or exceptions.
 export const failureReasons:Partial<Record<ErrorCode,string>> = {
+  LOGIN_TIMEOUT:"LOGIN_TIMEOUT: " + loginTimeoutMessage,
   OPERATING_AIRLINE_FILTER_UNAVAILABLE:"This source cannot verify operating-airline restrictions (--airlines). No search was performed.",
   CREDENTIAL_FIELD_UNUSABLE:"The current login form cannot use the saved identifier. Manual sign-in or secure credential setup is required; no password was submitted.",
   SEARCH_TIMEOUT:"The search did not finish before its time limit. Ask the assistant to inspect the log; another login is not requested.",
@@ -123,8 +130,13 @@ export class FlightError extends Error {
 export class IdentityRequiredError extends FlightError {
   constructor() { super("ACCOUNT_VERIFICATION_REQUIRED"); }
 }
+// `confirmed` marks the one case where a read-only check positively saw the account
+// signed out. The code and exit code are unchanged; the failure report adds the
+// `signedOutDetail` line so a caller can tell it from an access that merely went unconfirmed.
+export const signedOutDetail = "SESSION_SIGNED_OUT";
+export const signedOutReason = "The source shows this profile signed out. The check did not sign in.";
 export class SignedOutError extends FlightError {
-  constructor() { super("AUTH_INTERACTION_REQUIRED"); }
+  constructor(readonly confirmed = false) { super("AUTH_INTERACTION_REQUIRED"); }
 }
 export function renderError(error: unknown): { text: string; exitCode: number } {
   const safe = error instanceof FlightError ? error : new FlightError("UNEXPECTED_RESPONSE");

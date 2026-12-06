@@ -1,4 +1,3 @@
-import {firefoxModeCapability} from '../../browser-extension/src/firefox-mode.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import net from 'node:net';
@@ -39,15 +38,15 @@ for(const mode of ['large','oversize','wrong-profile'] as const)test('private fl
 
 for(const mode of ['observe','cancel','bounded'] as const)test('search host handles explicit absence of a deadline: '+mode,async()=>{
  const server=net.createServer();await new Promise<void>(r=>server.listen(0,'127.0.0.1',r));const port=(server.address() as net.AddressInfo).port;await new Promise<void>(r=>server.close(()=>r()));
- const connection={port,token:'c'.repeat(64),extensionId:'c'.repeat(32),...(mode==='bounded'?{}:{origin:'moz-extension://12345678-1234-1234-1234-123456789abc'})},host=await createAccountHost(connection);
- const ws=new WebSocket(`ws://127.0.0.1:${port}/browser`,{origin:connection.origin??'chrome-extension://'+connection.extensionId});
+ const connection={port,token:'c'.repeat(64),extensionId:'c'.repeat(32)},routed=mode!=='bounded',host=await createAccountHost(connection,routed?{routed:true}:{});
+ const ws=new WebSocket(`ws://127.0.0.1:${port}/browser`,{origin:'chrome-extension://'+connection.extensionId});
  const controller=new AbortController();let replyTimer:ReturnType<typeof setTimeout>|undefined;
- ws.on('error',()=>{});ws.on('open',()=>ws.send(JSON.stringify({type:'hello',token:connection.token,...binding(),capabilities:connection.origin?[...binding().capabilities,firefoxModeCapability]:binding().capabilities})));
+ ws.on('error',()=>{});ws.on('open',()=>ws.send(JSON.stringify({type:'hello',token:connection.token,...binding(),})));
  ws.on('message',raw=>{
-  const message=JSON.parse(raw.toString());if(message.type==='account-cancel'){ws.send(JSON.stringify({type:'account-result',id:message.id,source:'united',profile:'fixture',ok:true,...(connection.origin?{cleanupComplete:true}:{}),result:{status:'search-error',reason:'cancelled'}}));return;}if(message.type!=='account-command')return;
+  const message=JSON.parse(raw.toString());if(message.type==='account-cancel'){ws.send(JSON.stringify({type:'account-result',id:message.id,source:'united',profile:'fixture',ok:true,...(routed?{cleanupComplete:true}:{}),result:{status:'search-error',reason:'cancelled'}}));return;}if(message.type!=='account-command')return;
   replyTimer=setTimeout(()=>{
    if(mode==='cancel'){controller.abort();return;}
-   if(ws.readyState===WebSocket.OPEN)ws.send(JSON.stringify({type:'account-result',id:message.id,source:'united',profile:'fixture',ok:true,...(connection.origin?{cleanupComplete:true}:{}),result:{status:'search-error',reason:'no-results'}}));
+   if(ws.readyState===WebSocket.OPEN)ws.send(JSON.stringify({type:'account-result',id:message.id,source:'united',profile:'fixture',ok:true,...(routed?{cleanupComplete:true}:{}),result:{status:'search-error',reason:'no-results'}}));
   },100);
  });
  try{

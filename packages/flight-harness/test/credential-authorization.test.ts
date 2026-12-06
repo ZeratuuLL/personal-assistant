@@ -44,6 +44,7 @@ process.stdout.write(reply.output, () => { process.exitCode = reply.exit; });
   const quote = (value:string) => "'" + value.replaceAll("'", "'\\''") + "'";
   fs.writeFileSync(executable, `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(script)} "$@"\n`, {mode:0o700});
   return {
+    home,
     calls:():Invocation[] => fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line) as Invocation) : [],
     diagnostic:(stdout:string):{code?:string; status:string} => {
       const file = /^Credential migration diagnostics: (.+)$/m.exec(stdout)?.[1];
@@ -125,7 +126,7 @@ test('verifyAccess validates operation and boolean input before any helper launc
 const cases = [
   ...['migrate', 'enroll', 'recover'].flatMap(operation => [true, false].map(verifyAccess => ({operation, options:{verifyAccess}}))),
   ...['true', 1, null, [], {}].map(verifyAccess => ({operation:'status', options:{verifyAccess}})),
-  {operation:'status', options:{verifyAccess:true, route:{browser:'firefox', humanPolicy:'after-password'}}},
+  {operation:'status', options:{verifyAccess:true, route:{browser:'chrome', humanPolicy:'allow'}}},
 ];
 const results = [];
 for (const {operation, options} of cases) {
@@ -143,8 +144,10 @@ test('ordinary status and recovery keep their exact helper arguments', async t =
   const invocations = [
     {operation:'status', source:'delta', options:{}, args:[]},
     {operation:'status', source:'delta', options:{verifyAccess:false}, args:[]},
-    ...['alaska', 'delta', 'united'].map(source => ({operation:'recover', source, options:{}, args:[]})),
-    ...[{source:'delta', browser:'firefox'}, {source:'delta', browser:'chrome'}, {source:'united', browser:'chrome'}]
+    ...['delta', 'united'].map(source => ({operation:'recover', source, options:{}, args:[]})),
+    // Alaska's Chrome route is implied: no flag is sent, because the accessor accepts none for it.
+    {operation:'recover', source:'alaska', options:{route:{browser:'chrome', humanPolicy:'allow'}}, args:[]},
+    ...[{source:'delta', browser:'chrome'}, {source:'united', browser:'chrome'}]
       .flatMap(({source, browser}) => ['allow', 'after-password'].map(humanPolicy => ({
         operation:'recover', source, options:{route:{browser, humanPolicy}}, args:['--browser', browser, '--human-policy', humanPolicy],
       }))),
@@ -160,4 +163,15 @@ console.log(JSON.stringify(results));
   assert.equal(result.exit, 0, result.stderr);
   assert.deepEqual(JSON.parse(result.stdout), invocations.map(({operation}) => operation === 'status' ? 'enrolled' : 'authenticated'));
   assert.deepEqual(fake.calls().map(call => call.argv), invocations.map(({operation, source, args}) => [operation, source, profile, ...args]));
+});
+
+test('an Alaska recovery is never sent without its route', async t => {
+  const fake = fixture(t, []);
+  const attempt = (options:unknown) => fake.run(invokeScript(`
+try { await callCredentialAccessor('recover', 'alaska', ${JSON.stringify(profile)}, undefined, undefined, ${JSON.stringify(options)}); console.log('unexpected success'); }
+catch (error) { console.log(error.code); }
+`));
+  assert.equal((await attempt({})).stdout.trim(), 'INVALID_INPUT');
+  assert.equal((await attempt({route:{browser:'chrome', humanPolicy:'after-password'}})).stdout.trim(), 'INVALID_INPUT');
+  assert.deepEqual(fake.calls(), [], 'The accessor was never started');
 });

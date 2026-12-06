@@ -1,16 +1,16 @@
 // P1r9 B revision5. Pure routing; fixed-route adapters own browser, filesystem,
 // credential, cache and identity verification.
-export type Route = 'firefox' | 'chrome';
-export type AccountSource = 'delta' | 'united';
+export type Route = 'chrome';
+export type AccountSource = 'alaska' | 'delta' | 'united';
 export type HumanPolicy = 'after-password' | 'allow';
 export type PasswordSubmission = false | true | 'unknown';
 export type Cleanup = 'confirmed' | 'not-owned' | 'unknown';
 export type Eligibility = 'next-route' | 'credentials' | 'terminal';
 export type Phase = 'setup' | 'session' | 'search' | 'cache-guard' | 'recovery';
-export const routePolicy = {delta:['firefox','chrome'],united:['chrome']} as const;
-export const reasons = ['credential-access-denied','credential-setup-required','session-required','browser-unavailable','setup-missing','provider-failure','network-failure','identity-conflict','trust-failure','busy','locked','cancelled','cache-provenance-changed','credential-rejected','human-incomplete','recovery-unavailable','unknown-error','invalid-evidence'] as const;
+export const routePolicy = {alaska:['chrome'],delta:['chrome'],united:['chrome']} as const;
+export const reasons = ['credential-access-denied','credential-setup-required','session-required','browser-unavailable','setup-missing','provider-failure','network-failure','identity-conflict','trust-failure','busy','locked','cancelled','cache-provenance-changed','credential-rejected','human-incomplete','recovery-unavailable','unknown-error','invalid-evidence','login-timeout'] as const;
 export type Reason = typeof reasons[number];
-const terminalReasons = new Set<Reason>(['credential-access-denied','credential-setup-required','identity-conflict','trust-failure','busy','locked','cancelled','cache-provenance-changed','credential-rejected','human-incomplete','recovery-unavailable','unknown-error','invalid-evidence']);
+const terminalReasons = new Set<Reason>(['credential-access-denied','credential-setup-required','identity-conflict','trust-failure','busy','locked','cancelled','cache-provenance-changed','credential-rejected','human-incomplete','recovery-unavailable','unknown-error','invalid-evidence','login-timeout']);
 export interface SearchFailure {
  kind:'failure'; phase:Exclude<Phase,'recovery'>; reason:Reason;
  eligibility:Eligibility; cleanup:Cleanup;
@@ -82,7 +82,6 @@ export async function coordinateRoutes<T>(source:AccountSource,candidates:readon
  };
  const success=(candidate:FixedRouteCandidate<T>,result:SearchSuccess<T>):RoutedResult<T>=>({ok:true,value:result.value,route:candidate.route,cache:result.cache,attempts:[...attempts]});
  const eligible:FixedRouteCandidate<T>[]=[];
- const setupUnavailable=new Set<Route>();
  // Pass 1: finish all relevant session-backed routes before any helper call.
  for(const candidate of candidates){
   if(signal.aborted)return stop('cancelled');
@@ -91,21 +90,19 @@ export async function coordinateRoutes<T>(source:AccountSource,candidates:readon
   if(result.kind==='success')return success(candidate,result); // Empty is success.
   if(result.eligibility==='terminal')return stop(result.reason);
   if(!safeCleanup(result.cleanup))return stop('unverified-cleanup');
-  if(result.phase==='setup'&&result.cleanup==='not-owned'&&['browser-unavailable','setup-missing'].includes(result.reason))setupUnavailable.add(candidate.route);
   if(result.eligibility==='credentials'&&candidate.recover)eligible.push(candidate);
  }
  if(!eligible.length)return stop('no-eligible-credential-path');
  // Pass 2: only candidates specifically classified as needing credentials.
  for(const candidate of eligible){
   if(signal.aborted)return stop('cancelled');
-  const humanPolicy:HumanPolicy=candidate.route==='firefox'&&!setupUnavailable.has('chrome')?'after-password':'allow';
+  // One route per source: its recovery may always hand off to the person.
+  const humanPolicy:HumanPolicy='allow';
   const start=now();let recovered:RecoveryOutcome;
   try{
    const value:unknown=await candidate.recover!({signal,humanPolicy});
    recovered=validRecovery(value)?value:{kind:'failure',reason:'invalid-evidence',evidence:'unverified',passwordSubmission:'unknown',cleanup:'unknown',human:'none',eligibility:'terminal'};
   }catch{recovered={kind:'failure',reason:signal.aborted?'cancelled':'unknown-error',evidence:'unverified',passwordSubmission:'unknown',cleanup:'unknown',human:'none',eligibility:'terminal'};}
-  // A first-route human handoff without any password dispatch contradicts policy.
-  if(humanPolicy==='after-password'&&recovered.human!=='none'&&recovered.passwordSubmission===false)recovered={...recovered,kind:'failure',reason:'invalid-evidence',eligibility:'terminal'};
   attempts.push({route:candidate.route,operation:'recovery',phase:'recovery',outcome:recovered.kind==='authenticated'?'success':'failure',reason:recovered.reason,eligibility:recovered.eligibility,cleanup:recovered.cleanup,durationMs:elapsed(start),humanPolicy,evidence:recovered.evidence,passwordSubmission:recovered.passwordSubmission,human:recovered.human});
   if(signal.aborted)return stop('cancelled');
   // A terminal OS/setup/cancellation result needs no replay permission. Preserve
@@ -125,10 +122,4 @@ export async function coordinateRoutes<T>(source:AccountSource,candidates:readon
   if(recovered.passwordSubmission!==false||recovered.human!=='none')return stop('password-replay-blocked');
  }
  return stop('credential-paths-exhausted');
-}
-
-// Alaska deliberately stays outside the account-route algorithm: its existing
-// adapter owns its cache, recovery and cancellation behavior unchanged.
-export function dispatchSource<T>(request:{source:'alaska';legacy:()=>Promise<T>}|{source:AccountSource;candidates:readonly FixedRouteCandidate<T>[];signal:AbortSignal;now?:()=>number}):Promise<T|RoutedResult<T>> {
- return request.source==='alaska'?request.legacy():coordinateRoutes(request.source,request.candidates,request);
 }

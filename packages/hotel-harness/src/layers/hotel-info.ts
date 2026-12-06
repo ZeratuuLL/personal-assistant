@@ -5,6 +5,14 @@ import {spawn} from 'node:child_process';
 
 export type HotelInfoMethod = 'cli-prompt';
 export type HotelInfoSource = {text?: string; capturedAt: string};
+/** Why an extraction gave no text: a fixed line each. Never the extractor's own output, an exception
+ * text or a path; those go to stderr only. */
+export const hotelInfoFailures = {
+  timeout: 'the extraction timed out',
+  unavailable: 'the extractor is not available on this device',
+  empty: 'the extractor returned no text',
+  unknown: 'The tool encountered an unknown type of error.',
+} as const;
 export type HotelInfoResult =
   | {status: 'ok'; text: string; capturedAt: string}
   | {status: 'unknown'}
@@ -13,9 +21,13 @@ export type HotelInfoOptions = {
   question?: string;
   method?: HotelInfoMethod;
   env?: NodeJS.ProcessEnv;
+  /** Test seam, not a task parameter: time the extractor may run (default `hotelInfoLimitMs`). */
+  limitMs?: number;
 };
 
 export const defaultHotelInfoQuestion = 'What are the parking options and fees, and which amenities does this hotel offer (breakfast, pool, gym, pets, resort fee)?';
+/** One extraction may run this long from the start of its child process, which is then killed. */
+export const hotelInfoLimitMs = 300_000;
 
 // The page text is untrusted, so the prompt runs as text only: no tools, no MCP servers, and no
 // CLAUDE.md, skills, plugins or hooks. The CLI keeps its existing sign-in (not the API-key-only --bare).
@@ -24,30 +36,35 @@ export const hotelInfoClaudeArgs = ['-p', '--model', 'sonnet', '--output-format'
 
 export async function extractHotelInfo(source: HotelInfoSource, options: HotelInfoOptions = {}): Promise<HotelInfoResult> {
   if (!source.text?.trim()) return {status: 'unknown'};
-  try {
-    switch (options.method ?? 'cli-prompt') {
-      case 'cli-prompt': {
-        const prompt = `${options.question ?? defaultHotelInfoQuestion}\nAnswer only from the page text below; say what the page does not state.\n\n${source.text}`;
-        return {status: 'ok', text: await runClaude(prompt, options.env), capturedAt: source.capturedAt};
-      }
+  switch (options.method ?? 'cli-prompt') {
+    case 'cli-prompt': {
+      const prompt = `${options.question ?? defaultHotelInfoQuestion}\nAnswer only from the page text below; say what the page does not state.\n\n${source.text}`;
+      const ended = await runClaude(prompt, options);
+      if ('text' in ended) return {status: 'ok', text: ended.text, capturedAt: source.capturedAt};
+      console.error(`hotel-info: extraction ${ended.kind}${ended.detail ? ': ' + ended.detail : ''}`);
+      return {status: 'failed', reason: hotelInfoFailures[ended.kind]};
     }
-  } catch (error) {
-    return {status: 'failed', reason: error instanceof Error ? error.message : String(error)};
   }
 }
 
-async function runClaude(prompt: string, env?: NodeJS.ProcessEnv): Promise<string> {
-  const stdout = await new Promise<string>((resolve, reject) => {
-    const child = spawn('claude', hotelInfoClaudeArgs, {env: env ?? process.env, stdio: ['pipe', 'pipe', 'pipe']});
+type Ended = {text: string} | {kind: keyof typeof hotelInfoFailures; detail?: string};
+
+/** Runs the extractor once and always resolves. At the limit Node kills the child; its late output is discarded. */
+function runClaude(prompt: string, options: HotelInfoOptions): Promise<Ended> {
+  return new Promise<Ended>(resolve => {
+    const child = spawn('claude', hotelInfoClaudeArgs, {env: options.env ?? process.env, stdio: ['pipe', 'pipe', 'pipe'],
+      timeout: options.limitMs ?? hotelInfoLimitMs, killSignal: 'SIGKILL'});
     let out = '', err = '';
     child.stdout.on('data', chunk => { out += chunk; });
     child.stderr.on('data', chunk => { err += chunk; });
-    child.on('error', reject);
-    child.on('close', code => code === 0 ? resolve(out) : reject(new Error(`claude exited ${code}: ${err.trim().slice(-300)}`)));
+    child.on('error', error => resolve((error as NodeJS.ErrnoException).code === 'ENOENT' ? {kind: 'unavailable'} : {kind: 'unknown', detail: error.message}));
+    // A killed child ends the wait at once: a surviving grandchild may still hold the pipes open.
+    child.on('exit', (_code, signal) => { if (signal === 'SIGKILL') { child.stdout.destroy(); child.stderr.destroy(); resolve({kind: 'timeout'}); } });
+    child.on('close', code => {
+      if (code !== 0) return resolve({kind: 'unknown', detail: `exit ${code}: ${err.trim().slice(-300)}`});
+      resolve(out.trim() ? {text: out.trim()} : {kind: 'empty'});
+    });
     child.stdin.on('error', () => {});
     child.stdin.end(prompt);
   });
-  const text = stdout.trim();
-  if (!text) throw new Error('claude returned no text');
-  return text;
 }

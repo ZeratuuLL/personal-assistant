@@ -149,18 +149,18 @@ test('G4 cancellation during admission cancels a late owner without redispatch',
     assert.equal(f.events.filter(event => event === 'admission').length, 1);
     assert.ok(f.events.includes('cancel'));
 });
-test('G4 human progress shares one absolute fifteen-minute window', async t => {
+test('G4 human progress shares one absolute ten-minute window', async t => {
     t.mock.timers.enable({apis: ['Date'], now: Date.now()});
     const f = await localFixture(t, 'hilton'), op = await f.open();
     const durations: number[] = [];
     f.hooks.event = async (event, params) => {if (event === 'human.wait') durations.push((params as {durationMs: number}).durationMs);};
     try {
         await op.waitForHuman({kind: 'tab', id: 'a'.repeat(32)});
-        t.mock.timers.tick(899000);
+        t.mock.timers.tick(599000);
         await op.waitForHuman({kind: 'tab', id: 'a'.repeat(32)});
-        assert.deepEqual(durations, [900000, 1000]);
+        assert.deepEqual(durations, [600000, 1000]);
         t.mock.timers.tick(1001);
-        await assert.rejects(op.waitForHuman({kind: 'tab', id: 'a'.repeat(32)}), {code: 'timeout'});
+        await assert.rejects(op.waitForHuman({kind: 'tab', id: 'a'.repeat(32)}), {code: 'LOGIN_TIMEOUT'});
         assert.equal(durations.length, 2);
     } finally {await op.close();}
 });

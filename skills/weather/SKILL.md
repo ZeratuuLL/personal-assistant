@@ -5,53 +5,55 @@ description: Hourly weather for one local day at a chosen place (temperature, co
 
 # Weather
 
-Run `bin/weather` from this repository's root. It owns the providers, their
-fallback order, deadlines, time-zone handling and unit conversion: run the two
-commands below and read the JSON they print. Do not call weather APIs yourself,
-convert units by hand or work around a provider. The exact document contract and
-every provider detail are in the
-[component README](../../packages/weather/README.md); this file is the workflow.
+Use the registered `weather` tool and its declared parameter schema. The backend owns providers, fallback,
+deadlines, time zones and unit conversion. Do not call providers yourself, convert
+units by hand or work around a failure.
 
-```bash
-bin/weather search 'Cambridge' --country US
-bin/weather get --latitude 42.3751 --longitude -71.1056 --timezone America/New_York \
-  --date tomorrow --units imperial --country US
+First find the requested place:
+
+```json
+{"operation":"search","query":"Cambridge","country":"US"}
 ```
 
-Each command prints exactly one JSON line. Exit 2 means invalid input (`message`
-says what to fix, nothing was requested). For `get`, exit 1 means the weather section
-is `unavailable`, but the document is complete and air quality and alerts may still
-be usable: always read stdout, whatever the exit code, and never loop on it. One run
-per place and day; a user asking for several days means several runs.
+Then use the chosen result's coordinates, time zone and country for `day`:
+
+```json
+{"operation":"day","latitude":42.3751,"longitude":-71.1056,"timezone":"America/New_York","date":"tomorrow","units":"imperial","country":"US"}
+```
+
+Read each returned section even when weather is unavailable: air quality and
+alerts may still be usable. One call per place and day; a request for several
+days needs several calls. Relay concise tool errors without a competing recovery
+loop or diagnostic investigation.
 
 ## Choose the place
 
-1. If the user gave coordinates, use them. Otherwise run `search` with the place
-   name or postal code; add `--country XX` when the country is known.
+1. If the user gave coordinates, use them. Otherwise use `search` with the place
+   name or postal code; include `country` when known.
 2. The candidates are never chosen for you. Pick one only when the request
    identifies it (city plus state or country, a postal code, the user's established
    home). When several candidates plausibly match (`Cambridge` returns the English
    city first and Cambridge, Massachusetts later), ask the user which one, naming
    `name`, `admin1` and `country`. Never take the first candidate because it is first.
 3. From the chosen candidate pass `latitude`, `longitude`, `timezone` and
-   `country_code` (as `--country`) to `get`. Without `--country` the alerts section
+   `country_code` (as `country`) to `day`. Without `country` the alerts section
    can never report an official all-clear.
 
 ## Choose the day and units
 
-- `--date` is resolved in the place's own time zone: `today`, `tomorrow`, or
+- `date` is resolved in the place's own time zone: `today`, `tomorrow`, or
   `YYYY-MM-DD`. Turn "this Friday" or "the 12th" into a date from local today in that
   zone, not the host's; across the date line, "today" there may differ from here.
 - Supported dates run from 1940-01-01 through 15 days after local today; the message
   on exit 2 states the current range.
-- Units default to metric. Use `--units imperial` when the user asks for Fahrenheit,
+- Units default to metric. Use `units: "imperial"` when the user asks for Fahrenheit,
   miles or inches, or when that is their established preference. The document's
   `units` block states the labels in force; quote them in the answer.
 
 ## Read the result
 
-Read `weather.status`, `air_quality.status` and `alerts.status` independently; the
-top-level `status` is only a roll-up (a past day with no air-quality data is
+In the weather document, read `weather.status`, `air_quality.status` and `alerts.status`
+independently; the utility document's `status` is only a roll-up (a past day with no air-quality data is
 `partial` even when the weather section is complete).
 
 **Weather** (`ok` or `partial`) has two collections. `hourly` holds point rows, one
@@ -136,7 +138,7 @@ day (`overlaps_requested_day`). Report by status:
   provider and may lack severity or issuer, and do not infer severity from the text;
   a relayed item can even be an all-clear bulletin.
 - `none_active`: an official no-active-alerts answer for this point right now (only
-  possible with `--country` in the official source's area); it is not a statement
+  possible with `country` in the official source's area); it is not a statement
   about the requested day.
 - `none_reported`: "no alerts reported by `coverage.provider`", with the caveat that
   its coverage of this place is unverified. This is never an all-clear.
@@ -146,14 +148,23 @@ day (`overlaps_requested_day`). Report by status:
 
 ## Answer
 
-Give the hours the user cares about, in the stated units, with amounts and chances
-tied to their intervals, the totals with the spans they cover, the air-quality
+Give the hours the user cares about. For a multi-hour window, include individual
+hourly temperatures across it, each with its local time and unit. Give amounts
+and chances per interval, totals with the spans they cover, the air-quality
 category, and the alert status in the words above. Name the kind of data (forecast,
 model data for elapsed hours, reanalysis, observation) and the date and zone it
-applies to. Include each used section's `attribution` text; the providers' terms
+applies to.
+
+Describe the place the data is for only with that section's `source.spatial`:
+its `basis` (`model_grid_cell`, `station` or `requested_point`), coordinates and
+elevation, as given. The result states no grid size, resolution or accuracy, so
+give none, and do not work one out from the gap between the requested and the
+returned coordinates.
+
+Include each used section's `attribution` text; the providers' terms
 require it. One run is a sample of what the providers answered at `retrieved_at`,
 not a reliability claim. When a section is `unavailable`, report that it could not
 be retrieved and why (`reason`) and still give the sections that did come back; do
-not rerun the command or change `--deadline` to recover. The tool owns waiting and
-fallback; `--deadline` is only for a user who explicitly asks to wait longer for an
-answer.
+not repeat the call or lengthen waits to recover. The backend owns waiting and
+fallback. Use only declared tool parameters when the user requests a different
+wait; do not construct a command or inspect backend state.

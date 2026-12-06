@@ -1,6 +1,14 @@
 # Saved state on this device
 
-Audience: agents and developers maintaining device-local connections and recovery.
+Audience: operators and developers maintaining device-local connections and
+recovery. Personal assistants use registered [domain tools](../packages/domain_api/README.md);
+the maintenance commands below are not task tools.
+
+Redacted call traces live under the application directory's `traces/`, in
+`<call-id>.json` files keyed by a trusted internal call ID and retained for 24 hours. Browser
+and flight run logs use `runs/browser-extension/` and `runs/flight/`. These are
+private maintainer evidence, never assistant diagnostic/file-reader endpoints.
+Runtime state and logs stay outside checkouts and system temporary directories.
 
 Saved connections belong to the OS user, independently of this repository's
 branches and worktrees. Ordinary tools use device storage by default. Repository
@@ -16,7 +24,10 @@ which saved connection a tool actually uses.
 
 On macOS, the application directory is
 `~/Library/Application Support/Personal Assistant/`. Slack uses its `slack/`
-directory, browser profiles use `browser-profiles/`, and preserved originals use
+directory for `config.json`, `tokens.json` and the owner-only `identity.json`
+user/workspace binding. The identity binding is written once and is not migrated
+or archived with legacy tokens; recovery preserves it. See [Slack setup](slack.md)
+for verification and recovery behavior. Browser profiles use `browser-profiles/`, and preserved originals use
 `archives/`. Passwords and the Maps API key remain in Keychain. Google source/profile
 metadata and private Desktop client configuration use `google-workspace/`;
 Google refresh credentials use the OS Keychain under separate profile/generation
@@ -33,7 +44,7 @@ Device stores beneath the user's home are allowed when home itself manages
 dotfiles with Git; storage inside a nested project checkout is still rejected,
 including paths that resolve there through a symlink.
 
-The agent can inspect locations without reading secrets:
+Operators can inspect locations without reading secrets:
 
 ```bash
 ./bin/device-state status
@@ -65,7 +76,8 @@ For an unrelated old clone or deliberate maintenance:
 The first command reuses existing Slack consent and keeps verified original files
 in a private external archive. A shared device lock prevents simultaneous token
 refreshes. Busy calls return immediately, including while another operation waits
-for consent (up to five minutes); let that operation finish before retrying.
+for consent (up to 10 minutes); let that operation finish before retrying. A
+`LOGIN_TIMEOUT` follows the [Slack recovery workflow](../skills/slack/SKILL.md#connection-and-tools).
 Different saved connections cause an explicit conflict, including two
 different tokens for the same app. Preserve both and resolve the intended account;
 never choose by timestamp or reset authentication to get past the error.
@@ -93,7 +105,9 @@ can create another archive for the remaining items.
 
 Directories/files holding Slack state and archives are owner-only. Slack retains
 its existing JSON token format; this location change does not introduce a new
-credential backend. Private command argument files belong in the device directory.
+credential backend. Private command argument files used by direct clients belong
+in the device directory. Registered task calls use typed arguments instead of model-created argument
+files.
 Build outputs and dependencies remain
 rebuildable checkout-local files.
 

@@ -2,7 +2,7 @@ import fs from 'node:fs';import path from 'node:path';import {fileURLToPath} fro
 // Disposable source build: regression tests never consume stale checkout dist.
 export async function deltaTestBundle(root:string):Promise<string> {
  const bundle=path.join(root,'bundle');fs.mkdirSync(bundle);
- await build({entryPoints:[fileURLToPath(new URL('../src/worker.ts',import.meta.url))],outfile:path.join(bundle,'worker.js'),bundle:true,platform:'browser',format:'iife',target:'chrome120',define:{PA_FIREFOX:'false'},logLevel:'silent'});
+ await build({entryPoints:[fileURLToPath(new URL('../src/worker.ts',import.meta.url))],outfile:path.join(bundle,'worker.js'),bundle:true,platform:'browser',format:'iife',target:'chrome120',logLevel:'silent'});
  fs.copyFileSync(new URL('../manifest.json',import.meta.url),path.join(bundle,'manifest.json'));
  return bundle;
 }

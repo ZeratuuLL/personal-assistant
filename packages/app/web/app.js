@@ -864,10 +864,15 @@ if (typeof document !== 'undefined') (() => {
         } else if (name === 'text' && typeof data.text === 'string') {
           stream.text += data.text;
           scheduleStreamRender(id, stream);
+        } else if (name === 'tool_readiness' || name === 'tool_result') {
+          // What a task tool asks the person to do now, shown as worded until that call is over.
+          if (name === 'tool_readiness') stream.ready = { call: data.call_id, message: String(data.message) };
+          else if (stream.ready && stream.ready.call === data.call_id) stream.ready = null;
+          if (viewing(id)) renderMain({});
         }
       });
     } catch {
-      // The connection dropped; the turn keeps running on the server and is read back below.
+      // The connection dropped. The server stops the turn as interrupted; that is read back below.
     }
     state.streams.delete(id);
     finishStream(id);
@@ -1372,6 +1377,9 @@ if (typeof document !== 'undefined') (() => {
         node.append(message('assistant', text || null, { 'data-stream': '', 'data-empty': text ? null : '' }));
       }
       const started = !exchange.live || exchange.live.turn !== null;
+      if (exchange.live && exchange.live.ready) {
+        node.append(el('p', { class: 'readiness', testid: 'readiness', role: 'status', text: exchange.live.ready.message }));
+      }
       node.append(el('div', { class: 'running', testid: 'running', role: 'status' },
         el('span', { class: 'dots', 'aria-hidden': 'true' }, el('span'), el('span'), el('span')),
         el('span', { class: 'running-text', text: started ? 'Working on a reply…' : 'Sending…' }),

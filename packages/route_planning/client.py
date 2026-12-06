@@ -307,12 +307,19 @@ def _candidate(item: dict, places: bool, *, allow_center: bool = True) -> dict:
     granularity = item.get("granularity")
     if not places and not isinstance(granularity, str):
         raise _invalid()
-    # Address matching must have address precision; a named venue may be a center.
-    precise = not coarse and (places or granularity in {"ROOFTOP", "RANGE_INTERPOLATED"}
-                             or (allow_center and granularity == "GEOMETRIC_CENTER" and bool(set(types) & {"point_of_interest", "establishment", "premise"})))
+    # An address is precise at ROOFTOP or RANGE_INTERPOLATED, or at the centre of a match typed
+    # street_address (the building of that number). A premise-only centre, an approximate match
+    # and any coarse type are not. A place ID or named venue may also be a venue's centre.
+    exact = granularity in {"ROOFTOP", "RANGE_INTERPOLATED"}
+    centre = granularity == "GEOMETRIC_CENTER"
+    venue_centre = centre and bool(set(types) & {"point_of_interest", "establishment", "premise"})
+    address_centre = centre and "street_address" in types
+    by_place_id = not coarse and (places or exact or venue_centre or address_centre)
+    precise = by_place_id if allow_center else not coarse and (exact or address_centre)
     return {"label": f"{name} — {address}" if name and name != address else address,
             **coords, "place_id": place_id, "attributions": _attributions(item.get("attributions")),
-            "_precise": precise}
+            "_precise": precise, "_coarse": coarse, "_choosable": by_place_id,
+            "_building_centre": not places and address_centre and not exact}
 
 
 ERROR_REASONS = {
@@ -490,11 +497,26 @@ class GoogleClient:
             raise _invalid()
         candidates = [_candidate(row, places, allow_center="address" not in location) for row in rows[:3]]
         if len(rows) != 1 or more or (candidates and not candidates[0]["_precise"]):
-            raise RouteError("needs_clarification", "Provide a precise full address, entrance coordinates, or choose a labeled place ID.",
-                             {"candidates": [{"label": c["label"], "place_id": c["place_id"],
-                                              "attributions": c["attributions"]} for c in candidates]})
+            # A candidate is resubmitted by its place ID, so the place-ID rule decides which are
+            # offered; an area would be refused again by place ID and is not. One imprecise match says why.
+            details = {"candidates": [{"label": c["label"], "place_id": c["place_id"],
+                                       "attributions": c["attributions"]} for c in candidates if c["_choosable"]]}
+            if len(rows) == 1 and not more and candidates:
+                details["clarification"] = "area" if candidates[0]["_coarse"] else "approximate_location"
+                details["matched"] = candidates[0]["label"]
+            message = {"area": "This place is an area such as a neighborhood or city, not one location; give a street "
+                               "address with a building number, a specific venue, or coordinates.",
+                       "approximate_location": "Google locates this only approximately; give entrance coordinates, "
+                                               "a specific venue, or a listed candidate's place ID."}.get(details.get("clarification"),
+                                                                        "Provide a precise full address, entrance coordinates, "
+                                                                        "or choose a labeled place ID.")
+            raise RouteError("needs_clarification", message, details)
         result = candidates[0]
-        result.pop("_precise")
+        building_centre = result.pop("_building_centre")
+        for key in ("_precise", "_coarse", "_choosable"):
+            result.pop(key)
+        if building_centre:
+            result["precision"] = "building_centre"
         return result
 
     def search_places(self, fields: tuple[str, ...], body: dict) -> dict:

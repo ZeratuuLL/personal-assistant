@@ -260,7 +260,12 @@ def _validate(options):
     group, action = options['group'], options['action']
     validate_source(options.get('source'))
     if options.get('profile') is not None or not (group == 'profile' and action == 'list'):
-        validate_profile(options.get('profile'))
+        # Task commands and the read-only auth actions also accept the account address;
+        # the session resolves it to its saved profile or reports PROFILE_NOT_FOUND.
+        from .session import is_account_selector
+        if not (group in {'gmail', 'calendar'} or (group == 'auth' and action in {'status', 'check'})) \
+                or not is_account_selector(options.get('profile')):
+            validate_profile(options.get('profile'))
     if group == 'gmail':
         if action == 'search':
             gmail.validate_search(options)
@@ -360,7 +365,9 @@ def main(argv=None):
             result = profile_action(selected['action'], source=selected['source'], profile=selected.get('profile'),
                                     account=selected.get('account'), client_json=selected.get('client_json'))
         else:
-            result = with_session(selected['source'], selected['profile'], lambda session: _execute(session, selected))
+            # A task renews a registered profile's saved login once, before it starts.
+            result = with_session(selected['source'], selected['profile'], lambda session: _execute(session, selected),
+                                  recover=True)
         print(json.dumps(result, ensure_ascii=False, indent=2) if selected.get('json') else render(result))
         return 0
     except GoogleError as error:

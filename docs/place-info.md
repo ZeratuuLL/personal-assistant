@@ -1,5 +1,9 @@
 # Google place information
 
+Audience: operators and developers maintaining the place-information utility.
+Personal assistants use the registered map task tool. The commands below describe
+the underlying operator interface and its result contract.
+
 `bin/place-info` retrieves explicitly requested Google Places information for one
 precisely resolved establishment. It supports current/regular opening hours,
 aggregate rating and rating count, up to five attributed reviews, and the place's

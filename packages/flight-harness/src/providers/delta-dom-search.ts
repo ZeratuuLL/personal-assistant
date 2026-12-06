@@ -1,4 +1,4 @@
-import {accountBrowser,readAccountConnection,readAccountBinding,readAccountProofs,accountHostOptions,type AccountBrowser} from '../browser-transport.js';
+import {readAccountConnection,readAccountBinding,readAccountProofs} from '../browser-transport.js';
 import {accountRouteFailure,classifyRouteError,RouteSearchError} from '../route-errors.js';
 import {validCaptureScope,serializeCaptureScope,effectiveCaptureScope,type CaptureScope} from '../../../browser-extension/src/capture-scope.js';
 import {profiles,type ProfileStore} from '../profile.js';
@@ -10,7 +10,7 @@ import {mapExtensionTransport,requireVerifiedAccount} from './extension-session.
 import {diagnosticDeltaInjection,startDiagnosticLog,diagnosticDeltaLayout,diagnosticDeltaTimings,diagnosticStep,diagnosticDeltaQuery,diagnosticDeltaCurrency,diagnosticDeltaFarePanel,diagnosticDeltaList} from '../diagnostics.js';
 import {deltaDomQuery,normalizeDeltaDomCapture} from './delta-normalize.js';
 import type {FlightSearch,SearchResult} from '../types.js';
-export async function searchDeltaDom(query:FlightSearch,store:ProfileStore=profiles,dependencies:{connection?:()=>Connection;host?:typeof createAccountHost;browser?:AccountBrowser;routed?:true;signal?:AbortSignal}={},capture?:CaptureScope):Promise<SearchResult> {
+export async function searchDeltaDom(query:FlightSearch,store:ProfileStore=profiles,dependencies:{connection?:()=>Connection;host?:typeof createAccountHost;routed?:true;signal?:AbortSignal}={},capture?:CaptureScope):Promise<SearchResult> {
  const criteria=deltaDomQuery(query);
  startDiagnosticLog({operation:'search',source:'delta',profile:query.profile});
  if(capture!==undefined&&!validCaptureScope(capture))throw new FlightError('INVALID_INPUT');
@@ -18,7 +18,7 @@ export async function searchDeltaDom(query:FlightSearch,store:ProfileStore=profi
  let commandStarted=false;
  try{return await store.withLock('delta',query.profile,async directory=>{
   if(dependencies.signal?.aborted)throw new FlightError('LOGIN_CANCELLED');
-  const connection=(dependencies.connection??(()=>readAccountConnection(directory,undefined,dependencies.browser)))();
+  const connection=(dependencies.connection??(()=>readAccountConnection(directory)))();
   const proofs=dependencies.routed?readAccountProofs(directory,'delta',query.profile,connection):undefined;
   const binding=proofs?.expected??readAccountBinding(directory,'delta',query.profile,connection);
   if(!binding)throw new IdentityRequiredError();
@@ -26,9 +26,9 @@ export async function searchDeltaDom(query:FlightSearch,store:ProfileStore=profi
   dependencies.signal?.addEventListener('abort',cancel,{once:true});if(dependencies.signal?.aborted)controller.abort();
   let host:Awaited<ReturnType<typeof createAccountHost>>|undefined;
   try{
-   host=await(dependencies.host??createAccountHost)(connection,{...accountHostOptions(connection,'headless',controller.signal),...(dependencies.routed?{routed:true as const}:{})});await host.wait(controller.signal);
+   host=await(dependencies.host??createAccountHost)(connection,dependencies.routed?{routed:true as const}:{});await host.wait(controller.signal);
    commandStarted=true;
-   const result=await host.run({action:'delta-dom-search',source:'delta',profile:query.profile,expected:{salt:binding.salt,identityDigest:binding.identityDigest},...(proofs?.secondaryExpected?{secondaryExpected:proofs.secondaryExpected}:{}),query:criteria,...(scope?{captureFilters:scope}:{})},controller.signal,accountBrowser(connection)==='firefox'?null:150000);
+   const result=await host.run({action:'delta-dom-search',source:'delta',profile:query.profile,expected:{salt:binding.salt,identityDigest:binding.identityDigest},...(proofs?.secondaryExpected?{secondaryExpected:proofs.secondaryExpected}:{}),query:criteria,...(scope?{captureFilters:scope}:{})},controller.signal,150000);
    diagnosticDeltaTimings(result.timings);
    if(result.status==='account-required'){if(dependencies.routed)throw accountRouteFailure(result.account);requireVerifiedAccount(result.account);throw new FlightError('UNEXPECTED_RESPONSE');}
    if(result.status==='search-error'){

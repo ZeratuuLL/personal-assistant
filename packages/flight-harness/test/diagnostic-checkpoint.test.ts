@@ -1,14 +1,16 @@
+import './isolated-home.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
+import {randomBytes} from 'node:crypto';
 import path from 'node:path';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
 import {projectRoot} from '../src/config.js';
 
 test('a killed process leaves its last complete diagnostic checkpoint on disk', async () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'flight-checkpoint-'));
+  const root = path.join(projectRoot, '.dev', 'flight-diagnostics-tests', 'checkpoint-' + randomBytes(4).toString('hex'));
+  fs.mkdirSync(root, {recursive: true});
   const script = `import {withDiagnostics, startDiagnosticLog, diagnosticStep} from ${JSON.stringify(new URL('../src/diagnostics.ts', import.meta.url).href)};
     await withDiagnostics(async () => {
       const logPath = startDiagnosticLog({source:'united',profile:'fixture',operation:'auth-login'}, ${JSON.stringify(root)});

@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {establishExtensionBinding,readExtensionBinding} from '../src/extension-binding.js';
-import {readAccountBinding} from '../src/account-binding.js';
+import {readAccountBinding,identityDigest} from '../src/account-binding.js';
 test('extension account bindings require password proof, stay immutable, and never select managed browser state',()=>{
  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'extension-binding-'));const id='a'.repeat(32);
  try {
@@ -23,16 +23,19 @@ test('extension account bindings require password proof, stay immutable, and nev
  }finally{fs.rmSync(directory,{recursive:true,force:true});}
 });
 
-test('Firefox proof uses a verified identity anchor without adopting a different account or Chrome session',()=>{
- const directory=fs.mkdtempSync(path.join(os.tmpdir(),'firefox-binding-'));const chromeId='a'.repeat(32),firefoxId='b'.repeat(32);
+test('a Firefox-era binding is read under its own name, and a Chrome binding carries its identity forward',()=>{
+ const directory=fs.mkdtempSync(path.join(os.tmpdir(),'former-binding-'));const chromeId='a'.repeat(32),formerId='b'.repeat(32),formerFile='.firefox-account-binding.json';
  try{
-  const chrome=establishExtensionBinding(directory,'united','alice',chromeId,'SYNTHETIC_A',{passwordAttempted:true});
-  const anchor={salt:chrome.salt,identityDigest:chrome.identityDigest};
-  assert.equal(readExtensionBinding(directory,'united','alice',firefoxId,'firefox'),undefined);
-  assert.throws(()=>establishExtensionBinding(directory,'united','alice',firefoxId,'SYNTHETIC_B',{passwordAttempted:false,identityAnchor:anchor},undefined,'firefox'),{code:'IDENTITY_MISMATCH'});
-  const firefox=establishExtensionBinding(directory,'united','alice',firefoxId,'SYNTHETIC_A',{passwordAttempted:false,identityAnchor:anchor},undefined,'firefox');
-  assert.deepEqual(readExtensionBinding(directory,'united','alice',firefoxId,'firefox'),firefox);
+  assert.equal(readExtensionBinding(directory,'united','alice',formerId,formerFile),undefined);
+  const salt='c'.repeat(64),former={version:2,transport:'extension',source:'united',profile:'alice',extensionId:formerId,salt,identityDigest:identityDigest(salt,'SYNTHETIC_A'),establishedAt:1};
+  fs.writeFileSync(path.join(directory,formerFile),JSON.stringify(former),{mode:0o600});
+  assert.deepEqual(readExtensionBinding(directory,'united','alice',formerId,formerFile),former);
+  assert.throws(()=>readExtensionBinding(directory,'united','alice',chromeId,formerFile),{code:'ACCOUNT_BINDING_INVALID'});
+  const anchor={salt:former.salt,identityDigest:former.identityDigest};
+  assert.throws(()=>establishExtensionBinding(directory,'united','alice',chromeId,'SYNTHETIC_B',{passwordAttempted:false,identityAnchor:anchor}),{code:'IDENTITY_MISMATCH'});
+  const chrome=establishExtensionBinding(directory,'united','alice',chromeId,'SYNTHETIC_A',{passwordAttempted:false,identityAnchor:anchor});
   assert.deepEqual(readExtensionBinding(directory,'united','alice',chromeId),chrome);
-  assert.notEqual(firefox.salt,chrome.salt);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(directory,formerFile),'utf8')),former,'The former binding is never rewritten');
+  assert.notEqual(chrome.salt,former.salt);
  }finally{fs.rmSync(directory,{recursive:true,force:true});}
 });

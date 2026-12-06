@@ -365,6 +365,20 @@ try {
     assert.equal(records(fresh.id).at(-1).reply, `First part ${u} then the rest ${u}.`, 'saved reply'); await shot('07-streaming-done');
   });
 
+  // The stub also plays the tool server (`event:` steps): it writes task-tool events to the turn's sink.
+  await check('E1 a task tool\'s sign-in line shows while the turn runs; a page that leaves before the turn settles finds it interrupted, never completed', async () => {
+    const u = uid(), line = `Sign in in the window ${u}`, launched = invocations().length;
+    await send(`${u} task. event:started event:readiness:${line.replaceAll(' ', '_')} hold:${u} text:Never_shown_${u} final`); await held(u);
+    await until(async () => (await T('readiness').innerText()) === line, 'the sign-in line');
+    assert.ok(await T('running').isVisible(), 'the turn is still running'); await shot('07a-readiness');
+    await page.reload();  // the turn's only stream is gone before the turn settled
+    await until(async () => (await T('notice').last().innerText()).includes('Interrupted'), 'the interrupted notice', 30000);
+    assert.equal(records(fresh.id).at(-1).status, 'interrupted', 'saved as interrupted');
+    assert.ok(!(await shows(`Never shown ${u}`)()), 'no reply is shown');
+    assert.equal(invocations().length, launched + 1, 'launched once, and not again');
+    await T('dismiss').last().click(); await shot('07b-interrupted');
+  });
+
   await check('T10 markup in a message and in its reply is shown as text and never runs', async () => {
     await openSession(fresh.id, fresh.pick);
     // The reply is now rendered as Markdown, so the marker has no underscores (Markdown emphasis) and the

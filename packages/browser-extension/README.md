@@ -1,20 +1,22 @@
 # Background browser extension
 
-This package connects the assistant to ordinary Chrome. Delta public-resource and
-authorization probes worked live. The new Delta/United account flow uses inactive
-owned tabs, private Keychain recovery and verified profile bindings; it has passed
-synthetic browser tests. The generic account connection is verified live, but
-Delta credential login and its immediate account check succeeded once; later reuse
-failed. United automatic login reached verification, with same-page completion
-passing controlled tests. Delta and United flight search are experimental after
-packaged tests and anonymous DOM checks; live authenticated acceptance remains open.
+Audience: developers setting up and maintaining browser integration. The commands
+in this guide are operator commands. Personal-assistant tasks use the registered
+domain tools, which own browser access and recovery; they expose no browser
+installation, probe or login operation.
+
+This package connects the assistant to ordinary Chrome. Alaska, Delta and United account
+operations use inactive owned tabs, private Keychain recovery and verified profile
+bindings. Airline account and search support remain experimental; the flight
+CLI's source registry describes each provider's current scope. A working bridge
+connection does not establish successful provider login or flight retrieval.
 
 ## Set up on a device
 
-The agent runs repository setup (`npm run setup`), which installs the locked
+Run repository setup (`npm run setup`), which installs the locked
 Node/uv dependencies and builds this extension from its source. Existing developer
 checkouts can run `npm run build:browser-extension` directly. Chrome 120+ and
-Node 22+ are required. Then the agent runs:
+Node 22+ are required. Then run:
 
 ```bash
 npm run browser -- setup
@@ -39,28 +41,31 @@ migration selector, not a new account-specific installation. Existing legacy fil
 are preserved. New installations require no source/profile flags.
 
 The stable native Keychain helper passes credentials privately to its signed
-worker. The new worker connects directly to this extension for Delta/United;
-Alaska retains its managed-browser path. Install the matching worker and extension
+worker. The worker connects directly to this extension for all three airlines.
+Install the matching worker and extension
 before using the new account commands. Stored credentials alone do not establish
 successful airline login. Routine work does not rebuild the native helper.
 
 ## Use and update
 
 ```bash
-npm run browser -- check --source delta --profile lifeng_wei
+npm run browser -- check --source delta --profile NAME
 ```
 
 Each command starts its local listener, waits for Chrome to connect, executes the
 fixed requests, and closes. The extension reconnects across separate commands
 without Reload. Connection can take up to 45 seconds; Chrome may delay its wake
 alarm. A closed browser, disabled extension, port conflict or old protocol gets
-an actionable error and a private diagnostic path. A permanently occupied local
+an actionable error and a private diagnostic path under
+`~/Library/Application Support/Personal Assistant/runs/browser-extension/`.
+With `--state-dir`, logs use `runs/browser-extension` beside that state directory.
+They are not written to the system temporary directory. A permanently occupied local
 port currently requires its owner to release it; explicit port-rotation maintenance
-is not implemented, and normal setup will not silently change the port. The agent retains the running
-process handle and waits for the result. The tool itself shows its existing tab
-only for final human login or verification.
+is not implemented, and normal setup will not silently change the port. These
+private logs are for maintainer investigation. Ordinary flight task tools own
+any final human login or verification and return their result directly.
 
-If the agent's execution environment denies local IPC/listener access before the
+If the development environment denies local IPC/listener access before the
 utility starts (for example, EPERM), use the normal tool approval mechanism for the
 same command. This is an environment failure, not an airline result or a repeated
 provider request. Record both attempts; do not change security settings or ask the
@@ -75,7 +80,7 @@ pass. Request/response bodies, header values and account data are not returned.
 To test whether Delta's current authorization flow can proceed in the background:
 
 ```bash
-npm run browser -- probe-session --source delta --profile lifeng_wei
+npm run browser -- probe-session --source delta --profile NAME
 ```
 
 This is an **active authorization probe**. It checks the known application
@@ -93,11 +98,6 @@ states stop at that step; they do not prove that Chrome is signed out or that a
 manual login is needed. Failure can also reflect a provider parameter mismatch.
 Every result remains **Authentication unverified**.
 
-Live consumer evidence on September 7: one probe after Reload reached authorization
-HTTP 200 / IDENTIFIER_REQUIRED in 669 ms, with no tab or credential submission.
-This verifies background initiation only; the direct COMPLETED branch and an
-authenticated account were not observed.
-
 Exit 0 means the probe received a recognized provider state, including a request
 for further steps; it does not mean login succeeded. Configuration drift, unknown
 responses, redirects and transport failures exit nonzero and give a private log
@@ -107,14 +107,20 @@ retry. The local host permits 75 seconds after connection for this operation.
 
 After updating the repository, rebuild and repeat device setup. Its folder,
 connection token, port and extension ID remain stable. Setup
-reports whether extension code changed. Ordinary repeated commands need no Reload.
+reports whether extension code changed and updates the Chrome extension only.
+Activate changed Chrome code using the Flights update page below or Reload in
+`chrome://extensions`. Ordinary repeated commands need no Reload. Existing Firefox
+applications, profiles and former managed-browser data are preserved; no Firefox
+installation or update is run.
+
 The Flights package includes its own update page:
 `chrome-extension://EXTENSION_ID/reload.html?version=TARGET_VERSION`, using that
 installation's public extension ID and the version in its updated disk manifest.
 The page reloads only when the requested disk version matches and Chrome tears down
 only its own tab. Each explicit activation restarts the worker because setup can
 replace code without changing the semantic version.
-Hotel installation and updates use `npm run hotel-connector -- install|upgrade`; if
+Hotel installation and updates use `npm run hotel-connector -- install`
+or `npm run hotel-connector -- upgrade`; if
 Chrome did not load the update, reload the matching extension in `chrome://extensions`. The next connection verifies its
 capability handshake. Do not delete connection state to repair an error or create
 a different profile silently.
@@ -134,15 +140,26 @@ outside the checkout. Directories/files use private permissions on POSIX. Never
 print, share or commit `connection.json` or the generated `config.js` token.
 The manifest public key identifies the extension but is not an account credential.
 
-For isolated acceptance tests or a custom private location, all commands accept
-`--state-dir /absolute/private/directory`. The directory must be outside Git. This
-selects connection storage only and never changes Chrome session storage. There is
-no default source or profile for operations; resource checks and authorization
-probes currently support Delta only. Device setup is source-independent.
+For isolated tests or a custom private location, all commands accept
+`--state-dir /absolute/private/directory`. The directory must be outside Git.
+This setting never changes Chrome session storage. There is no default source or
+profile for operations; resource checks and authorization probes currently
+support Delta only. Device setup is source-independent.
+
+A profile previously bound through Firefox still needs its saved identity proof.
+Flight account checks read that binding and the connection identity in the former
+`firefox-browser` folder to detect conflicting accounts. These checks do not
+launch Firefox or write the legacy data. Keep that folder when a profile still
+references it; removing it causes the identity check to refuse the operation.
+
+Alaska profiles keep their former managed-browser account proof and session
+folder as read-only identity evidence. The new Chrome binding must match that
+proof. The tool does not open the old browser, copy its cookies or profile, or
+migrate its cached results.
 
 ## Development and verification
 
-The extension requests alarms, scripting and narrowly scoped Delta/United/loopback
+The extension requests alarms, scripting and narrowly scoped Alaska/Delta/United/loopback
 host permissions. It has no tabs, cookie, debugger, storage or native-messaging
 permission. The account operation uses an existing normal window and creates an
 inactive owned tab, then closes it. A final human login step activates
@@ -175,16 +192,23 @@ failure categories. It never fills credentials and is not an authentication chec
 Password-form-action evidence means a validated click, not network transmission.
 A new account binding still needs that action followed by positive server identity.
 
-The public account interface is `npm run flight -- auth check/login --source
-SOURCE --profile NAME`. The tool verifies the selected account, performs at most
-one Keychain password login if needed, and checks again. The check returns only a
-verification result; account identifiers stay in the extension/signed worker and
+The public account interface is two separate commands.
+`npm run flight -- auth check --source SOURCE --profile NAME` is
+read-only: it reads the selected account in a background tab and reports the
+result. It never signs in, reads Keychain, submits a password or shows a prompt.
+`npm run flight -- auth login --source SOURCE --profile NAME` verifies
+the selected account, performs at most one Keychain password login if needed, and
+checks again. Account checks return only a verification result; account
+identifiers stay in the extension/signed worker and
 only salted bindings reach disk. Unrecognized account pages remain terminal. Delta’s recognized homepage login entry permits one recovery attempt without claiming sign-out. Recognized verification, login errors and stalled forms can continue on that same
-page. A previously bound alias also has a credential-free manual path when Keychain
-is locked or verification prevents automatic login. Only source/profile and its
+page. An explicitly requested manual login uses `--interactive` with existing
+account proof; see the [flight workflow](../../skills/flight-search/SKILL.md#profiles-and-session-checks).
+It does not read Keychain. A locked Keychain otherwise ends automatic recovery.
+Only source/profile and its
 private proof enter that request; no credential or caller-supplied URL is accepted.
-One readiness message follows tab activation and focus; the tool waits up to 15
-minutes, permits error/account correction, verifies the selected account and resumes.
+One readiness message follows tab activation and focus; the tool permits
+error/account correction and verifies the selected account within the 10-minute
+window from the first human prompt, then resumes.
 Close cancels. Other-origin human navigation receives no injection. Missing setup,
 unknown pages, permission and connection failures remain explicit errors. A manual
 website login preserves its session but never stores the typed password. Live
@@ -347,7 +371,11 @@ only forgets metadata (an unproven old tab may remain beside the new anchor, and
 nothing cleans it up); confirmed closure is the only path that marks a tab closed.
 Records without document evidence, including those stranded by the earlier rule,
 are abandoned, never recovered. Price pages cannot be presented through
-the sign-in path; its persisted 15-minute maximum is never renewed by reconnect.
+the sign-in path; its persisted 10-minute maximum is never renewed by reconnect.
+Rebuild and repeat setup for account-flow changes to reach the installed Chrome
+flight extension. Activate changed code as described under
+[Use and update](#use-and-update). Installed code keeps its previous behavior until
+activation.
 
 Run these synthetic lifecycle and property-cleanup tests from the root:
 

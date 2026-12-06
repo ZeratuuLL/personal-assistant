@@ -145,8 +145,11 @@ end in a typed `PreparedOutcome` (a fresh authenticated proof, which skips deliv
 human-required outcome). Marriott's positively observed non-presentable sign-in route
 (`HumanTabUnavailable`, 4c) goes straight to the fresh proof without presentation.
 
-Human observation uses one operation-wide 15-minute window, retained across
-reconnect. The CLI waits on an owned tab handle, not a fill pin or recognized form.
+The harness supplies one 10-minute human-login window per provider and profile,
+starting at the first human prompt and retained across reconnect. Human time does
+not consume the operation's working-time budget. The extension's supported maxima
+are unchanged and allow the requested window in full. The CLI waits on an owned
+tab handle, not a fill pin or recognized form.
 Loading/unknown readiness and login reloads must remain human-usable; completion
 still requires fresh proof.
 For Marriott only (Hilton/IHG keep a refused presentation terminal), when the connector refuses to present a sign-in tab that already left its sign-in

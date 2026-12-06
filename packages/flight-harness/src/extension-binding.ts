@@ -4,19 +4,19 @@ import {createHash,randomBytes,randomUUID,timingSafeEqual} from 'node:crypto';
 import {identityDigest} from './account-binding.js';
 import {FlightError} from './errors.js';
 import {exactKeys} from '../../browser-extension/src/protocol.js';
-import {validProof,type AccountProof,type AccountSource} from '../../browser-extension/src/account-protocol.js';
+import {validProof,type AccountProof} from '../../browser-extension/src/account-protocol.js';
+import type {SourceName as AccountSource} from './sources.js';
 export interface ExtensionBinding extends AccountProof {
  version:2;transport:'extension';source:AccountSource;profile:string;extensionId:string;establishedAt:number;
 }
-const bindingFile=(browser:'chrome'|'firefox')=>browser==='firefox'?'.firefox-account-binding.json':'.extension-account-binding.json';
+const bindingFile='.extension-account-binding.json';
 const invalid=():never=>{throw new FlightError('ACCOUNT_BINDING_INVALID');};
 export function validExtensionBinding(v:unknown,source:AccountSource,profile:string,extensionId:string):v is ExtensionBinding {
  return exactKeys(v,['version','transport','source','profile','extensionId','salt','identityDigest','establishedAt']) &&
   v.version===2&&v.transport==='extension'&&v.source===source&&v.profile===profile&&/^[a-z0-9_-]{1,32}$/.test(profile)&&
   v.extensionId===extensionId&&/^[a-p]{32}$/.test(extensionId)&&validProof({salt:v.salt,identityDigest:v.identityDigest})&&Number.isSafeInteger(v.establishedAt)&&Number(v.establishedAt)>0;
 }
-export function readExtensionBinding(directory:string,source:AccountSource,profile:string,extensionId:string,browser:'chrome'|'firefox'='chrome'):ExtensionBinding|undefined {
- const fileName=bindingFile(browser);
+export function readExtensionBinding(directory:string,source:AccountSource,profile:string,extensionId:string,fileName=bindingFile):ExtensionBinding|undefined {
  let fd:number|undefined;
  try {
   try{fd=fs.openSync(path.join(directory,fileName),fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);}
@@ -34,11 +34,11 @@ export function extensionAccountMatches(proof:AccountProof,identity:string):bool
 // Separate schema and file: no extension binding can select a managed Chrome
 // directory. Caller holds the profile lock; only the signed worker establishes it.
 export function establishExtensionBinding(directory:string,source:AccountSource,profile:string,extensionId:string,identity:string,
- proof:{passwordAttempted:boolean;identityAnchor?:AccountProof},expected?:ExtensionBinding,browser:'chrome'|'firefox'='chrome'):ExtensionBinding {
- const fileName=bindingFile(browser);
+ proof:{passwordAttempted:boolean;identityAnchor?:AccountProof},expected?:ExtensionBinding):ExtensionBinding {
+ const fileName=bindingFile;
  if((!proof.passwordAttempted&&!proof.identityAnchor)||!identity.trim()||identity.length>256||/[\u0000-\u001f\u007f]/.test(identity))return invalid();
  if(proof.identityAnchor&&(!validProof(proof.identityAnchor)||!extensionAccountMatches(proof.identityAnchor,identity)))throw new FlightError('IDENTITY_MISMATCH');
- const existing=readExtensionBinding(directory,source,profile,extensionId,browser);
+ const existing=readExtensionBinding(directory,source,profile,extensionId);
  if(JSON.stringify(existing)!==JSON.stringify(expected))return invalid();
  if(expected&&!extensionAccountMatches(expected,identity))throw new FlightError('IDENTITY_MISMATCH');
  if(expected)return expected;

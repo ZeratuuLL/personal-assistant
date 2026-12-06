@@ -21,7 +21,7 @@ export function routeFailure(reason:CoordinatorReason):FlightError {
   'browser-unavailable':'BROWSER_CONNECTION_REQUIRED','network-failure':'NETWORK_ERROR','provider-failure':'UNEXPECTED_RESPONSE',
   'credential-rejected':'CREDENTIAL_REJECTED','human-incomplete':'VERIFICATION_REQUIRED','recovery-unavailable':'KEYCHAIN_RECOVERY_UNAVAILABLE',
   'cache-provenance-changed':'ACCOUNT_BINDING_INVALID','password-replay-blocked':'RECOVERY_FAILED','credential-paths-exhausted':'RECOVERY_FAILED',
-  'no-eligible-credential-path':'ACCOUNT_VERIFICATION_REQUIRED',
+  'no-eligible-credential-path':'ACCOUNT_VERIFICATION_REQUIRED','login-timeout':'LOGIN_TIMEOUT',
  };
  return new FlightError(codes[reason]??'UNEXPECTED_RESPONSE');
 }

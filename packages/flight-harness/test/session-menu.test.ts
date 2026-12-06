@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {ProfileStore} from '../src/profile.js';
 import {withBrowser} from '../src/browser.js';
-import {inspectSession} from '../src/providers/alaska.js';
+import {inspectSession} from '../src/providers/alaska-session.js';
 import {inspectUnitedSession} from '../src/providers/united.js';
 import {waitForAuthentication} from '../src/providers/airline-session.js';
 

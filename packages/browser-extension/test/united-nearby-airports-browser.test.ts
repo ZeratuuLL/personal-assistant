@@ -5,7 +5,7 @@ import {install,readDeviceConnection} from '../src/install.js';
 import {unitedSearchUrl,type UnitedPageResult} from '../src/united-search-protocol.js';
 import {ProfileStore} from '../../flight-harness/src/profile.js';
 import {establishExtensionBinding} from '../../flight-harness/src/extension-binding.js';
-import {extensionSession} from '../../flight-harness/src/providers/extension-session.js';
+import {chromeBindingStamp} from '../../flight-harness/test/account-fixture.js';
 import {searchUnited} from '../../flight-harness/src/providers/united-search.js';
 import {createSearchService} from '../../flight-harness/src/core.js';
 import {adapterFor} from '../../flight-harness/src/providers/registry.js';
@@ -70,7 +70,7 @@ for(const oneWay of [true,false])test(`packaged exact-airport search with nearby
   });
   const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');const pageCount=context.pages().length;
   const active=await worker.evaluate(async()=>((globalThis as any).chrome.tabs.query({active:true})).then((tabs:any[])=>tabs.map(t=>t.id)));
-  const service=createSearchService(store,s=>({...adapterFor(s),...extensionSession('united',store,{stateRoot:state}),login:async()=>{throw Error('No synthetic auth recovery expected');},search:(q,capture)=>searchUnited(q,store,{connection:()=>connection},capture)}));
+  const service=createSearchService(store,s=>({...adapterFor(s),...chromeBindingStamp('united',state),login:async()=>{throw Error('No synthetic auth recovery expected');},search:(q,capture)=>searchUnited(q,store,{connection:()=>connection},capture)}));
   const invoke=async(extra:string[]=[])=>{const lines:string[]=[],log=console.log,error=console.error;console.log=(...v)=>lines.push(v.join(' '));console.error=(...v)=>lines.push(v.join(' '));try{return {code:await main(['search','--source','united','--profile','fixture','--origin','MIA','--destination','SEA','--depart','2026-11-09',...(!oneWay?['--return','2026-11-11']:[]),...extra],service),text:lines.join('\n')};}finally{console.log=log;console.error=error;}};
   const result=await invoke();assert.equal(result.code,0,result.text);assert.match(result.text,/UA1334/);assert.match(result.text,/UA5402/);assert.doesNotMatch(result.text,/UA677|FLL|SYNTHETIC/);assert.ok(details.length>0&&details.every(i=>i!==0));assert.ok(fares.length>0&&fares.every(i=>i!==0));assert.equal(selections,0);
   const before=searches,cached=await invoke(['--limit','1']);assert.equal(cached.code,0,cached.text);assert.match(cached.text,/Cached snapshot/);assert.equal(searches,before);

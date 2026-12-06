@@ -1,11 +1,16 @@
 # Gmail and Google Calendar with source/profile selection
 
+Audience: operators and developers maintaining saved Google profiles and the
+underlying Gmail/Calendar utility. Personal assistants use registered
+[domain tools](../packages/domain_api/README.md); the commands here are operator
+interfaces.
+
 Google uses the same source/profile alias concept as airlines and hotels:
 `--source google --profile NAME`. An alias is bound to one verified primary Google
 account. The same alias may be used for several sources, but each source needs its
 own verified binding. Nothing defaults to whichever browser account is signed in.
 
-Run `./bin/google` from the repository root. Locked Python/uv dependencies use
+The command inputs use `./bin/google` from the repository root. Locked Python/uv dependencies use
 Google's official auth and API client libraries: google-api-python-client 2.200.0,
 google-auth 2.58.0 and google-auth-oauthlib 1.4.1. Ordinary Gmail/Calendar requests
 need no browser or Node runtime. All schemas come from the pinned SDK locally.
@@ -48,15 +53,17 @@ For new Desktop client configuration:
 Explicit setup/login prints the consent URL and expiry and opens external Google
 Chrome on macOS when available, otherwise the default browser. The user chooses
 the bound account and approves consent. No extension or embedded browser is
-required. The localhost callback has a 20-minute consent window; after callback,
+required. The localhost callback has a 10-minute consent window; after callback,
 verification has its own bounded allowance. The browser's callback message means
 verification is pending, not that credentials have already been saved.
+For `LOGIN_TIMEOUT`, follow the [Gmail connection guidance](../skills/gmail-reading/SKILL.md#connection-failures).
 
 Requested grants are Gmail readonly, Calendar readonly and Calendar events.
 The tool verifies actual grants (or supported broader equivalents) and the primary
 Gmail identity before every data operation. Frozen access tokens cannot refresh or
-change accounts during dispatch. Ordinary requests return actionable errors rather
-than starting login. After consent succeeds, repeat the original command.
+change accounts during dispatch. Registered task calls own eligible recovery for an already registered account
+before dispatch and resume after verified consent. They do not replay uncertain
+writes. Initial setup and explicit CLI login remain operator operations.
 
 ## Gmail
 
@@ -162,6 +169,13 @@ attendee acceptance.
 ```bash
 ./bin/google schema calendar.events.insert --resolve-refs
 ./bin/google schema calendar.EventDateTime
+```
+
+The legacy compatibility examples below are for developer maintenance with native
+coding tools. Personal assistants use registered Gmail/Calendar task tools; these raw commands
+remain operator interfaces.
+
+```bash
 ./bin/gws schema calendar.events.list
 ./bin/gws schema --help
 ./bin/gws --version

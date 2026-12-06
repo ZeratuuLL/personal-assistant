@@ -1,8 +1,0 @@
-{
-  "name": "flight-firefox-isolation-experiment",
-  "private": true,
-  "version": "0.0.0",
-  "devDependencies": {
-    "web-ext": "10.6.0"
-  }
-}

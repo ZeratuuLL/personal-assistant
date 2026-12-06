@@ -22,19 +22,37 @@ user. A turn that did not complete also saves the reason shown for it (``REASONS
 ``recover`` runs once at startup, before the listener opens: every turn left open
 by an earlier server is closed as interrupted and never relaunched, and its
 runtime group is ended only when the recorded child identity still matches.
+
+Task-tool events: ``EventSink`` is one loopback listener. Each turn gets a random
+token; a tool server started for the turn writes ``{"sink": 1, "token": TOKEN}`` and
+then one event per line (``packages/domain_api/events.py``). They go on the turn's
+stream as ``tool_progress`` (a call started), ``tool_readiness`` (``message`` says
+what a person must do now) and ``tool_result`` (``status``), each with ``turn`` and
+``call_id``. A turn that ends by itself first waits, at most ``DRAIN_SECONDS``, for
+its tool server's connection to close, so a result written as the runtime exits
+comes before the final event. The outcome is then decided once: a stop accepted
+before that point, the wait included, is the outcome. A call still open then is
+ended as ``lost``, or ``cancelled`` when the turn was stopped. Events are not saved.
 """
+import json
 import os
 import queue
+import secrets
 import shutil
+import socket
 import sys
 import threading
+import time
 import traceback
+from pathlib import Path
 
 from . import procs
-from .runtimes.base import RUNTIME_ERROR_CODES, Final, Native, Text
+from .runtimes.base import RUNTIME_ERROR_CODES, Final, Launch, Native, Text, TurnContext
 from .store import Store, open_turn
 
 STDERR_KEPT_CHARS = 65536
+SINK_ENV, TOKEN_ENV = "PA_EVENT_SINK", "PA_EVENT_TOKEN"
+DRAIN_SECONDS = 5.0
 
 # The reason shown for a turn that did not complete: by error code for a failed turn, by status
 # for an interrupted one. It is saved in the ``end`` record and sent with the final event.
@@ -63,6 +81,98 @@ class _Turn:
         self.proc = None
         self.reply: list[str] = []      # text delivered so far; saved only if the turn completes
         self.done = threading.Event()
+        self.settled = False            # the outcome is decided; a stop request no longer changes it
+        self.token: str | None = None   # the turn's place at the event sink
+        self.files: tuple = ()          # per-turn files to remove when the turn ends
+        self.calls: set | None = set()  # tool calls that started and have no result; None once settled
+        self.calls_guard = threading.Lock()
+
+    def tool_event(self, event: dict) -> None:
+        """Put one task-tool event on the stream: a call's start, its readiness sentence or its result."""
+        kind, call_id = event["kind"], event["call_id"]
+        data = {"turn": self.number, "call_id": call_id}
+        with self.calls_guard:
+            if self.calls is None or (kind == "progress" and event["stage"] != "started"):
+                return
+            if kind == "result":
+                self.calls.discard(call_id)
+                data["status"] = event["status"]
+            else:
+                self.calls.add(call_id)
+                if kind == "readiness":
+                    data["message"] = event["message"]
+            self.events.put((f"tool_{kind}", data))
+
+    def settle_calls(self, status: str) -> None:
+        """End every call still open as ``status``; nothing of the tool server is shown after this."""
+        with self.calls_guard:
+            for call_id in sorted(self.calls):
+                self.events.put(("tool_result", {"turn": self.number, "call_id": call_id, "status": status}))
+            self.calls = None
+
+
+class EventSink:
+    """The loopback listener for task-tool events; see the module text."""
+
+    def __init__(self):
+        self._server = socket.create_server(("127.0.0.1", 0))
+        self.address = f"127.0.0.1:{self._server.getsockname()[1]}"
+        self._turns: dict[str, _Turn] = {}
+        # Every accepted connection not yet read to its end -> its token, or None until its first line is read.
+        self._open: dict[socket.socket, str | None] = {}
+        self._marks: set = set()                    # the drain markers that have been read
+        self._changed = threading.Condition()
+        threading.Thread(target=self._accept, daemon=True).start()
+
+    def open(self, turn: _Turn) -> str:
+        token = secrets.token_hex(16)
+        self._turns[token] = turn
+        return token
+
+    def drain(self, token: str, stopped) -> None:
+        """Wait until the turn's connections are read to their end, it is stopped, or time runs out.
+
+        A marker is connected first: once it is read, every earlier connection has been accepted and counted.
+        """
+        deadline, mark = time.monotonic() + DRAIN_SECONDS, secrets.token_hex(8)
+        try:
+            with socket.create_connection(self._server.getsockname(), DRAIN_SECONDS) as marker:
+                marker.sendall((json.dumps({"mark": mark}) + "\n").encode("utf-8"))
+        except OSError:
+            self._marks.add(mark)  # no marker could be sent: wait for what is already counted
+        with self._changed:
+            self._changed.wait_for(lambda: stopped() or (mark in self._marks and not any(
+                owner in (None, token) for owner in self._open.values())), max(0.0, deadline - time.monotonic()))
+            self._marks.discard(mark)
+        self._turns.pop(token, None)
+
+    def wake(self) -> None:
+        with self._changed:
+            self._changed.notify_all()
+
+    def _accept(self) -> None:
+        while True:
+            connection, _ = self._server.accept()
+            with self._changed:  # counted here, before its reader runs
+                self._open[connection] = None
+            threading.Thread(target=self._read, args=(connection,), daemon=True).start()
+
+    def _read(self, connection: socket.socket) -> None:
+        try:
+            with connection, connection.makefile("r", encoding="utf-8") as reader:
+                hello = json.loads(reader.readline() or "{}")
+                token, turn = hello.get("token"), self._turns.get(hello.get("token"))
+                if turn is None:
+                    self._marks.add(hello.get("mark"))  # a drain's marker, or nothing this server knows
+                    return
+                with self._changed:
+                    self._open[connection] = token
+                for line in reader:
+                    turn.tool_event(json.loads(line))
+        finally:
+            with self._changed:
+                del self._open[connection]
+                self._changed.notify_all()
 
 
 def _classified(code) -> str:
@@ -104,6 +214,7 @@ class Turns:
         # Per conversation: the turn lock, and an entry lock that orders turn starts against ``when_idle``.
         self._locks: dict[str, tuple[threading.Lock, threading.Lock]] = {}
         self._running: dict[str, _Turn] = {}
+        self.sink = EventSink()
 
     def _conversation_locks(self, conversation_id: str) -> tuple[threading.Lock, threading.Lock]:
         with self._guard:
@@ -145,6 +256,10 @@ class Turns:
         """Cancel the running turn and return once its final record is written; False when none runs."""
         return self._stop(conversation_id, "cancelled")
 
+    def interrupt(self, conversation_id: str) -> bool:
+        """Stop the running turn because its only listener left; it ends as interrupted, never as completed."""
+        return self._stop(conversation_id, "interrupted")
+
     def shutdown(self) -> None:
         """Close every running turn as interrupted before the server exits."""
         with self._guard:
@@ -158,13 +273,16 @@ class Turns:
         if turn is None:
             return False
         with turn.guard:
-            if turn.stop is None:
+            accepted = not turn.settled     # a stop is accepted until the outcome is decided
+            if accepted and turn.stop is None:
                 turn.stop = status
             proc = turn.proc
-        if proc is not None:
-            procs.terminate(proc)
+        if accepted:
+            self.sink.wake()
+            if proc is not None:
+                procs.terminate(proc)
         turn.done.wait()
-        return True
+        return accepted
 
     def _run(self, turn: _Turn, text: str, lock: threading.Lock) -> None:
         try:
@@ -174,6 +292,14 @@ class Turns:
             if turn.proc is not None:
                 procs.terminate(turn.proc)
             status, error_code = turn.stop or "failed", None if turn.stop else "runtime_failed"
+        self.sink.drain(turn.token, lambda: turn.stop is not None)
+        with turn.guard:  # decided once: an accepted stop is the outcome, never a completion
+            if turn.stop:
+                status, error_code = turn.stop, None
+            turn.settled = True
+        turn.settle_calls("lost" if status in ("completed", "failed") else "cancelled")
+        for path in turn.files:
+            Path(path).unlink(missing_ok=True)
         end = self.store.append(turn.conversation_id, turn.number, "end",
                                 **_ending(status, error_code, "".join(turn.reply)))
         # The turn is over once its end record is saved: free the conversation before the client
@@ -193,11 +319,20 @@ class Turns:
         executable = shutil.which(runtime.executable) if runtime else None
         if not executable:
             return turn.stop or "failed", None if turn.stop else "runtime_not_installed"
-        argv = [executable, *runtime.argv(meta["model"], meta["effort"], dict(meta["native"]))]
+        turn.token = self.sink.open(turn)
+        context = TurnContext(turn.conversation_id, turn.number, Path(self.cwd), self.store.root / "turns",
+                              self.sink.address, turn.token)
+        if hasattr(runtime, "launch"):
+            launch_with = runtime.launch(meta["model"], meta["effort"], dict(meta["native"]), context)
+        else:
+            launch_with = Launch(runtime.argv(meta["model"], meta["effort"], dict(meta["native"])))
+        turn.files = launch_with.files
+        argv = [executable, *launch_with.argv]
+        env = {**procs.clean_env(os.environ), **launch_with.env, SINK_ENV: self.sink.address, TOKEN_ENV: turn.token}
         with turn.guard:
             if turn.stop:
                 return turn.stop, None
-            proc = procs.spawn(argv, self.cwd, procs.clean_env(os.environ))
+            proc = procs.spawn(argv, self.cwd, env)
             turn.proc = proc
         launch = {"argv": argv, "model": meta["model"], "effort": meta["effort"]}
         child = procs.identity(proc.pid)

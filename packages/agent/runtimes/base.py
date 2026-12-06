@@ -5,7 +5,8 @@ launch or resume it, what its output lines mean, and how a failed exit is
 classified. The driver never reads a vendor format and never infers success from
 reply text; only an explicit ``Final`` from ``parse`` can complete a turn.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Protocol
 
 # Codes a description may report through ``Final`` or ``exit_error``.
@@ -30,6 +31,25 @@ class Final:
     """The runtime's own end-of-turn indication. Exactly one per turn is expected."""
     ok: bool
     error_code: str | None = None
+
+
+@dataclass(frozen=True)
+class TurnContext:
+    """What the driver gives ``launch`` for one turn: where it runs, a private folder, and its event sink."""
+    conversation_id: str
+    turn: int
+    checkout: Path
+    private_dir: Path
+    sink_address: str
+    sink_token: str
+
+
+@dataclass(frozen=True)
+class Launch:
+    """What ``launch`` returns: arguments, added environment, and per-turn files the driver removes at the end."""
+    argv: list[str]
+    env: dict[str, str] = field(default_factory=dict)
+    files: tuple[Path, ...] = ()
 
 
 # Reasons a description may give for a model catalog it could not read (``CatalogFailed``,

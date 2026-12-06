@@ -5,7 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import { ProfileStore } from "../src/profile.js";
 import { withBrowser } from "../src/browser.js";
-import { sessionState, requireSession, SEARCH_URL } from "../src/providers/alaska.js";
+import { sessionState } from "../src/providers/alaska-session.js";
+const SEARCH_URL = "https://www.alaskaair.com/search/";
 import { parseArgs as parseRawArgs } from "../src/args.js";
 
 const parseArgs = (args: string[]) => parseRawArgs([...args, "--source", "alaska"]);
@@ -31,7 +32,6 @@ test("browser restart persists session storage, isolates profiles, and checks au
       assert.equal(await page.evaluate(()=>localStorage.getItem("test-session")),"saved");
       assert.equal((await page.context().cookies()).find(c=>c.name==="test-session")?.value,"saved");
       assert.equal(await sessionState(page),"signed-out");
-      await assert.rejects(requireSession(page),{code:"AUTH_INTERACTION_REQUIRED"});
       await page.setContent('<a href="/account">Account overview</a><button>Sign-in or Profile</button>');
       assert.equal(await sessionState(page),"unknown");
       await page.setContent('<button>Sign out</button>');

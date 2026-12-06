@@ -1,19 +1,36 @@
 """The installed Codex CLI, described for the shared turn driver.
 
-Codex stays the agent: it finds and runs the repository's skills itself. This
-module only says how to start it, what its output lines mean and how a failure is
-named.
+This module says how to start Codex in personal-assistant mode (``assistant_mode``),
+what its output lines mean and how a failure is named.
 
 Launch (the driver prepends the resolved ``codex``; the prompt arrives on stdin)::
 
-    exec --json --model M -c model_reasoning_effort="E" --approve-for-me -C CHECKOUT -
+    exec --json --model M -c model_reasoning_effort="E" --ignore-user-config
+         -c mcp_servers.pa.command="CHECKOUT/bin/pa-tools" -c mcp_servers.pa.args=[]
+         -c mcp_servers.pa.env_vars=["PA_EVENT_SINK","PA_EVENT_TOKEN"]
+         -c mcp_servers.pa.enabled_tools=[...] -c mcp_servers.pa.tool_timeout_sec=LIMIT
+         -c mcp_servers.pa.startup_timeout_sec=60
+         -c mcp_servers.pa.default_tools_approval_mode="approve"
+         -c approval_policy="never" -c web_search="disabled" -s read-only
+         -c features.code_mode.direct_only_tool_namespaces=["mcp__pa","mcp__pa__","pa"]
+         -c developer_instructions=TEXT --ignore-rules
+         --disable shell_tool --disable unified_exec --disable apps --disable plugins
+         --disable code_mode_host --disable multi_agent --disable image_generation
+         --disable goals --disable view_image --disable sleep_tool
+         -C CHECKOUT -
 
 A later turn inserts ``resume THREAD`` before the final ``-`` and never starts a
-fresh session. ``--approve-for-me`` is Codex's own mode for unattended work:
-commands run in its workspace-write sandbox, and a command that needs more goes
-through Codex's automatic approval review. Nothing here adds network access, a
-writable folder or another approval policy, and a turn Codex denies or fails is
-reported as it ended.
+fresh session. Everything is a per-invocation override: the person's Codex
+configuration is neither changed nor loaded (``--ignore-user-config``), so this
+project's is the only tool server, with an exact tool list. Codex's shell tools,
+code host, apps, plugins and other native tools are switched off; with the code
+host off, ``direct_only_tool_namespaces`` is what offers the project tools to the
+model (three spellings are passed; which one Codex matches was not isolated).
+``TEXT`` is ``assistant-mode.md`` and the list of skills, read with ``skill_text``,
+since Codex cannot open skill files here. Observed with codex-cli 0.153.4 on one
+model: a forecast request called ``skill_text`` and the weather tool directly, and
+a request to run a command was declined with nothing run or written. A turn Codex
+denies or fails is reported as it ended.
 
 Output is one JSON event per stdout line (shapes observed with codex-cli 0.153.4):
 
@@ -27,8 +44,15 @@ stderr on every run.
 """
 import json
 
-from ..server import SKILL_CHECKOUT
-from .base import CatalogFailed, CatalogModel, Final, Native, Text
+from .. import assistant_mode
+from .base import CatalogFailed, CatalogModel, Final, Launch, Native, Text, TurnContext
+
+# Codex's own tools that run commands, and the sources of other tools and skills.
+DISABLED_FEATURES = ("shell_tool", "unified_exec", "apps", "plugins", "code_mode_host", "multi_agent",
+                     "image_generation", "goals", "view_image", "sleep_tool")
+SERVER_START_SECONDS = 60
+# Candidate spellings of the project server's tool namespace; which one Codex matches is not documented.
+DIRECT_NAMESPACES = (f"mcp__{assistant_mode.SERVER_NAME}", f"mcp__{assistant_mode.SERVER_NAME}__", assistant_mode.SERVER_NAME)
 
 # A turn may hold several whole messages, such as a progress note before the answer.
 # The driver joins text as given, so each message ends its own paragraph.
@@ -69,10 +93,30 @@ class CodexLocal:
     # Which of them a model accepts is that model's own list in the catalog (``catalog_probe``).
     efforts = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
 
-    def argv(self, model: str, effort: str, native: dict) -> list[str]:
+    def launch(self, model: str, effort: str, native: dict, context: TurnContext) -> Launch:
+        server = f"mcp_servers.{assistant_mode.SERVER_NAME}"
+        settings = {
+            f"{server}.command": assistant_mode.server_command(context.checkout),
+            f"{server}.args": [],
+            f"{server}.env_vars": [assistant_mode.SINK_ENV, assistant_mode.TOKEN_ENV],
+            f"{server}.enabled_tools": assistant_mode.bindings(),
+            f"{server}.tool_timeout_sec": assistant_mode.CALL_LIMIT_SECONDS,
+            f"{server}.startup_timeout_sec": SERVER_START_SECONDS,
+            f"{server}.default_tools_approval_mode": "approve",
+            "approval_policy": "never",
+            "web_search": "disabled",
+            # The project tools are offered to the model directly, not through the (switched-off) code host.
+            "features.code_mode.direct_only_tool_namespaces": list(DIRECT_NAMESPACES),
+        }
+        overrides = [word for key, value in settings.items() for word in ("-c", f"{key}={json.dumps(value)}")]
         session = ["resume", native["thread_id"]] if native else []
-        return ["exec", "--json", "--model", model, "-c", f'model_reasoning_effort="{effort}"',
-                "--approve-for-me", "-C", str(SKILL_CHECKOUT), *session, "-"]
+        argv = ["exec", "--json", "--model", model, "-c", f'model_reasoning_effort="{effort}"',
+                "--ignore-user-config", "--ignore-rules", *overrides, "-s", "read-only",
+                # JSON text is also a TOML string, so the instructions pass through whole.
+                "-c", f"developer_instructions={json.dumps(assistant_mode.text_with_skills())}",
+                *(word for feature in DISABLED_FEATURES for word in ("--disable", feature)),
+                "-C", str(context.checkout), *session, "-"]
+        return Launch(argv)
 
     def parse(self, line: str) -> list[Text | Native | Final]:
         event = json.loads(line)

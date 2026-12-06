@@ -1,12 +1,12 @@
+import {scratch} from './isolated-home.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import {createAuthSetup} from '../src/auth-setup.js';
 import {ProfileStore} from '../src/profile.js';
 import {adapterFor} from '../src/providers/registry.js';
-import {extensionSession} from '../src/providers/extension-session.js';
+import {chromeBindingStamp,managedAlaskaStamp} from './account-fixture.js';
 import {establishAccountBinding,newAccountCandidate,readAccountBinding} from '../src/account-binding.js';
 import {establishExtensionBinding,readExtensionBinding} from '../src/extension-binding.js';
 import {install,readDeviceConnection} from '../../browser-extension/src/install.js';
@@ -15,7 +15,7 @@ import {main} from '../src/cli.js';
 import type {RecoveryEvent} from '../../credential-worker/src/outcome.js';
 import type {SourceName} from '../src/sources.js';
 function fixture(t:{after:(fn:()=>void)=>void}) {
- const root=fs.mkdtempSync(path.join(os.tmpdir(),'auth-setup-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ const root=scratch('auth-setup');t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
  const bundle=path.join(root,'bundle');fs.mkdirSync(bundle,{mode:0o700});
  fs.writeFileSync(path.join(bundle,'worker.js'),'// synthetic setup fixture');
  fs.writeFileSync(path.join(bundle,'manifest.json'),JSON.stringify({manifest_version:3,name:'Synthetic setup fixture',version:'0.0.1'}));
@@ -25,7 +25,7 @@ test('setup routes each source/profile, enrolls once, accepts first binding and 
  const {root,bundle,store}=fixture(t),state=path.join(root,'extension');await install(state,undefined,undefined,bundle);const connection=readDeviceConnection(state);
  const stored=new Set<string>(),calls:string[]=[];let renew=false;
  const setup=createAuthSetup(store,async(s,p)=>stored.has(s+':'+p),async(s,p)=>{calls.push('enroll:'+s+':'+p);stored.add(s+':'+p);},source=>{
-  const base=adapterFor(source),session=source==='alaska'?base:extensionSession(source,store,{stateRoot:state});
+  const base=adapterFor(source),session=source==='alaska'?managedAlaskaStamp:chromeBindingStamp(source,state);
   return {...base,cacheProvenance:session.cacheProvenance,login:async(profile,options)=>{
    calls.push('login:'+source+':'+profile);assert.equal(options?.interactive,false);assert.equal(options?.allowEnrollment,false);
    const d=store.require(source,profile);
@@ -47,7 +47,7 @@ test('setup routes each source/profile, enrolls once, accepts first binding and 
 test('unknown source and local extension prerequisites stop before enrollment or login',async t=>{
  const {root,store}=fixture(t);let statuses=0,logins=0;
  const setup=createAuthSetup(store,async()=>{statuses++;return false;},async()=>{throw Error('must not enroll');},source=>{
-  const base=adapterFor(source);return {...base,...extensionSession(source as 'delta'|'united',store,{stateRoot:path.join(root,'missing')}),login:async()=>{logins++;}};
+  const base=adapterFor(source);return {...base,...chromeBindingStamp(source as 'delta'|'united',path.join(root,'missing')),login:async()=>{logins++;}};
  });
  await assert.rejects(setup('hilton' as SourceName,'first'),{code:'UNSUPPORTED_SOURCE'});
  assert.equal(fs.existsSync(path.join(root,'profiles','hilton','first')),false);
@@ -60,7 +60,7 @@ test('setup refuses another alias binding before Keychain or login',async t=>{
  const first=store.require('delta','first'),second=store.require('delta','second');
  establishExtensionBinding(first,'delta','first',connection.extensionId,'synthetic-first',{passwordAttempted:true});
  fs.copyFileSync(path.join(first,'.extension-account-binding.json'),path.join(second,'.extension-account-binding.json'));
- const setup=createAuthSetup(store,async()=>{throw Error('must not read credentials');},async()=>{throw Error('must not enroll');},s=>({...adapterFor(s),...extensionSession('delta',store,{stateRoot:state}),login:async()=>{throw Error('must not login');}}));
+ const setup=createAuthSetup(store,async()=>{throw Error('must not read credentials');},async()=>{throw Error('must not enroll');},s=>({...adapterFor(s),...chromeBindingStamp('delta',state),login:async()=>{throw Error('must not login');}}));
  await assert.rejects(setup('delta','second'),{code:'ACCOUNT_BINDING_INVALID'});
 });
 test('setup accumulates evidence and forwards handoff instructions with honest method precedence',async t=>{

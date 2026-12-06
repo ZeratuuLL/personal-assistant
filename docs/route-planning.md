@@ -1,5 +1,10 @@
 # Ground travel planning
 
+Audience: operators and developers maintaining the route utility and its API
+configuration. Personal assistants use the registered map task tool; these
+commands describe the underlying operator interface. Key enrollment remains an
+operator setup step, with secrets entered only in its hidden prompt.
+
 `bin/route-plan` uses Google APIs to compare driving and transit, estimate arrival
 from a departure, or recommend a checked driving departure for an arrival deadline.
 It reports actual route distance and approximate straight-line distance separately.
@@ -66,10 +71,23 @@ queries use Places; addresses/place IDs use Geocoding v4; coordinates need neith
 The tool returns candidates instead of choosing among multiple/coarse matches.
 A precise location or entrance is preferable for airports and large venues.
 
+For address inputs, non-coarse `ROOFTOP` and `RANGE_INTERPOLATED` matches are accepted.
+A unique `GEOMETRIC_CENTER` match is also accepted when typed `street_address`; a
+premise-only center still requires clarification. Candidates use the place-ID rule,
+so an eligible venue or premise center may be offered and accepted by its place ID.
+Coarse areas and `APPROXIMATE` geocodes are not offered. Accepted building-center
+endpoints carry a precision warning; preserve it because the resolved point does
+not identify a specific entrance.
+
 ## Structured requests
 
-`--request-file path.json` (or `-` for stdin) accepts this shape. Do not mix a request
-file with trip flags. `--json` works with either input style.
+The operator CLI accepts the following object through `--request-file path.json`,
+or `-` for standard input. Do not mix a
+structured request with trip flags. `--json` works with either input style.
+
+```text
+bin/route-plan plan --request-file - --json
+```
 
 ```json
 {

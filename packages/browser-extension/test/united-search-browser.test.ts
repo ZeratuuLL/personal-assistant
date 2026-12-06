@@ -5,7 +5,7 @@ import {createAccountHost,type AccountHost} from '../../credential-worker/src/ex
 import {validUnitedTimings,validUnitedCost,validUnitedTimingPrefix} from '../src/united-search-protocol.js';
 import {unitedSummaryHtml} from './united-account-fixture.js';
 import {transform} from 'esbuild';
-import {extensionSession} from '../../flight-harness/src/providers/extension-session.js';
+import {chromeBindingStamp} from '../../flight-harness/test/account-fixture.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -95,7 +95,7 @@ test('packaged United ordinary search: full capture, return selection, filters, 
    }) as AccountHost['run']};
   };
   let recoveries=0,allowRecovery=false;
-  const service=createSearchService(store,source=>({...adapterFor(source),...extensionSession('united',store,{stateRoot:state}),login:async()=>{if(!allowRecovery)throw Error('Unexpected credential recovery');recoveries++;mode='normal';account='SYNTHETICACCOUNT';},supportsSearch:true,search:(q,capture)=>searchUnited(q,store,{connection:()=>connection,host:measuredHost},capture)}));
+  const service=createSearchService(store,source=>({...adapterFor(source),...chromeBindingStamp('united',state),login:async()=>{if(!allowRecovery)throw Error('Unexpected credential recovery');recoveries++;mode='normal';account='SYNTHETICACCOUNT';},supportsSearch:true,search:(q,capture)=>searchUnited(q,store,{connection:()=>connection,host:measuredHost},capture)}));
   const query:FlightSearch={provider:'united',profile:'fixture',origin:'SEA',destination:'SFO',depart:'2026-11-09',returnDate:'2026-11-11',adults:1,children:0,points:false};
   const invoke=async(extra:string[])=>{
    const lines:string[]=[],log=console.log,error=console.error;console.log=(...v)=>lines.push(v.join(' '));console.error=(...v)=>lines.push(v.join(' '));

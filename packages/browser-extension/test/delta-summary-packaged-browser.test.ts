@@ -3,7 +3,7 @@ import test from 'node:test';import assert from 'node:assert/strict';import fs f
 import {chromium} from 'playwright-core';import {install,readDeviceConnection} from '../src/install.js';
 import {ProfileStore} from '../../flight-harness/src/profile.js';import {establishExtensionBinding} from '../../flight-harness/src/extension-binding.js';
 import {createSearchService} from '../../flight-harness/src/core.js';import {adapterFor} from '../../flight-harness/src/providers/registry.js';
-import {extensionSession} from '../../flight-harness/src/providers/extension-session.js';import {searchDeltaDom} from '../../flight-harness/src/providers/delta-dom-search.js';
+import {chromeBindingStamp} from '../../flight-harness/test/account-fixture.js';import {searchDeltaDom} from '../../flight-harness/src/providers/delta-dom-search.js';
 import {main} from '../../flight-harness/src/cli.js';import {timeWindow,productFilter,type Filters} from '../../flight-harness/src/filters.js';
 import {type CaptureScope} from '../src/capture-scope.js';
 import {deltaSummaryFixturePage} from './delta-summary-fixture.js';
@@ -34,7 +34,7 @@ test('packaged ordinary HNL summary filtering preserves nonstops, selected retur
   const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
   const active=await worker.evaluate(async()=>{const c=(globalThis as any).chrome;return(await c.tabs.query({active:true})).map((t:any)=>t.id);}),pageCount=context.pages().length;
   const scopes:(CaptureScope|undefined)[]=[];let recoveries=0;
-  const service=createSearchService(store,source=>({...adapterFor(source),...extensionSession('delta',store,{stateRoot:state}),login:async()=>{recoveries++;account='SYNTHETIC_ACCOUNT';},search:(q,scope)=>{scopes.push(scope);return searchDeltaDom(q,store,{connection:()=>connection},scope);}}));
+  const service=createSearchService(store,source=>({...adapterFor(source),...chromeBindingStamp('delta',state),login:async()=>{recoveries++;account='SYNTHETIC_ACCOUNT';},search:(q,scope)=>{scopes.push(scope);return searchDeltaDom(q,store,{connection:()=>connection},scope);}}));
   const query:FlightSearch={provider:'delta',profile:'fixture',origin:'SEA',destination:'HNL',depart:'2026-11-09',returnDate:'2026-11-11',adults:1,children:0,points:false};
   const invoke=async(extra:string[])=>{const lines:string[]=[],log=console.log,error=console.error;console.log=(...v)=>lines.push(v.join(' '));console.error=(...v)=>lines.push(v.join(' '));try{return {code:await main(['search','--source','delta','--profile','fixture','--origin','SEA','--destination','HNL','--depart','2026-11-09','--return','2026-11-11',...extra],service),lines};}finally{console.log=log;console.error=error;}};
   const reset=()=>{details.length=0;fares.length=0;};

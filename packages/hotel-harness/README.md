@@ -3,6 +3,11 @@
 Audience: developers maintaining the hotel CLI and its ordinary-Chrome integration.
 Task agents follow the [hotel skill](../../skills/hotel-search/SKILL.md).
 
+Assistant calls use the registered [domain tools](../domain_api/README.md).
+The hotel tool maps typed views to this private CLI; it exposes no job,
+diagnostic or installation operation. Provider execution and the utility's result
+contract remain in this component.
+
 ## Scope
 
 IHG, Hilton and Marriott; one room and one to three adults. Browse a provider's
@@ -95,10 +100,16 @@ The flight manifest and protocol are independent. Building produces checkout-loc
 artifacts. `hotel browser setup --profile NAME` is a read-only installation
 diagnostic that also records the neutral settings. Installing and
 updating is the deliberate `npm run hotel-connector -- install|upgrade` command (flags,
-including the signed credential worker, are in the [hotel skill](../../skills/hotel-search/SKILL.md#connector-setup));
+including the signed credential worker, belong to the operator
+[browser integration guide](../browser-extension/README.md));
 `restore-backup` rolls back. There is one installation per device, and tool runs never pair.
 One connection, `<profiles-root>/hotels/NAME/.hotel-browser-bridge`, serves the
 Hilton, IHG and Marriott profiles named NAME directly; there are no routes.
+
+On macOS the installer opens its reload and installation pages in Chrome when
+possible; otherwise it prints the step to do by hand. Restoring a 1.0 backup
+opens its reload page when possible, falls back to asking for a manual reload,
+and then verifies the handshake.
 
 Failures retain their stage as a value-free step of a closed grammar. No read retry
 repeats a click or password submission.
