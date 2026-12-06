@@ -132,6 +132,35 @@ class ClientTests(unittest.TestCase):
         client = self.make_client(lambda _: httpx.Response(200, json={"results": [geocode(granularity="GEOMETRIC_CENTER", types=["premise"])]}))
         self.assert_error("needs_clarification", client.resolve, {"address": "400 Broad St Seattle"})
 
+    def test_a_single_imprecise_match_says_why_and_offers_no_unusable_choice(self):
+        # Observed 2026-12-06 (identifiers redacted): a named market resolved, by text search
+        # and by its place ID, to Google's neighborhood entity of the same name; its street
+        # address resolved only to a building's center. The candidate offered back could not
+        # be used either, so the caller kept resubmitting it.
+        area = place(id="ChIJ_area", displayName={"text": "Market"}, formattedAddress="Market, Seattle, WA, USA",
+                     types=["neighborhood", "political"])
+        client = self.make_client(lambda _: httpx.Response(200, json={"places": [area]}))
+        error = self.assert_error("needs_clarification", client.resolve, {"query": "Market, Seattle, WA"})
+        self.assertEqual("area", error.details["clarification"])
+        self.assertEqual([], error.details["candidates"])
+        self.assertIn("Market, Seattle", error.details["matched"])
+        self.assertIn("area", error.message)
+        client = self.make_client(lambda _: httpx.Response(200, json=geocode(
+            placeId="ChIJ_area", granularity="APPROXIMATE", types=["neighborhood", "political"])))
+        error = self.assert_error("needs_clarification", client.resolve, {"place_id": "ChIJ_area"})
+        self.assertEqual(("area", []), (error.details["clarification"], error.details["candidates"]))
+        client = self.make_client(lambda _: httpx.Response(200, json={"results": [geocode(
+            placeId="ChIJ_premise", granularity="GEOMETRIC_CENTER", types=["premise", "street_address"])]}))
+        error = self.assert_error("needs_clarification", client.resolve, {"address": "85 Market St, Seattle, WA"})
+        self.assertEqual(("approximate_location", []), (error.details["clarification"], error.details["candidates"]))
+
+    def test_several_matches_keep_their_precise_choices(self):
+        client = self.make_client(lambda _: httpx.Response(200, json={"results": [
+            geocode(placeId="one"), geocode(placeId="two"), geocode(placeId="area", types=["locality", "political"])]}))
+        error = self.assert_error("needs_clarification", client.resolve, {"address": "Main"})
+        self.assertNotIn("clarification", error.details)
+        self.assertEqual(["one", "two"], [c["place_id"] for c in error.details["candidates"]])
+
     def test_malformed_locations_are_controlled_errors(self):
         for change in ({"location": None}, {"location": {"latitude": "47", "longitude": 20}},
                        {"location": {"latitude": 91, "longitude": 20}}, {"types": "street_address"},

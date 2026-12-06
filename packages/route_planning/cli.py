@@ -128,6 +128,9 @@ def main(argv=None):
         # embed headers. Focused tests and internal debugging retain diagnostics.
         result = {"schema_version": "route-plan.v1", "status": "internal_error", "message": "Route planning failed unexpectedly. Run the route planner regression tests; no provider details were printed."}
     print(json.dumps(result, ensure_ascii=False, allow_nan=False) if as_json else render(result))
+    if result["status"] == "needs_clarification" and result.get("clarification"):
+        # Which kind of imprecise match it was, as a fixed word callers can select a message by.
+        print(f"Error detail: {result['clarification']}", file=sys.stderr)
     return 0 if result["status"] in ("ok", "partial", "enrolled") else 2
 
 

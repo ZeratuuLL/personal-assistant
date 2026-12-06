@@ -541,7 +541,7 @@ Errors:
 | Code | Meaning |
 | --- | --- |
 | `invalid_input` | The map request was not accepted; check the places, times and options. |
-| `needs_clarification` | The place or time is ambiguous; give a more specific place, a place identifier, or a time zone. |
+| `needs_clarification` | The place or time is ambiguous: choose one of the listed candidates by its place identifier, or give a more specific place, coordinates, or a time zone. |
 | `not_found` | No place matched; give a more specific name with its city, or a place identifier. |
 | `setup_required` | Google Maps is not set up on this device; the person must enroll a Maps key first. |
 | `invalid_key` | The saved Google Maps key was refused; the person must enroll a working key. |
@@ -564,6 +564,13 @@ Errors:
 | `retry_budget_exceeded` | Google Maps kept failing after the allowed retries. |
 | `cancelled` | The map request was cancelled. |
 | `internal_error` | The map utility failed unexpectedly. |
+
+An error result may also carry the optional field `detail`, when the tool has confirmed a more specific case of that code. The `error` code is unchanged, and `message` is then the detail's meaning:
+
+| Code | Detail | Meaning |
+| --- | --- | --- |
+| `needs_clarification` | `area` | That place is an area such as a neighborhood or city, not one location, so its place identifier will not work either; give a street address with a building number, a specific venue, or coordinates. |
+| `needs_clarification` | `approximate_location` | Google locates that place only approximately (for example a building's center); give entrance coordinates or a specific venue. |
 
 ## notion
 
