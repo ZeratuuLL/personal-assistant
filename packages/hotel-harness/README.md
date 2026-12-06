@@ -106,13 +106,6 @@ including the signed credential worker, belong to the operator
 One connection, `<profiles-root>/hotels/NAME/.hotel-browser-bridge`, serves the
 Hilton, IHG and Marriott profiles named NAME directly; there are no routes.
 
-When the installer returns exit 3 with a `Run again:` continuation for loading or
-reloading the extension, complete that Chrome step first. The continuation
-resumes the installation. Upgrade continuations remove `--save-backup` and its
-value so the original backup is preserved. The CLI retains its Enter prompts
-when its stdin is a terminal. Pairing, discovery publication and handshake
-verification keep their existing order and installation identity.
-
 On macOS the installer opens its reload and installation pages in Chrome when
 possible; otherwise it prints the step to do by hand. Restoring a 1.0 backup
 opens its reload page when possible, falls back to asking for a manual reload,

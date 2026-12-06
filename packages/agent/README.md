@@ -176,7 +176,8 @@ saved chat ID when you need it.
 
 The app registers the project task server per turn using private configuration;
 it does not require a project `.mcp.json` or rewrite global CLI registrations.
-The [domain API](../domain_api/README.md) owns generated task bindings and the
+The [domain API](../domain_api/README.md) builds task bindings and the skill index
+in memory from committed sources. It owns the
 fixed `skill_text` reader for the ten canonical skills. That reader accepts skill
 IDs, not arbitrary file paths. Read/write bindings retain their declared effects.
 
@@ -187,15 +188,16 @@ and direct project-tool exposure with its code-mode host disabled. These setting
 apply to the app's assistant turn; native development sessions keep their tools.
 The app loads [assistant-mode text](assistant-mode.md) from one maintained source.
 
-The turn stream carries numbered `tool_progress`, `tool_readiness` and
-`tool_result` events. `GET /v1/conversations/{id}/turns/{turn}/events?after=N`
-rejoins a running turn after the last received event; a conversation read names
-its `running_turn`. A page reconnect does not repeat the task or fall back to
-periodic conversation/status reads.
+The turn stream carries `tool_progress`, `tool_readiness` and `tool_result`
+events without periodic conversation/status reads. A keepalive every two seconds
+detects a closed stream while a tool is silent. If the stream closes before the
+turn settles, the server stops the turn and saves it as interrupted. The page
+reports interruption; it does not rejoin, replay or resubmit the task. Outstanding
+writes remain uncertain.
 
 When a turn ends normally, the server waits up to five seconds for its tool
 server to close. Results received within that wait are delivered before the
-turn's final event and can be replayed. If the tool server has not closed, calls
+turn's final event. If the tool server has not closed, calls
 still missing a result end on the stream as `lost` before the final event; later
 events from those calls are dropped.
 
@@ -207,8 +209,8 @@ cancellation is refused with `not_running`.
 A second loopback listener receives correlated task events using per-turn
 credentials kept out of model parameters. The app's overall call backstop is
 64,800 seconds; each operation and provider keeps its own shorter deadlines,
-including the unchanged 600-second human-login window. Caller cancellation and
-uncertain writes follow the backend's stop-and-settle rules.
+including the unchanged 600-second human-login window. A stopped turn marks its
+remaining open calls cancelled; uncertain writes are not replayed.
 
 ## Where the transcript is saved
 

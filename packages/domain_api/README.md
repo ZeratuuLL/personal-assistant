@@ -49,9 +49,11 @@ Audience: backend and integration developers.
 
 `definitions/<domain>.json` is the maintained source for each tool's fields,
 operations, defaults, composition rules, effects, error summaries, readiness
-markers and private utility mappings. Generate schemas, registered bindings and
-parameter references from these definitions. Keep canonical skills shared across
-hosts; do not maintain separate command catalogs in skill text.
+markers and private utility mappings. Schemas and the skill index are built in
+memory from committed sources; no generated JSON file is required on disk.
+Regenerate the parameter reference with
+`uv run --frozen python -m packages.domain_api.generate`; add `--check` to check
+it without writing. Keep canonical skills shared across hosts.
 
 Validation rejects unsupported names and invalid control fields before provider
 or credential access. Declared open task-data maps, such as Notion properties,
@@ -72,11 +74,10 @@ only to declared failure positions in the utility's maintained output format;
 it does not search or filter task content. See [result shaping](errors.py) for
 the full contract.
 
-The dispatcher builds fixed argument vectors from a validated definition and
-checks them against the private utility catalog. The executor awaits the child
-process without a shell. Model data cannot select a program, evaluate code or
-forward an arbitrary provider operation. The retained `packages/run_cli` code is
-a private execution dependency, not an assistant-facing CLI.
+The dispatcher builds fixed argument vectors from the validated definition;
+there is no separate command catalog. The executor awaits the child process
+without a shell. Model data cannot select a program, evaluate code or forward an
+arbitrary provider operation.
 
 Read and write effects are declared by operation. Host bindings preserve those
 boundaries; an approved read binding cannot invoke a write operation. Aliases are
@@ -119,22 +120,24 @@ for record in decode(model_output, sink=host_event_sink):
 
 `model_output`, `host_event_sink` and `reply_to_model` belong to your loop.
 Keep the record's private call ID and trace correlation in host records; do not
-feed the whole record to the assistant. Prose and fenced examples are not calls.
+feed the whole record to the assistant. The call tags are reserved framing:
+tagged calls are decoded even inside surrounding prose or Markdown fences.
 Unsupported emitted calls and invalid emitted input receive concise rejections,
 without being executed. No string is evaluated as Python, JavaScript or shell.
 
 The host owns model context, authorized bindings and lifecycle delivery. Trusted
-definitions/catalogs are local configuration, never model parameters. Preserve
+definitions are local configuration, never model parameters. Preserve
 the read/write boundary when selecting the bindings to expose and execute.
 
 ### Delivery and evidence
 
 Readiness events carry a human-readable prompt while passwords and verification
 codes remain in the provider's page. The app delivers progress and terminal
-events through its turn stream, including after a page reconnect, without
-periodic conversation or task-status reads. Reconnecting a page does not repeat
-the task. Loss of the actual tool caller follows the backend's stop-and-settle
-rules, preserving uncertain writes.
+events through its turn stream without periodic conversation or task-status reads.
+Closing the stream before settlement stops the turn and saves it as interrupted;
+the page shows interruption and does not replay or resubmit the task. Outstanding
+writes remain uncertain. Calls are not settled later by a helper process after
+the tool server dies.
 
 Private state, results, captures and traces belong in protected device storage
 outside every checkout and system temporary directory. Trace records retain the
@@ -143,6 +146,6 @@ or an ID assigned by the backend. The assistant receives no trace lookup tool,
 path or debugging identifier. See [device storage](../../docs/device-local-state.md)
 for integration-specific state.
 
-Maintainers can use `bin/pa-trace` with the internal call ID to retrieve a
-redacted record; it does not accept a file path. Trace retention is 24 hours
-after settlement. This operator utility is not registered as an assistant tool.
+Maintainers read the private `<call-id>.json` file in the trace directory using
+the internal call ID. Trace retention is 24 hours. There is no registered trace
+lookup tool or separate operator command.

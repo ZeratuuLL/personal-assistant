@@ -36,8 +36,9 @@ execution model.
 
 The page follows the running turn's event stream. Task progress, sign-in
 readiness and completion arrive without an extra assistant turn or periodic
-conversation reads. After a lost connection or reload, the page rejoins the same
-turn after its last event; it does not repeat the task.
+conversation reads. A lost connection or reload before settlement stops the turn.
+The page shows `Interrupted`; it does not rejoin, replay or repeat the task.
+An outstanding write remains uncertain.
 
 A tool's human-login sentence appears above the running indicator. It is
 display-only: the person completes sign-in in the provider's browser page, and

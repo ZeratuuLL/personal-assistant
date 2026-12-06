@@ -4,8 +4,8 @@ Audience: operators and developers maintaining device-local connections and
 recovery. Personal assistants use registered [domain tools](../packages/domain_api/README.md);
 the maintenance commands below are not task tools.
 
-Redacted call traces live under the application directory's `traces/`, keyed by
-a trusted internal call ID and retained for 24 hours after settlement. Browser
+Redacted call traces live under the application directory's `traces/`, in
+`<call-id>.json` files keyed by a trusted internal call ID and retained for 24 hours. Browser
 and flight run logs use `runs/browser-extension/` and `runs/flight/`. These are
 private maintainer evidence, never assistant diagnostic/file-reader endpoints.
 Runtime state and logs stay outside checkouts and system temporary directories.

@@ -36,8 +36,7 @@ history.
 | Cross-integration design principles | `docs/development/skill-design.md` |
 | Task execution, authorization, preferences, and task-time limits | `skills/<capability>/SKILL.md` and its references |
 | Shared assistant tool contract, host and decoder integration, events and errors | `packages/domain_api/README.md` |
-| Supported task tools, parameters, effects and private adapter mappings | `packages/domain_api/definitions/*.json`; schemas, host bindings and parameter references are generated from these definitions |
-| Private utility execution and command declarations | `packages/run_cli/README.md` and `packages/run_cli/catalog/*.json`; the declaration check compares the private catalog with utility parsers or exported option tables |
+| Supported task tools, parameters, effects and private adapter mappings | `packages/domain_api/definitions/*.json`; schemas and the skill index are built in memory, and the parameter reference is generated from these definitions |
 | Repository-app assistant-mode instructions | `packages/agent/assistant-mode.md`, loaded only for personal-assistant sessions |
 | Concise capability and provider overview | `docs/capabilities.md` |
 | Detailed setup, storage, recovery, and public utility contracts | One designated integration or storage guide |
