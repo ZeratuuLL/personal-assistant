@@ -53,7 +53,11 @@ A title alone creates an empty page; omit content when none was requested.
 Use the separate subpage/database-page operations only when that placement was
 requested. Do not choose an arbitrary parent or share the page as a side effect.
 
-`get_comments` reads the selected page/discussion. Keep page-level comments,
+`get_comments` reads the selected page/discussion. A successful response with no
+discussion entries means no comments in the requested scope. Use
+`include_resolved` when resolved discussions are required. `suggested_edits_status`
+concerns suggested edits only; it does not make a successful comments read
+unavailable. Keep page-level comments,
 inline selections and discussion replies distinct. Use the exact returned
 discussion/comment identifiers and declared `create_comment` fields for an
 authorized comment or reply. A draft is not permission to post.
