@@ -96,7 +96,7 @@ export async function ihgDestination(op: ConnectorOperation, tab: Tab, query: La
         if ('failure' in selected) {
             if (selected.failure !== 'ambiguous') throw new HotelError(selected.failure === 'access-denied' ? 'ACCESS_DENIED' : 'SITE_CHANGED', 'ihg-layer-destination');
             const error = new HotelError('DESTINATION_AMBIGUOUS', 'ihg-layer-destination');
-            if (selected.suggestions?.length) error.message += ' Offered choices: ' + selected.suggestions.join(' | ') + '.';
+            if (selected.suggestions?.length) { error.choices = [...selected.suggestions]; error.message += ' Offered choices: ' + selected.suggestions.join(' | ') + '.'; }
             throw error;
         }
         return selected.label;

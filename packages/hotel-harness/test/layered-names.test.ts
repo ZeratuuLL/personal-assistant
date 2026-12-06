@@ -34,6 +34,8 @@ test('unknown names fail validation before any page loads',async t=>{
  const calls=f.calls.length;
  const unknown=failure(await f.open(['Alpha','Alph']));
  assert.equal(unknown?.code,'UNKNOWN_HOTEL');assert.match(unknown!.message,/"Alph" is not listed in the saved IHG search for this query/);
+ // The requested name is also carried as data, apart from the sentence.
+ assert.deepEqual(unknown!.subject,{name:'Alph'});
  assert.equal(failure(await f.rooms([{hotel:'Alpha',room:'Queen'}]))?.code,'UNKNOWN_ROOM');
  assert.equal(failure(await f.rooms([{hotel:'Alpha',room:'King',verify:['Flexible','Prepaid']}]))?.code,'UNKNOWN_RATE');
  assert.equal(f.calls.length,calls);
@@ -44,13 +46,37 @@ test('a missing or expired parent names the command to repeat',async t=>{
  const first=failure(await f.open(['Alpha']));
  assert.equal(first?.code,'SEARCH_FIRST');
  assert.match(first!.message,/Run: npm run hotel -- search --source ihg --profile synthetic --destination 'Synthetic City' --check-in 2099-11-23 --check-out 2099-11-26 --adults 2 --currency USD --payments cash,points$/);
+ assert.equal(first!.subject,undefined);
  await f.search();
- assert.equal(failure(await f.rooms([{hotel:'Alpha',room:'King'}]))?.code,'OPEN_FIRST');
+ const unopened=failure(await f.rooms([{hotel:'Alpha',room:'King'}]));
+ assert.equal(unopened?.code,'OPEN_FIRST');assert.deepEqual(unopened!.subject,{hotel:'Alpha'});
  await f.open(['Alpha']);
- assert.equal(failure(await f.rooms([{hotel:'Alpha',room:'King',verify:['Flexible']}]))?.code,'ROOMS_FIRST');
+ const unread=failure(await f.rooms([{hotel:'Alpha',room:'King',verify:['Flexible']}]));
+ assert.equal(unread?.code,'ROOMS_FIRST');assert.deepEqual(unread!.subject,{hotel:'Alpha',room:'King'});
+ // The JSON a reader gets carries the item as data; the command line stays only in the sentence.
+ const json=layerJSON('rooms',await f.rooms([{hotel:'Alpha',room:'King',verify:['Flexible']}])).sections[0].failure;
+ assert.deepEqual(Object.keys(json).sort(),['code','message','subject']);
+ assert.equal(JSON.stringify({...json,message:undefined}).includes('npm run'),false);
  assert.equal(failure(await f.rooms([{hotel:'Beta',room:'King'}]))?.code,'OPEN_FIRST');
  f.advance(61);
  assert.equal(failure(await f.open(['Alpha']))?.code,'SEARCH_FIRST');
  assert.equal(failure(await f.rooms([{hotel:'Alpha',room:'King'}]))?.code,'OPEN_FIRST');
  assert.deepEqual(f.calls.map(call=>call.command),['search','open']);
+});
+
+test('a section failure carries a fixed code and step, the provider\'s offered choices as data, and never an exception\'s own text',async t=>{
+ const {HotelError}=await import('../src/errors.js');
+ const f=layerFixture(t);
+ const ambiguous=new HotelError('DESTINATION_AMBIGUOUS','ihg-layer-destination');
+ ambiguous.choices=['Miami, FL, USA','Miami Beach, FL, USA'];ambiguous.message+=' Offered choices: Miami, FL, USA | Miami Beach, FL, USA.';
+ f.pages.fail=ambiguous;
+ const section=layerJSON('search',await f.search()).sections[0];
+ assert.deepEqual({...section.failure,message:undefined},{code:'DESTINATION_AMBIGUOUS',message:undefined,step:'ihg-layer-destination',choices:['Miami, FL, USA','Miami Beach, FL, USA']});
+ // Anything that is not one of the utility's own errors is BROWSER_ERROR with its fixed sentence.
+ f.pages.fail=new Error('boom: token=abc at /private/var/x.ts:12 (see ~/Library/logs/run.log)');
+ const unknown=layerJSON('search',await f.search({refresh:true})).sections[0].failure;
+ assert.deepEqual(unknown,{code:'BROWSER_ERROR',message:'The browser operation failed. Check that Google Chrome is installed and the profile is not open elsewhere.'});
+ // A step outside its closed grammar is dropped, never passed on.
+ f.pages.fail=new HotelError('SITE_CHANGED','hilton-account-/private/var/x.ts');
+ assert.deepEqual(Object.keys(layerJSON('search',await f.search({refresh:true})).sections[0].failure).sort(),['code','message']);
 });
