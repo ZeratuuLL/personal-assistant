@@ -21,7 +21,7 @@ Use explicit `--source google --profile NAME` on all Google requests, following
 the same source/profile alias concept as airlines/hotels. Resolve the intended
 profile from the user or established context. The tools verify the account within
 each request. For saved profile setup/consent errors, follow
-[gmail-reading](../gmail-reading/SKILL.md#setup-and-failures) and
+[gmail-reading](../gmail-reading/SKILL.md#connection-failures) and
 [Google setup](../../docs/google-workspace.md); never use implicit global auth.
 Use [calendar-events](../calendar-events/SKILL.md) for typed Calendar reads and
 existing-event edits, attendee response inspection, own-account replies, organizer

@@ -5,181 +5,110 @@ description: Read and manage Google Calendar events and invitations with explici
 
 # Calendar events
 
-Every command below is the complete line to run from the repository root. It
-starts with `bin/run_cli`; run it as written, with your own values, and never
-run the part after `bin/run_cli` by itself. When a JSON document follows a
-command, it is that command's input: in a shell, pass it on standard input
-with a here-document. `bin/run_cli --list` shows the supported commands and
-parameters. [The guide](../../packages/run_cli/README.md#assistant-use)
-explains results, long-running jobs and diagnostics.
-Read returned results directly; keep private output out of temporary files and
-checkouts.
+Use `calendar` for reads and `calendar_write` for authorized mutations. The
+[parameter reference](../../packages/domain_api/generated/parameters.md#calendar)
+defines operations and compatible fields. Resolve `profile` to the user's saved
+Google profile or its account email; do not substitute another account.
+Choose the intended calendar explicitly. `primary` selects this account's own
+calendar. The backend owns authentication and identity verification.
 
-Use `bin/run_cli ./bin/google …` with `--source google --profile NAME`.
-Use the same profile alias concept as airline/hotel tools. Resolve the intended
-profile from the user or established context; an alias is bound to one verified
-Google account. Every request owns authentication and account verification.
+## Read events and availability
 
-```text
-bin/run_cli ./bin/google calendar calendars --source google --profile NAME
-bin/run_cli ./bin/google calendar list --source google --profile NAME --calendar primary \
-  --after 2026-09-14 --before 2026-09-21 --timezone America/Los_Angeles --limit 20
-bin/run_cli ./bin/google calendar get --source google --profile NAME --calendar CALENDAR_ID --event EVENT_ID
-```
+Use `calendars` to find calendar IDs, `list` for an interval and `get` for a
+returned `event_id`. Listing selects overlapping events and expands recurring
+occurrences. `query` is Calendar free text. Read exact IDs, parent IDs, etags,
+time zones, guests and links from results.
 
-The calendar must be explicit; `primary` deliberately selects this profile's
-primary calendar. Use `--query 'text'` to filter events. Date-only list bounds
-require an IANA timezone; timestamps require an explicit offset and whole seconds.
-Intervals select overlapping events and have an exclusive end. Lists expand
-recurring occurrences and return exact IDs, parent IDs, etags, dates/timezones,
-attendees and links. All-day end dates are exclusive.
+Date-only bounds require an IANA `timezone`; timestamps require offsets and
+whole seconds. The end is exclusive, including all-day end dates. Lists default
+to 20 results, at most 100. Continue with returned `page_token` and identical
+filters when completeness matters, or disclose the limit.
 
-Follow `nextPageToken` with the identical filters using `--page-token` when
-completeness matters, or disclose the limit (20 default, 100 maximum per call).
-`--json` provides structured results. Unavailable/private event details or attendee
-calendars do not establish free time. Use `bin/run_cli ./bin/google calendar freebusy --source google --profile NAME
---calendar ID --after START --before END` when only availability is needed.
-`--timezone ZONE` is optional; repeat `--calendar` for additional calendars. Per-calendar errors mean
-unknown availability. See the scheduling skill for proposals and creation.
+Use `freebusy` with the actual `calendars` list when event details are
+unnecessary. Missing/private details or per-calendar errors mean unknown
+availability. For scheduling and creation, use
+[meeting-scheduling](../meeting-scheduling/SKILL.md).
 
-## Attendee replies and invitation details
+## Invitations and replies
 
-```text
-bin/run_cli ./bin/google calendar attendees --source google --profile NAME \
-  --calendar primary --event EVENT_ID
-```
+`attendees` reads visible response states, response notes and guest permissions
+for a real event ID. Counts are visible entries, not headcount. Hidden or partial
+rosters do not establish that everyone replied; a sent invitation is not an
+acceptance.
 
-Use a real ID from `calendar list` or `get`. This read shows available responses
-(`accepted`, `tentative`, `declined`, `needsAction`, or unknown), visible response
-counts, your identified participant, response notes, optional/resource guests,
-additional guests and guest permissions. Counts are visible attendee entries,
-not headcount. Partial/hidden rosters cannot prove everyone replied. A successful
-invitation send is not an acceptance; native time proposals are not exposed by
-the API. Preserve raw provider operation values without guessing their meaning.
+For received invitations, inspect organizer and attendee identity: the organizer
+is not this account and a participant is marked `self`. If the request identifies
+the next invitation, find the next qualifying event, following pagination as
+needed. Report an honest no-match result when none is available.
 
-## Accepting, tentatively accepting, or declining
+A request to inspect support or preview a reply does not authorize a real reply.
+For an authorized reply, use `calendar_write` with `operation: "respond"`,
+the current event ID/etag, intended recurrence scope and `response` of
+`accepted`, `tentative` or `declined`. Replies target the selected account's
+own primary-calendar participant. A shared calendar's `self` does not by itself
+identify this account.
 
-An instruction to build or inspect invitation support does not authorize replying
-to unrelated real invitations. When the user requests a particular reply, use its
-exact current event ID/etag on the selected profile's primary calendar. A shared
-calendar's `self` flag identifies that calendar, not necessarily this account.
-The tool checks primary identity and the participant; do not work around failures
-with raw API calls or by changing another attendee's status.
-
-```text
-bin/run_cli ./bin/google calendar respond --source google --profile NAME --calendar primary \
-  --event EVENT_ID --etag '"RETURNED_ETAG"' --scope event \
-  --response declined --send-updates all --dry-run
-```
-
-Choose `accepted` for yes, `tentative` for maybe, or `declined` for no. Optional
-`--comment 'Reason for reply'` adds/replaces a response note; `--clear-comment`
-removes it. Omission preserves the prior note. **Notes are visible to other
-invitees**, not private email to the organizer. Only include a note when requested.
-`all` requests notifications for the authorized reply; delivery is not verified.
-Use other send-updates values only deliberately, as described below.
-
-`--dry-run` is a read-only before/after preview. Omit it when the user has authorized
-the sufficiently specified reply. A reply changes only your participant response;
-it does not delete the organizer's meeting or change other guests' RSVPs. Large
-meetings may restrict response propagation. Follow the exact recurrence scopes
-below; a reply on a parent targets that parent, not an invented occurrence.
-
-## Cancelling an organizer event
-
-```text
-bin/run_cli ./bin/google calendar cancel --source google --profile NAME --calendar CALENDAR_ID \
-  --event EVENT_ID --etag '"RETURNED_ETAG"' --scope event \
-  --send-updates all --dry-run
-```
-
-Resolve the event and intended scope from the user's cancellation instruction.
-The tool permits cancellation only on its writable organizer copy. Use `respond
---response declined` for a received invitation. Choose `instance` for one exact
-occurrence or `series` for the entire parent series only when that scope was
-requested. A preview does not cancel. Omit `--dry-run` for the authorized action.
-Cancelled events may return little detail; report confirmed cancellation without
-inventing missing fields. Already-cancelled events are refused, not replayed.
-
-A cancellation result confirms only that the event is cancelled. It says
-nothing about a conference link, so do not state that a Meet link stopped
-working, was removed or still works.
+Use the read binding's `respond_preview` for a read-only before/after preview.
+A preview does not change RSVP or send anything. Reply `comment` values are
+visible to other invitees; include one only when requested. `clear_comment`
+removes the prior note; omission preserves it. Large meetings may limit response
+propagation. Do not change another participant or bypass identity checks.
 
 ## Proposing a different time
 
-```text
-bin/run_cli ./bin/google calendar propose-time --source google --profile NAME --calendar primary \
-  --event EVENT_ID --scope event --start 2026-10-02T10:00:00-07:00 \
-  --end 2026-10-02T10:30:00-07:00 --timezone America/Los_Angeles \
-  --comment 'Would this time work?'
-```
+The read operation `propose_time` prepares an unsent draft and event link. It
+does not change the meeting or RSVP. Use the actual requested start/end, time
+zone and event/instance scope. It requires a received timed invitation on the
+primary calendar. All-day events and meetings with more than 200 guests are
+ineligible; hidden guest coverage leaves eligibility unknown.
 
-Replace dates with the actual requested interval. Use `instance` for an exact
-occurrence. This command always prepares an **unsent** draft and the real event
-link; it changes no event or RSVP. Google's documented API cannot submit or read
-native new-time proposals. For native submission, open the returned Calendar
-event and choose **Propose a new time** beside Maybe, enter the times/message, and
-send when authorized. Do not describe a prepared draft as sent or rescheduled.
-The command requires a received timed invitation on your primary calendar. Native
-proposals are unavailable for all-day events or more than 200 guests; a hidden
-roster leaves that eligibility unknown. Check availability separately with
-`calendar freebusy` before recommending a slot, and disclose whose was checked.
-For an organizer's actual reschedule, use `calendar edit` below.
+Check availability separately before recommending a slot and say whose was
+checked. Google's API does not expose native new-time proposal submission or
+retrieval. Native submission requires the Calendar UI; a returned draft is
+neither sent nor a reschedule. For an authorized organizer reschedule use
+`calendar_write` with `update`.
 
-## Editing an existing event
+## Editing and cancellation
 
-A request to read a calendar does not authorize an edit or invitations. When the
-user has already requested a sufficiently specified edit, proceed within that
-authorization. Resolve the calendar, exact event/occurrence and intended change
-before writing. Use a returned event ID and the current etag from `calendar get`.
-Do not choose among ambiguous similarly named events without resolving the target.
+A read request does not authorize an edit, reply or invitation. For a sufficiently
+specified authorized action, resolve the exact calendar, event/occurrence and
+change, then proceed. Use the current etag from `get`, preserving its quotes.
+Resolve genuinely ambiguous targets before writing.
 
-```text
-bin/run_cli ./bin/google calendar edit --source google --profile NAME --calendar CALENDAR_ID \
-  --event EVENT_ID --etag '"RETURNED_ETAG"' --scope event --send-updates none \
-  --title 'Updated title' --dry-run
-```
+`update` changes title, description, location, paired start/end or guests.
+Explicit clear fields remove description/location; omitted fields stay unchanged.
+Retained guests keep their RSVP state and the organizer cannot be removed.
+Membership changes require a visible complete roster. Calendar write access does
+not itself establish event-specific rights: guests need modify permission to
+change details/remove guests, and invite or modify permission to add them.
+Do not bypass missing rights with raw provider operations.
 
-Replace the IDs and etag with actual returned values, including the etag's double
-quotes. `--dry-run` reads and validates a before/after preview without changing the
-event. Use it to make an uncertain proposal concrete; a fully specified authorized
-edit may be executed directly. Omit `--dry-run` to perform the edit.
+`cancel` is for a writable organizer copy. Declining a received invitation is a
+reply, not cancellation of the organizer's meeting. A cancellation result confirms
+only the event's cancellation; do not infer anything about its Meet link.
 
-Supported changes are `--title`, `--description`, `--location`,
-`--clear-description`, `--clear-location`, paired `--start` and `--end`, and
-repeatable `--add-attendee EMAIL` / `--remove-attendee EMAIL`. Attendee changes
-preserve retained attendees' RSVP state; the organizer cannot be removed.
-Unspecified fields remain unchanged. Do not use raw PUT to edit an event.
+Use `preview: true` on update/cancel when a before/after proposal is requested.
+It does not mutate. A fully specified authorized action may run directly.
+For a nonrecurring event choose `scope: "event"`; for a returned recurring
+occurrence choose `instance`, or `series` for its parent when requested.
+Series detail/guest edits are supported; whole-series time shifts, recurrence
+restructuring and “this and following” are not. Never replace an instance action
+with a series action. Special/cancelled events or missing permissions fail clearly.
 
-Calendar write access alone does not grant organizer rights. Guests need the
-event's modify permission to reschedule/edit details or remove guests, and invite
-or modify permission to add guests. Membership changes require a visible complete
-roster. If permission is absent, reply or prepare a time proposal instead.
+Time changes require both endpoints. Timed values use RFC3339 offsets and any
+supplied time zone must agree. All-day changes use paired dates without a time
+zone, with an exclusive end.
 
-Time changes require both endpoints. Timed values use RFC3339 offsets, for example
-`2026-09-14T09:00:00-07:00`; use `--timezone America/Los_Angeles` when selecting a
-zone. The tool checks offset/zone consistency. All-day edits use paired
-`YYYY-MM-DD` values without `--timezone`; the end date is exclusive.
+Set `send_updates` deliberately: `all` for authorized notifications to all
+guests, `externalOnly` when requested, or `none` for no requested notifications.
+These values request Google's behavior; they do not prove delivery or acceptance.
 
-Always choose `--scope event` for a non-recurring event, `instance` for an exact
-recurring occurrence, or `series` for its parent. Series title/detail/attendee
-edits are supported; whole-series time shifts, recurrence-rule changes and “this
-and following” are not. Never substitute a series edit for an occurrence edit.
-Special event types, cancelled events and missing write access fail clearly.
+`CONFLICT` requires reading the event again and reassessing the change.
+`WRITE_OUTCOME_UNKNOWN` means one mutation was attempted with at most one
+read-only reconciliation. Preserve uncertainty: matching values do not establish
+which attempt caused them or whether notifications were sent. Do not replay an
+uncertain write or start a login/retry loop.
 
-Set `--send-updates all`, `externalOnly`, or `none` deliberately to match the
-user's instruction. Use `all` for an authorized update notifying all guests.
-Private changes with no requested notifications use `none`. These values request
-Google's notification behavior; they do not establish delivery or acceptance.
-
-`CONFLICT` means the event changed: read it again and reassess the intended edit.
-`WRITE_OUTCOME_UNKNOWN` means one edit was attempted and the tool performed at
-most one reconciliation read. Report the observed outcome and uncertainty;
-matching values do not prove this attempt caused them or sent notifications.
-Never blindly replay an uncertain edit or start a login/retry loop.
-
-For profile setup or login, follow [Gmail setup guidance](../gmail-reading/SKILL.md#setup-and-failures)
-and [Google setup](../../docs/google-workspace.md). Execution/Keychain/network
-restrictions require permissions or network repair, not credential resets.
-For creation and meeting coordination, use
-[meeting-scheduling](../meeting-scheduling/SKILL.md).
+For connection errors follow [Gmail connection guidance](../gmail-reading/SKILL.md#connection-failures).
+The backend owns eligible recovery within the task. Do not call separate login,
+setup or diagnostic operations, inspect credentials, or reset them.

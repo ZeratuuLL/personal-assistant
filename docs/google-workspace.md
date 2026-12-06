@@ -55,7 +55,7 @@ the bound account and approves consent. No extension or embedded browser is
 required. The localhost callback has a 10-minute consent window; after callback,
 verification has its own bounded allowance. The browser's callback message means
 verification is pending, not that credentials have already been saved.
-For `LOGIN_TIMEOUT`, follow the [Gmail setup and failures workflow](../skills/gmail-reading/SKILL.md#setup-and-failures).
+For `LOGIN_TIMEOUT`, follow the [Gmail connection guidance](../skills/gmail-reading/SKILL.md#connection-failures).
 
 Requested grants are Gmail readonly, Calendar readonly and Calendar events.
 The tool verifies actual grants (or supported broader equivalents) and the primary
