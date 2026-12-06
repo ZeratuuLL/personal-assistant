@@ -42,11 +42,23 @@ operation that accepts it. It is a small subset of JSON Schema plus three keys o
      "required": ["query"],
      "rules": [RULE, ...],
      "command": COMMAND,
+     "max_invocation_seconds": 90,
      "examples": [{"operation": "search", "query": "x"}]}
 
 ``effect`` is ``read`` or ``write`` and belongs to the operation; no request field can
 change it. ``fields`` lists the declared fields this operation accepts; any other field in
 a request is an invalid parameter.
+
+``max_invocation_seconds`` is a conservative bound, in whole seconds, on one complete
+supported call of this operation: admission, every sequential step the utility takes,
+every window in which it may wait for a person, cleanup and delivery of the result. The
+owner works it out from the actual execution path; it is a declaration, and nothing stops
+a call at that time. A host's call and idle limits must be strictly greater than every
+declared bound, which ``check_call_limit(limit_seconds, definitions)`` verifies: it fails
+on a limit that is equal to or below a bound, and on an operation that declares none.
+Every operation must declare it. Until all tool files do, loading accepts a missing value
+unless it is asked to refuse one (``require_bound=True``); ``check_call_limit`` always
+refuses one.
 
 **RULE** states one composition rule. A rule only looks at top-level fields.
 
@@ -227,6 +239,7 @@ SCHEMA = {
                         "launcher": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
                         "args": {"type": "array", "items": {"$ref": "#/$defs/part"}},
                         "payload": {"type": "object"}}},
+                "max_invocation_seconds": {"type": "integer", "minimum": 1},
                 "examples": {"type": "array", "items": {"type": "object"}},
             },
         },
@@ -240,6 +253,10 @@ ABSENT = object()  # a field the request does not carry
 
 class DefinitionError(ValueError):
     """A definition file is missing, malformed or inconsistent."""
+
+
+class CallLimitError(ValueError):
+    """A host's call limit does not strictly exceed every declared invocation bound."""
 
 
 @dataclass(frozen=True)
@@ -259,6 +276,7 @@ class Operation:
     rules: tuple[dict, ...]
     command: dict
     examples: tuple[dict, ...]
+    max_invocation_seconds: int | None = None  # None only while a tool file has not declared it
 
 
 @dataclass(frozen=True)
@@ -289,8 +307,11 @@ class Definition:
         return Command(tuple(words), None if payload is ABSENT else payload)
 
 
-def load(path) -> Definition:
-    """Load and check one definition file. Raises ``DefinitionError`` naming the file."""
+def load(path, *, require_bound: bool = False) -> Definition:
+    """Load and check one definition file. Raises ``DefinitionError`` naming the file.
+
+    With ``require_bound`` an operation without ``max_invocation_seconds`` is refused.
+    """
     path = Path(path)
     try:
         document = json.loads(path.read_text(encoding="utf-8"))
@@ -306,21 +327,54 @@ def load(path) -> Definition:
         operations={name: Operation(
             name=name, description=raw["description"], effect=raw["effect"], fields=tuple(raw["fields"]),
             required=tuple(raw.get("required", ())), rules=tuple(raw.get("rules", ())),
-            command=raw["command"], examples=tuple(raw.get("examples", ())))
+            command=raw["command"], examples=tuple(raw.get("examples", ())),
+            max_invocation_seconds=raw.get("max_invocation_seconds"))
             for name, raw in document["operations"].items()},
         errors=document["errors"], readiness=tuple(document["readiness"]), path=path)
     _check(definition)
+    if require_bound:
+        missing = missing_bounds({definition.tool: definition})
+        if missing:
+            raise DefinitionError(f"{path.name}: no max_invocation_seconds for {', '.join(missing)}")
     return definition
 
 
-def load_all(directory=None) -> dict:
+def missing_bounds(definitions: dict) -> list[str]:
+    """Every ``tool.operation`` that declares no ``max_invocation_seconds``, in order."""
+    return [f"{definition.tool}.{operation.name}" for definition in definitions.values()
+            for operation in definition.operations.values() if operation.max_invocation_seconds is None]
+
+
+def check_call_limit(limit_seconds, definitions: dict) -> int:
+    """Confirm a host limit is strictly greater than every declared invocation bound.
+
+    ``limit_seconds`` is the host's effective call or idle limit in seconds (convert a
+    limit kept in milliseconds first). Returns the largest declared bound. Raises
+    ``CallLimitError`` when the limit is not a positive number, when any operation
+    declares no bound, or when the limit is equal to or below a bound; the message names
+    the operations concerned. This checks configuration only; no call is timed by it.
+    """
+    if isinstance(limit_seconds, bool) or not isinstance(limit_seconds, (int, float)) or not limit_seconds > 0:
+        raise CallLimitError("the call limit is not a positive number of seconds")
+    missing = missing_bounds(definitions)
+    if missing:
+        raise CallLimitError(f"no max_invocation_seconds for {', '.join(missing)}")
+    bounds = {f"{definition.tool}.{operation.name}": operation.max_invocation_seconds
+              for definition in definitions.values() for operation in definition.operations.values()}
+    short = [f"{name} ({bound} s)" for name, bound in bounds.items() if not limit_seconds > bound]
+    if short:
+        raise CallLimitError(f"the call limit of {limit_seconds} s does not exceed {', '.join(short)}")
+    return max(bounds.values(), default=0)
+
+
+def load_all(directory=None, *, require_bound: bool = False) -> dict:
     """Every definition in ``directory`` (default: this package's ``definitions``), by tool name."""
     directory = Path(directory) if directory is not None else DEFAULT_DIRECTORY
     if not directory.is_dir():
         raise DefinitionError(f"definition directory not found: {directory}")
     definitions: dict[str, Definition] = {}
     for path in sorted(directory.glob("*.json")):
-        definition = load(path)
+        definition = load(path, require_bound=require_bound)
         if definition.tool in definitions:
             raise DefinitionError(f"{path.name}: tool {definition.tool} is also in "
                                   f"{definitions[definition.tool].path.name}")

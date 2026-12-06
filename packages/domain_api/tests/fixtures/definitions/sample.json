@@ -44,6 +44,7 @@
   "operations": {
     "search": {
       "description": "Find places to stay for a stay.",
+      "max_invocation_seconds": 1500,
       "effect": "read",
       "fields": ["query", "place_id", "accounts", "check_in", "check_out", "adults", "units", "payment", "modes", "rail_only", "fresh", "origin"],
       "required": ["accounts", "check_in", "check_out"],
@@ -82,6 +83,7 @@
     },
     "points": {
       "description": "Read the points balance of saved accounts.",
+      "max_invocation_seconds": 900,
       "effect": "read",
       "fields": ["accounts"],
       "required": ["accounts"],
@@ -94,6 +96,7 @@
     },
     "create_note": {
       "description": "Create a note with a title and optional column values.",
+      "max_invocation_seconds": 120,
       "effect": "write",
       "fields": ["title", "starts_at", "ends_at", "properties"],
       "required": ["title"],
@@ -113,6 +116,7 @@
     },
     "update_note": {
       "description": "Change a note's title or column values.",
+      "max_invocation_seconds": 120,
       "effect": "write",
       "fields": ["note_id", "title", "properties"],
       "required": ["note_id"],
