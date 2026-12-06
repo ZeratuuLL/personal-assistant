@@ -8,7 +8,8 @@ Run from the repository root::
 
     uv run --frozen python -m packages.domain_api.generate --only json       # write generated/tools.json
     uv run --frozen python -m packages.domain_api.generate --only markdown   # write generated/parameters.md
-    uv run --frozen python -m packages.domain_api.generate --check           # exit 1 when either is stale
+    uv run --frozen python -m packages.domain_api.generate --only skills     # write generated/skills.json
+    uv run --frozen python -m packages.domain_api.generate --check           # exit 1 when any is stale
 
 ``--check`` (optionally with ``--only``) writes nothing; it exits 0 when the files equal what
 the definitions produce, 1 when one is stale or missing, 2 when a definition cannot be loaded.
@@ -28,6 +29,12 @@ class, the fields (nearly) every operation needs, and one line per operation wit
 it needs. Each field's description says which operations use or require it and carries every
 composition rule about it. The validator stays the authority for every rule.
 
+**Skill text.** ``generated/skills.json`` (``--only skills``) holds the maintained text of the
+ten skills in ``SKILLS`` and of the reference files allowlisted in ``SKILL_REFERENCES``, as
+text: ``{"id", "skill", "kind", "description", "text"}`` per entry, with ``id`` the skill's
+directory name or ``<skill>/<reference file name without .md>``. No path is stored, so the
+``skill_text`` binding can serve an entry by declared identifier with no file read.
+
 **Reference.** The Markdown reference lists, per tool and operation, its binding, effect,
 parameters (type, required or optional, default, constraints) and rules in words, and the
 definition's examples. The output is deterministic: the same definitions give the same bytes.
@@ -43,6 +50,14 @@ PACKAGE_DIR = Path(__file__).resolve().parent
 GENERATED_DIR = PACKAGE_DIR / "generated"
 TOOLS_FILE = GENERATED_DIR / "tools.json"
 REFERENCE_FILE = GENERATED_DIR / "parameters.md"
+SKILLS_FILE = GENERATED_DIR / "skills.json"
+SKILLS_DIR = PACKAGE_DIR.parents[1] / "skills"
+# The skills whose maintained text ``skill_text`` may return, by directory under ``skills/``.
+SKILLS = ("calendar-events", "flight-search", "gmail-reading", "hotel-search", "meeting-scheduling",
+          "notion", "place-info", "route-planning", "slack", "weather")
+# Allowlisted reference files under ``skills/<skill>/references/``: file name -> description.
+# Only files listed here are included; nothing else is read.
+SKILL_REFERENCES: dict[str, dict[str, str]] = {}
 WRITE_SUFFIX = "_write"
 # Longest binding description allowed; hosts may cut tool descriptions near 2048 characters.
 DESCRIPTION_LIMIT = 1900
@@ -347,14 +362,62 @@ def reference_markdown(definitions: dict) -> str:
 
 # ---------------------------------------------------------------- entry point
 
-OUTPUTS = {"json": (TOOLS_FILE, tools_json), "markdown": (REFERENCE_FILE, reference_markdown)}
+# ---------------------------------------------------------------- skill text index
+
+def _front_matter(text: str) -> dict:
+    """The ``name`` and ``description`` of a SKILL.md front matter block."""
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        raise ValueError("no front matter")
+    meta = {}
+    for line in lines[1:]:
+        if line.strip() == "---":
+            return meta
+        key, _, value = line.partition(":")
+        if key.strip() in ("name", "description"):
+            meta[key.strip()] = value.strip()
+    raise ValueError("front matter is not closed")
+
+
+def skills_document(skills_dir: Path = SKILLS_DIR) -> dict:
+    """The skill text index: each declared skill's SKILL.md and allowlisted references, as text.
+
+    Identifiers: a skill is its directory name (``weather``); a reference is
+    ``<skill>/<file name without .md>`` (``flight-search/keychain``). Only ``SKILLS`` and
+    ``SKILL_REFERENCES`` are read; nothing is globbed and no path is stored.
+    """
+    entries = []
+    for skill in SKILLS:
+        text = (skills_dir / skill / "SKILL.md").read_text(encoding="utf-8")
+        meta = _front_matter(text)
+        if meta.get("name") != skill or not meta.get("description"):
+            raise ValueError(f"skills/{skill}/SKILL.md: front matter must name {skill} and describe it")
+        entries.append({"id": skill, "skill": skill, "kind": "skill", "description": meta["description"],
+                        "text": text})
+        for file_name, description in SKILL_REFERENCES.get(skill, {}).items():
+            text = (skills_dir / skill / "references" / file_name).read_text(encoding="utf-8")
+            entries.append({"id": f"{skill}/{file_name.removesuffix('.md')}", "skill": skill, "kind": "reference",
+                            "description": description, "text": text})
+    return {"generated_by": "packages/domain_api/generate.py from skills/; edit the skills, not this file",
+            "skills": entries}
+
+
+def skills_json(skills_dir: Path = SKILLS_DIR) -> str:
+    return json.dumps(skills_document(skills_dir), indent=1, ensure_ascii=False) + "\n"
+
+
+OUTPUTS = {"json": (TOOLS_FILE, lambda definitions, skills_dir: tools_json(definitions)),
+           "markdown": (REFERENCE_FILE, lambda definitions, skills_dir: reference_markdown(definitions)),
+           "skills": (SKILLS_FILE, lambda definitions, skills_dir: skills_json(skills_dir))}
 
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Generate tool schemas and the parameter reference.")
     parser.add_argument("--check", action="store_true", help="write nothing; exit 1 when output is stale")
-    parser.add_argument("--only", choices=sorted(OUTPUTS), help="limit to the JSON or the Markdown output")
+    parser.add_argument("--only", choices=sorted(OUTPUTS),
+                        help="limit to the tool JSON, the Markdown reference or the skill text index")
     parser.add_argument("--definitions", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("--skills-dir", type=Path, default=SKILLS_DIR, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     try:
         definitions = definition_module.load_all(args.definitions)
@@ -364,7 +427,11 @@ def main(argv=None) -> int:
     stale = []
     for name in ([args.only] if args.only else sorted(OUTPUTS)):
         path, render = OUTPUTS[name]
-        text = render(definitions)
+        try:
+            text = render(definitions, args.skills_dir)
+        except (OSError, ValueError) as exc:
+            print(f"ERROR: {name}: {exc}")
+            return 2
         current = path.read_text(encoding="utf-8") if path.exists() else None
         if args.check:
             if current != text:
