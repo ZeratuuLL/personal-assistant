@@ -138,6 +138,12 @@ the supervising agent so human prompts can still be relayed promptly. A parent
 exit of zero does not prove its children finished: check the native completion
 records and stderr, and recover interrupted work in the same sessions.
 
+When main must relay human input while children run, use Claude's
+`--input-format stream-json` realtime input with a dedicated, writable stdin
+channel. Redirecting one fixed text file is a one-shot prompt, so changing that
+file cannot deliver a later reply. Audit and register actual incoming messages;
+do not substitute a stale handoff file for time-sensitive human input.
+
 ## Generic CLI sessions
 
 Flags without native role loading create generic sessions. These mechanics apply
