@@ -27,6 +27,7 @@ import signal
 import socket
 import sys
 import threading
+import time
 
 import anyio
 import anyio.from_thread
@@ -36,12 +37,14 @@ from mcp.server.lowlevel import Server
 from mcp.server.stdio import stdio_server
 
 from . import dispatch as dispatch_module
-from . import events, generate, results
+from . import events, execute, generate, results
 
 SERVER_NAME = "pa"
 SINK_ENV, TOKEN_ENV = "PA_EVENT_SINK", "PA_EVENT_TOKEN"
 HOST_CALL_ID = "claudecode/toolUseId"
 SKILL_TEXT, SKILL_FIELD = "skill_text", "skill"
+# How long a stopping server stays for its commands to end: past the executor's last escalation step.
+STOP_SECONDS = execute.KILL_AFTER_SECONDS + 5
 
 
 class Sink:
@@ -77,12 +80,24 @@ class ToolServer:
         self._root = root
         self.bindings = {binding["name"]: binding for binding in generate.tools_document(self._definitions)["tools"]}
         self._sink = sink if sink is not None else Sink(os.environ.get(SINK_ENV), os.environ.get(TOKEN_ENV))
-        self._active: set = set()
+        self._active: dict = {}     # each call in progress -> an event set when its command has ended
+        self._stopping = False
         self.server = self._build()
 
-    def cancel_all(self) -> None:
-        for call in list(self._active):
+    def cancel_all(self, wait: float = 0.0) -> None:
+        """Stop every call in progress and stay, at most ``wait`` seconds, until their commands have ended.
+
+        Stopping a command interrupts it at once and terminates, then kills, its process group
+        later from this process. A server that is itself stopping passes ``STOP_SECONDS`` so it
+        is still here to do that.
+        """
+        self._stopping = wait > 0
+        active = list(self._active.items())
+        for call, _ in active:
             call.cancel()
+        deadline = time.monotonic() + wait
+        for _, ended in active:
+            ended.wait(max(0.0, deadline - time.monotonic()))
 
     def tools(self) -> list[types.Tool]:
         listed = [types.Tool(name=binding["name"], description=binding["description"],
@@ -142,7 +157,7 @@ class ToolServer:
         host_id = (meta.model_extra or {}).get(HOST_CALL_ID) if meta is not None else None
 
         def forward(event: dict) -> None:  # called from the thread that waits on the call
-            if token is not None:
+            if token is not None and not self._stopping:  # a stopping server no longer runs its event loop
                 message = event.get("message") or event.get("stage") or event.get("status")
                 try:
                     anyio.from_thread.run(context.session.send_progress_notification, token,
@@ -153,14 +168,20 @@ class ToolServer:
 
         call = await anyio.to_thread.run_sync(lambda: dispatch_module.begin(
             self.bindings[name]["tool"], arguments, forward, host_id, definitions=self._definitions, root=self._root))
-        self._active.add(call)
+        ended = self._active[call] = threading.Event()
+
+        def wait() -> dict:
+            try:
+                return call.wait()
+            finally:
+                self._active.pop(call, None)
+                ended.set()
+
         try:
-            return _result(await anyio.to_thread.run_sync(call.wait, abandon_on_cancel=True))
+            return _result(await anyio.to_thread.run_sync(wait, abandon_on_cancel=True))
         except anyio.get_cancelled_exc_class():
             call.cancel()  # the caller went away
             raise
-        finally:
-            self._active.discard(call)
 
 
 def _result(result: dict) -> types.CallToolResult:
@@ -173,14 +194,14 @@ async def serve(tool_server: ToolServer) -> None:
         async with stdio_server() as (read, write):
             await tool_server.server.run(read, write, tool_server.server.create_initialization_options())
     finally:
-        tool_server.cancel_all()  # the input closed: the caller is gone
+        tool_server.cancel_all(STOP_SECONDS)  # the input closed: the caller is gone
 
 
 def main() -> int:
     tool_server = ToolServer()
 
     def stop(*_) -> None:
-        tool_server.cancel_all()
+        tool_server.cancel_all(STOP_SECONDS)
         os._exit(0)
 
     for number in (signal.SIGTERM, signal.SIGINT):
