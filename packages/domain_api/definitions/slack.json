@@ -38,6 +38,7 @@
     "search": {
       "description": "Search messages and files in every channel the person can see.",
       "effect": "read",
+      "max_invocation_seconds": 3300,
       "fields": ["keywords", "filters", "question", "channel_types", "content_types", "sort", "limit", "cursor"],
       "required": [],
       "rules": [{"kind": "at_least_one_of", "fields": ["keywords", "filters"]}],
@@ -58,6 +59,7 @@
     "find_channel": {
       "description": "Find a channel's ID by name or topic.",
       "effect": "read",
+      "max_invocation_seconds": 3300,
       "fields": ["keywords", "question", "channel_types", "limit", "cursor"],
       "required": ["keywords"],
       "rules": [],
@@ -74,6 +76,7 @@
     "read_channel": {
       "description": "Read a channel's messages, newest first.",
       "effect": "read",
+      "max_invocation_seconds": 3300,
       "fields": ["channel_id", "oldest", "latest", "limit", "cursor"],
       "required": ["channel_id"],
       "rules": [],
@@ -90,6 +93,7 @@
     "read_thread": {
       "description": "Read a message and all its replies.",
       "effect": "read",
+      "max_invocation_seconds": 3300,
       "fields": ["channel_id", "message_ts", "oldest", "latest", "limit", "cursor"],
       "required": ["channel_id", "message_ts"],
       "rules": [],
@@ -107,6 +111,7 @@
     "read_canvas": {
       "description": "Read a canvas's content and section IDs.",
       "effect": "read",
+      "max_invocation_seconds": 3300,
       "fields": ["canvas_id"],
       "required": ["canvas_id"],
       "rules": [],
@@ -120,6 +125,7 @@
     "send_message": {
       "description": "Send a message to a channel or person, or reply in a thread.",
       "effect": "write",
+      "max_invocation_seconds": 3300,
       "fields": ["channel_id", "message", "thread_ts", "reply_broadcast"],
       "required": ["channel_id", "message"],
       "rules": [{"kind": "requires", "field": "reply_broadcast", "fields": ["thread_ts"]}],
@@ -136,6 +142,7 @@
     "create_canvas": {
       "description": "Create a canvas with a title and content.",
       "effect": "write",
+      "max_invocation_seconds": 3300,
       "fields": ["title", "content"],
       "required": ["title", "content"],
       "rules": [],
@@ -149,6 +156,7 @@
     "update_canvas": {
       "description": "Edit sections of an existing canvas; read it first for current section IDs.",
       "effect": "write",
+      "max_invocation_seconds": 3300,
       "fields": ["canvas_id", "edits"],
       "required": ["canvas_id", "edits"],
       "rules": [],
@@ -162,6 +170,7 @@
     "connection_status": {
       "description": "Check whether the saved Slack connection works. Reports working, needs sign-in, or could not check with the reason. Never starts sign-in.",
       "effect": "read",
+      "max_invocation_seconds": 1300,
       "fields": [],
       "required": [],
       "rules": [],
