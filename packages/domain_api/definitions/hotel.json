@@ -1,0 +1,171 @@
+{
+  "tool": "hotel",
+  "description": "Browse hotels with the person's saved IHG, Hilton and Marriott accounts, list the hotels in an area for a stay with their starting prices, and read points balances. One to three chains per request, each reported on its own. Nothing is booked.",
+  "selector": "view",
+  "fields": {
+    "accounts": {
+      "type": "array",
+      "description": "The saved accounts to use: one to three, at most one per chain. Each chain is read and reported separately.",
+      "minItems": 1, "maxItems": 3,
+      "items": {
+        "type": "object",
+        "properties": {
+          "source": {"type": "string", "description": "The hotel chain.", "enum": ["ihg", "hilton", "marriott"]},
+          "profile": {"type": "string", "description": "Name of the saved account for that chain.", "pattern": "^[a-z0-9_-]{1,32}$"}
+        },
+        "required": ["source", "profile"]
+      }
+    },
+    "destination": {"type": "string", "description": "Where to stay: a city or area with its state and country, as specific as the person gave it.", "minLength": 1, "maxLength": 75},
+    "check_in": {"type": "string", "description": "Check-in date for one exact stay. Give it together with check_out.", "format": "date"},
+    "check_out": {"type": "string", "description": "Check-out date for one exact stay. It must be after check_in.", "format": "date"},
+    "arrival_from": {"type": "string", "description": "Flexible dates instead of an exact stay: the first possible arrival date. Give it together with arrival_through and nights; one search runs per arrival date.", "format": "date"},
+    "arrival_through": {"type": "string", "description": "Flexible dates: the last possible arrival date, at most 30 days after arrival_from.", "format": "date"},
+    "nights": {"type": "integer", "description": "Flexible dates: length of each stay in nights.", "minimum": 1, "maximum": 365},
+    "weekdays_only": {"type": "boolean", "description": "Keep only stays with no Friday or Saturday night."},
+    "adults": {"type": "integer", "description": "Number of adults in the one room. Children are not supported.", "minimum": 1, "maximum": 3},
+    "payments": {
+      "type": "array",
+      "description": "Which prices to read: cash, points, or points plus cash (cash_points, IHG and Hilton only). Cash and points when omitted. Prices are in USD.",
+      "minItems": 1, "uniqueItems": true,
+      "items": {"type": "string", "enum": ["cash", "points", "cash_points"]}
+    },
+    "max_distance": {"type": "number", "description": "Keep only hotels within this distance of the destination. Give it together with distance_unit."},
+    "distance_unit": {"type": "string", "description": "Unit of max_distance.", "enum": ["mi", "km"]},
+    "name": {"type": "string", "description": "Keep only hotels whose name contains this text.", "minLength": 1, "maxLength": 128},
+    "brand": {"type": "string", "description": "Keep only hotels of this brand within the chain.", "minLength": 1, "maxLength": 128},
+    "fresh": {"type": "boolean", "description": "Read live even when the same request was answered in the last 60 minutes. Otherwise a repeated request returns the saved result with its saved time.", "default": false},
+    "page_timeout_seconds": {"type": "integer", "description": "How long one provider page may take, 20 seconds when omitted. Raise it only to retry an item that came back as timed out.", "minimum": 1, "maximum": 120}
+  },
+  "operations": {
+    "hotels": {
+      "description": "List the hotels in an area for a stay: name, location, distance and starting price per chain.",
+      "effect": "read",
+      "fields": ["accounts", "destination", "check_in", "check_out", "arrival_from", "arrival_through", "nights", "weekdays_only", "adults", "payments", "max_distance", "distance_unit", "name", "brand", "fresh", "page_timeout_seconds"],
+      "required": ["accounts", "destination", "adults"],
+      "rules": [
+        {"kind": "unique_by", "field": "accounts", "key": "source"},
+        {"kind": "exactly_one_of", "fields": ["check_in", "arrival_from"]},
+        {"kind": "requires", "field": "check_in", "fields": ["check_out"]},
+        {"kind": "requires", "field": "check_out", "fields": ["check_in"]},
+        {"kind": "requires", "field": "arrival_from", "fields": ["arrival_through", "nights"]},
+        {"kind": "requires", "field": "arrival_through", "fields": ["arrival_from"]},
+        {"kind": "requires", "field": "nights", "fields": ["arrival_from"]},
+        {"kind": "before", "first": "check_in", "second": "check_out"},
+        {"kind": "before", "first": "arrival_from", "second": "arrival_through", "allow_equal": true},
+        {"kind": "requires", "field": "max_distance", "fields": ["distance_unit"]},
+        {"kind": "requires", "field": "distance_unit", "fields": ["max_distance"]}
+      ],
+      "command": {
+        "launcher": ["npm", "run", "hotel", "--"],
+        "args": [
+          "search",
+          {"each": "accounts", "args": [{"option": "--source", "field": "source"}, {"option": "--profile", "field": "profile"}]},
+          {"option": "--destination", "field": "destination"},
+          {"option": "--check-in", "field": "check_in"},
+          {"option": "--check-out", "field": "check_out"},
+          {"option": "--arrival-from", "field": "arrival_from"},
+          {"option": "--arrival-through", "field": "arrival_through"},
+          {"option": "--nights", "field": "nights"},
+          {"flag": "--weekdays-only", "field": "weekdays_only"},
+          {"option": "--adults", "field": "adults"},
+          {"option": "--payments", "field": "payments", "join": ","},
+          {"option": "--max-distance", "field": "max_distance"},
+          {"option": "--distance-unit", "field": "distance_unit"},
+          {"option": "--name", "field": "name"},
+          {"option": "--brand", "field": "brand"},
+          {"flag": "--refresh", "field": "fresh"},
+          {"option": "--page-timeout", "field": "page_timeout_seconds"},
+          {"flag": "--json"}
+        ]
+      },
+      "examples": [
+        {"view": "hotels",
+         "accounts": [{"source": "ihg", "profile": "personal"}, {"source": "hilton", "profile": "personal"}, {"source": "marriott", "profile": "personal"}],
+         "destination": "Downtown Miami, FL, USA", "check_in": "2027-03-10", "check_out": "2027-03-13", "adults": 2, "fresh": true}
+      ]
+    },
+    "points": {
+      "description": "Read the points balance of each named account, live.",
+      "effect": "read",
+      "fields": ["accounts", "page_timeout_seconds"],
+      "required": ["accounts"],
+      "rules": [
+        {"kind": "unique_by", "field": "accounts", "key": "source"}
+      ],
+      "command": {
+        "launcher": ["npm", "run", "hotel", "--"],
+        "args": [
+          "points",
+          {"each": "accounts", "args": [{"option": "--source", "field": "source"}, {"option": "--profile", "field": "profile"}]},
+          {"option": "--page-timeout", "field": "page_timeout_seconds"},
+          {"flag": "--json"}
+        ]
+      },
+      "examples": [
+        {"view": "points",
+         "accounts": [{"source": "ihg", "profile": "personal"}, {"source": "hilton", "profile": "personal"}, {"source": "marriott", "profile": "personal"}]}
+      ]
+    }
+  },
+  "errors": {
+    "HOTEL_SEARCH_TIMEOUT": "The hotel request timed out. No prices or sign-in state are claimed.",
+    "HOTEL_PAGE_TIMEOUT": "A provider page took longer than the page limit. Nothing was retried; the item may be tried again, with a longer page limit if the person wants to wait.",
+    "INVALID_OCCUPANCY": "Only one room with 1 to 3 adults and no children is supported.",
+    "CURRENCY_UNSUPPORTED": "Prices are read in USD only. Nothing was loaded.",
+    "INVALID_PAYMENT": "Payments must be chosen from cash, points and cash_points, each once.",
+    "PAYMENT_UNSUPPORTED": "This chain does not offer the requested payment type.",
+    "SEARCH_FIRST": "This chain has no saved hotels result for this exact stay from the last 60 minutes. Run the hotels view first, then use its names.",
+    "OPEN_FIRST": "This hotel has no saved details result for this stay from the last 60 minutes. Run the details view first, then use its room names.",
+    "ROOMS_FIRST": "This room has no saved rates result for this stay from the last 60 minutes. Run the rates view without verify first, then use its rate labels.",
+    "UNKNOWN_HOTEL": "That hotel name is not in the saved hotels result. Use a name exactly as it was returned.",
+    "UNKNOWN_ROOM": "That room name is not in the saved details result for the hotel. Use a name exactly as it was returned.",
+    "UNKNOWN_RATE": "That rate label is not in the saved rates result for the room. Use a label exactly as it was returned.",
+    "NAME_AMBIGUOUS": "Several entries share that name and the page gives nothing to tell them apart, so none can be selected.",
+    "INVALID_COMPARISON": "Name one to three different chains, each with its saved account.",
+    "HOTEL_LOCAL_ACCESS_DENIED": "The assistant lacks local permission to read the saved hotel account or browser connection. No provider or Keychain denial is implied.",
+    "HOTEL_BROWSER_SETUP_REQUIRED": "The Hotels browser connector is not set up on this device. The person needs to complete hotel setup first.",
+    "HOTEL_BROWSER_BUILD_REQUIRED": "The Hotels browser connector is not installed on this device. The person needs to install it first.",
+    "HOTEL_BROWSER_STATE_INVALID": "The saved hotel browser connection or sign-in record is invalid. Saved browser data was preserved; setup needs the person's attention.",
+    "HOTEL_BROWSER_CONNECTION_REQUIRED": "The Hotels browser extension did not connect. Chrome must be running with the Hotels extension turned on.",
+    "HOTEL_EXTENSION_NOT_STARTED": "Chrome has not started the Hotels extension. The person needs to reload it in Chrome.",
+    "HOTEL_BROWSER_ADMISSION_TIMEOUT": "The Hotels extension is connected but did not start this request in time; another hotel request for this chain may still be finishing.",
+    "HOTEL_BROWSER_UPDATE_REQUIRED": "The installed Hotels browser connector is missing, older or not paired. The person needs to update it deliberately.",
+    "HOTEL_BROWSER_PERMISSION_REQUIRED": "The Hotels extension is not allowed to access this hotel site. The person needs to allow it in Chrome.",
+    "HOTEL_CLEANUP_FAILED": "The hotel browser did not confirm closing the tabs this request opened. No sign-in or result is claimed.",
+    "PRICING_UNAVAILABLE": "The chain returned no verified prices for this request. This is not proof that nothing is available.",
+    "LOGIN_UNCONFIRMED": "The saved sign-in did not produce a verified session; its result is unknown. No password was retried.",
+    "VERIFICATION_REQUIRED": "The hotel site asked for verification that was not completed in the opened Chrome tab during this request.",
+    "CREDENTIAL_SETUP_REQUIRED": "Saved credentials for this account are not available. The person needs to complete credential setup for it.",
+    "KEYCHAIN_ACCESSOR_UPDATE_REQUIRED": "The Keychain helper on this device needs a deliberate upgrade by the person.",
+    "CREDENTIAL_MIGRATION_REQUIRED": "This account's saved credential still uses the previous Keychain name. The person needs to migrate it once.",
+    "CREDENTIAL_MIGRATION_INCOMPLETE": "Both the previous and the current Keychain records exist. The person needs to finish the migration.",
+    "CREDENTIAL_MIGRATION_CONFLICT": "The previous and current Keychain records differ. Both were preserved; the person needs to update the intended one.",
+    "CREDENTIAL_MIGRATION_CLEANUP_PENDING": "The current credential was verified, but the previous Keychain record could not be removed yet.",
+    "CREDENTIAL_INVALID_PAYLOAD": "The saved Keychain record is not a valid credential. The person needs to replace it.",
+    "CREDENTIAL_LOCKED": "The login Keychain is locked. The person needs to unlock it in macOS.",
+    "CREDENTIAL_ACCESS_DENIED": "macOS did not allow reading this saved credential.",
+    "CREDENTIAL_AUTHORIZATION_NOT_PERSISTED": "Background Keychain authorization is incomplete on this device. Do not repeat the request while it is investigated.",
+    "CREDENTIAL_REJECTED": "The hotel site rejected the saved credential. No password was retried; the person needs to update it.",
+    "CREDENTIAL_RECOVERY_UNAVAILABLE": "Saved sign-in is not available for this chain on this device.",
+    "CREDENTIAL_WORKER_UPDATE_REQUIRED": "The credential helper on this device is too old for hotel sign-in. The person needs to update it.",
+    "LOGIN_TIMEOUT": "Human login is still needed. This attempt timed out after 10 minutes. Make sure the person is available to sign in before calling this tool again.",
+    "LOGIN_CANCELLED": "Sign-in was cancelled; saved state was preserved.",
+    "UNEXPECTED_RESPONSE": "The hotel request got an unexpected response. No sign-in or result is claimed.",
+    "DESTINATION_AMBIGUOUS": "The destination matched more than one place. Give the exact place with city, state and country; none was chosen for you.",
+    "INVALID_SEARCH": "The stay could not be used: check-in must be today or later with a later check-out, and filters must be complete.",
+    "SITE_CHANGED": "The hotel site's search controls or results did not look as expected. No results are claimed.",
+    "INVALID_INPUT": "The request could not be used as given.",
+    "PROFILE_MISMATCH": "The saved account or browser connection does not match the requested chain and account.",
+    "PROFILE_BUSY": "This saved account is already in use by another hotel request.",
+    "ACCESS_DENIED": "The hotel site denied browser access. This does not show whether the sign-in expired. Do not retry automatically.",
+    "NETWORK_ERROR": "The hotel site could not be reached.",
+    "SIGNED_OUT": "The hotel account was signed out during the request. No results are claimed.",
+    "SESSION_UNKNOWN": "The hotel site's sign-in state could not be read reliably. No results are claimed.",
+    "BROWSER_ERROR": "The browser operation failed. Google Chrome must be installed and available."
+  },
+  "readiness": [
+    {"marker": "the user needs to sign in in the Chrome tab this command opened", "streams": ["stderr"],
+     "message": "Sign in to the hotel site in the Chrome tab that just opened. The request continues once you are signed in."}
+  ]
+}
