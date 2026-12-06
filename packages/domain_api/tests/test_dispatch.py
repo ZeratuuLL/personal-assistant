@@ -21,6 +21,10 @@ SENTENCE = ("Human login is still needed. This attempt timed out after 10 minute
             "Make sure the person is available to sign in before calling this tool again.")
 UNKNOWN = {"status": "error", "error": "unknown_error", "message": "The tool encountered an unknown type of error."}
 READY_MESSAGE = "Sign in in the Chrome window that just opened."
+# The flight prompt as observed, with the profile alias replaced.
+FLIGHT_PROMPT = ("Complete login or verification for profile '<alias>' with delta in the browser page. "
+                 "This request will resume automatically; close the tab to cancel.")
+FLIGHT_READY_MESSAGE = "Sign in to the airline in the browser page that just opened."
 _counter = itertools.count()
 
 _EMIT_FIELDS = ["stdout_text", "stderr_text", "exit_code"]
@@ -69,7 +73,11 @@ PROBE = {
         "NOT_CONFIRMED": {"line": "Access could not be confirmed; a sign-out is not established.",
                           "details": {"SIGNED_OUT": "The account is signed out and needs sign-in."}},
     },
-    "readiness": [{"marker": "PA_READY sign in in the opened tab", "streams": ["stdout"], "message": READY_MESSAGE}],
+    "readiness": [
+        {"marker": "PA_READY sign in in the opened tab", "streams": ["stdout"], "message": READY_MESSAGE},
+        {"marker": "Complete login or verification for profile", "streams": ["stdout"], "message": FLIGHT_READY_MESSAGE},
+        {"marker": "Open the consent page for profile", "streams": ["stderr"], "message": "Complete the consent page."},
+    ],
 }
 
 
@@ -456,7 +464,7 @@ class ConfirmationTest(DispatchCase):
 class EventsAndStopTest(DispatchCase):
     def test_readiness_reaches_the_sink_before_the_result(self):
         result = self.call({"operation": "slow_read", "seconds": 0.3})
-        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result, {"status": "ok", "data": {"probe": True}})  # the prompt line is not data
         kinds = [event["kind"] for event in self.seen]
         self.assertIn("readiness", kinds[:-1])
         self.assertEqual(kinds[-1], "result")
@@ -475,10 +483,54 @@ class EventsAndStopTest(DispatchCase):
     def test_a_stopped_read(self):
         result = self.stop_at_readiness("slow_read")
         self.assertEqual(result, {"status": "error", "error": "cancelled",
-                                  "message": "The request was stopped before it finished.",
-                                  "partial": "PA_READY sign in in the opened tab"})
+                                  "message": "The request was stopped before it finished."})
         self.assertEqual(len(self.launches()), 1)
-        self.assertEqual(trace.lookup("stopped-call")["trace"]["outcome"], "cancelled")
+        record = trace.lookup("stopped-call")
+        self.assertEqual(record["trace"]["outcome"], "cancelled")
+        self.assertIn("PA_READY", record["trace"]["stdout"])  # the maintainer still sees what was printed
+
+    def readiness_messages(self):
+        return [event["message"] for event in self.seen if event["kind"] == "readiness"]
+
+    def test_an_expired_prompt_is_not_in_a_timed_out_result(self):
+        # As observed with a flight sign-in that nobody completed: the prompt was pushed while
+        # the call ran, and then came back as "partial" beside LOGIN_TIMEOUT.
+        result = self.failed(stdout=FLIGHT_PROMPT + "\n",
+                             stderr="delta needs sign-in.\nError code: LOGIN_TIMEOUT\nLogs saved at /Users/x/l.json\n",
+                             code=57)
+        self.assertEqual(result, {"status": "error", "error": "LOGIN_TIMEOUT", "message": SENTENCE})
+        self.assertEqual(self.readiness_messages(), [FLIGHT_READY_MESSAGE])  # it was pushed, once, while active
+        self.assertEqual([event["kind"] for event in self.seen][-1], "result")
+        self.assertIn("Complete login or verification", trace.lookup("host-call-1")["trace"]["stdout"])
+        self.assertEqual(len(self.launches()), 1)
+
+    def test_partial_data_printed_after_a_prompt_is_kept(self):
+        options = "Outbound options\n1. DL 123 $200 (login not needed for this fare)\n2. DL 456 $240"
+        result = self.failed(stdout=f"{FLIGHT_PROMPT}\n{options}\n",
+                             stderr="Return leg failed.\nError code: INVALID_INPUT\nLogs saved at /Users/x/l.json\n", code=2)
+        self.assertEqual(result, {"status": "error", "error": "INVALID_INPUT",
+                                  "message": "The request could not be used as given.", "partial": options})
+        self.assertEqual(self.readiness_messages(), [FLIGHT_READY_MESSAGE])
+
+    def test_a_successful_result_after_a_sign_in_has_no_prompt(self):
+        flights = "Outbound options\n1. DL 123 $200\n2. DL 456 $240\n"
+        result = self.failed(stdout=f"{FLIGHT_PROMPT}\n{flights}", code=0)
+        self.assertEqual(result, {"status": "ok", "data": flights})
+        self.assertEqual(self.readiness_messages(), [FLIGHT_READY_MESSAGE])
+        # a JSON document printed after the prompt is data again, not text
+        self.seen.clear()
+        result = self.failed(stdout=FLIGHT_PROMPT + '\n{"flights": [{"number": "DL 123", "price": 200}]}\n', code=0)
+        self.assertEqual(result, {"status": "ok", "data": {"flights": [{"number": "DL 123", "price": 200}]}})
+        self.assertEqual(self.readiness_messages(), [FLIGHT_READY_MESSAGE])
+
+    def test_only_the_declared_prompt_lines_are_removed(self):
+        text = ("Complete the login form later if you wish.\n"   # mentions login, carries no marker
+                "Open the consent page for profile 'x'\n"         # a marker declared for standard error only
+                "1. DL 123 $200\n")
+        self.assertEqual(self.failed(stdout=text, code=0), {"status": "ok", "data": text})
+        self.assertEqual(self.readiness_messages(), [])
+        document = {"note": FLIGHT_PROMPT, "items": [1]}  # inside a JSON document it is content
+        self.assertEqual(self.failed(stdout=json.dumps(document), code=0), {"status": "ok", "data": document})
 
     def test_a_stopped_write_is_uncertain(self):
         result = self.stop_at_readiness("slow_write")
