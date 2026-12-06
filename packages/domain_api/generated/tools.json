@@ -185,13 +185,12 @@
    "operations": [
     "search",
     "find_channel",
-    "find_user",
     "read_channel",
     "read_thread",
     "read_canvas",
     "connection_status"
    ],
-   "description": "Search and read Slack messages, channels, threads and canvases; send messages and replies; create and edit canvases; check the saved connection.\nReads only; it changes nothing.\nOperations:\n- search: Search messages and files in every channel the person can see. Optional `keywords`, `filters`, `question`, `channel_types`, `content_types`, `sort`, `limit` and `cursor`. Give at least one of `keywords` or `filters`.\n- find_channel: Find a channel's ID by name or topic. Requires `keywords`. Optional `question`, `channel_types`, `limit` and `cursor`.\n- find_user: Find a person's user ID by name or email. Requires `keywords`. Optional `question`, `limit` and `cursor`.\n- read_channel: Read a channel's messages, newest first. Requires `channel_id`. Optional `oldest`, `latest`, `limit` and `cursor`.\n- read_thread: Read a message and all its replies. Requires `channel_id` and `message_ts`. Optional `oldest`, `latest`, `limit` and `cursor`.\n- read_canvas: Read a canvas's content and section IDs. Requires `canvas_id`.\n- connection_status: Report whether Slack is set up on this device and a saved sign-in exists. Never contacts Slack or starts sign-in.",
+   "description": "Search and read Slack messages, channels, threads and canvases; send messages and replies; create and edit canvases; check the saved connection.\nReads only; it changes nothing.\nOperations:\n- search: Search messages and files in every channel the person can see. Optional `keywords`, `filters`, `question`, `channel_types`, `content_types`, `sort`, `limit` and `cursor`. Give at least one of `keywords` or `filters`.\n- find_channel: Find a channel's ID by name or topic. Requires `keywords`. Optional `question`, `channel_types`, `limit` and `cursor`.\n- read_channel: Read a channel's messages, newest first. Requires `channel_id`. Optional `oldest`, `latest`, `limit` and `cursor`.\n- read_thread: Read a message and all its replies. Requires `channel_id` and `message_ts`. Optional `oldest`, `latest`, `limit` and `cursor`.\n- read_canvas: Read a canvas's content and section IDs. Requires `canvas_id`.\n- connection_status: Report whether Slack is set up on this device and a saved sign-in exists. Never contacts Slack or starts sign-in.",
    "input_schema": {
     "type": "object",
     "properties": {
@@ -200,7 +199,6 @@
       "enum": [
        "search",
        "find_channel",
-       "find_user",
        "read_channel",
        "read_thread",
        "read_canvas",
@@ -216,7 +214,7 @@
        "type": "string",
        "minLength": 1
       },
-      "description": "Search terms, each one word or one quoted phrase; all must match. (Used by: search, find_channel, find_user.)"
+      "description": "Search terms, each one word or one quoted phrase; all must match. (Used by: search, find_channel.)"
      },
      "filters": {
       "type": "string",
@@ -225,7 +223,7 @@
      },
      "question": {
       "type": "string",
-      "description": "The request restated as a plain question, used to rank results. (Used by: search, find_channel, find_user.)"
+      "description": "The request restated as a plain question, used to rank results. (Used by: search, find_channel.)"
      },
      "channel_types": {
       "type": "string",
@@ -249,12 +247,12 @@
       "type": "integer",
       "minimum": 1,
       "maximum": 100,
-      "description": "Maximum results or messages to return. (Used by: search, find_channel, find_user, read_channel, read_thread.)"
+      "description": "Maximum results or messages to return. (Used by: search, find_channel, read_channel, read_thread.)"
      },
      "cursor": {
       "type": "string",
       "minLength": 1,
-      "description": "The next-page cursor a previous result returned. (Used by: search, find_channel, find_user, read_channel, read_thread.)"
+      "description": "The next-page cursor a previous result returned. (Used by: search, find_channel, read_channel, read_thread.)"
      },
      "channel_id": {
       "type": "string",
