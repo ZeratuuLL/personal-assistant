@@ -1,15 +1,14 @@
 # Notion
 
-Audience: assistants and developers connecting and using saved Notion profiles.
-For assistant operations, submit these command inputs through
-[`run_cli`](../packages/run_cli/README.md#assistant-use), with tool arguments as a
-JSON `payload`.
+Audience: operators and developers connecting or maintaining saved Notion
+profiles and the underlying client. Personal assistants use the registered
+[domain tools](../packages/domain_api/README.md), not these operator commands.
 
-Notion is a skill plus an on-demand command, not a persistent MCP registration.
-Only the skill's name/description participates in normal skill discovery. Its CLI
-connects to Notion's official hosted MCP for the current request and closes after
-it finishes. `tools` gives a compact list; `tools --tool NAME` gives just one
-schema. Nothing changes global Codex/Claude MCP settings or the existing app plugin.
+The private client connects to Notion's official hosted MCP for one request and
+closes afterwards. Operator `tools` discovery inspects provider schemas; it does
+not add operations to the fixed domain-tool catalog. The project task server is
+separate from Notion's remote endpoint and does not change global host settings
+or the existing app plugin.
 
 ## Connect an account and its workspaces
 
@@ -18,12 +17,12 @@ support. Run the normal repository setup if dependencies are missing. From the
 repository root:
 
 ```bash
-bin/run_cli ./bin/notion profile list --source notion
-bin/run_cli ./bin/notion profile status --source notion --profile NAME
-bin/run_cli ./bin/notion auth login --source notion --profile NAME \
+./bin/notion profile list --source notion
+./bin/notion profile status --source notion --profile NAME
+./bin/notion auth login --source notion --profile NAME \
   --workspace personal --email YOUR_NOTION_EMAIL --workspace-id YOUR_WORKSPACE_UUID
-bin/run_cli ./bin/notion workspace list --source notion --profile NAME
-bin/run_cli ./bin/notion auth check --source notion --profile NAME --workspace personal
+./bin/notion workspace list --source notion --profile NAME
+./bin/notion auth check --source notion --profile NAME --workspace personal
 ```
 
 Login opens an official Notion consent page. Choose the expected account and
@@ -37,9 +36,9 @@ open the printed sign-in link while the command is running. Never paste tokens i
 The profile identifies an account. To add another workspace for the same account:
 
 ```bash
-bin/run_cli ./bin/notion auth login --source notion --profile NAME \
+./bin/notion auth login --source notion --profile NAME \
   --workspace work --email YOUR_NOTION_EMAIL --workspace-id OTHER_WORKSPACE_UUID
-bin/run_cli ./bin/notion tools --source notion --profile NAME --workspace work
+./bin/notion tools --source notion --profile NAME --workspace work
 ```
 
 Each workspace alias binds to one workspace UUID and its verified human identity;
@@ -78,9 +77,9 @@ not trigger a fresh login. For `LOGIN_TIMEOUT`, follow the
 ## Use the tools
 
 ```text
-bin/run_cli ./bin/notion tools --source notion --profile NAME --workspace default
-bin/run_cli ./bin/notion tools --source notion --profile NAME --workspace default --tool notion-search
-bin/run_cli ./bin/notion call --source notion --profile NAME notion-search \
+./bin/notion tools --source notion --profile NAME --workspace default
+./bin/notion tools --source notion --profile NAME --workspace default --tool notion-search
+./bin/notion call --source notion --profile NAME notion-search \
   --workspace default --intent read --arguments-file -
 ```
 
@@ -91,8 +90,8 @@ bin/run_cli ./bin/notion call --source notion --profile NAME notion-search \
 Inspect the current schema before constructing arguments; names and supported
 fields come from Notion. Replace `default` with an alias returned by workspace list.
 `--intent` must match the tool's discovered classification.
-Use `--intent write` for an authorized edit/create/comment. Assistant calls supply
-the object as `payload`; no argument file is created by the assistant. Existing
+Use `--intent write` for an authorized edit/create/comment. Registered tasks pass typed fields; the backend constructs the private provider
+payload without a model-created argument file. Existing
 direct CLI clients can also use `--arguments-file PATH` with an owned regular
 file and 0600 permissions. `--json` is available on every leaf command. Provider
 errors have a nonzero utility `exit_code` and retain their returned content;

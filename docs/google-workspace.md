@@ -1,8 +1,9 @@
 # Gmail and Google Calendar with source/profile selection
 
-Audience: assistants and developers using the repository's Google profiles and
-typed Gmail/Calendar commands. Assistant operations submit the command inputs
-below through [`run_cli`](../packages/run_cli/README.md#assistant-use).
+Audience: operators and developers maintaining saved Google profiles and the
+underlying Gmail/Calendar utility. Personal assistants use registered
+[domain tools](../packages/domain_api/README.md); the commands here are operator
+interfaces.
 
 Google uses the same source/profile alias concept as airlines and hotels:
 `--source google --profile NAME`. An alias is bound to one verified primary Google
@@ -19,11 +20,11 @@ creation. Event deletion and recurrence restructuring are outside the typed tool
 ## Profile setup and migration
 
 ```bash
-bin/run_cli ./bin/google profile list --source google
-bin/run_cli ./bin/google profile setup --source google --profile NAME --account primary@example.com
-bin/run_cli ./bin/google auth status --source google --profile NAME
-bin/run_cli ./bin/google auth check --source google --profile NAME
-bin/run_cli ./bin/google auth login --source google --profile NAME
+./bin/google profile list --source google
+./bin/google profile setup --source google --profile NAME --account primary@example.com
+./bin/google auth status --source google --profile NAME
+./bin/google auth check --source google --profile NAME
+./bin/google auth login --source google --profile NAME
 ```
 
 Choose the user's alias and actual primary Google email. Setup reserves that
@@ -46,7 +47,7 @@ For new Desktop client configuration:
 2. Enable Gmail API and Google Calendar API, configure OAuth Branding/Audience,
    and add the intended account as a test user if required by the project.
 3. Create a **Desktop app** OAuth client and download its JSON outside Git.
-4. Run `bin/run_cli ./bin/google profile setup --source google --profile NAME
+4. Run `./bin/google profile setup --source google --profile NAME
    --account primary@example.com --client-json /absolute/path/client.json`.
 
 Explicit setup/login prints the consent URL and expiry and opens external Google
@@ -60,19 +61,20 @@ For `LOGIN_TIMEOUT`, follow the [Gmail connection guidance](../skills/gmail-read
 Requested grants are Gmail readonly, Calendar readonly and Calendar events.
 The tool verifies actual grants (or supported broader equivalents) and the primary
 Gmail identity before every data operation. Frozen access tokens cannot refresh or
-change accounts during dispatch. Ordinary requests return actionable errors rather
-than starting login. After consent succeeds, repeat the original command.
+change accounts during dispatch. Registered task calls own eligible recovery for an already registered account
+before dispatch and resume after verified consent. They do not replay uncertain
+writes. Initial setup and explicit CLI login remain operator operations.
 
 ## Gmail
 
 ```bash
-bin/run_cli ./bin/google gmail search --source google --profile NAME \
+./bin/google gmail search --source google --profile NAME \
   --after 2026-09-01 --before 2026-09-15 --timezone America/Los_Angeles \
   --keyword 'reservation' --from sender@example.com --to recipient@example.com
-bin/run_cli ./bin/google gmail search --source google --profile NAME --label INBOX --label UNREAD
-bin/run_cli ./bin/google gmail read --source google --profile NAME --message MESSAGE_ID
-bin/run_cli ./bin/google gmail thread --source google --profile NAME --thread THREAD_ID
-bin/run_cli ./bin/google gmail labels --source google --profile NAME
+./bin/google gmail search --source google --profile NAME --label INBOX --label UNREAD
+./bin/google gmail read --source google --profile NAME --message MESSAGE_ID
+./bin/google gmail thread --source google --profile NAME --thread THREAD_ID
+./bin/google gmail labels --source google --profile NAME
 ```
 
 Filters combine with AND. Keyword is a literal phrase; sender/recipient are full
@@ -95,11 +97,11 @@ Gmail IDs are returned without guessing a browser-account URL.
 ## Calendar
 
 ```bash
-bin/run_cli ./bin/google calendar calendars --source google --profile NAME
-bin/run_cli ./bin/google calendar list --source google --profile NAME --calendar primary \
+./bin/google calendar calendars --source google --profile NAME
+./bin/google calendar list --source google --profile NAME --calendar primary \
   --after 2026-09-14 --before 2026-09-21 --timezone America/Los_Angeles
-bin/run_cli ./bin/google calendar get --source google --profile NAME --calendar CALENDAR_ID --event EVENT_ID
-bin/run_cli ./bin/google calendar edit --source google --profile NAME --calendar CALENDAR_ID \
+./bin/google calendar get --source google --profile NAME --calendar CALENDAR_ID --event EVENT_ID
+./bin/google calendar edit --source google --profile NAME --calendar CALENDAR_ID \
   --event EVENT_ID --etag '"RETURNED_ETAG"' --scope event --send-updates none \
   --title 'Updated title' --dry-run
 ```
@@ -127,11 +129,11 @@ do not prove which request changed the event or whether notifications were sent.
 ## Availability and creation
 
 ```bash
-bin/run_cli ./bin/google calendar freebusy --source google --profile NAME \
+./bin/google calendar freebusy --source google --profile NAME \
   --calendar primary --calendar teammate@example.com \
   --after 2026-09-14T09:00:00-07:00 --before 2026-09-14T17:00:00-07:00 \
   --timezone America/Los_Angeles
-bin/run_cli ./bin/google calendar create --source google --profile NAME --calendar primary \
+./bin/google calendar create --source google --profile NAME --calendar primary \
   --title 'Project discussion' --start 2026-09-14T10:00:00-07:00 \
   --end 2026-09-14T10:30:00-07:00 --timezone America/Los_Angeles \
   --attendee teammate@example.com --send-updates all --google-meet --dry-run
@@ -165,12 +167,13 @@ attendee acceptance.
 ## Local schemas and compatibility
 
 ```bash
-bin/run_cli ./bin/google schema calendar.events.insert --resolve-refs
-bin/run_cli ./bin/google schema calendar.EventDateTime
+./bin/google schema calendar.events.insert --resolve-refs
+./bin/google schema calendar.EventDateTime
 ```
 
 The legacy compatibility examples below are for developer maintenance with native
-coding tools. Assistants use the typed Google commands above through `run_cli`.
+coding tools. Personal assistants use registered Gmail/Calendar task tools; these raw commands
+remain operator interfaces.
 
 ```bash
 ./bin/gws schema calendar.events.list
@@ -260,7 +263,7 @@ read request alone does not authorize replying to unrelated invitations.
 For example, after reading the actual invitation ID and etag:
 
 ```bash
-bin/run_cli ./bin/google calendar respond --source google --profile NAME --calendar primary \
+./bin/google calendar respond --source google --profile NAME --calendar primary \
   --event EVENT_ID --etag '"RETURNED_ETAG"' --scope event \
   --response tentative --send-updates all --dry-run
 ```

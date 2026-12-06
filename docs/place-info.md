@@ -1,9 +1,8 @@
 # Google place information
 
-Audience: assistants and developers using the place-information utility.
-Assistant operations submit the command inputs below through
-[`run_cli`](../packages/run_cli/README.md#assistant-use) and read the utility
-document from the returned `output`.
+Audience: operators and developers maintaining the place-information utility.
+Personal assistants use the registered map task tool. The commands below describe
+the underlying operator interface and its result contract.
 
 `bin/place-info` retrieves explicitly requested Google Places information for one
 precisely resolved establishment. It supports current/regular opening hours,
@@ -18,9 +17,9 @@ Cloud project and key must allow **Places API (New)** with billing enabled. No
 separate credential or review API is required.
 
 ```bash
-bin/run_cli bin/place-info get --query 'Space Needle, Seattle, WA' --include hours --include rating
-bin/run_cli bin/place-info get --place-id 'PLACE_ID' --include website --json
-bin/run_cli bin/place-info get --place-id 'PLACE_ID' --include reviews --json
+bin/place-info get --query 'Space Needle, Seattle, WA' --include hours --include rating
+bin/place-info get --place-id 'PLACE_ID' --include website --json
+bin/place-info get --place-id 'PLACE_ID' --include reviews --json
 ```
 
 Use a qualified query. A query returns at most three candidates and never paginates.
@@ -77,5 +76,5 @@ Policy, and region-specific obligations, including different EEA terms. Consult
 ```bash
 uv run --frozen python -m unittest discover -s packages/place_info/tests -v
 uv run --frozen python -m unittest discover -s packages/route_planning/tests -v
-bin/run_cli bin/place-info --help
+bin/place-info --help
 ```

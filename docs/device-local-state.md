@@ -1,11 +1,14 @@
 # Saved state on this device
 
-Audience: agents and developers maintaining device-local connections and recovery.
+Audience: operators and developers maintaining device-local connections and
+recovery. Personal assistants use registered [domain tools](../packages/domain_api/README.md);
+the maintenance commands below are not task tools.
 
-Assistant operations use [`run_cli`](../packages/run_cli/README.md#assistant-use)
-for the command inputs in this guide. Its private job state uses the application
-directory's `run-cli/` folder; its component guide owns result retention and
-diagnostic access.
+Redacted call traces live under the application directory's `traces/`, keyed by
+a trusted internal call ID and retained for 24 hours after settlement. Browser
+and flight run logs use `runs/browser-extension/` and `runs/flight/`. These are
+private maintainer evidence, never assistant diagnostic/file-reader endpoints.
+Runtime state and logs stay outside checkouts and system temporary directories.
 
 Saved connections belong to the OS user, independently of this repository's
 branches and worktrees. Ordinary tools use device storage by default. Repository
@@ -21,7 +24,10 @@ which saved connection a tool actually uses.
 
 On macOS, the application directory is
 `~/Library/Application Support/Personal Assistant/`. Slack uses its `slack/`
-directory, browser profiles use `browser-profiles/`, and preserved originals use
+directory for `config.json`, `tokens.json` and the owner-only `identity.json`
+user/workspace binding. The identity binding is written once and is not migrated
+or archived with legacy tokens; recovery preserves it. See [Slack setup](slack.md)
+for verification and recovery behavior. Browser profiles use `browser-profiles/`, and preserved originals use
 `archives/`. Passwords and the Maps API key remain in Keychain. Google source/profile
 metadata and private Desktop client configuration use `google-workspace/`;
 Google refresh credentials use the OS Keychain under separate profile/generation
@@ -38,18 +44,18 @@ Device stores beneath the user's home are allowed when home itself manages
 dotfiles with Git; storage inside a nested project checkout is still rejected,
 including paths that resolve there through a symlink.
 
-The agent can inspect locations without reading secrets:
+Operators can inspect locations without reading secrets:
 
 ```bash
-bin/run_cli ./bin/device-state status
-bin/run_cli ./bin/slack status
+./bin/device-state status
+./bin/slack status
 ```
 
 `device-state status` is read-only. Ordinary Slack commands prepare their store
 before use: if only an old checkout-local login exists, they migrate it under
 shared locks. `slack status` can therefore perform that one-time migration but
 does not contact Slack or print credentials. Saved setup is distinct from live
-access; `bin/run_cli ./bin/slack ensure` verifies the provider connection.
+access; `./bin/slack ensure` verifies the provider connection.
 
 Both status commands report `legacy_discovery`. If Git is missing or its metadata
 cannot identify the primary checkout, discovery is incomplete. Existing device
@@ -63,8 +69,8 @@ is one such case; no arbitrary device directories are searched.
 For an unrelated old clone or deliberate maintenance:
 
 ```bash
-bin/run_cli ./bin/device-state migrate-slack --from /absolute/old/checkout
-bin/run_cli ./bin/device-state archive-legacy
+./bin/device-state migrate-slack --from /absolute/old/checkout
+./bin/device-state archive-legacy
 ```
 
 The first command reuses existing Slack consent and keeps verified original files
@@ -100,8 +106,8 @@ can create another archive for the remaining items.
 Directories/files holding Slack state and archives are owner-only. Slack retains
 its existing JSON token format; this location change does not introduce a new
 credential backend. Private command argument files used by direct clients belong
-in the device directory. Assistant calls pass a JSON payload through `run_cli`
-instead of creating argument files.
+in the device directory. Registered task calls use typed arguments instead of model-created argument
+files.
 Build outputs and dependencies remain
 rebuildable checkout-local files.
 

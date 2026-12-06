@@ -1,9 +1,9 @@
 # Ground travel planning
 
-Audience: assistants and developers using the route utility. Assistant operations
-submit these command inputs through [`run_cli`](../packages/run_cli/README.md#assistant-use)
-and read the utility result in `output`. The hidden key-enrollment prompt remains
-a step the user performs in their own terminal.
+Audience: operators and developers maintaining the route utility and its API
+configuration. Personal assistants use the registered map task tool; these
+commands describe the underlying operator interface. Key enrollment remains an
+operator setup step, with secrets entered only in its hidden prompt.
 
 `bin/route-plan` uses Google APIs to compare driving and transit, estimate arrival
 from a departure, or recommend a checked driving departure for an arrival deadline.
@@ -33,7 +33,7 @@ Enroll the key locally on macOS:
 
 ```bash
 bin/route-plan auth enroll
-bin/run_cli bin/route-plan auth status
+bin/route-plan auth status
 ```
 
 The first command requires an interactive terminal and a hidden prompt. Never put
@@ -49,13 +49,13 @@ access. On other operating systems, credential setup is currently unsupported.
 
 ```bash
 # Leave now, driving (the defaults).
-bin/run_cli bin/route-plan plan --origin '400 Broad St, Seattle, WA 98109' --destination '17801 International Blvd, SeaTac, WA 98158'
+bin/route-plan plan --origin '400 Broad St, Seattle, WA 98109' --destination '17801 International Blvd, SeaTac, WA 98158'
 
 # Compare a chosen departure. Use a future date appropriate to the actual trip.
-bin/run_cli bin/route-plan plan --origin-query 'Space Needle, Seattle, WA' --destination-query 'Seattle-Tacoma International Airport, SeaTac, WA' --mode drive --mode transit --depart-at '2026-10-05T08:00:00-07:00' --arrival-deadline '2026-10-05T09:15:00-07:00' --buffer-minutes 10 --time-zone America/Los_Angeles
+bin/route-plan plan --origin-query 'Space Needle, Seattle, WA' --destination-query 'Seattle-Tacoma International Airport, SeaTac, WA' --mode drive --mode transit --depart-at '2026-10-05T08:00:00-07:00' --arrival-deadline '2026-10-05T09:15:00-07:00' --buffer-minutes 10 --time-zone America/Los_Angeles
 
 # Recommend a checked driving departure, targeting arrival 15 minutes early.
-bin/run_cli bin/route-plan plan --origin '400 Broad St, Seattle, WA 98109' --destination '17801 International Blvd, SeaTac, WA 98158' --arrive-by '2026-10-05T09:00:00-07:00' --buffer-minutes 15 --time-zone America/Los_Angeles
+bin/route-plan plan --origin '400 Broad St, Seattle, WA 98109' --destination '17801 International Blvd, SeaTac, WA 98158' --arrive-by '2026-10-05T09:00:00-07:00' --buffer-minutes 15 --time-zone America/Los_Angeles
 ```
 
 Replace dates before running. An offset-free timestamp requires `--time-zone`.
@@ -78,7 +78,7 @@ For assistant calls, use this command and supply the following object as its
 structured request with trip flags. `--json` works with either input style.
 
 ```text
-bin/run_cli bin/route-plan plan --request-file - --json
+bin/route-plan plan --request-file - --json
 ```
 
 ```json
@@ -173,7 +173,7 @@ not encode the requested planning date or time.
 
 ```bash
 uv run python -m unittest discover -s packages/route_planning/tests -v
-bin/run_cli bin/route-plan --help
+bin/route-plan --help
 ```
 
 Automated provider fixtures test failure and timing semantics; they are not live
