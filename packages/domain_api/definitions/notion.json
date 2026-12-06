@@ -724,7 +724,7 @@
       "max_invocation_seconds": 1300
     },
     "get_comments": {
-      "description": "Read a page's discussions and comments. A successful result with no discussion entries means the page has no comments (open ones, or resolved ones too with include_resolved); suggested_edits_status only says whether suggested-edit discovery is available on the plan.",
+      "description": "Read a page's discussions and comments. A successful, complete page-wide read (no discussion_id or cursor) with no discussion entries means there are no comments in the requested scope: open ones, or resolved ones too with include_resolved. suggested_edits_status concerns suggested-edit discovery only.",
       "effect": "read",
       "fields": [
         "profile",
