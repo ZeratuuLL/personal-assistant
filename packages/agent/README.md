@@ -200,6 +200,8 @@ server to close. Results received within that wait are delivered before the
 turn's final event. If the tool server has not closed, calls
 still missing a result end on the stream as `lost` before the final event; later
 events from those calls are dropped.
+The drain covers connections queued before its acceptance marker; a tool server
+making its first connection after that marker is outside this guarantee.
 
 A cancellation accepted before the outcome is decided, including during that
 wait, ends the turn as `turn_cancelled`, never completed. Its open calls end as
