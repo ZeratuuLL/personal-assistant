@@ -119,6 +119,14 @@ is returned marked uncertain, with the fixed note not to repeat it blindly; for 
 read-classed call the mark changes nothing. ``Definition.errors`` gives the line in
 either form and ``Definition.uncertain_errors`` the marked codes. ``readiness`` lists the output lines that mean a person must act now; the executor
 pushes ``message`` to the host when ``marker`` appears on one of ``streams``.
+
+``failure_paths`` is optional: ``["sections.failure.code"]``. It names where the tool's own
+JSON result reports a failure code below its top level, for a tool that answers in parts
+(the hotel result has one section per account, each with its own ``failure``). A path is
+dotted names from the top of the result; a list on the way stands for each of its
+elements. When a call fails as a whole, the dispatcher reads the codes found there and
+looks them up in ``errors`` like any other code. Without this key only the top-level
+``error``, ``code`` and ``status`` fields of a result are read.
 """
 import copy
 import datetime
@@ -167,6 +175,8 @@ SCHEMA = {
                            "streams": {"type": "array", "minItems": 1, "uniqueItems": True,
                                        "items": {"enum": ["stdout", "stderr"]}},
                            "message": {"type": "string", "minLength": 1}}}},
+        "failure_paths": {"type": "array", "minItems": 1, "uniqueItems": True, "items": {
+            "type": "string", "pattern": r"^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)*$"}},
     },
     "$defs": {
         "field": {
@@ -306,6 +316,7 @@ class Definition:
     path: Path | None = None
     uncertain_errors: frozenset = frozenset()  # codes after which a write may already have happened
     error_details: dict = dataclasses.field(default_factory=dict)  # code -> {detail: line}
+    failure_paths: tuple[str, ...] = ()  # where a result reports failure codes below its top level
 
     def value_schema(self, name: str) -> dict:
         """The JSON Schema a value of field ``name`` must fit."""
@@ -350,6 +361,7 @@ def load(path, *, require_bound: bool = False) -> Definition:
         errors={code: entry if isinstance(entry, str) else entry["line"]
                 for code, entry in document["errors"].items()},
         readiness=tuple(document["readiness"]), path=path,
+        failure_paths=tuple(document.get("failure_paths", ())),
         error_details={code: dict(entry["details"]) for code, entry in document["errors"].items()
                        if isinstance(entry, dict) and entry.get("details")},
         uncertain_errors=frozenset(code for code, entry in document["errors"].items()

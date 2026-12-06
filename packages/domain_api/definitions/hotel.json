@@ -270,5 +270,6 @@
   "readiness": [
     {"marker": "the user needs to sign in in the Chrome tab this command opened", "streams": ["stderr"],
      "message": "Sign in to the hotel site in the Chrome tab that just opened. The request continues once you are signed in."}
-  ]
+  ],
+  "failure_paths": ["sections.failure.code"]
 }

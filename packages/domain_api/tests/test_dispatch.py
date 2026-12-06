@@ -24,7 +24,8 @@ READY_MESSAGE = "Sign in in the Chrome window that just opened."
 # The flight prompt as observed, with the profile alias replaced.
 FLIGHT_PROMPT = ("Complete login or verification for profile '<alias>' with delta in the browser page. "
                  "This request will resume automatically; close the tab to cancel.")
-FLIGHT_READY_MESSAGE = "Sign in to the airline in the browser page that just opened."
+ADMISSION_LINE = "The extension is connected but did not start this request in time."
+FLIGHT_READY_MESSAGE ="Sign in to the airline in the browser page that just opened."
 _counter = itertools.count()
 
 _EMIT_FIELDS = ["stdout_text", "stderr_text", "exit_code"]
@@ -72,7 +73,10 @@ PROBE = {
         "TOOL_CRASHED": "The tool encountered an unknown type of error.",
         "NOT_CONFIRMED": {"line": "Access could not be confirmed; a sign-out is not established.",
                           "details": {"SIGNED_OUT": "The account is signed out and needs sign-in."}},
+        "HOTEL_BROWSER_ADMISSION_TIMEOUT": ADMISSION_LINE,
+        "SIGNED_OUT": "The account was signed out during the request.",
     },
+    "failure_paths": ["sections.failure.code"],
     "readiness": [
         {"marker": "PA_READY sign in in the opened tab", "streams": ["stdout"], "message": READY_MESSAGE},
         {"marker": "Complete login or verification for profile", "streams": ["stdout"], "message": FLIGHT_READY_MESSAGE},
@@ -389,6 +393,75 @@ class ErrorSummaryTest(DispatchCase):
         self.assert_private(result)
         self.assertIn(log_line, trace.lookup("host-call-1")["trace"]["stderr"])  # the maintainer still has it
         self.assertEqual(len(self.launches()), 5)
+
+    @staticmethod
+    def section(source, code=None, parts=()):
+        """One hotel-style section, as the hotel result prints it; the profile alias is replaced."""
+        section = {"source": source, "profile": "<alias>", "parts": list(parts), "notRun": []}
+        if code:
+            section["failure"] = {"code": code, "message": f"{source} could not be read", "step": "admission"}
+        return section
+
+    def sections_result(self, *sections, code=1, call_id="host-call-1"):
+        document = {"command": "search", "sections": list(sections),
+                    "retry": ["npm run hotel -- search --source marriott"], "next": []}
+        return self.failed(json.dumps(document), code=code, call_id=call_id), document["sections"]
+
+    def test_a_listed_code_inside_a_failed_section_keeps_its_category(self):
+        # As observed in a hotel search where the only chain could not be admitted: the listed
+        # code sat in sections[].failure.code and the call was labelled unknown_error.
+        result, sections = self.sections_result(self.section("marriott", "HOTEL_BROWSER_ADMISSION_TIMEOUT"))
+        self.assertEqual(result, {"status": "error", "error": "HOTEL_BROWSER_ADMISSION_TIMEOUT", "message": ADMISSION_LINE,
+                                  "partial": {"command": "search", "sections": sections, "next": []}})
+        self.assertNotIn("npm run", results.dumps(result))  # the envelope's retry command line is still dropped
+        self.assertEqual(trace.lookup("host-call-1")["trace"]["code"], "HOTEL_BROWSER_ADMISSION_TIMEOUT")
+        self.assertEqual(len(self.launches()), 1)
+
+    def test_several_failed_sections(self):
+        # different listed codes: the first in the result's order names the call, all stay visible
+        result, sections = self.sections_result(self.section("ihg", "SIGNED_OUT"),
+                                                self.section("marriott", "HOTEL_BROWSER_ADMISSION_TIMEOUT"))
+        self.assertEqual((result["error"], result["message"]), ("SIGNED_OUT", "The account was signed out during the request."))
+        self.assertEqual([part["failure"]["code"] for part in result["partial"]["sections"]],
+                         ["SIGNED_OUT", "HOTEL_BROWSER_ADMISSION_TIMEOUT"])
+        # an unlisted or catch-all code does not hide a classified one in another section
+        result, _ = self.sections_result(self.section("ihg", "SOMETHING_NEW"), self.section("hilton", "TOOL_CRASHED"),
+                                         self.section("marriott", "HOTEL_BROWSER_ADMISSION_TIMEOUT"))
+        self.assertEqual(result["error"], "HOTEL_BROWSER_ADMISSION_TIMEOUT")
+        self.assertEqual(len(result["partial"]["sections"]), 3)
+
+    def test_sections_with_only_unlisted_codes_are_unknown_error(self):
+        result, sections = self.sections_result(self.section("ihg", "SOMETHING_NEW"), self.section("hilton", "TOOL_CRASHED"),
+                                                call_id="unlisted-sections")
+        self.assertEqual(result, {**UNKNOWN, "partial": {"command": "search", "sections": sections, "next": []}})
+        self.assertEqual(trace.lookup("unlisted-sections")["trace"]["code"], "SOMETHING_NEW")
+        result, _ = self.sections_result(self.section("ihg"), call_id="no-code")  # nothing reported at all
+        self.assertEqual(result["error"], "unknown_error")
+
+    def test_a_result_where_some_sections_worked_is_data_with_its_failures(self):
+        worked = self.section("ihg", parts=[{"hotels": ["A", "B"]}])
+        failed = self.section("marriott", "HOTEL_BROWSER_ADMISSION_TIMEOUT")
+        result, sections = self.sections_result(worked, failed, code=0)
+        self.assertEqual(result, {"status": "ok", "data": {"command": "search", "sections": sections, "next": []}})
+        self.assertEqual(result["data"]["sections"][1]["failure"]["code"], "HOTEL_BROWSER_ADMISSION_TIMEOUT")
+        self.assertIsNone(trace.lookup("host-call-1"))
+
+    def test_failure_paths_are_read_only_where_a_definition_declares_them(self):
+        observed = {"command": "search", "sections": [self.section("marriott", "HOTEL_BROWSER_ADMISSION_TIMEOUT")]}
+        real = definition.load_all()
+        hotel = real["hotel"]
+        self.assertEqual(hotel.failure_paths, ("sections.failure.code",))
+        self.assertEqual(errors.detect_code(hotel, observed, ""), "HOTEL_BROWSER_ADMISSION_TIMEOUT")
+        summary = errors.error_summary("HOTEL_BROWSER_ADMISSION_TIMEOUT", hotel)
+        self.assertEqual((summary["error"], summary["message"]),
+                         ("HOTEL_BROWSER_ADMISSION_TIMEOUT", hotel.errors["HOTEL_BROWSER_ADMISSION_TIMEOUT"]))
+        for name, other in real.items():
+            if name != "hotel":
+                self.assertEqual(other.failure_paths, ())
+                self.assertIsNone(errors.detect_code(other, observed, ""), name)
+        # a top-level error still comes first, and a code elsewhere in the result is not read
+        self.assertEqual(errors.detect_code(hotel, {**observed, "error": {"code": "PROFILE_BUSY"}}, ""), "PROFILE_BUSY")
+        self.assertIsNone(errors.detect_code(hotel, {"sections": [{"parts": [{"failure": {"code": "SIGNED_OUT"}}]}]}, ""))
 
     def test_partial_results_are_kept(self):
         document = {"status": "no_route", "message": "nothing by transit", "routes": [{"mode": "drive", "minutes": 28}],

@@ -12,13 +12,29 @@ Audience: the dispatcher. This module reads what a command printed; it starts no
 **Finding the code.** A command failed when its exit status is not zero. Its code is
 looked for in the utility's own output, in this order:
 
-1. a JSON object on standard output, then one on standard error (the last one printed):
-   ``error.code``, a text ``error``, ``code``, or a ``status`` the tool's table lists;
+1. a JSON object on standard output: ``error.code``, a text ``error``, ``code``, or a
+   ``status`` the tool's table lists; then the codes at the definition's ``failure_paths``
+   in that object (see below); then the same top-level fields of the last JSON object on
+   standard error;
 2. a line ``Error code: CODE`` in standard error, then in standard output text (the last
    such line; this is how the flight utility names its code);
 3. a ``CODE:`` word in standard error, then in standard output text, that the tool's
    ``errors`` table lists, or that has the upper-case shape of a code (``PROFILE_BUSY``);
 4. a code from the table standing as a word of its own in standard error.
+
+**A result in parts.** Some tools answer in parts and report a failure inside each part
+(the hotel result has one section per account, with ``sections[].failure.code``). The
+definition's ``failure_paths`` says where. The rule for such a result:
+
+- The command's exit status still decides. When it is zero, at least one part returned
+  something: the call is ``ok`` and the whole result is ``data``, with each failed part's
+  own ``failure`` left in place beside the parts that worked. Nothing is promoted.
+- When it is not zero, the call failed as a whole and gets one error. The codes at the
+  declared paths are read in the result's own order. The error is the first of them that
+  the tool's table lists as a classified code, whichever part it came from; the parts and
+  all their failures are kept in ``partial``, so a different failure in another part stays
+  visible there. When none of the reported codes is classified (unlisted codes, or only
+  catch-alls), the call is ``unknown_error`` as for any other unclassified failure.
 
 **A classified detail.** A code keeps its name when the utility has established something
 more specific. The utility then adds a line ``Error detail: DETAIL`` to standard error. When
@@ -106,13 +122,38 @@ def message_for(code: str, definition: Definition) -> str:
     return definition.errors[code]
 
 
+def reported_codes(definition: Definition, output) -> list[str]:
+    """The failure codes a JSON result reports at the definition's ``failure_paths``, in order."""
+    found: list[str] = []
+
+    def walk(node, names: list[str]) -> None:
+        if isinstance(node, list):
+            for item in node:
+                walk(item, names)
+        elif not names:
+            if isinstance(node, str) and node:
+                found.append(node)
+        elif isinstance(node, dict) and names[0] in node:
+            walk(node[names[0]], names[1:])
+
+    if isinstance(output, dict):
+        for path in definition.failure_paths:
+            walk(output, path.split("."))
+    return found
+
+
 def detect_code(definition: Definition, output, stderr: str) -> str | None:
     """The error code a failed command reported, or ``None`` when it reported none."""
     known = set(definition.errors) | CATCH_ALL_CODES
-    for document in (output, last_json_object(stderr)):
-        code = _code_in(document, known)
-        if code:
-            return code
+    code = _code_in(output, known)
+    if code:
+        return code
+    reported = reported_codes(definition, output)
+    if reported:
+        return next((found for found in reported if not is_catch_all(found, definition)), reported[0])
+    code = _code_in(last_json_object(stderr), known)
+    if code:
+        return code
     texts = [stderr, output if isinstance(output, str) else ""]
     for text in texts:
         named = _ERROR_CODE_LINE.findall(text)
