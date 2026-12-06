@@ -87,9 +87,9 @@ class DefinitionTest(NotionCase):
         # A18: for a page with no discussions Notion returns only suggested_edits_status
         # (seen through both bin/notion and the dispatcher); the model must read that as no comments.
         description = self.definition.operations["get_comments"].description
-        self.assertIn("A successful, complete page-wide read (no discussion_id or cursor) with no discussion entries "
-                      "means there are no comments in the requested scope", description)
-        self.assertIn("suggested_edits_status concerns suggested-edit discovery only.", description)
+        self.assertIn("A successful page-wide read (no discussion_id or cursor) with no discussion entries "
+                      "means no comments in that scope (include_resolved adds resolved ones).", description)
+        self.assertIn("suggested_edits_status is about suggested edits only.", description)
 
     def test_only_write_outcome_unknown_is_uncertain(self):
         # The utility turns every failure after a write was sent into WRITE_OUTCOME_UNKNOWN

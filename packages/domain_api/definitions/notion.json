@@ -724,7 +724,7 @@
       "max_invocation_seconds": 1300
     },
     "get_comments": {
-      "description": "Read a page's discussions and comments. A successful, complete page-wide read (no discussion_id or cursor) with no discussion entries means there are no comments in the requested scope: open ones, or resolved ones too with include_resolved. suggested_edits_status concerns suggested-edit discovery only.",
+      "description": "Read a page's discussions and comments. A successful page-wide read (no discussion_id or cursor) with no discussion entries means no comments in that scope (include_resolved adds resolved ones). suggested_edits_status is about suggested edits only.",
       "effect": "read",
       "fields": [
         "profile",
