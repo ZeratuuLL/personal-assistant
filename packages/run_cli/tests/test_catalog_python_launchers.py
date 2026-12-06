@@ -202,6 +202,25 @@ class PythonLauncherCatalogTest(unittest.TestCase):
         self.assertEqual(classify_text("bin/route-plan plan --request-file /etc/hosts --json", None, self.catalog),
                          results.invalid_parameter("--request-file"))
 
+    def test_slack_recover_and_no_login_flags(self):
+        payload = {"query": "meeting"}
+        call = "./bin/slack call slack_search_public_and_private --arguments-file -"
+        invocation = self.assertValid(f"{call} --recover", payload, "S-7")
+        self.assertEqual(invocation.words[-1], "--recover")
+        self.assertEqual(invocation.payload, payload)
+        self.assertValid(call, payload, "S-7")
+        self.assertValid("./bin/slack tools --no-login", None, "S-6")
+        self.assertValid("./bin/slack tools", None, "S-6")
+        # each flag belongs to its own command only, and takes no value
+        self.assertEqual(classify_text("./bin/slack tools --recover", None, self.catalog),
+                         results.invalid_parameter("--recover"))
+        self.assertEqual(classify_text(f"{call} --no-login", payload, self.catalog),
+                         results.invalid_parameter("--no-login"))
+        self.assertEqual(classify_text("./bin/slack status --no-login", None, self.catalog),
+                         results.invalid_parameter("--no-login"))
+        self.assertEqual(classify_text("./bin/slack tools --no-login extra", None, self.catalog),
+                         results.invalid_parameter(None))
+
     def test_exclusions_and_retired_launchers_are_unsupported(self):
         rows = baseline_rows("U")
         for row_id in ("U18", "U21", "U22", "U23"):
