@@ -20,13 +20,13 @@ looked for in the utility's own output, in this order:
    ``errors`` table lists, or that has the upper-case shape of a code (``PROFILE_BUSY``);
 4. a code from the table standing as a word of its own in standard error.
 
-**The rule.** A code found this way keeps its name and meaning. Its message is the short
-line the tool's ``errors`` table gives it (a code the table does not list gets
-``UNLISTED_MESSAGE``); the utility's own wording is not passed on. ``LOGIN_TIMEOUT``
-always carries the one shared sentence. Only a generic catch-all becomes
-``unknown_error`` with ``UNKNOWN_MESSAGE``: no code at all, one of ``CATCH_ALL_CODES``, or
-a code whose line in the tool's table is ``UNKNOWN_MESSAGE`` itself (that is how a
-definition lists a catch-all of its own).
+**The rule.** A code the tool's ``errors`` table lists keeps its name and meaning. Its
+message is the short line the table gives it; the utility's own wording is not passed on.
+A listed ``LOGIN_TIMEOUT`` always carries the one shared sentence. Everything else is
+unclassified and becomes ``unknown_error`` with ``UNKNOWN_MESSAGE``: no code at all, a
+code the table does not list, one of the utilities' own catch-alls (``CATCH_ALL_CODES``),
+or a code whose line in the table is ``UNKNOWN_MESSAGE`` itself (that is how a definition
+lists a catch-all of its own). The code that was found is kept for the private trace only.
 
 **What never passes.** ``clean`` removes from data and partial results anything that is
 for a maintainer or names a command line: hint keys such as ``nextStep``, text that names
@@ -41,7 +41,6 @@ from .definition import Definition
 
 UNKNOWN_CODE = "unknown_error"
 UNKNOWN_MESSAGE = "The tool encountered an unknown type of error."
-UNLISTED_MESSAGE = "The tool reported this error."
 STOPPED_CODE = "cancelled"
 STOPPED_MESSAGE = "The request was stopped before it finished."
 UNCERTAIN_NOTE = "A change may already have been made. Check before trying again; nothing was retried."
@@ -67,13 +66,16 @@ _MAINTAINER_LINE = re.compile(
 
 
 def is_catch_all(code: str | None, definition: Definition) -> bool:
-    return code is None or code in CATCH_ALL_CODES or definition.errors.get(code) == UNKNOWN_MESSAGE
+    """Whether a failure is unclassified: no code, an unlisted code, or a generic catch-all."""
+    return (code is None or code in CATCH_ALL_CODES or code not in definition.errors
+            or definition.errors[code] == UNKNOWN_MESSAGE)
 
 
 def message_for(code: str, definition: Definition) -> str:
+    """The short line of a listed code."""
     if code == LOGIN_TIMEOUT_CODE:
         return LOGIN_TIMEOUT_MESSAGE
-    return definition.errors.get(code, UNLISTED_MESSAGE)
+    return definition.errors[code]
 
 
 def detect_code(definition: Definition, output, stderr: str) -> str | None:

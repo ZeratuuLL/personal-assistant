@@ -239,9 +239,31 @@ class ErrorSummaryTest(DispatchCase):
             with self.subTest(line=line):
                 self.assertEqual(self.failed(stderr=line + "\n"), UNKNOWN)
 
-    def test_a_code_the_table_does_not_list_is_kept(self):
-        result = self.failed(stderr="Probe RATE_LIMITED: slow down, see /Users/someone/x\n")
-        self.assertEqual(result, {"status": "error", "error": "RATE_LIMITED", "message": "The tool reported this error."})
+    def test_a_code_the_table_does_not_list_is_unknown_error_and_kept_in_the_trace(self):
+        outputs = {
+            "text": dict(stderr="Probe RATE_LIMITED: slow down, see /Users/someone/x\n"),
+            "flight": dict(stderr="Delta is unavailable.\nError code: RATE_LIMITED\nDiagnostic log could not be saved.\n"),
+            "json": dict(stderr=json.dumps({"error": {"code": "RATE_LIMITED", "message": "slow down"}}, indent=2) + "\n"),
+            "stdout": dict(stdout='{"status":"error","code":"RATE_LIMITED","message":"slow down"}'),
+        }
+        for label, output in outputs.items():
+            with self.subTest(label):
+                result = self.failed(call_id=f"unlisted-{label}", **output)
+                self.assertEqual(result, UNKNOWN)
+                self.assertNotIn("RATE_LIMITED", results.dumps(result))
+                self.assert_private(result, call_id=f"unlisted-{label}")
+                record = trace.lookup(f"unlisted-{label}")
+                self.assertEqual(record["trace"]["code"], "RATE_LIMITED")  # the original stays with the maintainer
+                self.assertEqual(record["trace"]["returned"], {"error": "unknown_error"})
+        self.assertIn("RATE_LIMITED: slow down", trace.lookup("unlisted-text")["error"]["message"])
+        written = self.failed(stderr="RATE_LIMITED: slow down\n", operation="write")
+        self.assertEqual((written["error"], written["uncertain"]), ("unknown_error", True))
+
+    def test_every_real_tool_that_can_wait_for_a_person_lists_login_timeout(self):
+        for name, real in definition.load_all().items():
+            if real.readiness:
+                with self.subTest(tool=name):
+                    self.assertEqual(real.errors.get("LOGIN_TIMEOUT"), SENTENCE)
 
     def test_busy_comes_back_at_once(self):
         result = self.failed(stderr="alaska PROFILE_BUSY: another search holds this profile\n", code=75)
@@ -270,7 +292,7 @@ class ErrorSummaryTest(DispatchCase):
 
         result = self.failed(stderr=flight("Delta is unavailable.", "SITE_CHANGED",
                                            last="Diagnostic log could not be saved."))
-        self.assertEqual(result, {"status": "error", "error": "SITE_CHANGED", "message": "The tool reported this error."})
+        self.assertEqual(result, UNKNOWN)  # the fixture table does not list it
 
         # results printed before the failure are kept; the three failure lines never are
         result = self.failed(stdout="Outbound options\n1. AS 301 $120\n" + flight("Return leg failed.", "INVALID_INPUT"),
