@@ -4,8 +4,9 @@ Audience: contributors designing skills and their supporting utilities.
 
 Development workflow belongs in [development practices](workflow.md).
 
-- **Use typed task tools.** Assistant operations use registered domain tools and
-  their declared parameters. Maintain schemas, validation, effects, private
+- **Use typed task tools.** Assistant operations use registered
+  [domain tools](../../packages/domain_api/README.md) and their declared
+  parameters. Maintain schemas, validation, effects, private
   adapter mappings and generated parameter references from one definition
   source. Each domain chooses its own fields; document required combinations and
   conflicts. Skills explain task decisions and result interpretation, with only
