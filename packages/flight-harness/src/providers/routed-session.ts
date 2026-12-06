@@ -6,7 +6,7 @@ import {createAccountHost} from '../../../credential-worker/src/extension-host.j
 import {validAccountCheck,type AccountSource as WireSource} from '../../../browser-extension/src/account-protocol.js';
 import {accountRouteFailure,classifyRouteError} from '../route-errors.js';
 import {routeFailure} from '../route-search.js';
-import {FlightError,IdentityRequiredError} from '../errors.js';
+import {FlightError,IdentityRequiredError,SignedOutError} from '../errors.js';
 import {diagnosticRouteAttempts,startDiagnosticLog,diagnosticStep} from '../diagnostics.js';
 import type {LoginOptions} from './airline-session.js';
 
@@ -39,6 +39,10 @@ export function routedSession(source:AccountSource,store:Pick<ProfileStore,'requ
   const controller=new AbortController(),cancel=()=>controller.abort();
   process.once('SIGINT',cancel);process.once('SIGTERM',cancel);
   const onReady=options.onVerificationReady??options.onManualLoginReady??(()=>console.log(`Complete login or verification for profile '${profile}' with ${source} in the browser page. This request will resume automatically; close the tab to cancel.`));
+  // Set when the extension's read found Alaska signed out, or showing its Sign in
+  // control: the Alaska check has always classified a visible Sign in control as
+  // signed out. No other status and no other source sets it.
+  let alaskaSignedOut=false;
   const operation=async(route:Route,signal:AbortSignal,manual:boolean,progress:{commandStarted:boolean;manualDispatched:boolean})=>{
    await store.withLock(source,profile,async()=>{
      if(signal.aborted)throw new FlightError('LOGIN_CANCELLED');
@@ -60,6 +64,7 @@ export function routedSession(source:AccountSource,store:Pick<ProfileStore,'requ
       };
       const initial=await check();
       if(initial.status!=='authenticated'){
+       if(source==='alaska'&&(initial.status==='signed-out'||initial.status==='login-required'))alaskaSignedOut=true;
        const failure=accountRouteFailure(initial,false,source);
        // A known signed-out/wrong account can enter deliberate manual login.
        // A trusted proof conflict or unknown page failure cannot authorize it.
@@ -106,6 +111,19 @@ export function routedSession(source:AccountSource,store:Pick<ProfileStore,'requ
     throw routeFailure(last?.failure.reason??'unknown-error');
    }
    const result=await coordinateRoutes(source,candidates,{signal:controller.signal});record(result.attempts);
+   // A read-only Alaska check that found the account signed out reports it as the
+   // Alaska check always has: a signed-out page, not a missing verification. It is
+   // decided here, after the coordinator, because the coordinator rebuilds the final
+   // error from the attempt's reason and would report every session-required alike.
+   // The recorded attempt, and what login, setup and search do with it, are unchanged.
+   // Only that exact outcome qualifies: the coordinator stopped because the one read
+   // needed a session nobody may restore here, its cleanup was confirmed, and nothing
+   // was cancelled. A cancellation, a failed cleanup or any other stop keeps its code.
+   const read=result.attempts.at(-1);
+   if(!recover&&alaskaSignedOut&&!result.ok&&!controller.signal.aborted&&result.reason==='no-eligible-credential-path'&&result.attempts.length===1&&
+    read?.operation==='session-search'&&read.reason==='session-required'&&read.eligibility==='credentials'&&read.cleanup==='confirmed'){
+    step('session-signed-out');throw new SignedOutError();
+   }
    if(!result.ok){const last=result.attempts.at(-1);throw routeFailure(result.reason==='no-eligible-credential-path'&&last&&last.reason!=='none'?last.reason:result.reason);}
    if(!result.attempts.some(a=>a.operation==='recovery'))step('saved-session-reused');
   }finally{process.off('SIGINT',cancel);process.off('SIGTERM',cancel);}
