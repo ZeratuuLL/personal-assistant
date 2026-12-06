@@ -44,7 +44,8 @@ async function settle(turns = 20) { for (let i = 0; i < turns; i++) await turn()
  * has the tab, `hold` stops it so that only the test moves it, to the second. */
 function simulatedClock(t: TestContext) {
     t.mock.timers.enable({apis: ['setTimeout', 'Date'], now: Date.now()});
-    const speed = 10;
+    // Four times real time: a 20 s page step still has 5 s of real time on a busy machine.
+    const speed = 4;
     let held = 0, stopped = false, last = performance.now(), owed = 0;
     const loop = () => {
         if (stopped) return;
