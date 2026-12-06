@@ -22,9 +22,11 @@ against the full definition, and a binding only ever forwards its own operations
 **Host schemas.** A binding's ``input_schema`` is one flat object: the selector, as an
 enumeration of the binding's operations, plus every field those operations accept, with its
 type, constraints, pattern, format, default and description; unknown properties are refused.
-Host tool schemas accept no ``oneOf``/``anyOf``/``allOf`` at the top level, so which fields
-an operation accepts or needs, and every composition rule, are written as text in the tool
-and field descriptions. The validator stays the authority for every rule.
+Host tool schemas accept no ``oneOf``/``anyOf``/``allOf`` at the top level, so the rest is
+text. The tool description stays under ``DESCRIPTION_LIMIT`` characters: the tool, its access
+class, the fields (nearly) every operation needs, and one line per operation with the fields
+it needs. Each field's description says which operations use or require it and carries every
+composition rule about it. The validator stays the authority for every rule.
 
 **Reference.** The Markdown reference lists, per tool and operation, its binding, effect,
 parameters (type, required or optional, default, constraints) and rules in words, and the
@@ -42,6 +44,8 @@ GENERATED_DIR = PACKAGE_DIR / "generated"
 TOOLS_FILE = GENERATED_DIR / "tools.json"
 REFERENCE_FILE = GENERATED_DIR / "parameters.md"
 WRITE_SUFFIX = "_write"
+# Longest binding description allowed; hosts may cut tool descriptions near 2048 characters.
+DESCRIPTION_LIMIT = 1900
 _SCHEMA_KEYS = ("type", "enum", "minimum", "maximum", "minLength", "maxLength", "pattern", "format",
                 "minItems", "maxItems", "uniqueItems", "maxProperties")
 
@@ -154,36 +158,94 @@ def field_schema(field: dict) -> dict:
     return schema
 
 
-def _operation_summary(definition, operation) -> str:
-    parts = [f"- {operation.name}: {operation.description}"]
-    required = [name for name in operation.required]
-    optional = [name for name in operation.fields if name not in operation.required]
-    if required:
-        parts.append(f"Requires {_names(required)}.")
-    if optional:
-        parts.append(f"Optional {_names(optional)}.")
-    parts += [rule_text(rule) for rule in operation.rules]
-    return " ".join(parts)
+def _common_required(operations: list) -> dict[str, list[str]]:
+    """Fields needed by every operation of a binding, or by all but one of three or more,
+    stated once: ``{field: [operations that do not need it]}``."""
+    if len(operations) < 2:
+        return {}
+    common = {}
+    for operation in operations:
+        for name in operation.required:
+            if name in common:
+                continue
+            without = [op.name for op in operations if name not in op.required]
+            if not without or (len(without) == 1 and len(operations) >= 3):
+                common[name] = without
+    return common
+
+
+def _common_lines(common: dict) -> list[str]:
+    groups: dict[tuple, list[str]] = {}
+    for name, without in common.items():
+        groups.setdefault(tuple(without), []).append(name)
+    return [f"Every operation{' except ' + ', '.join(without) if without else ''} needs {_names(names)}."
+            for without, names in groups.items()]
+
+
+def _operation_summary(operation, common=()) -> str:
+    """One short line: the operation, what it does and which fields it needs beyond ``common``."""
+    required = [name for name in operation.required if name not in common]
+    needs = [_names(required)] if required else []
+    needs += [f"one of {_either(rule['fields'])}" for rule in operation.rules
+              if rule["kind"] in ("exactly_one_of", "at_least_one_of")]
+    line = f"- {operation.name}: {operation.description}"
+    return line + (f" Needs {'; '.join(needs)}." if needs else "")
+
+
+def rule_subjects(rule: dict) -> list[str]:
+    """The fields whose description carries the rule."""
+    if rule["kind"] in ("exactly_one_of", "at_least_one_of", "conflicts"):
+        return list(rule["fields"])
+    if rule["kind"] == "before":
+        return [rule["first"], rule["second"]]
+    return [rule["field"]]
+
+
+def _field_notes(field: str, operations: list) -> list[str]:
+    """Where a field is used and the rules about it, for its host description."""
+    users = [operation for operation in operations if field in operation.fields]
+    notes = []
+    if len(users) < len(operations):
+        notes.append(f"Used by: {', '.join(operation.name for operation in users)}.")
+    needed = [operation.name for operation in users if field in operation.required]
+    if needed and len(needed) < len(users):
+        notes.append(f"Required by: {', '.join(needed)}.")
+    texts: dict[str, list[str]] = {}
+    for operation in users:
+        for rule in operation.rules:
+            if field in rule_subjects(rule):
+                texts.setdefault(rule_text(rule), []).append(operation.name)
+    for text, owners in texts.items():
+        prefix = "" if len(owners) == len(users) else f"In {', '.join(owners)}: "
+        notes.append(prefix + text)
+    return notes
 
 
 def binding_entry(definition, name: str, effect: str, operations: list) -> dict:
-    """One host tool: name, description, input schema, and what the server needs to route it."""
+    """One host tool: name, description, input schema, and what the server needs to route it.
+
+    The description stays short: the tool, its access class, and one line per operation with
+    the fields it needs. Which operations use a field, and every composition rule, are written
+    in that field's own description; the reference has the full tables.
+    """
     fields = []
     for operation in operations:
         fields += [field for field in operation.fields if field not in fields]
     properties = {definition.selector: {
         "type": "string", "enum": [operation.name for operation in operations],
-        "description": "The operation to run; each accepts only the fields listed for it in the tool description."}}
+        "description": "The operation to run. Each field's description says which operations use it "
+                       "and any rule it must follow; other fields are rejected."}}
     for field in fields:
         schema = field_schema(definition.fields[field])
-        users = [operation.name for operation in operations if field in operation.fields]
-        if len(users) < len(operations):
-            schema["description"] = f"{schema['description']} (Used by: {', '.join(users)}.)"
+        notes = _field_notes(field, operations)
+        if notes:
+            schema["description"] = " ".join([schema["description"], *notes])
         properties[field] = schema
     access = "Reads only; it changes nothing." if effect == "read" else \
         "Makes changes; use only for a change the person authorized."
-    description = "\n".join([definition.description, access, "Operations:",
-                             *(_operation_summary(definition, op) for op in operations)])
+    common = _common_required(operations)
+    header = [definition.description, access, *_common_lines(common)]
+    description = "\n".join([*header, "Operations:", *(_operation_summary(op, common) for op in operations)])
     return {"name": name, "tool": definition.tool, "effect": effect,
             "operations": [operation.name for operation in operations],
             "description": description,

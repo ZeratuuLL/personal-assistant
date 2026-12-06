@@ -117,12 +117,40 @@ class SchemaTest(GenerateCase):
         weather = self.by_name["weather"]["input_schema"]["properties"]
         self.assertEqual("^[^-]", weather["query"]["pattern"])
 
-    def test_rules_are_described(self):
+    def test_rules_are_described_on_their_fields(self):
+        properties = self.by_name["map"]["input_schema"]["properties"]
+        one_of = "Give exactly one of `query` or `place_id`; if several are given, the rejection names one of them."
+        self.assertIn(one_of, properties["query"]["description"])
+        self.assertIn(one_of, properties["place_id"]["description"])
+        self.assertIn("`rail_only` is only allowed when `modes` includes \"transit\".",
+                      properties["rail_only"]["description"])
+        self.assertIn("Used by: route.", properties["modes"]["description"])
+
+    def test_descriptions_summarise_operations_and_needs(self):
         description = self.by_name["map"]["description"]
-        self.assertIn("Give exactly one of `query` or `place_id`; if several are given, the rejection names one of them.",
-                      description)
-        self.assertIn("`rail_only` is only allowed when `modes` includes \"transit\".", description)
-        self.assertIn("(Used by: route.)", self.by_name["map"]["input_schema"]["properties"]["modes"]["description"])
+        self.assertIn("- place: ", description)
+        self.assertIn("Needs `include`; one of `query` or `place_id`.", description)
+        self.assertNotIn("Give exactly one of", description)
+        self.assertIn("Every operation except list_profiles needs `profile`.", self.by_name["notion"]["description"])
+
+    def test_every_rule_is_in_a_field_description(self):
+        # Nothing is lost by the short description: each rule of a binding's operations is
+        # written on at least one of its fields.
+        for entry in self.document["tools"]:
+            loaded = self.definitions[entry["tool"]]
+            properties = entry["input_schema"]["properties"]
+            for operation in entry["operations"]:
+                for rule in loaded.operations[operation].rules:
+                    with self.subTest(binding=entry["name"], rule=rule):
+                        text = generate.rule_text(rule)
+                        self.assertTrue(any(text in properties[field]["description"]
+                                            for field in generate.rule_subjects(rule)))
+
+    def test_descriptions_stay_under_the_limit(self):
+        for entry in self.document["tools"]:
+            with self.subTest(binding=entry["name"]):
+                self.assertLessEqual(len(entry["description"]), generate.DESCRIPTION_LIMIT)
+        self.assertLess(generate.DESCRIPTION_LIMIT, 2000)
 
     def test_schema_does_not_replace_the_validator(self):
         # Rules stay text in the host schema; the validator still rejects the combination.
