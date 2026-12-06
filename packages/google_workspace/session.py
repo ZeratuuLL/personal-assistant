@@ -9,7 +9,7 @@ from packages.device_state import files
 from .credentials import CredentialStore, reject_ambient
 from .errors import GoogleError
 from .oauth import AccessGrant, OAuthClient
-from .profiles import Binding, Candidate, CLIENT_FILE, MAX_CLIENT_BYTES, ProfileStore, normalize_account, validate_profile, validate_source
+from .profiles import Binding, Candidate, CLIENT_FILE, MAX_CLIENT_BYTES, PROFILE_RE, ProfileStore, normalize_account, validate_profile, validate_source
 from .transport import ApiClient, Deadline, _parse_json, validate_grants
 
 T = TypeVar("T")
@@ -157,18 +157,66 @@ def _verify(components: SessionDependencies, binding: Binding) -> Session:
         raise
 
 
-def with_session(source: str, profile: str, callback: Callable[[Session], T], *, root=None, legacy_root=None,
-                 store=None, credentials=None, oauth_factory=None, api_factory=None) -> T:
+#: Saved-login conditions that the profile's own identity-bound login can repair.
+RECOVERABLE = frozenset({"LOGIN_REQUIRED", "REAUTHORIZATION_REQUIRED", "SCOPE_REQUIRED"})
+
+
+def is_account_selector(value) -> bool:
+    """An email address given in place of a profile alias."""
+    return isinstance(value, str) and "@" in value and not PROFILE_RE.fullmatch(value)
+
+
+def _select(store: ProfileStore, selector: str) -> Binding:
+    """The saved binding a profile alias or account address names, established or not.
+
+    An address is matched against each saved binding's salted account digest. One that
+    matches no saved profile is the ordinary missing-profile error: nothing is enrolled,
+    and no other profile is used in its place.
+    """
+    if not is_account_selector(selector):
+        return store.require(validate_profile(selector), established=False)
+    try:
+        account = normalize_account(selector)
+    except GoogleError:
+        raise GoogleError("PROFILE_NOT_FOUND", "The selected Google profile is not set up.") from None
+    matches = [binding for binding in store.list_bindings() if binding.matches(account)]
+    if not matches:
+        raise GoogleError("PROFILE_NOT_FOUND", "The selected Google profile is not set up.")
+    if len(matches) > 1:
+        raise GoogleError("PROFILE_REQUIRED", "More than one saved Google profile uses this account; select one by its profile name.")
+    return matches[0]
+
+
+def _validate_selector(selector) -> None:
+    if not is_account_selector(selector):
+        validate_profile(selector)
+
+
+def with_session(source: str, profile: str, callback: Callable[[Session], T], *, recover: bool = False, root=None,
+                 legacy_root=None, store=None, credentials=None, oauth_factory=None, api_factory=None) -> T:
+    """Run ``callback`` with a verified session for a saved profile (alias or account address).
+
+    With ``recover``, a saved login that needs renewal is renewed once, before the callback
+    runs, through the profile's identity-bound login and its consent window. Any other
+    failure, a login that does not complete (including ``LOGIN_TIMEOUT``) or a missing
+    profile ends the call without starting the task; the task never runs twice.
+    """
     validate_source(source)
-    validate_profile(profile)
+    _validate_selector(profile)
     if not callable(callback):
         raise GoogleError("INVALID_REQUEST", "A Google session callback is required.")
     reject_ambient()
     components = _dependencies(root=root, legacy_root=legacy_root, store=store, credentials=credentials,
                                oauth_factory=oauth_factory, api_factory=api_factory)
     with components.store.locked():
-        binding = components.store.require(profile)
-        session = _verify(components, binding)
+        binding = _select(components.store, profile)
+        try:
+            session = _verify(components, components.store.require(binding.profile))
+        except GoogleError as error:
+            if not recover or error.code not in RECOVERABLE:
+                raise
+            _login(components, components.store.require(binding.profile, established=False), None)
+            session = _verify(components, components.store.require(binding.profile))
         try:
             return callback(session)
         finally:
@@ -242,7 +290,10 @@ def profile_action(action: str, *, source: str, profile: str | None = None, acco
     else:
         if profile is None:
             raise GoogleError("PROFILE_REQUIRED", "This Google operation requires an explicit --profile.")
-        validate_profile(profile)
+        if action in {"status", "check"}:
+            _validate_selector(profile)  # read-only actions also accept the account address
+        else:
+            validate_profile(profile)
     if action == "setup" and account is None:
         raise GoogleError("ACCOUNT_REQUIRED", "New Google profile setup requires --account EMAIL.")
     if action != "setup" and account is not None:
@@ -258,8 +309,10 @@ def profile_action(action: str, *, source: str, profile: str | None = None, acco
             return {"source": source, "profile": None, "status": "complete",
                     "profiles": [_status(item) for item in components.store.list_bindings()]}
         if action == "status":
-            return _status(components.store.require(profile, established=False))
+            return _status(_select(components.store, profile))
         if action == "check":
+            # Connection check only: it never starts a login, whatever it finds.
+            profile = _select(components.store, profile).profile
             session = _verify(components, components.store.require(profile))
             try:
                 return {"source": source, "profile": profile, "status": "verified", "saved_reference": True,

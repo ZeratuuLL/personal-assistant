@@ -18,10 +18,10 @@ from packages.google_workspace import calendar_events as calendar
 from packages.google_workspace.cli import main, render
 from packages.google_workspace.credentials import CredentialStore
 from packages.google_workspace.errors import GoogleError
-from packages.google_workspace.oauth import ConsentListener, OAuthClient, TOKEN_URI
+from packages.google_workspace.oauth import AccessGrant, ConsentListener, OAuthClient, TOKEN_URI
 from packages.google_workspace.profiles import Binding, Candidate, _new_identity
 from packages.google_workspace.session import SessionDependencies
-from packages.google_workspace.test_infrastructure import FakeApi, FakeBackend
+from packages.google_workspace.test_infrastructure import ALL_SCOPES, FakeApi, FakeBackend, material
 from packages.google_workspace.transport import Deadline
 
 TIMEOUT_SENTENCE = ('Human login is still needed. This attempt timed out after 10 minutes. '
@@ -342,6 +342,185 @@ class GoogleLoginWindowTests(unittest.TestCase):
                     self.assertLess(result.clock() - result.prompts[0], WINDOW)
                     self.assertEqual(result.store.promoted, [])
                     self.assert_released(result)
+
+
+class SavedStore(FakeStore):
+    """One saved profile, ``sample``, bound to ACCOUNT; requirements mirror ProfileStore.require."""
+    def __init__(self, state='established', version=2):
+        super().__init__()
+        self.binding = Binding('google', 'sample', state, 'isolated', '1' * 32, _new_identity(ACCOUNT), version)
+
+    def read(self, profile):
+        return self.binding if profile == self.binding.profile else None
+
+    def require(self, profile, *, established=True):
+        binding = self.read(profile)
+        if binding is None:
+            raise GoogleError('PROFILE_NOT_FOUND', 'The selected Google profile is not set up.')
+        if established and binding.state != 'established':
+            raise GoogleError('LOGIN_REQUIRED', 'This Google profile has no verified saved login; run auth login for it.')
+        if established and binding.version == 1:
+            raise GoogleError('REAUTHORIZATION_REQUIRED', 'Retired credentials; run auth login.')
+        return binding
+
+    def list_bindings(self):
+        return [self.binding]
+
+    def selected_config(self, binding):
+        return Path('client_secret.json')
+
+    def promote(self, profile, candidate, account):
+        self.promoted.append(account)
+        self.binding = Binding('google', profile, 'established', 'isolated', candidate.identifier,
+                               self.binding.expected)
+        return self.binding
+
+
+class ScriptedOAuth:
+    """Saved-login refresh and identity-bound login, scripted per test."""
+    def __init__(self, log, refresh_errors, login_error):
+        self.log, self.refresh_errors, self.login_error = log, refresh_errors, login_error
+        self.deadline = Deadline()
+
+    def refresh(self, values):
+        self.log.append('refresh')
+        if self.refresh_errors:
+            raise self.refresh_errors.pop(0)
+        return AccessGrant('access-alpha', ALL_SCOPES, values)
+
+    def login(self, config):
+        self.log.append('login')
+        if self.login_error:
+            raise self.login_error
+        return AccessGrant('access-alpha', ALL_SCOPES, material('renewed'))
+
+    def close(self):
+        pass
+
+
+class GoogleTaskRecoveryTests(unittest.TestCase):
+    """Node 6d: a task renews a registered profile's saved login once, before it starts.
+
+    Through cli.main with the session's dependency seam: the real session, selection,
+    verification, login and promotion code runs; refresh, login, the Gmail identity read and
+    the task body are stand-ins that record what happened.
+    """
+    LABELS = ['gmail', 'labels', '--source', 'google', '--json']
+
+    def run_cli(self, argv, *, store=None, refresh_errors=(), login_error=None, account=ACCOUNT, task_error=None):
+        store = store or SavedStore()
+        backend, log, tasks = FakeBackend(), [], []
+        credentials = CredentialStore(backend=backend)
+        credentials.write('sample', store.binding.generation, material())
+
+        def execute(session, selected):
+            tasks.append((session.profile, session.account, selected['action']))
+            if task_error:
+                raise task_error
+            return {'operation': 'gmail.labels', 'labels': []}
+
+        scripted = list(refresh_errors)
+        components = SessionDependencies(
+            store=store, credentials=credentials,
+            oauth_factory=lambda budget: ScriptedOAuth(log, scripted, login_error),
+            api_factory=lambda token, budget: FakeApi(token, {'access-alpha': account}))
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with patch('packages.google_workspace.session._dependencies', return_value=components), \
+                patch('packages.google_workspace.session.files',
+                      SimpleNamespace(read_private=lambda *a, **k: CLIENT, StateError=files.StateError)), \
+                patch('packages.google_workspace.cli._execute', execute), \
+                redirect_stdout(stdout), redirect_stderr(stderr):
+            code = main(argv)
+        return SimpleNamespace(code=code, stdout=stdout.getvalue(), stderr=stderr.getvalue(), log=log,
+                               tasks=tasks, store=store, writes=backend.writes)
+
+    def expired(self, code='LOGIN_REQUIRED'):
+        return [GoogleError(code, 'The saved Google login expired; run auth login for this profile.')]
+
+    def test_expired_saved_login_is_renewed_once_then_the_task_runs_once(self):
+        for code in ('LOGIN_REQUIRED', 'SCOPE_REQUIRED'):
+            with self.subTest(code=code):
+                result = self.run_cli([*self.LABELS, '--profile', 'sample'], refresh_errors=self.expired(code))
+                self.assertEqual(result.code, 0, result.stderr)
+                self.assertEqual(result.log, ['refresh', 'login', 'refresh'])
+                self.assertEqual(result.tasks, [('sample', ACCOUNT, 'labels')])
+                self.assertEqual(result.store.promoted, [ACCOUNT])
+                self.assertFalse(result.store.lock_held)
+
+    def test_pending_and_retired_profiles_are_renewed_through_the_same_login(self):
+        for store in (SavedStore(state='pending'), SavedStore(version=1)):
+            with self.subTest(state=store.binding.state, version=store.binding.version):
+                result = self.run_cli([*self.LABELS, '--profile', 'sample'], store=store)
+                self.assertEqual(result.code, 0, result.stderr)
+                self.assertEqual(result.log, ['login', 'refresh'])
+                self.assertEqual(len(result.tasks), 1)
+
+    def test_login_timeout_or_failure_ends_the_task_without_retry(self):
+        for error in (GoogleError('LOGIN_TIMEOUT', TIMEOUT_SENTENCE), GoogleError('LOGIN_DENIED', 'Declined.'),
+                      GoogleError('LOGIN_CANCELLED', 'Cancelled.')):
+            with self.subTest(code=error.code):
+                result = self.run_cli([*self.LABELS, '--profile', 'sample'], refresh_errors=self.expired(),
+                                      login_error=error)
+                self.assertEqual(result.code, 1)
+                self.assertEqual(json.loads(result.stderr)['error']['code'], error.code)
+                self.assertEqual(result.log, ['refresh', 'login'])
+                self.assertEqual(result.tasks, [])
+                self.assertEqual(result.store.promoted, [])
+
+    def test_renewed_login_for_another_account_is_refused_and_nothing_runs(self):
+        result = self.run_cli([*self.LABELS, '--profile', 'sample'], refresh_errors=self.expired(),
+                              account='other@example.com')
+        self.assertEqual(result.code, 1)
+        self.assertEqual(json.loads(result.stderr)['error']['code'], 'ACCOUNT_MISMATCH')
+        self.assertEqual(result.tasks, [])
+        self.assertEqual(result.store.promoted, [])
+
+    def test_other_failures_and_task_failures_never_start_login(self):
+        network = self.run_cli([*self.LABELS, '--profile', 'sample'],
+                               refresh_errors=[GoogleError('NETWORK_ERROR', 'Offline.')])
+        self.assertEqual(json.loads(network.stderr)['error']['code'], 'NETWORK_ERROR')
+        self.assertEqual((network.log, network.tasks), (['refresh'], []))
+        # A failure after the task started is reported, never followed by login or a replay.
+        dispatched = self.run_cli([*self.LABELS, '--profile', 'sample'],
+                                  task_error=GoogleError('LOGIN_REQUIRED', 'Expired during the task.'))
+        self.assertEqual(json.loads(dispatched.stderr)['error']['code'], 'LOGIN_REQUIRED')
+        self.assertEqual(dispatched.log, ['refresh'])
+        self.assertEqual(len(dispatched.tasks), 1)
+
+    def test_connection_check_never_starts_login(self):
+        result = self.run_cli(['auth', 'check', '--source', 'google', '--profile', 'sample', '--json'],
+                              refresh_errors=self.expired())
+        self.assertEqual(result.code, 1)
+        self.assertEqual(json.loads(result.stderr)['error']['code'], 'LOGIN_REQUIRED')
+        self.assertEqual(result.log, ['refresh'])
+        pending = self.run_cli(['auth', 'check', '--source', 'google', '--profile', 'sample', '--json'],
+                               store=SavedStore(state='pending'))
+        self.assertEqual(json.loads(pending.stderr)['error']['code'], 'LOGIN_REQUIRED')
+        self.assertEqual(pending.log, [])
+
+    def test_unregistered_account_or_alias_is_the_missing_profile_error_without_login(self):
+        for selector in ('unregistered.person@example.org', 'other_alias'):
+            with self.subTest(selector='address' if '@' in selector else 'alias'):
+                result = self.run_cli([*self.LABELS, '--profile', selector])
+                self.assertEqual(result.code, 1)
+                payload = json.loads(result.stderr)
+                self.assertEqual(payload['error']['code'], 'PROFILE_NOT_FOUND')
+                self.assertNotIn(selector if '@' in selector else 'unregistered', result.stderr)
+                self.assertEqual((result.log, result.tasks, result.writes[1:]), ([], [], []))
+                self.assertEqual(result.store.promoted, [])
+
+    def test_registered_account_address_selects_its_own_profile(self):
+        result = self.run_cli([*self.LABELS, '--profile', ACCOUNT.upper()])
+        self.assertEqual(result.code, 0, result.stderr)
+        self.assertEqual(result.tasks, [('sample', ACCOUNT, 'labels')])
+        status = self.run_cli(['auth', 'status', '--source', 'google', '--profile', ACCOUNT, '--json'])
+        self.assertEqual(json.loads(status.stdout)['profile'], 'sample')
+
+    def test_setup_and_login_still_require_a_profile_alias(self):
+        result = self.run_cli(['auth', 'login', '--source', 'google', '--profile', ACCOUNT, '--json'])
+        self.assertEqual(result.code, 2)
+        self.assertEqual(json.loads(result.stderr)['error']['code'], 'INVALID_PROFILE')
+        self.assertEqual(result.log, [])
 
 
 if __name__ == '__main__':
