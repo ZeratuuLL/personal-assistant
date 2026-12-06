@@ -53,8 +53,9 @@ A title alone creates an empty page; omit content when none was requested.
 Use the separate subpage/database-page operations only when that placement was
 requested. Do not choose an arbitrary parent or share the page as a side effect.
 
-`get_comments` reads the selected page/discussion. A successful response with no
-discussion entries means no comments in the requested scope. Use
+`get_comments` reads the selected page/discussion. A successful, complete page-wide
+read (no `discussion_id` or `cursor`) with no discussion entries means no comments
+in that scope. Use
 `include_resolved` when resolved discussions are required. `suggested_edits_status`
 concerns suggested edits only; it does not make a successful comments read
 unavailable. Keep page-level comments,
