@@ -4,6 +4,7 @@ hotel rows need validate, and an invalid stay is rejected before anything is bui
 Nothing here starts the hotel utility, a browser or a provider request.
 """
 import datetime
+import json
 import re
 import unittest
 from pathlib import Path
@@ -23,7 +24,7 @@ THREE = [{"source": "ihg", "profile": "personal"}, {"source": "hilton", "profile
          {"source": "marriott", "profile": "personal"}]
 TODAY = datetime.date(2027, 3, 1)
 # The hotel commands each view may map to, by catalog entry.
-ENTRIES = {"hotels": ("H-8", "search"), "points": ("H-11", "points")}
+ENTRIES = {"hotels": ("H-8", "search"), "details": ("H-9", "open"), "rates": ("H-10", "rooms"), "points": ("H-11", "points")}
 
 
 def day(offset):
@@ -34,6 +35,27 @@ def hotels(**changes):
     """A8: the three chains, downtown Miami, two adults, check-in in 15 days and out in 18, fresh."""
     request = {"view": "hotels", "accounts": THREE, "destination": "Downtown Miami, FL, USA",
                "check_in": day(15), "check_out": day(18), "adults": 2, "fresh": True}
+    request.update(changes)
+    return {key: value for key, value in request.items() if value is not None}
+
+
+QUERY = {"destination": "Downtown Miami, FL, USA", "checkIn": day(15), "checkOut": day(18), "adults": 2,
+         "currency": "USD", "payments": ["cash", "points"]}
+CHOSEN = [{"source": "ihg", "hotel": "Synthetic IHG Hotel"}, {"source": "hilton", "hotel": "Synthetic Hilton Hotel"},
+          {"source": "marriott", "hotel": "Synthetic Marriott Hotel"}]
+ROOMS = [{**entry, "room": "1 King Bed"} for entry in CHOSEN]
+
+
+def details(**changes):
+    """A9, first half: the closest hotel of each chain, with the query the hotels view returned."""
+    request = {"view": "details", "accounts": THREE, "query": QUERY, "hotels": CHOSEN}
+    request.update(changes)
+    return {key: value for key, value in request.items() if value is not None}
+
+
+def rates(**changes):
+    """A9, second half: one room of each of those hotels; the query asks for cash and points."""
+    request = {"view": "rates", "accounts": THREE, "query": QUERY, "rooms": ROOMS}
     request.update(changes)
     return {key: value for key, value in request.items() if value is not None}
 
@@ -86,7 +108,7 @@ class HotelDefinition(unittest.TestCase):
         self.assertEqual(sorted(definition.load_all()["hotel"].operations), sorted(ENTRIES))
 
     def test_every_view_builds_a_command_the_existing_classifier_approves(self):
-        requests = {"hotels": hotels(), "points": points()}
+        requests = {"hotels": hotels(), "details": details(), "rates": rates(), "points": points()}
         for view, (entry, word) in ENTRIES.items():
             with self.subTest(view=view):
                 words, invocation = self.classified(requests[view])
@@ -110,6 +132,11 @@ class HotelDefinition(unittest.TestCase):
                          ["--arrival-from", day(15), "--arrival-through", day(17), "--nights", "3"])
         self.assertNotIn("--check-in", flexible)
         self.assertEqual(self.classified(points(page_timeout_seconds=60))[0][-3:], ["--page-timeout", "60", "--json"])
+        for arguments in (details(fresh=True, page_timeout_seconds=60), rates(fresh=True, page_timeout_seconds=60)):
+            self.assertEqual(self.classified(arguments)[0][-4:], ["--refresh", "--page-timeout", "60", "--json"])
+        filtered = {**QUERY, "payments": ["cash", "points", "cash_points"], "maxDistance": 2.5, "distanceUnit": "mi", "name": "Inn", "brand": "Hampton"}
+        words, _ = self.classified(details(query=filtered))
+        self.assertEqual(json.loads(words[words.index("--query") + 1]), filtered)
 
     # -- the rows
 
@@ -122,6 +149,47 @@ class HotelDefinition(unittest.TestCase):
                                  "--adults", "2", "--refresh", "--json"])
         self.assertNotIn("--refresh", self.words(hotels(fresh=None)))
         self.assertEqual(self.accepted(hotels(fresh=None)).arguments["fresh"], False)
+
+    def test_a9_details_and_rates_carry_the_returned_query_and_the_chosen_names_as_single_words(self):
+        accounts = ["--source", "ihg", "--profile", "personal", "--source", "hilton", "--profile", "personal",
+                    "--source", "marriott", "--profile", "personal"]
+        opened, invocation = self.classified(details())
+        self.assertEqual(invocation.entry_id, "H-9")
+        self.assertEqual(opened[:17], ["npm", "run", "hotel", "--", "open", *accounts])
+        self.assertEqual(opened[17::2], ["--query", "--hotels", "--json"])
+        self.assertEqual(json.loads(opened[18]), QUERY)
+        self.assertEqual(json.loads(opened[20]), CHOSEN)
+        read, invocation = self.classified(rates())
+        self.assertEqual(invocation.entry_id, "H-10")
+        self.assertEqual(read[:17], ["npm", "run", "hotel", "--", "rooms", *accounts])
+        self.assertEqual(read[17::2], ["--query", "--rooms", "--json"])
+        self.assertEqual(json.loads(read[18]), QUERY)
+        self.assertEqual(json.loads(read[20]), ROOMS)
+        # The utility takes the query back in its own spelling and key order, as one compact word.
+        self.assertEqual(read[18], json.dumps(QUERY, ensure_ascii=False, separators=(",", ":")))
+        self.assertEqual(self.accepted(details()).arguments["fresh"], False)
+        verify = [{"source": "ihg", "hotel": "Synthetic IHG Hotel", "room": "1 King Bed", "verify": ["Best Flexible"]}]
+        words, _ = self.classified(rates(accounts=THREE[:1], rooms=verify))
+        self.assertEqual(json.loads(words[words.index("--rooms") + 1]), verify)
+
+    def test_details_and_rates_reject_unknown_and_malformed_parts_by_name(self):
+        cases = [
+            (details(hotels=None), "hotels"), (details(query=None), "query"), (details(accounts=None), "accounts"),
+            (details(hotels=[]), "hotels"), (details(hotels=[{"source": "ihg"}]), "hotels.hotel"),
+            (details(hotels=[{"source": "hyatt", "hotel": "H"}]), "hotels.source"),
+            (details(hotels=[{"source": "ihg", "hotel": "H", "room": "R"}]), "hotels"),
+            (details(query="Miami"), "query"), (details(query={"destination": "Miami"}), "query.checkIn"),
+            (details(query={**QUERY, "checkIn": "soon"}), "query.checkIn"), (details(query={**QUERY, "adults": 4}), "query.adults"),
+            (details(query={**QUERY, "currency": "usd"}), "query.currency"), (details(query={**QUERY, "check_in": day(15)}), "query"),
+            (details(rooms=ROOMS), "rooms"), (details(destination="Miami"), "destination"), (details(check_in=day(15)), "check_in"),
+            (details(accounts=[THREE[0], {"source": "ihg", "profile": "work"}]), "accounts"),
+            (rates(rooms=None), "rooms"), (rates(rooms=[]), "rooms"), (rates(rooms=[{"source": "ihg", "hotel": "H"}]), "rooms.room"),
+            (rates(rooms=[{"source": "ihg", "hotel": "H", "room": "R", "verify": []}]), "rooms.verify"),
+            (rates(hotels=CHOSEN), "hotels"), (rates(payments=["cash"]), "payments"),
+        ]
+        for arguments, name in cases:
+            with self.subTest(view=arguments["view"], name=name):
+                self.assert_invalid(arguments, name)
 
     def test_a10_points_takes_only_the_accounts(self):
         self.assertEqual(self.words(points())[4:], ["points", "--source", "ihg", "--profile", "personal", "--source", "hilton",
@@ -171,6 +239,7 @@ class HotelDefinition(unittest.TestCase):
             (hotels(distance_unit="yd", max_distance=2), "distance_unit"),
             (hotels(page_timeout_seconds=121), "page_timeout_seconds"),
             (hotels(currency="EUR"), "currency"), (hotels(children=1), "children"), (hotels(profile="personal"), "profile"),
+            (hotels(query=QUERY), "query"), (hotels(hotels=CHOSEN), "hotels"),
         ]
         for arguments, name in cases:
             with self.subTest(name=name):
