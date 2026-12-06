@@ -157,22 +157,13 @@ def _verify(components: SessionDependencies, binding: Binding) -> Session:
         raise
 
 
-#: Saved-login conditions that the profile's own identity-bound login can repair.
-RECOVERABLE = frozenset({"LOGIN_REQUIRED", "REAUTHORIZATION_REQUIRED", "SCOPE_REQUIRED"})
-
-
 def is_account_selector(value) -> bool:
     """An email address given in place of a profile alias."""
     return isinstance(value, str) and "@" in value and not PROFILE_RE.fullmatch(value)
 
 
 def _select(store: ProfileStore, selector: str) -> Binding:
-    """The saved binding a profile alias or account address names, established or not.
-
-    An address is matched against each saved binding's salted account digest. One that
-    matches no saved profile is the ordinary missing-profile error: nothing is enrolled,
-    and no other profile is used in its place.
-    """
+    """The saved binding for an alias, or for an address matched by its salted account digest."""
     if not is_account_selector(selector):
         return store.require(validate_profile(selector), established=False)
     try:
@@ -187,22 +178,12 @@ def _select(store: ProfileStore, selector: str) -> Binding:
     return matches[0]
 
 
-def _validate_selector(selector) -> None:
-    if not is_account_selector(selector):
-        validate_profile(selector)
-
-
 def with_session(source: str, profile: str, callback: Callable[[Session], T], *, recover: bool = False, root=None,
                  legacy_root=None, store=None, credentials=None, oauth_factory=None, api_factory=None) -> T:
-    """Run ``callback`` with a verified session for a saved profile (alias or account address).
-
-    With ``recover``, a saved login that needs renewal is renewed once, before the callback
-    runs, through the profile's identity-bound login and its consent window. Any other
-    failure, a login that does not complete (including ``LOGIN_TIMEOUT``) or a missing
-    profile ends the call without starting the task; the task never runs twice.
-    """
+    """With ``recover``, renew a saved login once through the profile's own login before the task; never retry."""
     validate_source(source)
-    _validate_selector(profile)
+    if not is_account_selector(profile):
+        validate_profile(profile)
     if not callable(callback):
         raise GoogleError("INVALID_REQUEST", "A Google session callback is required.")
     reject_ambient()
@@ -213,7 +194,7 @@ def with_session(source: str, profile: str, callback: Callable[[Session], T], *,
         try:
             session = _verify(components, components.store.require(binding.profile))
         except GoogleError as error:
-            if not recover or error.code not in RECOVERABLE:
+            if not recover or error.code not in {"LOGIN_REQUIRED", "REAUTHORIZATION_REQUIRED", "SCOPE_REQUIRED"}:
                 raise
             _login(components, components.store.require(binding.profile, established=False), None)
             session = _verify(components, components.store.require(binding.profile))
@@ -290,10 +271,8 @@ def profile_action(action: str, *, source: str, profile: str | None = None, acco
     else:
         if profile is None:
             raise GoogleError("PROFILE_REQUIRED", "This Google operation requires an explicit --profile.")
-        if action in {"status", "check"}:
-            _validate_selector(profile)  # read-only actions also accept the account address
-        else:
-            validate_profile(profile)
+        if action not in {"status", "check"} or not is_account_selector(profile):
+            validate_profile(profile)  # read-only actions also accept the account address
     if action == "setup" and account is None:
         raise GoogleError("ACCOUNT_REQUIRED", "New Google profile setup requires --account EMAIL.")
     if action != "setup" and account is not None:
