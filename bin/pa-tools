@@ -1,0 +1,10 @@
+#!/bin/bash
+# The task tool server, for a host that speaks the tool protocol on standard input and output.
+set -euo pipefail
+repo_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+if ! command -v uv >/dev/null 2>&1; then
+  echo 'pa-tools needs uv. Install uv, then start this server again.' >&2
+  exit 2
+fi
+cd "$repo_dir"
+exec uv run --frozen --project "$repo_dir" python -m packages.domain_api.mcp_server "$@"
