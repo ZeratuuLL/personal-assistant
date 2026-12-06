@@ -35,14 +35,7 @@ class Final:
 
 @dataclass(frozen=True)
 class TurnContext:
-    """What the turn driver gives a description for one launch.
-
-    ``private_dir`` is a folder under the app's storage for files only this turn needs.
-    ``sink_address`` (``HOST:PORT`` on loopback) and ``sink_token`` name the turn's event
-    sink: a tool server started for this turn presents the token on its first line and
-    then writes its events there (see ``runner.EventSink``). The driver also puts both in
-    the runtime's environment, as ``PA_EVENT_SINK`` and ``PA_EVENT_TOKEN``.
-    """
+    """What the driver gives ``launch`` for one turn: where it runs, a private folder, and its event sink."""
     conversation_id: str
     turn: int
     checkout: Path
@@ -53,11 +46,7 @@ class TurnContext:
 
 @dataclass(frozen=True)
 class Launch:
-    """How to start a runtime for one turn, from a description that needs more than arguments.
-
-    ``env`` is added to the runtime's environment. ``files`` are per-turn files the
-    description wrote; the driver removes them when the turn ends, however it ends.
-    """
+    """What ``launch`` returns: arguments, added environment, and per-turn files the driver removes at the end."""
     argv: list[str]
     env: dict[str, str] = field(default_factory=dict)
     files: tuple[Path, ...] = ()
@@ -146,10 +135,6 @@ class Runtime(Protocol):
 
         An empty ``native`` starts a session; otherwise the line resumes the saved
         one and never starts a fresh session for an existing conversation.
-
-        A description that needs per-turn files, environment or the turn's event sink
-        defines ``launch(model, effort, native, context: TurnContext) -> Launch``
-        instead. The driver looks for it by name and then never calls ``argv``.
         """
 
     def parse(self, line: str) -> list[Text | Native | Final]:

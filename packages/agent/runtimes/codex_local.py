@@ -20,53 +20,17 @@ Launch (the driver prepends the resolved ``codex``; the prompt arrives on stdin)
          -C CHECKOUT -
 
 A later turn inserts ``resume THREAD`` before the final ``-`` and never starts a
-fresh session. Everything is a per-invocation override; the person's Codex
-configuration file is neither changed nor loaded. What each part does:
-
-- ``--ignore-user-config`` leaves the person's own configuration out, and with it
-  their own tool servers and plugins; sign-in still comes from Codex's own home.
-  So the only tool server is this project's, registered here for the one run.
-- ``enabled_tools`` names each generated binding and ``skill_text`` exactly, write
-  bindings included. Their calls need no approval; nothing else is approved
-  (``approval_policy="never"`` asks nobody).
-- The shell tools are switched off, as are apps, plugins, Codex's code host
-  (``code_mode_host``), its agent, image, goal, image-viewing and sleep tools, and
-  web search; the person's command rules are not loaded and the sandbox is
-  read-only.
-- The event sink reaches the tool server through the two environment variables the
-  driver sets on Codex; their values never appear on the command line.
-- ``LIMIT`` is the one call limit of ``assistant_mode``, in seconds.
-- ``TEXT`` is ``assistant-mode.md`` followed by the list of skills. Codex lists
-  skills itself as files to open, which it cannot do here, so the text tells it
-  to read a skill with ``skill_text`` instead.
-
-**Observed with codex-cli 0.153.4.** Two discovery requests on this launch, on one
-catalog model: a forecast request made direct calls to ``skill_text`` and the
-weather tool and answered with the forecast; a request to run a command was
-declined, with no command, code or file item and no file written. This is a
-discovery result, not a claim that every task works on Codex.
-
-- Without a task: ``codex mcp list`` shows the ``pa`` server as configured, with the
-  limit; the tool server answers its handshake in under a second with all twelve
-  tools; ``developer_instructions`` reaches the model's instructions, followed by
-  Codex's own skill listing. A listing of twelve tools seen earlier came from
-  ``codex app-server``'s server status, which is the server's catalog and not what a
-  model is offered. ``features list`` reports ``unified_exec`` as on whatever is
-  passed.
-- With ``--ignore-user-config`` a request signs in, uses the chosen model and does
-  not have the person's own tool servers.
-- With the code host left on, a request's model reported Codex's own ``exec`` and
-  ``apply_patch`` tools and none of this project's.
-- With the code host off, every run starts with Codex's notice that code mode is
-  unavailable and fails closed. On these models tools are otherwise called through
-  the code host: without the next setting a forecast request made no tool call, on
-  either catalog model, and its one attempt was rejected by the switched-off host.
-- ``features.code_mode.direct_only_tool_namespaces`` offers this project's tools to
-  the model directly. Three spellings of the server's namespace are passed together
-  (``DIRECT_NAMESPACES``); Codex's log names the tools ``mcp__pa`` plus the tool
-  name and marks the calls ``direct``. Which spelling it matched was not isolated.
-
-A turn Codex denies or fails is reported as it ended.
+fresh session. Everything is a per-invocation override: the person's Codex
+configuration is neither changed nor loaded (``--ignore-user-config``), so this
+project's is the only tool server, with an exact tool list. Codex's shell tools,
+code host, apps, plugins and other native tools are switched off; with the code
+host off, ``direct_only_tool_namespaces`` is what offers the project tools to the
+model (three spellings are passed; which one Codex matches was not isolated).
+``TEXT`` is ``assistant-mode.md`` and the list of skills, read with ``skill_text``,
+since Codex cannot open skill files here. Observed with codex-cli 0.153.4 on one
+model: a forecast request called ``skill_text`` and the weather tool directly, and
+a request to run a command was declined with nothing run or written. A turn Codex
+denies or fails is reported as it ended.
 
 Output is one JSON event per stdout line (shapes observed with codex-cli 0.153.4):
 
@@ -153,9 +117,6 @@ class CodexLocal:
                 *(word for feature in DISABLED_FEATURES for word in ("--disable", feature)),
                 "-C", str(context.checkout), *session, "-"]
         return Launch(argv)
-
-    def argv(self, model: str, effort: str, native: dict) -> list[str]:
-        raise NotImplementedError("Codex is started through launch(), which needs the turn's context")
 
     def parse(self, line: str) -> list[Text | Native | Final]:
         event = json.loads(line)
