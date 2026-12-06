@@ -4,7 +4,7 @@ import {AccessorOutput as SharedAccessorOutput,parseAccessorResult as parseResul
 import type {RecoveryOutcome as RoutedOutcome,Reason} from './provider-routes.js';
 import fs from 'node:fs';
 import path from 'node:path';
-import {FlightError} from './errors.js';
+import {FlightError,humanLoginWindowMs} from './errors.js';
 import {workerRecoversAlaskaInChrome} from './installed-worker.js';
 import {diagnosticStep} from './diagnostics.js';
 import {validateProfileName, profiles} from './profile.js';
@@ -94,13 +94,25 @@ const nativeRecoveryFailure=(result:AccessorResult):Reason=>{
  };
  return reasons[result]??'invalid-evidence';
 };
+// The extension owns the human-login window. This is only the backstop for an
+// extension that stays connected but never answers after the prompt: the full window
+// from the first prompt, then this long for its cleanup and the worker's receipt.
+export const promptedRecoveryAllowanceMs=30_000;
 export async function recoverRoutedCredentials(source:SourceName,profile:string,route:RecoveryRoute,
  context:{signal:AbortSignal;onVerificationReady?:()=>void;onRecoveryEvidence?:(events:RecoveryEvent[])=>void;allowEnrollment?:boolean},invoke:typeof callCredentialAccessor=callCredentialAccessor):Promise<RoutedOutcome> {
  let outcome:WorkerRecoveryOutcome|undefined;
  const unavailable=(reason:Reason):RoutedOutcome=>({kind:'failure',reason,evidence:'unverified',passwordSubmission:'unknown',cleanup:'unknown',human:'none',eligibility:'terminal'});
  const relay=context.onVerificationReady??(()=>console.log(`Complete login or verification for profile '${profile}' with ${source} in the browser page. This request will resume automatically; close the tab to cancel.`));
- let prompted=false;const verification=()=>{prompted=true;relay();};
- const options:AccessorInvocationOptions={route,signal:context.signal,onOutcome:value=>{outcome=value;}};
+ // The accessor is cancelled through its ordinary signal, by the caller or by the backstop.
+ const stop=new AbortController(),cancel=()=>stop.abort();
+ context.signal.addEventListener('abort',cancel,{once:true});if(context.signal.aborted)stop.abort();
+ let prompted=false,expired=false,backstop:ReturnType<typeof setTimeout>|undefined;
+ const verification=()=>{
+  if(!prompted)backstop=setTimeout(()=>{expired=true;stop.abort();},humanLoginWindowMs+promptedRecoveryAllowanceMs);
+  prompted=true;relay();
+ };
+ const loginTimeout=():RoutedOutcome=>({kind:'failure',reason:'login-timeout',evidence:'unverified',passwordSubmission:'unknown',cleanup:'unknown',human:'incomplete',eligibility:'terminal'});
+ const options:AccessorInvocationOptions={route,signal:stop.signal,onOutcome:value=>{outcome=value;}};
  try{
   diagnosticStep('credential-recovery');
   let result=await invoke('recover',source,profile,verification,undefined,options);
@@ -108,11 +120,12 @@ export async function recoverRoutedCredentials(source:SourceName,profile:string,
    diagnosticStep('credential-missing');
    if(context.allowEnrollment!==true)return unavailable('credential-setup-required');
    diagnosticStep('credential-enrollment');
-   const enrolled=await invoke('enroll',source,profile,undefined,undefined,{signal:context.signal});
+   const enrolled=await invoke('enroll',source,profile,undefined,undefined,{signal:stop.signal});
    if(enrolled!=='enrolled')return unavailable(nativeRecoveryFailure(enrolled));
    outcome=undefined;result=await invoke('recover',source,profile,verification,undefined,options);
   }
   if(context.signal.aborted)return unavailable('cancelled');
+  if(expired)return loginTimeout();
   if(!outcome||!validOutcome(outcome)||outcome.version!==2||outcome.source!==source||outcome.result!==result||
    outcome.route.browser!==route.browser||outcome.route.humanPolicy!==route.humanPolicy){
    return unavailable(nativeRecoveryFailure(result));
@@ -130,11 +143,12 @@ export async function recoverRoutedCredentials(source:SourceName,profile:string,
    cleanup:outcome.cleanup,human:outcome.human,eligibility:eligible?'next-route':'terminal'};
  }catch(error){
   if(context.signal.aborted)return unavailable('cancelled');
+  if(expired)return loginTimeout();
   if(error instanceof FlightError){
    if(error.code==='KEYCHAIN_SETUP_REQUIRED')return unavailable('credential-setup-required');
    if(error.code==='KEYCHAIN_ACCESS_DENIED')return unavailable('credential-access-denied');
    if(error.code==='LOGIN_CANCELLED')return unavailable('cancelled');
   }
   return unavailable('unknown-error');
- }
+ }finally{clearTimeout(backstop);context.signal.removeEventListener('abort',cancel);}
 }
