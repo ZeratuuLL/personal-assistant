@@ -347,11 +347,14 @@ class EventSink:
             pass
         finally:
             # The tool server went away with calls still open: each is over as far as this turn can tell.
+            # When the turn was stopped, that is why it went away, so the calls end as cancelled, the same
+            # word the turn itself uses when it settles them; which of the two gets there first does not matter.
             if turn is not None and self._current(token) is turn:
                 now = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+                status = "cancelled" if turn.stop else "lost"
                 for call_id, sequence in open_calls.items():
                     turn.tool_event({"call_id": call_id, "sequence": sequence + 1, "time": now,
-                                     "kind": "result", "status": "lost"})
+                                     "kind": "result", "status": status})
 
 
 def _classified(code) -> str:

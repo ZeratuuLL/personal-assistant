@@ -172,7 +172,7 @@ class EndOfTurnTests(EventCase):
         self.assertEqual(len(self.ws.invocations()), 3)
         self.assertEqual(self.server.read(self.conversation)["messages"][-1]["text"], "answer")
 
-    def test_a_result_written_as_the_runtime_ends_is_delivered_every_time(self):
+    def test_a_result_written_as_the_runtime_ends_is_delivered_before_the_final_event(self):
         # No wait between the result and the end: the sink line and the runtime's exit race each other.
         for _ in range(12):
             names = self.send("event:started event:result final").finish().names()
