@@ -2,7 +2,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { hotelConnectorSetup } from './browser-connection.js';
-import { cliOptions } from './cli-options.js';
 import { debugEnabled,defaultDebugDir,ensureDebugDir,finishDebug,runStamp,startDebug } from './connector/debug-log.js';
 import { withConnectorStep } from './connector/diagnostics.js';
 import { configureExtensionWake,openInChrome } from './connector/wake.js';
@@ -60,7 +59,12 @@ function endDebug(code?:string):void{
   try{const file=finishDebug({code,marriottSearch:marriottTraceRecords()});if(file)console.error(`Debug log: ${file}`);}catch{/* diagnostics only */}
 }
 async function main(): Promise<void> {
-  const {values:parsed, positionals} = parseArgs({allowPositionals: true, options: cliOptions});
+  const {values:parsed, positionals} = parseArgs({allowPositionals: true, options: {
+    currency:{type:'string'},payments:{type:'string'},'max-distance':{type:'string'},'distance-unit':{type:'string'},'arrival-from':{type:'string'},'arrival-through':{type:'string'},nights:{type:'string'},'weekdays-only':{type:'boolean'},
+    destination: {type:'string'}, 'check-in':{type:'string'}, 'check-out':{type:'string'}, adults:{type:'string'}, name:{type:'string'}, brand:{type:'string'}, refresh:{type:'boolean'}, json:{type:'boolean'},
+    source: {type: 'string',multiple:true}, profile: {type: 'string',multiple:true}, help: {type: 'boolean'}, 'verify-access':{type:'boolean'}, debug:{type:'boolean'}, 'debug-dir':{type:'string'},
+    query:{type:'string'},hotels:{type:'string'},rooms:{type:'string'},'page-timeout':{type:'string'},
+  }});
   const values={...parsed,source:parsed.source?.[0],profile:parsed.profile?.[0]};
   if(isHotelSource(values.source))selectedSource=values.source;
   debugDir=values['debug-dir'];

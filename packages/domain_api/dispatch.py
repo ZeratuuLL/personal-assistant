@@ -33,12 +33,10 @@ def dispatch(tool, arguments, sink, call_id=None, **options) -> dict:
     return begin(tool, arguments, sink, call_id, **options).wait()
 
 
-def begin(tool, arguments, sink, call_id=None, *, definitions: dict | None = None, root=None,
-          catalog=None) -> "Dispatched":
+def begin(tool, arguments, sink, call_id=None, *, definitions: dict | None = None, root=None) -> "Dispatched":
     """Validate, map and start one tool call; return it running, or already settled.
 
     ``definitions`` defaults to the repository's own and ``root`` to this checkout.
-    ``catalog`` is accepted for callers not yet updated: only its ``repo_root`` is read.
     """
     call_id = trace.call_id_for(call_id)
     try:
@@ -47,7 +45,7 @@ def begin(tool, arguments, sink, call_id=None, *, definitions: dict | None = Non
             return Dispatched(call_id, settled=request)
         command = request.definition.command(request.operation, request.arguments)
         call = execute.start(command.words, command.payload, sink, call_id=call_id, effect=request.effect,
-                             readiness=request.definition.readiness, root=root or getattr(catalog, "repo_root", None))
+                             readiness=request.definition.readiness, root=root)
         return Dispatched(call_id, call=call, request=request)
     except Exception as error:  # a fault of ours, never the model's: say nothing about it
         trace.record(call_id, error, {"stage": "before start", "traceback": traceback.format_exc()})

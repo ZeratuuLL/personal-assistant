@@ -10,7 +10,6 @@ import os
 import shutil
 import signal
 import time
-import types
 import unittest
 from pathlib import Path
 
@@ -87,7 +86,6 @@ class DispatchCase(unittest.TestCase):
         (self.scratch / "definitions" / "probe.json").write_text(json.dumps(PROBE), encoding="utf-8")
         self.definitions = definition.load_all(self.scratch / "definitions")
         self.root = FIXTURE_ROOT
-        self.catalog = types.SimpleNamespace(repo_root=FIXTURE_ROOT)  # for callers that still pass a catalog
         self.seen = []
 
     def tearDown(self):
