@@ -1,7 +1,7 @@
+import {scratch} from './isolated-home.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import {generateKeyPairSync,randomBytes} from 'node:crypto';
 import {extensionId} from '../../browser-extension/src/install.js';
@@ -17,7 +17,7 @@ import type {FlightSearch,SearchResult} from '../src/types.js';
 
 type Source='delta'|'united';
 function fixture(t:{after(fn:()=>void):void},source:Source){
- const root=fs.mkdtempSync(path.join(os.tmpdir(),'flight-source-cache-'));
+ const root=scratch('flight-source-cache');
  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
  const stateRoot=path.join(root,'device');fs.mkdirSync(path.join(stateRoot,'extension'),{recursive:true,mode:0o700});
  const publicKey=generateKeyPairSync('rsa',{modulusLength:2048,publicKeyEncoding:{type:'spki',format:'der'},privateKeyEncoding:{type:'pkcs8',format:'der'}}).publicKey.toString('base64');

@@ -1,7 +1,7 @@
+import {scratch} from './isolated-home.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import {recoverRoutedCredentials,type callCredentialAccessor,type AccessorResult} from '../src/credential-accessor.js';
 import {coordinateRoutes,routePolicy,type Attempt,type FixedRouteCandidate,type RecoveryOutcome} from '../src/provider-routes.js';
@@ -71,7 +71,7 @@ test('validated browser/account trust failure keeps its distinct binding guidanc
 });
 
 test('synthetic diagnostics report enrollment only after explicit permission',async t=>{
- const directory=fs.mkdtempSync(path.join(os.tmpdir(),'credential-access-diagnostic-test-'));t.after(()=>fs.rmSync(directory,{recursive:true,force:true}));
+ const directory=scratch('credential-access-diagnostic-test');t.after(()=>fs.rmSync(directory,{recursive:true,force:true}));
  for(const allowEnrollment of [undefined,false,true])await withDiagnostics(async()=>{
   const calls:string[]=[];const invoke:typeof callCredentialAccessor=async op=>{calls.push(op);return op==='recover'?'not-enrolled':'access-denied';};
   const result=await recoverRoutedCredentials('delta','synthetic',route,{signal:new AbortController().signal,allowEnrollment},invoke);

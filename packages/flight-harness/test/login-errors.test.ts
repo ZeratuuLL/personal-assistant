@@ -1,7 +1,7 @@
+import {scratch} from './isolated-home.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import {ProfileStore} from '../src/profile.js';
 import {withBrowser} from '../src/browser.js';
@@ -11,7 +11,7 @@ import {withDiagnostics, startDiagnosticLog, reportFailure} from '../src/diagnos
 
 test('United identifier failure stops automatic login and preserves HTTP evidence without entered values',
   {skip: process.env.FLIGHT_BROWSER_TEST !== '1'}, async () => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'flight-login-error-'));
+    const root = scratch('flight-login-error');
     const store = new ProfileStore(path.join(root, 'profiles'));
     store.create('united', 'fixture');
     try {

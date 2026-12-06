@@ -1,7 +1,7 @@
+import {scratch} from './isolated-home.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import {createAuthSetup} from '../src/auth-setup.js';
 import {ProfileStore} from '../src/profile.js';
@@ -15,7 +15,7 @@ import {main} from '../src/cli.js';
 import type {RecoveryEvent} from '../../credential-worker/src/outcome.js';
 import type {SourceName} from '../src/sources.js';
 function fixture(t:{after:(fn:()=>void)=>void}) {
- const root=fs.mkdtempSync(path.join(os.tmpdir(),'auth-setup-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ const root=scratch('auth-setup');t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
  const bundle=path.join(root,'bundle');fs.mkdirSync(bundle,{mode:0o700});
  fs.writeFileSync(path.join(bundle,'worker.js'),'// synthetic setup fixture');
  fs.writeFileSync(path.join(bundle,'manifest.json'),JSON.stringify({manifest_version:3,name:'Synthetic setup fixture',version:'0.0.1'}));

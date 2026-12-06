@@ -26,7 +26,7 @@ export function renderResults(result: SearchResult, limit = result.displayLimit 
     });
     if (flights.length > limit) lines.push(`Showing first ${limit} of ${flights.length}; narrow the search for fewer results.`);
   };
-  if (result.cache) lines.push(result.cache.source === "cache" ? `Cached snapshot from ${result.searchedAt}; not refreshed. Retained until ${result.cache.expiresAt}. Use --refresh for a live search.` : "Fetched live for this request.");
+  if (result.cache) lines.push(result.cache.source === "cache" ? `Cached snapshot from ${result.searchedAt}; not refreshed. Retained until ${result.cache.expiresAt}. Ask for a fresh search to refresh.` : "Fetched live for this request.");
   group(result.query.outboundFlight ? `Return choices for ${result.query.outboundFlight} (${result.query.outboundFare})` : result.query.returnDate ? "Initial outbound candidates" : "Outbound", result.outbound);
   if (result.inbound) group("Return", result.inbound);
   for (const warning of result.warnings) lines.push(`Note: ${clean(warning)}`);
