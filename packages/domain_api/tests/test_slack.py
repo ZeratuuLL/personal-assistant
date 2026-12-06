@@ -181,9 +181,19 @@ class SlackDefinitionTest(unittest.TestCase):
         printable = {code for _, code in client.ERROR_CODES} | {
             "SLACK_BUSY", "SLACK_CONNECTION_STATE", "SLACK_HTTP_ERROR", "SLACK_NETWORK_ERROR", "SLACK_SIGN_IN_FAILED"}
         self.assertEqual(printable, set(self.slack.errors))
-        for code, line in self.slack.errors.items():
+        for code in self.slack.errors:
+            line = errors.message_for(code, self.slack)
             self.assertNotEqual(line, errors.UNKNOWN_MESSAGE, code)
             self.assertNotIn("bin/", line, code)
+
+    def test_codes_after_which_a_write_may_already_have_been_sent_are_marked_uncertain(self):
+        # Raised once the content call is on its way (answer timeout, HTTP or transport failure, an interrupt);
+        # every other code is raised while opening the session, before any request for the operation.
+        marked = {"SLACK_OUTCOME_UNKNOWN", "SLACK_HTTP_ERROR", "SLACK_NETWORK_ERROR", "SLACK_CANCELLED"}
+        self.assertEqual(set(self.slack.uncertain_errors), marked)
+        for code in self.slack.errors:
+            summary = errors.error_summary(code, self.slack, uncertain=code in self.slack.uncertain_errors)
+            self.assertEqual(summary.get("uncertain", False), code in marked, code)
 
     def test_unknown_operation_is_unsupported(self):
         self.assertEqual(self.check(operation="login"), results.unsupported_operation())
