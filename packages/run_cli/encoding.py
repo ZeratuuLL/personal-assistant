@@ -5,15 +5,24 @@ Audience: the future decoder and the acceptance stand-in decoder.
 A call is the text ``<tool_call>``, one JSON object ``{"name": ..., "arguments": ...}``,
 then ``</tool_call>``; whitespace is allowed around the object. ``extract_calls(text)``
 returns the calls in order. Everything else, including fenced shell blocks and malformed
-blocks, yields nothing. The decoder forwards a call's ``arguments`` unchanged to
-``backend.handle`` when its ``name`` is ``run_cli``; this module only finds the calls.
+blocks, yields nothing. A block whose JSON repeats a key in one object is malformed. The
+decoder (``packages.domain_api.decoder``) forwards the ``arguments`` of a call to a
+registered tool unchanged; this module only finds the calls.
 """
 import json
 
 OPEN = "<tool_call>"
 CLOSE = "</tool_call>"
 
-_decoder = json.JSONDecoder()
+
+def _no_repeated_keys(pairs):
+    document = dict(pairs)
+    if len(document) != len(pairs):
+        raise ValueError("a key is repeated")
+    return document
+
+
+_decoder = json.JSONDecoder(object_pairs_hook=_no_repeated_keys)
 
 
 def extract_calls(text) -> list[dict]:
