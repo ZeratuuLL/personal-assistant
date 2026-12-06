@@ -1,138 +1,72 @@
 """The tool definition format: one JSON file per task tool, loaded and checked here.
 
-Audience: the owners who write a tool's definition, and the validator, dispatcher,
-executor and generator that read one. Loading reads only the definition files; it starts
-nothing and touches no credential.
+Audience: definition owners, and the validator, dispatcher and generator that read one.
+Loading reads only the definition files. A file ``definitions/<tool>.json`` holds::
 
-A definition file lives in ``packages/domain_api/definitions/<tool>.json``::
+    {"tool": "sample", "description": "...", "selector": "operation",
+     "launcher": ["npm", "run", "sample", "--"],
+     "command": ["$words", "$fields", "--json"],
+     "max_invocation_seconds": 1500,
+     "fields": {NAME: FIELD}, "operations": {NAME: OPERATION},
+     "errors": {CODE: LINE}, "readiness": [{"marker", "streams", "message"}]}
 
-    {"tool": "sample",
-     "description": "One line for the model.",
-     "selector": "operation",
-     "fields": {NAME: FIELD, ...},
-     "operations": {NAME: OPERATION, ...},
-     "errors": {"CODE": "Short line for the assistant.", ...},
-     # or {"CODE": {"line": "...", "details": {"DETAIL": "Line for that confirmed case."}}}
-     "readiness": [{"marker": "Sign in in the opened tab", "streams": ["stderr"],
-                    "message": "Sign in in the Chrome window that just opened."}]}
+- ``selector`` names the request field that picks the operation.
+- ``launcher`` and ``command`` are written once and serve every operation. ``command`` is a
+  template: a literal word, ``"$words"`` (the operation's ``words``, by default its own
+  name), ``"$effect"`` (``read`` or ``write``), ``"$fields"`` (see below), or an explicit PART.
+- ``max_invocation_seconds`` is the maximum substantiated whole-invocation bound across
+  operations, including human waiting and cleanup. Hosts must strictly exceed it.
+  Legacy operation bounds remain readable; compact operations inherit the tool bound.
+- FIELD is a JSON Schema subset (``type``, ``description``, ``default``, ``enum``, bounds,
+  ``pattern``, ``format`` ``date``/``date-time``, ``items``, ``properties``, ``required``;
+  ``open_keys`` with ``values``/``maxProperties`` for a map with caller-chosen keys).
+- OPERATION: ``description``, ``effect``, ``fields`` (accepted, in command order),
+  ``required``, ``rules``, ``examples``; and only when it differs from the tool:
+  ``words``, ``command`` (its own template), ``parts``, ``payload``.
 
-``selector`` names the request field that picks the operation (``operation``, ``view``,
-...). Every request carries it; it is not declared again under ``fields``.
+**Fields to options.** ``"$fields"`` writes each accepted field by the default rule:
+``check_in`` becomes ``--check-in VALUE``; booleans use ``true``/``false``, arrays repeat
+the pair, and objects become compact JSON. Only exceptions are declared: on the FIELD, ``"option":
+"--other"`` or ``"part": PART`` (``null`` for no word); on one OPERATION, ``"parts": {FIELD:
+PART}``. A PART is ``{"field": PATH}``, ``{"option", "field"}`` (with ``join``, ``json`` or
+``map``), ``{"option", "value"}``, ``{"flag"}`` (with ``field`` and ``equals``) or ``{"each":
+PATH, "args": [...]}``; any PART may carry ``"when": CONDITION``.
 
-**FIELD** declares a parameter once for the whole tool, so it means the same thing in every
-operation that accepts it. It is a small subset of JSON Schema plus three keys of ours:
+**Standard input.** With ``"payload": true`` on the tool, a field that no word uses goes
+into the JSON document on standard input, under its ``"key"`` or its own name. Use no
+``"$fields"`` in such a template. For Notion, declare once::
 
-- ``type``: ``string``, ``integer``, ``number``, ``boolean``, ``array`` or ``object`` (required);
-- ``description`` (required at the top level) and ``default`` (applied when the field is absent);
-- ``enum``, ``minimum``, ``maximum``, ``minLength``, ``maxLength``, ``pattern``;
-- ``format``: ``date`` (``YYYY-MM-DD``) or ``date-time`` (ISO 8601), for strings;
-- arrays: ``items`` (a FIELD), ``minItems``, ``maxItems``, ``uniqueItems``;
-- objects: ``properties`` (name to FIELD) and ``required``. Any key that is not declared is
-  rejected;
-- open maps: ``"open_keys": true`` on an object makes it task data with caller-chosen keys
-  (Notion property names). It declares no ``properties``. Only its structure is checked
-  here: non-empty keys, ``maxProperties``, and ``values`` (a FIELD every value must fit)
-  when given. The owning tool checks the keys against the selected resource's schema in a
-  later stage. An open map is data: its keys never select a tool, an operation or a target.
+    "launcher": ["bin/notion"], "payload": true,
+    "command": ["call", "$words", "--intent", "$effect", "--source", "notion",
+                {"option": "--profile", "field": "profile"},
+                {"option": "--workspace", "field": "workspace"},
+                "--arguments-file", "-", "--json"]
 
-**OPERATION**::
+A call operation then needs only ``"words": ["notion-search"]``, its ``effect`` and field
+lists (plus description, rules and examples). A ``payload`` object on an operation adds
+constants or nested exceptions using ``{"$field": PATH}``; referenced fields are excluded
+from automatic payload entries. Use ``"payload": false`` on non-call operations to disable
+inherited stdin. ``part: null`` explicitly suppresses a field in ``$fields``. A ``part`` may
+also be a list of PARTs for one field that supplies several options.
 
-    {"description": "One line for the model.",
-     "effect": "read",
-     "fields": ["query", "limit"],
-     "required": ["query"],
-     "rules": [RULE, ...],
-     "command": COMMAND,
-     "max_invocation_seconds": 90,
-     "examples": [{"operation": "search", "query": "x"}]}
+**Rules**, one object each: ``{"exactly_one_of": [..]}``, ``{"at_least_one_of": [..]}``,
+``{"conflicts": [..]}``, ``{"requires": [A, B..]}`` (A needs the others), ``{"required_if": A,
+"when": C}``, ``{"forbidden_if": A, "when": C}``, ``{"allowed_values": A, "values": [..],
+"when": C}``, ``{"before": [A, B], "allow_equal": false}``, ``{"unique_by": [A, KEY]}``.
+CONDITION: ``{"field": A, "present"|"equals"|"in"|"contains": V}`` or ``{"not": CONDITION}``.
 
-``effect`` is ``read`` or ``write`` and belongs to the operation; no request field can
-change it. ``fields`` lists the declared fields this operation accepts; any other field in
-a request is an invalid parameter.
+**Errors.** ``errors`` maps a code to the assistant's line, or to ``{"line", "uncertain",
+"details"}``; ``errors_from`` names a tool whose table this one shares. ``failure_paths``
+lists where a result in parts reports codes (``sections.failure.code``).
 
-``max_invocation_seconds`` is a conservative bound, in whole seconds, on one complete
-supported call of this operation: admission, every sequential step the utility takes,
-every window in which it may wait for a person, cleanup and delivery of the result. The
-owner works it out from the actual execution path; it is a declaration, and nothing stops
-a call at that time. A host's call and idle limits must be strictly greater than every
-declared bound, which ``check_call_limit(limit_seconds, definitions)`` verifies: it fails
-on a limit that is equal to or below a bound, and on an operation that declares none.
-Every operation must declare it. Until all tool files do, loading accepts a missing value
-unless it is asked to refuse one (``require_bound=True``); ``check_call_limit`` always
-refuses one.
-
-**RULE** states one composition rule. A rule only looks at top-level fields.
-
-- ``{"kind": "exactly_one_of", "fields": [...]}``
-- ``{"kind": "at_least_one_of", "fields": [...]}``
-- ``{"kind": "conflicts", "fields": [...]}``: at most one of them is present
-- ``{"kind": "requires", "field": A, "fields": [...]}``: when A is present, so are the others
-- ``{"kind": "required_if", "field": A, "when": CONDITION}``
-- ``{"kind": "forbidden_if", "field": A, "when": CONDITION}``
-- ``{"kind": "allowed_values", "field": A, "values": [...], "when": CONDITION}``: while the
-  condition holds, A (or every element of an array A) is one of the values. Use it for
-  what one provider supports
-- ``{"kind": "before", "first": A, "second": B, "allow_equal": false}``: when both are
-  present A comes before B. Both are numbers, or strings of the same ``format``
-- ``{"kind": "unique_by", "field": A, "key": K}``: the objects in array A differ in key K
-
-**CONDITION** is one of ``{"field": A, "present": true}``, ``{"field": A, "equals": V}``,
-``{"field": A, "in": [...]}``, ``{"field": A, "contains": V}`` (A is an array) or
-``{"not": CONDITION}``. A field that is absent and has no default satisfies only
-``present: false`` and ``not``.
-
-**COMMAND** is the private mapping to an existing catalog command. It never reaches the
-model. ``Definition.command`` turns a validated request into fixed words, without a shell::
-
-    {"launcher": ["npm", "run", "flight", "--"],
-     "args": ["search", PART, ...],
-     "payload": TEMPLATE}
-
-A PART is a literal word, or one of:
-
-- ``{"field": PATH}``: the value as one word (each element, for an array)
-- ``{"option": "--name", "field": PATH}``: ``--name VALUE``; for an array one pair per
-  element, or one pair with ``"join": ","``
-- ``{"option": "--name", "value": "literal"}``
-- ``{"flag": "--name"}``, or ``{"flag": "--name", "field": PATH}`` which is written when the
-  value is true (``"equals": false`` to write it when false)
-- ``{"each": PATH, "args": [PART, ...]}``: the parts once per element of an array; inside,
-  a PATH is relative to the element and ``"."`` is the element itself
-
-A dictionary PART may carry ``"when": CONDITION`` and ``"map": {VALUE: WORD}`` to translate
-an enumeration. A ``field`` part, with or without ``option``, may carry ``"json": true``:
-the whole value, array or object included, is then written as one word of compact JSON
-(``--rooms '[{"hotel":"A","room":"King"}]'``). A part whose field is absent writes nothing.
-``PATH`` is a field name or a dotted path into a declared object (``origin.address``).
-
-Top-level field names are lower-case with underscores. A property declared inside an
-object may instead be spelled as the utility spells it (``checkIn``), so an object the
-tool returned can be passed back unchanged; a PATH follows the declared spelling. ``payload`` is the JSON document
-for the command's standard input: any JSON in which ``{"$field": PATH}`` is replaced by
-that value, and a key or element whose value is absent is dropped.
-
-``errors`` maps each code the tool's utility can report to the short line the assistant
-sees. An entry is that line as text, or ``{"line": "...", "uncertain": true}`` for a code
-after which a write may already have taken effect (an outcome that could not be read
-back, a connection lost after sending). A write-classed call that fails with such a code
-is returned marked uncertain, with the fixed note not to repeat it blindly; for a
-read-classed call the mark changes nothing. ``Definition.errors`` gives the line in
-either form and ``Definition.uncertain_errors`` the marked codes. ``readiness`` lists the output lines that mean a person must act now; the executor
-pushes ``message`` to the host when ``marker`` appears on one of ``streams``.
-
-``failure_paths`` is optional: ``["sections.failure.code"]``. It names where the tool's own
-JSON result reports a failure code below its top level, for a tool that answers in parts
-(the hotel result has one section per account, each with its own ``failure``). A path is
-dotted names from the top of the result; a list on the way stands for each of its
-elements. When a call fails as a whole, the dispatcher reads the codes found there and
-looks them up in ``errors`` like any other code. Without this key only the top-level
-``error``, ``code`` and ``status`` fields of a result are read.
+The earlier long form (a ``command`` object and ``max_invocation_seconds`` on every
+operation, rules with ``"kind"``) still loads; it is what the short form expands to.
 """
 import copy
+import dataclasses
 import datetime
 import json
 import re
-import dataclasses
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -140,140 +74,113 @@ import jsonschema
 
 PACKAGE_DIR = Path(__file__).resolve().parent
 DEFAULT_DIRECTORY = PACKAGE_DIR / "definitions"
+ABSENT = object()  # a field the request does not carry
+LIST_RULES = ("exactly_one_of", "at_least_one_of", "conflicts")
+RULE_KINDS = (*LIST_RULES, "requires", "required_if", "forbidden_if", "allowed_values", "before", "unique_by")
 
 _NAME = {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"}
-_NAMES = {"type": "array", "items": _NAME, "uniqueItems": True}
 _NESTED_NAME = {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]*$"}
 _PATH = {"type": "string", "pattern": r"^(\.|[a-z][a-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)*)$"}
-_SCALAR = {"type": ["string", "number", "boolean"]}
-
+_NAMES = {"type": "array", "items": _NAME, "uniqueItems": True}
+_TEXT = {"type": "string", "minLength": 1}
+_TEXTS = {"type": "array", "items": _TEXT}
+_BOUND = {"type": "integer", "minimum": 1}
+_FIELD = {"$ref": "#/$defs/field"}
+_VALUE_KEYWORDS = ("type", "enum", "minimum", "maximum", "minLength", "maxLength", "pattern",
+                   "minItems", "maxItems", "uniqueItems", "required", "maxProperties")
 SCHEMA = {
-    "$schema": "https://json-schema.org/draft/2020-12/schema",
     "type": "object", "additionalProperties": False,
     "required": ["tool", "description", "selector", "fields", "operations", "errors", "readiness"],
     "properties": {
-        "tool": _NAME,
-        "description": {"type": "string", "minLength": 1},
-        "selector": _NAME,
-        "fields": {"type": "object", "propertyNames": _NAME, "additionalProperties": {
-            "allOf": [{"$ref": "#/$defs/field"}, {"required": ["description"]}]}},
-        "operations": {"type": "object", "minProperties": 1, "propertyNames": _NAME,
-                       "additionalProperties": {"$ref": "#/$defs/operation"}},
-        "errors": {"type": "object", "propertyNames": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]*$"},
-                   "additionalProperties": {"oneOf": [
-                       {"type": "string", "minLength": 1},
-                       {"type": "object", "additionalProperties": False, "required": ["line"],
-                        "properties": {"line": {"type": "string", "minLength": 1},
-                                       "uncertain": {"type": "boolean"},
-                                       "details": {"type": "object", "minProperties": 1,
-                                                   "propertyNames": {"type": "string",
-                                                                     "pattern": "^[A-Za-z][A-Za-z0-9_]*$"},
-                                                   "additionalProperties": {"type": "string", "minLength": 1}}}}]}},
+        "tool": _NAME, "description": _TEXT, "selector": _NAME, "launcher": {**_TEXTS, "minItems": 1},
+        "command": {"type": "array", "items": {"$ref": "#/$defs/part"}}, "payload": {"const": True}, "max_invocation_seconds": _BOUND,
+        "errors_from": _NAME,
+        "failure_paths": {"type": "array", "minItems": 1, "uniqueItems": True,
+                          "items": {"type": "string", "pattern": r"^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)*$"}},
+        "fields": {"type": "object", "propertyNames": _NAME,
+                   "additionalProperties": {"allOf": [_FIELD, {"required": ["description"]}]}},
+        "operations": {"type": "object", "minProperties": 1, "propertyNames": _NAME, "additionalProperties": {
+            "type": "object", "additionalProperties": False, "required": ["description", "effect", "fields"],
+            "properties": {
+                "description": _TEXT, "effect": {"enum": ["read", "write"]}, "fields": _NAMES, "required": _NAMES,
+                "rules": {"type": "array", "items": {"type": "object"}}, "examples": {"type": "array", "items": {"type": "object"}},
+                "words": _TEXTS, "command": {"type": ["array", "object"]}, "parts": {"type": "object", "propertyNames": _NAME},
+                "payload": {"oneOf": [{"type": "object"}, {"const": False}]}, "max_invocation_seconds": _BOUND}}},
+        "errors": {"type": "object", "propertyNames": _NESTED_NAME, "additionalProperties": {"oneOf": [_TEXT, {
+            "type": "object", "additionalProperties": False, "required": ["line"],
+            "properties": {"line": _TEXT, "uncertain": {"type": "boolean"},
+                           "details": {"type": "object", "minProperties": 1,
+                                       "propertyNames": _NESTED_NAME, "additionalProperties": _TEXT}}}]}},
         "readiness": {"type": "array", "items": {
             "type": "object", "additionalProperties": False, "required": ["marker", "streams", "message"],
-            "properties": {"marker": {"type": "string", "minLength": 1},
+            "properties": {"marker": _TEXT, "message": _TEXT,
                            "streams": {"type": "array", "minItems": 1, "uniqueItems": True,
-                                       "items": {"enum": ["stdout", "stderr"]}},
-                           "message": {"type": "string", "minLength": 1}}}},
-        "failure_paths": {"type": "array", "minItems": 1, "uniqueItems": True, "items": {
-            "type": "string", "pattern": r"^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)*$"}},
+                                       "items": {"enum": ["stdout", "stderr"]}}}}},
     },
-    "$defs": {
-        "field": {
-            "type": "object", "additionalProperties": False, "required": ["type"],
-            "properties": {
-                "type": {"enum": ["string", "integer", "number", "boolean", "array", "object"]},
-                "description": {"type": "string", "minLength": 1},
-                "default": {},
-                "enum": {"type": "array", "minItems": 1},
-                "minimum": {"type": "number"}, "maximum": {"type": "number"},
-                "minLength": {"type": "integer", "minimum": 0}, "maxLength": {"type": "integer", "minimum": 0},
-                "pattern": {"type": "string"},
-                "format": {"enum": ["date", "date-time"]},
-                "items": {"$ref": "#/$defs/field"},
-                "minItems": {"type": "integer", "minimum": 0}, "maxItems": {"type": "integer", "minimum": 0},
-                "uniqueItems": {"type": "boolean"},
-                "properties": {"type": "object", "propertyNames": _NESTED_NAME,
-                               "additionalProperties": {"$ref": "#/$defs/field"}},
-                "required": {"type": "array", "items": _NESTED_NAME, "uniqueItems": True},
-                "open_keys": {"const": True},
-                "values": {"$ref": "#/$defs/field"},
-                "maxProperties": {"type": "integer", "minimum": 0},
-            },
-        },
-        "condition": {"oneOf": [
-            {"type": "object", "additionalProperties": False, "required": ["not"],
-             "properties": {"not": {"$ref": "#/$defs/condition"}}},
-            {"type": "object", "additionalProperties": False, "required": ["field"],
-             "minProperties": 2, "maxProperties": 2,
-             "properties": {"field": _PATH, "present": {"type": "boolean"}, "equals": {},
-                            "in": {"type": "array", "minItems": 1}, "contains": {}}},
-        ]},
-        "rule": {"oneOf": [
-            {"type": "object", "additionalProperties": False, "required": ["kind", "fields"],
-             "properties": {"kind": {"enum": ["exactly_one_of", "at_least_one_of", "conflicts"]},
-                            "fields": {**_NAMES, "minItems": 2}}},
-            {"type": "object", "additionalProperties": False, "required": ["kind", "field", "fields"],
-             "properties": {"kind": {"const": "requires"}, "field": _NAME, "fields": {**_NAMES, "minItems": 1}}},
-            {"type": "object", "additionalProperties": False, "required": ["kind", "field", "when"],
-             "properties": {"kind": {"enum": ["required_if", "forbidden_if"]}, "field": _NAME,
-                            "when": {"$ref": "#/$defs/condition"}}},
-            {"type": "object", "additionalProperties": False, "required": ["kind", "field", "values", "when"],
-             "properties": {"kind": {"const": "allowed_values"}, "field": _NAME,
-                            "values": {"type": "array", "minItems": 1},
-                            "when": {"$ref": "#/$defs/condition"}}},
-            {"type": "object", "additionalProperties": False, "required": ["kind", "first", "second"],
-             "properties": {"kind": {"const": "before"}, "first": _NAME, "second": _NAME,
-                            "allow_equal": {"type": "boolean"}}},
-            {"type": "object", "additionalProperties": False, "required": ["kind", "field", "key"],
-             "properties": {"kind": {"const": "unique_by"}, "field": _NAME, "key": _NAME}},
-        ]},
-        "part": {"oneOf": [
-            {"type": "string", "minLength": 1},
-            {"type": "object", "additionalProperties": False, "required": ["field"],
-             "properties": {"field": _PATH, "json": {"const": True}, "map": {"$ref": "#/$defs/map"},
-                            "when": {"$ref": "#/$defs/condition"}}},
-            {"type": "object", "additionalProperties": False, "required": ["option", "field"],
-             "properties": {"option": {"$ref": "#/$defs/option"}, "field": _PATH, "join": {"type": "string"},
-                            "json": {"const": True},
-                            "map": {"$ref": "#/$defs/map"}, "when": {"$ref": "#/$defs/condition"}}},
-            {"type": "object", "additionalProperties": False, "required": ["option", "value"],
-             "properties": {"option": {"$ref": "#/$defs/option"}, "value": {"type": "string"},
-                            "when": {"$ref": "#/$defs/condition"}}},
-            {"type": "object", "additionalProperties": False, "required": ["flag"],
-             "properties": {"flag": {"$ref": "#/$defs/option"}, "field": _PATH, "equals": {"type": "boolean"},
-                            "when": {"$ref": "#/$defs/condition"}}},
-            {"type": "object", "additionalProperties": False, "required": ["each", "args"],
-             "properties": {"each": _PATH, "args": {"type": "array", "items": {"$ref": "#/$defs/part"}},
-                            "when": {"$ref": "#/$defs/condition"}}},
-        ]},
-        "option": {"type": "string", "pattern": "^--[A-Za-z0-9][A-Za-z0-9-]*$"},
-        "map": {"type": "object", "additionalProperties": {"type": "string"}},
-        "operation": {
-            "type": "object", "additionalProperties": False,
-            "required": ["description", "effect", "fields", "command"],
-            "properties": {
-                "description": {"type": "string", "minLength": 1},
-                "effect": {"enum": ["read", "write"]},
-                "fields": _NAMES,
-                "required": _NAMES,
-                "rules": {"type": "array", "items": {"$ref": "#/$defs/rule"}},
-                "command": {
-                    "type": "object", "additionalProperties": False, "required": ["launcher", "args"],
-                    "properties": {
-                        "launcher": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
-                        "args": {"type": "array", "items": {"$ref": "#/$defs/part"}},
-                        "payload": {"type": "object"}}},
-                "max_invocation_seconds": {"type": "integer", "minimum": 1},
-                "examples": {"type": "array", "items": {"type": "object"}},
-            },
-        },
-    },
+    "$defs": {"field": {
+        "type": "object", "additionalProperties": False, "required": ["type"],
+        "properties": {
+            "type": {"enum": ["string", "integer", "number", "boolean", "array", "object"]},
+            "description": _TEXT, "default": {}, "enum": {"type": "array", "minItems": 1},
+            "minimum": {"type": "number"}, "maximum": {"type": "number"}, "pattern": _TEXT,
+            "minLength": {"type": "integer", "minimum": 0}, "maxLength": {"type": "integer", "minimum": 0}, "format": {"enum": ["date", "date-time"]},
+            "items": _FIELD, "minItems": {"type": "integer", "minimum": 0}, "maxItems": {"type": "integer", "minimum": 0},
+            "uniqueItems": {"type": "boolean"}, "required": {"type": "array", "items": _NESTED_NAME, "uniqueItems": True},
+            "properties": {"type": "object", "propertyNames": _NESTED_NAME, "additionalProperties": _FIELD},
+            "open_keys": {"const": True}, "values": _FIELD, "maxProperties": {"type": "integer", "minimum": 0},
+            "option": _TEXT, "part": {}, "key": _TEXT}}},
 }
 
-_VALUE_KEYWORDS = ("type", "enum", "minimum", "maximum", "minLength", "maxLength", "pattern",
-                   "minItems", "maxItems", "uniqueItems", "required", "maxProperties")
-ABSENT = object()  # a field the request does not carry
+SCHEMA["$defs"].update({
+    "condition": {"oneOf": [
+        {"type": "object", "additionalProperties": False, "required": ["not"],
+         "properties": {"not": {"$ref": "#/$defs/condition"}}},
+        {"type": "object", "additionalProperties": False, "required": ["field"],
+         "minProperties": 2, "maxProperties": 2,
+         "properties": {"field": _PATH, "present": {"type": "boolean"}, "equals": {},
+                        "in": {"type": "array", "minItems": 1}, "contains": {}}},
+    ]},
+    "rule": {"oneOf": [
+        {"type": "object", "additionalProperties": False, "required": ["kind", "fields"],
+         "properties": {"kind": {"enum": ["exactly_one_of", "at_least_one_of", "conflicts"]},
+                        "fields": {**_NAMES, "minItems": 2}}},
+        {"type": "object", "additionalProperties": False, "required": ["kind", "field", "fields"],
+         "properties": {"kind": {"const": "requires"}, "field": _NAME, "fields": {**_NAMES, "minItems": 1}}},
+        {"type": "object", "additionalProperties": False, "required": ["kind", "field", "when"],
+         "properties": {"kind": {"enum": ["required_if", "forbidden_if"]}, "field": _NAME,
+                        "when": {"$ref": "#/$defs/condition"}}},
+        {"type": "object", "additionalProperties": False, "required": ["kind", "field", "values", "when"],
+         "properties": {"kind": {"const": "allowed_values"}, "field": _NAME,
+                        "values": {"type": "array", "minItems": 1},
+                        "when": {"$ref": "#/$defs/condition"}}},
+        {"type": "object", "additionalProperties": False, "required": ["kind", "first", "second"],
+         "properties": {"kind": {"const": "before"}, "first": _NAME, "second": _NAME,
+                        "allow_equal": {"type": "boolean"}}},
+        {"type": "object", "additionalProperties": False, "required": ["kind", "field", "key"],
+         "properties": {"kind": {"const": "unique_by"}, "field": _NAME, "key": _NAME}},
+    ]},
+    "part": {"oneOf": [
+        {"type": "string", "minLength": 1},
+        {"type": "object", "additionalProperties": False, "required": ["field"],
+         "properties": {"field": _PATH, "json": {"const": True}, "map": {"$ref": "#/$defs/map"},
+                        "when": {"$ref": "#/$defs/condition"}}},
+        {"type": "object", "additionalProperties": False, "required": ["option", "field"],
+         "properties": {"option": {"$ref": "#/$defs/option"}, "field": _PATH, "join": {"type": "string"},
+                        "json": {"const": True},
+                        "map": {"$ref": "#/$defs/map"}, "when": {"$ref": "#/$defs/condition"}}},
+        {"type": "object", "additionalProperties": False, "required": ["option", "value"],
+         "properties": {"option": {"$ref": "#/$defs/option"}, "value": {"type": "string"},
+                        "when": {"$ref": "#/$defs/condition"}}},
+        {"type": "object", "additionalProperties": False, "required": ["flag"],
+         "properties": {"flag": {"$ref": "#/$defs/option"}, "field": _PATH, "equals": {"type": "boolean"},
+                        "when": {"$ref": "#/$defs/condition"}}},
+        {"type": "object", "additionalProperties": False, "required": ["each", "args"],
+         "properties": {"each": _PATH, "args": {"type": "array", "items": {"$ref": "#/$defs/part"}},
+                        "when": {"$ref": "#/$defs/condition"}}},
+    ]},
+    "option": {"type": "string", "pattern": "^--[A-Za-z0-9][A-Za-z0-9-]*$"},
+    "map": {"type": "object", "additionalProperties": {"type": "string"}},
+})
 
 
 class DefinitionError(ValueError):
@@ -298,10 +205,10 @@ class Operation:
     effect: str  # "read" or "write"
     fields: tuple[str, ...]
     required: tuple[str, ...]
-    rules: tuple[dict, ...]
-    command: dict
+    rules: tuple[dict, ...]  # each as {"kind": ..., ...}
+    command: dict  # {"launcher": [...], "args": [PART...], "payload": TEMPLATE}
     examples: tuple[dict, ...]
-    max_invocation_seconds: int | None = None  # None only while a tool file has not declared it
+    max_invocation_seconds: int | None = None  # its own bound, else the tool's
 
 
 @dataclass(frozen=True)
@@ -318,6 +225,12 @@ class Definition:
     error_details: dict = dataclasses.field(default_factory=dict)  # code -> {detail: line}
     failure_paths: tuple[str, ...] = ()  # where a result reports failure codes below its top level
 
+    @property
+    def max_invocation_seconds(self) -> int | None:
+        """Maximum whole-invocation bound; unknown if any operation is unbounded."""
+        bounds = [operation.max_invocation_seconds for operation in self.operations.values()]
+        return None if None in bounds else max(bounds, default=0)
+
     def value_schema(self, name: str) -> dict:
         """The JSON Schema a value of field ``name`` must fit."""
         return value_schema(self.fields[name])
@@ -330,76 +243,67 @@ class Definition:
     def command(self, operation: str, arguments: dict) -> Command:
         """The private command for a request that has passed ``validate``."""
         mapping = self.operations[operation].command
-        words = [*mapping["launcher"], *_parts(mapping["args"], arguments, arguments)]
         payload = _fill(mapping["payload"], arguments) if "payload" in mapping else None
-        return Command(tuple(words), None if payload is ABSENT else payload)
+        return Command((*mapping["launcher"], *_parts(mapping["args"], arguments, arguments)),
+                       None if payload is ABSENT else payload)
 
 
 def load(path, *, require_bound: bool = False) -> Definition:
     """Load and check one definition file. Raises ``DefinitionError`` naming the file.
 
-    With ``require_bound`` an operation without ``max_invocation_seconds`` is refused.
+    With ``require_bound`` an operation without a bound of its own or its tool's is refused.
     """
     path = Path(path)
-    try:
-        document = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        raise DefinitionError(f"{path.name}: cannot be read as JSON: {exc}") from exc
-    error = jsonschema.exceptions.best_match(jsonschema.Draft202012Validator(SCHEMA).iter_errors(document))
-    if error is not None:
-        where = "/".join(str(part) for part in error.absolute_path) or "(top level)"
-        raise DefinitionError(f"{path.name}: {where}: {error.message}")
+
+    def fail(message: str):
+        raise DefinitionError(f"{path.name}: {message}")
+
+    document = _read(path)
+    _check_schema(document, SCHEMA, fail)
+    entries = _error_entries(path, document, set(), fail)
     definition = Definition(
         tool=document["tool"], description=document["description"], selector=document["selector"],
         fields=document["fields"],
         operations={name: Operation(
             name=name, description=raw["description"], effect=raw["effect"], fields=tuple(raw["fields"]),
-            required=tuple(raw.get("required", ())), rules=tuple(raw.get("rules", ())),
-            command=raw["command"], examples=tuple(raw.get("examples", ())),
-            max_invocation_seconds=raw.get("max_invocation_seconds"))
+            required=tuple(raw.get("required", ())), rules=tuple(_rule(rule, fail) for rule in raw.get("rules", ())),
+            command=_command(document, name, raw, fail), examples=tuple(raw.get("examples", ())),
+            max_invocation_seconds=raw.get("max_invocation_seconds", document.get("max_invocation_seconds")))
             for name, raw in document["operations"].items()},
-        errors={code: entry if isinstance(entry, str) else entry["line"]
-                for code, entry in document["errors"].items()},
+        errors={code: entry if isinstance(entry, str) else entry["line"] for code, entry in entries.items()},
         readiness=tuple(document["readiness"]), path=path,
         failure_paths=tuple(document.get("failure_paths", ())),
-        error_details={code: dict(entry["details"]) for code, entry in document["errors"].items()
+        error_details={code: dict(entry["details"]) for code, entry in entries.items()
                        if isinstance(entry, dict) and entry.get("details")},
-        uncertain_errors=frozenset(code for code, entry in document["errors"].items()
+        uncertain_errors=frozenset(code for code, entry in entries.items()
                                    if isinstance(entry, dict) and entry.get("uncertain")))
-    _check(definition)
-    if require_bound:
-        missing = missing_bounds({definition.tool: definition})
-        if missing:
-            raise DefinitionError(f"{path.name}: no max_invocation_seconds for {', '.join(missing)}")
+    _check(definition, fail)
+    bound = document.get("max_invocation_seconds")
+    if bound is not None and bound != definition.max_invocation_seconds:
+        fail("the tool bound must be the maximum whole-invocation bound of its operations")
+    if require_bound and missing_bounds({definition.tool: definition}):
+        fail("no max_invocation_seconds for " + ", ".join(missing_bounds({definition.tool: definition})))
     return definition
 
 
-def missing_bounds(definitions: dict) -> list[str]:
-    """Every ``tool.operation`` that declares no ``max_invocation_seconds``, in order."""
-    return [f"{definition.tool}.{operation.name}" for definition in definitions.values()
-            for operation in definition.operations.values() if operation.max_invocation_seconds is None]
+def _read(path: Path) -> dict:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise DefinitionError(f"{path.name}: cannot be read as JSON: {exc}") from exc
 
 
-def check_call_limit(limit_seconds, definitions: dict) -> int:
-    """Confirm a host limit is strictly greater than every declared invocation bound.
-
-    ``limit_seconds`` is the host's effective call or idle limit in seconds (convert a
-    limit kept in milliseconds first). Returns the largest declared bound. Raises
-    ``CallLimitError`` when the limit is not a positive number, when any operation
-    declares no bound, or when the limit is equal to or below a bound; the message names
-    the operations concerned. This checks configuration only; no call is timed by it.
-    """
-    if isinstance(limit_seconds, bool) or not isinstance(limit_seconds, (int, float)) or not limit_seconds > 0:
-        raise CallLimitError("the call limit is not a positive number of seconds")
-    missing = missing_bounds(definitions)
-    if missing:
-        raise CallLimitError(f"no max_invocation_seconds for {', '.join(missing)}")
-    bounds = {f"{definition.tool}.{operation.name}": operation.max_invocation_seconds
-              for definition in definitions.values() for operation in definition.operations.values()}
-    short = [f"{name} ({bound} s)" for name, bound in bounds.items() if not limit_seconds > bound]
-    if short:
-        raise CallLimitError(f"the call limit of {limit_seconds} s does not exceed {', '.join(short)}")
-    return max(bounds.values(), default=0)
+def _error_entries(path: Path, document: dict, seen: set, fail) -> dict:
+    if path in seen:
+        fail("errors_from has a cycle")
+    seen.add(path)
+    entries = document["errors"]
+    if "errors_from" in document:
+        source = path.with_name(document["errors_from"] + ".json")
+        shared = _read(source)
+        _check_schema(shared, SCHEMA, fail)
+        entries = {**_error_entries(source, shared, seen, fail), **entries}
+    return entries
 
 
 def load_all(directory=None, *, require_bound: bool = False) -> dict:
@@ -415,6 +319,30 @@ def load_all(directory=None, *, require_bound: bool = False) -> dict:
                                   f"{definitions[definition.tool].path.name}")
         definitions[definition.tool] = definition
     return definitions
+
+
+def missing_bounds(definitions: dict) -> list[str]:
+    """Every ``tool.operation`` with no invocation bound, in order."""
+    return [f"{definition.tool}.{operation.name}" for definition in definitions.values()
+            for operation in definition.operations.values() if operation.max_invocation_seconds is None]
+
+
+def check_call_limit(limit_seconds, definitions: dict) -> int:
+    """Confirm a host limit (in seconds) is strictly greater than every declared bound.
+
+    Returns the largest bound. Raises ``CallLimitError`` when the limit is not a positive
+    number, when an operation has no bound, or when the limit is equal to or below one.
+    """
+    if isinstance(limit_seconds, bool) or not isinstance(limit_seconds, (int, float)) or not limit_seconds > 0:
+        raise CallLimitError("the call limit is not a positive number of seconds")
+    if missing_bounds(definitions):
+        raise CallLimitError(f"no max_invocation_seconds for {', '.join(missing_bounds(definitions))}")
+    bounds = {f"{definition.tool}.{operation.name}": operation.max_invocation_seconds
+              for definition in definitions.values() for operation in definition.operations.values()}
+    short = [f"{name} ({bound} s)" for name, bound in bounds.items() if not limit_seconds > bound]
+    if short:
+        raise CallLimitError(f"the call limit of {limit_seconds} s does not exceed {', '.join(short)}")
+    return max(bounds.values(), default=0)
 
 
 def value_schema(field: dict) -> dict:
@@ -434,15 +362,12 @@ def value_schema(field: dict) -> dict:
 
 def lookup(arguments, path: str):
     """The value at a field name or dotted path, or ``ABSENT``."""
-    if path == ".":
-        return arguments
     value = arguments
-    for part in path.split("."):
+    for part in () if path == "." else path.split("."):
         if not isinstance(value, dict) or part not in value:
             return ABSENT
         value = value[part]
     return value
-
 
 
 def holds(condition: dict, arguments: dict) -> bool:
@@ -463,14 +388,12 @@ def holds(condition: dict, arguments: dict) -> bool:
 
 def parse_formatted(value, format_name: str):
     """A ``date`` or ``date-time`` string as a date or datetime, or ``None`` when it is not one."""
-    if not isinstance(value, str):
-        return None
     try:
         if format_name == "date":
             return datetime.date.fromisoformat(value) if re.fullmatch(r"\d{4}-\d{2}-\d{2}", value) else None
         if re.match(r"\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}", value):
             return datetime.datetime.fromisoformat(value)
-    except ValueError:
+    except (TypeError, ValueError):
         pass
     return None
 
@@ -482,32 +405,116 @@ def _same(left, right) -> bool:
         and isinstance(left, (int, float)) and isinstance(right, (int, float)) and left == right)
 
 
-def _check(definition: Definition) -> None:
-    def fail(message: str):
-        raise DefinitionError(f"{definition.path.name}: {message}")
+def _check_schema(value, schema: dict, fail) -> None:
+    error = jsonschema.exceptions.best_match(
+        jsonschema.Draft202012Validator({"$defs": SCHEMA["$defs"], **schema}).iter_errors(value))
+    if error is not None:
+        where = "/".join(map(str, error.absolute_path)) or "(top level)"
+        fail(f"{where}: {error.message}")
 
+
+def _rule(raw: dict, fail) -> dict:
+    """Expand a compact rule, preserving the public ``kind`` representation."""
+    if "kind" not in raw:
+        kinds = [name for name in RULE_KINDS if name in raw]
+        if len(kinds) != 1:
+            fail("a rule must name exactly one supported kind")
+        kind = kinds[0]
+        value, rest = raw[kind], {key: item for key, item in raw.items() if key != kind}
+        if kind in (*LIST_RULES, "requires", "before", "unique_by"):
+            schema = {**_NAMES, "minItems": 2}
+            if kind in ("before", "unique_by"):
+                schema = {**schema, "maxItems": 2, "uniqueItems": False}
+            _check_schema(value, schema, fail)
+        if kind in LIST_RULES:
+            fields = {"fields": value}
+        elif kind == "requires":
+            fields = {"field": value[0], "fields": value[1:]}
+        elif kind == "before":
+            fields = {"first": value[0], "second": value[1]}
+        elif kind == "unique_by":
+            fields = {"field": value[0], "key": value[1]}
+        else:
+            fields = {"field": value}
+        if rest.keys() & fields.keys():
+            fail("a compact rule repeats its fields")
+        raw = {"kind": kind, **fields, **rest}
+    _check_schema(raw, {"$ref": "#/$defs/rule"}, fail)
+    return raw
+
+
+def _command(tool: dict, name: str, raw: dict, fail) -> dict:
+    """An operation's command in full: the tool's template with this operation's words and fields."""
+    if isinstance(raw.get("command"), dict):
+        _check_command(raw["command"], fail)
+        return raw["command"]
+    template = raw.get("command", tool.get("command"))
+    if template is None or "launcher" not in tool:
+        fail(f"operation {name}: no command, and the tool declares no launcher and command")
+    _check_schema(template, {"type": "array", "items": {"$ref": "#/$defs/part"}}, fail)
+    if set(raw.get("parts", {})) - set(raw["fields"]):
+        fail(f"operation {name}: parts names a field the operation does not accept")
+    payload = raw.get("payload")
+    automatic_payload = tool.get("payload", False) and payload is not False
+    used = _command_fields({"args": template, "payload": payload or {}})
+    rest = [field for field in raw["fields"] if field not in used]
+    args: list = []
+    for word in template:
+        if word == "$words":
+            args += raw.get("words", [name])
+        elif word == "$effect":
+            args.append(raw["effect"])
+        elif word == "$fields":
+            for field in rest:
+                declared = tool["fields"].get(field, {"type": "string"})
+                option = declared.get("option", "--" + field.replace("_", "-"))
+                default = {"option": option, "field": field}
+                part = raw.get("parts", {}).get(field, declared.get("part", default))
+                if isinstance(part, list):
+                    args.extend(part)
+                elif part is not None:
+                    args.append(part)
+            rest = []
+        else:
+            args.append(word)
+    if rest and not automatic_payload:
+        fail(f"operation {name}: no word or payload uses {', '.join(rest)}")
+    document = {tool["fields"].get(field, {}).get("key", field): {"$field": field} for field in rest}
+    document.update(payload or {})
+    command = {"launcher": tool["launcher"], "args": args}
+    if document or isinstance(payload, dict) or automatic_payload:
+        command["payload"] = document
+    _check_command(command, fail)
+    return command
+
+
+def _check_command(command: dict, fail) -> None:
+    _check_schema(command, {
+        "type": "object", "additionalProperties": False, "required": ["launcher", "args"],
+        "properties": {"launcher": {**_TEXTS, "minItems": 1}, "payload": {"type": "object"},
+                       "args": {"type": "array", "items": {"$ref": "#/$defs/part"}}}}, fail)
+
+
+def _check(definition: Definition, fail) -> None:
     if definition.selector in definition.fields:
         fail(f"the selector {definition.selector} must not also be declared under fields")
     for name, field in definition.fields.items():
         _check_field(field, name, fail)
-        if "default" in field:
-            if jsonschema.Draft202012Validator(value_schema(field)).is_valid(field["default"]) is False:
-                fail(f"field {name}: its default does not fit the field")
+        if "default" in field and not jsonschema.Draft202012Validator(value_schema(field)).is_valid(field["default"]):
+            fail(f"field {name}: its default does not fit the field")
     for operation in definition.operations.values():
-        where = f"operation {operation.name}"
-        accepted = set(operation.fields)
+        where, accepted = f"operation {operation.name}", set(operation.fields)
         for name in operation.fields:
             if name not in definition.fields:
                 fail(f"{where}: field {name} is not declared")
         for name in operation.required:
-            if name not in accepted:
-                fail(f"{where}: required field {name} is not among its fields")
-            if "default" in definition.fields[name]:
-                fail(f"{where}: required field {name} has a default")
+            if name not in accepted or "default" in definition.fields[name]:
+                fail(f"{where}: required field {name} is not among its fields, or has a default")
         for rule in operation.rules:
+            if rule["kind"] not in RULE_KINDS:
+                fail(f"{where}: unknown rule kind {rule['kind']}")
             named = [*rule.get("fields", ()), *(rule[key] for key in ("field", "first", "second") if key in rule)]
-            named += _condition_fields(rule.get("when"))
-            for name in named:
+            for name in (*named, *_condition_fields(rule.get("when"))):
                 if name.split(".")[0] not in accepted:
                     fail(f"{where}: a {rule['kind']} rule names {name}, which is not among its fields")
         for name in _command_fields(operation.command):
@@ -580,12 +587,10 @@ def _command_fields(command: dict) -> set[str]:
 def _word(value, mapping: dict | None) -> str:
     if isinstance(value, bool):
         text = "true" if value else "false"
-    elif isinstance(value, float):
-        text = repr(value)
     elif isinstance(value, (dict, list)):
         text = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
     else:
-        text = str(value)
+        text = repr(value) if isinstance(value, float) else str(value)
     return (mapping or {}).get(text, text)
 
 
@@ -595,35 +600,29 @@ def _parts(parts, scope, arguments: dict) -> list[str]:
     for part in parts:
         if isinstance(part, str):
             words.append(part)
+        elif "when" in part and not holds(part["when"], arguments):
             continue
-        if "when" in part and not holds(part["when"], arguments):
-            continue
-        if "each" in part:
+        elif "each" in part:
             elements = lookup(scope, part["each"])
             for element in elements if isinstance(elements, list) else ():
                 words.extend(_parts(part["args"], element, arguments))
-            continue
-        if "flag" in part:
+        elif "flag" in part:
             if "field" not in part or lookup(scope, part["field"]) is part.get("equals", True):
                 words.append(part["flag"])
-            continue
-        if "value" in part:
+        elif "value" in part:
             words.extend((part["option"], part["value"]))
-            continue
-        value = lookup(scope, part["field"])
-        if value is ABSENT:
-            continue
-        if part.get("json"):
-            values = [json.dumps(value, ensure_ascii=False, separators=(",", ":"))]
-        else:
-            values = [_word(item, part.get("map")) for item in (value if isinstance(value, list) else [value])]
-        if "option" not in part:
-            words.extend(values)
-        elif "join" in part and isinstance(value, list):
-            words.extend((part["option"], part["join"].join(values)))
-        else:
-            for item in values:
-                words.extend((part["option"], item))
+        elif (value := lookup(scope, part["field"])) is not ABSENT:
+            if part.get("json"):
+                values = [json.dumps(value, ensure_ascii=False, separators=(",", ":"))]
+            else:
+                values = [_word(item, part.get("map")) for item in (value if isinstance(value, list) else [value])]
+            if "option" not in part:
+                words.extend(values)
+            elif "join" in part and isinstance(value, list):
+                words.extend((part["option"], part["join"].join(values)))
+            else:
+                for item in values:
+                    words.extend((part["option"], item))
     return words
 
 

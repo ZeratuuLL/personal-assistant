@@ -1,15 +1,4 @@
-"""The two rejection results of the task tools, and their serializer.
-
-Audience: the validator, the dispatcher and anything that returns a result to a host.
-
-A request that fails validation gets exactly one of these objects and nothing is started:
-
-- unsupported operation: the tool is not registered, or the request names no operation
-  this tool has. It takes precedence over every field fault;
-- invalid parameter: the operation is known and one field is wrong. The object names that
-  one field and never carries the value that was supplied. When no safe name exists (an
-  unknown field whose name is not an ordinary identifier) the parameter is ``null``.
-"""
+"""Stable rejection shapes and compact JSON, without echoing caller values."""
 import json
 
 UNSUPPORTED_MESSAGE = "This operation is not supported. Check the skill instructions for a supported operation."
