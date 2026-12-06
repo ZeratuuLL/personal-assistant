@@ -130,6 +130,14 @@ Apply ordinary registration with this writer transfer:
 No polling/readiness handshake or mirrored state is needed. See the
 [writer contract](working-plans.md#orchestrator-startup) for unindexed history.
 
+For a Claude print-mode orchestrator with long background work, set
+`CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0` for that invocation and unset
+`CLAUDE_CODE_DISABLE_BACKGROUND_TASKS`. The print client can otherwise stop its
+children after ten minutes without another parent turn. Keep waits bounded in
+the supervising agent so human prompts can still be relayed promptly. A parent
+exit of zero does not prove its children finished: check the native completion
+records and stderr, and recover interrupted work in the same sessions.
+
 ## Generic CLI sessions
 
 Flags without native role loading create generic sessions. These mechanics apply
