@@ -22,19 +22,54 @@ user. A turn that did not complete also saves the reason shown for it (``REASONS
 ``recover`` runs once at startup, before the listener opens: every turn left open
 by an earlier server is closed as interrupted and never relaunched, and its
 runtime group is ended only when the recorded child identity still matches.
+
+**A turn's events.** Everything a turn tells a listener is one ordered log held in
+memory (``_Turn.log``): ``turn_started``, ``text``, the tool events below and the
+final event. Event ``n`` is the ``n``-th entry, counting from 1. ``_Turn.follow(after)``
+gives the events after ``n = after`` and then each new one as it is published, until
+the turn has ended and the log is read out. Any number of listeners may follow, from
+any position, at any time: a listener that went away loses nothing and repeats
+nothing, because following only reads. The log of a conversation's latest turn is
+kept until its next turn starts.
+
+**Tool events.** ``EventSink`` is one loopback listener for the whole server. Each
+turn gets a random token; the token and the listener's address go to the runtime
+(``TurnContext``, and ``PA_EVENT_SINK`` / ``PA_EVENT_TOKEN`` in its environment). A
+tool server started for the turn connects, writes ``{"sink": 1, "token": TOKEN}``
+and then one task-tool event per line (the format of ``packages/domain_api/events.py``,
+version 1). The token ties the connection to its turn; each event's ``call_id`` ties
+it to one tool call. They are published on the turn's log as:
+
+- ``tool_progress`` ``{turn, call_id, sequence, time, stage}``: ``started``, ``output``
+  (with ``stream``) or ``stopping`` (with ``reason``). Of several ``output`` events in a
+  row for one call only the first is published;
+- ``tool_readiness`` ``{turn, call_id, sequence, time, message}``: a person must act now.
+  It stands until that call's ``tool_result``. It is for display only;
+- ``tool_result`` ``{turn, call_id, sequence, time, status}``: the call is over. A
+  connection that closes with a call still open ends that call here as ``lost``.
+
+A token is retired when its turn's ``end`` record is saved; lines that arrive later
+are dropped. Events are never saved: they show a running turn and decide nothing.
 """
+import json
 import os
-import queue
+import secrets
 import shutil
+import socket
 import sys
 import threading
 import traceback
+from datetime import datetime, timezone
+from pathlib import Path
 
 from . import procs
-from .runtimes.base import RUNTIME_ERROR_CODES, Final, Native, Text
+from .runtimes.base import RUNTIME_ERROR_CODES, Final, Launch, Native, Text, TurnContext
 from .store import Store, open_turn
 
 STDERR_KEPT_CHARS = 65536
+SINK_ENV, TOKEN_ENV = "PA_EVENT_SINK", "PA_EVENT_TOKEN"
+TOOL_EVENT_VERSION = 1
+_PROGRESS_FIELDS = ("stage", "stream", "reason")
 
 # The reason shown for a turn that did not complete: by error code for a failed turn, by status
 # for an interrupted one. It is saved in the ``end`` record and sent with the final event.
@@ -57,12 +92,155 @@ class _Turn:
     def __init__(self, conversation_id: str, number: int):
         self.conversation_id = conversation_id
         self.number = number
-        self.events: queue.Queue = queue.Queue()
+        self.log: list[tuple[str, dict]] = []   # every event so far; event n is log[n - 1]
+        self.changed = threading.Condition()    # guards the log, ``closed`` and ``calls``
+        self.closed = False
+        self.calls: dict[str, str] = {}         # tool call -> the kind of its last published event
         self.guard = threading.Lock()   # orders stop requests against the spawn
         self.stop: str | None = None    # "cancelled" or "interrupted" once requested
         self.proc = None
+        self.token: str | None = None   # the turn's place at the event sink, while it has one
+        self.files: tuple[Path, ...] = ()   # per-turn files to remove when the turn ends
         self.reply: list[str] = []      # text delivered so far; saved only if the turn completes
         self.done = threading.Event()
+
+    def publish(self, name: str, data: dict) -> None:
+        with self.changed:
+            if not self.closed:
+                self.log.append((name, data))
+                self.changed.notify_all()
+
+    def close(self) -> None:
+        with self.changed:
+            self.closed = True
+            self.changed.notify_all()
+
+    def follow(self, after: int = 0):
+        """Yield ``(n, name, data)`` for each event after ``after``, waiting for new ones until the turn has ended."""
+        position = max(0, after)
+        while True:
+            with self.changed:
+                while len(self.log) <= position and not self.closed:
+                    self.changed.wait()
+                batch = self.log[position:]
+            if not batch:
+                return
+            for name, data in batch:
+                position += 1
+                yield position, name, data
+
+    def tool_event(self, event: dict) -> None:
+        """Publish one task-tool event (already checked) as its stream kind."""
+        call_id, kind = event["call_id"], event["kind"]
+        data = {"turn": self.number, "call_id": call_id, "sequence": event["sequence"], "time": event["time"]}
+        with self.changed:
+            if kind == "progress":
+                if event["stage"] == "output" and self.calls.get(call_id) == "output":
+                    return  # still writing: said once
+                self.calls[call_id] = event["stage"]
+                data.update({key: event[key] for key in _PROGRESS_FIELDS if key in event})
+            elif kind == "readiness":
+                self.calls[call_id] = kind
+                data["message"] = event["message"]
+            else:
+                self.calls.pop(call_id, None)
+                data["status"] = event["status"]
+            self.publish(f"tool_{kind}", data)
+
+
+def _tool_event(line: str) -> dict | None:
+    """One sink line as a task-tool event, or None when it is not one this version reads."""
+    try:
+        event = json.loads(line)
+    except ValueError:
+        return None
+    if not isinstance(event, dict) or event.get("version") != TOOL_EVENT_VERSION:
+        return None
+    call_id, sequence, kind = event.get("call_id"), event.get("sequence"), event.get("kind")
+    if not isinstance(call_id, str) or not 0 < len(call_id) <= 200 or type(sequence) is not int:
+        return None
+    if not isinstance(event.get("time"), str):
+        return None
+    if kind == "progress":
+        fits = event.get("stage") in ("started", "output", "stopping") and all(
+            isinstance(event[key], str) for key in _PROGRESS_FIELDS if key in event)
+    elif kind == "readiness":
+        fits = isinstance(event.get("message"), str) and bool(event["message"])
+    else:
+        fits = kind == "result" and event.get("status") in ("completed", "cancelled", "lost")
+    return event if fits else None
+
+
+class EventSink:
+    """The server's loopback listener for task-tool events; see the module text."""
+
+    def __init__(self):
+        self._server = socket.create_server(("127.0.0.1", 0))
+        self.address = f"127.0.0.1:{self._server.getsockname()[1]}"
+        self._turns: dict[str, _Turn] = {}
+        self._guard = threading.Lock()
+        threading.Thread(target=self._accept, daemon=True).start()
+
+    def open(self, turn: _Turn) -> str:
+        token = secrets.token_hex(16)
+        with self._guard:
+            self._turns[token] = turn
+        return token
+
+    def retire(self, token: str | None) -> None:
+        with self._guard:
+            self._turns.pop(token, None)
+
+    def close(self) -> None:
+        self._server.close()
+
+    def _current(self, token) -> _Turn | None:
+        with self._guard:
+            return self._turns.get(token) if isinstance(token, str) else None
+
+    def _accept(self) -> None:
+        while True:
+            try:
+                connection, _ = self._server.accept()
+            except OSError:
+                return  # closed
+            threading.Thread(target=self._serve, args=(connection,), daemon=True).start()
+
+    def _serve(self, connection: socket.socket) -> None:
+        open_calls: dict[str, int] = {}     # call -> its last sequence number
+        turn, token = None, None
+        try:
+            with connection, connection.makefile("r", encoding="utf-8", errors="replace") as reader:
+                try:
+                    hello = json.loads(reader.readline())
+                except ValueError:
+                    return
+                if not isinstance(hello, dict) or hello.get("sink") != 1:
+                    return
+                token = hello.get("token")
+                turn = self._current(token)
+                if turn is None:
+                    return
+                for line in reader:
+                    event = _tool_event(line)
+                    if event is None:
+                        continue
+                    if self._current(token) is not turn:
+                        return  # the turn has ended; nothing later is shown
+                    if event["kind"] == "result":
+                        open_calls.pop(event["call_id"], None)
+                    else:
+                        open_calls[event["call_id"]] = event["sequence"]
+                    turn.tool_event(event)
+        except OSError:
+            pass
+        finally:
+            # The tool server went away with calls still open: each is over as far as this turn can tell.
+            if turn is not None and self._current(token) is turn:
+                now = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+                for call_id, sequence in open_calls.items():
+                    turn.tool_event({"call_id": call_id, "sequence": sequence + 1, "time": now,
+                                     "kind": "result", "status": "lost"})
 
 
 def _classified(code) -> str:
@@ -95,6 +273,11 @@ def _ending(status: str, error_code: str | None = None, reply: str = "") -> dict
     return fields
 
 
+def final_event(end: dict) -> dict:
+    """What a turn's final event carries, from its ``end`` record."""
+    return {key: end[key] for key in ("seq", "turn", "next_actor", "error_code", "reason") if key in end}
+
+
 class Turns:
     def __init__(self, store: Store, cwd: str, lookup):
         self.store = store
@@ -104,6 +287,9 @@ class Turns:
         # Per conversation: the turn lock, and an entry lock that orders turn starts against ``when_idle``.
         self._locks: dict[str, tuple[threading.Lock, threading.Lock]] = {}
         self._running: dict[str, _Turn] = {}
+        self._latest: dict[str, _Turn] = {}     # each conversation's latest turn of this server, running or ended
+        self.sink = EventSink()
+        self.private_dir = store.root / "turns"  # per-turn files of the runtime descriptions
 
     def _conversation_locks(self, conversation_id: str) -> tuple[threading.Lock, threading.Lock]:
         with self._guard:
@@ -121,8 +307,20 @@ class Turns:
                 raise Busy(conversation_id)
             return change()
 
-    def start(self, conversation_id: str, text: str) -> queue.Queue:
-        """Record the user message and run the turn; events arrive on the returned queue, then None."""
+    def running(self, conversation_id: str) -> int | None:
+        """The number of the conversation's turn in progress, or None."""
+        with self._guard:
+            turn = self._running.get(conversation_id)
+        return turn.number if turn else None
+
+    def find(self, conversation_id: str, number: int) -> _Turn | None:
+        """The turn whose events can still be followed: the conversation's latest one of this server."""
+        with self._guard:
+            turn = self._latest.get(conversation_id)
+        return turn if turn is not None and turn.number == number else None
+
+    def start(self, conversation_id: str, text: str) -> _Turn:
+        """Record the user message and run the turn; its events are read with ``follow``."""
         lock, entry = self._conversation_locks(conversation_id)
         with entry:  # the turn lock is only ever taken here, so ``when_idle`` can rely on its state
             acquired = lock.acquire(blocking=False)
@@ -134,12 +332,13 @@ class Turns:
             user = self.store.append(conversation_id, turn.number, "user", text=text, next_actor="agent")
             with self._guard:
                 self._running[conversation_id] = turn
+                self._latest[conversation_id] = turn
         except BaseException:
             lock.release()
             raise
-        turn.events.put(("turn_started", {"seq": user["seq"], "turn": turn.number}))
+        turn.publish("turn_started", {"seq": user["seq"], "turn": turn.number})
         threading.Thread(target=self._run, args=(turn, text, lock), daemon=True).start()
-        return turn.events
+        return turn
 
     def cancel(self, conversation_id: str) -> bool:
         """Cancel the running turn and return once its final record is written; False when none runs."""
@@ -151,6 +350,7 @@ class Turns:
             running = list(self._running)
         for conversation_id in running:
             self._stop(conversation_id, "interrupted")
+        self.sink.close()
 
     def _stop(self, conversation_id: str, status: str) -> bool:
         with self._guard:
@@ -174,6 +374,12 @@ class Turns:
             if turn.proc is not None:
                 procs.terminate(turn.proc)
             status, error_code = turn.stop or "failed", None if turn.stop else "runtime_failed"
+        self.sink.retire(turn.token)  # what a tool server still sends is no longer part of this turn
+        for path in turn.files:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
         end = self.store.append(turn.conversation_id, turn.number, "end",
                                 **_ending(status, error_code, "".join(turn.reply)))
         # The turn is over once its end record is saved: free the conversation before the client
@@ -183,9 +389,8 @@ class Turns:
         lock.release()
         turn.done.set()
         if status != "interrupted":  # a stopping server sends no final event
-            turn.events.put((f"turn_{status}", {key: end[key] for key in (
-                "seq", "turn", "next_actor", "error_code", "reason") if key in end}))
-        turn.events.put(None)
+            turn.publish(f"turn_{status}", final_event(end))
+        turn.close()
 
     def _drive(self, turn: _Turn, text: str) -> tuple[str, str | None]:
         meta = self.store.meta(turn.conversation_id)
@@ -193,11 +398,22 @@ class Turns:
         executable = shutil.which(runtime.executable) if runtime else None
         if not executable:
             return turn.stop or "failed", None if turn.stop else "runtime_not_installed"
-        argv = [executable, *runtime.argv(meta["model"], meta["effort"], dict(meta["native"]))]
+        turn.token = self.sink.open(turn)
+        if hasattr(runtime, "launch"):
+            context = TurnContext(conversation_id=turn.conversation_id, turn=turn.number, checkout=Path(self.cwd),
+                                  private_dir=self.private_dir, sink_address=self.sink.address,
+                                  sink_token=turn.token)
+            launch_with = runtime.launch(meta["model"], meta["effort"], dict(meta["native"]), context)
+        else:
+            launch_with = Launch(runtime.argv(meta["model"], meta["effort"], dict(meta["native"])))
+        turn.files = tuple(launch_with.files)
+        argv = [executable, *launch_with.argv]
+        env = {**procs.clean_env(os.environ), **launch_with.env,
+               SINK_ENV: self.sink.address, TOKEN_ENV: turn.token}
         with turn.guard:
             if turn.stop:
                 return turn.stop, None
-            proc = procs.spawn(argv, self.cwd, procs.clean_env(os.environ))
+            proc = procs.spawn(argv, self.cwd, env)
             turn.proc = proc
         launch = {"argv": argv, "model": meta["model"], "effort": meta["effort"]}
         child = procs.identity(proc.pid)
@@ -221,7 +437,7 @@ class Turns:
                     self.store.set_native(turn.conversation_id, native)
                 elif isinstance(item, Text) and not turn.stop:
                     turn.reply.append(item.text)
-                    turn.events.put(("text", {"turn": turn.number, "text": item.text}))
+                    turn.publish("text", {"turn": turn.number, "text": item.text})
         exit_code = proc.wait()
         for thread in threads:
             thread.join()

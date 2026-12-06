@@ -218,7 +218,11 @@ class HostOriginTests(WebCase):
 
         listeners = subprocess.run(["lsof", "-nP", "-a", "-p", str(server.proc.pid), "-iTCP", "-sTCP:LISTEN"],
                                    capture_output=True, text=True).stdout.splitlines()[1:]
-        self.assertEqual([line.split()[-2] for line in listeners], [f"127.0.0.1:{server.port}"])
+        # Two listeners, both on loopback: the HTTP interface and the sink for task-tool events.
+        addresses = [line.split()[-2] for line in listeners]
+        self.assertEqual(len(addresses), 2)
+        self.assertIn(f"127.0.0.1:{server.port}", addresses)
+        self.assertTrue(all(address.startswith("127.0.0.1:") for address in addresses), addresses)
 
     def test_a_foreign_origin_can_change_and_launch_nothing(self):
         server = self.serve()
@@ -461,7 +465,8 @@ class ReadTests(WebCase):
         server = self.serve()
         conversation = server.create("stub-one", "model-a", "low")
         empty = server.read(conversation)
-        self.assertEqual(set(empty), {"id", "runtime", "model", "effort", "created_at", "next_actor", "messages",
+        self.assertEqual(set(empty), {"id", "runtime", "model", "effort", "created_at", "next_actor", "running_turn",
+                                      "messages",
                                       "turns"})
         self.assertEqual((empty["messages"], empty["turns"], empty["next_actor"]), ([], [], "user"))
 

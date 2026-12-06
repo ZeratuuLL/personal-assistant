@@ -1,22 +1,42 @@
 """The installed Claude Code CLI, described for the shared turn driver.
 
-Claude Code stays the agent: it finds and runs the repository's skills itself and
-decides every tool call under its own policy. This module only says how to start
-it, what its output lines mean and how a failure is named.
+Claude Code stays the agent: it finds and reads the repository's skills itself.
+This module says how to start it in personal-assistant mode (``assistant_mode``),
+what its output lines mean and how a failure is named.
 
 Launch (the driver prepends the resolved ``claude`` and runs it in the skill
 checkout; the prompt arrives on stdin)::
 
-    -p --model M --effort E --permission-mode auto --permission-prompts none
-       --disallowedTools 'mcp__*' --output-format stream-json --verbose
+    -p --model M --effort E --permission-mode dontAsk --permission-prompts none
+       --mcp-config TURN_FILE --strict-mcp-config
+       --tools Skill,Read
+       --allowedTools Skill Read(//CHECKOUT/skills/**) ... mcp__pa__weather ...
+       --disallowedTools mcp__claude_ai_* Bash Edit Write NotebookEdit
+       --append-system-prompt TEXT --output-format stream-json --verbose
 
 A later turn adds ``--resume SESSION`` after ``-p`` and never starts a fresh
-session. ``auto`` is Claude Code's own permission mode in which its classifier
-decides which actions run; with ``--permission-prompts none`` whatever would ask
-is denied while the turn goes on. ``--disallowedTools 'mcp__*'`` takes the account
-connector tools away; the generic MCP resource tools, named otherwise, stay.
-Nothing here adds an allow rule, a skill or another policy, and a turn Claude Code
-denies or fails is reported as it ended.
+session. What each part does:
+
+- ``TURN_FILE`` is written for this turn in the app's private folder, readable by
+  this user only, and removed when the turn ends. It registers one server, this
+  project's ``bin/pa-tools``, with the turn's event sink in its environment and
+  the call limit as its ``timeout``. ``--strict-mcp-config`` makes it the only
+  server: the person's own servers and the project's are not loaded.
+- ``--tools`` leaves two built-in tools, the ones skills need: ``Skill`` and
+  ``Read``. There is no shell and no tool that writes files.
+- ``dontAsk`` denies whatever is not allowed, and the allow list is exact: the two
+  built-in tools, ``Read`` only for the skill folder and the generated parameter
+  reference, and each generated binding by name (``mcp__pa__NAME``), write
+  bindings included. There is no wildcard.
+- The account's own connectors are switched off in the environment
+  (``ENABLE_CLAUDEAI_MCP_SERVERS=false``) and denied by name pattern as well. The
+  shell and file-writing tools are denied by name too, should a later version
+  offer them regardless of ``--tools``.
+- ``TEXT`` is ``assistant-mode.md``, appended as given. Claude Code records a
+  conversation's system prompt on its first request, so a conversation begun
+  before this mode keeps its earlier prompt until it is compacted.
+
+A turn Claude Code denies or fails is reported as it ended.
 
 Output is one JSON event per stdout line (shapes observed with Claude Code 2.1.325):
 
@@ -37,7 +57,23 @@ and their results, denied tools, skill text and task notices.
 """
 import json
 
-from .base import CatalogFailed, CatalogModel, Final, Native, Text
+from pathlib import Path
+
+from .. import assistant_mode
+from .base import CatalogFailed, CatalogModel, Final, Launch, Native, Text, TurnContext
+
+# The built-in tools left to the session: what loading a skill and its references needs.
+BUILT_IN_TOOLS = ("Skill", "Read")
+# The account's own connectors, and the tools this mode never offers.
+DENIED_TOOLS = ("mcp__claude_ai_*", "Bash", "Edit", "Write", "NotebookEdit")
+
+
+def allowed_tools(checkout: Path) -> list[str]:
+    """The exact allow list: skills, their reading, and each generated binding by name."""
+    root = "/" + str(Path(checkout))  # ``//`` starts an absolute path in a permission rule
+    return ["Skill", *(f"Read({root}/{pattern})" for pattern in assistant_mode.READABLE),
+            *(f"mcp__{assistant_mode.SERVER_NAME}__{name}" for name in assistant_mode.bindings())]
+
 
 # A turn may hold several whole messages, such as a note before a tool call and the
 # answer after it. The driver joins text as given, so each message ends its own paragraph.
@@ -56,11 +92,30 @@ class ClaudeCodeLocal:
     # stderr, runs the turn at its default effort and reports success.
     efforts = ("low", "medium", "high", "xhigh", "max")
 
-    def argv(self, model: str, effort: str, native: dict) -> list[str]:
+    def launch(self, model: str, effort: str, native: dict, context: TurnContext) -> Launch:
+        limit_ms = assistant_mode.CALL_LIMIT_SECONDS * 1000
+        config = assistant_mode.write_config(
+            context.private_dir / f"{context.conversation_id}-{context.turn}.mcp.json",
+            {"mcpServers": {assistant_mode.SERVER_NAME: {
+                "command": assistant_mode.server_command(context.checkout), "args": [],
+                "env": {assistant_mode.SINK_ENV: context.sink_address, assistant_mode.TOKEN_ENV: context.sink_token},
+                "timeout": limit_ms}}})
         session = ["--resume", native["session_id"]] if native else []
-        return ["-p", *session, "--model", model, "--effort", effort,
-                "--permission-mode", "auto", "--permission-prompts", "none",
-                "--disallowedTools", "mcp__*", "--output-format", "stream-json", "--verbose"]
+        argv = ["-p", *session, "--model", model, "--effort", effort,
+                "--permission-mode", "dontAsk", "--permission-prompts", "none",
+                "--mcp-config", str(config), "--strict-mcp-config",
+                "--tools", ",".join(BUILT_IN_TOOLS),
+                "--allowedTools", *allowed_tools(context.checkout),
+                "--disallowedTools", *DENIED_TOOLS,
+                "--append-system-prompt", assistant_mode.text(),
+                "--output-format", "stream-json", "--verbose"]
+        # The limit three ways: the server's own hard limit (in its configuration), the global one and the idle one.
+        env = {"ENABLE_CLAUDEAI_MCP_SERVERS": "false", "MCP_TOOL_TIMEOUT": str(limit_ms),
+               "CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT": str(limit_ms)}
+        return Launch(argv, env, (config,))
+
+    def argv(self, model: str, effort: str, native: dict) -> list[str]:
+        raise NotImplementedError("Claude Code is started through launch(), which needs the turn's context")
 
     def parse(self, line: str) -> list[Text | Native | Final]:
         event = json.loads(line)
