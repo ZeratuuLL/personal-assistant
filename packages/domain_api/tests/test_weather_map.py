@@ -102,7 +102,7 @@ class CommandTest(WeatherMapCase):
         request = self.check("weather", arguments)
         self.assertEqual(("bin/weather", "get", "--latitude", "48.85341", "--longitude", "2.3488",
                           "--timezone", "Europe/Paris", "--date", WEEK_AGO, "--units", "metric",
-                          "--country", "FR"), self.classified(request)[0].words)
+                          "--country", "FR", "--deadline", "4"), self.classified(request)[0].words)
         _, arguments, _ = ROWS["A3 place"]
         self.assertEqual(("bin/place-info", "get", "--query", "Space Needle, Seattle, WA",
                           "--include", "hours", "--include", "rating", "--json"),
@@ -133,6 +133,16 @@ class RejectionTest(WeatherMapCase):
     def test_weather_rejects_a_relative_phrase_as_date(self):
         _, arguments, _ = ROWS["A2 day"]
         self.assert_rejected_before_any_step("weather", {**arguments, "date": "last week"}, "date")
+
+    def test_weather_deadline(self):
+        _, arguments, _ = ROWS["A2 day"]
+        command, invocation = self.classified(self.check("weather", {**arguments, "deadline": 12.5}))
+        self.assertEqual("W-2", invocation.entry_id)
+        self.assertEqual(("--deadline", "12.5"), command.words[-2:])
+        for value in (0.5, 16):
+            self.assert_rejected_before_any_step("weather", {**arguments, "deadline": value}, "deadline")
+        self.assert_rejected_before_any_step("weather", {"operation": "search", "query": "Paris", "deadline": 5},
+                                             "deadline")
 
     def test_weather_rejects_other_faults(self):
         self.assert_rejected_before_any_step("weather", {"operation": "search", "query": "--country"}, "query")

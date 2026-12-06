@@ -22,7 +22,7 @@
               "items": {"type": "string", "enum": ["drive", "transit"]}, "default": ["drive"]},
     "depart_at": {"type": "string", "description": "When to leave: now, or a date and time with an offset or with time_zone.",
                   "pattern": "^(now|[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt ][0-9]{2}:[0-9]{2}(:[0-9]{2}(\\.[0-9]{1,9})?)?([Zz]|[+-][0-9]{2}:[0-9]{2})?)$"},
-    "arrive_by": {"type": "string", "description": "Arrive no later than this date and time (offset or time_zone); plans the latest departure.",
+    "arrive_by": {"type": "string", "description": "Arrive no later than this date and time (offset or time_zone); estimates a suitable departure.",
                   "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt ][0-9]{2}:[0-9]{2}(:[0-9]{2}(\\.[0-9]{1,9})?)?([Zz]|[+-][0-9]{2}:[0-9]{2})?$"},
     "arrival_deadline": {"type": "string", "description": "A deadline to check a departure against (offset or time_zone).",
                          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt ][0-9]{2}:[0-9]{2}(:[0-9]{2}(\\.[0-9]{1,9})?)?([Zz]|[+-][0-9]{2}:[0-9]{2})?$"},
