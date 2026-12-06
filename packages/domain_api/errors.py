@@ -34,11 +34,25 @@ code the table does not list, one of the utilities' own catch-alls (``CATCH_ALL_
 or a code whose line in the table is ``UNKNOWN_MESSAGE`` itself (that is how a definition
 lists a catch-all of its own). The code that was found is kept for the private trace only.
 
-**What never passes.** ``clean`` removes from data and partial results anything that is
-for a maintainer or names a command line: hint keys such as ``nextStep``, text that names
-a ``bin/...`` or ``npm run ...`` command (Google's next step, the hotel ``next`` and
-``retry`` lines), local file paths, log and diagnostic lines, and tracebacks. Standard
-error is never returned; the dispatcher files it in the private trace.
+**What never passes, and what always does.** Task content is data: the text of a message,
+a page, an event, a search hit or a review is returned exactly as the provider gave it,
+whatever it mentions, including commands and file paths. Nothing searches inside it.
+The utilities' own diagnostics and execution hints are removed only where a utility puts
+them:
+
+- standard error is never returned at all; the dispatcher files it in the private trace;
+- an error is reduced to its code and the table's line, so the utility's wording, its
+  ``nextStep`` hint and its "Logs saved at" line never leave;
+- in a JSON document, only the envelope (its top level) is touched: hint keys such as
+  ``nextStep``, ``requiredInput`` and log or traceback keys are dropped there and inside a
+  top-level ``error`` object and its ``details``; and the top-level ``next`` and ``retry``
+  lists lose the entries that are command lines (the hotel layers print those). Every
+  other key and every nested value passes untouched;
+- in text output, only whole lines of three kinds are dropped: a labelled hint that is a
+  command line (``Next: npm run ...``, ``Retry: ...``), a pointer to a local log
+  (``Logs saved at /...``, ``Diagnostic: /...``), and traceback lines. From the text a
+  failed command printed, the line that states its error code or repeats the error's
+  message is dropped as well, so the message is said once.
 """
 import json
 import re
@@ -64,12 +78,16 @@ _ERROR_KEYS = ("status", "error", "code", "message", "schema_version")
 _HINT_KEYS = frozenset({"nextstep", "next_step", "requiredinput", "required_input", "traceback", "stack",
                         "stacktrace", "logpath", "log_path", "logfile", "log_file", "diagnostic",
                         "diagnostics", "debuglog", "debug_log"})
-_COMMAND_LINE = re.compile(r"(?:^|[\s`'\"(=:])(?:\./)?bin/[a-z][a-z0-9-]*(?=$|[\s`'\")])|\bnpm\s+run\s+\S|\buv\s+run\s")
-_LOCAL_PATH = re.compile(r"(?:^|[\s`'\"(=:])(?:/Users/|/private/|/var/folders/|/var/tmp/|/tmp/|/Library/|~/)\S")
-_MAINTAINER_LINE = re.compile(
-    r"Logs saved at|Details saved at|Diagnostic(?: log)?\b.*:|Debug log:|Setup log:|Setup diagnostics:|"
-    r"Traceback \(most recent call last\)|^\s+File \".*\", line \d+|"
-    r"^\s*(?:next ?step|nextStep|next|retry|run)s?:\s*$", re.IGNORECASE)
+# The utility envelope's lists of follow-up command lines (the hotel layers print them).
+_COMMAND_LIST_KEYS = frozenset({"next", "retry"})
+# A command line: how a utility's own hint starts.
+_COMMAND_START = re.compile(r"\s*(?:\./)?(?:bin/[a-z][a-z0-9-]*(?:\s|$)|npm\s+run\s+\S|uv\s+run\s+\S)")
+# In text output: a labelled hint that is a command line, a pointer to a local log, a traceback.
+_HINT_LINE = re.compile(r"\s*(?:next(?: step)?|nextStep|retry|run(?: again)?)\s*:\s*(?:\./)?"
+                        r"(?:bin/[a-z][a-z0-9-]*(?:\s|$)|npm\s+run\s+\S|uv\s+run\s+\S)", re.IGNORECASE)
+_LOG_LINE = re.compile(r"(?:Logs saved at|Details saved at|Diagnostic:|Debug log:|Setup log:|Logs:|"
+                       r"[A-Za-z]+(?: [a-z]+)? diagnostics:)\s*(?:/|~/)\S|^\s*Diagnostic log could not be (?:saved|written)\.")
+_TRACEBACK_LINE = re.compile(r"Traceback \(most recent call last\):|\s+File \".*\", line \d+")
 
 
 def is_catch_all(code: str | None, definition: Definition) -> bool:
@@ -149,21 +167,30 @@ def partial_of(output, code: str | None, definition: Definition):
 
 
 def clean(value):
-    """Task data without maintainer hints, command lines, local paths, logs or tracebacks."""
+    """A command's standard output without the utility's own hints and diagnostics.
+
+    Task content is never searched or altered: see "What never passes" in the module text
+    for the few places that are.
+    """
     if isinstance(value, str):
-        return "\n".join(line for line in value.split("\n") if not _unsafe(line))
-    if isinstance(value, dict):
-        cleaned = {}
-        for key, item in value.items():
-            if isinstance(key, str) and key.lower() in _HINT_KEYS:
+        return "\n".join(line for line in value.split("\n") if not _backend_line(line))
+    if not isinstance(value, dict):
+        return value
+    cleaned = {}
+    for key, item in value.items():
+        name = key.lower() if isinstance(key, str) else ""
+        if name in _HINT_KEYS:
+            continue
+        if name in _COMMAND_LIST_KEYS:
+            item = _without_command_lines(item)
+            if item is _DROP:
                 continue
-            item = _clean_member(item)
-            if item is not _DROP:
-                cleaned[key] = item
-        return cleaned
-    if isinstance(value, list):
-        return [item for item in (_clean_member(item) for item in value) if item is not _DROP]
-    return value
+        elif name == "error" and isinstance(item, dict):
+            item = _without_hint_keys(item)
+            if isinstance(item.get("details"), dict):
+                item = {**item, "details": _without_hint_keys(item["details"])}
+        cleaned[key] = item
+    return cleaned
 
 
 def last_json_object(text: str):
@@ -184,20 +211,27 @@ def last_json_object(text: str):
 _DROP = object()
 
 
-def _clean_member(item):
-    """A member of an object or array, cleaned; ``_DROP`` when nothing of it may pass."""
+def _without_hint_keys(document: dict) -> dict:
+    return {key: item for key, item in document.items()
+            if not (isinstance(key, str) and key.lower() in _HINT_KEYS)}
+
+
+def _without_command_lines(item):
+    """An envelope's ``next`` or ``retry`` value without its command lines; ``_DROP`` when none is left.
+
+    Anything that is not a command line stays: a page cursor, a number, another object.
+    """
     if isinstance(item, str):
-        if "\n" in item:
-            return clean(item)
-        return _DROP if _unsafe(item) else item
-    if isinstance(item, (dict, list)):
-        cleaned = clean(item)
-        return _DROP if item and not cleaned else cleaned
+        return _DROP if _COMMAND_START.match(item) else item
+    if isinstance(item, list):
+        kept = [entry for entry in item if not (isinstance(entry, str) and _COMMAND_START.match(entry))]
+        return _DROP if item and not kept else kept
     return item
 
 
-def _unsafe(line: str) -> bool:
-    return bool(_COMMAND_LINE.search(line) or _LOCAL_PATH.search(line) or _MAINTAINER_LINE.search(line))
+def _backend_line(line: str) -> bool:
+    """Whether a line of text output is the utility's own hint, log pointer or traceback."""
+    return bool(_HINT_LINE.match(line) or _LOG_LINE.search(line) or _TRACEBACK_LINE.match(line))
 
 
 def _code_in(document, known: set) -> str | None:

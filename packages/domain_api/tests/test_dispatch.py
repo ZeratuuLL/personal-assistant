@@ -136,18 +136,72 @@ class ResultTest(DispatchCase):
         self.assertEqual({event["call_id"] for event in self.seen}, {"host-call-1"})
         self.assertEqual(self.seen[-1]["kind"], "result")
 
-    def test_command_lines_paths_and_hints_are_removed_from_data(self):
-        document = {"sections": [{"chain": "alpha", "hotels": ["A", "B"]}],
+    def test_the_utility_envelope_loses_its_hints_and_command_lines(self):
+        document = {"command": "search", "sections": [{"chain": "alpha", "hotels": ["A", "B"]}],
                     "retry": ["npm run hotel -- search --source alpha"], "next": ["npm run hotel -- open --hotels A"],
                     "nextStep": "./bin/google auth login --source google --profile home",
-                    "page": {"next": "cursor-2"}, "log": "/Users/someone/Library/logs/run.json",
-                    "notes": ["Rates are per night.", "Run bin/hotel rooms for more."]}
+                    "requiredInput": "Replace PRIMARY_EMAIL", "logPath": "/Users/someone/Library/logs/run.json"}
         result = self.failed(json.dumps(document), code=0)
-        self.assertEqual(result["data"], {"sections": [{"chain": "alpha", "hotels": ["A", "B"]}],
-                                          "page": {"next": "cursor-2"}, "notes": ["Rates are per night."]})
-        text = "Flights\n1. AS 301 $120\nNext: npm run flight -- search --source alaska\nLogs saved at /Users/x/l.json\n"
-        self.assertEqual(self.failed(text, code=0)["data"], "Flights\n1. AS 301 $120\n")
+        self.assertEqual(result, {"status": "ok", "data": {"command": "search",
+                                                           "sections": [{"chain": "alpha", "hotels": ["A", "B"]}]}})
         self.assert_private(result)
+        # an envelope key of the same name that holds no command line is data
+        kept = {"items": [1], "next": "cursor-2", "retry": ["after 30 s", "npm run hotel -- search"]}
+        self.assertEqual(self.failed(json.dumps(kept), code=0)["data"],
+                         {"items": [1], "next": "cursor-2", "retry": ["after 30 s"]})
+        text = ("Flights\n1. AS 301 $120\nNext: npm run flight -- search --source alaska\n"
+                "Retry: ./bin/weather get --date today\nLogs saved at /Users/x/l.json\nDiagnostic: /Users/x/d.json\n")
+        self.assertEqual(self.failed(text, code=0)["data"], "Flights\n1. AS 301 $120\n")
+
+    def test_provider_content_that_mentions_commands_or_paths_is_kept_whole(self):
+        said = ("Meeting decision: run npm run check before release.\nLogs saved at /Users/dana/build.log\n"
+                "Next: bin/deploy --prod\nTraceback (most recent call last):\n  File \"/Users/dana/app.py\", line 3\n"
+                "nextStep: ./bin/google auth login --source google --profile home")
+        outputs = {
+            "slack": {"content": [{"type": "text", "text": said}], "isError": False},
+            "gmail": {"source": "google", "profile": "home", "account": "a@example.com",
+                      "messages": [{"id": "m1", "subject": "Run bin/weather get, then npm run build",
+                                    "snippet": "see ~/Library/Logs/x.log and /tmp/out.json", "body": said,
+                                    "headers": {"next": "npm run next", "retry": ["npm run retry"]},
+                                    "labels": ["INBOX", "/Users/dana/label"]}],
+                      "nextPageToken": "t-2"},
+            "notion": {"content": [{"type": "text", "text": "# Runbook\n" + said}],
+                       "properties": {"next": "bin/run", "diagnostic": "see /var/tmp/x", "nextStep": "npm run x",
+                                      "Path": "/Users/dana/Documents", "traceback": said},
+                       "comments": [{"text": "Retry: npm run hotel -- search --source ihg"}]},
+        }
+        for label, output in outputs.items():
+            with self.subTest(label):
+                result = self.failed(json.dumps(output, ensure_ascii=False), code=0)
+                self.assertEqual(result, {"status": "ok", "data": output})
+        self.assertEqual(self.failed("Meeting decision: run npm run check before release.\nsee /Users/dana/x\n", code=0),
+                         {"status": "ok", "data": "Meeting decision: run npm run check before release.\nsee /Users/dana/x\n"})
+
+    def test_diagnostics_in_failure_output_are_still_removed(self):
+        content = {"summary": "Run npm run check before /Users/dana/release"}
+        failing = {"error": {"code": "INVALID_INPUT", "message": f"bad value, see /Users/someone/log {MARK}",
+                             "details": {"nextStep": "./bin/google auth login --source google --profile home"}},
+                   "nextStep": "./bin/google profile setup", "retry": ["npm run hotel -- search --source ihg"],
+                   "events": [content]}
+        result = self.failed(json.dumps(failing), stderr="Logs saved at /Users/someone/log.json\n", code=2)
+        self.assertEqual(result, {"status": "error", "error": "INVALID_INPUT",
+                                  "message": "The request could not be used as given.",
+                                  "partial": {"events": [content]}})  # the content that came with it is kept
+        text = ("Outbound options\n1. AS 301 $120\nnote from the airline: run npm run check\n"
+                "Retry: npm run flight -- search --source alaska\nLogs saved at /Users/x/l.json\n"
+                "Traceback (most recent call last):\n  File \"/Users/x/tool.py\", line 2, in main\n"
+                "Return leg failed.\nError code: INVALID_INPUT\n")
+        result = self.failed(text, stderr=f"Return leg failed.\nError code: INVALID_INPUT\nLogs saved at /Users/x/l.json\n"
+                                          f"nextStep: ./bin/google auth login\ntoken={MARK}\n", code=2)
+        self.assertEqual(result, {"status": "error", "error": "INVALID_INPUT",
+                                  "message": "The request could not be used as given.",
+                                  "partial": "Outbound options\n1. AS 301 $120\nnote from the airline: run npm run check\n"
+                                             "Return leg failed."})
+        for forbidden in ("Logs saved", "Traceback", "nextStep", "Retry:", "/Users/x", MARK, "host-call-1"):
+            self.assertNotIn(forbidden, results.dumps(result))
+        unknown = self.failed(stderr="Traceback (most recent call last):\n  File \"/Users/x/t.py\", line 2\n"
+                                     "RuntimeError: boom\nnextStep: npm run fix\n")
+        self.assertEqual(unknown, UNKNOWN)
 
     def test_rejections_are_returned_as_they_are_and_start_nothing(self):
         self.assertEqual(self.call({"operation": "read"}, tool="nope"), results.unsupported_operation())
