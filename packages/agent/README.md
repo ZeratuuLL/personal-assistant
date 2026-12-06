@@ -193,10 +193,16 @@ rejoins a running turn after the last received event; a conversation read names
 its `running_turn`. A page reconnect does not repeat the task or fall back to
 periodic conversation/status reads.
 
-When a turn ends normally, the runner keeps its event listener active for up to
-five seconds while the tool server closes, delivering received tool events
-before the turn's final event. A cancelled turn does not wait and may omit late
-tool events.
+When a turn ends normally, the server waits up to five seconds for its tool
+server to close. Results received within that wait are delivered before the
+turn's final event and can be replayed. If the tool server has not closed, calls
+still missing a result end on the stream as `lost` before the final event; later
+events from those calls are dropped.
+
+A cancellation accepted before the outcome is decided, including during that
+wait, ends the turn as `turn_cancelled`, never completed. Its open calls end as
+`cancelled`, without waiting for late events. Once the outcome is decided,
+cancellation is refused with `not_running`.
 
 A second loopback listener receives correlated task events using per-turn
 credentials kept out of model parameters. The app's overall call backstop is
