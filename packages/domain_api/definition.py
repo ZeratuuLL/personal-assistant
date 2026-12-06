@@ -87,8 +87,14 @@ A PART is a literal word, or one of:
   a PATH is relative to the element and ``"."`` is the element itself
 
 A dictionary PART may carry ``"when": CONDITION`` and ``"map": {VALUE: WORD}`` to translate
-an enumeration. A part whose field is absent writes nothing. ``PATH`` is a field name or a
-dotted path into a declared object (``origin.address``). ``payload`` is the JSON document
+an enumeration. A ``field`` part, with or without ``option``, may carry ``"json": true``:
+the whole value, array or object included, is then written as one word of compact JSON
+(``--rooms '[{"hotel":"A","room":"King"}]'``). A part whose field is absent writes nothing.
+``PATH`` is a field name or a dotted path into a declared object (``origin.address``).
+
+Top-level field names are lower-case with underscores. A property declared inside an
+object may instead be spelled as the utility spells it (``checkIn``), so an object the
+tool returned can be passed back unchanged; a PATH follows the declared spelling. ``payload`` is the JSON document
 for the command's standard input: any JSON in which ``{"$field": PATH}`` is replaced by
 that value, and a key or element whose value is absent is dropped.
 
@@ -110,7 +116,8 @@ DEFAULT_DIRECTORY = PACKAGE_DIR / "definitions"
 
 _NAME = {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"}
 _NAMES = {"type": "array", "items": _NAME, "uniqueItems": True}
-_PATH = {"type": "string", "pattern": r"^(\.|[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*)$"}
+_NESTED_NAME = {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]*$"}
+_PATH = {"type": "string", "pattern": r"^(\.|[a-z][a-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)*)$"}
 _SCALAR = {"type": ["string", "number", "boolean"]}
 
 SCHEMA = {
@@ -149,9 +156,9 @@ SCHEMA = {
                 "items": {"$ref": "#/$defs/field"},
                 "minItems": {"type": "integer", "minimum": 0}, "maxItems": {"type": "integer", "minimum": 0},
                 "uniqueItems": {"type": "boolean"},
-                "properties": {"type": "object", "propertyNames": _NAME,
+                "properties": {"type": "object", "propertyNames": _NESTED_NAME,
                                "additionalProperties": {"$ref": "#/$defs/field"}},
-                "required": _NAMES,
+                "required": {"type": "array", "items": _NESTED_NAME, "uniqueItems": True},
                 "open_keys": {"const": True},
                 "values": {"$ref": "#/$defs/field"},
                 "maxProperties": {"type": "integer", "minimum": 0},
@@ -187,9 +194,11 @@ SCHEMA = {
         "part": {"oneOf": [
             {"type": "string", "minLength": 1},
             {"type": "object", "additionalProperties": False, "required": ["field"],
-             "properties": {"field": _PATH, "map": {"$ref": "#/$defs/map"}, "when": {"$ref": "#/$defs/condition"}}},
+             "properties": {"field": _PATH, "json": {"const": True}, "map": {"$ref": "#/$defs/map"},
+                            "when": {"$ref": "#/$defs/condition"}}},
             {"type": "object", "additionalProperties": False, "required": ["option", "field"],
              "properties": {"option": {"$ref": "#/$defs/option"}, "field": _PATH, "join": {"type": "string"},
+                            "json": {"const": True},
                             "map": {"$ref": "#/$defs/map"}, "when": {"$ref": "#/$defs/condition"}}},
             {"type": "object", "additionalProperties": False, "required": ["option", "value"],
              "properties": {"option": {"$ref": "#/$defs/option"}, "value": {"type": "string"},
@@ -515,7 +524,10 @@ def _parts(parts, scope, arguments: dict) -> list[str]:
         value = lookup(scope, part["field"])
         if value is ABSENT:
             continue
-        values = [_word(item, part.get("map")) for item in (value if isinstance(value, list) else [value])]
+        if part.get("json"):
+            values = [json.dumps(value, ensure_ascii=False, separators=(",", ":"))]
+        else:
+            values = [_word(item, part.get("map")) for item in (value if isinstance(value, list) else [value])]
         if "option" not in part:
             words.extend(values)
         elif "join" in part and isinstance(value, list):

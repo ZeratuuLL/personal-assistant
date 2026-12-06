@@ -283,6 +283,55 @@ class DefinitionFormatTest(SampleCase):
     def test_unchanged_copy_loads(self):
         self.assertEqual(self.load_changed(lambda document: None).tool, "sample")
 
+    def rates_definition(self):
+        def change(document):
+            document["fields"]["rooms"] = {
+                "type": "array", "description": "Rooms a search returned.", "minItems": 1,
+                "items": {"type": "object", "properties": {"hotel": {"type": "string"}, "room": {"type": "string"}},
+                          "required": ["hotel", "room"]}}
+            document["fields"]["stay"] = {
+                "type": "object", "description": "The stay a search returned, passed back as it came.",
+                "properties": {"checkIn": {"type": "string", "format": "date"},
+                               "checkOut": {"type": "string", "format": "date"},
+                               "adults": {"type": "integer"}},
+                "required": ["checkIn", "checkOut"]}
+            document["operations"]["rates"] = {
+                "description": "Rates of selected rooms.", "effect": "read",
+                "fields": ["rooms", "stay"], "required": ["rooms", "stay"],
+                "command": {"launcher": ["npm", "run", "sample", "--"], "args": [
+                    "rooms", {"option": "--rooms", "field": "rooms", "json": True},
+                    {"option": "--check-in", "field": "stay.checkIn"},
+                    {"option": "--query", "field": "stay", "json": True},
+                    {"field": "rooms", "json": True, "when": {"field": "stay.adults", "equals": 9}}]}}
+        return self.load_changed(change)
+
+    def test_json_part_writes_the_whole_value_as_one_word(self):
+        changed = self.rates_definition()
+        rooms = [{"hotel": "Hôtel A", "room": "1 King, \"Bay\" view"}, {"hotel": "B", "room": "Two Queens"}]
+        stay = {"checkIn": "2027-03-10", "checkOut": "2027-03-13"}
+        request = validate("sample", {"operation": "rates", "rooms": rooms, "stay": stay}, {"sample": changed})
+        self.assertIsInstance(request, Request)
+        words = changed.command("rates", request.arguments).words
+        self.assertEqual(words[:5], ("npm", "run", "sample", "--", "rooms"))
+        self.assertEqual(words[5:], ("--rooms", json.dumps(rooms, ensure_ascii=False, separators=(",", ":")),
+                                     "--check-in", "2027-03-10", "--query", '{"checkIn":"2027-03-10","checkOut":"2027-03-13"}'))
+        self.assertEqual(json.loads(words[6]), rooms)
+        self.assertIn("Hôtel A", words[6])
+
+    def test_nested_properties_may_keep_the_utility_spelling(self):
+        changed = self.rates_definition()
+        rooms = [{"hotel": "A", "room": "King"}]
+
+        def check(stay):
+            return validate("sample", {"operation": "rates", "rooms": rooms, "stay": stay}, {"sample": changed})
+
+        self.assertEqual(check({"checkIn": "2027-03-10"}), invalid("stay.checkOut"))
+        self.assertEqual(check({"checkIn": SECRET, "checkOut": "2027-03-13"}), invalid("stay.checkIn"))
+        self.assertEqual(check({"checkIn": "2027-03-10", "checkOut": "2027-03-13", "check_in": "x"}), invalid("stay"))
+        with self.assertRaises(definition.DefinitionError):  # top-level names stay lower-case
+            self.load_changed(lambda document: document["fields"].update(
+                checkIn={"type": "string", "description": "x"}))
+
     def test_malformed_definitions_are_refused(self):
         def set_path(*path, value):
             def change(document):
