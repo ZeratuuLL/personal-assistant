@@ -339,6 +339,21 @@ def _field_operations(definition, name: str) -> str:
     return ", ".join(f"{op.name} (required)" if name in op.required else op.name for op in users)
 
 
+REFERENCE_EXAMPLES = 3
+
+
+def reference_examples(definition) -> list[dict]:
+    """At most ``REFERENCE_EXAMPLES`` examples for the reference, each one valid request.
+
+    The first example of each operation is a candidate; the ones that carry the most fields
+    show the most and are kept, in operation order.
+    """
+    candidates = [op.examples[0] for op in definition.operations.values() if op.examples]
+    ranked = sorted(range(len(candidates)), key=lambda index: (-len(candidates[index]), index))
+    keep = sorted(ranked[:REFERENCE_EXAMPLES])
+    return [candidates[index] for index in keep]
+
+
 def reference_markdown(definitions: dict) -> str:
     """The parameter reference, generated from the definitions: one section per tool.
 
@@ -381,11 +396,11 @@ def reference_markdown(definitions: dict) -> str:
             lines += ["Rules:", ""]
             lines += [f"- {', '.join(f'`{op}`' for op in owners)}: {text}" for text, owners in rules.items()]
             lines.append("")
-        examples = [op.examples[0] for op in definition.operations.values() if op.examples]
+        examples = reference_examples(definition)
         if examples:
-            lines += ["Examples:", "", "```json"]
-            lines += [json.dumps(example, ensure_ascii=False) for example in examples]
-            lines += ["```", ""]
+            lines += ["Examples:", ""]
+            for example in examples:
+                lines += ["```json", json.dumps(example, ensure_ascii=False), "```", ""]
         if definition.errors:
             lines += ["Errors:", "", "| Code | Meaning |", "| --- | --- |"]
             lines += [f"| `{code}` | {_cell(text)} |" for code, text in definition.errors.items()]

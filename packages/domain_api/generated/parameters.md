@@ -73,19 +73,15 @@ Rules:
 Examples:
 
 ```json
-{"operation": "calendars", "profile": "personal"}
-{"operation": "list", "profile": "personal", "after": "2027-03-01T00:00:00Z", "before": "2027-03-08T00:00:00Z"}
-{"operation": "get", "profile": "personal", "event_id": "abc123"}
-{"operation": "attendees", "profile": "personal", "event_id": "abc123"}
-{"operation": "freebusy", "profile": "personal", "after": "2027-03-08T18:00:00Z", "before": "2027-03-08T18:30:00Z"}
 {"operation": "create", "profile": "personal", "title": "Focus block", "start": "2027-03-08T18:00:00Z", "end": "2027-03-08T18:30:00Z"}
+```
+
+```json
 {"operation": "update", "profile": "personal", "event_id": "abc123", "etag": "\"3181161784712000\"", "start": "2027-03-08T19:00:00Z", "end": "2027-03-08T19:30:00Z"}
-{"operation": "cancel", "profile": "personal", "event_id": "abc123", "etag": "\"3181161784712000\""}
-{"operation": "respond", "profile": "personal", "event_id": "abc123", "etag": "\"3181161784712000\"", "response": "accepted"}
-{"operation": "respond_preview", "profile": "personal", "event_id": "abc123", "etag": "\"3181161784712000\"", "response": "declined"}
+```
+
+```json
 {"operation": "propose_time", "profile": "personal", "event_id": "abc123", "start": "2027-03-08T20:00:00Z", "end": "2027-03-08T20:30:00Z", "timezone": "UTC"}
-{"operation": "list_profiles"}
-{"operation": "connection_status", "profile": "personal"}
 ```
 
 Errors:
@@ -199,8 +195,13 @@ Examples:
 
 ```json
 {"operation": "search", "source": "alaska", "profile": "home", "origin": "SEA", "destination": "SFO", "depart": "2027-03-10", "return": "2027-03-13", "adults": 1, "cabin": "main", "fresh": true}
-{"operation": "list_sources"}
+```
+
+```json
 {"operation": "list_profiles", "source": "united"}
+```
+
+```json
 {"operation": "connection_status", "source": "alaska", "profile": "home"}
 ```
 
@@ -303,11 +304,14 @@ Examples:
 
 ```json
 {"operation": "search", "profile": "personal", "labels": ["INBOX"], "limit": 1}
+```
+
+```json
 {"operation": "message", "profile": "personal", "message_id": "18c0ffee"}
+```
+
+```json
 {"operation": "thread", "profile": "personal", "thread_id": "18c0ffee"}
-{"operation": "labels", "profile": "someone@example.com"}
-{"operation": "list_profiles"}
-{"operation": "connection_status", "profile": "personal"}
 ```
 
 Errors:
@@ -405,9 +409,14 @@ Examples:
 
 ```json
 {"view": "hotels", "accounts": [{"source": "ihg", "profile": "personal"}, {"source": "hilton", "profile": "personal"}, {"source": "marriott", "profile": "personal"}], "destination": "Downtown Miami, FL, USA", "check_in": "2027-03-10", "check_out": "2027-03-13", "adults": 2, "fresh": true}
+```
+
+```json
 {"view": "details", "accounts": [{"source": "hilton", "profile": "personal"}], "query": {"destination": "Downtown Miami, FL, USA", "checkIn": "2027-03-10", "checkOut": "2027-03-13", "adults": 2, "currency": "USD", "payments": ["cash", "points"]}, "hotels": [{"source": "hilton", "hotel": "Hampton Inn & Suites Miami Brickell Downtown"}]}
+```
+
+```json
 {"view": "rates", "accounts": [{"source": "hilton", "profile": "personal"}], "query": {"destination": "Downtown Miami, FL, USA", "checkIn": "2027-03-10", "checkOut": "2027-03-13", "adults": 2, "currency": "USD", "payments": ["cash", "points"]}, "rooms": [{"source": "hilton", "hotel": "Hampton Inn & Suites Miami Brickell Downtown", "room": "1 King Bed"}]}
-{"view": "points", "accounts": [{"source": "ihg", "profile": "personal"}, {"source": "hilton", "profile": "personal"}, {"source": "marriott", "profile": "personal"}]}
 ```
 
 Errors:
@@ -521,6 +530,9 @@ Examples:
 
 ```json
 {"operation": "place", "query": "Space Needle, Seattle, WA", "include": ["hours", "rating"]}
+```
+
+```json
 {"operation": "route", "origin_address": "400 Broad St, Seattle, WA 98109", "destination_address": "17801 International Blvd, SeaTac, WA 98158", "modes": ["drive"], "arrive_by": "2027-03-10T09:00:00", "time_zone": "America/Los_Angeles", "buffer_minutes": 15}
 ```
 
@@ -657,34 +669,15 @@ Rules:
 Examples:
 
 ```json
-{"operation": "list_profiles"}
-{"operation": "list_workspaces", "profile": "home"}
-{"operation": "status", "profile": "home"}
-{"operation": "search", "profile": "home", "query": "parity main-20261202T1006Z"}
-{"operation": "ai_search", "profile": "home", "query": "travel plans"}
-{"operation": "fetch", "profile": "home", "id": "https://app.notion.com/p/42af1c79af2f814fbe40e38bf457072a", "include_discussions": true}
-{"operation": "get_comments", "profile": "home", "page_id": "https://app.notion.com/p/42af1c79af2f814fbe40e38bf457072a", "include_resolved": true}
-{"operation": "list_private_pages", "profile": "home"}
-{"operation": "list_shared_pages", "profile": "home"}
-{"operation": "list_recent_pages", "profile": "home"}
-{"operation": "list_favorite_pages", "profile": "home"}
-{"operation": "get_users", "profile": "home", "name_query": "alex"}
-{"operation": "get_teams", "profile": "home"}
-{"operation": "query_rows", "profile": "home", "data_source_url": "collection://f336d0bc-b841-465b-8045-024475c079dd", "page_size": 20}
-{"operation": "query_view", "profile": "home", "view_url": "https://www.notion.so/f336d0bcb841465b8045024475c079dd?v=0123456789abcdef0123456789abcdef"}
 {"operation": "query_sql", "profile": "home", "data_source_urls": ["collection://f336d0bc-b841-465b-8045-024475c079dd"], "sql": "SELECT * FROM \"collection://f336d0bc-b841-465b-8045-024475c079dd\" WHERE \"Status\" = ?", "params": ["Done"]}
-{"operation": "create_private_page", "profile": "home", "title": "parity dev-20261202T1006Z"}
-{"operation": "create_subpage", "profile": "home", "parent_page_id": "https://app.notion.com/p/42af1c79af2f814fbe40e38bf457072a", "title": "Notes"}
-{"operation": "create_database_page", "profile": "home", "data_source_id": "collection://f336d0bc-b841-465b-8045-024475c079dd", "properties": {"Name": "Book flights", "Status": "Not started"}}
-{"operation": "update_page_properties", "profile": "home", "page_id": "https://app.notion.com/p/42af1c79af2f814fbe40e38bf457072a", "properties": {"title": "Renamed"}}
-{"operation": "edit_page_content", "profile": "home", "page_id": "https://app.notion.com/p/42af1c79af2f814fbe40e38bf457072a", "content_updates": [{"old_str": "draft", "new_str": "final"}]}
+```
+
+```json
 {"operation": "insert_page_content", "profile": "home", "page_id": "https://app.notion.com/p/42af1c79af2f814fbe40e38bf457072a", "content": "- one more item", "position": {"type": "end"}}
-{"operation": "replace_page_content", "profile": "home", "page_id": "https://app.notion.com/p/42af1c79af2f814fbe40e38bf457072a", "content": "# Plan\n\nNew text."}
-{"operation": "create_comment", "profile": "home", "page_id": "https://app.notion.com/p/42af1c79af2f814fbe40e38bf457072a", "markdown": "Looks good."}
-{"operation": "create_database", "profile": "home", "database_title": "Trips", "schema": "CREATE TABLE (\"Name\" TITLE, \"Date\" DATE)"}
-{"operation": "update_data_source", "profile": "home", "data_source_id": "collection://f336d0bc-b841-465b-8045-024475c079dd", "statements": "ADD COLUMN \"Due\" DATE"}
+```
+
+```json
 {"operation": "create_view", "profile": "home", "data_source_id": "collection://f336d0bc-b841-465b-8045-024475c079dd", "view_name": "By status", "view_type": "board", "database_id": "f336d0bcb841465b8045024475c079dd", "configure": "GROUP BY \"Status\""}
-{"operation": "update_view", "profile": "home", "view_id": "view://abc123", "configure": "SORT BY \"Due\" ASC"}
 ```
 
 Errors:
@@ -774,14 +767,14 @@ Examples:
 
 ```json
 {"operation": "search", "keywords": ["budget", "\"Q3 plan\""], "filters": "in:<#C024BE7LR> after:2026-01-01", "question": "What was decided about the Q3 budget?"}
+```
+
+```json
 {"operation": "find_channel", "keywords": ["design"], "channel_types": "public_channel,private_channel"}
-{"operation": "read_channel", "channel_id": "C024BE7LR", "limit": 20}
-{"operation": "read_thread", "channel_id": "C024BE7LR", "message_ts": "1767225600.123456"}
-{"operation": "read_canvas", "canvas_id": "F0123456789"}
+```
+
+```json
 {"operation": "send_message", "channel_id": "C024BE7LR", "message": "Thanks, noted.", "thread_ts": "1767225600.123456"}
-{"operation": "create_canvas", "title": "Meeting notes", "content": "# Notes\n- First item"}
-{"operation": "update_canvas", "canvas_id": "F0123456789", "edits": [{"edit_type": "append", "content": "Added line."}]}
-{"operation": "connection_status"}
 ```
 
 Errors:
@@ -835,6 +828,9 @@ Examples:
 
 ```json
 {"operation": "search", "query": "Cambridge", "country": "US"}
+```
+
+```json
 {"operation": "day", "latitude": 42.3751, "longitude": -71.1056, "timezone": "America/New_York", "date": "tomorrow", "units": "imperial", "country": "US"}
 ```
 
