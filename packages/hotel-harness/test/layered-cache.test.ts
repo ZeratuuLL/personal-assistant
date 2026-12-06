@@ -6,7 +6,7 @@ import { layerCacheFile } from '../src/layers/cache.js';
 import type { HotelPage,RoomPage } from '../src/layers/reader.js';
 import { pageSeams,timedOutReason } from '../src/connector/page-budget.js';
 import { layerArgs } from '../src/layers/request.js';
-import { renderLayer } from '../src/layers/render.js';
+import { layerJSON,renderLayer } from '../src/layers/render.js';
 import { card,hotelPage,layerFixture,layerQuery } from './fixtures/layers.js';
 
 const live=(sections:Awaited<ReturnType<ReturnType<typeof layerFixture>['search']>>)=>sections[0]!.parts.map(part=>part.cached);
@@ -142,4 +142,8 @@ test('--page-timeout sets the page step; a timed-out item says so and its Retry 
  const sections=await f.search({queries:[layerQuery,later],refresh:true});
  assert.deepEqual([sections[0]!.parts.length,sections[0]!.notRun,sections[0]!.timedOut],[1,[],[layerQuery]]);
  assert.match(renderLayer('search',sections),/Stay 2099-11-23 → 2099-11-26: timed out: a page took over 30 s[^]*Retry: npm run hotel -- search --source ihg --profile synthetic --page-timeout 60 --destination/);
+ // The JSON result names the known code for the section, beside the stay that timed out and the stay that was read.
+ const [reported]=layerJSON('search',sections).sections;
+ assert.deepEqual([reported.failure.code,reported.timedOut,reported.parts.length,'late' in reported],['HOTEL_PAGE_TIMEOUT',[layerQuery],1,false]);
+ assert.equal(sections[0]!.failure,undefined);assert.doesNotMatch(renderLayer('search',sections),/^HOTEL_PAGE_TIMEOUT:/m);
 });

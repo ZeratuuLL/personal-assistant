@@ -13,13 +13,14 @@ import type { HotelPage,HotelPageRead,LayerContext,LayerReader,ListedRoom,Points
 import { commandLine,providerPayments,type LayerArgs,type LayerQuery,type LayerRequest,type LayerTarget } from './request.js';
 
 export interface Part {query?:LayerQuery;observedAt:string;cached:boolean;result:SearchPage|HotelPage[]|RoomPage[]|PointsBalance}
-/** `timedOut`: the stays of a search whose page went over the page step; the other stays continue. */
+/** `timedOut`: the stays of a search whose page went over the page step; the other stays continue.
+ * `late` is the first such timeout as a failure (code and page step), which the JSON result reports. */
 /** A provider's failure. `code` and `step` are fixed labels and `message` is the utility's own sentence
  * for a person at the command line. `choices` (alternatives the provider offered) and `subject` (the
  * requested item the failure is about) are the failure's task data, so a reader that replaces the
  * sentence loses none of it. */
 export interface SectionFailure {code:string;message:string;step?:string;choices?:string[];subject?:{name?:string;hotel?:string;room?:string}}
-export interface Section extends LayerTarget {parts:Part[];failure?:SectionFailure;notRun:LayerQuery[];timedOut?:LayerQuery[]}
+export interface Section extends LayerTarget {parts:Part[];failure?:SectionFailure;notRun:LayerQuery[];timedOut?:LayerQuery[];late?:SectionFailure}
 /** One live read of one provider; `request` (absent for `points`) is its cache key; `since`, the oldest
  * saved observation a verify read builds on. */
 interface Call {query?:LayerQuery;request?:LayerRequest;since?:string;read:(context:LayerContext)=>Promise<Part['result']>}
@@ -119,7 +120,7 @@ export async function runLayer(args:LayerArgs,options:LayerOptions={}):Promise<S
     section.parts.push({query:call.query,observedAt,cached:false,result});
    }catch(error){
     const failed=failure(error);
-    if(args.command==='search'&&failed.code==='HOTEL_PAGE_TIMEOUT'){(section.timedOut??=[]).push(call.query!);continue;}
+    if(args.command==='search'&&failed.code==='HOTEL_PAGE_TIMEOUT'){(section.timedOut??=[]).push(call.query!);section.late??=failed;continue;}
     section.failure=failed;section.notRun=calls.slice(index+1).flatMap(next=>next.query?[next.query]:[]);break;}
   }
   return section;
