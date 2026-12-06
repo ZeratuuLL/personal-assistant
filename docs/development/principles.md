@@ -55,6 +55,13 @@ Audience: contributors designing or changing this repository.
    still hold. Record the reason when a request must remain separate. Follow the
    [change workflow](workflow.md#choose-the-change-process) for the combined scope.
 
+8. **Give the human only the success-test table to approve.** Human acceptance
+   review uses a Markdown file containing exactly one table: what to test, why
+   to test it, and the expected behavior or observation that verifies success.
+   Keep audience metadata, architecture, assignments and execution plans in
+   agent-owned documents. Follow the
+   [human review format](acceptance-and-review.md#human-review-file).
+
 For capability and utility design, read [skill-design practices](skill-design.md).
 
 ## Current credential setup

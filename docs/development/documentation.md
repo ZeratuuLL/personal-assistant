@@ -48,10 +48,12 @@ history.
 | Exploration, cross-agent discussion, and raw review evidence | Provider sessions; briefs and session metadata in ignored `.dev/<task>/` run folders; private user data stays outside checkouts |
 | Review findings, disposition, reviewed commit, and final verdict | Pull request |
 
-Every document declares its audience. A document serving more than one audience
-uses headed sections that identify each reader so a linked reader knows where to
-stop. Code, tests, documentation, fixtures, and observed execution provide
-different evidence; disagreement is a defect to investigate, not an automatic
+Human success-test approval files use the
+[table-only review format](acceptance-and-review.md#human-review-file), without an
+audience preamble. Other documents declare their audience. A document serving
+more than one audience uses headed sections that identify each reader so a linked
+reader knows where to stop. Code, tests, documentation, fixtures, and observed
+execution provide different evidence; disagreement is a defect to investigate, not an automatic
 precedence rule. Normative intent comes from its authorized owner, while current
 behavior descriptions must be checked against implementation and relevant
 observation.
