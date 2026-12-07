@@ -1,7 +1,7 @@
 # Agent session execution
 
-Audience: agents launching/resuming clients or changing role definitions. Specialists
-doing ordinary assigned work need only their persona and affected component guides.
+Specialists doing ordinary assigned work need only their persona and affected
+component guides.
 Read the section needed for the current operation, not this whole reference at
 every handoff. Recheck installed CLI help after upgrades.
 

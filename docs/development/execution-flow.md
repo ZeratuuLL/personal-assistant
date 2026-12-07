@@ -1,7 +1,5 @@
 # Execution flow
 
-Audience: the main assistant and development roles coordinating code work and debugging.
-
 Documentation stays with main. All code work and substantive debugging, including
 post-delivery follow-ups, use main → orchestrator → specialists. Simple work uses
 the lighter [workflow](workflow.md#choose-the-change-process); the full planning

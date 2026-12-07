@@ -1,6 +1,6 @@
 # Hotels sealed credential channel
 
-Audience: connector, worker and installer integrators. The frozen N0 schemas and
+The frozen N0 schemas and
 security registry govern this implementation. Production entry-point composition
 and deliberate installation belong to N10 and N9 respectively; this module does
 not install or activate an extension.

@@ -1,6 +1,6 @@
 # Fixed Hotels primitives
 
-Audience: developers composing the Hotels 1.0 connector. N0's `contract.ts` and
+N0's `contract.ts` and
 security registry own the wire and authority definitions. The implementation here
 is opt-in and is absent from the existing 0.3 worker entry point. Provider page
 functions remain migration inputs.

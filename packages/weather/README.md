@@ -1,9 +1,8 @@
 # Weather component
 
-Audience: developers maintaining `packages.weather` and consumers of its private
-utility contract. Personal assistants use the registered weather task tool and
-the canonical weather skill. The command inputs and JSON contract below describe
-the underlying utility.
+Personal assistants use the registered weather task tool and
+the [weather skill](../../skills/weather/SKILL.md). The command inputs and JSON
+contract below describe the underlying utility.
 
 `bin/weather` returns one local day of hourly weather, modeled air quality and
 current official alerts for a point, in one versioned JSON document whose shape,
@@ -614,7 +613,7 @@ shown to a user:
 
 ## Architecture
 
-Audience: maintainers. Module map:
+Module map:
 
 | Module | Owns |
 | --- | --- |

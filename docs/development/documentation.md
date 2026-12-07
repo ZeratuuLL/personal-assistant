@@ -1,7 +1,5 @@
 # Documentation ownership and writing
 
-Audience: contributors maintaining repository documentation and retained artifacts.
-
 ## Documentation changes
 
 One agent owns the affected document set end to end: the agent talking to the
@@ -50,11 +48,16 @@ history.
 | Exploration, cross-agent discussion, and raw review evidence | Provider sessions; briefs and session metadata in ignored `.dev/<task>/` run folders; private user data stays outside checkouts |
 | Review findings, disposition, reviewed commit, and final verdict | Pull request |
 
+Do not add target-audience labels. Link each guide from the role prompt, skill,
+startup instructions or workflow that requires it, with an explicit instruction
+to read or follow it when applicable. Keep the
+[component index](workflow.md#component-guides) current, link narrower guides from
+their component guide, and include relevant links in assignments and review briefs.
+When adding or moving a guide, check the reading route from its entry instructions.
 Human success-test approval files use the
-[table-only review format](acceptance-and-review.md#human-review-file), without an
-audience preamble. Other documents declare their audience. A document serving
-more than one audience uses headed sections that identify each reader so a linked
-reader knows where to stop. Code, tests, documentation, fixtures, and observed
+[table-only review format](acceptance-and-review.md#human-review-file).
+
+Code, tests, documentation, fixtures, and observed
 execution provide different evidence; disagreement is a defect to investigate, not an automatic
 precedence rule. Normative intent comes from its authorized owner, while current
 behavior descriptions must be checked against implementation and relevant

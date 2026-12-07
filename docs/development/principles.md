@@ -1,7 +1,5 @@
 # Development principles
 
-Audience: contributors designing or changing this repository.
-
 1. **Centralized credentials and tool-owned fallback.** Use shared, replaceable
    credential management. For browser access, prefer a logged-in session, then
    saved credentials with automated login, then manual login. The tool owns that
@@ -58,7 +56,7 @@ Audience: contributors designing or changing this repository.
 8. **Give the human only the success-test table to approve.** Human acceptance
    review uses a Markdown file containing exactly one table: what to test, why
    to test it, and the expected behavior or observation that verifies success.
-   Keep audience metadata, architecture, assignments and execution plans in
+   Keep architecture, assignments and execution plans in
    agent-owned documents. Follow the
    [human review format](acceptance-and-review.md#human-review-file).
 

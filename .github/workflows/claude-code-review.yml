@@ -43,6 +43,8 @@ jobs:
             requirements and fits the surrounding system. Also read
             docs/development/review-problems.md and check for applicable problems.
             That list supplements functional and design review; it is not exhaustive.
+            For affected components, follow the guides linked from
+            docs/development/workflow.md#component-guides.
             Run:
             /code-review:code-review --comment ${{ github.repository }}/pull/${{ github.event.pull_request.number }}
           claude_args: '--allowedTools "mcp__github_inline_comment__create_inline_comment"'

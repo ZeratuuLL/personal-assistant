@@ -1,6 +1,6 @@
 # Hotels connector transport
 
-Audience: developers integrating the opt-in Hotels 1.0 transport. The primitive
+The primitive
 contract and authority registries remain in the parent directory. This directory
 is deliberately absent from the 0.3 worker/build entry point and public CLI routes.
 

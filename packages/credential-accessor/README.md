@@ -1,8 +1,7 @@
 # Personal Assistant Keychain Accessor
 
-Audience: developers maintaining the native credential accessor, its worker,
-client and the device-local state it reads. Task agents follow the relevant
-skill; hotel developers start from the [hotel component guide](../hotel-harness/README.md).
+Task agents follow the relevant skill; hotel developers start from the
+[hotel component guide](../hotel-harness/README.md).
 
 `PersonalAssistantKeychainAccessor.app` is the single signed macOS application
 that owns Personal Assistant credential access. Credentials remain separate

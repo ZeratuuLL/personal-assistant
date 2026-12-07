@@ -1,8 +1,5 @@
 # Domain task tools
 
-Audience: assistants using the registered task tools, and developers maintaining
-their backend and host integrations.
-
 ## Assistant use
 
 Use the registered domain tools with their declared parameters. The
@@ -45,8 +42,6 @@ the private trace separately.
 
 ## Definitions and private execution
 
-Audience: backend and integration developers.
-
 `definitions/<domain>.json` is the maintained source for each tool's fields,
 operations, defaults, composition rules, effects, error summaries, readiness
 markers and private utility mappings. Schemas and the skill index are built in
@@ -84,8 +79,6 @@ boundaries; an approved read binding cannot invoke a write operation. Aliases ar
 registered explicitly, without arbitrary namespace-prefix stripping.
 
 ## Hosts, events and private evidence
-
-Audience: backend and integration developers.
 
 Claude, Codex and a self-managed decoder use the same dispatcher and generated
 definitions. The repository app loads

@@ -1,7 +1,7 @@
 # Local Hotels operation framework
 
-Audience: developers implementing the Hotels CLI nodes. These modules are
-integration surfaces. The public commands (`search`, `open`, `rooms`, `points`), each signing in by itself,
+These modules are integration surfaces. The public commands
+(`search`, `open`, `rooms`, `points`), each signing in by itself,
 run through them via `H/src/providers/connector-run.ts`; `auth reauthorize` and
 `browser activate` are gone. No module here installs, repairs, activates or replaces the
 connector: that is `npm run hotel-connector`.

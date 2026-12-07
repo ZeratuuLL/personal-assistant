@@ -1,7 +1,6 @@
 # Saved state on this device
 
-Audience: operators and developers maintaining device-local connections and
-recovery. Personal assistants use registered [domain tools](../packages/domain_api/README.md);
+Personal assistants use registered [domain tools](../packages/domain_api/README.md);
 the maintenance commands below are not task tools.
 
 Redacted call traces live under the application directory's `traces/`, in
@@ -123,7 +122,7 @@ or account data between profiles. See the [hotel guide](../packages/hotel-harnes
 
 ## Hotel state contract
 
-Audience: developers maintaining hotel persistence. The hotel
+The hotel
 [component guide](../packages/hotel-harness/README.md) owns execution architecture.
 `packages/hotel-state/src/bridge.ts` owns the provider-neutral connection codec,
 `auth-attempt.ts` the one provider-neutral sign-in attempt record, and

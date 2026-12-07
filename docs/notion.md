@@ -1,7 +1,6 @@
 # Notion
 
-Audience: operators and developers connecting or maintaining saved Notion
-profiles and the underlying client. Personal assistants use the registered
+Personal assistants use the registered
 [domain tools](../packages/domain_api/README.md), not these operator commands.
 
 The private client connects to Notion's official hosted MCP for one request and

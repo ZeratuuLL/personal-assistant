@@ -1,12 +1,13 @@
 # Hotel search
 
-Audience: developers maintaining the hotel CLI and its ordinary-Chrome integration.
 Task agents follow the [hotel skill](../../skills/hotel-search/SKILL.md).
 
 Assistant calls use the registered [domain tools](../domain_api/README.md).
 The hotel tool maps typed views to this private CLI; it exposes no job,
 diagnostic or installation operation. Provider execution and the utility's result
 contract remain in this component.
+For lifecycle and provider integration work, read the
+[operation framework](src/connector/README.md).
 
 ## Scope
 
@@ -162,8 +163,8 @@ credential attempt second, and bounded human interaction third on every live cal
 
 ## Owner credential setup
 
-Audience: the device owner setting up saved passwords; agents do not run these, and
-they are not in the agent `--help` text or the skill. Each takes
+Only the device owner runs these setup commands; agents do not run them.
+They are not in the agent `--help` text or the skill. Each takes
 `--source ihg|hilton|marriott --profile NAME` and goes through the
 [shared accessor](../credential-accessor/README.md):
 

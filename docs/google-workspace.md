@@ -1,7 +1,6 @@
 # Gmail and Google Calendar with source/profile selection
 
-Audience: operators and developers maintaining saved Google profiles and the
-underlying Gmail/Calendar utility. Personal assistants use registered
+Personal assistants use registered
 [domain tools](../packages/domain_api/README.md); the commands here are operator
 interfaces.
 

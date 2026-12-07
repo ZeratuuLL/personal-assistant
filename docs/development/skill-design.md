@@ -1,7 +1,5 @@
 # Skill-design practices
 
-Audience: contributors designing skills and their supporting utilities.
-
 Development workflow belongs in [development practices](workflow.md).
 
 - **Use typed task tools.** Assistant operations use registered

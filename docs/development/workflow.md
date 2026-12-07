@@ -1,7 +1,5 @@
 # Development workflow
 
-Audience: the user-facing agent investigating or changing this repository.
-
 ## Main agent or assigned role
 
 The main agent talks to the human and chooses the process below. Code work and
@@ -55,6 +53,26 @@ when new requirements arrive during active work, before starting affected work.
 
 Mixed code/documentation tasks use the appropriate code process. The
 [execution flow](execution-flow.md) shows role connections and recovery loops.
+
+## Component guides
+
+For affected components, read the linked guides and follow their links to narrower
+contracts. Include the relevant guide links in specialist assignments and review
+briefs.
+
+| Work | Read |
+| --- | --- |
+| Task tools, schemas and skills | [Skill design](skill-design.md), [domain tools](../../packages/domain_api/README.md) |
+| Saved connections and credentials | [Device-local state](../device-local-state.md), [credential accessor](../../packages/credential-accessor/README.md) |
+| Airline accounts and browser access | [Flight accounts](../flight-accounts.md), [browser integration](../../packages/browser-extension/README.md) |
+| Experimental United selected-tab connection | [Selected-tab guide](../united-selected-tab.md) |
+| Hotels and connector lifecycle | [Hotel component](../../packages/hotel-harness/README.md), [browser integration](../../packages/browser-extension/README.md#hotels) |
+| Gmail and Calendar | [Google Workspace](../google-workspace.md) |
+| Notion | [Notion connection](../notion.md) |
+| Slack | [Slack connection](../slack.md) |
+| Routes and place information | [Route utility](../route-planning.md), [place utility](../place-info.md), [place component](../../packages/place_info/README.md) |
+| Weather | [Weather component](../../packages/weather/README.md) |
+| Local assistant runtime and frontend | [Agent setup](../../packages/agent/README.md), [browser app](../../packages/app/README.md) |
 
 ## Branch or worktree
 

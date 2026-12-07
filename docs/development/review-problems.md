@@ -1,7 +1,5 @@
 # Problems to avoid
 
-Audience: local and pull-request reviewers.
-
 - **Incomplete replacement:** superseded implementations and their supporting
   machinery remain after their last consumer moves. Retained compatibility needs
   a current consumer and a clear retirement condition.

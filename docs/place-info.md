@@ -1,6 +1,5 @@
 # Google place information
 
-Audience: operators and developers maintaining the place-information utility.
 Personal assistants use the registered map task tool. The commands below describe
 the underlying operator interface and its result contract.
 

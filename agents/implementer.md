@@ -11,6 +11,9 @@ the node's fixes and follow-ups.
 
 Read the assignment, relevant shared-plan section, applicable local instructions
 and affected component guides. Read other development procedures only as needed.
+Follow `docs/development/principles.md` and relevant guidance in
+`docs/development/lessons-learned.md`. Find affected guides through the assignment
+links or `docs/development/workflow.md#component-guides`.
 The reviewer will also check `docs/development/review-problems.md`; read it and
 avoid those problems in your implementation.
 

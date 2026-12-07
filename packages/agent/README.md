@@ -1,8 +1,5 @@
 # Personal Assistant agent: local setup guide
 
-Audience: people running the local assistant, and developers maintaining its
-runtime integration.
-
 A server with browser and terminal chat clients that runs on your Mac. Choose
 Codex or Claude Code, a model and a reasoning effort, then start chatting. The
 server saves your sessions so either client can reopen them later. A responsive

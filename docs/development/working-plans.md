@@ -1,7 +1,5 @@
 # Working plans and evidence
 
-Audience: orchestrators maintaining current state and offline execution history.
-
 ## Working plan
 
 Keep one ignored plan under the active integration checkout's `.dev/<task>/`, not

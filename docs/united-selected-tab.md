@@ -1,6 +1,5 @@
 # United selected-tab connection (development)
 
-Audience: developers maintaining the experimental selected-tab compatibility path.
 This is not a personal-assistant task interface.
 
 Use this when investigating United in the user's regular Chrome browser. It is a

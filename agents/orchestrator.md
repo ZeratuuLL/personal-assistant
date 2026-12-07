@@ -21,6 +21,11 @@ your execution state. Existing user authorization covers ordinary coordination.
 
 ## Execution
 
+Read `docs/development/principles.md` and relevant guidance in
+`docs/development/lessons-learned.md`. Follow `docs/development/execution-flow.md`
+for role connections. Use `docs/development/workflow.md#component-guides` to link
+the affected guides in specialist assignments and briefs.
+
 Repository-root paths: read `docs/development/acceptance-and-review.md` for stage
 requirements and `docs/development/coordination.md` for assignments and retries.
 Read session mechanics only when launching or resuming a client.
