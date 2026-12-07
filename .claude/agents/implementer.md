@@ -14,6 +14,8 @@ the node's fixes and follow-ups.
 
 Read the assignment, relevant shared-plan section, applicable local instructions
 and affected component guides. Read other development procedures only as needed.
+The reviewer will also check `docs/development/review-problems.md`; read it and
+avoid those problems in your implementation.
 
 - Continue additional instances of the same claim and report them. Before taking
   a new claim, another owner's files, new side effects or a different approach,

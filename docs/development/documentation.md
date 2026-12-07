@@ -27,6 +27,7 @@ history.
 | Development role responsibilities and connections | `agents/<role>.md`, one source per role |
 | Main-agent supervision and how the roles fit together | `docs/development/execution-flow.md` |
 | Acceptance, mentor discussions, review, and E2E procedures | `docs/development/acceptance-and-review.md` |
+| Problems to catch in implementation and review | `docs/development/review-problems.md` |
 | Implementation assignment, scope, and retries | `docs/development/coordination.md` |
 | Role-source format and generation, shared agent session commands, and execution checks | `docs/development/agent-sessions.md` |
 | Native role configurations in `.claude/agents/` and `.codex/agents/` | Generated from `agents/`; changed only by regenerating |
