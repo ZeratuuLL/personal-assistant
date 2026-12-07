@@ -1,7 +1,5 @@
 """Open-Meteo adapters: place search, one local day of hourly weather, and hourly air quality.
 
-Audience: the coordinator (``report``) and this module's tests.
-
 Every adapter follows the frozen signature ``fetch(client, query) -> ProviderResult``:
 ``client`` is the per-attempt ``httpx.Client`` the coordinator built with
 ``transport.make_client(remaining_budget)``, and its timeout is the budget this module

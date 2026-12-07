@@ -1,6 +1,6 @@
 """Synthetic builders, a fake clock, mock HTTP responses and contract checks.
 
-Audience: weather test modules of every node. Everything here is synthetic: no
+Everything here is synthetic: no
 value is a live capture, and a passing contract check proves only that a body has
 the agreed shape, never that a live provider behaves this way.
 

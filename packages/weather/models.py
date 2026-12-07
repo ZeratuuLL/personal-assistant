@@ -1,8 +1,5 @@
 """Shared contract types, vocabularies and section skeletons for ``weather.v1``.
 
-Audience: provider adapters (``open_meteo``, ``nws``, ``visual_crossing``), the
-coordinator (``report``/``cli``) and their tests.
-
 The agent-facing document never changes when a backend is added, removed or
 replaced: adapters return canonical metric ``ProviderResult`` bodies built from the
 builders here, and every provider-specific fact stays inside ``source``,

@@ -1,7 +1,5 @@
 """Local-day windows, relative dates and time classification for one weather request.
 
-Audience: weather adapters and the coordinator.
-
 A requested day is the span between two local-midnight instants under IANA rules.
 A point row belongs to the day when ``start <= time < end``; a period belongs to it
 when its interval overlaps the day. Instants are exact: nothing is rounded to a

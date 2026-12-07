@@ -1,7 +1,6 @@
 """Coordinator for one ``weather.v1`` document: source chains, deadline, selection, assembly.
 
-Audience: ``cli`` (the only production caller), this module's tests, and anyone
-adding, removing or replacing a backend.
+``cli`` is the only production caller.
 
 An agent always runs the same command and reads the same schema. Everything that
 depends on where the data comes from lives here or in an adapter: which providers

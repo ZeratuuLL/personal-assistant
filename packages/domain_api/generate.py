@@ -1,8 +1,5 @@
 """Build the host tool schemas, the skill index and the parameter reference from committed sources.
 
-Audience: the tool server and the app's launch configuration, which call the builders; main,
-which commits the Markdown reference; and maintainers of the definitions.
-
 **Builders** (pure; they read only the committed definitions and ``skills/<name>/SKILL.md``,
 and need no generated file on disk):
 

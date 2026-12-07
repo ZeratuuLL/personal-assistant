@@ -1,6 +1,6 @@
 """NWS point alerts normalized to the shared alerts contract.
 
-Audience: the report coordinator. ``alerts`` (also exposed as ``fetch``) makes
+``alerts`` (also exposed as ``fetch``) makes
 one bounded request; selection and fallback belong to the coordinator. An empty
 point response establishes official absence only with an authority-set country.
 Links are inert provider data: no alert, reference or zone URL is followed.

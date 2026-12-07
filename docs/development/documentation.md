@@ -52,7 +52,8 @@ history.
 | Exploration, cross-agent discussion, and raw review evidence | Provider sessions; briefs and session metadata in ignored `.dev/<task>/` run folders; private user data stays outside checkouts |
 | Review findings, disposition, reviewed commit, and final verdict | Pull request |
 
-Do not add target-audience labels. Link each guide from the role prompt, skill,
+Do not add target-audience labels to documentation or docstrings.
+Link each guide from the role prompt, skill,
 startup instructions or workflow that requires it, with an explicit instruction
 to read or follow it when applicable. Keep the
 [component index](workflow.md#component-guides) current, link narrower guides from
