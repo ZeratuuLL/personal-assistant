@@ -103,6 +103,28 @@ identified head. Record findings, disposition and verdict in the PR. The
 orchestrator directly observes final acceptance results; worker claims alone do
 not establish completion.
 
+## Published acceptance context
+
+When a human-approved baseline applies, publish the approved success-test table
+in the PR description, with its existing approval reference and digest. Include
+any human-approved amendments, waivers or accepted blocked outcomes. This is the
+handoff to the GitHub reviewer; ignored `.dev/` files are not available there.
+Update the published baseline only after the required human approval.
+
+Keep results separate from the criteria. For each test ID, give the observed
+outcome, tested commit and evidence reference. Identify evidence the remote
+reviewer cannot access; keep private inputs and raw provider results out of the PR.
+Documentation-only work states that a human test baseline is not applicable and
+reports its documentation checks instead; this creates no new approval gate.
+
+The GitHub reviewer reads this context and passes it to review agents. Assess the
+implementation and reported results against the published criteria and approved
+exceptions, alongside functional, design and problem-list review. If an expected
+baseline is missing, report that acceptance cannot be assessed. Missing evidence
+remains unverified; do not invent criteria or claim to have run tests from a pass
+claim alone. A published approval reference records the reported human decision;
+the reviewer must not claim to have independently verified a private conversation.
+
 ## Fresh E2E task
 
 Before a code-change PR, after required acceptance/review, give one fresh

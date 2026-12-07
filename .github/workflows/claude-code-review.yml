@@ -39,6 +39,12 @@ jobs:
           plugin_marketplaces: 'https://github.com/anthropics/claude-code.git'
           plugins: 'code-review@claude-code-plugins'
           prompt: |
+            Read this pull request's description for its human-approved success-test
+            table, approved exceptions and test results. Follow
+            docs/development/acceptance-and-review.md#published-acceptance-context.
+            Use that baseline when assessing the implementation and reported results,
+            and include it in the context passed to review agents. Missing evidence
+            remains unverified; do not invent criteria or claim to have run tests.
             Review functional correctness and whether the design satisfies the
             requirements and fits the surrounding system. Also read
             docs/development/review-problems.md and check for applicable problems.

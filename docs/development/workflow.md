@@ -100,6 +100,8 @@ fixed acceptance tests, [independent review](acceptance-and-review.md#integrated
 and fresh E2E before publication. Recognized failure cancels affected work; retain
 only what diagnosis needs and never merge failed work into main.
 
-For any change, complete its chosen checks and open one PR to main. Leave merging
-to the human. Retire the feature checkout and [working records](working-plans.md#retire-working-records)
+For any change, complete its chosen checks and open one PR to main. Include the
+[published acceptance context](acceptance-and-review.md#published-acceptance-context)
+in its description. Leave merging to the human. Retire the feature checkout and
+[working records](working-plans.md#retire-working-records)
 after merge; preserve the task log and native sessions.
