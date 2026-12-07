@@ -1,6 +1,5 @@
 # Connecting Slack
 
-Audience: operators setting up or maintaining the saved Slack connection.
 Personal-assistant tasks use the registered [domain tools](../packages/domain_api/README.md);
 the commands below are for operator setup and maintenance.
 

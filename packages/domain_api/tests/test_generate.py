@@ -81,7 +81,6 @@ class ReferenceTest(unittest.TestCase):
     def test_reference_layout(self):
         definitions = definition.load_all()
         markdown = generate.reference_markdown(definitions)
-        self.assertEqual(generate.REFERENCE_AUDIENCE, markdown.splitlines()[2])
         for tool, loaded in definitions.items():
             section = markdown.split(f"\n## {tool}\n", 1)[1].split("\n## ", 1)[0]
             self.assertEqual(1, section.count("| Parameter | Type or values | Description |"))

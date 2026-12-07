@@ -1,7 +1,5 @@
 # Place information component
 
-Audience: maintainers of the Google Places information utility.
-
 `packages.place_info` owns the `place-info.v1` input, projection, status, and
 rendering contracts. It deliberately reuses the route client's hardened fixed-host
 HTTP transport and Keychain accessor through the public `search_places()` and

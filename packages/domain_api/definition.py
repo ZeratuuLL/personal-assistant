@@ -1,6 +1,5 @@
 """The tool definition format: one JSON file per task tool, loaded and checked here.
 
-Audience: definition owners, and the validator, dispatcher and generator that read one.
 Loading reads only the definition files. A file ``definitions/<tool>.json`` holds::
 
     {"tool": "sample", "description": "...", "selector": "operation",

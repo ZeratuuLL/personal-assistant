@@ -1,7 +1,6 @@
 # Ground travel planning
 
-Audience: operators and developers maintaining the route utility and its API
-configuration. Personal assistants use the registered map task tool; these
+Personal assistants use the registered map task tool; these
 commands describe the underlying operator interface. Key enrollment remains an
 operator setup step, with secrets entered only in its hidden prompt.
 

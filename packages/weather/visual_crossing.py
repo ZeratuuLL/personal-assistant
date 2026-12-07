@@ -1,7 +1,5 @@
 """Visual Crossing Timeline adapter: anonymous fallback weather and relayed alerts.
 
-Audience: the coordinator (``report``) and this adapter's tests.
-
 Both entry points follow the frozen adapter signature ``fetch(client, query) ->
 ProviderResult`` and never raise for provider behaviour. Requests go to the fixed
 no-key timeline host only, in the metric unit group, one local date per request

@@ -1,7 +1,5 @@
 """Condition mapping: provider codes to one canonical category with provenance.
 
-Audience: weather adapters.
-
 A ``Condition`` separates raw provenance (``scheme``, ``provider_code``,
 ``provider_description``: exactly what the provider sent) from derived facts
 (``category``, ``details``, ``label``: our mapping and our text). The tables cover

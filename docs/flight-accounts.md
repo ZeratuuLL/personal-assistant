@@ -1,6 +1,5 @@
 # Keychain setup and recovery
 
-Audience: operators enrolling credentials or maintaining airline account access.
 The commands here use native development tools. Personal-assistant tasks use the
 registered domain tools and expose no enrollment or login operation.
 

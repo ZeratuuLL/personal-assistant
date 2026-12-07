@@ -1,8 +1,10 @@
 # Documentation ownership and writing
 
-Audience: contributors maintaining repository documentation and retained artifacts.
-
 ## Documentation changes
+
+This section covers maintained repository documentation. Task-local plans,
+proposals, DAGs and briefs stay with their creating agent; the orchestrator owns
+the integrated plan under [working plans](working-plans.md).
 
 One agent owns the affected document set end to end: the agent talking to the
 user. Before writing, locate existing owners below and read related instructions.
@@ -27,6 +29,7 @@ history.
 | Development role responsibilities and connections | `agents/<role>.md`, one source per role |
 | Main-agent supervision and how the roles fit together | `docs/development/execution-flow.md` |
 | Acceptance, mentor discussions, review, and E2E procedures | `docs/development/acceptance-and-review.md` |
+| Problems to catch in implementation and review | `docs/development/review-problems.md` |
 | Implementation assignment, scope, and retries | `docs/development/coordination.md` |
 | Role-source format and generation, shared agent session commands, and execution checks | `docs/development/agent-sessions.md` |
 | Native role configurations in `.claude/agents/` and `.codex/agents/` | Generated from `agents/`; changed only by regenerating |
@@ -49,11 +52,17 @@ history.
 | Exploration, cross-agent discussion, and raw review evidence | Provider sessions; briefs and session metadata in ignored `.dev/<task>/` run folders; private user data stays outside checkouts |
 | Review findings, disposition, reviewed commit, and final verdict | Pull request |
 
+Do not add target-audience labels to documentation or docstrings.
+Link each guide from the role prompt, skill,
+startup instructions or workflow that requires it, with an explicit instruction
+to read or follow it when applicable. Keep the
+[component index](workflow.md#component-guides) current, link narrower guides from
+their component guide, and include relevant links in assignments and review briefs.
+When adding or moving a guide, check the reading route from its entry instructions.
 Human success-test approval files use the
-[table-only review format](acceptance-and-review.md#human-review-file), without an
-audience preamble. Other documents declare their audience. A document serving
-more than one audience uses headed sections that identify each reader so a linked
-reader knows where to stop. Code, tests, documentation, fixtures, and observed
+[table-only review format](acceptance-and-review.md#human-review-file).
+
+Code, tests, documentation, fixtures, and observed
 execution provide different evidence; disagreement is a defect to investigate, not an automatic
 precedence rule. Normative intent comes from its authorized owner, while current
 behavior descriptions must be checked against implementation and relevant

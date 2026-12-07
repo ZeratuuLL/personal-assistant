@@ -1,7 +1,5 @@
 # Lessons learned
 
-Audience: contributors investigating or changing this repository.
-
 Keep lessons that prevent recurring mistakes or improve future decisions.
 Detailed implementation history remains in Git.
 

@@ -1,8 +1,7 @@
 # Background browser extension
 
-Audience: developers setting up and maintaining browser integration. The commands
-in this guide are operator commands. Personal-assistant tasks use the registered
-domain tools, which own browser access and recovery; they expose no browser
+The commands in this guide are operator commands. Personal-assistant tasks use
+the registered domain tools, which own browser access and recovery; they expose no browser
 installation, probe or login operation.
 
 This package connects the assistant to ordinary Chrome. Alaska, Delta and United account
@@ -310,6 +309,11 @@ consumer acceptance passed; live bound-account acceptance is still pending.
 
 
 ## Hotels
+
+For connector changes, read the affected guides:
+[primitives](src/hotel/connector/README.md),
+[credential channel](src/hotel/connector/credentials/README.md) and
+[transport](src/hotel/connector/transport/README.md).
 
 The separately named Hotels extension serves authenticated IHG, Hilton and Marriott
 searches in ordinary Chrome. See the [hotel component guide](../hotel-harness/README.md)

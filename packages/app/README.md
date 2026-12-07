@@ -1,8 +1,5 @@
 # Personal Assistant browser app
 
-Audience: developers maintaining the browser frontend and people running it
-with the local assistant server.
-
 The browser frontend for the local Personal Assistant server. It provides chat
 history, model and effort selection, streaming replies and Markdown rendering.
 It works on a laptop or a phone through private Tailscale access.

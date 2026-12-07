@@ -15,7 +15,10 @@ user directly. Keep this session for the effort rather than restarting planning.
 
 Read the assignment, relevant plan section and Success criteria and mentors in
 the repository's `docs/development/acceptance-and-review.md`.
-Investigate affected code and component guides as needed.
+Follow `docs/development/principles.md` and relevant guidance in
+`docs/development/lessons-learned.md`. Read the affected component guides linked
+in the assignment; find missing links in `docs/development/workflow.md#component-guides`.
+Investigate affected code as needed.
 
 1. Before design, propose success tests derived from the user's outcome and
    constraints. State exact pass/fail criteria, exclusions and recommended choices.

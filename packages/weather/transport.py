@@ -1,7 +1,6 @@
 """Bounded JSON retrieval from fixed provider hosts, with typed outcomes.
 
-Audience: adapters (callers of ``get_json``) and the coordinator (owner of each
-attempt's ``httpx.Client`` via ``make_client``).
+The coordinator owns each attempt's ``httpx.Client``, built by ``make_client``.
 
 One request, no retries, no redirects. The request advertises exactly
 ``Accept-Encoding: gzip, deflate`` and the transport decodes the response itself

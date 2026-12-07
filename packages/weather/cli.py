@@ -1,7 +1,5 @@
 """Command-line boundary: ``bin/weather search`` and ``bin/weather get``.
 
-Audience: the skill that invokes ``bin/weather`` and this module's tests.
-
 Every command writes exactly one JSON document to stdout (``--help`` prints usage
 instead). Invalid input is rejected before any network activity with a
 ``status: invalid_input`` document and exit code 2. For ``get``, exit 0 means the weather section is ``ok`` or ``partial``

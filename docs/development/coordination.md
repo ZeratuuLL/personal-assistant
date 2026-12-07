@@ -1,7 +1,5 @@
 # Implementation coordination
 
-Audience: orchestrators assigning complex code work; specialists read scope reports.
-
 ## Assignment
 
 The orchestrator owns scheduling, integration, worktree/branch lifecycle, session
@@ -12,6 +10,8 @@ Divide work by claim. Each assignment names its claim, accepted approach, inputs
 outputs, dependencies, owned files, checkout/branch, observable exit checks mapped
 to the acceptance tests, shared-plan location, and user waivers. Include the scope
 rule below. Derived node checks may evolve but cannot redefine acceptance.
+Link the applicable [component guides](workflow.md#component-guides) in each
+assignment and instruct the implementer to read them for the assigned work.
 
 Route accompanying documentation findings to the user-facing agent, which owns
 the affected guides together under [documentation changes](documentation.md#documentation-changes).

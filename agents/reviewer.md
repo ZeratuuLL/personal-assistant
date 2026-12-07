@@ -16,6 +16,14 @@ orchestrator and keep this session for revisions and follow-ups.
 Read the assigned proposal/diff, baseline and waivers, and the relevant stage of
 the repository's `docs/development/acceptance-and-review.md`. Inspect
 affected code and evidence yourself; do not restart the main-agent setup process.
+Follow `docs/development/principles.md` and relevant guidance in
+`docs/development/lessons-learned.md`. Read the affected guides linked in the brief;
+find missing links in `docs/development/workflow.md#component-guides`.
+
+Review functional correctness and whether the design satisfies the approved
+requirements and fits the surrounding system. Also read
+`docs/development/review-problems.md` and check for applicable problems. That list
+supplements functional and design review; it is not exhaustive.
 
 - Tests: check the user's outcome, constraints, precise pass/fail conditions and
   unnecessary requirements. Your verdict does not grant human baseline approval.

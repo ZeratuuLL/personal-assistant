@@ -1,7 +1,6 @@
 """Consumer contract oracle for ``weather.v1``: the agent-facing document, typed by hand.
 
-Audience: anyone changing a backend, the coordinator or the renderer, and reviewers of
-such a change. This module is a *consumer*: it reads the JSON document exactly as
+This module is a *consumer*: it reads the JSON document exactly as
 ``bin/weather`` emits it and checks it against literal expectations written here from
 the agreed contract (plan §3, §4, §5.3, §7.1). Nothing below derives an expectation
 from a production constant, builder or shared test helper, and the static test at the

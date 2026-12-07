@@ -1,7 +1,5 @@
 """Canonical metric values, raw-unit intake, output conversion and rounding.
 
-Audience: weather adapters (intake) and the coordinator (serialization).
-
 Canonical internal units are °C, km/h, mm, cm (snowfall and snow depth) and km.
 Adapters convert provider values to canonical units once, through ``to_canonical``,
 which also applies the field-level rejection rules: a wrong unit label gives

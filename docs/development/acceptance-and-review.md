@@ -1,7 +1,5 @@
 # Acceptance and review
 
-Audience: agents establishing success, planning complex code work or checking results.
-
 ## Success criteria and mentors
 
 Complex code work has two sequential discussions: Fable/xhigh plans and
@@ -44,7 +42,7 @@ columns in this order:
 | --- | --- | --- |
 | Stable test ID, concrete inputs or setup, and action | The user outcome or requirement this verifies | Observable result and the evidence or comparison that establishes pass or fail |
 
-The review file contains only this table: no heading, frontmatter, audience label,
+The review file contains only this table: no heading, frontmatter,
 surrounding prose, appendix or additional table. Put necessary boundaries,
 thresholds, missing-data behavior and coverage exclusions in the relevant cells.
 Keep rows concise and split independent behaviors into separate rows. Include the
@@ -52,8 +50,8 @@ inputs and pass meaning the human needs in the table itself; do not ask them to
 find those details in a longer proposal or implementation document.
 
 Human approval concerns this final success-test baseline. Scope matters here when
-it changes required coverage or excludes a requested outcome. Audience metadata,
-architecture, file ownership, assignments and the execution DAG stay in separate
+it changes required coverage or excludes a requested outcome. Architecture,
+file ownership, assignments and the execution DAG stay in separate
 agent-owned documents and follow mentor review; they are not separate human
 approval gates. A supporting design document is not the human approval artifact.
 
@@ -80,6 +78,8 @@ supply outcome/constraints and ask only for tests; for stage 2, supply the froze
 baseline and ask for the backward plan. For replanning/review, supply relevant
 test IDs, current plan, actual base/head/diff, observed results and open failures.
 Request an explicit verdict; identify exact proposed text by digest.
+Link the applicable [component guides](workflow.md#component-guides) in the brief
+and instruct the reviewer or planner to read them for the assigned work.
 
 Use [role launches and session checks](agent-sessions.md#planning-and-review-sessions).
 Briefs stay ignored, responses stay native, and subsequent rounds reuse mentor IDs.
@@ -102,6 +102,28 @@ of affected later changes in the same reviewer session. A verdict covers only it
 identified head. Record findings, disposition and verdict in the PR. The
 orchestrator directly observes final acceptance results; worker claims alone do
 not establish completion.
+
+## Published acceptance context
+
+When a human-approved baseline applies, publish the approved success-test table
+in the PR description, with its existing approval reference and digest. Include
+any human-approved amendments, waivers or accepted blocked outcomes. This is the
+handoff to the GitHub reviewer; ignored `.dev/` files are not available there.
+Update the published baseline only after the required human approval.
+
+Keep results separate from the criteria. For each test ID, give the observed
+outcome, tested commit and evidence reference. Identify evidence the remote
+reviewer cannot access; keep private inputs and raw provider results out of the PR.
+Documentation-only work states that a human test baseline is not applicable and
+reports its documentation checks instead; this creates no new approval gate.
+
+The GitHub reviewer reads this context and passes it to review agents. Assess the
+implementation and reported results against the published criteria and approved
+exceptions, alongside functional, design and problem-list review. If an expected
+baseline is missing, report that acceptance cannot be assessed. Missing evidence
+remains unverified; do not invent criteria or claim to have run tests from a pass
+claim alone. A published approval reference records the reported human decision;
+the reviewer must not claim to have independently verified a private conversation.
 
 ## Fresh E2E task
 

@@ -1,7 +1,7 @@
 """The private trace store: what really went wrong in a tool call, kept for maintainers.
 
-Audience: the dispatcher, which records a failure here and returns only a short error to
-the assistant. A maintainer reads ``<call id>.json`` in the store folder. Standard library only.
+The dispatcher records a failure here and returns only a short error to the assistant.
+Private records are stored as ``<call id>.json`` in the store folder. Standard library only.
 
 - ``call_id_for(host_call_id=None)``: the identifier a call is traced under. It is the
   host's own when that is usable as a file name (``[A-Za-z0-9][A-Za-z0-9_-]{0,127}``),
