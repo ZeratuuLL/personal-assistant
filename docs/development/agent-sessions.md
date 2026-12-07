@@ -8,6 +8,7 @@ every handoff. Recheck installed CLI help after upgrades.
 ## Role definitions
 
 Write complete personas once in `agents/<name>.md`: YAML frontmatter plus body.
+This is the role's main instruction file; list its required reading here.
 Supported fields are `name` (matching filename), `description`, optional `claude`
 settings (`model`, `effort`) and optional `codex` settings (`model`,
 `model_reasoning_effort`). Unknown fields are errors; client settings are separate,

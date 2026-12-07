@@ -2,6 +2,10 @@
 
 ## Documentation changes
 
+This section covers maintained repository documentation. Task-local plans,
+proposals, DAGs and briefs stay with their creating agent; the orchestrator owns
+the integrated plan under [working plans](working-plans.md).
+
 One agent owns the affected document set end to end: the agent talking to the
 user. Before writing, locate existing owners below and read related instructions.
 Update those owners, remove stale duplicates, and check the combined reading path.
