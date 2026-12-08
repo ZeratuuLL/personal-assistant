@@ -58,7 +58,7 @@
     },
     "hotels": {
       "type": "array",
-      "description": "The hotels to open: at least one for every source in accounts, and none for a source that is not. Use each hotel name exactly as the hotels view returned it.",
+      "description": "The hotels to open: at least one for every hotel chain in accounts, and none for a source that is not in accounts. Expedia has no details view and needs no entry. Use each hotel name exactly as the hotels view returned it.",
       "minItems": 1,
       "items": {
         "type": "object",
@@ -72,7 +72,7 @@
     },
     "rooms": {
       "type": "array",
-      "description": "The rooms to read rates for: at least one for every source in accounts, and none for a source that is not. Use the hotel and room names exactly as the details view returned them. Add verify with rate labels an earlier rates result returned to read the site's deeper detail for those rates.",
+      "description": "The rooms to read rates for: at least one for every hotel chain in accounts, and none for a source that is not in accounts. Expedia has no rates view and needs no entry. Use the hotel and room names exactly as the details view returned them. Add verify with rate labels an earlier rates result returned to read the site's deeper detail for those rates.",
       "minItems": 1,
       "items": {
         "type": "object",
@@ -86,7 +86,7 @@
       },
       "part": {"option": "--rooms", "field": "rooms", "json": true}
     },
-    "fresh": {"type": "boolean", "description": "Read live even when the same request was answered in the last 60 minutes. Otherwise a repeated request returns the saved result with its saved time.", "default": false, "part": {"flag": "--refresh", "field": "fresh"}},
+    "fresh": {"type": "boolean", "description": "Read a hotel chain live even when the same request was answered in the last 60 minutes. Otherwise a repeated request returns the chain's saved result with its saved time. Expedia keeps no saved result: it is read live every time, whatever this is set to.", "default": false, "part": {"flag": "--refresh", "field": "fresh"}},
     "page_timeout_seconds": {"type": "integer", "description": "How long one provider page may take, 20 seconds when omitted. Raise it only to retry an item that came back as timed out.", "minimum": 1, "maximum": 120, "option": "--page-timeout"}
   },
   "operations": {

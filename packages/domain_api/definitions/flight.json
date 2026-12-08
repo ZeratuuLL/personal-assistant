@@ -55,7 +55,7 @@
     "sort": {"type": "string", "description": "Order of the options shown.", "enum": ["price", "departure", "duration"]},
     "limit": {"type": "integer", "description": "How many options to show.", "minimum": 1, "maximum": 100},
     "fresh": {
-      "type": "boolean", "description": "Fetch from the source again. When false, a saved copy of the same search from the last week is returned with its saved time, and nothing is fetched.", "default": false,
+      "type": "boolean", "description": "Fetch from the airline again. When false, a saved copy of the same airline search from the last week is returned with its saved time, and nothing is fetched. Expedia keeps no saved copy: every Expedia search is fetched, whatever this is set to.", "default": false,
       "part": {"flag": "--refresh", "field": "fresh"}
     }
   },

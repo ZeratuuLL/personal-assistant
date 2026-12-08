@@ -100,7 +100,7 @@ Search flights on Alaska, Delta, United or Expedia with a saved account, reuse a
 | `outbound_fare` | string | The chosen fare of that outbound flight, by the exact name the airline's results use, such as Main, Main Classic or Economy Standard. |
 | `sort` | `price` \| `departure` \| `duration` | Order of the options shown. |
 | `limit` | integer | How many options to show. |
-| `fresh` | boolean, default `false` | Fetch from the source again. When false, a saved copy of the same search from the last week is returned with its saved time, and nothing is fetched. |
+| `fresh` | boolean, default `false` | Fetch from the airline again. When false, a saved copy of the same airline search from the last week is returned with its saved time, and nothing is fetched. Expedia keeps no saved copy: every Expedia search is fetched, whatever this is set to. |
 
 | Operation (`operation`) | Effect | Required | Also accepted |
 | --- | --- | --- | --- |
@@ -167,11 +167,11 @@ Browse hotels with the person's saved IHG, Hilton, Marriott and Expedia accounts
 | `distance_unit` | `mi` \| `km` | Unit of max_distance. |
 | `name` | string | Keep only hotels whose name contains this text. Expedia takes up to 100 characters. |
 | `brand` | string | Keep only hotels of this brand within the chain. Not available for Expedia. |
-| `fresh` | boolean, default `false` | Read live even when the same request was answered in the last 60 minutes. Otherwise a repeated request returns the saved result with its saved time. |
+| `fresh` | boolean, default `false` | Read a hotel chain live even when the same request was answered in the last 60 minutes. Otherwise a repeated request returns the chain's saved result with its saved time. Expedia keeps no saved result: it is read live every time, whatever this is set to. |
 | `page_timeout_seconds` | integer | How long one provider page may take, 20 seconds when omitted. Raise it only to retry an item that came back as timed out. |
 | `query` | object | The stay being browsed: the `query` object exactly as the hotels view returned it for that stay. Copy it unchanged; a new place or new dates start again at the hotels view. |
-| `hotels` | list of object | The hotels to open: at least one for every source in accounts, and none for a source that is not. Use each hotel name exactly as the hotels view returned it. |
-| `rooms` | list of object | The rooms to read rates for: at least one for every source in accounts, and none for a source that is not. Use the hotel and room names exactly as the details view returned them. Add verify with rate labels an earlier rates result returned to read the site's deeper detail for those rates. |
+| `hotels` | list of object | The hotels to open: at least one for every hotel chain in accounts, and none for a source that is not in accounts. Expedia has no details view and needs no entry. Use each hotel name exactly as the hotels view returned it. |
+| `rooms` | list of object | The rooms to read rates for: at least one for every hotel chain in accounts, and none for a source that is not in accounts. Expedia has no rates view and needs no entry. Use the hotel and room names exactly as the details view returned them. Add verify with rate labels an earlier rates result returned to read the site's deeper detail for those rates. |
 
 | Operation (`view`) | Effect | Required | Also accepted |
 | --- | --- | --- | --- |
