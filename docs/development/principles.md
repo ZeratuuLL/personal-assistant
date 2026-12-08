@@ -53,11 +53,12 @@
    still hold. Record the reason when a request must remain separate. Follow the
    [change workflow](workflow.md#choose-the-change-process) for the combined scope.
 
-8. **Give the human only the success-test table to approve.** Human acceptance
-   review uses a Markdown file containing exactly one table: what to test, why
-   to test it, and the expected behavior or observation that verifies success.
-   Keep architecture, assignments and execution plans in
-   agent-owned documents. Follow the
+8. **Human acceptance covers real user outcomes.** Give the human a Markdown file
+   containing exactly one table of user-facing, real-world E2E tests: what to
+   test, why, and the observation that verifies success. List all other
+   requirements in the planning document and PR description for the review agent;
+   keep architecture, assignments and execution plans in agent-owned documents.
+   Follow the
    [human review format](acceptance-and-review.md#human-review-file).
 
 For capability and utility design, read [skill-design practices](skill-design.md).

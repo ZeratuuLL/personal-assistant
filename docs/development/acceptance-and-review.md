@@ -15,13 +15,27 @@ does not grant human approval. Explicit task waivers take precedence over stages
 
 ### 1. Discuss, obtain human approval, and freeze the success tests
 
-Before solution design, the planner proposes only tests derived from the user's
-outcome and constraints. Each has a stable ID, setup/inputs, action, expected
-observable result, pass/fail conditions and retained evidence. Specify relevant
-units, tolerances, boundaries, missing-data behavior and real-service needs.
-Manual/E2E scenarios are valid; vague qualities alone are not pass criteria.
+Before solution design, the planner proposes only user-facing, real-world
+end-to-end tests derived from the user's requested outcomes. Exercise the normal
+assistant flow against the actual services and data, including tool-owned login
+fallback when needed. Each test has a stable ID, realistic setup/inputs, user
+action, expected observable result, pass/fail conditions and evidence.
 
-The reviewer checks coverage, ambiguity and unnecessary requirements. Resolve
+Verify variable provider results against the execution trace instead of inventing
+expected offers, prices or responses. Synthetic identities, fixtures, mocks and
+simulated services cannot establish acceptance or a real-world pass. Unit and
+regression checks may support implementation and agent review; they do not belong
+in the human approval table or replace real-world E2E execution.
+
+Keep all other requirements and constraints in a separate list in the planning
+document and carry that list into the PR description for the review agent.
+Architecture, dependencies, credential storage, data handling and other internal
+requirements are checked through planning and code review, not added as standalone
+human acceptance tests. A user-visible effect of a requirement may still be
+covered by a real-world E2E test.
+
+The reviewer checks user-outcome coverage, real-world execution, ambiguity and
+unnecessary acceptance tests. Resolve
 findings in the same sessions, then main presents the exact success-test table
 using the [human review format](#human-review-file). The human approves that table;
 silence, project approval or a mentor verdict is insufficient. Revised text must
@@ -45,9 +59,11 @@ columns in this order:
 The review file contains only this table: no heading, frontmatter,
 surrounding prose, appendix or additional table. Put necessary boundaries,
 thresholds, missing-data behavior and coverage exclusions in the relevant cells.
-Keep rows concise and split independent behaviors into separate rows. Include the
-inputs and pass meaning the human needs in the table itself; do not ask them to
-find those details in a longer proposal or implementation document.
+Keep rows concise and split independent user-facing behaviors into separate rows.
+Every row must describe a real-world E2E test. Include the inputs and pass meaning
+the human needs in the table itself; do not ask them to find those details in a
+longer proposal or implementation document. Keep the separate requirements list
+out of this table.
 
 Human approval concerns this final success-test baseline. Scope matters here when
 it changes required coverage or excludes a requested outcome. Architecture,
@@ -60,9 +76,10 @@ approval gates. A supporting design document is not the human approval artifact.
 From the frozen tests, derive features/functions, approach, numbered tasks and an
 acyclic dependency DAG. Map tests to work and nodes to test IDs; identify files,
 owners, inputs/outputs, known unknowns and observable node checks. The reviewer
-checks coverage and dependencies before assignments begin. Changes to the plan
-follow [scope reports](coordination.md#scope-reports); baseline changes return to
-the human rather than being hidden in node checks.
+checks coverage and dependencies before assignments begin. Keep the separate
+requirements list in the plan and map it to the affected work and review checks.
+Changes to the plan follow [scope reports](coordination.md#scope-reports);
+baseline changes return to the human rather than being hidden in node checks.
 
 ## Decision recommendations
 
@@ -93,7 +110,10 @@ No mentor or delegated work is required; follow [workflow](workflow.md#choose-th
 ## Integrated review
 
 The persistent reviewer examines the actual integrated head against approved
-scope, baseline and waivers. Blocking findings identify the test/scope item,
+scope, the user-facing acceptance baseline, the separate requirements list and
+waivers. The reviewer owns verification of those other requirements through code
+inspection and appropriate implementation checks; their absence from the human
+test table does not waive them. Blocking findings identify the test or requirement,
 expected behavior, actual defect and reproducible evidence. Suggestions and
 out-of-scope concerns are separate proposals, not new gates.
 
@@ -110,6 +130,11 @@ in the PR description, with its existing approval reference and digest. Include
 any human-approved amendments, waivers or accepted blocked outcomes. This is the
 handoff to the GitHub reviewer; ignored `.dev/` files are not available there.
 Update the published baseline only after the required human approval.
+
+Include a separate requirements list in the PR description, carried forward from
+the planning document, so the review agent can assess every requirement outside
+the human acceptance table. Keep these requirements distinct from the live E2E
+criteria and their observed results.
 
 Keep results separate from the criteria. For each test ID, give the observed
 outcome, tested commit and evidence reference. Identify evidence the remote
