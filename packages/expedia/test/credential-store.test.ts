@@ -109,6 +109,7 @@ function fixture(t: TestContext): Fixture {
 const writes = (f: Fixture) => f.calls().filter((call) => call !== "get");
 
 const fakePid = (f: Fixture) => Number(fs.readFileSync(path.join(f.directory, "fake.pid"), "utf8"));
+const fakeStarted = (f: Fixture) => fs.existsSync(path.join(f.directory, "fake.pid")) && fakePid(f) > 0;
 
 function alive(pid: number): boolean {
   try {
@@ -158,12 +159,27 @@ function fencedWork(body: (tx: ProfileTransaction) => Promise<void>) {
 const aborted = (signal: AbortSignal) =>
   new Promise<void>((resolve) => (signal.aborted ? resolve() : signal.addEventListener("abort", () => resolve(), { once: true })));
 
+// The real timer, kept for the tests' own waiting while a test owns the clock.
+const realSetTimeout = globalThis.setTimeout;
+
+/** Wait for something that is already under way; the bound only ends a broken run. */
 async function until(condition: () => boolean, what: string): Promise<void> {
-  const deadline = Date.now() + 10_000;
+  const deadline = Date.now() + 30_000;
   while (!condition()) {
     assert.ok(Date.now() < deadline, `timed out waiting for ${what}`);
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await new Promise((resolve) => realSetTimeout(resolve, 10));
   }
+}
+
+/**
+ * Put the store's deadlines on a clock that only this test advances. A
+ * deadline is then reached exactly when the test says so, after the state it
+ * is meant to interrupt has been observed, however slow the machine is.
+ */
+function ownClock(t: TestContext): (ms: number) => void {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.after(() => t.mock.timers.reset());
+  return (ms) => t.mock.timers.tick(ms);
 }
 
 test("a transaction enrolls, saves access under the expected generation, and a later one reads it back", async (t) => {
@@ -269,7 +285,7 @@ test("a held profile is busy at once without running the work or touching the st
     const holder = f.owner();
     const calls = f.calls();
     let ran = false;
-    const started = Date.now();
+    // Answered while the holder still holds the lock, so it did not wait for it.
     await assert.rejects(
       f.store("main", async () => {
         ran = true;
@@ -277,7 +293,6 @@ test("a held profile is busy at once without running the work or touching the st
       kind("busy"),
     );
     assert.equal(ran, false);
-    assert.ok(Date.now() - started < 5_000);
     assert.deepEqual(f.calls(), calls);
     assert.equal(f.owner(), holder);
     assert.deepEqual(await f.store("other", (tx) => tx.enroll(OTHER_CONTACT)), record(1, OTHER_CONTACT));
@@ -329,17 +344,26 @@ test("a request deadline fences with timeout, kills the blocked helper and frees
   const f = fixture(t);
   await f.store("main", (tx) => tx.enroll(CONTACT));
   f.fault("hang");
+  const advance = ownClock(t);
   let holder = 0;
   let signal: AbortSignal | undefined;
   const slow = fencedWork(async (tx) => {
     holder = f.owner();
     signal = tx.signal;
-    await assert.rejects(tx.enroll(OTHER_CONTACT), kind("timeout"));
+    const before = f.calls().length;
+    const pending = tx.enroll(OTHER_CONTACT);
+    await until(() => f.calls().length > before, "the enrollment to reach the store");
+    // The request is blocked inside the store. Its deadline, not the lease, ends it.
+    advance(f.runtime.requestMs - 1);
+    assert.equal(tx.signal.aborted, false);
+    advance(1);
+    assert.equal(tx.signal.aborted, true);
+    await assert.rejects(pending, kind("timeout"));
     await assert.rejects(tx.read(), kind("timeout"));
     // The only writer is already dead while this work is still running.
     await until(() => !alive(holder), "the fenced holder to be killed");
   });
-  await assert.rejects(f.using({ requestMs: 300 })("main", slow.work), kind("timeout"));
+  await assert.rejects(f.store("main", slow.work), kind("timeout"));
   slow.verify();
   assert.equal(signal?.aborted, true);
   assert.equal(alive(holder), false);
@@ -349,16 +373,21 @@ test("a request deadline fences with timeout, kills the blocked helper and frees
 
 test("the lease fences a transaction whose work is only waiting, and the outer call rejects with timeout", async (t) => {
   const f = fixture(t);
+  const advance = ownClock(t);
   let holder = 0;
   const waiting = fencedWork(async (tx) => {
     await tx.enroll(CONTACT);
     holder = f.owner();
-    await aborted(tx.signal);
+    // No request is pending: only the lease is running.
+    advance(f.runtime.leaseMs - 1);
+    assert.equal(tx.signal.aborted, false);
+    advance(1);
+    assert.equal(tx.signal.aborted, true);
     assert.ok(tx.signal.reason instanceof StoreError && tx.signal.reason.kind === "timeout");
     await until(() => !alive(holder), "the fenced holder to be killed");
     await assert.rejects(tx.saveAccess({ generation: 1, contact: CONTACT }, ACCESS), kind("timeout"));
   });
-  await assert.rejects(f.using({ leaseMs: 400 })("main", waiting.work), kind("timeout"));
+  await assert.rejects(f.store("main", waiting.work), kind("timeout"));
   waiting.verify();
   assert.equal(alive(holder), false);
   assert.deepEqual(f.saved(), record(1));
@@ -533,27 +562,38 @@ test("an invalid profile name is refused before any lock or store call", async (
   assert.deepEqual(f.calls(), []);
 });
 
-test("a helper that does not open in time is a timeout, and one that ignores close is killed after the grace period", async (t) => {
+// Left alone, the stand-in helpers of the next two tests outlive the 60 s test
+// timeout, so a test passes only because the store killed its helper. They
+// still end by themselves after 90 s, so a failing run ends too.
+test("a helper that has not answered open at the request deadline is a timeout and is killed; the work never runs", { timeout: 60_000 }, async (t) => {
   const f = fixture(t);
-  const silent = f.using({ command: f.fake("time.sleep(60)\n"), requestMs: 300 });
-  await assert.rejects(
+  const advance = ownClock(t);
+  const silent = f.using({ command: f.fake("time.sleep(90)\n") });
+  const outcome = assert.rejects(
     silent("main", async () => assert.fail("the work must not run")),
     kind("timeout"),
   );
-  assert.equal(alive(fakePid(f)), false);
+  await until(() => fakeStarted(f), "the helper to start");
+  const helper = fakePid(f);
+  assert.equal(alive(helper), true);
+  advance(f.runtime.requestMs);
+  await outcome;
+  assert.equal(alive(helper), false);
+});
 
-  const lingering = f.using({ command: f.fake("hear(); say({'status': 'opened'}); time.sleep(60)\n"), closeMs: 300 });
-  let holder = 0;
-  const started = Date.now();
-  assert.equal(
-    await lingering("main", async () => {
-      holder = fakePid(f);
-      return "done";
-    }),
-    "done",
-  );
-  assert.ok(Date.now() - started < 10_000);
-  assert.equal(alive(holder), false);
+test("a helper that ignores close is killed when the close grace period ends", { timeout: 60_000 }, async (t) => {
+  const f = fixture(t);
+  const advance = ownClock(t);
+  const closing = path.join(f.directory, "closing");
+  const body = `hear(); say({'status': 'opened'}); open(${JSON.stringify(closing)}, 'w').write(hear()); time.sleep(90)\n`;
+  const outcome = f.using({ command: f.fake(body) })("main", async () => "done");
+  await until(() => fs.existsSync(closing) && fs.readFileSync(closing, "utf8") !== "", "close to reach the helper");
+  assert.equal(fs.readFileSync(closing, "utf8"), '{"op":"close"}\n');
+  const helper = fakePid(f);
+  assert.equal(alive(helper), true);
+  advance(f.runtime.closeMs);
+  assert.equal(await outcome, "done");
+  assert.equal(alive(helper), false);
 });
 
 test("the helper sees only HOME, a neutral working directory and no inherited secrets or descriptors", async (t) => {
