@@ -3,17 +3,13 @@
 The commands here use native development tools. Personal-assistant tasks use the
 registered domain tools and expose no enrollment or login operation.
 
+## Airline and chain credentials
+
 Each username/password source/profile pair has an independent credential entry
 under the shared
 service `personal-assistant.credential`; its account is `SOURCE/PROFILE`. The
 provider username/password are stored in that record's protected payload.
 Another source or alias never implicitly uses those credentials.
-
-Expedia uses a separate bearer-token credential adapter shared by flight and
-hotel searches. Its per-profile macOS Keychain service is
-`personal-assistant.expedia`; it does not use the signed username/password
-accessor. Read the [Expedia component guide](../packages/expedia/README.md) when
-working on its storage or recovery.
 
 The native Keychain Accessor enrolls `alaska`, `delta`, `united`, `marriott`, `hilton` and
 `ihg`. Storage does not prove that a password works or that an accessor exists.
@@ -86,3 +82,21 @@ Chrome binding. A missing binding needs secure initial setup.
 Successful credential access and verified sign-in do not establish successful
 flight retrieval. Follow each source's current scope and limitations in
 [SKILL.md](../skills/flight-search/SKILL.md). Multi-account switching remains unverified live.
+
+## Expedia profiles
+
+Expedia access uses contact verification, with no API key or Expedia password
+entered during configuration.
+
+Expedia uses a separate bearer-token credential adapter shared by flight and
+hotel searches. Its per-profile macOS Keychain service is
+`personal-assistant.expedia`; it does not use the signed username/password
+accessor. Read the [Expedia component guide](../packages/expedia/README.md) when
+working on its storage or recovery.
+
+The device owner configures the intended contact for an explicit profile.
+Ordinary searches do not create profiles or replace their contacts. They first
+verify saved access for the selected profile, recover only when eligible, and
+request necessary verification within the pending search. Successful recovery
+verifies and saves replacement access before resuming that search. Codes and
+tokens never belong in assistant chat.
