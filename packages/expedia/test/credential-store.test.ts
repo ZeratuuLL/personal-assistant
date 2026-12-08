@@ -1,0 +1,548 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { test, type TestContext } from "node:test";
+import { inspect } from "node:util";
+
+import { projectRoot } from "../../flight-harness/src/config.js";
+import {
+  profileStoreFor,
+  StoreError,
+  type ExpediaAccess,
+  type ExpediaRecord,
+  type HelperRuntime,
+  type ProfileTransaction,
+  type StoreErrorKind,
+} from "../src/credential-store.js";
+
+// Implementation checks only. Every helper here runs against a synthetic
+// file-backed store under the checkout's ignored .dev/; nothing reads or
+// writes the OS Keychain, and no system temporary directory is used.
+
+const PYTHON = path.join(projectRoot, ".venv", "bin", "python");
+const WORK = path.join(projectRoot, ".dev", "expedia-store-tests");
+const SERVICE = "personal-assistant.expedia";
+const CONTACT = "person@example.test";
+const OTHER_CONTACT = "other@example.test";
+const TOKEN = "synthetic-token-7f3a";
+const ACCESS: ExpediaAccess = {
+  token: TOKEN,
+  tenant_id: "tenant-synthetic",
+  token_kind: "bearer",
+  expires_at: "2027-01-01T00:00:00.000Z",
+  verified_at: "2026-12-07T21:00:00.000Z",
+};
+const record = (generation: number, contact = CONTACT, access: ExpediaAccess | null = null): ExpediaRecord => ({
+  version: 1,
+  generation,
+  contact_method: "email",
+  contact,
+  access,
+});
+
+let sequence = 0;
+
+interface Fixture {
+  directory: string;
+  runtime: HelperRuntime;
+  store: ReturnType<typeof profileStoreFor>;
+  /** The same store with other limits or another helper program. */
+  using(overrides: Partial<HelperRuntime>): ReturnType<typeof profileStoreFor>;
+  /** A stand-in helper: a Python program speaking (or breaking) the protocol. */
+  fake(body: string): readonly [string, ...string[]];
+  saved(profile?: string): unknown;
+  put(text: string, profile?: string): void;
+  fault(kind?: "hang" | "locked" | "fail"): void;
+  calls(): string[];
+  lockFile(profile?: string): string;
+  owner(profile?: string): number;
+}
+
+function fixture(t: TestContext): Fixture {
+  const directory = path.join(WORK, `node-${process.pid}-${++sequence}`);
+  const storeDirectory = path.join(directory, "store");
+  fs.mkdirSync(storeDirectory, { recursive: true });
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const python = (program: string) => [PYTHON, "-I", "-B", "-X", "utf8", "-c", program] as const;
+  const runtime: HelperRuntime = {
+    command: python(
+      `import sys; sys.path.insert(0, ${JSON.stringify(projectRoot)}); ` +
+        "from packages.expedia.test_keychain_helper import FileBackend; " +
+        "from packages.expedia._keychain_helper import serve; " +
+        `raise SystemExit(serve(FileBackend(${JSON.stringify(storeDirectory)})))`,
+    ),
+    home: directory,
+    lockRoot: path.join(directory, "profiles"),
+    requestMs: 20_000,
+    leaseMs: 60_000,
+    closeMs: 5_000,
+  };
+  const item = (profile: string) => path.join(storeDirectory, `${SERVICE}.${profile}`);
+  const lockFile = (profile = "main") => path.join(runtime.lockRoot, ".locks", "expedia", `${profile}.lock`);
+  return {
+    directory,
+    runtime,
+    store: profileStoreFor(runtime),
+    using: (overrides) => profileStoreFor({ ...runtime, ...overrides }),
+    fake: (body) =>
+      python(
+        "import json, os, sys, time\n" +
+          `open(${JSON.stringify(path.join(directory, "fake.pid"))}, 'w').write(str(os.getpid()))\n` +
+          "def say(value): sys.stdout.write(json.dumps(value) + '\\n'); sys.stdout.flush()\n" +
+          "def hear(): return sys.stdin.readline()\n" +
+          body,
+      ),
+    saved: (profile = "main") => (fs.existsSync(item(profile)) ? JSON.parse(fs.readFileSync(item(profile), "utf8")) : undefined),
+    put: (text, profile = "main") => fs.writeFileSync(item(profile), text),
+    fault: (kind) =>
+      kind ? fs.writeFileSync(path.join(storeDirectory, "fault"), kind) : fs.rmSync(path.join(storeDirectory, "fault"), { force: true }),
+    calls: () => {
+      const file = path.join(storeDirectory, "calls");
+      return fs.existsSync(file) ? fs.readFileSync(file, "utf8").split("\n").filter(Boolean) : [];
+    },
+    lockFile,
+    owner: (profile = "main") => JSON.parse(fs.readFileSync(lockFile(profile), "utf8")).ownerPid as number,
+  };
+}
+
+const fakePid = (f: Fixture) => Number(fs.readFileSync(path.join(f.directory, "fake.pid"), "utf8"));
+
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const kind = (expected: StoreErrorKind) => (error: unknown) => {
+  assert.ok(error instanceof StoreError, `expected a StoreError, got ${inspect(error)}`);
+  assert.equal(error.kind, expected);
+  for (const text of [error.message, String(error.stack), inspect(error), JSON.stringify(error)]) {
+    for (const value of [TOKEN, CONTACT, OTHER_CONTACT, ACCESS.tenant_id]) assert.equal(text.includes(value), false);
+  }
+  assert.equal(error.cause, undefined);
+  return true;
+};
+
+/**
+ * Work for a transaction that is expected to end fenced. The fence replaces
+ * whatever the work threw, so assertions failing inside it would be hidden;
+ * `verify` rethrows them and requires that the work ran to its end.
+ */
+function fencedWork(body: (tx: ProfileTransaction) => Promise<void>) {
+  let completed = false;
+  let failure: unknown;
+  return {
+    work: async (tx: ProfileTransaction) => {
+      try {
+        await body(tx);
+        completed = true;
+      } catch (error) {
+        failure = error;
+        throw error;
+      }
+      return "the work believes it succeeded";
+    },
+    verify: () => {
+      if (failure !== undefined) throw failure;
+      assert.equal(completed, true, "the work did not run to its end");
+    },
+  };
+}
+
+const aborted = (signal: AbortSignal) =>
+  new Promise<void>((resolve) => (signal.aborted ? resolve() : signal.addEventListener("abort", () => resolve(), { once: true })));
+
+async function until(condition: () => boolean, what: string): Promise<void> {
+  const deadline = Date.now() + 10_000;
+  while (!condition()) {
+    assert.ok(Date.now() < deadline, `timed out waiting for ${what}`);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
+test("a transaction enrolls, saves access under the expected generation, and a later one reads it back", async (t) => {
+  const f = fixture(t);
+  const first = await f.store("main", async (tx) => {
+    assert.equal(tx.signal.aborted, false);
+    assert.equal(await tx.read(), undefined);
+    assert.deepEqual(await tx.enroll(CONTACT), record(1));
+    assert.deepEqual(await tx.read(), record(1));
+    return tx.saveAccess({ generation: 1, contact: CONTACT }, ACCESS);
+  });
+  assert.deepEqual(first, record(2, CONTACT, ACCESS));
+  assert.deepEqual(f.saved(), record(2, CONTACT, ACCESS));
+  await f.store("main", async (tx) => {
+    assert.deepEqual(await tx.read(), record(2, CONTACT, ACCESS));
+    assert.deepEqual(await tx.enroll(CONTACT), record(2, CONTACT, ACCESS));
+    assert.deepEqual(await tx.saveAccess({ generation: 2, contact: CONTACT }, null), record(3));
+    assert.deepEqual(await tx.enroll(OTHER_CONTACT), record(4, OTHER_CONTACT));
+  });
+  assert.deepEqual(f.saved(), record(4, OTHER_CONTACT));
+  assert.equal(fs.statSync(f.lockFile()).mode & 0o777, 0o600);
+  assert.equal(fs.statSync(path.dirname(f.lockFile())).mode & 0o777, 0o700);
+  assert.equal(alive(f.owner()), false);
+});
+
+test("ordinary failures keep their meaning, carry no values and leave the transaction usable", async (t) => {
+  const f = fixture(t);
+  await f.store("main", async (tx) => {
+    await assert.rejects(tx.enroll("not-an-address"), kind("invalid-contact"));
+    await assert.rejects(tx.saveAccess({ generation: 1, contact: CONTACT }, ACCESS), kind("conflict"));
+    await tx.enroll(CONTACT);
+    await assert.rejects(tx.saveAccess({ generation: 2, contact: CONTACT }, ACCESS), kind("conflict"));
+    await assert.rejects(tx.saveAccess({ generation: 1, contact: OTHER_CONTACT }, ACCESS), kind("conflict"));
+    await assert.rejects(tx.saveAccess({ generation: 1, contact: CONTACT }, { ...ACCESS, token: "" }), kind("invalid-record"));
+    const extra = { ...ACCESS, password: "never" } as ExpediaAccess;
+    await assert.rejects(tx.saveAccess({ generation: 1, contact: CONTACT }, extra), kind("invalid-record"));
+    const huge = { ...ACCESS, token: TOKEN.repeat(2000) };
+    await assert.rejects(tx.saveAccess({ generation: 1, contact: CONTACT }, huge), kind("invalid-record"));
+    await assert.rejects(tx.enroll(`${"a".repeat(20_000)}@example.test`), kind("invalid-contact"));
+    f.fault("locked");
+    await assert.rejects(tx.read(), kind("keychain-locked"));
+    await assert.rejects(tx.saveAccess({ generation: 1, contact: CONTACT }, ACCESS), kind("keychain-locked"));
+    f.fault("fail");
+    await assert.rejects(tx.read(), kind("store-unavailable"));
+    await assert.rejects(tx.enroll(OTHER_CONTACT), kind("store-unavailable"));
+    f.fault();
+    assert.equal(tx.signal.aborted, false);
+    assert.deepEqual(await tx.read(), record(1));
+  });
+  assert.deepEqual(f.saved(), record(1));
+  assert.equal(f.calls().filter((call) => call === "set").length, 1);
+});
+
+test("a stored value that is not one exact record is invalid-record and is never replaced", async (t) => {
+  const f = fixture(t);
+  for (const text of ["{", JSON.stringify({ ...record(1), password: "never" }), JSON.stringify({ ...record(1), version: 2 })]) {
+    f.put(text);
+    await f.store("main", async (tx) => {
+      await assert.rejects(tx.read(), kind("invalid-record"));
+      await assert.rejects(tx.enroll(CONTACT), kind("invalid-record"));
+      await assert.rejects(tx.saveAccess({ generation: 1, contact: CONTACT }, ACCESS), kind("invalid-record"));
+    });
+    assert.equal(fs.readFileSync(path.join(f.directory, "store", `${SERVICE}.main`), "utf8"), text);
+  }
+  assert.equal(f.calls().includes("set"), false);
+});
+
+test("a held profile is busy at once without running the work or touching the store; other profiles stay free", async (t) => {
+  const f = fixture(t);
+  await f.store("main", async () => {
+    const holder = f.owner();
+    const calls = f.calls();
+    let ran = false;
+    const started = Date.now();
+    await assert.rejects(
+      f.store("main", async () => {
+        ran = true;
+      }),
+      kind("busy"),
+    );
+    assert.equal(ran, false);
+    assert.ok(Date.now() - started < 5_000);
+    assert.deepEqual(f.calls(), calls);
+    assert.equal(f.owner(), holder);
+    assert.deepEqual(await f.store("other", (tx) => tx.enroll(OTHER_CONTACT)), record(1, OTHER_CONTACT));
+  });
+  assert.equal(f.saved(), undefined);
+  assert.deepEqual(f.saved("other"), record(1, OTHER_CONTACT));
+});
+
+test("killing the lock holder fences the old transaction: pending and late calls reject, a new transaction owns the profile, and the old work cannot save even when it resolves", async (t) => {
+  const f = fixture(t);
+  await f.store("main", (tx) => tx.enroll(CONTACT));
+  let late: ProfileTransaction | undefined;
+  const old = fencedWork(async (tx) => {
+    late = tx;
+    assert.deepEqual(await tx.read(), record(1));
+    const holder = f.owner();
+    f.fault("hang");
+    const before = f.calls().length;
+    const pending = tx.saveAccess({ generation: 1, contact: CONTACT }, ACCESS);
+    await until(() => f.calls().length > before, "the save to reach the store");
+    process.kill(holder, "SIGKILL");
+    await assert.rejects(pending, kind("lock-lost"));
+    assert.equal(tx.signal.aborted, true);
+    assert.ok(tx.signal.reason instanceof StoreError && tx.signal.reason.kind === "lock-lost");
+    await until(() => !alive(holder), "the killed holder to be reaped");
+    f.fault();
+
+    const next = await f.store("main", async (second) => {
+      assert.notEqual(f.owner(), holder);
+      assert.deepEqual(await second.read(), record(1));
+      return second.saveAccess({ generation: 1, contact: CONTACT }, { ...ACCESS, tenant_id: "tenant-second" });
+    });
+    assert.deepEqual(next, record(2, CONTACT, { ...ACCESS, tenant_id: "tenant-second" }));
+
+    // The old work ignores its aborted signal and keeps trying to save.
+    await assert.rejects(tx.saveAccess({ generation: 1, contact: CONTACT }, ACCESS), kind("lock-lost"));
+    await assert.rejects(tx.saveAccess({ generation: 2, contact: CONTACT }, ACCESS), kind("lock-lost"));
+    await assert.rejects(tx.enroll(OTHER_CONTACT), kind("lock-lost"));
+    await assert.rejects(tx.read(), kind("lock-lost"));
+  });
+  await assert.rejects(f.store("main", old.work), kind("lock-lost"));
+  old.verify();
+  await assert.rejects(late!.saveAccess({ generation: 2, contact: CONTACT }, ACCESS), kind("lock-lost"));
+  assert.deepEqual(f.saved(), record(2, CONTACT, { ...ACCESS, tenant_id: "tenant-second" }));
+  assert.equal(f.calls().filter((call) => call === "set").length, 2);
+});
+
+test("a request deadline fences with timeout, kills the blocked helper and frees the profile", async (t) => {
+  const f = fixture(t);
+  await f.store("main", (tx) => tx.enroll(CONTACT));
+  f.fault("hang");
+  let holder = 0;
+  let signal: AbortSignal | undefined;
+  const slow = fencedWork(async (tx) => {
+    holder = f.owner();
+    signal = tx.signal;
+    await assert.rejects(tx.enroll(OTHER_CONTACT), kind("timeout"));
+    await assert.rejects(tx.read(), kind("timeout"));
+    // The only writer is already dead while this work is still running.
+    await until(() => !alive(holder), "the fenced holder to be killed");
+  });
+  await assert.rejects(f.using({ requestMs: 300 })("main", slow.work), kind("timeout"));
+  slow.verify();
+  assert.equal(signal?.aborted, true);
+  assert.equal(alive(holder), false);
+  f.fault();
+  assert.deepEqual(await f.store("main", (tx) => tx.read()), record(1));
+});
+
+test("the lease fences a transaction whose work is only waiting, and the outer call rejects with timeout", async (t) => {
+  const f = fixture(t);
+  let holder = 0;
+  const waiting = fencedWork(async (tx) => {
+    await tx.enroll(CONTACT);
+    holder = f.owner();
+    await aborted(tx.signal);
+    assert.ok(tx.signal.reason instanceof StoreError && tx.signal.reason.kind === "timeout");
+    await until(() => !alive(holder), "the fenced holder to be killed");
+    await assert.rejects(tx.saveAccess({ generation: 1, contact: CONTACT }, ACCESS), kind("timeout"));
+  });
+  await assert.rejects(f.using({ leaseMs: 400 })("main", waiting.work), kind("timeout"));
+  waiting.verify();
+  assert.equal(alive(holder), false);
+  assert.deepEqual(f.saved(), record(1));
+  await f.store("main", async () => {});
+});
+
+test("a caller abort cancels the pending operation, the signal and the outer call, and reaps the helper", async (t) => {
+  const f = fixture(t);
+  await f.store("main", (tx) => tx.enroll(CONTACT));
+  const controller = new AbortController();
+  let holder = 0;
+  f.fault("hang");
+  const cancelled = fencedWork(async (tx) => {
+    holder = f.owner();
+    const before = f.calls().length;
+    const pending = tx.saveAccess({ generation: 1, contact: CONTACT }, ACCESS);
+    await until(() => f.calls().length > before, "the save to reach the store");
+    controller.abort();
+    assert.equal(tx.signal.aborted, true);
+    await assert.rejects(pending, kind("cancelled"));
+    await assert.rejects(tx.read(), kind("cancelled"));
+    await until(() => !alive(holder), "the fenced holder to be killed");
+  });
+  await assert.rejects(f.store("main", cancelled.work, { signal: controller.signal }), kind("cancelled"));
+  cancelled.verify();
+  assert.equal(alive(holder), false);
+  f.fault();
+  assert.deepEqual(f.saved(), record(1));
+
+  let ran = false;
+  const before = f.calls();
+  await assert.rejects(
+    f.store(
+      "main",
+      async () => {
+        ran = true;
+      },
+      { signal: controller.signal },
+    ),
+    kind("cancelled"),
+  );
+  assert.equal(ran, false);
+  assert.deepEqual(f.calls(), before);
+});
+
+test("after the work settles the transaction is closed: late and never-awaited calls reject and save nothing", async (t) => {
+  const f = fixture(t);
+  let late: ProfileTransaction | undefined;
+  let holder = 0;
+  assert.equal(
+    await f.store("main", async (tx) => {
+      late = tx;
+      await tx.enroll(CONTACT);
+      holder = f.owner();
+      return "done";
+    }),
+    "done",
+  );
+  assert.equal(alive(holder), false);
+  await assert.rejects(late!.read(), kind("closed"));
+  await assert.rejects(late!.enroll(OTHER_CONTACT), kind("closed"));
+  await assert.rejects(late!.saveAccess({ generation: 1, contact: CONTACT }, ACCESS), kind("closed"));
+  assert.equal(late!.signal.aborted, false);
+
+  f.fault("hang");
+  let floating: Promise<ExpediaRecord> | undefined;
+  let queued: Promise<ExpediaRecord | undefined> | undefined;
+  await f.store("main", async (tx) => {
+    holder = f.owner();
+    const before = f.calls().length;
+    floating = tx.saveAccess({ generation: 1, contact: CONTACT }, ACCESS);
+    queued = tx.read();
+    floating.catch(() => undefined);
+    queued.catch(() => undefined);
+    await until(() => f.calls().length > before, "the save to reach the store");
+  });
+  await assert.rejects(floating!, kind("closed"));
+  await assert.rejects(queued!, kind("closed"));
+  assert.equal(alive(holder), false);
+  f.fault();
+  assert.deepEqual(f.saved(), record(1));
+  assert.equal(f.calls().filter((call) => call === "set").length, 1);
+});
+
+test("the work's own error passes through after an orderly close", async (t) => {
+  const f = fixture(t);
+  const failure = new Error("work failed");
+  await assert.rejects(
+    f.store("main", async (tx) => {
+      await tx.enroll(CONTACT);
+      throw failure;
+    }),
+    (error) => error === failure,
+  );
+  assert.deepEqual(await f.store("main", (tx) => tx.read()), record(1));
+});
+
+const OPENED = "hear(); say({'status': 'opened'}); hear()\n";
+const brokenAfterOpen: Record<string, string> = {
+  "exits without a reply": OPENED,
+  "sends a line that is not JSON": OPENED + "sys.stdout.write('not json\\n'); sys.stdout.flush(); time.sleep(60)\n",
+  "sends a reply that is not an object": OPENED + "say(['found']); time.sleep(60)\n",
+  "sends a reply without a status": OPENED + "say({'record': None}); time.sleep(60)\n",
+  "sends an unknown status": OPENED + "say({'status': 'maybe'}); time.sleep(60)\n",
+  "sends a found reply with a malformed record": OPENED + "say({'status': 'found', 'record': {'version': 1}}); time.sleep(60)\n",
+  "sends an oversized frame": OPENED + "say({'status': 'found', 'pad': 'x' * 17000}); time.sleep(60)\n",
+  "sends an unterminated oversized frame": OPENED + "sys.stdout.write('x' * 20000); sys.stdout.flush(); time.sleep(60)\n",
+  "reports that it lost the lock": OPENED + "say({'status': 'lost'}); time.sleep(60)\n",
+};
+for (const [name, body] of Object.entries(brokenAfterOpen)) {
+  test(`a lock holder that ${name} fences the transaction as lock-lost and is reaped`, async (t) => {
+    const f = fixture(t);
+    let late: ProfileTransaction | undefined;
+    const broken = fencedWork(async (tx) => {
+      late = tx;
+      await assert.rejects(tx.read(), kind("lock-lost"));
+      assert.equal(tx.signal.aborted, true);
+      await assert.rejects(tx.enroll(CONTACT), kind("lock-lost"));
+      await until(() => !alive(fakePid(f)), "the fenced holder to be killed");
+    });
+    await assert.rejects(f.using({ command: f.fake(body) })("main", broken.work), kind("lock-lost"));
+    broken.verify();
+    assert.equal(alive(fakePid(f)), false);
+    await assert.rejects(late!.read(), kind("lock-lost"));
+  });
+}
+
+test("a lock holder that sends an unrequested frame fences the waiting work as lock-lost", async (t) => {
+  const f = fixture(t);
+  const body = "hear(); say({'status': 'opened'}); say({'status': 'found'}); time.sleep(60)\n";
+  const broken = fencedWork(async (tx) => {
+    await aborted(tx.signal);
+    await assert.rejects(tx.read(), kind("lock-lost"));
+  });
+  await assert.rejects(f.using({ command: f.fake(body) })("main", broken.work), kind("lock-lost"));
+  broken.verify();
+  assert.equal(alive(fakePid(f)), false);
+});
+
+const brokenBeforeOpen: Record<string, readonly [string, ...string[]] | string> = {
+  "cannot be started": [path.join(WORK, "no-such-python")],
+  "exits before replying": "hear()\n",
+  "answers open with error": "hear(); say({'status': 'error'})\n",
+  "answers open with an unknown status and lingers": "hear(); say({'status': 'found'}); time.sleep(60)\n",
+  "answers open with a line that is not JSON": "hear(); sys.stdout.write('Traceback\\n'); sys.stdout.flush(); time.sleep(60)\n",
+};
+for (const [name, helper] of Object.entries(brokenBeforeOpen)) {
+  test(`a helper that ${name} is store-unavailable and the work never runs`, async (t) => {
+    const f = fixture(t);
+    let ran = false;
+    const command = typeof helper === "string" ? f.fake(helper) : helper;
+    await assert.rejects(
+      f.using({ command })("main", async () => {
+        ran = true;
+      }),
+      kind("store-unavailable"),
+    );
+    assert.equal(ran, false);
+    if (typeof helper === "string") assert.equal(alive(fakePid(f)), false);
+  });
+}
+
+test("an invalid profile name is refused before any lock or store call", async (t) => {
+  const f = fixture(t);
+  for (const profile of ["", "Main", "../main", "a".repeat(33), "a".repeat(40_000)]) {
+    await assert.rejects(
+      f.store(profile, async () => assert.fail("the work must not run")),
+      kind("store-unavailable"),
+    );
+  }
+  assert.equal(fs.existsSync(f.runtime.lockRoot), false);
+  assert.deepEqual(f.calls(), []);
+});
+
+test("a helper that does not open in time is a timeout, and one that ignores close is killed after the grace period", async (t) => {
+  const f = fixture(t);
+  const silent = f.using({ command: f.fake("time.sleep(60)\n"), requestMs: 300 });
+  await assert.rejects(
+    silent("main", async () => assert.fail("the work must not run")),
+    kind("timeout"),
+  );
+  assert.equal(alive(fakePid(f)), false);
+
+  const lingering = f.using({ command: f.fake("hear(); say({'status': 'opened'}); time.sleep(60)\n"), closeMs: 300 });
+  let holder = 0;
+  const started = Date.now();
+  assert.equal(
+    await lingering("main", async () => {
+      holder = fakePid(f);
+      return "done";
+    }),
+    "done",
+  );
+  assert.ok(Date.now() - started < 10_000);
+  assert.equal(alive(holder), false);
+});
+
+test("the helper sees only HOME, a neutral working directory and no inherited secrets or descriptors", async (t) => {
+  const f = fixture(t);
+  const report = path.join(f.directory, "environment.json");
+  const body =
+    `json.dump({'env': dict(os.environ), 'cwd': os.getcwd(), 'argv': sys.argv, 'group': os.getpgid(0) == os.getpid(), ` +
+    `'session': os.getsid(0) == os.getpid(), 'fds': sorted(int(n) for n in os.listdir('/dev/fd'))}, open(${JSON.stringify(report)}, 'w'))\n` +
+    "hear(); say({'status': 'opened'}); hear()\n";
+  process.env.EXPEDIA_STORE_TEST_SECRET = TOKEN;
+  t.after(() => delete process.env.EXPEDIA_STORE_TEST_SECRET);
+  await f.using({ command: f.fake(body) })("main", async () => {});
+  const seen = JSON.parse(fs.readFileSync(report, "utf8"));
+  // The started process adds these two itself: the interpreter's locale
+  // coercion when no locale variable was passed, and macOS CoreFoundation.
+  const { LC_CTYPE, __CF_USER_TEXT_ENCODING, ...passed } = seen.env;
+  assert.equal(LC_CTYPE, "C.UTF-8");
+  assert.deepEqual(passed, { HOME: f.directory });
+  assert.equal(seen.cwd, "/");
+  assert.deepEqual(seen.argv, ["-c"]);
+  assert.equal(seen.group, true);
+  assert.equal(seen.session, true);
+  // stdin, stdout, stderr and the descriptor of the listing itself.
+  assert.deepEqual(seen.fds.slice(0, 3), [0, 1, 2]);
+  assert.ok(seen.fds.length <= 4, `unexpected descriptors ${seen.fds}`);
+  assert.equal(JSON.stringify(seen).includes(TOKEN), false);
+});

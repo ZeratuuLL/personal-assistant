@@ -1,0 +1,507 @@
+"""Expedia Keychain helper checks with synthetic stores; never the OS Keychain.
+
+Working files live under the checkout's ignored .dev/, not a system temporary
+directory. `FileBackend` is also the stand-in store of the TypeScript
+credential-store tests, which start the helper through `serve`.
+"""
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess
+import sys
+import time
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[2]
+WORK = ROOT / '.dev' / 'expedia-store-tests'
+SERVICE = 'personal-assistant.expedia'
+CONTACT = 'person@example.test'
+OTHER_CONTACT = 'other@example.test'
+TOKEN = 'synthetic-token-7f3a'
+ACCESS = {'token': TOKEN, 'tenant_id': 'tenant-synthetic', 'token_kind': 'bearer',
+          'expires_at': '2027-01-01T00:00:00.000Z', 'verified_at': '2026-12-07T21:00:00.000Z'}
+
+
+def record(generation=1, contact=CONTACT, access=None):
+    return {'version': 1, 'generation': generation, 'contact_method': 'email', 'contact': contact, 'access': access}
+
+
+class FileBackend:
+    """Synthetic store shared by separate helper processes through plain files.
+
+    Every call writes noise to stdout and stderr and appends its name to
+    `calls`. A `fault` file containing `hang`, `locked` or `fail` makes calls
+    block, report a locked Keychain or fail with a value-bearing message.
+    """
+
+    def __init__(self, directory):
+        self.directory = directory
+        os.makedirs(directory, exist_ok=True)
+
+    def _call(self, name):
+        print('synthetic backend noise')
+        os.write(1, b'synthetic native noise\n')
+        os.write(2, b'synthetic native noise\n')
+        with open(os.path.join(self.directory, 'calls'), 'a') as calls:
+            calls.write(name + '\n')
+        while True:
+            try:
+                with open(os.path.join(self.directory, 'fault')) as fault:
+                    kind = fault.read().strip()
+            except FileNotFoundError:
+                return
+            if kind == 'locked':
+                from keyring.errors import KeyringLocked
+                raise KeyringLocked('synthetic locked ' + TOKEN)
+            if kind == 'fail':
+                raise RuntimeError('synthetic failure ' + TOKEN)
+            time.sleep(0.02)
+
+    def get_password(self, service, account):
+        self._call('get')
+        try:
+            with open(os.path.join(self.directory, f'{service}.{account}')) as item:
+                return item.read()
+        except FileNotFoundError:
+            return None
+
+    def set_password(self, service, account, value):
+        self._call('set')
+        with open(os.path.join(self.directory, f'{service}.{account}'), 'w') as item:
+            item.write(value)
+
+
+class MemoryBackend:
+    def __init__(self):
+        self.items, self.gets, self.sets, self.failure, self.alter = {}, 0, 0, None, None
+
+    def get_password(self, service, account):
+        self.gets += 1
+        if self.failure:
+            raise self.failure
+        return self.items.get((service, account))
+
+    def set_password(self, service, account, value):
+        self.sets += 1
+        if self.failure:
+            raise self.failure
+        self.items[(service, account)] = self.alter(value) if self.alter else value
+
+
+class Workspace(unittest.TestCase):
+    def setUp(self):
+        self.directory = WORK / f'py-{os.getpid()}-{time.monotonic_ns()}'
+        self.directory.mkdir(parents=True)
+        self.addCleanup(shutil.rmtree, self.directory, True)
+        self.lock_root = str(self.directory / 'profiles')
+        self.lock_path = self.directory / 'profiles' / '.locks' / 'expedia' / 'main.lock'
+
+
+class SessionTests(Workspace):
+    def setUp(self):
+        super().setUp()
+        from packages.expedia import _keychain_helper as helper
+        self.helper = helper
+        self.store = MemoryBackend()
+
+    def session(self, store=None):
+        session = self.helper.Session(self.store if store is None else store)
+        self.addCleanup(lambda: session.lock is not None and os.close(session.lock))
+        return session
+
+    def opened(self, profile='main'):
+        session = self.session()
+        self.assertEqual(session.handle({'op': 'open', 'profile': profile, 'lock_root': self.lock_root}),
+                         {'status': 'opened'})
+        return session
+
+    def stops(self, session, request):
+        with self.assertRaises(self.helper._Stop) as caught:
+            session.handle(request)
+        return caught.exception.reply
+
+    def put(self, value, profile='main'):
+        self.store.items[(SERVICE, profile)] = value if isinstance(value, str) else json.dumps(value)
+
+    def stored(self, profile='main'):
+        raw = self.store.items.get((SERVICE, profile))
+        return None if raw is None else json.loads(raw)
+
+    def test_enrolls_then_saves_access_with_generation_increments_under_the_profile_account(self):
+        session = self.opened()
+        self.assertEqual(session.handle({'op': 'read'}), {'status': 'missing'})
+        self.assertEqual(session.handle({'op': 'enroll', 'contact': CONTACT}),
+                         {'status': 'written', 'record': record()})
+        self.assertEqual(session.handle({'op': 'read'}), {'status': 'found', 'record': record()})
+        saved = session.handle({'op': 'save_access', 'expected': {'generation': 1, 'contact': CONTACT},
+                                'access': ACCESS})
+        self.assertEqual(saved, {'status': 'written', 'record': record(2, access=ACCESS)})
+        self.assertEqual(list(self.store.items), [(SERVICE, 'main')])
+        self.assertEqual(self.stored(), record(2, access=ACCESS))
+        cleared = session.handle({'op': 'save_access', 'expected': {'generation': 2, 'contact': CONTACT},
+                                 'access': None})
+        self.assertEqual(cleared, {'status': 'written', 'record': record(3)})
+
+    def test_enrolling_the_same_contact_changes_nothing_and_a_new_contact_drops_access(self):
+        self.put(record(4, access=ACCESS))
+        session = self.opened()
+        self.assertEqual(session.handle({'op': 'enroll', 'contact': CONTACT}),
+                         {'status': 'written', 'record': record(4, access=ACCESS)})
+        self.assertEqual(self.store.sets, 0)
+        self.assertEqual(session.handle({'op': 'enroll', 'contact': OTHER_CONTACT}),
+                         {'status': 'written', 'record': record(5, OTHER_CONTACT)})
+        self.assertEqual(self.stored(), record(5, OTHER_CONTACT))
+
+    def test_stale_expected_generation_or_contact_is_a_conflict_without_a_write(self):
+        session = self.opened()
+        missing = {'op': 'save_access', 'expected': {'generation': 1, 'contact': CONTACT}, 'access': ACCESS}
+        self.assertEqual(session.handle(missing), {'status': 'conflict'})
+        self.put(record(2))
+        for expected in ({'generation': 1, 'contact': CONTACT}, {'generation': 3, 'contact': CONTACT},
+                         {'generation': 2, 'contact': OTHER_CONTACT}):
+            self.assertEqual(session.handle({'op': 'save_access', 'expected': expected, 'access': ACCESS}),
+                             {'status': 'conflict'})
+        self.assertEqual(self.store.sets, 0)
+        self.assertEqual(self.stored(), record(2))
+
+    def test_a_stored_value_that_is_not_one_exact_record_is_invalid_and_never_repaired(self):
+        bad_access = [
+            {**ACCESS, 'refresh_token': 'x'}, {k: v for k, v in ACCESS.items() if k != 'expires_at'},
+            {**ACCESS, 'token_kind': 'Bearer'}, {**ACCESS, 'token': ''}, {**ACCESS, 'token': 'a' * 4097},
+            {**ACCESS, 'token': 'has space'}, {**ACCESS, 'tenant_id': ''}, {**ACCESS, 'tenant_id': 7},
+            {**ACCESS, 'expires_at': '2027-01-01'}, {**ACCESS, 'expires_at': '2027-02-30T00:00:00Z'},
+            {**ACCESS, 'verified_at': None}, {**ACCESS, 'verified_at': '2026-12-07 21:00:00Z'}, 'token', [],
+        ]
+        without_contact = {k: v for k, v in record(access=ACCESS).items() if k != 'contact'}
+        values = [
+            '', '{', '[]', 'null', '"text"', '{"version":1,"version":1}', 'x' * 20000,
+            json.dumps(record()) + ' ' * 13000,
+            {**record(), 'password': 'never'}, without_contact, {**record(), 'contact': ''},
+            {**record(), 'contact': 'no-at-sign'}, {**record(), 'contact': 'a b@example.test'},
+            {**record(), 'contact': 'a' * 250 + '@example.test'}, {**record(), 'contact': None},
+            {**record(), 'version': 2}, {**record(), 'version': True}, {**record(), 'version': '1'},
+            {**record(), 'generation': 0}, {**record(), 'generation': True}, {**record(), 'generation': 1.5},
+            {**record(), 'generation': 2 ** 53}, {**record(), 'generation': '1'},
+            {**record(), 'contact_method': 'phone'},
+            *({**record(), 'access': access} for access in bad_access),
+        ]
+        session = self.opened()
+        for value in values:
+            with self.subTest(value=value if isinstance(value, str) else sorted(value)):
+                self.put(value)
+                before = self.store.items[(SERVICE, 'main')]
+                invalid = {'status': 'invalid', 'what': 'record'}
+                self.assertEqual(session.handle({'op': 'read'}), invalid)
+                self.assertEqual(session.handle({'op': 'enroll', 'contact': CONTACT}), invalid)
+                self.assertEqual(session.handle({'op': 'save_access', 'access': ACCESS,
+                                                 'expected': {'generation': 1, 'contact': CONTACT}}), invalid)
+                self.assertEqual(self.store.items[(SERVICE, 'main')], before)
+        self.assertEqual(self.store.sets, 0)
+
+    def test_valid_boundary_records_are_found(self):
+        session = self.opened()
+        for value in (record(2 ** 53 - 1), record(access={**ACCESS, 'expires_at': None}),
+                      record(access={**ACCESS, 'token': 'a' * 4096, 'verified_at': '2026-12-07T21:00:00+00:00'})):
+            self.put(value)
+            self.assertEqual(session.handle({'op': 'read'}), {'status': 'found', 'record': value})
+
+    def test_invalid_requested_values_are_rejected_without_a_write(self):
+        self.put(record())
+        session = self.opened()
+        for contact in ('', 'no-at-sign', 'a@b', ' a@example.test', 'a@example.test\n', 7, None, 'a' * 250 + '@e.test'):
+            self.assertEqual(session.handle({'op': 'enroll', 'contact': contact}),
+                             {'status': 'invalid', 'what': 'contact'})
+        good = {'generation': 1, 'contact': CONTACT}
+        for expected, access in (({'generation': 1}, ACCESS), ({**good, 'extra': 1}, ACCESS),
+                                 ({**good, 'generation': '1'}, ACCESS), (None, ACCESS),
+                                 (good, {**ACCESS, 'password': 'never'}), (good, {**ACCESS, 'token': None}),
+                                 (good, 'token')):
+            self.assertEqual(session.handle({'op': 'save_access', 'expected': expected, 'access': access}),
+                             {'status': 'invalid', 'what': 'record'})
+        self.put(record(2 ** 53 - 1))
+        self.assertEqual(session.handle({'op': 'enroll', 'contact': OTHER_CONTACT}),
+                         {'status': 'invalid', 'what': 'record'})
+        self.assertEqual(session.handle({'op': 'save_access', 'access': ACCESS,
+                                         'expected': {'generation': 2 ** 53 - 1, 'contact': CONTACT}}),
+                         {'status': 'invalid', 'what': 'record'})
+        self.assertEqual(self.store.sets, 0)
+
+    def test_a_read_back_that_differs_from_the_written_value_is_an_error(self):
+        session = self.opened()
+        self.store.alter = lambda value: value.replace(CONTACT, OTHER_CONTACT)
+        self.assertEqual(session.handle({'op': 'enroll', 'contact': CONTACT}), {'status': 'error'})
+        self.store.alter = None
+        self.put(record())
+        self.store.alter = lambda value: value + ' '
+        self.assertEqual(session.handle({'op': 'save_access', 'expected': {'generation': 1, 'contact': CONTACT},
+                                         'access': ACCESS}), {'status': 'error'})
+
+    def test_keychain_failures_become_fixed_statuses_without_values(self):
+        from keyring.errors import KeyringLocked
+        self.put(record(access=ACCESS))
+        session = self.opened()
+        requests = ({'op': 'read'}, {'op': 'enroll', 'contact': OTHER_CONTACT},
+                    {'op': 'save_access', 'expected': {'generation': 1, 'contact': CONTACT}, 'access': ACCESS})
+        for failure, status in ((KeyringLocked('locked ' + TOKEN), 'locked'), (RuntimeError(TOKEN), 'error'),
+                                (OSError(CONTACT), 'error')):
+            self.store.failure = failure
+            for request in requests:
+                self.assertEqual(session.handle(request), {'status': status})
+        self.store.failure = None
+        self.assertEqual(self.stored(), record(access=ACCESS))
+
+    def test_protocol_violations_stop_the_helper_without_a_reply_or_a_keychain_call(self):
+        unopened = ({'op': 'read'}, {'op': 'close'}, {'op': 'enroll', 'contact': CONTACT}, {'op': 'export'},
+                    {'op': 'open'}, {'op': 'open', 'profile': 'main', 'lock_root': self.lock_root, 'backend': 'file'},
+                    {'profile': 'main', 'lock_root': self.lock_root}, {'op': 7}, [], None, 'open')
+        for request in unopened:
+            self.assertIsNone(self.stops(self.session(), request))
+        self.assertFalse(os.path.exists(self.lock_root))
+        self.put(record())
+        opened = ({'op': 'open', 'profile': 'main', 'lock_root': self.lock_root}, {'op': 'export'},
+                  {'op': 'read', 'profile': 'main'}, {'op': 'enroll'}, {'op': 'enroll', 'contact': CONTACT, 'access': ACCESS},
+                  {'op': 'save_access', 'access': ACCESS}, {'op': 'delete'}, {'op': 'close', 'force': True})
+        for index, request in enumerate(opened):
+            session = self.opened(f'p{index}')
+            self.assertIsNone(self.stops(session, request))
+        self.assertEqual((self.store.gets, self.store.sets), (0, 0))
+
+    def test_close_replies_closed_and_stops_successfully(self):
+        session = self.opened()
+        with self.assertRaises(self.helper._Stop) as caught:
+            session.handle({'op': 'close'})
+        self.assertEqual((caught.exception.reply, caught.exception.code), ({'status': 'closed'}, 0))
+
+    def test_open_refuses_invalid_profiles_and_lock_roots_without_creating_anything(self):
+        for profile in ('', 'Main', '../main', 'a/b', 'a' * 33, 'main\n', 7, None):
+            self.assertEqual(self.stops(self.session(), {'op': 'open', 'profile': profile, 'lock_root': self.lock_root}),
+                             {'status': 'error'})
+        for lock_root in ('profiles', '', self.lock_root + '/../profiles', self.lock_root + '/', 7, None,
+                          self.lock_root + '\0'):
+            self.assertEqual(self.stops(self.session(), {'op': 'open', 'profile': 'main', 'lock_root': lock_root}),
+                             {'status': 'error'})
+        self.assertFalse(os.path.exists(self.lock_root))
+        self.assertEqual((self.store.gets, self.store.sets), (0, 0))
+
+    def test_lock_uses_the_shared_profile_lock_path_with_private_modes_and_is_never_removed(self):
+        session = self.opened()
+        for directory in (self.lock_path.parent.parent, self.lock_path.parent):
+            self.assertEqual(os.stat(directory).st_mode & 0o777, 0o700)
+        self.assertEqual(os.stat(self.lock_path).st_mode & 0o777, 0o600)
+        self.assertEqual(json.loads(self.lock_path.read_text()), {'version': 1, 'ownerPid': os.getpid()})
+        self.assertFalse(os.get_inheritable(session.lock))
+        self.stops(session, {'op': 'close'})
+        self.assertTrue(self.lock_path.exists())
+
+    def test_existing_loose_lock_directories_and_file_are_made_private(self):
+        self.lock_path.parent.mkdir(parents=True)
+        self.lock_path.write_text('old')
+        for path in (self.lock_path.parent.parent, self.lock_path.parent, self.lock_path):
+            os.chmod(path, 0o755)
+        self.opened()
+        self.assertEqual([os.stat(path).st_mode & 0o777 for path in
+                          (self.lock_path.parent.parent, self.lock_path.parent, self.lock_path)], [0o700, 0o700, 0o600])
+
+    def test_a_held_lock_is_busy_immediately_without_a_keychain_call_and_other_profiles_stay_free(self):
+        self.opened()
+        self.assertEqual(self.stops(self.session(), {'op': 'open', 'profile': 'main', 'lock_root': self.lock_root}),
+                         {'status': 'busy'})
+        self.assertEqual((self.store.gets, self.store.sets), (0, 0))
+        self.opened('other')
+
+    def test_symlinked_lock_path_components_are_refused(self):
+        real = self.directory / 'real'
+        real.mkdir()
+        os.symlink(real, self.lock_root)
+        self.assertEqual(self.stops(self.session(), {'op': 'open', 'profile': 'main', 'lock_root': self.lock_root}),
+                         {'status': 'error'})
+        os.unlink(self.lock_root)
+        for link in (Path(self.lock_root) / '.locks', self.lock_path.parent, self.lock_path):
+            with self.subTest(link=link.name):
+                shutil.rmtree(self.lock_root, True)
+                link.parent.mkdir(parents=True)
+                target = self.directory / ('target-' + link.name)
+                if link == self.lock_path:
+                    target.write_text('')
+                else:
+                    target.mkdir()
+                os.symlink(target, link)
+                self.assertEqual(self.stops(self.session(), {'op': 'open', 'profile': 'main', 'lock_root': self.lock_root}),
+                                 {'status': 'error'})
+        self.assertEqual(os.listdir(real), [])
+
+    def test_a_lock_path_that_no_longer_names_the_held_file_stops_before_any_write(self):
+        def replace_file():
+            os.rename(self.lock_path, self.lock_path.with_suffix('.moved'))
+            self.lock_path.write_text('')
+
+        def remove_file():
+            os.unlink(self.lock_path)
+
+        def replace_directory():
+            os.rename(self.lock_path.parent, self.lock_path.parent.with_name('moved'))
+            self.lock_path.parent.mkdir()
+            self.lock_path.write_text('')
+
+        def symlink_directory():
+            os.rename(self.lock_path.parent, self.lock_path.parent.with_name('moved'))
+            os.symlink(self.lock_path.parent.with_name('moved'), self.lock_path.parent)
+
+        requests = (({'op': 'save_access', 'expected': {'generation': 1, 'contact': CONTACT}, 'access': ACCESS},
+                     {'status': 'lost'}), ({'op': 'enroll', 'contact': OTHER_CONTACT}, None))
+        for index, lose in enumerate((replace_file, remove_file, replace_directory, symlink_directory)):
+            for request, reply in requests:
+                with self.subTest(lose=lose.__name__, op=request['op']):
+                    shutil.rmtree(self.lock_root, True)
+                    self.put(record())
+                    session = self.opened()
+                    self.assertEqual(session.handle({'op': 'read'}), {'status': 'found', 'record': record()})
+                    lose()
+                    self.assertEqual(self.stops(session, request), reply)
+                    self.assertEqual(self.stored(), record())
+        self.assertEqual(self.store.sets, 0)
+
+    def test_only_macos_gets_a_backend_and_it_is_the_login_keychain_class(self):
+        with patch.object(sys, 'platform', 'linux'):
+            session = self.helper.Session()
+            self.assertEqual(self.stops(session, {'op': 'open', 'profile': 'main', 'lock_root': self.lock_root}),
+                             {'status': 'error'})
+        self.assertFalse(os.path.exists(self.lock_root))
+        if sys.platform == 'darwin':
+            # Constructs the backend object only; no Keychain item is read or written.
+            from keyring.backends.macOS import Keyring
+            backend = self.helper._os_backend()
+            self.assertIs(type(backend), Keyring)
+            self.assertIsNone(backend.keychain)
+
+
+def helper_command(store, lease=None):
+    lease = '' if lease is None else f', {lease!r}'
+    program = (f'import sys; sys.path.insert(0, {str(ROOT)!r}); '
+               'from packages.expedia.test_keychain_helper import FileBackend; '
+               'from packages.expedia._keychain_helper import serve; '
+               f'raise SystemExit(serve(FileBackend({str(store)!r}){lease}))')
+    return [sys.executable, '-I', '-B', '-X', 'utf8', '-c', program]
+
+
+class ProcessTests(Workspace):
+    def setUp(self):
+        super().setUp()
+        self.store = self.directory / 'store'
+        self.item = self.store / f'{SERVICE}.main'
+
+    def start(self, lease=None):
+        process = subprocess.Popen(helper_command(self.store, lease), cwd='/', env={'HOME': str(self.directory)},
+                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+        def stop():
+            process.kill()
+            process.wait()
+            for stream in (process.stdin, process.stdout, process.stderr):
+                stream.close()
+        self.addCleanup(stop)
+        return process
+
+    def ask(self, process, request):
+        frame = request if isinstance(request, bytes) else json.dumps(request).encode() + b'\n'
+        process.stdin.write(frame)
+        process.stdin.flush()
+        line = process.stdout.readline()
+        return json.loads(line) if line else None
+
+    def open(self, process):
+        return self.ask(process, {'op': 'open', 'profile': 'main', 'lock_root': self.lock_root})
+
+    def calls(self):
+        try:
+            return (self.store / 'calls').read_text().split()
+        except FileNotFoundError:
+            return []
+
+    def enrolled(self):
+        process = self.start()
+        self.assertEqual(self.open(process), {'status': 'opened'})
+        self.assertEqual(self.ask(process, {'op': 'enroll', 'contact': CONTACT}), {'status': 'written', 'record': record()})
+        return process
+
+    def test_replies_stay_one_clean_json_line_despite_backend_output_and_close_exits_zero(self):
+        process = self.enrolled()
+        self.assertEqual(self.ask(process, {'op': 'read'}), {'status': 'found', 'record': record()})
+        self.assertEqual(self.ask(process, {'op': 'save_access', 'expected': {'generation': 1, 'contact': CONTACT},
+                                            'access': ACCESS}), {'status': 'written', 'record': record(2, access=ACCESS)})
+        self.assertEqual(self.ask(process, {'op': 'close'}), {'status': 'closed'})
+        self.assertEqual(process.wait(5), 0)
+        self.assertEqual((process.stdout.read(), process.stderr.read()), (b'', b''))
+        self.assertEqual(json.loads(self.item.read_text()), record(2, access=ACCESS))
+
+    def test_failures_send_no_value_or_traceback_on_either_stream(self):
+        process = self.enrolled()
+        (self.store / 'fault').write_text('fail')
+        self.assertEqual(self.ask(process, {'op': 'read'}), {'status': 'error'})
+        (self.store / 'fault').write_text('locked')
+        self.assertEqual(self.ask(process, {'op': 'save_access', 'expected': {'generation': 1, 'contact': CONTACT},
+                                            'access': ACCESS}), {'status': 'locked'})
+        process.stdin.close()
+        self.assertEqual(process.wait(5), 1)
+        self.assertEqual((process.stdout.read(), process.stderr.read()), (b'', b''))
+
+    def test_end_of_input_malformed_unknown_and_oversized_frames_exit_without_a_reply_or_write(self):
+        save = {'op': 'save_access', 'expected': {'generation': 1, 'contact': CONTACT}, 'access': ACCESS}
+        whole = json.dumps(save).encode()
+        padded = json.dumps({**save, 'pad': 'x' * 17000}).encode() + b'\n'
+        self.assertGreater(len(padded), 16 * 1024)
+        frames = (b'', whole, whole[:40], b'not json\n', b'[]\n', b'{"op":"export"}\n', b'\xff\xfe\n',
+                  json.dumps({**save, 'extra': 1}).encode() + b'\n', b'{"op":"read","op":"read"}\n',
+                  b'{"op":"save_access","expected":NaN,"access":null}\n', padded, b'x' * 20000)
+        for frame in frames:
+            with self.subTest(frame=frame[:24]):
+                shutil.rmtree(self.directory / 'profiles', True)
+                shutil.rmtree(self.store, True)
+                process = self.enrolled()
+                sets = self.calls().count('set')
+                process.stdin.write(frame)
+                process.stdin.close()
+                self.assertEqual(process.wait(5), 1)
+                self.assertEqual((process.stdout.read(), process.stderr.read()), (b'', b''))
+                self.assertEqual(self.calls().count('set'), sets)
+                self.assertEqual(json.loads(self.item.read_text()), record())
+
+    def test_another_process_is_busy_while_the_lock_is_held_and_acquires_after_the_holder_is_killed(self):
+        holder = self.enrolled()
+        calls = self.calls()
+        second = self.start()
+        self.assertEqual(self.open(second), {'status': 'busy'})
+        self.assertEqual(second.wait(5), 1)
+        self.assertEqual(self.calls(), calls)
+        self.assertEqual(json.loads(self.lock_path.read_text())['ownerPid'], holder.pid)
+        holder.send_signal(signal.SIGKILL)
+        holder.wait(5)
+        third = self.start()
+        self.assertEqual(self.open(third), {'status': 'opened'})
+        self.assertEqual(self.ask(third, {'op': 'read'}), {'status': 'found', 'record': record()})
+        self.assertEqual(json.loads(self.lock_path.read_text())['ownerPid'], third.pid)
+
+    def test_the_lease_ends_the_helper_and_frees_the_lock_while_the_caller_keeps_the_pipe_open(self):
+        process = self.start(0.5)
+        self.assertEqual(self.open(process), {'status': 'opened'})
+        self.assertEqual(process.wait(5), -signal.SIGALRM)
+        self.assertEqual(self.open(self.start()), {'status': 'opened'})
+
+    def test_the_lease_ends_a_helper_blocked_inside_a_store_call(self):
+        process = self.enrolled()
+        process.kill()
+        process.wait()
+        (self.store / 'fault').write_text('hang')
+        blocked = self.start(0.5)
+        self.assertEqual(self.open(blocked), {'status': 'opened'})
+        blocked.stdin.write(json.dumps({'op': 'enroll', 'contact': OTHER_CONTACT}).encode() + b'\n')
+        blocked.stdin.flush()
+        self.assertEqual(blocked.wait(5), -signal.SIGALRM)
+        self.assertEqual(json.loads(self.item.read_text()), record())
+
+
+if __name__ == '__main__':
+    unittest.main()
