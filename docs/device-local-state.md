@@ -30,7 +30,11 @@ directory for `config.json`, `tokens.json` and the owner-only `identity.json`
 user/workspace binding. The identity binding is written once and is not migrated
 or archived with legacy tokens; recovery preserves it. See [Slack setup](slack.md)
 for verification and recovery behavior. Browser profiles use `browser-profiles/`, and preserved originals use
-`archives/`. Passwords and the Maps API key remain in Keychain. Google source/profile
+`archives/`. Passwords and the Maps API key remain in Keychain. Expedia's configured
+contact, verified identity and bearer access use per-profile Keychain records
+under `personal-assistant.expedia`, shared by flight and hotel searches. There is
+no plaintext credential fallback; see the
+[Expedia component](../packages/expedia/README.md). Google source/profile
 metadata and private Desktop client configuration use `google-workspace/`;
 Google refresh credentials use the OS Keychain under separate profile/generation
 entries. The official Google libraries keep access tokens in memory. Earlier

@@ -3,10 +3,17 @@
 The commands here use native development tools. Personal-assistant tasks use the
 registered domain tools and expose no enrollment or login operation.
 
-Each source/profile pair has an independent credential entry under the shared
+Each username/password source/profile pair has an independent credential entry
+under the shared
 service `personal-assistant.credential`; its account is `SOURCE/PROFILE`. The
 provider username/password are stored in that record's protected payload.
 Another source or alias never implicitly uses those credentials.
+
+Expedia uses a separate bearer-token credential adapter shared by flight and
+hotel searches. Its per-profile macOS Keychain service is
+`personal-assistant.expedia`; it does not use the signed username/password
+accessor. Read the [Expedia component guide](../packages/expedia/README.md) when
+working on its storage or recovery.
 
 The native Keychain Accessor enrolls `alaska`, `delta`, `united`, `marriott`, `hilton` and
 `ihg`. Storage does not prove that a password works or that an accessor exists.

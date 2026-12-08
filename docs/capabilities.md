@@ -2,14 +2,18 @@
 
 ## Flight search
 
-Search and compare flight information across airline providers, including schedules,
+Search and compare flight information across flight sources, including schedules,
 fares, connections, and options matching your travel dates and preferences.
 
-Supported airlines:
+Supported sources:
 
 - Alaska Airlines
 - Delta Air Lines
 - United Airlines
+- Expedia (cash searches and booking links)
+
+The assistant does not book flights. See the
+[flight skill](../skills/flight-search/SKILL.md) for source-specific limits.
 
 ## Hotel search
 
@@ -19,8 +23,11 @@ cash or points rates, and check fees and cancellation terms.
 - IHG
 - Hilton
 - Marriott
+- Expedia (cash searches and booking links)
 
-Current scope: one room, up to three adults. See the
+Current scope: one room, up to three adults. Chain sources also support room,
+rate and points reads; Expedia supports hotel searches. The assistant does not
+book rooms. See the
 [hotel skill](../skills/hotel-search/SKILL.md).
 
 ## Route planning
