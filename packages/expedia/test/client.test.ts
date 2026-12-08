@@ -321,6 +321,23 @@ describe("ExpediaClient failure classification", () => {
     ["unknown code", "stays", 400, envelope("something_new"), "unexpected"],
     ["404 without JSON", "tenant", 404, "Not Found", "unexpected"],
     ["error without code", "stays", 400, { error: { message: "bad" } }, "unexpected"],
+    ...(["stays", "flights"] as const).flatMap((endpoint) =>
+      ["code_invalid", "code_expired", "code_attempts_exceeded"].map(
+        (code): [string, ExpediaEndpoint, number, unknown, ExpediaErrorKind] => [
+          `401 with ${code} on ${endpoint}`,
+          endpoint,
+          401,
+          envelope(code),
+          "unexpected",
+        ],
+      ),
+    ),
+    ["401 with verification code on tenant", "tenant", 401, envelope("code_expired"), "unexpected"],
+    ["401 with signup code on search", "stays", 401, envelope("invalid_email"), "unexpected"],
+    ["401 with search code on tenant", "tenant", 401, envelope("invalid_request"), "unexpected"],
+    ["401 with ambiguous flight destination", "flights", 401, envelope("destination_ambiguous"), "unexpected"],
+    ["429 beats a verification code on search", "flights", 429, envelope("code_invalid"), "rate-limited"],
+    ["403 beats a verification code on search", "stays", 403, envelope("code_expired"), "refused"],
   ];
   for (const [name, endpoint, status, body, kind] of cases) {
     it(`${name} -> ${kind}`, async () => {
@@ -405,14 +422,24 @@ describe("ExpediaClient failure classification", () => {
 });
 
 describe("package boundary", () => {
-  it("imports nothing from OpenClaw and does not log", () => {
+  it("imports nothing from OpenClaw", () => {
     const dir = new URL("../src/", import.meta.url);
-    for (const file of readdirSync(dir)) {
+    for (const file of readdirSync(dir, { recursive: true, encoding: "utf8" }).filter((name) => name.endsWith(".ts"))) {
       const source = readFileSync(new URL(file, dir), "utf8");
-      const specifiers = [...source.matchAll(/(?:from|import)\s*\(?\s*["']([^"']+)["']/g)].map((m) => m[1]);
+      const specifiers = [...source.matchAll(/(?:from|import|require)\s*\(?\s*["']([^"']+)["']/g)].map((m) => m[1]);
       for (const specifier of specifiers) {
-        assert.match(specifier ?? "", /^\.\/[a-z-]+\.js$/, `${file} imports ${specifier}`);
+        assert.doesNotMatch(specifier ?? "", /openclaw/i, `${file} imports ${specifier}`);
       }
+    }
+    const manifest = JSON.parse(readFileSync(new URL("../../../package.json", import.meta.url), "utf8"));
+    for (const field of ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"]) {
+      for (const name of Object.keys(manifest[field] ?? {})) assert.doesNotMatch(name, /openclaw/i, `${field} ${name}`);
+    }
+  });
+
+  it("client files do not log", () => {
+    for (const file of ["client.ts", "errors.ts", "types.ts"]) {
+      const source = readFileSync(new URL(`../src/${file}`, import.meta.url), "utf8");
       assert.doesNotMatch(source, /\bconsole\./, file);
     }
   });

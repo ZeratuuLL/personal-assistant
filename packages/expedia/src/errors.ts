@@ -107,8 +107,9 @@ const AUTH_CODES = new Set([
 
 /**
  * First match wins. Status-level refusal, quota and outage beat any body code;
- * known non-expiry codes beat HTTP 401; signup and verification never report
- * expired access, and endpoint-specific codes elsewhere stay unexpected.
+ * known non-expiry codes beat HTTP 401; endpoint-specific codes on another
+ * endpoint are unexpected, even with HTTP 401; signup and verification never
+ * report expired access.
  */
 function classifyKind(endpoint: ExpediaEndpoint, status: number, code: string): ExpediaErrorKind {
   if (status === 429) return "rate-limited";
@@ -117,12 +118,12 @@ function classifyKind(endpoint: ExpediaEndpoint, status: number, code: string): 
   if (QUOTA_CODES.has(code)) return "rate-limited";
   if (REFUSED_CODES.has(code)) return "refused";
   if (UNAVAILABLE_CODES.has(code)) return "unavailable";
-  const verification = VERIFICATION_CODES.get(code);
-  if (endpoint === "verify" && verification) return verification;
-  if ((endpoint === "signup" || endpoint === "verify") && SIGNUP_REJECTED_CODES.has(code)) return "signup-rejected";
   const search = endpoint === "stays" || endpoint === "flights";
-  if (search && INVALID_REQUEST_CODES.has(code)) return "invalid-request";
-  if (endpoint === "stays" && code === "destination_ambiguous") return "ambiguous-destination";
+  const verification = VERIFICATION_CODES.get(code);
+  if (verification) return endpoint === "verify" ? verification : "unexpected";
+  if (SIGNUP_REJECTED_CODES.has(code)) return endpoint === "signup" || endpoint === "verify" ? "signup-rejected" : "unexpected";
+  if (INVALID_REQUEST_CODES.has(code)) return search ? "invalid-request" : "unexpected";
+  if (code === "destination_ambiguous") return endpoint === "stays" ? "ambiguous-destination" : "unexpected";
   if ((endpoint === "tenant" || search) && (status === 401 || AUTH_CODES.has(code))) return "auth-expired";
   return "unexpected";
 }
