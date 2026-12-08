@@ -68,21 +68,21 @@ Rules:
 
 ## flight
 
-Search flights on Alaska, Delta or United with a saved airline account, reuse a saved copy of an earlier search, list sources and saved accounts, and check a saved connection without signing in. It never books or changes an account.
+Search flights on Alaska, Delta, United or Expedia with a saved account, reuse a saved copy of an earlier search, list sources and saved accounts, and check a saved connection without signing in. It never books or changes an account.
 
 | Parameter | Type or values | Description |
 | --- | --- | --- |
-| `source` | `alaska` \| `delta` \| `united` | The airline to use. There is no default; ask when the request does not name one. |
-| `profile` | string | The saved account alias for that airline, as list_profiles shows it. |
+| `source` | `alaska` \| `delta` \| `united` \| `expedia` | The airline, or Expedia, to search. There is no default; ask when the request does not name one. |
+| `profile` | string | The saved account alias for that source, as list_profiles shows it. |
 | `origin` | string | Departure airport, as its three-letter code. |
 | `destination` | string | Arrival airport, as its three-letter code. It differs from the origin. |
 | `depart` | string (date) | Departure date. Not in the past. |
 | `return` | string (date) | Return date for a round trip, on or after the departure date. Leave it out for one way. |
 | `adults` | integer, default `1` | Number of adults. Adults and children together are at most six. |
-| `children` | integer, default `0` | Number of children. |
-| `payment` | `cash` \| `points`, default `"cash"` | Prices in cash or in points. Delta and United support cash only. |
-| `cabin` | `saver` \| `main` \| `first` | Keep only fares of exactly this cabin group. Use main for standard economy. |
-| `cabin_at_least` | `saver` \| `main` \| `first` | Keep fares of this cabin group or better (saver, then main, then first). |
+| `children` | integer, default `0` | Number of children. Expedia searches adults only. |
+| `payment` | `cash` \| `points`, default `"cash"` | Prices in cash or in points. Delta, United and Expedia support cash only. |
+| `cabin` | `saver` \| `main` \| `first` | Keep only fares of exactly this cabin group. Use main for standard economy. Expedia supports main and first. |
+| `cabin_at_least` | `saver` \| `main` \| `first` | Keep fares of this cabin group or better (saver, then main, then first). Not available for Expedia. |
 | `max_stops` | integer | Most stops allowed on each leg; 0 keeps nonstop flights only. |
 | `outbound_departure` | string | Outbound departure window in airport-local time, HH:MM-HH:MM, minutes included. |
 | `outbound_arrival` | string | Outbound arrival window in airport-local time, HH:MM-HH:MM. |
@@ -95,12 +95,12 @@ Search flights on Alaska, Delta or United with a saved airline account, reuse a 
 | `min_layover` | integer | Shortest connection, in minutes. |
 | `max_layover` | integer | Longest connection, in minutes. |
 | `exclude_connections` | list of string | Airports not to connect through, as three-letter codes. |
-| `operating_airlines` | list of string | Keep only flights operated by these carriers, as two-character codes. Only Alaska can verify this; Delta and United report that they cannot. |
-| `outbound_flight` | string | The chosen outbound flight, to load its priced return choices: its flight numbers joined by commas, such as AS725 or AS123,AS456. |
+| `operating_airlines` | list of string | Keep only flights operated by these carriers, as two-character codes. Only Alaska can verify this; the other sources report that they cannot. |
+| `outbound_flight` | string | The chosen outbound flight, to load its priced return choices: its flight numbers joined by commas, such as AS725 or AS123,AS456. Not used for Expedia. |
 | `outbound_fare` | string | The chosen fare of that outbound flight, by the exact name the airline's results use, such as Main, Main Classic or Economy Standard. |
 | `sort` | `price` \| `departure` \| `duration` | Order of the options shown. |
 | `limit` | integer | How many options to show. |
-| `fresh` | boolean, default `false` | Fetch from the airline again. When false, a saved copy of the same search from the last week is returned with its saved time, and nothing is fetched. |
+| `fresh` | boolean, default `false` | Fetch from the source again. When false, a saved copy of the same search from the last week is returned with its saved time, and nothing is fetched. |
 
 | Operation (`operation`) | Effect | Required | Also accepted |
 | --- | --- | --- | --- |
@@ -149,11 +149,11 @@ Search and read Gmail of a saved Google profile, list its labels, list saved pro
 
 ## hotel
 
-Browse hotels with the person's saved IHG, Hilton and Marriott accounts, in layers: hotels in an area, then chosen hotels' details and room types, then chosen rooms' rates; and read points balances. One to three chains per request, each reported on its own. Nothing is booked.
+Browse hotels with the person's saved IHG, Hilton, Marriott and Expedia accounts, in layers: hotels in an area, then chosen hotels' details and room types, then chosen rooms' rates; and read points balances. Expedia offers only the hotels view, with cash prices. One to three sources per request, each reported on its own. Nothing is booked.
 
 | Parameter | Type or values | Description |
 | --- | --- | --- |
-| `accounts` | list of object | The saved accounts to use: one to three, at most one per chain. Each chain is read and reported separately. |
+| `accounts` | list of object | The saved accounts to use: one to three, at most one per source. Each source is read and reported separately. |
 | `destination` | string | Where to stay: a city or area with its state and country, as specific as the person gave it. |
 | `check_in` | string (date) | Check-in date for one exact stay. Give it together with check_out. |
 | `check_out` | string (date) | Check-out date for one exact stay. It must be after check_in. |
@@ -162,16 +162,16 @@ Browse hotels with the person's saved IHG, Hilton and Marriott accounts, in laye
 | `nights` | integer | Flexible dates: length of each stay in nights. |
 | `weekdays_only` | boolean | Keep only stays with no Friday or Saturday night. |
 | `adults` | integer | Number of adults in the one room. Children are not supported. |
-| `payments` | list of `cash` \| `points` \| `cash_points` | Which prices to read: cash, points, or points plus cash (cash_points, IHG and Hilton only). Cash and points when omitted. Prices are in USD. |
-| `max_distance` | number | Keep only hotels within this distance of the destination. Give it together with distance_unit. |
+| `payments` | list of `cash` \| `points` \| `cash_points` | Which prices to read: cash, points, or points plus cash (cash_points, IHG and Hilton only). Cash and points when omitted. Prices are in USD. Expedia reads cash only. |
+| `max_distance` | number | Keep only hotels within this distance of the destination. Give it together with distance_unit. Expedia takes whole kilometres from 1 to 200. |
 | `distance_unit` | `mi` \| `km` | Unit of max_distance. |
-| `name` | string | Keep only hotels whose name contains this text. |
-| `brand` | string | Keep only hotels of this brand within the chain. |
+| `name` | string | Keep only hotels whose name contains this text. Expedia takes up to 100 characters. |
+| `brand` | string | Keep only hotels of this brand within the chain. Not available for Expedia. |
 | `fresh` | boolean, default `false` | Read live even when the same request was answered in the last 60 minutes. Otherwise a repeated request returns the saved result with its saved time. |
 | `page_timeout_seconds` | integer | How long one provider page may take, 20 seconds when omitted. Raise it only to retry an item that came back as timed out. |
 | `query` | object | The stay being browsed: the `query` object exactly as the hotels view returned it for that stay. Copy it unchanged; a new place or new dates start again at the hotels view. |
-| `hotels` | list of object | The hotels to open: at least one for every chain in accounts, and none for a chain that is not. Use each hotel name exactly as the hotels view returned it. |
-| `rooms` | list of object | The rooms to read rates for: at least one for every chain in accounts, and none for a chain that is not. Use the hotel and room names exactly as the details view returned them. Add verify with rate labels an earlier rates result returned to read the site's deeper detail for those rates. |
+| `hotels` | list of object | The hotels to open: at least one for every source in accounts, and none for a source that is not. Use each hotel name exactly as the hotels view returned it. |
+| `rooms` | list of object | The rooms to read rates for: at least one for every source in accounts, and none for a source that is not. Use the hotel and room names exactly as the details view returned them. Add verify with rate labels an earlier rates result returned to read the site's deeper detail for those rates. |
 
 | Operation (`view`) | Effect | Required | Also accepted |
 | --- | --- | --- | --- |
