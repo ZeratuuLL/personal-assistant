@@ -73,8 +73,12 @@ export interface ProfileTransaction {
   read(): Promise<ExpediaRecord | undefined>;
   /** Keeps the record when the contact is unchanged; a new contact drops saved access. */
   enroll(contact: string): Promise<ExpediaRecord>;
-  /** Saves only while the stored generation and contact still equal `expected`. */
-  saveAccess(expected: { generation: number; contact: string }, access: ExpediaAccess | null): Promise<ExpediaRecord>;
+  /**
+   * Saves only while the stored generation and contact still equal `expected`.
+   * Saved access is replaced, never cleared: a record has no access only after
+   * enrollment or a contact change.
+   */
+  saveAccess(expected: { generation: number; contact: string }, access: ExpediaAccess): Promise<ExpediaRecord>;
 }
 
 /**
@@ -380,6 +384,8 @@ function transaction(helper: Helper): ProfileTransaction {
       return written(await helper.request("enroll", { contact }, "invalid-contact"));
     },
     async saveAccess(expected, access) {
+      // Checked here as well as in the helper, so no frame is sent for it.
+      if (typeof access !== "object" || access === null) throw new StoreError("invalid-record");
       const fields = { expected: { generation: expected.generation, contact: expected.contact }, access };
       return written(await helper.request("save_access", fields, "invalid-record"));
     },

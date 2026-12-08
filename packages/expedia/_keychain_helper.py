@@ -17,7 +17,8 @@ one request then one reply:
     close                                     -> closed, then exit 0
 
 `invalid` carries `what`: `contact` for a rejected new contact, otherwise
-`record`. `open` must come first and only once; after `busy` or `error` the
+`record`. `save_access` requires an access object; a null access is `invalid`.
+`open` must come first and only once; after `busy` or `error` the
 helper exits. An unknown or malformed request, an oversized frame or end of
 input ends the helper without a reply and without a write.
 """
@@ -163,19 +164,68 @@ def _decode(raw):
     return _record(value)
 
 
-def _os_backend():
-    """The login Keychain through keyring's macOS backend, selected explicitly.
+class _LoginKeychain:
+    """One login Keychain item: read it, add it when absent, update it in place.
 
-    No backend discovery, configuration, plaintext or file fallback; every other
-    platform is refused. keyring is imported only here, after the reply channel
-    has been made private.
+    There is deliberately no set or delete. keyring's `set_password` deletes the
+    item before adding it again, which loses the saved record when the add
+    fails; SecItemUpdate replaces only the data of the existing item. Reads are
+    keyring's macOS backend, selected explicitly: no backend discovery,
+    configuration, plaintext or file fallback. Writes call the Security
+    framework that backend has already loaded. keyring is imported only here,
+    after the reply channel has been made private.
     """
+
+    def __init__(self):
+        import ctypes
+        from keyring.backends.macOS import Keyring, api
+        reader = Keyring()
+        reader.keychain = None
+        self._reader, self._api, self._pointer = reader, api, ctypes.c_void_p
+        self._update = api._sec.SecItemUpdate
+        self._update.restype = api.OS_status
+        self._update.argtypes = (ctypes.c_void_p, ctypes.c_void_p)
+        self._data = api._found.CFDataCreate
+        self._data.restype = ctypes.c_void_p
+        self._data.argtypes = (ctypes.c_void_p, ctypes.c_char_p, ctypes.c_long)
+
+    def get_password(self, service, account):
+        return self._reader.get_password(service, account)
+
+    def add_password(self, service, account, value):
+        """Create the item. An existing item is an error and is not overwritten."""
+        item = self._api.create_query(**self._item(service, account), kSecValueData=self._value(value))
+        self._check(self._api.SecItemAdd(item, None))
+
+    def update_password(self, service, account, value):
+        """Replace the existing item's data. A missing item is an error and is not added."""
+        item = self._api.create_query(**self._item(service, account))
+        self._check(self._update(item, self._api.create_query(kSecValueData=self._value(value))))
+
+    def _item(self, service, account):
+        return {'kSecClass': self._api.k_('kSecClassGenericPassword'), 'kSecAttrService': service,
+                'kSecAttrAccount': account}
+
+    def _value(self, value):
+        raw = value.encode('utf-8')
+        data = self._data(None, raw, len(raw))
+        if not data:
+            raise OSError
+        # A pointer object, so create_query stores the CFData itself.
+        return self._pointer(data)
+
+    def _check(self, status):
+        """Same locked mapping as keyring's own writes; every other status is one error."""
+        if status:
+            from keyring.errors import KeyringError, KeyringLocked
+            raise KeyringLocked if status == self._api.error.keychain_denied else KeyringError
+
+
+def _os_backend():
+    """The login Keychain, on macOS only; every other platform is refused."""
     if sys.platform != 'darwin':
         raise OSError
-    from keyring.backends.macOS import Keyring
-    store = Keyring()
-    store.keychain = None
-    return store
+    return _LoginKeychain()
 
 
 def _keychain_locked(error):
@@ -294,7 +344,7 @@ class Session:
             generation = 1 if current is None else _generation(current['generation'] + 1)
             # `enroll` has no `lost` reply: a lost lock ends the helper silently.
             return self._save({'version': 1, 'generation': generation, 'contact_method': 'email',
-                               'contact': contact, 'access': None}, None)
+                               'contact': contact, 'access': None}, current is not None, None)
         return self._keychain(operation)
 
     def _save_access(self, request):
@@ -303,12 +353,15 @@ class Session:
             if not isinstance(expected, dict) or set(expected) != {'generation', 'contact'}:
                 raise _Invalid
             generation, contact = _generation(expected['generation']), _contact(expected['contact'])
+            # Only enrollment and a contact change leave a record without access.
+            if request['access'] is None:
+                raise _Invalid
             access = _access(request['access'])
             current = self._load()
             if current is None or current['generation'] != generation or current['contact'] != contact:
                 return {'status': 'conflict'}
             return self._save({**current, 'generation': _generation(generation + 1), 'access': access},
-                              {'status': 'lost'})
+                              True, {'status': 'lost'})
         return self._keychain(operation)
 
     def _close(self, _request):
@@ -329,12 +382,20 @@ class Session:
         raw = self.store.get_password(SERVICE, self.profile)
         return None if raw is None else _decode(raw)
 
-    def _save(self, record, lost_reply):
-        """Write only while this process still owns the lock, then compare the read-back."""
+    def _save(self, record, exists, lost_reply):
+        """One write while this process still owns the lock, then compare the read-back.
+
+        An existing item is updated in place, so a failed write leaves the old
+        record; only a first enrollment adds. Nothing is retried or repaired:
+        after a failure or a differing read-back the next read decides.
+        """
         raw = _encode(record)
         if not self._holds_lock():
             raise _Stop(lost_reply)
-        self.store.set_password(SERVICE, self.profile, raw)
+        if exists:
+            self.store.update_password(SERVICE, self.profile, raw)
+        else:
+            self.store.add_password(SERVICE, self.profile, raw)
         if self.store.get_password(SERVICE, self.profile) != raw:
             raise _Unverified
         return {'status': 'written', 'record': record}

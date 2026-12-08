@@ -105,6 +105,9 @@ function fixture(t: TestContext): Fixture {
   };
 }
 
+/** Store calls that change the item; the stand-in store has only `add` and `update`. */
+const writes = (f: Fixture) => f.calls().filter((call) => call !== "get");
+
 const fakePid = (f: Fixture) => Number(fs.readFileSync(path.join(f.directory, "fake.pid"), "utf8"));
 
 function alive(pid: number): boolean {
@@ -177,13 +180,45 @@ test("a transaction enrolls, saves access under the expected generation, and a l
   await f.store("main", async (tx) => {
     assert.deepEqual(await tx.read(), record(2, CONTACT, ACCESS));
     assert.deepEqual(await tx.enroll(CONTACT), record(2, CONTACT, ACCESS));
-    assert.deepEqual(await tx.saveAccess({ generation: 2, contact: CONTACT }, null), record(3));
-    assert.deepEqual(await tx.enroll(OTHER_CONTACT), record(4, OTHER_CONTACT));
+    assert.deepEqual(await tx.enroll(OTHER_CONTACT), record(3, OTHER_CONTACT));
   });
-  assert.deepEqual(f.saved(), record(4, OTHER_CONTACT));
+  assert.deepEqual(f.saved(), record(3, OTHER_CONTACT));
+  // The first enrollment adds the item; later writes update it in place.
+  assert.deepEqual(writes(f), ["add", "update", "update"]);
   assert.equal(fs.statSync(f.lockFile()).mode & 0o777, 0o600);
   assert.equal(fs.statSync(path.dirname(f.lockFile())).mode & 0o777, 0o700);
   assert.equal(alive(f.owner()), false);
+});
+
+test("saved access cannot be cleared: a null access is invalid-record, sends no frame and keeps the saved token", async (t) => {
+  const f = fixture(t);
+  const cleared = null as unknown as ExpediaAccess;
+  await f.store("main", async (tx) => {
+    await tx.enroll(CONTACT);
+    await tx.saveAccess({ generation: 1, contact: CONTACT }, ACCESS);
+    const before = f.calls();
+    await assert.rejects(tx.saveAccess({ generation: 2, contact: CONTACT }, cleared), kind("invalid-record"));
+    await assert.rejects(tx.saveAccess({ generation: 2, contact: CONTACT }, undefined as unknown as ExpediaAccess), kind("invalid-record"));
+    assert.deepEqual(f.calls(), before);
+    assert.equal(tx.signal.aborted, false);
+    assert.deepEqual(await tx.read(), record(2, CONTACT, ACCESS));
+  });
+  assert.deepEqual(f.saved(), record(2, CONTACT, ACCESS));
+
+  // A stand-in helper that records every frame after `open`: only `close` arrives.
+  const frames = path.join(f.directory, "frames");
+  const body =
+    "hear(); say({'status': 'opened'})\n" +
+    "while True:\n" +
+    "    line = hear()\n" +
+    `    open(${JSON.stringify(frames)}, 'a').write(line)\n` +
+    "    if not line or json.loads(line)['op'] == 'close': break\n" +
+    "    say({'status': 'error'})\n";
+  await f.using({ command: f.fake(body) })("main", async (tx) => {
+    await assert.rejects(tx.saveAccess({ generation: 2, contact: CONTACT }, cleared), kind("invalid-record"));
+    assert.equal(tx.signal.aborted, false);
+  });
+  assert.equal(fs.readFileSync(frames, "utf8"), '{"op":"close"}\n');
 });
 
 test("ordinary failures keep their meaning, carry no values and leave the transaction usable", async (t) => {
@@ -211,7 +246,7 @@ test("ordinary failures keep their meaning, carry no values and leave the transa
     assert.deepEqual(await tx.read(), record(1));
   });
   assert.deepEqual(f.saved(), record(1));
-  assert.equal(f.calls().filter((call) => call === "set").length, 1);
+  assert.deepEqual(writes(f), ["add"]);
 });
 
 test("a stored value that is not one exact record is invalid-record and is never replaced", async (t) => {
@@ -225,7 +260,7 @@ test("a stored value that is not one exact record is invalid-record and is never
     });
     assert.equal(fs.readFileSync(path.join(f.directory, "store", `${SERVICE}.main`), "utf8"), text);
   }
-  assert.equal(f.calls().includes("set"), false);
+  assert.deepEqual(writes(f), []);
 });
 
 test("a held profile is busy at once without running the work or touching the store; other profiles stay free", async (t) => {
@@ -287,7 +322,7 @@ test("killing the lock holder fences the old transaction: pending and late calls
   old.verify();
   await assert.rejects(late!.saveAccess({ generation: 2, contact: CONTACT }, ACCESS), kind("lock-lost"));
   assert.deepEqual(f.saved(), record(2, CONTACT, { ...ACCESS, tenant_id: "tenant-second" }));
-  assert.equal(f.calls().filter((call) => call === "set").length, 2);
+  assert.deepEqual(writes(f), ["add", "update"]);
 });
 
 test("a request deadline fences with timeout, kills the blocked helper and frees the profile", async (t) => {
@@ -405,7 +440,7 @@ test("after the work settles the transaction is closed: late and never-awaited c
   assert.equal(alive(holder), false);
   f.fault();
   assert.deepEqual(f.saved(), record(1));
-  assert.equal(f.calls().filter((call) => call === "set").length, 1);
+  assert.deepEqual(writes(f), ["add"]);
 });
 
 test("the work's own error passes through after an orderly close", async (t) => {
