@@ -2,9 +2,13 @@
 // access coordinator: no browser route, account session, password or local
 // result cache. The caller has already required the profile alias; nothing here
 // creates a profile, and only `enrollContact` (device-owner setup) sets a contact.
-import { checkAccess, enrollContact, failureKind, type AccessFailureKind } from '../../../expedia/src/index.js';
+import { checkAccess, enrollContact, failureKind, searchFlights, verificationReadyLine, type AccessFailureKind } from '../../../expedia/src/index.js';
+import { startRecord } from '../../../expedia/src/evidence.js';
 import { FlightError, type ErrorCode } from '../errors.js';
+import { applyFilters, type Filters, type SearchOptions } from '../filters.js';
 import { sourceCatalog } from '../sources.js';
+import type { FlightSearch, SearchResult } from '../types.js';
+import { toRequest, toResult, unsupported } from './expedia-map.js';
 
 /** The flight code of every shared access failure kind. 403 and 429 keep their own codes; neither is expired access. */
 const failureCodes: Record<AccessFailureKind, ErrorCode> = {
@@ -37,6 +41,7 @@ const failureCodes: Record<AccessFailureKind, ErrorCode> = {
 export interface ExpediaAccess {
   checkAccess: typeof checkAccess;
   enrollContact: typeof enrollContact;
+  searchFlights: typeof searchFlights;
 }
 
 // One request owns one AbortSignal. An interrupt aborts it, so the access module
@@ -50,7 +55,7 @@ async function inRequest<T>(work: (signal: AbortSignal) => Promise<T>): Promise<
   finally { process.off('SIGINT', cancel); process.off('SIGTERM', cancel); }
 }
 
-export function createExpediaSource(access: ExpediaAccess = { checkAccess, enrollContact }) {
+export function createExpediaSource(access: ExpediaAccess = { checkAccess, enrollContact, searchFlights }) {
   return {
     id: 'expedia' as const,
     flow: sourceCatalog.expedia.flow,
@@ -58,6 +63,42 @@ export function createExpediaSource(access: ExpediaAccess = { checkAccess, enrol
     checkAuthentication: (profile: string): Promise<void> => inRequest(signal => access.checkAccess(profile, { signal })),
     /** Device-owner setup: asks for the contact email in a private dialog and saves it. Expedia is not contacted. */
     enrollContact: (profile: string): Promise<void> => inRequest(signal => access.enrollContact(profile, { signal })),
+    // The two direct-search steps below have their own names on purpose. A member that
+    // shares a name with the airline adapter must share its signature: a resolver is
+    // typed as either adapter, and a second `search` or `validateSearch` signature
+    // would leave an overriding callback's parameters untyped.
+    /**
+     * Refuses a search Expedia cannot represent faithfully, by name. The caller
+     * runs it before any profile, credential or provider access.
+     */
+    refuseUnsupported(query: FlightSearch, filters: Filters = {}): void {
+      const reason = unsupported(query, filters);
+      if (reason === 'operating-airline') throw new FlightError('OPERATING_AIRLINE_FILTER_UNAVAILABLE');
+      if (reason) throw new FlightError('EXPEDIA_UNSUPPORTED');
+    },
+    /**
+     * One search through the shared access coordinator, sent at most once. The
+     * response is mapped with the exact request sent, then the existing local
+     * filters, sort and limit apply. Nothing is read from or written to a local
+     * cache, so `refresh` changes nothing here.
+     */
+    async searchDirect(query: FlightSearch, options: SearchOptions = {}): Promise<SearchResult> {
+      const filters = options.filters ?? {};
+      const request = toRequest(query, filters);
+      // Private and value-free: access stages and whether the shown options agree with Expedia's response.
+      const record = startRecord({ tool: 'flight', operation: 'search', profile: query.profile });
+      try {
+        const raw = await inRequest(signal => access.searchFlights(query.profile, request, {
+          signal,
+          onStage: stage => record.stage(stage),
+          // The readiness line of a search waiting for its code; this same pending request resumes.
+          onVerificationReady: () => console.log(verificationReadyLine(query.profile)),
+        }));
+        const result = applyFilters({ query, ...toResult(raw, request) }, filters);
+        record.flights(raw, result.outbound.slice(0, result.displayLimit));
+        return result;
+      } finally { record.finish(); }
+    },
   };
 }
 export type ExpediaSource = ReturnType<typeof createExpediaSource>;

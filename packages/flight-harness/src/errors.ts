@@ -136,6 +136,11 @@ export const failureReasons:Partial<Record<ErrorCode,string>> = {
   PROFILE_BUSY:"This profile is currently in use.",
   PAGE_DATA_UNAVAILABLE:"Required source data is unavailable; this does not establish a login failure.",
 };
+// Where a shared code's reason names an airline-only command, Expedia's own reason replaces
+// it. Expedia has no auth setup or login: an ordinary search requests verification itself.
+export const expediaFailureReasons:Partial<Record<ErrorCode,string>> = {
+  ACCOUNT_VERIFICATION_REQUIRED:"Expedia access for this profile is not currently verified. An ordinary search requests verification itself when it is needed; there is no separate sign-in command.",
+};
 export class FlightError extends Error {
   constructor(public readonly code: ErrorCode) { super(messages[code]); }
 }

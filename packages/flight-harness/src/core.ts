@@ -34,7 +34,14 @@ export function createSearchService(store=profiles, resolveAdapter:(source:Sourc
     if(!query.returnDate&&(options.filters?.returnDeparture||options.filters?.returnArrival))throw new FlightError('INVALID_INPUT');
     const source=requireSource(query.provider);
     const adapter=resolveAdapter(source);
-    if (adapter.id==='expedia'||!adapter.supportsSearch) throw new FlightError('SEARCH_NOT_IMPLEMENTED');
+    if (adapter.id==='expedia') {
+      // A direct API: refuse unsupported restrictions first, then require the existing
+      // alias without creating it, then search once. No route, browser or local cache.
+      adapter.refuseUnsupported(query,options.filters);
+      store.require(source,query.profile);
+      return adapter.searchDirect(query,options);
+    }
+    if (!adapter.supportsSearch) throw new FlightError('SEARCH_NOT_IMPLEMENTED');
     adapter.validateSearch?.(query);
     adapter.validateFilters?.(options.filters??{});
     const dir=store.require(source,query.profile);

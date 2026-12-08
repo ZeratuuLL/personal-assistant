@@ -15,7 +15,7 @@ import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { FlightError, SignedOutError, renderError, failureReasons, signedOutDetail, signedOutReason } from './errors.js';
+import { FlightError, SignedOutError, renderError, failureReasons, expediaFailureReasons, signedOutDetail, signedOutReason } from './errors.js';
 export type DiagnosticStep = `united-execution-${UnitedExecution['stage']}-${UnitedExecution['cause']}` | 'united-lock-acquired' | 'united-connect-start' | 'united-connected' | 'united-browser-result' | `delta-dom-search-${DeltaDomSearchFailure}` | 'delta-dom-search-captured' | `united-search-${UnitedSearchFailure}` | 'united-search-captured' | `delta-search-${DeltaSearchFailure}` | 'delta-search-captured' | 'account-verified' | `extension-page-${LastPageState}` | `extension-${AccountStage}-${AccountFailure}` | 'search-auth-recovery' | 'search-recovery-exhausted' | 'search-resumed' | 'search-network-retry' | 'credential-missing' | `recovery-${RecoveryEvent}` | 'credential-verification' | 'credential-enrollment' | 'credential-migration' | 'credential-recovery' | 'session-renewal' | 'saved-session-reused' | 'manual-browser-ready' | 'browser-native-crash' | 'browser-disconnected' | 'session-login-error' | 'login-identifier-error' | 'login-password-error' | 'login-form-error' | 'network-http-400' | 'network-http-409' | 'network-http-412' | 'network-http-428' | 'network-http-4xx' | 'manual-login-confirmed' | 'session-reopen' | 'manual-browser-launch' | 'manual-browser-close' | 'login-reported-failure' | 'network-http2-error' | 'network-dns-error' | 'network-connection-reset' | 'network-timeout' | 'network-http-401' | 'network-http-403' | 'network-http-429' | 'network-http-444' | 'network-http-5xx' | 'network-request-failed' | 'operation-started' | 'profile-lock' | 'browser-launch' | 'navigation' | 'session-check' | 'session-authenticated' | 'session-signed-out' | 'session-challenge' | 'session-unknown' | 'http-forbidden' | 'search-submit' | 'return-search' | 'return-continue-saver' | 'return-continue-flights' | 'response-parse' | 'response-html' | 'response-access-challenge' | 'response-invalid-json' | 'cache-hit' | 'cache-miss' | 'forced-refresh';
 type Event = { at: string; step: DiagnosticStep };
 export interface FailureContext { operation?: string; source?: string; profile?: string }
@@ -119,7 +119,7 @@ export function reportFailure(error: unknown, context: FailureContext = {}, root
   // seen, and one more line classifies it, so it is not read as an unconfirmed access.
   const signedOut = error instanceof SignedOutError && error.confirmed;
   const reported = signedOut ? `${code}\nError detail: ${signedOutDetail}` : code;
-  const reason = source ? (signedOut ? signedOutReason : failureReasons[code]) : undefined;
+  const reason = source ? (signedOut ? signedOutReason : (source === 'expedia' ? expediaFailureReasons[code] : undefined) ?? failureReasons[code]) : undefined;
   const summary = reason ? `${contextSummary} ${reason}` : contextSummary;
   try {
     let logPath: string;

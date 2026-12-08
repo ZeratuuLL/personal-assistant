@@ -30,6 +30,8 @@ const {ExpediaPromptError}=await import('../../expedia/src/prompt.js');
 type ErrorCode=import('../src/errors.js').ErrorCode;
 
 const account=['--source','expedia','--profile','home'];
+// The check and enrollment never search.
+const noSearch=async():Promise<never>=>{throw Error('A check or enrollment must not search');};
 async function run(argv:string[]):Promise<{code:number;out:string[];err:string[]}> {
  const out:string[]=[],err:string[]=[],log=console.log,error=console.error;
  console.log=(...values:unknown[])=>out.push(values.join(' '));console.error=(...values:unknown[])=>err.push(values.join(' '));
@@ -97,7 +99,7 @@ test('the inventory shows aliases only, and enrollment and the check need an ali
 
 test('the check and enrollment pass the request signal and keep each failure kind distinct',async()=>{
  const signals:AbortSignal[]=[];
- const source=createExpediaSource({checkAccess:async(profile,options)=>{assert.equal(profile,'home');signals.push(options.signal);},
+ const source=createExpediaSource({searchFlights:noSearch,checkAccess:async(profile,options)=>{assert.equal(profile,'home');signals.push(options.signal);},
   enrollContact:async(profile,options)=>{assert.equal(profile,'home');signals.push(options.signal);}});
  await source.checkAuthentication('home');await source.enrollContact('home');
  assert.equal(signals.length,2);for(const signal of signals){assert.ok(signal instanceof AbortSignal);assert.equal(signal.aborted,false);}
@@ -128,7 +130,7 @@ test('the check and enrollment pass the request signal and keep each failure kin
   [new Error('token=synthetic-secret'),'UNEXPECTED_RESPONSE'],
  ];
  for(const [failure,code] of failures){
-  const failing=createExpediaSource({checkAccess:async()=>{throw failure;},enrollContact:async()=>{throw failure;}});
+  const failing=createExpediaSource({searchFlights:noSearch,checkAccess:async()=>{throw failure;},enrollContact:async()=>{throw failure;}});
   for(const attempt of [failing.checkAuthentication('home'),failing.enrollContact('home')])
    await assert.rejects(attempt,error=>error instanceof FlightError&&error.code===code&&!/synthetic-secret/.test(error.message),code);
  }
@@ -137,7 +139,7 @@ test('the check and enrollment pass the request signal and keep each failure kin
 test('an interrupt aborts the pending request and leaves no signal handler behind',async()=>{
  const before={int:process.listenerCount('SIGINT'),term:process.listenerCount('SIGTERM')};
  let signal:AbortSignal|undefined,started=()=>{};const waiting=new Promise<void>(resolve=>{started=resolve;});
- const source=createExpediaSource({enrollContact:async()=>{},checkAccess:(_profile,options)=>new Promise<void>((_resolve,reject)=>{
+ const source=createExpediaSource({searchFlights:noSearch,enrollContact:async()=>{},checkAccess:(_profile,options)=>new Promise<void>((_resolve,reject)=>{
   signal=options.signal;options.signal.addEventListener('abort',()=>reject(new StoreError('cancelled')),{once:true});started();
  })});
  const pending=source.checkAuthentication('home');await waiting;

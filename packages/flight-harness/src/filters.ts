@@ -108,6 +108,9 @@ export function applyFilters(result:SearchResult,f:Filters={}):SearchResult {
     const duration=(o:FlightOption)=>(result.query.outboundFlight?o.returnDurationMinutes:o.durationMinutes)??Infinity;
     const departure=(o:FlightOption)=>{
       const stamp=(result.query.outboundFlight?o.returnSegments?.[0]:o.segments[0])?.departure??'';
+      // Expedia keeps the source's ISO text, with optional seconds and numeric offset.
+      // Its leading date and minutes are the airport-local clock; nothing is converted.
+      if(result.query.provider==='expedia'){const civil=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.exec(stamp)?.[0];return civil?Date.parse(civil+':00Z'):Infinity;}
       // UTC here is a civil-calendar sorting key, never an asserted flight offset.
       return o.timeBasis==='airport-local'?(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:00$/.test(stamp)?Date.parse(stamp+'Z'):Infinity):Date.parse(stamp);
     };
@@ -115,5 +118,6 @@ export function applyFilters(result:SearchResult,f:Filters={}):SearchResult {
     return out;
   };
   const outbound=filter(result.outbound),inbound=result.inbound?filter(result.inbound,true):undefined;
-  return {...result,outbound,inbound,displayLimit:f.limit??10,warnings:[...result.warnings,...(provisionalPriceOrder?['Sorted by displayed per-person amounts; currency is unverified, so this price order is provisional.']:[]),...(!outbound.length?['No captured options match these local filters. This does not mean the airline has no flights.']:[])]};
+  const noMatch=result.query.provider==='expedia'?'No options Expedia returned match these local filters. This does not mean Expedia has no flights.':'No captured options match these local filters. This does not mean the airline has no flights.';
+  return {...result,outbound,inbound,displayLimit:f.limit??10,warnings:[...result.warnings,...(provisionalPriceOrder?['Sorted by displayed per-person amounts; currency is unverified, so this price order is provisional.']:[]),...(!outbound.length?[noMatch]:[])]};
 }
