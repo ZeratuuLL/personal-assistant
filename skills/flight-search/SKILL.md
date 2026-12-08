@@ -24,6 +24,12 @@ passenger combinations and points coverage remain subject to its reported limits
 Alaska's parsed currency is unverified. Expedia supports cash searches with
 booking links, not airline points or account balances. Booking is unsupported.
 
+Expedia supports adult cash searches, one way or a complete round trip, with
+Main or First cabin requests. Children, points, operating-airline restrictions
+and the airlines' chosen-outbound/return-selection flow are unsupported. Its
+round-trip options are complete paired offers; keep each offer's segments and
+price scope together in the existing itinerary/fare presentation.
+
 ## Search choices and filters
 
 Default to standard economy, including cheap-flight requests: set
@@ -53,7 +59,7 @@ mixed offers must satisfy every advertised tier; other unclassified mixed cabins
 are excluded.
 
 Use `operating_airlines` only for Alaska's verified operating-carrier coverage.
-Delta/United do not have verified operator codes for that filter. Do not replace
+The other sources do not support that filter. Do not replace
 an operating-carrier restriction with marketing flight numbers or silently drop
 it. Preferences such as “ideally nonstop” are not hard exclusions unless intended.
 
@@ -120,6 +126,10 @@ captured details.
 return stale data. Report the returned saved/capture time and coverage. A cache
 hit does not verify current authentication. Never invent fares or treat a saved
 result as a new live check.
+
+Expedia has no local result cache; every search contacts its service. Preserve
+any provider-reported cache time or coverage instead of treating a live request
+as proof of newly calculated inventory.
 
 ## Profiles and session checks
 

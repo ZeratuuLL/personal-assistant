@@ -9,6 +9,9 @@ Redacted call traces live under the application directory's `traces/`, in
 and flight run logs use `runs/browser-extension/` and `runs/flight/`. These are
 private maintainer evidence, never assistant diagnostic/file-reader endpoints.
 Runtime state and logs stay outside checkouts and system temporary directories.
+Expedia's protected `runs/expedia/` records contain request metadata, closed
+authentication stages and source-to-normalized fidelity counts. Its source data
+is compared in memory; see the [Expedia component](../packages/expedia/README.md).
 
 Saved connections belong to the OS user, independently of this repository's
 branches and worktrees. Ordinary tools use device storage by default. Repository
@@ -34,7 +37,10 @@ for verification and recovery behavior. Browser profiles use `browser-profiles/`
 contact, verified identity and bearer access use per-profile Keychain records
 under `personal-assistant.expedia`, shared by flight and hotel searches. There is
 no plaintext credential fallback; see the
-[Expedia component](../packages/expedia/README.md). Google source/profile
+[Expedia component](../packages/expedia/README.md). Its alias marker is
+`browser-profiles/expedia/<alias>/.harness-profile.json`, with transaction locks
+under `browser-profiles/.locks/expedia/`. These are shared profile metadata and
+locks; Expedia does not use a Chrome session. Google source/profile
 metadata and private Desktop client configuration use `google-workspace/`;
 Google refresh credentials use the OS Keychain under separate profile/generation
 entries. The official Google libraries keep access tokens in memory. Earlier

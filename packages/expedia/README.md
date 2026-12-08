@@ -9,6 +9,8 @@ The client is adapted from Expedia Group's Apache-2.0
 [connector source](https://github.com/ExpediaGroup/expedia-openclaw/tree/b1ce841e98e31f058c5c8372ec1a2cb10d417e46).
 It does not install or run OpenClaw. Expedia's remote service supplies access
 verification, cash searches and booking links; this package does not book travel.
+Remote service use is subject to Expedia's
+[published terms](https://www.expedia.com/product/expedia-openclaw/).
 
 ## HTTP client
 
@@ -41,9 +43,12 @@ contact. Initial configuration belongs to the device owner's setup workflow;
 see [credential setup](../../docs/flight-accounts.md).
 
 Credentials use one macOS Keychain item per profile under
-`personal-assistant.expedia`. A fixed Python helper selects
-`keyring.backends.macOS.Keyring` explicitly; there is no plaintext credential
-fallback. The signed username/password accessor is independent and unchanged.
+`personal-assistant.expedia`. A fixed Python helper reads through the explicit
+macOS keyring backend. It uses Security.framework `SecItemAdd` for initial
+enrollment and `SecItemUpdate` for an existing item, preserving the old item if
+an update fails. It never deletes and re-adds the record or replays a failed
+write. There is no plaintext credential fallback. The signed username/password
+accessor is independent and unchanged.
 
 A persistent helper owns the per-profile lock and credential reads/writes for
 the transaction, including access verification and recovery. If that helper
@@ -98,7 +103,14 @@ node --import tsx --test packages/expedia/test/prompt.test.ts
 ```
 
 The protocol checks do not contact Expedia or establish working access. Real
-acceptance uses a selected real profile through the normal assistant, verifies
-login recovery and saved-access reuse, and checks hotel and flight results
-against their Expedia execution traces. A blocked or refused search remains
-unverified.
+acceptance uses a selected real profile through the normal assistant and verifies
+login recovery, saved-access reuse and actual search results. A blocked or
+refused search remains unverified.
+
+Private fidelity checks compare raw source fields in memory with the normalized
+`SearchHotel[]` or `FlightOption[]` after filtering. `startRecord` supplies closed
+auth stages and `stays`/`flights` comparisons; `finish` saves only metadata,
+stages and match/mismatch/unavailable counts under protected `runs/expedia/`.
+It does not save a second source-response copy. These are source-to-normalized
+checks. The final rendered tool output and assistant answer are checked
+separately through ordinary traces and renderer checks.

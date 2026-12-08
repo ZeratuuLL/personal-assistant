@@ -100,3 +100,27 @@ verify saved access for the selected profile, recover only when eligible, and
 request necessary verification within the pending search. Successful recovery
 verifies and saves replacement access before resuming that search. Codes and
 tokens never belong in assistant chat.
+
+List the existing aliases first:
+
+```text
+npm run flight -- profiles --source expedia
+```
+
+For initial configuration, only the device owner runs:
+
+```text
+npm run flight -- profile add --source expedia --profile NAME
+npm run flight -- auth enroll --source expedia --profile NAME
+```
+
+Enrollment opens a private email-entry dialog and saves the intended contact;
+it makes no Expedia request. Re-enrolling the same contact preserves saved
+access. Hotel and flight searches share this profile.
+
+The normal search owns provider verification. If recovery is needed, it sends
+one verification email per invocation, presents the private code dialog through
+the existing request's readiness event, verifies the returned tenant identity,
+and resumes that search. The request has one absolute ten-minute human window;
+the provider's code-expiry rules still apply within it. Cancellation or timeout
+ends that attempt, and another invocation requires renewed human availability.

@@ -22,6 +22,11 @@ For Expedia, show a full-stay price only when a positive inclusive stay total
 is returned. Otherwise preserve the booking link and report the price as
 unavailable. Do not substitute a different total or a nightly amount.
 
+Expedia supports a hotel-name substring filter, not brand filtering. Radius
+requests must be whole kilometres from 1 to 200; mile or fractional values that
+cannot be represented exactly are unsupported. Preserve the requested
+restriction rather than rounding or widening it.
+
 ## Browse in layers
 
 Use `hotels` for Expedia searches. For chain sources, use the view matching the
@@ -54,10 +59,10 @@ Do not imply that a listed amount became a final verified total.
 
 ## Accounts and concurrency
 
-A request may contain one to three chains, at most one account per chain.
-Their sections run independently: one chain's failure does not hide the others.
+A request selects sources within the tool's declared limit, at most one account
+per source. Their sections run independently: one source's failure does not hide the others.
 Never run two hotel requests naming the same provider simultaneously.
-Prefer one multi-chain request when the task needs all of them.
+Prefer one multi-source request when the task needs all of them.
 
 The backend owns saved access, supported credential recovery and necessary human
 verification. Relay pushed readiness. It verifies and resumes the existing request
@@ -75,6 +80,10 @@ For chain sources, an identical complete request can return its saved result for
 60 minutes, including its saved time. Use `fresh: true` when the user requests fresh data.
 Points are always live. Details/rates require their parent result within that
 window; verified detail expires with its rate snapshot.
+
+Expedia has no local result cache; every search contacts its service. Preserve
+any returned provider cache time and coverage. It does not supply the chain
+sources' saved parent results for details or rates.
 
 Only complete selections are saved. If a result is partial, distinguish items
 not read from items read with no price. A timeout is not unavailable inventory.
