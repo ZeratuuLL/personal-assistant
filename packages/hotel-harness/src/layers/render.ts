@@ -1,6 +1,6 @@
 import { longerPageHint,longerPageTimeout,pageSeams,timedOutReason } from '../connector/page-budget.js';
 import { stepLines } from '../failure-steps.js';
-import { hotelSourceCatalog } from '../sources.js';
+import { hotelCapabilities,hotelSourceCatalog,type HotelSource } from '../sources.js';
 import { unread,type Part,type Section } from './dispatch.js';
 import { hotelLabels,rateLabels,roomLabels,type Label } from './names.js';
 import type { HotelPage,PointsBalance,RoomPage,SearchPage,ShownAmount } from './reader.js';
@@ -9,11 +9,18 @@ import { commandLine,type HotelEntry,type LayerCommand,type LayerQuery,type Room
 // Text for an agent reader: every name is printed exactly as the next command takes it.
 const amount=(shown:ShownAmount)=>`${shown.amount} ${shown.unit}${shown.taxes?', '+shown.taxes:''} (${shown.label})`;
 const name=(printed:Label)=>printed.label+(printed.ambiguous?' (cannot be told apart; not selectable)':'');
-const when=(part:Part)=>part.cached?`Saved at ${part.observedAt}: an identical request within 60 minutes; no page was loaded.`:`Read live at ${part.observedAt}.`;
-function searchLines(page:SearchPage):string[] {
+/** A source asked through its own service is not saved here, and how fresh its answer is is that
+ * source's own statement in its coverage line: only when it was asked is said. */
+const when=(part:Part,source:HotelSource)=>hotelCapabilities[source].access==='api'?`Requested from ${hotelSourceCatalog[source].label} at ${part.observedAt}.`
+ :part.cached?`Saved at ${part.observedAt}: an identical request within 60 minutes; no page was loaded.`:`Read live at ${part.observedAt}.`;
+const price=(hotel:SearchPage['hotels'][number])=>typeof hotel.price==='string'?hotel.price:amount(hotel.price);
+function searchLines(page:SearchPage,source:HotelSource):string[] {
+ // Expedia's cards: the price of the whole stay and the booking link it gave; no later command takes their names.
+ if(source==='expedia')return [`Coverage: ${page.coverage}`,page.hotels.length?'Hotels (name | location | distance | full-stay price | booking link):':'No hotels listed.',
+  ...page.hotels.map(hotel=>`- ${hotel.name} | ${hotel.location??'location not shown'} | ${hotel.distance??'distance not shown'} | ${price(hotel)} | ${hotel.link??'no booking link given'}`)];
  const printed=hotelLabels(page.hotels);
  return [`Coverage: ${page.coverage}`,page.hotels.length?'Hotels (name for --hotels | location | distance | starting price):':'No hotels listed.',
-  ...page.hotels.map((hotel,i)=>`- ${name(printed[i]!)} | ${hotel.location??'location not shown'} | ${hotel.distance??'distance not shown'} | ${typeof hotel.price==='string'?hotel.price:amount(hotel.price)}`)];
+  ...page.hotels.map((hotel,i)=>`- ${name(printed[i]!)} | ${hotel.location??'location not shown'} | ${hotel.distance??'distance not shown'} | ${price(hotel)}`)];
 }
 function openLines(pages:HotelPage[]):string[] {
  return pages.flatMap(page=>{
@@ -38,11 +45,14 @@ function roomsLines(pages:RoomPage[]):string[] {
  });
 }
 
-/** The exact next commands, filled in with the first selectable names of each provider. */
+/** The exact next commands, filled in with the first selectable names of each provider that has the
+ * next command. */
 export function nextLines(command:LayerCommand,sections:Section[]):string[] {
+ const following=command==='search'?'open':'rooms';
  const queries=[...new Map(sections.flatMap(section=>section.parts.map(part=>[JSON.stringify(part.query),part.query!] as const))).values()];
  return command==='points'?[]:queries.flatMap(query=>{
   const picks=sections.flatMap(section=>{
+   if(!hotelCapabilities[section.source].views.includes(following))return [];
    const part=section.parts.find(part=>JSON.stringify(part.query)===JSON.stringify(query));
    const target={source:section.source,profile:section.profile},source=section.source;
    if(command==='search'){const hotel=hotelLabels((part?.result as SearchPage|undefined)?.hotels??[]).find(label=>!label.ambiguous);return hotel?[{target,entry:{source,hotel:hotel.label} as HotelEntry}]:[];}
@@ -55,7 +65,7 @@ export function nextLines(command:LayerCommand,sections:Section[]):string[] {
   });
   if(!picks.length)return [];
   const entries=picks.map(pick=>pick.entry);
-  return [commandLine(command==='search'?'open':'rooms',picks.map(pick=>pick.target),command==='search'?{query,hotels:entries}:{query,rooms:entries as RoomEntry[]})];
+  return [commandLine(following,picks.map(pick=>pick.target),command==='search'?{query,hotels:entries}:{query,rooms:entries as RoomEntry[]})];
  });
 }
 /** Per query, the command that repeats only the hotels (or pairs) this run did not read; the read
@@ -83,9 +93,11 @@ export function renderLayer(command:LayerCommand,sections:Section[]):string {
   lines.push(`## ${hotelSourceCatalog[section.source].label} (profile ${section.profile})`);
   for(const part of section.parts){
    const query=part.query as LayerQuery;
-   if(command==='search')lines.push(`Stay ${query.checkIn} → ${query.checkOut}. ${when(part)}`,`Query (pass as --query): ${JSON.stringify(query)}`,...searchLines(part.result as SearchPage));
-   else if(command==='points'){const points=part.result as PointsBalance;lines.push(when(part),`${points.program} balance: ${points.balance}`);}
-   else lines.push(when(part),...command==='open'?openLines(part.result as HotelPage[]):roomsLines(part.result as RoomPage[]));
+   const asked=when(part,section.source);
+   // The query is printed for the commands that take it back; a source without them has none to pass it to.
+   if(command==='search')lines.push(`Stay ${query.checkIn} → ${query.checkOut}. ${asked}`,`Query${hotelCapabilities[section.source].views.includes('open')?' (pass as --query)':''}: ${JSON.stringify(query)}`,...searchLines(part.result as SearchPage,section.source));
+   else if(command==='points'){const points=part.result as PointsBalance;lines.push(asked,`${points.program} balance: ${points.balance}`);}
+   else lines.push(asked,...command==='open'?openLines(part.result as HotelPage[]):roomsLines(part.result as RoomPage[]));
   }
   for(const query of section.timedOut??[])lines.push(`Stay ${query.checkIn} → ${query.checkOut}: ${timedOutReason()}.`);
   if(section.failure)lines.push(`${section.failure.code}: ${section.failure.message}`,...stepLines(section.source,section.failure.step));

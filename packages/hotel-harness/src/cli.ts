@@ -14,10 +14,10 @@ import { runLayer } from './layers/dispatch.js';
 import { layerJSON,renderLayer } from './layers/render.js';
 import { layerArgs } from './layers/request.js';
 import { HotelError,Sessions,validate } from './session.js';
-import { hotelCapabilities,hotelSourceCatalog,isHotelSource,type HotelSource } from './sources.js';
+import { hotelCapabilities,hotelSourceCatalog,isChainSource,isHotelSource,type HotelSource } from './sources.js';
 
 const help=`Hotel search, for agents: browse a provider's site in three levels as a person would, then read points.
-Every command names each provider with --source ihg|hilton|marriott --profile NAME; repeat the pair for up
+Every command names each provider with --source ihg|hilton|marriott|expedia --profile NAME; repeat the pair for up
 to three providers (they run in parallel; the output has one section per provider). Copy the --query JSON,
 hotel names, room names and rate labels exactly as the previous output prints them; its Next: and Retry:
 lines show the exact commands.
@@ -50,6 +50,13 @@ again, while the printed Retry: line names only the items not read. One room, 1-
 Each command signs in by itself. If its result says the user must sign in in the tab it opened, tell the
 user and wait; the command carries on once the sign-in is done.
 
+expedia is not a chain: it answers search only, from Expedia's own service (no Chrome), with each hotel's
+cash price for the whole stay and its booking link. Nothing of it is saved, so --refresh and --page-timeout
+do not apply. In open, rooms or points, without cash in --payments, or with --brand, a --name over 100
+characters or a --max-distance other than 1-200 whole km, its section says EXPEDIA_UNSUPPORTED and the other
+providers continue. If Expedia asks for a verification code, the command says so, a dialog on this Mac asks
+the user for the code, and the command carries on.
+
 Setup: sources | profiles --source SOURCE | profile add --source SOURCE --profile NAME | browser setup --profile NAME`;
 
 let selectedSource:HotelSource|undefined;
@@ -71,7 +78,7 @@ async function main(): Promise<void> {
   if (values.help || !positionals.length) { console.log(help); return; }
   const sessions = new Sessions();
   if (positionals.join(' ') === 'sources') {
-    for(const source of Object.keys(hotelSourceCatalog) as HotelSource[])console.log(`${source} — ${hotelSourceCatalog[source].name}; USD, ${hotelCapabilities[source].payments.join('/')}; ordinary Chrome, one room, 1–3 adults, no children.`); return;
+    for(const source of Object.keys(hotelSourceCatalog) as HotelSource[])console.log(`${source} — ${hotelSourceCatalog[source].name}; USD, ${hotelCapabilities[source].payments.join('/')}; ${isChainSource(source)?'ordinary Chrome':'its own service (no Chrome), search only with booking links'}, one room, 1–3 adults, no children.`); return;
   }
   if (positionals.join(' ') === 'profiles') {
     console.log(JSON.stringify(sessions.list(values.source ?? ''))); return;
@@ -98,14 +105,18 @@ async function main(): Promise<void> {
   if(!isHotelSource(values.source))throw new HotelError('INVALID_INPUT');
   const source=values.source,label=hotelSourceCatalog[source].label;
   if(values['verify-access']&&command!=='auth status')throw new HotelError('INVALID_INPUT');
-  if(['auth status','auth enroll','auth migrate'].includes(command)){
-    console.log(await hotelCredentials(command.split(' ')[1] as 'status'|'enroll'|'migrate',source,values.profile,{verifyAccess:values['verify-access']}));return;
+  if(!['auth status','auth enroll','auth migrate','profile add'].includes(command))throw new HotelError('INVALID_INPUT');
+  // These set up a chain's saved password and Chrome profile. Expedia has neither here; nothing is created for it.
+  if(!isChainSource(source)){
+    const refused=new HotelError('INVALID_INPUT','expedia-setup');
+    refused.message='Expedia has no hotel auth or profile add command: its profile and contact are set up once by the device owner with the flight tool, and hotel searches use that profile.';
+    throw refused;
   }
   if (command === 'profile add') {
-    sessions.ensure(values.source!, values.profile);
+    sessions.ensure(source, values.profile);
     console.log(`${label} profile ${values.profile} is ready; login has not been verified.`); return;
   }
-  throw new HotelError('INVALID_INPUT');
+  console.log(await hotelCredentials(command.split(' ')[1] as 'status'|'enroll'|'migrate',source,values.profile,{verifyAccess:values['verify-access']}));
 }
 // Wake on connect failure (connector/wake.ts): only this entry opens Chrome, and never under the test runner.
 if(!process.env.NODE_TEST_CONTEXT)configureExtensionWake({open:openInChrome,note:line=>console.error(line)});

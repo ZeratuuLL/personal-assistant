@@ -4,7 +4,7 @@ import {createAuthAttemptState, type AuthAttempt} from '../../../hotel-state/src
 import {createHotelBridgeState, hotelBridgeRoot} from '../../../hotel-state/src/bridge.js';
 import {HotelError} from '../errors.js';
 import {Sessions, validate} from '../session.js';
-import type {HotelSource} from '../sources.js';
+import type {ChainSource} from '../sources.js';
 import {immutableAccountSnapshot} from '../verified-account-work.js';
 
 const error = (code: ConstructorParameters<typeof HotelError>[0]) => new HotelError(code);
@@ -12,7 +12,7 @@ const bridge = createHotelBridgeState(error), attempts = createAuthAttemptState(
 /** Private, in-memory continuity snapshot. Never serialize this into a result or
  * checkout: connection includes the unchanged device token. */
 export interface LocalStateSnapshot {
-    source: HotelSource;
+    source: ChainSource;
     profile: string;
     connectionRoot: string;
     connection: Connection;
@@ -26,7 +26,7 @@ export interface LocalStateSnapshot {
  * `hotels/<profile>` connection without its lock, so no provider's transaction ever meets
  * another provider's native delivery, which holds the shared hotels lock. */
 export class LocalHotelState {
-    constructor(readonly source: HotelSource, readonly profile: string, private readonly sessions = new Sessions()) {
+    constructor(readonly source: ChainSource, readonly profile: string, private readonly sessions = new Sessions()) {
         validate(source, profile);
     }
     private transaction<T>(work: (directory: string, current: LocalStateSnapshot) => T): Promise<T> {

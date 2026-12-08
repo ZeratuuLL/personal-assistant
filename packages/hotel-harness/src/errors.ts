@@ -47,7 +47,7 @@ const explanations = {
   DESTINATION_AMBIGUOUS: 'Use the exact provider destination suggestion, including city, state and country. No alternative destination was selected.',
   INVALID_SEARCH: 'Use valid check-in and later checkout dates within the available calendar.',
   SITE_CHANGED: 'The hotel provider search controls or results did not match the expected state. No results are claimed.',
-  INVALID_INPUT: 'Specify --source ihg|hilton|marriott and a profile of 1–32 lowercase letters, digits, underscores, or hyphens.',
+  INVALID_INPUT: 'Specify --source ihg|hilton|marriott|expedia and a profile of 1–32 lowercase letters, digits, underscores, or hyphens.',
   PROFILE_MISMATCH:'The saved profile or browser connection does not match the requested source and profile.',
   PROFILE_BUSY: 'This profile is already in use. Wait for the other operation to finish.',
   ACCESS_DENIED: 'The hotel provider denied browser access. This does not establish whether login expired. Stop automated retries and check access manually.',
@@ -55,6 +55,14 @@ const explanations = {
   SIGNED_OUT:'The hotel session for this profile was signed out during verification. No results are claimed. You may choose to repeat the command as a new request.',
   SESSION_UNKNOWN:'The provider session state could not be read reliably. No results are claimed. Inspect the diagnostic; you may choose to repeat the command as a new request.',
   BROWSER_ERROR: 'The browser operation failed. Check that Google Chrome is installed and the profile is not open elsewhere.',
+
+  EXPEDIA_UNSUPPORTED:'Expedia cannot take this request. Nothing was requested from Expedia; other sources are reported separately.',
+  EXPEDIA_STORE_FAILED:'The saved Expedia access on this device could not be read or updated reliably. No results are claimed.',
+  EXPEDIA_VERIFICATION_FAILED:'Expedia verification did not succeed. No new access was saved and no results are claimed.',
+  EXPEDIA_RATE_LIMITED:'Expedia\'s request limit or quota was reached. Nothing was retried.',
+  EXPEDIA_ACCESS_REFUSED:'Expedia refused the request. This does not show expired access. Do not retry automatically.',
+  EXPEDIA_UNAVAILABLE:'The Expedia service is temporarily unavailable. Nothing was retried.',
+  EXPEDIA_NETWORK_ERROR:'Expedia could not be reached or did not respond in time. Nothing was retried.',
 } as const;
 export class HotelError extends Error {
   /** Task data of a failure, kept apart from its wording: alternatives the provider offered for the

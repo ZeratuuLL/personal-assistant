@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {callCredentialAccessor,CredentialClientError,type AccessorInvocationOptions,type AccessorResult} from '../../credential-client/src/client.js';
 import {Sessions,validate} from './session.js';
-import {isHotelSource, type HotelSource} from './sources.js';
+import {isHotelSource, type ChainSource} from './sources.js';
 import {HotelError} from './errors.js';
 
 export type CredentialStoreUnavailableReason='not-enrolled'|'vault-locked'|'access-denied';
@@ -20,7 +20,7 @@ export function helperFailure(result:AccessorResult):never{
   } as const;
   throw new HotelError(code[result as keyof typeof code]??'UNEXPECTED_RESPONSE');
 }
-export async function hotelCredentials(operation:'status'|'enroll'|'migrate',source:HotelSource,profile:string,options:AccessorInvocationOptions={}):Promise<AccessorResult>{
+export async function hotelCredentials(operation:'status'|'enroll'|'migrate',source:ChainSource,profile:string,options:AccessorInvocationOptions={}):Promise<AccessorResult>{
   if(!isHotelSource(source))throw new HotelError('INVALID_INPUT');
   validate(source,profile);
   const directory=new Sessions().ensure(source,profile);

@@ -48,15 +48,17 @@ function json(text:string|undefined):unknown {
  if(text===undefined)throw new HotelError('INVALID_INPUT');
  try{return JSON.parse(text);}catch{throw new HotelError('INVALID_INPUT');}
 }
-/** `--hotels`/`--rooms`: every entry names one of the command's providers, and every provider has an entry. */
-function entries<T extends HotelEntry>(text:string|undefined,targets:LayerTarget[],keys:string[],valid:(entry:Record<string,any>)=>boolean):T[]{
+/** `--hotels`/`--rooms`: every entry names one of the command's providers, and every provider that has
+ * the command has an entry. A provider without it needs none: its section reports that it has no such
+ * command, and the others run. */
+function entries<T extends HotelEntry>(command:LayerCommand,text:string|undefined,targets:LayerTarget[],keys:string[],valid:(entry:Record<string,any>)=>boolean):T[]{
  const value=json(text);
  const name=(item:unknown)=>typeof item==='string'&&!!item.trim();
- if(!Array.isArray(value)||value.some(entry=>!record(entry)||Object.keys(entry).some(key=>!keys.includes(key))||!targets.some(target=>target.source===entry.source)||!name(entry.hotel)||!valid(entry))||targets.some(target=>!value.some(entry=>entry.source===target.source)))throw new HotelError('INVALID_INPUT');
+ if(!Array.isArray(value)||value.some(entry=>!record(entry)||Object.keys(entry).some(key=>!keys.includes(key))||!targets.some(target=>target.source===entry.source)||!name(entry.hotel)||!valid(entry))||targets.some(target=>hotelCapabilities[target.source].views.includes(command)&&!value.some(entry=>entry.source===target.source)))throw new HotelError('INVALID_INPUT');
  return value as T[];
 }
-export const hotelEntries=(text:string|undefined,targets:LayerTarget[])=>entries<HotelEntry>(text,targets,['source','hotel'],()=>true);
-export const roomEntries=(text:string|undefined,targets:LayerTarget[])=>entries<RoomEntry>(text,targets,['source','hotel','room','verify'],entry=>typeof entry.room==='string'&&!!entry.room.trim()&&(entry.verify===undefined||Array.isArray(entry.verify)&&entry.verify.length>0&&entry.verify.every((label:unknown)=>typeof label==='string'&&!!label.trim())));
+export const hotelEntries=(text:string|undefined,targets:LayerTarget[])=>entries<HotelEntry>('open',text,targets,['source','hotel'],()=>true);
+export const roomEntries=(text:string|undefined,targets:LayerTarget[])=>entries<RoomEntry>('rooms',text,targets,['source','hotel','room','verify'],entry=>typeof entry.room==='string'&&!!entry.room.trim()&&(entry.verify===undefined||Array.isArray(entry.verify)&&entry.verify.length>0&&entry.verify.every((label:unknown)=>typeof label==='string'&&!!label.trim())));
 /** The query's payments this provider supports (`cash_points` is IHG/Hilton only). */
 export const providerPayments=(source:HotelSource,query:LayerQuery):PaymentKind[]=>query.payments.filter(kind=>hotelCapabilities[source].payments.includes(kind));
 

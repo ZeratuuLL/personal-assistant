@@ -10,7 +10,7 @@ import { currentPage,isPageTimeout,timedOutReason } from '../connector/page-budg
 import { connectorCredentials,requireSealedHotelWorker } from '../credentials.js';
 import { HotelError } from '../errors.js';
 import { Sessions } from '../session.js';
-import { hotelSourceCatalog,type HotelSource } from '../sources.js';
+import { hotelSourceCatalog,type ChainSource } from '../sources.js';
 
 /** A page over its step (HOTEL_PAGE_TIMEOUT) leaves only this hotel (or pair) not read, as timed out, while
  * the operation is still live; access, account and every other error stop the run. */
@@ -37,7 +37,7 @@ export interface ConnectorSeams {
  assertWorker?: () => void;
 }
 export interface ConnectorRun {
- source: HotelSource;
+ source: ChainSource;
  profile: string;
  methods: readonly Method[];
  capabilities?: readonly string[];

@@ -5,7 +5,7 @@ import { HotelError } from '../errors.js';
 import { validatedStep } from '../failure-steps.js';
 import { hotelProvider } from '../providers/index.js';
 import { Sessions } from '../session.js';
-import { hotelSourceCatalog,type HotelSource } from '../sources.js';
+import { hotelCapabilities,hotelSourceCatalog,type HotelSource } from '../sources.js';
 import { LayerCache,layerCacheFile } from './cache.js';
 import { extractHotelInfo } from './hotel-info.js';
 import { hotelLabels,LayerError,normalName,rateLabels,resolve,roomLabels } from './names.js';
@@ -45,9 +45,12 @@ async function extracted(page:HotelPageRead,hotel:string,extract:typeof extractH
  const info=await extract(page.information);
  return {...page,information:info.status==='ok'?{text:info.text}:{failure:info.status==='failed'?info.reason:'the hotel page has no text to read'},hotel};
 }
-/** Every name of the command resolves against saved results before any provider loads a page. */
+/** Every name of the command resolves against saved results before any provider loads a page. A provider
+ * that cannot serve the command as asked refuses it first, as that provider's own failure. */
 function plan(args:LayerArgs,target:LayerTarget,reader:LayerReader,cache:LayerCache,extract:typeof extractHotelInfo):Call[] {
  const {source,profile}=target,label=hotelSourceCatalog[source].label;
+ const refused=hotelProvider(source).refuses?.(args.command,args.queries);
+ if(refused)throw refused;
  if(args.command==='points')return [{read:context=>reader.points({profile},context)}];
  const base=(query:LayerQuery)=>{
   const payments=providerPayments(source,query);
@@ -98,7 +101,8 @@ const failure=(error:unknown):SectionFailure=>{
 
 /** Plan §1.5: one request per named provider, all providers in parallel, each provider's calls in
  * order. A cache hit loads nothing; a live result is saved only once its read (final proof and
- * cleanup included) resolved complete. A provider's failure stays in its own section. */
+ * cleanup included) resolved complete. A provider's failure stays in its own section. A source without
+ * the cache (`hotelCapabilities`) is neither answered from it nor saved to it. */
 export async function runLayer(args:LayerArgs,options:LayerOptions={}):Promise<Section[]> {
  const sessions=options.sessions??new Sessions(),now=options.now??Date.now,readers=options.readers??(source=>hotelProvider(source).layers);
  if(args.pageTimeout)pageSeams.stepMs=args.pageTimeout*1000;
@@ -108,14 +112,14 @@ export async function runLayer(args:LayerArgs,options:LayerOptions={}):Promise<S
  });
  return Promise.all(planned.map(async ({target,cache,calls,failed}):Promise<Section>=>{
   const section:Section={...target,parts:[],failure:failed,notRun:[]};
-  const context={...options.context,invocation:new InvocationAuth()};
+  const context={...options.context,invocation:new InvocationAuth()},saves=hotelCapabilities[target.source].cache;
   for(const [index,call] of calls.entries()){
-   const saved=call.request&&!args.refresh?cache.get(call.request):undefined;
+   const saved=saves&&call.request&&!args.refresh?cache.get(call.request):undefined;
    if(saved){section.parts.push({query:call.query,observedAt:saved.observedAt,cached:true,result:saved.result as Part['result']});continue;}
    const observedAt=new Date(now()).toISOString();
    try{
     const result=await call.read(context);
-    const saved=call.request&&savable(call.request,result);
+    const saved=saves&&call.request&&savable(call.request,result);
     if(saved)cache.put({...saved,observedAt:call.since&&call.since<observedAt?call.since:observedAt});
     section.parts.push({query:call.query,observedAt,cached:false,result});
    }catch(error){
