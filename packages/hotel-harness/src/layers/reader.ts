@@ -11,8 +11,9 @@ export interface ShownAmount {amount:string;unit:string;taxes?:string;label:Amou
  * next level, never printed and never in ordinary JSON. */
 interface Private {ref?:unknown}
 
-/** Level 1: one results card. "not read" when the reader did not reach the card. */
-export interface SearchHotel extends Private {name:string;location?:string;distance?:string;price:ShownAmount|'no price shown'|'not read'}
+/** Level 1: one results card. "not read" when the reader did not reach the card. `link`: the booking
+ * link a source supplies for the card, exactly as it gave it (Expedia only). */
+export interface SearchHotel extends Private {name:string;location?:string;distance?:string;price:ShownAmount|'no price shown'|'not read';link?:string}
 export interface SearchPage {hotels:SearchHotel[];coverage:string}
 /** Level 2: one hotel's page. */
 export interface RoomType extends Private {name:string;description?:string}
