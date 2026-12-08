@@ -440,7 +440,8 @@ function shownFares(option: unknown): Facts<FlightField>[] {
     const cash = valid ? fare.cash : undefined, currency = valid ? fare.currency : undefined, link = valid ? fare.link : undefined;
     return {
       ...schedule,
-      cash: valid ? fact(cash === undefined ? null : typeof cash === "number" ? cash : undefined) : undefined,
+      // Only an absent cash is "no cash". A non-finite number is not a fact: serialized, it would read as absent.
+      cash: valid ? fact(cash === undefined ? null : typeof cash === "number" && Number.isFinite(cash) ? cash : undefined) : undefined,
       currency: valid ? fact(currency === undefined ? null : str(currency)) : undefined,
       link: valid ? fact(link === undefined ? null : str(link)) : undefined,
     };

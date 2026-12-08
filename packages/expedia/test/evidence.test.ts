@@ -393,6 +393,18 @@ describe("flight comparison", () => {
     }
   });
 
+  it("never reads a non-finite shown cash as absent cash", (t) => {
+    const unpriced = offer("a", { price: null });
+    const response = flightsResponse([unpriced]);
+    for (const cash of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      const result = flights(t, response, [option(unpriced, [fare(cash, undefined, "https://www.expedia.com/f/a")])]);
+      assert.deepEqual([result.verdict, result.matched, result.unmatched], ["mismatch", 0, 1], String(cash));
+      assert.equal(result.unmatchedByField.cash, 1, String(cash));
+    }
+    // An absent cash alone is the "no cash" fact.
+    assert.equal(flights(t, response, [option(unpriced, [fare(undefined, undefined, "https://www.expedia.com/f/a")])]).verdict, "match");
+  });
+
   it("uses a valid price currency, then a valid response currency, else none", (t) => {
     const cases: [string | null | undefined, string | null, string | undefined][] = [
       ["EUR", "USD", "EUR"],
