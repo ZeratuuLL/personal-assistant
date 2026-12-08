@@ -6,7 +6,8 @@ import path from 'node:path';
 import { test,type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { StoreError,type ExpediaAccess,type ExpediaRecord,type ProfileTransaction,type StoreErrorKind } from '../../expedia/src/credential-store.js';
-import { ExpediaAccessError,ExpediaError,verificationReadyLine,type AccessFailureKind,type AccessOptions,type SearchStaysRequest,type SearchStaysResponse } from '../../expedia/src/index.js';
+import { startRecord } from '../../expedia/src/evidence.js';
+import { ExpediaAccessError,ExpediaError,verificationReadyLine,type AccessFailureKind,type AccessOptions,type AccessStage,type SearchStaysRequest,type SearchStaysResponse } from '../../expedia/src/index.js';
 import { ExpediaPromptError,type PromptOptions } from '../../expedia/src/prompt.js';
 import type { StayResult,TenantStatusResponse,VerificationResponse } from '../../expedia/src/types.js';
 import { runLayer,type Section } from '../src/layers/dispatch.js';
@@ -40,9 +41,17 @@ const expedia:LayerTarget={source:'expedia',profile:'home'},ihg:LayerTarget={sou
 function world(t:TestContext){
  // Synthetic state in the checkout's ignored .dev folder.
  const root=path.resolve(import.meta.dirname,'../../../.dev',`expedia-hotel-test-${randomUUID()}`);fs.mkdirSync(root,{recursive:true});t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ // The private records go to a folder beside it instead of the protected runs folder.
+ const evidence=`${root}-evidence`;fs.mkdirSync(evidence,{mode:0o700});t.after(()=>fs.rmSync(evidence,{recursive:true,force:true}));
  let time=Date.parse('2099-01-01T00:00:00.000Z');
- const steps:string[]=[],requests:SearchStaysRequest[]=[],tokens:string[]=[],readiness:string[]=[];
- const w={root,steps,requests,tokens,readiness,sessions:new Sessions(root),
+ const steps:string[]=[],requests:SearchStaysRequest[]=[],responses:SearchStaysResponse[]=[],tokens:string[]=[],readiness:string[]=[];
+ /** Every private record a search started, with what the search passed to it. */
+ const records:{start:object;stages:AccessStage[];stays:[raw:SearchStaysResponse,shown:readonly object[]][];finished:number}[]=[];
+ const w={root,steps,requests,responses,tokens,readiness,records,sessions:new Sessions(root),
+  /** Where the real recorder writes; a folder that does not exist leaves it unable to write. */
+  evidence,
+  /** The record files as written. */
+  written:()=>fs.readdirSync(evidence).map(run=>fs.readFileSync(path.join(evidence,run,'record.json'),'utf8')),
   record:{version:1,generation:3,contact_method:'email',contact:CONTACT,access:saved} as ExpediaRecord|undefined,
   /** What opening the profile's transaction rejects with, instead of running. */
   openFailure:undefined as unknown,
@@ -61,7 +70,7 @@ function world(t:TestContext){
   tenant:async token=>{steps.push('tenant');return w.tenant(token);},
   signup:async()=>{steps.push('signup');return {message:'synthetic',expires_in_seconds:120};},
   verify:async(_contact,code)=>{steps.push('verify');return w.verify(code);},
-  searchStays:async(token,request)=>{steps.push('stays');tokens.push(token);requests.push(request);return w.stays();},
+  searchStays:async(token,request)=>{steps.push('stays');tokens.push(token);requests.push(request);const response=w.stays();responses.push(response);return response;},
   searchFlights:async()=>{steps.push('flights');throw new Error('a hotel search never searches flights');},
  };
  // The transaction contract of the real store: the caller's abort fences it, and it rejects only after its work settled.
@@ -91,7 +100,14 @@ function world(t:TestContext){
   rooms:input=>chainRead('rooms',input.rooms.map(()=>({status:'read' as const,summary:'One rate.',features:[],rates:[],verified:[]}))),
   points:()=>chainRead('points',{program:'Synthetic Rewards',balance:'1,000 points'}),
  };
- const reader=expediaReader({sessions:w.sessions,access});
+ // The real recorder, writing under .dev, with each call to it kept for the test.
+ const recorder:typeof startRecord=start=>{
+  const real=startRecord(start,w.evidence),seen:(typeof records)[number]={start,stages:[],stays:[],finished:0};
+  records.push(seen);
+  return {stage:name=>{seen.stages.push(name);real.stage(name);},stays:(raw,shown)=>{seen.stays.push([raw,shown]);real.stays(raw,shown);},
+   flights:(raw,shown)=>real.flights(raw,shown),finish:()=>{seen.finished+=1;return real.finish();}};
+ };
+ const reader=expediaReader({sessions:w.sessions,access,record:recorder});
  const run=(args:Partial<LayerArgs>&{command:LayerArgs['command']},signal?:AbortSignal)=>runLayer({targets:[expedia],queries:[layerQuery],...args},
   {sessions:w.sessions,readers:source=>source==='expedia'?reader:chain,now:()=>time,extract:async source=>({status:'ok',text:source.text??'',capturedAt:source.capturedAt}),
    context:{signal,onHumanLogin:line=>{steps.push('ready');readiness.push(line);}}});
@@ -101,6 +117,14 @@ function world(t:TestContext){
 const only=(sections:Section[])=>{assert.equal(sections.length,1);return sections[0]!;};
 const hotels=(section:Section)=>(section.parts[0]!.result as SearchPage).hotels;
 const noSecret=(text:string)=>{for(const secret of SECRETS)assert.equal(text.includes(secret),false,'a private value reached the output');};
+/** What a search passed to its private record: the stages, how often a response was compared, how often it was finished. */
+const passed=(record:{stages:AccessStage[];stays:unknown[];finished:number})=>[record.stages,record.stays.length,record.finished];
+/** A written record's closed facts: its status, its stages, and each comparison's verdict and counts. */
+const facts=(file:string)=>{
+ const kept=JSON.parse(file);
+ return {status:kept.status as string,stages:kept.stages.map((entry:{stage:string})=>entry.stage) as string[],
+  comparisons:kept.comparisons.map((entry:Record<string,unknown>)=>[entry.kind,entry.verdict,entry.returned,entry.shown,entry.matched,entry.unmatched]) as unknown[][]};
+};
 
 test('a search is one request to Expedia with the saved access: its hotels, stay totals and links, and nothing saved or created here',async t=>{
  const w=world(t);w.setUp();
@@ -113,12 +137,36 @@ test('a search is one request to Expedia with the saved access: its hotels, stay
  assert.deepEqual(hotels(section),[
   {name:'Synthetic Inn',location:'Synthetic Quarter',price:{amount:'412.5',unit:'USD total for the stay',taxes:'taxes and fees included per Expedia',label:'as listed'},link:INN},
   {name:'Synthetic Lodge',location:'Synthetic Quarter',price:{amount:'300',unit:'USD total for the stay',taxes:'taxes and fees included per Expedia',label:'as listed'},link:LODGE}]);
+ // The search's private record: started once for this search, given the stages as they happened, then
+ // Expedia's response with the very cards the search returned, once, and finished.
+ assert.equal(w.records.length,1);
+ const recorded=w.records[0]!;
+ assert.deepEqual(recorded.start,{tool:'hotel',operation:'search',profile:'home'});
+ assert.deepEqual(passed(recorded),[['saved-access-verified','content-dispatched','content-returned'],1,1]);
+ assert.equal(recorded.stays[0]![0],w.responses[0],'the response as Expedia returned it');
+ assert.equal(recorded.stays[0]![1],hotels(section),'the cards the search returned');
+ // What it wrote: stages, a verdict and counts; no hotel, price, link, place or private value.
+ const file=w.written()[0]!;
+ assert.deepEqual(facts(file),{status:'complete',stages:['saved-access-verified','content-dispatched','content-returned'],comparisons:[['stays','match',2,2,2,0]]});
+ for(const value of ['Synthetic Inn','Synthetic Lodge','Synthetic Quarter','Synthetic City','412.5',INN,LODGE,'expedia.com'])assert.equal(file.includes(value),false,'a returned or requested value was written');
+ noSecret(file);
  // The same request again asks Expedia again: there is no local saved result for this source, with or without --refresh.
  assert.equal(only(await w.search()).parts[0]!.cached,false);
  assert.equal(only(await w.search({refresh:true})).parts[0]!.cached,false);
  assert.equal(w.steps.filter(step=>step==='stays').length,3);
+ assert.deepEqual(w.records.map(record=>[record.stays.length,record.finished]),[[1,1],[1,1],[1,1]],'one record per search');
  assert.deepEqual(w.files(),before,'no cache file, profile directory, marker or lock was written');
  assert.deepEqual(w.readiness,[]);
+});
+
+test('a private record that cannot be written changes nothing: the same hotels and no failure',async t=>{
+ const w=world(t);w.setUp();
+ w.set({evidence:path.join(w.root,'missing')});
+ const section=only(await w.search());
+ assert.equal(section.failure,undefined);
+ assert.deepEqual(hotels(section).map(hotel=>hotel.name),['Synthetic Inn','Synthetic Lodge']);
+ assert.deepEqual(passed(w.records[0]!),[['saved-access-verified','content-dispatched','content-returned'],1,1]);
+ assert.deepEqual([w.written(),fs.existsSync(path.join(w.root,'missing'))],[[],false],'nothing was written anywhere');
 });
 
 test('the typed result keeps its shape: the link is the one addition, and no next command is offered for Expedia',async t=>{
@@ -144,6 +192,9 @@ test('the typed result keeps its shape: the link is the one addition, and no nex
   `- No Total Inn | Synthetic Quarter | distance not shown | no price shown | ${LODGE}`,
   '- No Link Inn | Synthetic Quarter | distance not shown | 120 USD total for the stay, taxes and fees included per Expedia (as listed) | no booking link given']);
  noSecret(text);
+ // The private record compared all three cards, the one without a total and the one without a link included; neither output names it.
+ assert.deepEqual(facts(w.written()[0]!).comparisons,[['stays','match',3,3,3,0]]);
+ for(const output of [JSON.stringify(json),text])assert.equal(output.includes(w.evidence)||output.includes('record.json'),false);
 });
 
 test('beside a chain, the chain section and its next command are printed exactly as without Expedia',async t=>{
@@ -199,6 +250,7 @@ test('what Expedia cannot serve fails its own section before any profile, saved 
  assert.throws(()=>layerArgs('open',{...stayArgs,hotels:JSON.stringify([{source:'expedia',hotel:'Synthetic Inn'}])}),{code:'INVALID_INPUT'});
  assert.throws(()=>layerArgs('open',{...stayArgs,source:['ihg'],hotels:JSON.stringify([{source:'ihg',hotel:'Alpha'},{source:'expedia',hotel:'Synthetic Inn'}])}),{code:'INVALID_INPUT'});
  assert.deepEqual(w.steps,[],'nothing opened the Expedia profile, its store, its service or a dialog');
+ assert.deepEqual([w.records,w.written()],[[],[]],'no private record is started for a request Expedia never receives');
  assert.deepEqual(w.files().filter(file=>file.startsWith('expedia')),[]);
  assert.deepEqual(renderLayer('points',points).split('\n').slice(0,2),['## Expedia (profile home)','EXPEDIA_UNSUPPORTED: Expedia cannot take this request. Nothing was requested from Expedia; other sources are reported separately. Expedia has no points command; it answers search only.']);
 });
@@ -224,18 +276,27 @@ test('a profile that was never set up is CREDENTIAL_SETUP_REQUIRED: nothing is c
  w.setUp('home',{version:1,source:'expedia',profile:'work'});
  assert.equal(only(await w.search()).failure?.code,'PROFILE_MISMATCH');
  assert.deepEqual(w.steps,[],'the store, the service and the dialogs were never reached');
+ assert.deepEqual(w.records,[],'and no private record was started');
  // Set up, but without an enrolled contact: the store is read, and nothing is requested from Expedia.
  w.setUp();w.set({record:undefined});
  const unenrolled=only(await w.search());
  assert.deepEqual([unenrolled.failure?.code,unenrolled.failure?.message],['CREDENTIAL_SETUP_REQUIRED','This Expedia profile has no enrolled contact.']);
  assert.deepEqual(w.steps,['open','read','helper ended']);
+ assert.deepEqual(w.records.map(passed),[[[],0,1]],'the failed access has its finished record, with no stage and nothing compared');
 });
 
 test('absent access is recovered inside the request: one readiness line, the code, then the original search once',async t=>{
  const w=world(t);w.setUp();
  w.set({record:{...w.record!,access:null}});
+ // While the dialog is open, the request's one record is still running and already holds the stages so far.
+ let whileAsking:unknown;
+ w.set({ask:async()=>{whileAsking=[w.records.length,[...w.records[0]!.stages],w.records[0]!.finished,facts(w.written()[0]!).status];return CODE;}});
  const section=only(await w.search());
  assert.deepEqual(w.steps,['open','read','signup','ready','ask','verify','tenant','save','stays','helper ended']);
+ assert.deepEqual(whileAsking,[1,['saved-access-absent','verification-requested'],0,'running']);
+ assert.deepEqual(passed(w.records[0]!),[['saved-access-absent','verification-requested','code-submitted','new-access-verified','access-saved','content-dispatched','content-returned'],1,1]);
+ assert.equal(w.records[0]!.stays[0]![1],hotels(section));
+ noSecret(w.written().join());
  assert.deepEqual(w.readiness,[verificationReadyLine('home')],'only the fixed readiness line, once');
  assert.equal(w.readiness[0],"Enter the Expedia verification code for profile 'home' in the dialog on this Mac. This request will resume automatically; press Cancel in the dialog to cancel.");
  assert.deepEqual(w.tokens,[NEW_TOKEN]);
@@ -253,6 +314,7 @@ test('expired saved access is recovered; a rate limit, a refusal or an outage is
  w.set({tenant:token=>{if(token===SAVED_TOKEN)throw provider('auth-expired',401);return identity();}});
  assert.equal(only(await w.search()).failure,undefined);
  assert.deepEqual(w.steps,['open','read','tenant','signup','ready','ask','verify','tenant','save','stays','helper ended']);
+ assert.deepEqual(passed(w.records[0]!),[['saved-access-expired','verification-requested','code-submitted','new-access-verified','access-saved','content-dispatched','content-returned'],1,1]);
  for(const [kind,status,code] of [['rate-limited',429,'EXPEDIA_RATE_LIMITED'],['refused',403,'EXPEDIA_ACCESS_REFUSED'],['unavailable',503,'EXPEDIA_UNAVAILABLE'],['network',0,'EXPEDIA_NETWORK_ERROR']] as const){
   w.steps.length=0;w.readiness.length=0;
   w.set({tenant:()=>{throw provider(kind,status);}});
@@ -260,6 +322,7 @@ test('expired saved access is recovered; a rate limit, a refusal or an outage is
   assert.deepEqual([failed.code,failed.step],[code,`expedia-${kind}`]);
   assert.deepEqual(w.steps,['open','read','tenant','helper ended'],`${kind}: no code was requested, nothing was searched or retried`);
   assert.deepEqual(w.readiness,[]);
+  assert.deepEqual(passed(w.records.at(-1)!),[[],0,1],`${kind}: its record is finished with no stage and nothing compared`);
  }
 });
 
@@ -269,6 +332,9 @@ test('access Expedia rejects during the search is SIGNED_OUT: no second verifica
  const failed=only(await w.search()).failure!;
  assert.deepEqual([failed.code,failed.step,failed.message],['SIGNED_OUT','expedia-access-expired','Expedia rejected the verified access during the search; the search was not repeated.']);
  assert.deepEqual(w.steps,['open','read','tenant','stays','helper ended']);
+ // The failed search's record is finished too: the stages up to the search, and no comparison.
+ assert.deepEqual(passed(w.records[0]!),[['saved-access-verified','content-dispatched'],0,1]);
+ assert.deepEqual(facts(w.written()[0]!),{status:'complete',stages:['saved-access-verified','content-dispatched'],comparisons:[]});
 });
 
 test('every closed failure kind of the shared access has its agreed code, the shared fixed sentence and no private value',async t=>{
@@ -322,6 +388,7 @@ test('an ambiguous destination offers the places Expedia named, as the chains do
  w.set({stays:()=>({...answer([stay('Synthetic Inn',412.5,INN)]),synthetic:true})});
  const synthetic=only(await w.search());
  assert.deepEqual([synthetic.failure?.code,synthetic.parts.length],['UNEXPECTED_RESPONSE',0],'a synthetic response is never shown as hotels');
+ assert.deepEqual(passed(w.records.at(-1)!),[['saved-access-verified','content-dispatched','content-returned'],0,1],'a response that was not shown is not compared');
 });
 
 test('cancelling the request while the code dialog is open ends the dialog and the transaction before the search returns; nothing is verified, saved or searched',async t=>{
@@ -337,6 +404,7 @@ test('cancelling the request while the code dialog is open ends the dialog and t
  assert.deepEqual([failed.code,failed.step],['LOGIN_CANCELLED','expedia-cancelled']);
  assert.deepEqual(w.steps,['open','read','signup','ready','ask','dialog closed','helper ended']);
  assert.equal(w.record!.access,null);
+ assert.deepEqual(passed(w.records[0]!),[['saved-access-absent','verification-requested'],0,1]);
 });
 
 test('without a caller signal the command\'s own interrupt handler cancels the transaction, and is removed afterwards',async t=>{
@@ -363,6 +431,7 @@ test('flexible dates ask Expedia once per stay in order, and stop at the first f
  const section=only(await w.search({queries:[layerQuery,later,last]}));
  assert.deepEqual(w.requests.map(request=>request.check_in),['2099-11-23','2099-11-24']);
  assert.deepEqual([section.parts.length,section.failure?.code,section.notRun],[1,'EXPEDIA_RATE_LIMITED',[last]]);
+ assert.deepEqual(w.records.map(record=>[record.stays.length,record.finished]),[[1,1],[0,1]],'one record per stay that was asked');
 });
 
 const cli=fileURLToPath(new URL('../src/cli.ts',import.meta.url));
@@ -389,4 +458,5 @@ test('the command line lists Expedia as its own kind of source and has no setup 
  const points=hotel('points','--source','expedia','--profile','home','--json');
  assert.deepEqual([points.status,JSON.parse(points.stdout).sections[0].failure.code],[1,'EXPEDIA_UNSUPPORTED']);
  assert.equal(fs.existsSync(path.join(data,'browser-profiles')),false,'no command created a profile, a lock or a cache for Expedia');
+ assert.equal(fs.existsSync(path.join(data,'runs','expedia')),false,'and none started a private record: nothing was asked of Expedia');
 });

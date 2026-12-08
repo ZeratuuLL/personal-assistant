@@ -1,3 +1,4 @@
+import { startRecord } from '../../../../expedia/src/evidence.js';
 import { ExpediaError,failureKind,searchStays,verificationReadyLine,type AccessFailureKind,type AccessOptions } from '../../../../expedia/src/index.js';
 import { HotelError } from '../../errors.js';
 import { LayerError } from '../../layers/names.js';
@@ -48,8 +49,8 @@ function failure(error:unknown):HotelError {
  return failed;
 }
 
-/** Test seams only; production passes none. */
-export interface ExpediaSeams {sessions?:Sessions;access?:AccessOptions['testing']}
+/** Test seams only; production passes none. `record` replaces the private record's start (`startRecord`). */
+export interface ExpediaSeams {sessions?:Sessions;access?:AccessOptions['testing'];record?:typeof startRecord}
 
 export function expediaReader(seams:ExpediaSeams={}):LayerReader {
  const none=async():Promise<never>=>{throw new HotelError('EXPEDIA_UNSUPPORTED');};
@@ -68,13 +69,19 @@ export function expediaReader(seams:ExpediaSeams={}):LayerReader {
    // The command's signal (Ctrl-C included) cancels the access transaction, whose rejection
    // arrives only after its Keychain helper and any open code dialog have ended.
    const {signal,dispose}=commandSignal(context.signal);
+   // This search's private record (`packages/expedia/src/evidence.ts`): the access stages it passed
+   // and whether the cards returned below agree with Expedia's response, compared in memory. It keeps
+   // no value of either, never throws and changes nothing here; no result or output names it.
+   const record=(seams.record??startRecord)({tool:'hotel',operation:'search',profile});
    try{
-    const response=await searchStays(profile,toRequest(query),{signal,testing:seams.access,
+    const response=await searchStays(profile,toRequest(query),{signal,testing:seams.access,onStage:stage=>record.stage(stage),
      // The request's one readiness line: Expedia emailed a code and the dialog is about to ask for it.
      onVerificationReady:()=>(context.onHumanLogin??console.error)(verificationReadyLine(profile))});
-    return toPage(query,response);
+    const page=toPage(query,response);
+    record.stays(response,page.hotels);
+    return page;
    }catch(error){throw failure(error);}
-   finally{dispose();}
+   finally{dispose();record.finish();}
   },
   open:none,rooms:none,points:none,
  };
