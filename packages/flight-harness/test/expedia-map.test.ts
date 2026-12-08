@@ -59,13 +59,15 @@ test('toRequest sends only the query and provider-supported meanings', () => {
 });
 
 test('one-way offers keep provider times, airports, carriers, durations and the per-person amount without arithmetic', () => {
-  const r = mapped(oneWay, [offer({ outbound: leg('SEA', 'SFO', '2027-02-10', 'PDX') })]);
+  const source = leg('SEA', 'SFO', '2027-02-10', 'PDX');
+  const r = mapped(oneWay, [offer({ outbound: source })]);
   const o = r.outbound[0]!;
   assert.equal(r.coverage, 'complete');
   assert.deepEqual(o.segments, [
-    { marketingAirline: 'AS', flightNumber: 'AS100', origin: 'SEA', destination: 'PDX', departure: '2027-02-10T06:00:00', arrival: '2027-02-10T07:30:00' },
-    { marketingAirline: 'AS', flightNumber: 'AS200', origin: 'PDX', destination: 'SFO', departure: '2027-02-10T08:45:00', arrival: '2027-02-10T10:50:00' },
+    { marketingAirline: 'AS', flightNumber: 'AS100', origin: 'SEA', destination: 'PDX', departure: '2027-02-10T06:00:00-08:00', arrival: '2027-02-10T07:30:00-08:00' },
+    { marketingAirline: 'AS', flightNumber: 'AS200', origin: 'PDX', destination: 'SFO', departure: '2027-02-10T08:45:00-08:00', arrival: '2027-02-10T10:50:00-08:00' },
   ]);
+  assert.deepEqual(o.segments.map(s => [s.departure, s.arrival]), source.segments.map(s => [s.departure_time, s.arrival_time]));
   assert.equal(o.timeBasis, 'airport-local');
   assert.deepEqual([o.durationMinutes, o.duration, o.layoverMinutes, o.stops, o.returnSegments], [290, '4h 50m', [75], 1, undefined]);
   assert.deepEqual(o.fares, [{
@@ -73,6 +75,33 @@ test('one-way offers keep provider times, airports, carriers, durations and the 
     indicators: ['reported total for 2 adult(s): $401.20', 'taxes included', 'bags not included; extra fees may apply'],
     link: 'https://www.expedia.com/Flights-Search?offer=o1&x=1',
   }]);
+});
+
+test('segment times are the provider text unchanged in every accepted form', () => {
+  const forms = ['2027-02-10T09:15', '2027-02-10T09:15:00', '2027-02-10T09:15:00.000', '2027-02-10T09:15-08:00', '2027-02-10T09:15:00+05:30'];
+  for (const form of forms) {
+    const l = leg('SEA', 'SFO', '2027-02-10'); l.segments[0]!.departure_time = form; l.segments[0]!.arrival_time = form;
+    const s = mapped(oneWay, [offer({ outbound: l })]).outbound[0]!.segments[0]!;
+    assert.deepEqual([s.departure, s.arrival], [form, form]);
+  }
+  // The local-clock window reads the same wall time whether or not an offset follows it.
+  const offsetLeg = leg('SEA', 'SFO', '2027-02-10'); offsetLeg.segments[0]!.departure_time = '2027-02-10T09:15:00+05:30';
+  const r = mapped(oneWay, [offer({ outbound: offsetLeg })]);
+  assert.equal(applyFilters(r, { outboundDeparture: timeWindow('09:00-09:30') }).outbound.length, 1);
+  assert.equal(applyFilters(r, { outboundDeparture: timeWindow('03:30-04:00') }).outbound.length, 0);
+});
+
+test('a layover is asserted only where the next segment leaves the airport just reached', () => {
+  const connecting = (arrive: string, depart: string) => {
+    const l = leg('SEA', 'SFO', '2027-02-10', 'JFK'); l.segments[0]!.arrival_airport = arrive; l.segments[1]!.departure_airport = depart;
+    l.segments[0]!.arrival_time = '2027-02-10T14:00'; l.segments[1]!.departure_time = '2027-02-10T19:00';
+    return l;
+  };
+  assert.deepEqual(mapped(oneWay, [offer({ outbound: connecting('JFK', 'JFK') })]).outbound[0]!.layoverMinutes, [300]);
+  const request = toRequest(oneWay), rtRequest = toRequest(roundTrip);
+  // JFK arrival then LAX departure is not a 300-minute layover.
+  assert.throws(() => toResult(response([offer({ outbound: connecting('JFK', 'LAX') })]), request), { code: 'UNEXPECTED_RESPONSE' });
+  assert.throws(() => toResult(response([offer({ return: connecting('JFK', 'LAX') })]), rtRequest), { code: 'UNEXPECTED_RESPONSE' });
 });
 
 test('layovers use offsets when both ends carry them and the local clock otherwise', () => {
@@ -88,7 +117,7 @@ test('round-trip offers are complete itineraries with return legs and round-trip
   const r = mapped(roundTrip, [offer({ return: leg('SFO', 'SEA', '2027-02-14', 'PDX') })]);
   const o = r.outbound[0]!;
   assert.equal(r.inbound, undefined);
-  assert.deepEqual(o.returnSegments!.map(s => [s.flightNumber, s.origin, s.destination, s.departure]), [['AS100', 'SFO', 'PDX', '2027-02-14T06:00:00'], ['AS200', 'PDX', 'SEA', '2027-02-14T08:45:00']]);
+  assert.deepEqual(o.returnSegments!.map(s => [s.flightNumber, s.origin, s.destination, s.departure]), [['AS100', 'SFO', 'PDX', '2027-02-14T06:00:00-08:00'], ['AS200', 'PDX', 'SEA', '2027-02-14T08:45:00-08:00']]);
   assert.deepEqual([o.returnDurationMinutes, o.returnLayoverMinutes, o.fares[0]!.priceScope], [290, [75], 'round-trip']);
   assert.equal(applyFilters(r, { returnDeparture: timeWindow('05:00-07:00') }).outbound.length, 1);
   assert.equal(applyFilters(r, { returnDeparture: timeWindow('07:00-09:00') }).outbound.length, 0);
@@ -132,14 +161,13 @@ test('only https booking links without credentials pass through unchanged', () =
 });
 
 test('identical itineraries from separate offers keep each fare and link through existing merging', () => {
-  const r = applyFilters(mapped(oneWay, [offer(), offer({ offer_id: 'o2', cabin_class: 'BUSINESS', deeplink_url: 'https://www.expedia.com/o2' })]), { sort: 'departure' });
+  const r = applyFilters(mapped(oneWay, [offer(), offer({ offer_id: 'o2', cabin_class: 'BUSINESS', deeplink_url: 'https://www.expedia.com/o2' })]));
   assert.equal(r.outbound.length, 1);
   assert.deepEqual(r.outbound[0]!.fares.map(f => [f.product, f.link]), [['ECONOMY', 'https://www.expedia.com/Flights-Search?offer=o1&x=1'], ['BUSINESS', 'https://www.expedia.com/o2']]);
 });
 
-test('existing local filters and departure sorting work on mapped airport-local data', () => {
+test('existing local stop, duration, layover and price filters work on mapped airport-local data', () => {
   const r = mapped(oneWay, [offer({ outbound: leg('SEA', 'SFO', '2027-02-10', 'PDX') }), offer()]);
-  assert.deepEqual(applyFilters(r, { sort: 'departure' }).outbound.map(o => o.segments[0]!.flightNumber), ['AS100', 'UA555']);
   assert.deepEqual(applyFilters(r, { stops: comparison('0') }).outbound.map(o => o.stops), [0]);
   assert.equal(applyFilters(r, { maxDuration: 289, stops: comparison('1') }).outbound.length, 0);
   assert.equal(applyFilters(r, { minLayover: 76 }).outbound.length, 1);

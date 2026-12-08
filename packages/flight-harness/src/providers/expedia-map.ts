@@ -75,10 +75,11 @@ const positive = (value: unknown): number | undefined => typeof value === 'numbe
 const currencyCode = (value: unknown): string | undefined => typeof value === 'string' && /^[A-Z]{3}$/.test(value) ? value : undefined;
 
 interface LocalTime { stamp: string; offset?: string }
-// Provider times are airport-local ISO with an optional numeric offset. The
-// harness keeps the local clock; an offset only refines layover arithmetic.
-function localTime(value: unknown): LocalTime {
-  const m = typeof value === 'string' ? /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})(?::00(?:\.0+)?)?([+-]\d{2}:\d{2})?$/.exec(value) : null;
+// Provider times are airport-local ISO with an optional numeric offset. Segment
+// fields keep the provider's text unchanged; this parsed form exists only to
+// validate it and to measure layovers.
+function localTime(value: string): LocalTime {
+  const m = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})(?::00(?:\.0+)?)?([+-]\d{2}:\d{2})?$/.exec(value);
   if (!m) return fail();
   const stamp = `${m[1]}:00`;
   if (!Number.isFinite(Date.parse(`${stamp}Z`)) || new Date(`${stamp}Z`).toISOString().slice(0, 19) !== stamp) fail();
@@ -94,24 +95,21 @@ function mapLeg(leg: FlightLeg | undefined): MappedLeg {
   if (!isRecord(leg) || !Array.isArray(leg.segments) || !leg.segments.length) return fail();
   if (!Number.isSafeInteger(leg.duration_minutes) || leg.duration_minutes < 0 || leg.stops !== leg.segments.length - 1) fail();
   const segments: FlightSegment[] = [], layoverMinutes: number[] = [];
-  let previousArrival: LocalTime | undefined;
+  let previous: { destination: string; arrival: LocalTime } | undefined;
   for (const s of leg.segments) {
     if (!isRecord(s)) fail();
-    const departure = localTime(s.departure_time), arrival = localTime(s.arrival_time);
-    if (previousArrival) {
-      const layover = minutesBetween(previousArrival, departure);
+    const origin = airport(s.departure_airport), destination = airport(s.arrival_airport);
+    const departure = text(s.departure_time), arrival = text(s.arrival_time);
+    const departs = localTime(departure), arrives = localTime(arrival);
+    if (previous) {
+      // A layover is only meaningful, and its clocks only comparable, at one airport.
+      if (previous.destination !== origin) fail();
+      const layover = minutesBetween(previous.arrival, departs);
       if (!Number.isSafeInteger(layover) || layover < 0) fail();
       layoverMinutes.push(layover);
     }
-    previousArrival = arrival;
-    segments.push({
-      marketingAirline: text(s.carrier),
-      flightNumber: text(s.flight_number),
-      origin: airport(s.departure_airport),
-      destination: airport(s.arrival_airport),
-      departure: departure.stamp,
-      arrival: arrival.stamp,
-    });
+    previous = { destination, arrival: arrives };
+    segments.push({ marketingAirline: text(s.carrier), flightNumber: text(s.flight_number), origin, destination, departure, arrival });
   }
   return { segments, durationMinutes: leg.duration_minutes, layoverMinutes };
 }
