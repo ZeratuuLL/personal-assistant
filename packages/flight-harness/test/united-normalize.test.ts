@@ -11,6 +11,10 @@ const row:UnitedOption={key:'observed-overnight',origin:'SEA',destination:'SFO',
  {origin:'LAX',destination:'SFO',departureTime:'22:35',arrivalTime:'00:06',arrivalDayOffset:1,durationMinutes:91,connectionMinutes:67,flightNumber:'UA1853',operatingAirline:null},
 ],fares:[{product:'Economy Basic',amount:306,from:true},{product:'Economy Standard',amount:386,from:true},{product:'Economy Flexible',amount:456,from:true}]};
 const capture=():UnitedCapture=>({phase:'outbound',options:[structuredClone(row)],selectedOutbound:null});
+// Validation refuses a past date before it checks a fare name or the source's scope. The two
+// cases that reach it use dates relative to today; every captured fixture keeps its fixed dates.
+const day=(ahead:number)=>new Date(Date.now()+ahead*86400000).toISOString().slice(0,10);
+const upcoming:FlightSearch={...q,depart:day(30),returnDate:day(32)};
 test('United preserves displayed local clocks, supplied durations, per-person round-trip fare meanings',()=>{
  const r=normalizeUnitedCapture(capture(),q),o=r.outbound[0]!;
  assert.equal(o.segments[1]!.arrival,'2026-11-10T00:06:00');assert.equal(o.durationMinutes,336);assert.deepEqual(o.layoverMinutes,[67]);assert.equal(o.segments[0]!.operatingAirline,'SkyWest dba United Express');
@@ -38,15 +42,15 @@ test('return choices keep selected outbound, actual return clocks, and itinerary
  assert.throws(()=>normalizeUnitedCapture({phase:'return',options:[back],selectedOutbound:structuredClone(row)},{...query,outboundFlight:'UA1'}),{code:'UNEXPECTED_RESPONSE'});
 });
 test('source fare names and United v1 scope are explicit',()=>{
- for(const outboundFare of ['Economy Basic','Economy Standard','Economy Flexible','Economy Plus Standard','Economy Plus Flexible','First Standard','First Flexible'])assert.doesNotThrow(()=>validateSearch({...q,outboundFlight:'UA677',outboundFare}));
- assert.throws(()=>validateSearch({...q,outboundFlight:'UA677',outboundFare:'Main'}),{code:'INVALID_INPUT'});
+ for(const outboundFare of ['Economy Basic','Economy Standard','Economy Flexible','Economy Plus Standard','Economy Plus Flexible','First Standard','First Flexible'])assert.doesNotThrow(()=>validateSearch({...upcoming,outboundFlight:'UA677',outboundFare}));
+ assert.throws(()=>validateSearch({...upcoming,outboundFlight:'UA677',outboundFare:'Main'}),{code:'INVALID_INPUT'});
  for(const change of [{adults:2},{children:1},{points:true}])assert.throws(()=>unitedQuery({...q,...change}),{code:'UNSUPPORTED_SEARCH'});
 });
 test('United unsupported criteria fail before profile, cache or login work in the ordinary service',async()=>{
  const {createSearchService}=await import('../src/core.js');const {ProfileStore}=await import('../src/profile.js');
  const store=new class extends ProfileStore {override require():string{throw Error('Must not resolve profile');}}('/tmp/united-validation-no-profile');
  const search=createSearchService(store);
- for(const change of [{adults:2},{children:1},{points:true}])await assert.rejects(search({...q,...change}),{code:'UNSUPPORTED_SEARCH'});
+ for(const change of [{adults:2},{children:1},{points:true}])await assert.rejects(search({...upcoming,...change}),{code:'UNSUPPORTED_SEARCH'});
 });
 
 test('empty scoped returns still validate the selected outbound and preserve capture coverage',()=>{
