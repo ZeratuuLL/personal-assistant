@@ -7,6 +7,7 @@ export const sourceCatalog = {
   alaska: { name: 'Alaska Airlines', authentication: 'background-session-and-keychain; final-human-fallback', coverage: 'initial-and-selected-outbound-returns', flow: { roundTrip: 'outbound-then-return', initialRoundTripPrice: 'starting-from' } },
   delta: { name: 'Delta Air Lines', authentication: 'background-session-and-keychain; final-human-fallback', coverage: 'experimental: cash-one-way-and-round-trip-one-adult', flow: { roundTrip: 'outbound-then-return', initialRoundTripPrice: 'starting-from' } },
   united: { name: 'United Airlines', authentication: 'background-session-and-keychain; final-human-fallback', coverage: 'experimental: cash-one-way-and-round-trip-one-adult', flow: { roundTrip: 'outbound-then-return', initialRoundTripPrice: 'starting-from' } },
+  expedia: { name: 'Expedia', authentication: 'direct-api: saved-access-then-emailed-code-in-request; owner-enrolled-contact', coverage: 'cash-adults-one-way-and-complete-round-trips', flow: { roundTrip: 'complete-itineraries', initialRoundTripPrice: 'itinerary' } },
 } as const;
 export type SourceName = keyof typeof sourceCatalog;
 export function requireSource(value: string | undefined): SourceName {

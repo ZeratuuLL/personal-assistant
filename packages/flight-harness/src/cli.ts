@@ -44,7 +44,7 @@ async function execute(argv: string[], searchFlights:typeof core.searchFlights, 
       }
       case "profile-migrate": await migrateProfile(command.source, command.profile, command.from); console.log("Profile copied to device-local storage. Original preserved; verify with auth check before retiring it."); break;
       case "profile-add": core.createProfile(command.source, command.profile); console.log(`Created ${command.source} profile '${command.profile}'.`); break;
-      case "profile-delete": await core.deleteProfile(command.source, command.profile, command.confirmed); console.log("Local browser profile deleted."); break;
+      case "profile-delete": await core.deleteProfile(command.source, command.profile, command.confirmed); console.log(command.source === "expedia" ? "Local Expedia profile alias deleted. Its Keychain record was not changed." : "Local browser profile deleted."); break;
       case "auth-setup": {
         const logPath=startDiagnosticLog(context);
         if(logPath)console.log('Setup diagnostics: '+logPath);
@@ -61,6 +61,13 @@ async function execute(argv: string[], searchFlights:typeof core.searchFlights, 
         break;
       }
       case "auth-enroll": {
+        if (command.source === "expedia") {
+          // Device-owner setup: the alias must already exist, and Expedia is not contacted.
+          console.log(`Enter the contact email for Expedia profile '${command.profile}' in the dialog on this Mac.`);
+          await core.enrollExpediaContact(command.profile);
+          console.log("Expedia contact saved in macOS Keychain. Expedia was not contacted; access has not been verified.");
+          break;
+        }
         const logPath = startDiagnosticLog(context);
         if (logPath) console.log("Enrollment diagnostics: " + logPath);
         console.log("Starting native Keychain credential enrollment.");

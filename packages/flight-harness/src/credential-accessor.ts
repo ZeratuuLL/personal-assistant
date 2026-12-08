@@ -7,7 +7,7 @@ import path from 'node:path';
 import {FlightError,humanLoginWindowMs} from './errors.js';
 import {diagnosticStep} from './diagnostics.js';
 import {validateProfileName, profiles} from './profile.js';
-import type {SourceName} from './sources.js';
+import type {AccountSource} from './provider-routes.js';
 
 export {accessorBundle,accessorExecutable,type AccessorOperation,type AccessorResult} from '../../credential-client/src/client.js';
 const unexpectedResponse=()=>new FlightError('UNEXPECTED_RESPONSE');
@@ -20,7 +20,7 @@ export class AccessorOutput extends SharedAccessorOutput {
   }
 }
 export interface AccessorInvocationOptions {route?:RecoveryRoute;verifyAccess?:boolean;signal?:AbortSignal;onOutcome?:(outcome:WorkerRecoveryOutcome)=>void}
-export async function callCredentialAccessor(operation:AccessorOperation, source:SourceName, profile:string, onVerification?:()=>void, onEvidence?:(events:RecoveryEvent[])=>void,options:AccessorInvocationOptions={}):Promise<AccessorResult> {
+export async function callCredentialAccessor(operation:AccessorOperation, source:AccountSource, profile:string, onVerification?:()=>void, onEvidence?:(events:RecoveryEvent[])=>void,options:AccessorInvocationOptions={}):Promise<AccessorResult> {
   validateProfileName(profile);
   if(source!=='alaska' && source!=='delta' && source!=='united') throw new FlightError('KEYCHAIN_RECOVERY_UNAVAILABLE');
   if(options.route&&operation!=='recover')throw new FlightError('INVALID_INPUT');
@@ -60,20 +60,20 @@ function fail(result:AccessorResult):never {
   } as const;
   throw new FlightError(codes[result as keyof typeof codes]??'UNEXPECTED_RESPONSE');
 }
-export async function credentialsEnrolled(source:SourceName,profile:string):Promise<boolean> {
+export async function credentialsEnrolled(source:AccountSource,profile:string):Promise<boolean> {
   const result=await callCredentialAccessor('status',source,profile);
   if(result==='enrolled')return true;
   if(result==='not-enrolled')return false;
   return fail(result);
 }
-export async function enrollCredentials(source:SourceName,profile:string):Promise<void> {
+export async function enrollCredentials(source:AccountSource,profile:string):Promise<void> {
   diagnosticStep('credential-enrollment');
   const result=await callCredentialAccessor('enroll',source,profile);
   if(result!=='enrolled')fail(result);
   // Only the results the Chrome route saved; older entries are left as they are.
   await profiles.withLock(source,profile,async directory=>{fs.rmSync(path.join(directory,'.flight-cache','chrome'),{recursive:true,force:true});});
 }
-export async function migrateCredentials(source:SourceName,profile:string):Promise<void> {
+export async function migrateCredentials(source:AccountSource,profile:string):Promise<void> {
   diagnosticStep('credential-migration');
   const result=await callCredentialAccessor('migrate',source,profile);
   if(result!=='enrolled')fail(result);
@@ -93,7 +93,7 @@ const nativeRecoveryFailure=(result:AccessorResult):Reason=>{
 // extension that stays connected but never answers after the prompt: the full window
 // from the first prompt, then this long for its cleanup and the worker's receipt.
 export const promptedRecoveryAllowanceMs=30_000;
-export async function recoverRoutedCredentials(source:SourceName,profile:string,route:RecoveryRoute,
+export async function recoverRoutedCredentials(source:AccountSource,profile:string,route:RecoveryRoute,
  context:{signal:AbortSignal;onVerificationReady?:()=>void;onRecoveryEvidence?:(events:RecoveryEvent[])=>void;allowEnrollment?:boolean},invoke:typeof callCredentialAccessor=callCredentialAccessor):Promise<RoutedOutcome> {
  let outcome:WorkerRecoveryOutcome|undefined;
  const unavailable=(reason:Reason):RoutedOutcome=>({kind:'failure',reason,evidence:'unverified',passwordSubmission:'unknown',cleanup:'unknown',human:'none',eligibility:'terminal'});

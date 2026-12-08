@@ -2,10 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {createHash, randomBytes, randomUUID, timingSafeEqual} from 'node:crypto';
 import {FlightError} from './errors.js';
-import {sourceCatalog, type SourceName} from './sources.js';
-export function isAccountSource(value:unknown):value is SourceName {
-  return typeof value==='string'&&Object.hasOwn(sourceCatalog,value);
-}
+import {isAccountSource} from './provider-routes.js';
+import type {SourceName} from './sources.js';
 
 export interface AccountBinding {
   version:1; source:SourceName; profile:string; salt:string; identityDigest:string;

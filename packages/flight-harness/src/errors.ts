@@ -1,4 +1,6 @@
 export const exitCodes = {
+  EXPEDIA_UNSUPPORTED:58, EXPEDIA_STORE_FAILED:59, EXPEDIA_VERIFICATION_FAILED:60, EXPEDIA_RATE_LIMITED:61,
+  EXPEDIA_ACCESS_REFUSED:62, EXPEDIA_UNAVAILABLE:63, EXPEDIA_NETWORK_ERROR:64,
   LOGIN_TIMEOUT:57,
   KEYCHAIN_ACCESSOR_UPDATE_REQUIRED:56,
   KEYCHAIN_AUTHORIZATION_INCOMPLETE:55,
@@ -32,6 +34,13 @@ export const loginTimeoutMessage = "Human login is still needed. This attempt ti
 // Each human login, consent or verification step gets this long from its first prompt.
 export const humanLoginWindowMs = 10 * 60 * 1000;
 const messages: Record<ErrorCode, string> = {
+  EXPEDIA_UNSUPPORTED:"Expedia supports cash searches for adults only, one way or as complete round trips, with no cabin or exactly the Main or First cabin. Children, points, Saver, cabin ranges and a chosen outbound flight are not available. No search was performed.",
+  EXPEDIA_STORE_FAILED:"The saved Expedia access on this device could not be read or updated reliably. Nothing further was saved and no results are claimed.",
+  EXPEDIA_VERIFICATION_FAILED:"Expedia verification did not succeed. No new access was saved and no results are claimed.",
+  EXPEDIA_RATE_LIMITED:"Expedia's request limit or quota was reached. Nothing was retried.",
+  EXPEDIA_ACCESS_REFUSED:"Expedia refused the request. This does not establish expired access. Nothing was retried.",
+  EXPEDIA_UNAVAILABLE:"The Expedia service is temporarily unavailable. Nothing was retried.",
+  EXPEDIA_NETWORK_ERROR:"Expedia could not be reached or did not respond in time. Nothing was retried.",
   LOGIN_TIMEOUT: loginTimeoutMessage,
   KEYCHAIN_ACCESSOR_UPDATE_REQUIRED:"The Personal Assistant Keychain Accessor needs a deliberate --upgrade-accessor installation; routine npm run setup:credentials does not replace it. Follow packages/credential-accessor/README.md. macOS may then ask once per saved account to allow Keychain access.",
   KEYCHAIN_AUTHORIZATION_INCOMPLETE:"The credential was preserved, but a fresh accessor process could not read it. Run auth migrate again after unlocking Keychain.",
@@ -91,6 +100,10 @@ const messages: Record<ErrorCode, string> = {
 // Short, allowlisted terminal reasons belong in the public result as well as the
 // detailed diagnostic. Never derive these from provider bodies or exceptions.
 export const failureReasons:Partial<Record<ErrorCode,string>> = {
+  EXPEDIA_UNSUPPORTED:messages.EXPEDIA_UNSUPPORTED, EXPEDIA_STORE_FAILED:messages.EXPEDIA_STORE_FAILED,
+  EXPEDIA_VERIFICATION_FAILED:messages.EXPEDIA_VERIFICATION_FAILED, EXPEDIA_RATE_LIMITED:messages.EXPEDIA_RATE_LIMITED,
+  EXPEDIA_ACCESS_REFUSED:messages.EXPEDIA_ACCESS_REFUSED, EXPEDIA_UNAVAILABLE:messages.EXPEDIA_UNAVAILABLE,
+  EXPEDIA_NETWORK_ERROR:messages.EXPEDIA_NETWORK_ERROR,
   LOGIN_TIMEOUT:"LOGIN_TIMEOUT: " + loginTimeoutMessage,
   OPERATING_AIRLINE_FILTER_UNAVAILABLE:"This source cannot verify operating-airline restrictions (--airlines). No search was performed.",
   CREDENTIAL_FIELD_UNUSABLE:"The current login form cannot use the saved identifier. Manual sign-in or secure credential setup is required; no password was submitted.",

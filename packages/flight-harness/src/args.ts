@@ -1,4 +1,5 @@
 import { requireSource, type SourceName } from "./sources.js";
+import { isAccountSource, type AccountSource } from "./provider-routes.js";
 import { filterFlags, parseFilters, type SearchOptions } from "./filters.js";
 import { FlightError } from "./errors.js";
 import { validateProfileName } from "./profile.js";
@@ -7,9 +8,12 @@ import type { FlightSearch } from "./types.js";
 export type Command =
   | { kind: "help" | "sources" }
   | { kind: "profiles"; source: SourceName }
-  | { kind: "profile-migrate"; source: SourceName; profile: string; from: string }
-  | { kind: "profile-add" | "profile-delete" | "auth-setup" | "auth-enroll" | "auth-migrate" | "auth-check" | "auth-login" | "browser-start" | "browser-status" | "browser-inspect" | "browser-login" | "browser-open"; source: SourceName; profile: string; confirmed: boolean; interactive?: boolean }
+  | { kind: "profile-migrate"; source: AccountSource; profile: string; from: string }
+  | { kind: "profile-add" | "profile-delete" | "auth-enroll" | "auth-check"; source: SourceName; profile: string; confirmed: boolean }
+  | { kind: "auth-setup" | "auth-migrate" | "auth-login" | "browser-start" | "browser-status" | "browser-inspect" | "browser-login" | "browser-open"; source: AccountSource; profile: string; confirmed: boolean; interactive?: boolean }
   | { kind: "search"; query: FlightSearch; options?: SearchOptions };
+/** Commands that act on an airline's browser session, password or legacy browser profile. Expedia has none of them. */
+const accountSourceCommands = ["profile-migrate", "auth-setup", "auth-migrate", "auth-login"];
 /** Words that take a second word: `profile add` is the command `profile-add` in `commandOptions`. */
 export const commandGroups = ["profile", "auth", "browser"];
 const common = ["source", "provider", "profile"];
@@ -46,8 +50,9 @@ export function parseArgs(argv: string[]): Command {
   const source = requireSource(options.get("source") ?? options.get("provider"));
   if (kind === "profiles") return { kind, source };
   if (kind?.startsWith("browser-") && source !== "united") bad();
+  if (accountSourceCommands.includes(kind!) && !isAccountSource(source)) bad();
   const profile = validateProfileName(required("profile"));
-  if (kind === "profile-migrate") return {kind, source, profile, from: required("from")};
+  if (kind === "profile-migrate" && isAccountSource(source)) return {kind, source, profile, from: required("from")};
   if (kind === "search") {
     const count = (key: string, fallback: string): number => {
       const value = options.get(key) ?? fallback;
@@ -86,9 +91,13 @@ export const usage = `Flight search harness (run sources for current capabilitie
   flight auth login --source alaska --profile NAME --interactive (explicit manual browser login)
   flight search --source alaska --profile NAME --origin SEA --destination LAX --depart YYYY-MM-DD
                 [--return YYYY-MM-DD] [--adults 1] [--children 0] [--points]
+  flight profile add --source expedia --profile NAME        (device owner: register an Expedia alias)
+  flight auth enroll --source expedia --profile NAME        (device owner: contact email in a private dialog; Expedia is not contacted)
+  flight auth check --source expedia --profile NAME         (read-only: verifies saved Expedia access; never requests a code)
 
 No default source. All profile, auth, and search commands require --source.
 Auth setup supports alaska, delta and united; Delta/United require the device extension.
+Expedia is a direct API: it has no auth setup, login or migrate, no profile migrate and no browser commands.
 --provider remains an explicit alias for --source; do not pass both.
 Maximum 6 passengers; at least one adult. No booking or account changes.
 Profile deletion removes its local browser session. Credentials are enrolled only through the native macOS Keychain Accessor.
