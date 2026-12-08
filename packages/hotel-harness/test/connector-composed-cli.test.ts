@@ -10,6 +10,7 @@ import test, {after, before} from 'node:test';
 import {ConnectorRuntime} from '../../browser-extension/src/hotel/connector/runtime/composition.js';
 import {transportConfigurationFile} from '../../browser-extension/src/hotel/connector/runtime/configuration.js';
 import {randomHex} from '../../browser-extension/src/hotel/connector/transport/wire.js';
+import {buildMarriottDirectResultsUrl} from '../../browser-extension/src/hotel/providers/marriott/query.js';
 import {bundledPrimitiveInjections} from '../../browser-extension/test/fixtures/hotel-primitives.js';
 import {chromeMock, connectionRoot} from '../../browser-extension/test/fixtures/hotel-connector-runtime.js';
 import {hotelBridgeState} from '../../hotel-state/src/bridge.js';
@@ -18,7 +19,7 @@ import {Sessions} from '../src/session.js';
 import {configure as configureHilton} from './fixtures/hilton-connector.js';
 import {IhgFixtureOperation} from './fixtures/ihg-connector.js';
 import {consumer, member as marriottMember, userDetails} from './fixtures/marriott-connector.js';
-import {directHref, expandable, paginate, pointsForm, resultsPage, roomsPage, type Hotel, type Page, type RoomCard} from './fixtures/marriott-connector.js';
+import {expandable, paginate, pointsForm, query, resultsPage, roomsPage, type Hotel, type Page, type RoomCard} from './fixtures/marriott-connector.js';
 import {observedRoomRows} from './marriott-room-rows.fixture.js';
 
 const build = 'c'.repeat(64), cliPath = path.resolve('packages/hotel-harness/src/cli.ts');
@@ -26,7 +27,13 @@ const profilesRoot = path.join(isolatedHome, 'Library', 'Application Support', '
 
 // ---- synthetic provider sites inside the mocked Chrome -----------------------------------------
 const jw: Hotel = {name: 'JW Marriott Miami', code: 'MIAJW', amount: 401, miles: 1.5};
-const roomsHref = 'https://www.marriott.com/reservation/rateListMenu.mi?propertyCode=MIAJW&fromDate=11/23/2026&toDate=11/26/2026&roomCount=1&numAdultsPerRoom=2';
+// The fixture's stay (Nov 23 to Nov 26, 3 nights, as its pages show it) in the first year whose Nov 23
+// is still ahead: the CLI refuses a check-in before today, so a fixed year goes stale. The results
+// page is served at the direct results address of this stay, which is the one the search opens.
+const today = new Date().toISOString().slice(0, 10), year = Number(today.slice(0, 4)) + (today.slice(5) < '11-23' ? 0 : 1);
+const stay = {...query, checkIn: `${year}-11-23`, checkOut: `${year}-11-26`};
+const directHref = buildMarriottDirectResultsUrl(stay)!;
+const roomsHref = `https://www.marriott.com/reservation/rateListMenu.mi?propertyCode=MIAJW&fromDate=11/23/${year}&toDate=11/26/${year}&roomCount=1&numAdultsPerRoom=2`;
 const split = (rows: readonly string[]): RoomCard => {
     const hide = rows.indexOf('Hide Rates'), segments: string[][] = [];
     let current: string[] = [];
@@ -112,7 +119,7 @@ test('ihg: points runs end to end through the CLI and the composed worker', asyn
     assert.equal(JSON.parse(result.stdout).sections[0].parts[0].result.balance, '1,000 points');
 });
 test('marriott: a search runs end to end through the CLI and the composed worker', async () => {
-    const result = await cli(['search', '--source', 'marriott', '--profile', 'personal', '--destination', 'Miami, FL, USA', '--check-in', '2026-11-23', '--check-out', '2026-11-26', '--adults', '2', '--payments', 'cash', '--json']);
+    const result = await cli(['search', '--source', 'marriott', '--profile', 'personal', '--destination', 'Miami, FL, USA', '--check-in', stay.checkIn, '--check-out', stay.checkOut, '--adults', '2', '--payments', 'cash', '--json']);
     assert.equal(result.code, 0, result.stderr);
     const found = JSON.parse(result.stdout);
     assert.equal(found.sections[0].parts[0].result.hotels[0].name, jw.name);
