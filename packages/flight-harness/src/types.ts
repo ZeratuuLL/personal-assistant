@@ -36,6 +36,8 @@ export interface Fare {
   currency?: string;
   points?: number;
   indicators?: string[];
+  /** Source-supplied https booking page for this exact fare, passed through unchanged. */
+  link?: string;
 }
 export interface FlightOption {
   timeBasis?: "airport-local";
