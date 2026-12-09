@@ -119,3 +119,56 @@ class SinkTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class NativeActivityTests(unittest.TestCase):
+    setUp = EventTests.setUp
+
+    def test_native_tool_start_survives_stop_and_crash_and_requires_handoff(self):
+        from packages.agent.context import build_context
+        for method in ('cancel', 'kill'):
+            with self.subTest(method=method):
+                conversation = self.server.create()
+                stream = self.server.stream(conversation, 'event:started event:started hold:' + method + ' final')
+                stream.wait_for('tool_progress')
+                self.ws.hold_pid(method)
+                if method == 'cancel':
+                    self.assertEqual(self.server.post(f'/v1/conversations/{conversation}/cancel').status_code, 200)
+                    stream.finish()
+                    self.server.stop()
+                else:
+                    self.server.kill()
+                    stream.finish()
+                self.server = Server(self.ws).start()
+                self.addCleanup(self.server.stop)
+                before = len(self.ws.invocations())
+                records = self.ws.records(conversation)
+                markers = [r for r in records if r['type'] == 'native_tool_start']
+                self.assertEqual(len(markers), 1)
+                self.assertEqual(set(markers[0]), {'seq', 'turn', 'type', 'call_id'})
+                self.assertNotIn('native_tool_start', json.dumps(build_context(records)))
+                refused = self.server.turn(conversation, 'say:never final')
+                self.assertEqual(refused.events[-1][1]['error_code'], 'session_unavailable')
+                self.assertEqual(len(self.ws.invocations()), before)
+
+    def test_native_tool_start_after_stop_is_saved_before_ui_suppression_but_not_after_settlement(self):
+        from packages.agent.store import Store
+        from packages.agent.context import build_context, can_continue_native_session
+        store = Store(self.ws.home)
+        cid = self.conversation
+        store.append(cid, 1, 'user', text='action', runtime='stub-one', next_actor='agent')
+        store.set_native(cid, {'session': 'existing'}, runtime='stub-one', through_turn=0)
+        store.append(cid, 1, 'launch', runtime='stub-one')
+        turn = runner._Turn(cid, 1)
+        turn.native_tool_start = lambda call_id: store.append(cid, 1, 'native_tool_start', call_id=call_id)
+        turn.stop = 'cancelled'
+        turn.tool_event({'kind': 'progress', 'stage': 'started', 'call_id': 'private-id'})
+        turn.tool_event({'kind': 'progress', 'stage': 'started', 'call_id': 'private-id'})
+        self.assertTrue(turn.events.empty())
+        self.assertEqual(len([r for r in store.records(cid) if r['type'] == 'native_tool_start']), 1)
+        turn.settled = True
+        turn.tool_event({'kind': 'progress', 'stage': 'started', 'call_id': 'late-id'})
+        self.assertEqual(len([r for r in store.records(cid) if r['type'] == 'native_tool_start']), 1)
+        store.append(cid, 1, 'end', status='cancelled', next_actor='agent')
+        self.assertFalse(can_continue_native_session(store.records(cid), store.native_state(cid, 'stub-one'),
+                                                    'stub-one', 2, 'stub-one'))
+        self.assertNotIn('private-id', json.dumps(build_context(store.records(cid))))

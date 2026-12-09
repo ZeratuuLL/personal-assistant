@@ -50,7 +50,7 @@ from pathlib import Path
 
 from . import procs
 from .api.usage import summarize
-from .context import NativeHistoryUnavailable, build_context, native_history, public_entry
+from .context import NativeHistoryUnavailable, build_context, can_continue_native_session, native_history, public_entry
 from .runtimes.base import (RUNTIME_ERROR_CODES, AssistantMessage, Cancellation, Continuation, Final,
                             Launch, ManagedCallbacks, ManagedRequest, Native, Text, ToolCall,
                             ToolResult, TurnContext, Usage)
@@ -96,6 +96,8 @@ class _Turn:
         self.meta: dict = {}
         self.native_context: TurnContext | None = None
         self.native: dict = {}
+        self.native_tool_start = None
+        self.native_tool_calls: set[str] = set()
         self.reply: list[str] = []      # text delivered so far; saved only if the turn completes
         self.done = threading.Event()
         self.settled = False            # the outcome is decided; a stop request no longer changes it
@@ -108,6 +110,12 @@ class _Turn:
         """Put one task-tool event on the stream: a call's start, its readiness sentence or its result."""
         kind, call_id = event["kind"], event["call_id"]
         data = {"turn": self.number, "call_id": call_id}
+        with self.guard:
+            if (not self.settled and self.native_tool_start is not None
+                    and kind == "progress" and event.get("stage") == "started"
+                    and call_id not in self.native_tool_calls):
+                self.native_tool_start(call_id)
+                self.native_tool_calls.add(call_id)
         with self.calls_guard:
             if self.calls is None or self.stop or (kind == "progress" and event["stage"] != "started"):
                 return
@@ -363,16 +371,21 @@ class Turns:
             return turn.stop or "failed", None if turn.stop else "runtime_not_installed"
         state = self.store.native_state(turn.conversation_id, meta["runtime"])
         records = self.store.records(turn.conversation_id)
-        history = native_history(records, state, runtime=meta["runtime"], current_turn=turn.number)
+        delegated = can_continue_native_session(records, state, meta["runtime"], turn.number,
+                                                meta.get("original_runtime", meta["runtime"]))
+        history = [] if delegated else native_history(records, state, runtime=meta["runtime"], current_turn=turn.number)
         if history and not hasattr(runtime, "launch"):
             raise NativeHistoryUnavailable()
         # Preserve proven empty state before launch makes an untracked legacy state unknown.
         if state["through_turn"] == 0 and state["input_accepted_through_turn"] == 0:
             self.store.set_native(turn.conversation_id, state["data"], runtime=meta["runtime"], through_turn=0)
+        turn.native_tool_start = lambda call_id: self.store.append(
+            turn.conversation_id, turn.number, "native_tool_start", call_id=call_id)
         turn.token = self.sink.open(turn)
         context = TurnContext(turn.conversation_id, turn.number, Path(self.cwd), self.store.root / "turns",
                               self.sink.address, turn.token, history=history,
-                              history_through_turn=max((r["turn"] for r in records if r["type"] == "end"), default=0),
+                              history_through_turn=(state["through_turn"] or 0) if delegated else
+                              max((r["turn"] for r in records if r["type"] == "end"), default=0),
                               input_accepted_through_turn=state["input_accepted_through_turn"])
         turn.native_context, turn.native = context, dict(state["data"])
         if hasattr(runtime, "launch"):

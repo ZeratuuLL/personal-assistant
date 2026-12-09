@@ -202,19 +202,41 @@ class NativeHandoffTests(BindingCase):
         state = self.store.native_state(conversation, runtime.name)
         self.assertEqual((state['through_turn'], state['input_accepted_through_turn']), (0, 1))
         self.assertEqual(runtime.contexts[0].history, [])
+        self.store.append(conversation, 2, 'user', text='foreign question', runtime='other', next_actor='agent')
+        self.store.append(conversation, 2, 'end', status='completed', reply='foreign answer', next_actor='user')
         self.assertEqual(self.finish(turns.start(conversation, 'next'))[-1][1]['error_code'], 'session_unavailable')
         self.assertEqual(len(runtime.contexts), 1)
 
-    def test_unknown_legacy_and_unacknowledged_launch_fail_before_prompt(self):
+    def test_unknown_lineage_and_interrupted_native_tool_fail_before_prompt(self):
         for legacy in (False, True):
             runtime, turns, conversation = self.fixture([{'native': {'session': 'one'}}, {'final': True}])
             if legacy:
                 self.store.set_native(conversation, {'session': 'old'})
             else:
                 self.assertEqual(self.finish(turns.start(conversation, 'first'))[-1][0], 'turn_completed')
+                self.store.append(conversation, 2, 'user', text='tool action', runtime=runtime.name, next_actor='agent')
+                self.store.append(conversation, 2, 'launch', runtime=runtime.name)
+                self.store.append(conversation, 2, 'native_tool_start', call_id='private-native-call')
+                self.store.append(conversation, 2, 'end', status='interrupted', next_actor='agent')
             count = len(runtime.contexts)
             self.assertEqual(self.finish(turns.start(conversation, 'next'))[-1][1]['error_code'], 'session_unavailable')
             self.assertEqual(len(runtime.contexts), count)
+
+    def test_ordinary_native_continuation_preserves_session_and_unknown_boundaries(self):
+        for legacy in (False, True):
+            runtime, turns, conversation = self.fixture([{'native': {'session': 'one'}}, {'text': 'answer'}, {'final': True}])
+            if legacy:
+                self.store.set_native(conversation, {'session': 'one'})
+                self.store.append(conversation, 1, 'user', text='old input', next_actor='agent')
+                self.store.append(conversation, 1, 'launch')
+                self.store.append(conversation, 1, 'end', status='completed', reply='old reply', next_actor='user')
+            else:
+                self.assertEqual(self.finish(turns.start(conversation, 'first'))[-1][0], 'turn_completed')
+            before = self.store.native_state(conversation, runtime.name)
+            self.assertEqual(self.finish(turns.start(conversation, 'next'))[-1][0], 'turn_completed')
+            self.assertEqual(self.store.native_state(conversation, runtime.name), before)
+            self.assertEqual(runtime.contexts[-1].history, [])
+            self.assertEqual(runtime.contexts[-1].history_through_turn, 0)
 
     def test_fresh_backend_gets_complete_finalized_snapshot_and_separate_ack(self):
         runtime, turns, conversation = self.fixture([{'native': {'session': 'one'}, 'accepted': True, 'covered': 1},
