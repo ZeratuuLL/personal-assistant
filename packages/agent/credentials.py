@@ -5,6 +5,7 @@ events, saved context, logs, subprocess arguments or subprocess environments.
 """
 from __future__ import annotations
 
+import hashlib
 import os
 import sys
 from typing import Literal
@@ -62,6 +63,22 @@ class ApiKey:
     def reveal(self) -> str:
         """Return the key solely for the provider HTTP authentication header."""
         return self.__value
+
+    def private_binding(self, provider: str) -> str:
+        """Bind private continuation to this exact credential, not an account.
+
+        Stable across processes and restarts. Keep the opaque result out of
+        model context, public events and logs, just like other private state.
+        """
+        validate_provider(provider)
+        # Both provider IDs and validated keys exclude NUL, so the fields have
+        # unambiguous boundaries. The domain/version separates this digest from
+        # unrelated hashes of the same credential.
+        digest = hashlib.sha256(b"personal-assistant.agent.api-key.continuation.v1\0")
+        digest.update(provider.encode("ascii"))
+        digest.update(b"\0")
+        digest.update(self.__value.encode("ascii"))
+        return "api-key-binding-v1:" + digest.hexdigest()
 
 
 def validate_provider(provider: str) -> None:

@@ -81,6 +81,61 @@ class CredentialsTests(unittest.TestCase):
         self.assertEqual(credentials.get_api_key("anthropic").reveal(), REPLACEMENT)
         self.assertEqual(self.backend.call_count, 3)
 
+    def test_private_binding_is_versioned_and_stable_after_process_restart(self):
+        expected = "api-key-binding-v1:c676924c83ef1db3bd21407d285ad40a2a70696a8c5dd0117b01a45e62d68a43"
+        self.assertEqual(credentials.ApiKey(SENTINEL).private_binding("openai"), expected)
+        # Fresh interpreters must agree without a process-local salt/hash seed.
+        # Synthetic input travels on stdin; no key is put in argv/environment.
+        script = """
+import json, sys
+from packages.agent.credentials import ApiKey
+provider, value = json.load(sys.stdin)
+print(ApiKey(value).private_binding(provider))
+"""
+        for _ in range(2):
+            result = subprocess.run([sys.executable, "-c", script],
+                                    input=json.dumps(["openai", SENTINEL]), text=True,
+                                    capture_output=True, check=True, timeout=5,
+                                    cwd=Path(__file__).resolve().parents[3])
+            self.assertEqual(result.stdout.strip(), expected)
+            self.assertEqual(result.stderr, "")
+            self.assertNotIn(SENTINEL, result.stdout)
+
+    def test_private_binding_changes_on_rotation_and_separates_providers(self):
+        self.store.values["openai"] = SENTINEL
+        first = credentials.get_api_key("openai").private_binding("openai")
+        self.store.values["openai"] = REPLACEMENT
+        rotated = credentials.get_api_key("openai").private_binding("openai")
+        other_provider = credentials.ApiKey(SENTINEL).private_binding("anthropic")
+        self.assertEqual(len({first, rotated, other_provider}), 3)
+        self.store.values["openai"] = SENTINEL
+        self.assertEqual(credentials.get_api_key("openai").private_binding("openai"), first)
+
+    def test_private_binding_uses_no_reveal_or_store_and_stays_out_of_public_values(self):
+        key = credentials.ApiKey(SENTINEL)
+        output = io.StringIO()
+        with patch.object(credentials.ApiKey, "reveal", side_effect=AssertionError("HTTP only")), \
+                redirect_stdout(output), redirect_stderr(output):
+            binding = key.private_binding("openai")
+            print(key, repr(key))
+        self.backend.assert_not_called()
+        self.assertNotIn(SENTINEL, binding)
+        self.store.values["openai"] = SENTINEL
+        visible = output.getvalue() + json.dumps(credentials.credential_statuses())
+        self.assertNotIn(binding, visible)
+        self.assertNotIn(SENTINEL, visible)
+        with self.assertRaises(TypeError) as caught:
+            pickle.dumps(key)
+        self.assertNotIn(binding, str(caught.exception))
+        self.assertNotIn(SENTINEL, str(caught.exception))
+
+    def test_private_binding_rejects_invalid_provider_without_secret_error(self):
+        key = credentials.ApiKey(SENTINEL)
+        for provider in (SENTINEL, "OpenAI", "openai-api", "openai\0", "", None, [], {}):
+            with self.subTest(provider_type=type(provider).__name__):
+                self.assert_safe_error(lambda: key.private_binding(provider), credentials.InvalidProvider)
+        self.backend.assert_not_called()
+
     def test_invalid_providers_fail_before_store_or_prompt(self):
         for provider in (SENTINEL, "OpenAI", "openai-api", "", None, [], {}):
             for operation in (credentials.get_api_key, credentials.credential_status, auth.enroll_api_key):
