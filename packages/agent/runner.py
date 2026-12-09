@@ -49,7 +49,7 @@ import time
 from pathlib import Path
 
 from . import procs
-from .context import build_context, public_entry
+from .context import NativeHistoryUnavailable, build_context, native_history, public_entry
 from .runtimes.base import (RUNTIME_ERROR_CODES, AssistantMessage, Cancellation, Continuation, Final,
                             Launch, ManagedCallbacks, ManagedRequest, Native, Text, ToolCall,
                             ToolResult, TurnContext, Usage)
@@ -93,6 +93,8 @@ class _Turn:
         self.pending: set[str] = set()
         self.children: list[dict] = []
         self.meta: dict = {}
+        self.native_context: TurnContext | None = None
+        self.native: dict = {}
         self.reply: list[str] = []      # text delivered so far; saved only if the turn completes
         self.done = threading.Event()
         self.settled = False            # the outcome is decided; a stop request no longer changes it
@@ -304,7 +306,7 @@ class Turns:
     def _run(self, turn: _Turn, text: str, lock: threading.Lock) -> None:
         try:
             status, error_code = self._drive(turn, text)
-        except Exception:
+        except Exception as error:
             # Driver exceptions may contain credentials or provider response bodies.
             print("Agent turn failed.", file=sys.stderr)
             turn.cancel.cancel()
@@ -312,7 +314,8 @@ class Turns:
                 procs.terminate_owned(child)
             if turn.proc is not None:
                 procs.terminate(turn.proc)
-            status, error_code = turn.stop or "failed", None if turn.stop else "runtime_failed"
+            code = "session_unavailable" if isinstance(error, NativeHistoryUnavailable) else "runtime_failed"
+            status, error_code = turn.stop or "failed", None if turn.stop else code
         finally:
             with turn.guard:
                 turn.driver_done = True
@@ -355,10 +358,20 @@ class Turns:
         executable = shutil.which(runtime.executable) if runtime else None
         if not executable:
             return turn.stop or "failed", None if turn.stop else "runtime_not_installed"
-        turn.token = self.sink.open(turn)
         state = self.store.native_state(turn.conversation_id, meta["runtime"])
+        records = self.store.records(turn.conversation_id)
+        history = native_history(records, state, runtime=meta["runtime"], current_turn=turn.number)
+        if history and not hasattr(runtime, "launch"):
+            raise NativeHistoryUnavailable()
+        # Preserve proven empty state before launch makes an untracked legacy state unknown.
+        if state["through_turn"] == 0 and state["input_accepted_through_turn"] == 0:
+            self.store.set_native(turn.conversation_id, state["data"], runtime=meta["runtime"], through_turn=0)
+        turn.token = self.sink.open(turn)
         context = TurnContext(turn.conversation_id, turn.number, Path(self.cwd), self.store.root / "turns",
-                              self.sink.address, turn.token)
+                              self.sink.address, turn.token, history=history,
+                              history_through_turn=max((r["turn"] for r in records if r["type"] == "end"), default=0),
+                              input_accepted_through_turn=state["input_accepted_through_turn"])
+        turn.native_context, turn.native = context, dict(state["data"])
         if hasattr(runtime, "launch"):
             launch_with = runtime.launch(meta["model"], meta["effort"], dict(state["data"]), context)
         else:
@@ -383,19 +396,26 @@ class Turns:
         for thread in threads:
             thread.start()
         finals: list[Final] = []
-        native = dict(state["data"])
-        for line in proc.stdout:
-            for item in runtime.parse(line.rstrip("\r\n")):
-                if isinstance(item, Final):
-                    finals.append(item)
-                elif isinstance(item, Native):
-                    native.update(item.data)
-                    self.store.set_native(turn.conversation_id, native, runtime=meta["runtime"])
-                else:
-                    self._event(turn, item)
-        exit_code = proc.wait()
-        for thread in threads:
-            thread.join()
+        try:
+            for line in proc.stdout:
+                for item in runtime.parse(line.rstrip("\r\n")):
+                    if isinstance(item, Final):
+                        finals.append(item)
+                    elif isinstance(item, Native):
+                        self._native_event(turn, context, item)
+                    else:
+                        self._event(turn, item)
+            exit_code = proc.wait()
+        except BaseException:
+            procs.terminate(proc)
+            raise
+        finally:
+            for thread in threads:
+                thread.join()
+            for stream in (proc.stdin, proc.stdout, proc.stderr):
+                stream.close()
+            with turn.guard:
+                turn.proc = None
         return _outcome(turn.stop, finals, exit_code,
                         lambda: runtime.exit_error(exit_code, "".join(stderr_tail)))
 
@@ -455,14 +475,30 @@ class Turns:
                 self.store.append(turn.conversation_id, turn.number, "usage", data=item.data)
             elif isinstance(item, Continuation):
                 self.store.set_continuation(turn.conversation_id, item.provider, item.data)
-            elif isinstance(item, Native):
-                self.store.set_native(turn.conversation_id, item.data, runtime=turn.meta["runtime"])
             else:
                 raise ValueError("unsupported runtime callback event")
             if entry is not None:
                 if turn.history is None:
                     turn.history = []
                 turn.history.append(public_entry(entry))
+
+    def _native_event(self, turn: _Turn, context: TurnContext, item: Native) -> None:
+        """Bind host attestations to this launch, without inferring finalized coverage."""
+        with turn.guard:
+            if turn.driver_done or turn.settled or turn.native_context is not context or turn.proc is None:
+                return
+            if any(key in turn.native and turn.native[key] != value for key, value in item.data.items()):
+                raise NativeHistoryUnavailable()
+            covered = item.history_covered_through_turn
+            if covered is not None and (type(covered) is not int or not 0 <= covered <= context.history_through_turn):
+                raise NativeHistoryUnavailable()
+            native = {**turn.native, **item.data}
+            if (item.input_accepted or covered is not None) and not native:
+                raise NativeHistoryUnavailable()
+            self.store.set_native(turn.conversation_id, native, runtime=turn.meta["runtime"],
+                                  through_turn=covered,
+                                  input_accepted_through_turn=context.turn if item.input_accepted else None)
+            turn.native = native
 
     def _on_child(self, turn: _Turn, child: dict) -> None:
         """Durably own a still-blocked utility before its launch barrier releases."""

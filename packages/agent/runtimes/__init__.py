@@ -6,20 +6,24 @@ replaces the whole set, which is how tests serve stand-in descriptions.
 """
 import importlib
 
-from .base import Runtime
+from .base import ManagedRuntime, Runtime
 
 _MODULES = {"codex-local": "codex_local", "claude-code-local": "claude_code_local"}
-_replaced: dict[str, Runtime] | None = None
+_API = {"openai-api": "OpenAIRuntime", "anthropic-api": "AnthropicRuntime"}
+_replaced: dict[str, Runtime | ManagedRuntime] | None = None
 
 
-def use(*descriptions: Runtime) -> None:
+def use(*descriptions: Runtime | ManagedRuntime) -> None:
     global _replaced
     _replaced = {description.name: description for description in descriptions}
 
 
-def get(name: str) -> Runtime | None:
+def get(name: str) -> Runtime | ManagedRuntime | None:
     if _replaced is not None:
         return _replaced.get(name)
+    if name in _API:
+        from .. import api
+        return getattr(api, _API[name])()
     if name not in _MODULES:
         return None
     module_name = f"{__name__}.{_MODULES[name]}"
@@ -31,6 +35,6 @@ def get(name: str) -> Runtime | None:
         return None
 
 
-def available() -> list[Runtime]:
-    names = _replaced if _replaced is not None else _MODULES
+def available() -> list[Runtime | ManagedRuntime]:
+    names = _replaced if _replaced is not None else (*_MODULES, *_API)
     return [runtime for runtime in map(get, names) if runtime is not None]
