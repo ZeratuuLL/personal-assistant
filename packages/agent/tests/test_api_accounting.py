@@ -4,6 +4,7 @@ import threading
 import unittest
 
 from packages.agent.api import AnthropicRuntime, OpenAIRuntime
+from packages.agent.api.usage import summarize
 from packages.agent.credentials import ApiKey
 from packages.agent.runner import Turns
 from packages.agent.store import Store
@@ -80,6 +81,10 @@ class InterruptedAccountingTests(unittest.TestCase):
                         self.assertFalse(final["complete"])
                         self.assertIsNone(final["cost_usd"])
                         self.assertEqual(final["requests"], 2)
+                        projected = summarize(reopened)
+                        self.assertEqual(projected["turns"][1], final)
+                        self.assertEqual(projected["conversation"], {"reported_turns": 1,
+                            "unreported_turns": 0, "totals": final})
                         self.assertEqual(final["input_tokens"], 200 if "partial" in outcome and cls.provider == "anthropic" else 100)
                         self.assertEqual(final["output_tokens"], 11 if "partial" in outcome and cls.provider == "anthropic" else 10)
                         self.assertEqual(len(transport.requests), 2)

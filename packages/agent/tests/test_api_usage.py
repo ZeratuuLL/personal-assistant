@@ -1,10 +1,12 @@
 """Retained T-15 values, replacement cache rates, thresholds and unknown costs."""
+import copy
+import json
 import unittest
 from dataclasses import replace
 from decimal import Decimal
 
 from packages.agent.api.models import MODELS
-from packages.agent.api.usage import add, normalize
+from packages.agent.api.usage import add, normalize, summarize
 
 
 def counts(provider, ordinary, read, write, output):
@@ -95,6 +97,90 @@ class UsageTests(unittest.TestCase):
             self.assertIn(model.default_effort, model.efforts)
             self.assertEqual(model.rates["input"], Decimal(2))
             self.assertEqual(model.rates["output"], Decimal(10))
+
+
+class SummaryTests(unittest.TestCase):
+    def test_last_snapshot_only_exact_t15_after_serialized_restart_without_repricing(self):
+        for provider in ("openai", "anthropic"):
+            first = {"requests": 2, "complete": True, "input_tokens": 1500, "cache_read_tokens": 1024,
+                     "cache_write_tokens": 1024 if provider == "anthropic" else 0,
+                     "output_tokens": 230, "reasoning_tokens": 30 if provider == "openai" else 0,
+                     "cost_usd": "0.0120972" if provider == "anthropic" else "0.0082572"}
+            second = {"requests": 1, "complete": True, "input_tokens": 500, "cache_read_tokens": 1536,
+                      "cache_write_tokens": 0, "output_tokens": 60, "reasoning_tokens": 0, "cost_usd": "0.0028608"}
+            records = [{"turn": 1, "type": "user", "runtime": provider},
+                       {"turn": 1, "type": "usage", "data": {**first, "requests": 1, "cost_usd": "100"}},
+                       {"turn": 1, "type": "usage", "data": first},
+                       {"turn": 1, "type": "end", "status": "completed"},
+                       {"turn": 2, "type": "user"}, {"turn": 2, "type": "usage", "data": second},
+                       {"turn": 2, "type": "end", "status": "completed"}]
+            before = copy.deepcopy(records)
+            result = summarize(json.loads(json.dumps(records)))
+            self.assertEqual(result["turns"], {1: first, 2: second})
+            self.assertEqual(result["conversation"], {"reported_turns": 2, "unreported_turns": 0, "totals": {
+                "requests": 3, "complete": True, "input_tokens": 2000, "cache_read_tokens": 2560,
+                "cache_write_tokens": 1024 if provider == "anthropic" else 0, "output_tokens": 290,
+                "reasoning_tokens": 30 if provider == "openai" else 0,
+                "cost_usd": "0.0149580" if provider == "anthropic" else "0.0111180"}})
+            self.assertEqual(records, before)
+            result["turns"][1]["input_tokens"] = 999
+            self.assertEqual(records, before)
+
+    def test_mixed_outcomes_dismissed_native_and_old_unreported_turns_stay_visible(self):
+        records = []
+        for number, status in enumerate(("completed", "failed", "cancelled", "interrupted"), 1):
+            records.extend([{"turn": number, "type": "user", "dismissed": True},
+                            {"turn": number, "type": "usage", "data": {
+                                "input_tokens": 10, "output_tokens": 2, "complete": True, "cost_usd": "0.1"}},
+                            {"turn": number, "type": "end", "status": status}])
+        records.extend([{"turn": 5, "type": "user", "runtime": "codex-local"},
+                        {"turn": 6, "type": "user"}, {"turn": 6, "type": "end", "status": "completed"}])
+        result = summarize(records)
+        self.assertEqual(result["turns"][5], None)
+        self.assertEqual(result["turns"][6], None)
+        self.assertEqual(result["conversation"], {"reported_turns": 4, "unreported_turns": 2, "totals": {
+            "input_tokens": 40, "output_tokens": 8, "complete": False, "cost_usd": None}})
+
+    def test_incomplete_last_snapshot_and_legacy_never_keep_positive_cost(self):
+        for marker in ({"complete": False}, {}):
+            records = [{"turn": 1, "type": "user"},
+                       {"turn": 1, "type": "usage", "data": {"complete": True, "input_tokens": 10, "cost_usd": "0.5"}},
+                       {"turn": 1, "type": "usage", "data": {"requests": 2, "input_tokens": 10, "cost_usd": "0.5", **marker}}]
+            result = summarize(records)
+            self.assertEqual(result["turns"][1], {"requests": 2, "input_tokens": 10, "complete": False, "cost_usd": None})
+            self.assertEqual(result["conversation"]["totals"], result["turns"][1])
+            self.assertNotIn("output_tokens", result["conversation"]["totals"])
+
+    def test_complete_unpriced_is_distinct_from_missing_or_partial(self):
+        records = [{"turn": 1, "type": "usage", "data": {"complete": True, "input_tokens": 100,
+                    "output_tokens": 10, "cost_usd": None}}]
+        result = summarize(records)
+        self.assertTrue(result["conversation"]["totals"]["complete"])
+        self.assertIsNone(result["conversation"]["totals"]["cost_usd"])
+        records.append({"turn": 2, "type": "usage", "data": {"requests": 1, "complete": False, "cost_usd": None}})
+        result = summarize(records)
+        self.assertEqual(result["turns"][2], {"requests": 1, "complete": False, "cost_usd": None})
+        self.assertFalse(result["conversation"]["totals"]["complete"])
+        self.assertEqual(result["conversation"]["totals"]["input_tokens"], 100)
+
+    def test_no_evidence_totals_unavailable_not_zero(self):
+        self.assertEqual(summarize([]), {"turns": {}, "conversation": {
+            "reported_turns": 0, "unreported_turns": 0, "totals": None}})
+        self.assertEqual(summarize([{"turn": 1, "type": "user"}]), {"turns": {1: None}, "conversation": {
+            "reported_turns": 0, "unreported_turns": 1, "totals": None}})
+
+    def test_exact_historical_decimal_sum_and_invalid_legacy_numbers(self):
+        a, b = "12345678901234567890.12345678901234567890", "0.00000000000000000001"
+        records = [{"turn": n, "type": "usage", "data": {"complete": True, "cost_usd": cost}}
+                   for n, cost in enumerate((a, b), 1)]
+        self.assertEqual(summarize(records)["conversation"]["totals"]["cost_usd"],
+                         "12345678901234567890.12345678901234567891")
+        for invalid in ("NaN", "Infinity", "-1", "invalid", True):
+            records[0]["data"]["cost_usd"] = invalid
+            self.assertIsNone(summarize(records)["conversation"]["totals"]["cost_usd"])
+        records[0]["data"] = {"complete": True, "input_tokens": -1, "output_tokens": 5, "cost_usd": "1", "private": "hidden"}
+        snapshot = summarize(records)["turns"][1]
+        self.assertEqual(snapshot, {"output_tokens": 5, "complete": False, "cost_usd": None})
 
 
 if __name__ == "__main__":
