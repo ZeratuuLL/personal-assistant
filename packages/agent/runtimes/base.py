@@ -45,8 +45,9 @@ class Final:
 class HistorySnapshot:
     """Immutable captured ledger, distinct from native consumption/coverage proof.
 
-    payload is canonical JSON bytes. Accessors decode fresh copies so callers
-    cannot mutate the snapshot or its digest through nested lists/dictionaries.
+    payload is immutable JSON; digest binds its canonical form. Source object
+    field order is retained for existing provider digests. Accessors decode fresh
+    copies so callers cannot mutate nested lists/dictionaries or the digest.
     Private segments contain protocol blocks, never authentication or progress.
     """
     sequence: int
@@ -88,12 +89,22 @@ class HistorySnapshot:
         return json.loads(self.payload)["source_continuations"]
 
     @property
+    def owned_context_updates(self) -> list[dict]:
+        """Explicit validated app declarations, including an active update."""
+        return json.loads(self.payload)["owned_context_updates"]
+
+    @property
     def continuation(self) -> dict:
-        """Compatible existing v2 representation; incomplete capture cannot forward."""
+        """Exact compatible v3 source or v2 presentation; never a readiness ack."""
         if not self.complete:
             from ..context import NativeHistoryUnavailable
             raise NativeHistoryUnavailable()
         document = json.loads(self.payload)
+        if document.get("continuation_source_only"):
+            from ..context import NativeHistoryUnavailable
+            raise NativeHistoryUnavailable()
+        if document.get("continuation") is not None:
+            return document["continuation"]
         return {"version": 2, "provider": document["provider"],
                 "responses": [segment["response"] for segment in document["private_segments"]]}
 
@@ -151,17 +162,19 @@ class NativeCapture:
                     or not isinstance(update["text"], str)):
                 raise ValueError("invalid owned context update")
             turns.append(update["turn"])
-        if len(turns) != len(set(turns)) or len(bindings) != len(updates):
+        if turns != sorted(set(turns)) or len(bindings) != len(updates):
             raise ValueError("ambiguous native context bindings")
+        previous_update_index = -1
         for binding, turn in zip(bindings, turns):
             if (not isinstance(binding, dict)
                     or set(binding) != {"turn", "user_message_index", "update_message_index"}
                     or binding["turn"] != turn or type(binding["turn"]) is not int
                     or type(binding["user_message_index"]) is not int
                     or type(binding["update_message_index"]) is not int
-                    or not 0 <= binding["user_message_index"] < binding["update_message_index"]
+                    or not previous_update_index < binding["user_message_index"] < binding["update_message_index"]
                        < len(projected_prefix["messages"])):
                 raise ValueError("invalid native context binding")
+            previous_update_index = binding["update_message_index"]
         document = {"version": 1, "model": model, "projected_prefix": projected_prefix,
                     "source_response": source_response, "context_updates": updates,
                     "context_bindings": bindings}
@@ -173,7 +186,7 @@ class NativeCapture:
     def from_dict(cls, data: dict) -> "NativeCapture":
         if not isinstance(data, dict) or set(data) != {
                 "version", "model", "projected_prefix", "source_response",
-                "context_updates", "context_bindings"} or data["version"] != 1:
+                "context_updates", "context_bindings"} or type(data["version"]) is not int or data["version"] != 1:
             raise ValueError("invalid native capture version")
         return cls(**{key: value for key, value in data.items() if key != "version"})
 

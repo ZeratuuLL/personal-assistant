@@ -34,6 +34,7 @@ import re
 import threading
 import uuid
 from contextlib import contextmanager
+from .runtimes.base import NativeCapture, PublicEntry
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -185,7 +186,8 @@ class Store:
     def append_private_segment(self, conversation_id: str, turn: int, *, provider: str,
                                runtime: str, wire_format: str, source_id: str,
                                compatible_runtimes, response: dict, complete: bool,
-                               source_turn: int | None = None, required_runtimes=None) -> dict:
+                               source_turn: int | None = None, required_runtimes=None,
+                               capture: NativeCapture | None = None) -> dict:
         """Persist exact protocol capture before the owner releases an execution frame.
 
         turn is the current append turn; source_turn identifies an older turn
@@ -199,7 +201,37 @@ class Store:
         segment = private_segment(provider=provider, runtime=runtime, wire_format=wire_format,
                                   source_id=source_id, compatible_runtimes=compatible_runtimes,
                                   response=response, complete=complete, required_runtimes=required_runtimes)
-        return self.append(conversation_id, turn, "private_segment", source_turn=source_turn, segment=segment)
+        if capture is not None and not isinstance(capture, NativeCapture):
+            raise ValueError("private capture must be a NativeCapture")
+        fields = {} if capture is None else {"capture": capture.to_dict()}
+        return self.append(conversation_id, turn, "private_segment", source_turn=source_turn,
+                           segment=segment, **fields)
+
+    def import_public_history(self, conversation_id: str, *, target_turn: int, source_id: str,
+                              entries: tuple[PublicEntry, ...], capture_sequences: tuple[int, ...],
+                              through_seq: int, refines: tuple[int, ...] = ()) -> dict:
+        """Reconcile complete captured facts under the append lock, never execute.
+
+        The import is evidence, not an attestation of completeness. A subsequent
+        attestation must bind the effective projection and this source record.
+        """
+        from .context import history_import_fields, public_entry
+        entries = list(entries)
+        sequences, refinements = list(capture_sequences), list(refines)
+        with self._log(conversation_id) as (log, saved):
+            for record in saved:
+                if record["type"] != "history_import" or record["target_turn"] != target_turn:
+                    continue
+                normalized = [public_entry(entry) for entry in entries]
+                if (record["source_id"] == source_id and record["entries"] == normalized
+                        and record["capture_sequences"] == sequences and record["refines"] == refinements
+                        and all(entry.get("turn", target_turn) == target_turn for entry in entries)):
+                    return record
+                raise ValueError("conflicting public history import")
+            fields = history_import_fields(saved, target_turn=target_turn, source_id=source_id,
+                                           entries=entries, capture_sequences=sequences,
+                                           through_seq=through_seq, refines=refinements)
+            return self._append_log(log, saved, saved[-1]["turn"], "history_import", **fields)
 
     def attest_history(self, conversation_id: str, target_turn: int, evidence: dict, *,
                        supersedes: int | None = None) -> dict:

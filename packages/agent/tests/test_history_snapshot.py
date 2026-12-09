@@ -7,7 +7,6 @@ import shutil
 import unittest
 import uuid
 
-from packages.agent.api import wire
 from packages.agent.context import (
     NativeHistoryUnavailable, build_history_snapshot, history_evidence, public_history,
 )
@@ -76,11 +75,11 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual([s["source_id"] for s in snapshot.private_segments], ["response-1", "response-2"])
         self.assertEqual(snapshot.private_segments[0]["response"], first["segment"]["response"])
         self.assertEqual(snapshot.private_segments[1]["response"], second["segment"]["response"])
-        public, native, responses = wire.initial("anthropic", snapshot.public_history, snapshot.continuation)
-        self.assertEqual(native[1]["content"], first["segment"]["response"]["output"])
-        self.assertEqual(native[2]["content"][0]["content"], skill)
-        self.assertEqual(native[3]["content"], second["segment"]["response"]["output"])
-        self.assertEqual(sum(e["type"] == "tool_call" for e in public), 1)
+        responses = snapshot.continuation["responses"]
+        self.assertEqual(responses[0]["output"], first["segment"]["response"]["output"])
+        self.assertEqual(next(e["result"] for e in snapshot.public_history if e["type"] == "tool_result"), skill)
+        self.assertEqual(responses[1]["output"], second["segment"]["response"]["output"])
+        self.assertEqual(sum(e["type"] == "tool_call" for e in snapshot.public_history), 1)
         self.assertEqual(len(responses), 2)
         with self.assertRaises(FrozenInstanceError):
             snapshot.digest = "mutated"
@@ -171,8 +170,8 @@ class SnapshotTests(unittest.TestCase):
         self.assertTrue(snapshot.complete, snapshot.issues)
         self.assertEqual([e["type"] for e in snapshot.public_history], ["user", "tool_call", "tool_result", "turn_end"])
         self.assertEqual(snapshot.public_history[2]["outcome"], "uncertain")
-        _, native, _ = wire.initial("anthropic", snapshot.public_history, snapshot.continuation)
-        self.assertIn("uncertain", native[2]["content"][0]["content"])
+        self.assertEqual(snapshot.public_history[2]["result"], None)
+        self.assertEqual(snapshot.continuation["responses"][0]["public"], [call])
         self.assertEqual(len([r for r in self.store.records(self.cid) if r["type"] == "tool_call"]), 1)
 
     def test_later_authoritative_legacy_source_can_establish_completeness(self):
@@ -309,9 +308,8 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual([r["seq"] for r in snapshot.source_private_segments],
                          [captures[2]["seq"], captures[1]["seq"]])
         self.assertEqual(snapshot.continuation, continuation)
-        _, native, _ = wire.initial("anthropic", snapshot.public_history, snapshot.continuation)
-        self.assertEqual([block["signature"] for item in native if isinstance(item.get("content"), list)
-                          for block in item["content"] if block["type"] == "thinking"],
+        self.assertEqual([block["signature"] for response in snapshot.continuation["responses"]
+                          for block in response["output"] if block["type"] == "thinking"],
                          ["signature-1", "signature-2"])
         self.assertEqual(Store(self.root).snapshot(self.cid, **TARGET), snapshot)
         self.assertEqual(self.store.records(self.cid), before)
@@ -333,9 +331,9 @@ class SnapshotTests(unittest.TestCase):
         self.assertTrue(snapshot.complete, snapshot.issues)
         self.assertEqual([s["source_id"] for s in snapshot.private_segments],
                          ["earlier-response", "later-response"])
-        _, native, _ = wire.initial("anthropic", snapshot.public_history, snapshot.continuation)
-        self.assertEqual(native[1]["content"][0]["id"], "call")
-        self.assertEqual(native[2]["content"][0]["content"], "full result")
+        self.assertEqual(snapshot.continuation["responses"][0]["output"][0]["id"], "call")
+        self.assertEqual(next(e["result"] for e in snapshot.public_history if e["type"] == "tool_result"),
+                         "full result")
 
         records = self.store.records(self.cid)
         conflicting = copy.deepcopy(records)

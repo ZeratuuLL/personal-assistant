@@ -45,7 +45,7 @@ def public_entry(entry: dict) -> dict:
     return result
 
 
-def public_history(records: list[dict], *, after_turn: int = 0) -> list[dict]:
+def _record_history(records: list[dict], *, after_turn: int = 0) -> list[dict]:
     """Full ordered public content, including failed turns and uncertain tools.
 
     Dismissal is a display preference, never a context deletion. Old user/launch/
@@ -78,6 +78,207 @@ def public_history(records: list[dict], *, after_turn: int = 0) -> list[dict]:
                 key: end[key] for key in ("status", "error_code") if key in end}}))
         history.extend({"turn": turn, **entry} for entry in [*users, *exchange])
     return history
+
+
+def public_history(records: list[dict], *, after_turn: int = 0) -> list[dict]:
+    """Project validated append-only imports once, preserving original records."""
+    imports = {}
+    for position, record in enumerate(records):
+        if record["type"] != "history_import":
+            continue
+        fields = history_import_fields(records[:position], **{
+            key: record[key] for key in ("target_turn", "source_id", "entries",
+                                         "capture_sequences", "through_seq", "refines")})
+        if any(record.get(key) != value for key, value in fields.items()):
+            raise ValueError("public import source evidence changed")
+        turn = record["target_turn"]
+        if turn in imports:
+            raise ValueError("ambiguous public imports")
+        if any(r["turn"] == turn and r["type"] in
+               ("user", "launch", "tool_call", "tool_result", "native_tool_start", "end")
+               for r in records[position + 1:]):
+            raise ValueError("public facts changed after import")
+        imports[turn] = fields["entries"]
+    grouped = {}
+    for entry in _record_history(records, after_turn=after_turn):
+        grouped.setdefault(entry["turn"], []).append(entry)
+    return [entry for turn in sorted(grouped)
+            for entry in ([{"turn": turn, **item} for item in imports[turn]]
+                          if turn in imports else grouped[turn])]
+
+
+def _captured_result(entry: dict, captures: list[dict]) -> bool:
+    """Check terminal tool fields only; literal content is never classified."""
+    import json
+    value = entry["result"] if entry["outcome"] == "completed" else {
+        "result": entry["result"], "outcome": entry["outcome"]}
+    text = value if isinstance(value, str) else json.dumps(
+        value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    for record in captures:
+        provider = record["segment"]["provider"]
+        for message in record["capture"]["projected_prefix"]["messages"]:
+            if not isinstance(message, dict):
+                continue
+            if (provider == "openai" and message.get("type") == "function_call_output"
+                    and message.get("call_id") == entry["call_id"] and message.get("output") == text):
+                return True
+            if provider == "anthropic" and message.get("role") == "user" and isinstance(message.get("content"), list):
+                for block in message["content"]:
+                    if (isinstance(block, dict) and block.get("type") == "tool_result"
+                            and block.get("tool_use_id") == entry["call_id"] and block.get("content") == text
+                            and block.get("is_error", False) == (entry["outcome"] != "completed")):
+                        return True
+    return False
+
+
+def history_import_fields(records: list[dict], *, target_turn: int, source_id: str,
+                          entries, capture_sequences, through_seq: int, refines=()) -> dict:
+    """Validate source-bound reconciliation; the native owner proves normalization.
+
+    Full captured assistant/call order and captured terminal results constrain
+    additions. Known facts are an ordered subsequence, never replaced by argument
+    equality. Unmatched activity and contradictory partial results remain unknown.
+    """
+    from .runtimes.base import NativeCapture
+    if (type(target_turn) is not int or target_turn < 1 or not isinstance(source_id, str)
+            or not source_id or type(through_seq) is not int
+            or not records or through_seq != records[-1]["seq"]):
+        raise ValueError("invalid or stale public import fence")
+    if any(r["type"] == "history_import" and r["target_turn"] == target_turn for r in records):
+        raise ValueError("conflicting public history import")
+    sources = _turn_sources(records, target_turn)
+    ends = [r for r in sources if r["type"] == "end"]
+    users = [r for r in sources if r["type"] == "user"]
+    if len(ends) != 1 or len(users) != 1:
+        raise ValueError("public import requires one finalized source turn")
+    end = ends[0]
+    entries = list(entries)
+    if any(not isinstance(e, dict) or e.get("turn", target_turn) != target_turn for e in entries):
+        raise ValueError("public import has a foreign turn")
+    clean = [public_entry(e) for e in entries]
+    if any(set(e) - {"turn"} != set(c) for e, c in zip(entries, clean)):
+        raise ValueError("public import contains nonpublic fields")
+    if (not clean or clean[0] != public_entry(users[0])
+            or clean[-1] != public_entry({"type": "turn_end", **{
+                k: end[k] for k in ("status", "error_code") if k in end}})
+            or any(e["type"] in ("user", "turn_end") for e in clean[1:-1])):
+        raise ValueError("public import changes user or outcome")
+    texts = [e for e in clean if e["type"] == "assistant"]
+    if (end["status"] != "completed" and texts) or (end["status"] == "completed"
+            and "".join(e["text"] for e in texts) != end["reply"]):
+        raise ValueError("public import changes saved reply")
+    if "history" in end and [e for e in end["history"] if e["type"] == "assistant"] != texts:
+        raise ValueError("public import changes saved assistant segments")
+
+    sequences, refinements = list(capture_sequences), list(refines)
+    captures_by_id = {r["seq"]: r for r in sources if r["type"] == "private_segment"}
+    if (not sequences or any(type(seq) is not int for seq in sequences)
+            or len(sequences) != len(set(sequences)) or set(sequences) != set(captures_by_id)
+            or any(type(seq) is not int for seq in refinements)
+            or len(refinements) != len(set(refinements))):
+        raise ValueError("public import requires complete capture identities")
+    captures = [captures_by_id[seq] for seq in sequences]
+    expected = []
+    public_positions = [index for index, entry in enumerate(clean)
+                        if entry["type"] in ("assistant", "tool_call")]
+    public_cursor = 0
+    prior_count = sum(entry["type"] != "assistant" for entry in public_history(records)
+                      if entry["turn"] < target_turn)
+    user_seen = False
+    identities = set()
+    previous_anchor = -1
+    for record in captures:
+        capture = NativeCapture.from_dict(record.get("capture"))
+        user_seen = user_seen or any(
+            isinstance(message, dict) and message.get("role") == "user"
+            and message.get("content") == users[0]["text"] for message in capture.projected_prefix["messages"])
+        segment = private_segment(**record["segment"])
+        identity = (segment["provider"], segment["runtime"], segment["source_id"])
+        if identity in identities:
+            raise ValueError("ambiguous public capture source")
+        identities.add(identity)
+        if not segment["complete"] or segment["response"]["anchor"] < previous_anchor:
+            raise ValueError("public import requires complete ordered captures")
+        previous_anchor = segment["response"]["anchor"]
+        response_public = [e for e in segment["response"]["public"]
+                           if end["status"] == "completed" or e["type"] != "assistant"]
+        if response_public:
+            if public_cursor >= len(public_positions):
+                raise ValueError("public import omits captured response")
+            start = public_positions[public_cursor]
+            anchor = prior_count + sum(e["type"] != "assistant" for e in clean[:start])
+            if segment["response"]["anchor"] != anchor:
+                raise ValueError("public import changes captured result order")
+            public_cursor += len(response_public)
+        expected.extend(response_public)
+    if not user_seen:
+        raise ValueError("public import has no captured user source")
+    if expected != [e for e in clean if e["type"] in ("assistant", "tool_call")]:
+        raise ValueError("public import does not cover captured response order")
+    calls, results = {}, {}
+    for index, entry in enumerate(clean):
+        kind = entry["type"]
+        if kind == "tool_call":
+            if (not isinstance(entry["call_id"], str) or not entry["call_id"]
+                    or entry["call_id"] in calls or not isinstance(entry["name"], str)
+                    or not isinstance(entry["arguments"], dict)):
+                raise ValueError("ambiguous imported call identity")
+            calls[entry["call_id"]] = (index, entry)
+        elif kind == "tool_result":
+            if (entry["call_id"] not in calls or entry["call_id"] in results
+                    or entry["outcome"] not in ("completed", "failed", "cancelled", "uncertain")):
+                raise ValueError("ambiguous imported result identity")
+            results[entry["call_id"]] = (index, entry)
+    if calls.keys() != results.keys():
+        raise ValueError("public import omits a call outcome")
+    if any(r["call_id"] not in calls for r in sources if r["type"] == "native_tool_start"):
+        raise ValueError("public import cannot correlate observed native activity")
+
+    original_tools = [r for r in sources if r["type"] in ("tool_call", "tool_result")]
+    positions, used_refinements, known_results = [], set(), set()
+    for record in original_tools:
+        lookup = calls if record["type"] == "tool_call" else results
+        if record["call_id"] not in lookup:
+            raise ValueError("public import omits recorded tool activity")
+        position, candidate = lookup[record["call_id"]]
+        positions.append(position)
+        if record["type"] == "tool_result":
+            known_results.add(record["call_id"])
+        if public_entry(record) != candidate:
+            if (record["type"] != "tool_result" or record["seq"] not in refinements
+                    or record["outcome"] != "uncertain" or record["result"] is not None
+                    or candidate["outcome"] == "uncertain" or not _captured_result(candidate, captures)):
+                raise ValueError("public import contradicts recorded tool activity")
+            used_refinements.add(record["seq"])
+    for call_id, (_, result) in results.items():
+        if call_id in known_results:
+            continue
+        original_call = next((r for r in sources if r["type"] == "tool_call"
+                              and r["call_id"] == call_id), None)
+        uncertain = result["outcome"] == "uncertain" and result["result"] is None
+        if not (original_call is not None and uncertain) and not _captured_result(result, captures):
+            raise ValueError("imported result has no captured terminal source")
+        if original_call is not None and not uncertain:
+            # A call with no durable result projects synthetic null uncertainty;
+            # its call sequence is the explicit refinement relationship.
+            if original_call["seq"] not in refinements:
+                raise ValueError("imported terminal result requires explicit refinement")
+            used_refinements.add(original_call["seq"])
+    if positions != sorted(set(positions)) or used_refinements != set(refinements):
+        raise ValueError("public import has ambiguous order or refinement")
+    if "history" in end:
+        known = [public_entry(e) for e in end["history"]]
+        cursor = 0
+        for entry in known:
+            while cursor < len(clean) and clean[cursor] != entry:
+                cursor += 1
+            if cursor == len(clean):
+                raise ValueError("public import changes saved exchange order")
+            cursor += 1
+    fields = {"version": 1, "target_turn": target_turn, "source_id": source_id,
+              "entries": clean, "capture_sequences": sequences, "through_seq": through_seq,
+              "refines": refinements, "source_records": [_source_ref(r) for r in sources]}
+    return {**fields, "reconciliation_digest": history_digest(fields)}
 
 
 def build_context(records: list[dict], *, current: Iterable[dict] = (), after_turn: int = 0,
@@ -245,7 +446,8 @@ def _turn_sources(records: list[dict], turn: int) -> list[dict]:
     kinds = {"user", "launch", "tool_call", "tool_result", "native_tool_start", "end"}
     return [record for record in records
             if (record["type"] in kinds and record["turn"] == turn)
-            or (record["type"] == "private_segment" and record.get("source_turn", record["turn"]) == turn)]
+            or (record["type"] == "private_segment" and record.get("source_turn", record["turn"]) == turn)
+            or (record["type"] == "history_import" and record["target_turn"] == turn)]
 
 
 def _segment_ref(record: dict) -> dict:
@@ -275,13 +477,152 @@ def history_evidence(records: list[dict], *, turn: int, source_id: str, complete
     if (any(type(seq) is not int or seq not in segments for seq in sequences)
             or len(sequences) != len(set(sequences))):
         raise ValueError("invalid required private segment identities")
-    public = public_history([record for record in records if record["turn"] == turn])
+    public = [entry for entry in public_history(records) if entry["turn"] == turn]
     return {
         "version": 1, "source_id": source_id, "complete": complete,
         "public_digest": history_digest(public),
         "source_records": [_source_ref(record) for record in sources if record["type"] != "private_segment"],
         "private_segments": [_segment_ref(segments[seq]) for seq in sequences],
     }
+
+
+def _owned_context(records: list[dict], continuations: dict, public: list[dict]) -> tuple[list[dict], list[str]]:
+    """Collect explicit app declarations, never classify arbitrary user text."""
+    from .runtimes.base import NativeCapture
+    users = {entry["turn"]: entry["text"] for entry in public if entry["type"] == "user"}
+    updates, issues = {}, []
+
+    def add(update):
+        if (not isinstance(update, dict) or set(update) != {"turn", "text"}
+                or type(update["turn"]) is not int or update["turn"] not in users
+                or not isinstance(update["text"], str)):
+            raise ValueError("invalid owned context declaration")
+        if update["turn"] in updates and updates[update["turn"]] != update["text"]:
+            raise ValueError("conflicting owned context declaration")
+        updates[update["turn"]] = update["text"]
+
+    for record in records:
+        if record["type"] != "private_segment" or "capture" not in record:
+            continue
+        try:
+            capture = NativeCapture.from_dict(record["capture"])
+            messages = capture.projected_prefix["messages"]
+            for update, binding in zip(capture.context_updates, capture.context_bindings):
+                turn = update["turn"]
+                user_index, update_index = binding["user_message_index"], binding["update_message_index"]
+                user, context = messages[user_index], messages[update_index]
+                if (turn > record.get("source_turn", record["turn"]) or turn not in users
+                        or update_index != user_index + 1 or not isinstance(user, dict)
+                        or user.get("role") != "user" or user.get("content") != users[turn]
+                        or not isinstance(context, dict)
+                        or context.get("role") not in ("system", "developer", "user")
+                        or context.get("content") != update["text"]):
+                    raise ValueError("native owned context is not source-bound")
+                add(update)
+        except (KeyError, TypeError, ValueError, IndexError):
+            issues.append(f"segment:{record['seq']}:owned_context_invalid")
+    anchor, user_anchors = 0, {}
+    for entry in public:
+        anchor += entry["type"] != "assistant"
+        if entry["type"] == "user":
+            user_anchors[entry["turn"]] = anchor
+    for provider, state in continuations.items():
+        if not isinstance(state, dict) or state.get("version") != 3:
+            continue
+        try:
+            declarations = state.get("context_updates", [])
+            if declarations:
+                _validate_v3_source(provider, state, public)
+            if not isinstance(declarations, list):
+                raise ValueError("invalid owned context declarations")
+            seen = set()
+            for declaration in declarations:
+                turn = declaration["turn"]
+                projected = [u for u in state["updates"] if u["turn"] == turn]
+                if (turn in seen or len(projected) != 1 or turn not in user_anchors
+                        or projected[0]["anchor"] != user_anchors[turn]
+                        or projected[0]["item"] != {
+                            "role": "developer" if provider == "openai" else "system",
+                            "content": declaration["text"]}):
+                    raise ValueError("API owned context is not source-bound")
+                seen.add(turn)
+                add(declaration)
+        except (KeyError, TypeError, ValueError):
+            issues.append(f"continuation:{provider}:owned_context_invalid")
+    return [{"turn": turn, "text": text} for turn, text in sorted(updates.items())], issues
+
+
+def _validate_v3_source(provider: str, state: dict, public: list[dict]) -> None:
+    """Check generic source integrity, not provider/model/credential acceptance.
+
+    Exact model rendering and normalization stay with W4/H4. Prefixes are
+    compared as captured JSON arrays and are never rebuilt or flattened here.
+    """
+    import hashlib
+    import json
+    required = {"version", "provider", "target", "bootstrap", "updates", "responses", "input"}
+    if (not required <= set(state) or set(state) - required - {"context_updates"}
+            or state["version"] != 3 or state["provider"] != provider
+            or provider not in ("openai", "anthropic") or not isinstance(state["target"], dict)
+            or any(not isinstance(state["target"].get(k), str) or not state["target"][k]
+                   for k in ("model", "protocol"))
+            or any(not isinstance(state[k], list) for k in ("updates", "responses", "input"))):
+        raise ValueError("invalid v3 source envelope")
+    bootstrap = state["bootstrap"]
+    keys = {"prefix", "tools"} if provider == "openai" else {"system", "tools"}
+    if (not isinstance(bootstrap, dict) or set(bootstrap) != keys
+            or not isinstance(bootstrap["tools"], list)
+            or (provider == "openai" and not isinstance(bootstrap["prefix"], list))
+            or (provider == "anthropic" and not isinstance(bootstrap["system"], (str, list)))):
+        raise ValueError("invalid v3 source bootstrap")
+    anchors, count = {}, 0
+    for entry in public:
+        count += entry["type"] != "assistant"
+        if entry["type"] == "user":
+            anchors[entry["turn"]] = (count, {"role": "user", "content": entry["text"]})
+    updates = {}
+    for update in state["updates"]:
+        if (not isinstance(update, dict) or set(update) != {"turn", "anchor", "item"}
+                or type(update["turn"]) is not int or update["turn"] not in anchors
+                or update["turn"] in updates or type(update["anchor"]) is not int
+                or update["anchor"] != anchors[update["turn"]][0]
+                or not isinstance(update["item"], dict) or set(update["item"]) != {"role", "content"}
+                or update["item"]["role"] != ("developer" if provider == "openai" else "system")
+                or not isinstance(update["item"]["content"], str)):
+            raise ValueError("invalid v3 update binding")
+        updates[update["turn"]] = update
+    prefix, previous_input, previous_anchor = bootstrap.get("prefix", []), None, -1
+    for response in state["responses"]:
+        if (not isinstance(response, dict) or set(response) != {
+                "anchor", "public", "input", "output", "output_digest"}
+                or not isinstance(response["input"], list)):
+            raise ValueError("invalid v3 response envelope")
+        normalized = {k: response[k] for k in ("anchor", "public", "output")}
+        private_segment(provider=provider, runtime="source", wire_format="source", source_id="source",
+                        compatible_runtimes=("source",), response=normalized, complete=True)
+        if (not previous_anchor <= response["anchor"] <= count
+                or response["input"][:len(prefix)] != prefix):
+            raise ValueError("changed v3 response prefix")
+        output_digest = hashlib.sha256(json.dumps(
+            response["output"], ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")).hexdigest()
+        if response["output_digest"] != output_digest:
+            raise ValueError("changed v3 response body")
+        for turn, update in updates.items():
+            if update["anchor"] > response["anchor"]:
+                continue
+            pair = [anchors[turn][1], update["item"]]
+            if not any(response["input"][i:i + 2] == pair for i in range(len(response["input"]) - 1)):
+                raise ValueError("v3 owned context is absent from its captured prefix")
+        previous_input = response["input"]
+        previous_anchor = response["anchor"]
+        prefix = [*previous_input, *response["output"]] if provider == "openai" else [
+            *previous_input, {"role": "assistant", "content": response["output"]}]
+    if (state["input"][:len(prefix)] != prefix and state["input"] != previous_input):
+        raise ValueError("changed v3 final input prefix")
+    for turn, update in updates.items():
+        pair = [anchors[turn][1], update["item"]]
+        if not any(state["input"][i:i + 2] == pair for i in range(len(state["input"]) - 1)):
+            raise ValueError("v3 owned context is absent from final input")
 
 
 def build_history_snapshot(records: list[dict], *, provider: str, runtime: str,
@@ -362,7 +703,7 @@ def build_history_snapshot(records: list[dict], *, provider: str, runtime: str,
         if (evidence.get("version") != 1 or not isinstance(evidence.get("source_id"), str)
                 or not evidence["source_id"] or evidence.get("complete") is not True):
             issues.append(f"turn:{turn}:capture_incomplete")
-        expected_public = public_history([record for record in saved if record["turn"] == turn])
+        expected_public = [entry for entry in public_history(saved) if entry["turn"] == turn]
         if evidence.get("public_digest") != history_digest(expected_public):
             issues.append(f"turn:{turn}:public_source_changed")
         if evidence.get("source_records") != [_source_ref(record) for record in sources
@@ -451,11 +792,23 @@ def build_history_snapshot(records: list[dict], *, provider: str, runtime: str,
             issues.append(f"segment:{segment['seq']}:invalid_response_order")
         previous_anchor = anchor
 
-    continuations = json.loads(_snapshot_bytes(continuations or {}))
+    # v3 output digests bind the source JSON field order. Keep source blobs in
+    # that order; the snapshot digest itself still uses canonical JSON.
+    continuations = json.loads(json.dumps(continuations or {}, ensure_ascii=False, allow_nan=False))
+    owned_updates, context_issues = _owned_context(saved, continuations, all_public)
+    issues.extend(context_issues)
+    selected_continuation = None
+    continuation_source_only = False
     for origin, continuation in continuations.items():
         declarations = [ref for ref in declared_private.values() if ref["provider"] == origin]
         if origin != provider or (declarations and not any(runtime in ref["required_runtimes"] for ref in declarations)):
             continue  # Preserve inapplicable source blobs without treating them as target requirements.
+        if isinstance(continuation, dict) and continuation.get("version") == 3:
+            try:
+                _validate_v3_source(origin, continuation, all_public)
+            except (KeyError, TypeError, ValueError, AttributeError):
+                issues.append(f"continuation:{origin}:invalid_v3_source")
+                continue
         captured_sources = [record for record in saved
                             if record["type"] == "private_segment" and record["seq"] in private_order
                             and isinstance(record.get("segment"), dict)
@@ -463,9 +816,18 @@ def build_history_snapshot(records: list[dict], *, provider: str, runtime: str,
         captured_sources.sort(key=lambda record: private_order[record["seq"]])
         captured = [record["segment"].get("response") for record in captured_sources]
         expected = {"version": 2, "provider": origin, "responses": captured}
+        is_v3 = isinstance(continuation, dict) and continuation.get("version") == 3
         comparison = continuation
+        if is_v3:
+            comparison = {"version": 2, "provider": origin, "responses": [
+                {key: response[key] for key in ("anchor", "public", "output")}
+                for response in continuation.get("responses", [])
+                if isinstance(response, dict) and all(key in response for key in ("anchor", "public", "output"))]}
+            selected_continuation = continuation
         if through_turn is not None:
             if not turns:
+                if is_v3:
+                    continuation_source_only = bool(continuation["input"] or continuation["responses"])
                 continue  # Empty settled history has no historical opaque requirements.
             historical_limit = sum(entry["type"] != "assistant" for entry in public)
             current_limit = historical_limit + sum(entry["type"] != "assistant" for entry in current_exchange)
@@ -480,12 +842,16 @@ def build_history_snapshot(records: list[dict], *, provider: str, runtime: str,
                     anchor = response.get("anchor") if isinstance(response, dict) else None
                     if type(anchor) is int and historical_limit < anchor <= current_limit:
                         current_anchors.add(anchor)
-            if isinstance(continuation, dict) and isinstance(continuation.get("responses"), list):
+            if is_v3 and any(u.get("turn", 0) > through_turn for u in continuation.get("updates", [])):
+                continuation_source_only = True
+            if isinstance(comparison, dict) and isinstance(comparison.get("responses"), list):
                 # Only an explicit current source_turn and a current-range
                 # anchor identify a source-only slot. Its body/signature is not
                 # historical evidence; H4/H5 must validate it independently.
-                comparison = {**continuation, "responses": [
-                    response for response in continuation["responses"]
+                if is_v3 and any(response.get("anchor") in current_anchors for response in comparison["responses"]):
+                    continuation_source_only = True
+                comparison = {**comparison, "responses": [
+                    response for response in comparison["responses"]
                     if not (isinstance(response, dict) and type(response.get("anchor")) is int
                             and response["anchor"] in current_anchors)]}
         if comparison != expected:
@@ -494,7 +860,8 @@ def build_history_snapshot(records: list[dict], *, provider: str, runtime: str,
     document = {
         "version": 1, "sequence": sequence, "provider": provider, "runtime": runtime,
         "through_turn": through_turn, "history_through_turn": history_through_turn,
-        "current_exchange": current_exchange,
+        "current_exchange": current_exchange, "owned_context_updates": owned_updates,
+        "continuation": selected_continuation, "continuation_source_only": continuation_source_only,
         "wire_format": wire_format, "public_history": public, "private_segments": compatible,
         "source_continuations": continuations,
         "source_private_segments": [record for record in saved if record["type"] == "private_segment"],
@@ -503,5 +870,5 @@ def build_history_snapshot(records: list[dict], *, provider: str, runtime: str,
                             "digest": history_digest(record)} for record in saved],
         "issues": issues,
     }
-    payload = _snapshot_bytes(document)
+    payload = json.dumps(document, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
     return HistorySnapshot(sequence, history_digest(document), not issues, tuple(issues), payload)

@@ -41,6 +41,11 @@ class NativeContractTests(unittest.TestCase):
             self.capture(context_bindings=({"turn": 1, "user_message_index": 1, "update_message_index": 0},))
         with self.assertRaises(ValueError):
             NativeCapture.from_dict({**self.capture().to_dict(), "headers": {}})
+        with self.assertRaises(ValueError):
+            self.capture(
+                context_updates=({"turn": 1, "text": "one"}, {"turn": 2, "text": "two"}),
+                context_bindings=({"turn": 1, "user_message_index": 0, "update_message_index": 1},
+                                  {"turn": 2, "user_message_index": 0, "update_message_index": 1}))
 
     def test_service_configuration_is_fresh_private_and_never_invokes_callbacks_on_read(self):
         calls = []
