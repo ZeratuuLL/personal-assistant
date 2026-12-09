@@ -497,21 +497,25 @@ class FailureTests(ChatCase):
 
 
 class LeavingTests(ChatCase):
-    def test_ctrl_c_leaves_without_cancelling_the_turn(self):
+    def test_ctrl_c_closes_stream_and_interrupts_unfinished_work(self):
         server = self.serve()
         terminal, conversation = self.new_chat(server)
         terminal.type("say:before hold:left say:after final")
         terminal.expect("final\n")
         terminal.expect("before")
-        self.ws.hold_pid("left")
+        pid = self.ws.hold_pid("left")
         terminal.key(b"\x03")  # Ctrl-C
-        terminal.expect("\n[left before the outcome; the turn keeps running on the server]\n"
+        terminal.expect("\n[left before the outcome; closing the stream interrupts unfinished work]\n"
                         f"Resume with: {REPO / 'bin' / 'agent'} chat --resume {conversation} --port {server.port}\n")
         self.assertEqual(terminal.exit_code(), 130)
-        self.assertEqual(server.read(conversation)["messages"][-1]["status"], "running")
+        wait_until(lambda: server.read(conversation)["messages"][-1]["status"] == "interrupted",
+                   "the closed terminal stream to interrupt the turn")
+        wait_until(lambda: not pid_alive(pid), "the interrupted runtime to exit")
+        self.assertEqual(server.read(conversation)["messages"],
+                         [asked(1, "say:before hold:left say:after final", "interrupted")])
+        self.assertNotIn("reply", self.ws.records(conversation)[-1])
         self.ws.release("left")
-        wait_until(lambda: server.read(conversation)["next_actor"] == "user", "the turn to finish")
-        self.assertEqual(server.read(conversation)["messages"][-1], replied(1, "beforeafter"))
+        self.assertEqual(len(self.ws.invocations()), 1)
 
     def test_server_stopping_mid_turn_then_gone(self):
         server = self.serve()

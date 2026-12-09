@@ -17,8 +17,8 @@ as a reply. Saved turns show messages in order and reasons for incomplete turns.
 The server still saves who owns the next turn, but that internal status is not
 printed in the chat. Nothing is sent automatically after an incomplete turn.
 
-Ctrl-D exits. Ctrl-C exits as well; it does not cancel a turn in progress, which
-can be read later with ``--resume``.
+Ctrl-D exits. Ctrl-C exits as well; closing the active stream interrupts
+unfinished work. Its recorded outcome can be read later with ``--resume``.
 """
 import argparse
 import json
@@ -227,7 +227,7 @@ def _turn(client: httpx.Client, conversation_id: str, text: str) -> bool:
                         return True
             except KeyboardInterrupt:
                 activity.clear()
-                reply.end("[left before the outcome; the turn keeps running on the server]")
+                reply.end("[left before the outcome; closing the stream interrupts unfinished work]")
                 return False
             activity.clear()
             reply.end("[no outcome: the server ended the stream before the turn finished]")
