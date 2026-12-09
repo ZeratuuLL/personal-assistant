@@ -3,7 +3,7 @@
 Layout under the storage root (``PA_AGENT_HOME``, default the Mac application-data
 folder): ``server.lock``, ``conversations/<id>/meta.json`` and
 ``conversations/<id>/turns.jsonl``. Directories are 0700 and files 0600. Each turn
-record is one JSON line written in a single append. A runtime's own session data
+record is one complete JSON line flushed before execution proceeds. A runtime's own session data
 lives wherever that runtime keeps it and is never touched here. A conversation
 exists for readers once its ``meta.json`` does; a new one gets its turn log first,
 so a folder without ``meta.json`` is not a conversation and is never listed.
@@ -11,12 +11,14 @@ so a folder without ``meta.json`` is not a conversation and is never listed.
 A turn's records, in order: ``user`` (``text``, ``next_actor``), ``launch`` when a
 runtime was started, and ``end`` (``status``, ``next_actor``, the ``error_code`` and
 ``reason`` of a turn that did not complete, the ``reply`` of one that did). Reply
-text is saved nowhere else, so a turn without a completed ``end`` has no reply.
+text is saved only in a completed ``end``, whose optional ``history`` retains
+ordered assistant segments and tools. Tool calls, full public results and usage
+also append during execution, preserving evidence even if a turn never completes.
 
 ``meta.json`` holds the conversation's runtime, its *current* model and effort
 (``set_settings``), the runtime's own session state (``native``) and, once a turn
 was dismissed, ``dismissed``: the numbers of turns the user chose to hide. What
-each turn actually ran with is its ``launch`` record (``turns``), so changing the
+each turn actually ran with is its ``user``/``launch`` record (``turns``), so changing the
 current settings never rewrites history. Every metadata change rereads the file
 and replaces it whole under one guard, so concurrent changes do not undo each other.
 """
@@ -107,12 +109,59 @@ class Store:
             _write_private(self._dir(conversation_id) / "meta.json", json.dumps(meta))
         return meta
 
-    def set_native(self, conversation_id: str, native: dict) -> None:
-        self._change(conversation_id, lambda meta: meta.update(native=native))
+    def native_state(self, conversation_id: str, runtime: str) -> dict:
+        """Private state and last supplied turn for just one native backend."""
+        return _native_state(self.meta(conversation_id), runtime, self.records(conversation_id))
 
-    def set_settings(self, conversation_id: str, model: str, effort: str) -> dict:
-        """Save the model and effort the next turn launches with; returns the metadata."""
-        return self._change(conversation_id, lambda meta: meta.update(model=model, effort=effort))
+    def set_native(self, conversation_id: str, native: dict, *, runtime: str | None = None,
+                   through_turn: int | None = None) -> None:
+        """Save backend state; acknowledge input only after the host accepts it.
+
+        The two-argument form preserves the staged native runner flat format.
+        New runners supply runtime and through_turn explicitly.
+        """
+        if through_turn is not None and (type(through_turn) is not int or through_turn < 0):
+            raise ValueError("invalid native history cursor")
+
+        def change(meta: dict) -> None:
+            if runtime is None and "native_backends" not in meta:
+                meta["native"] = native
+                return
+            backend = runtime or meta["runtime"]
+            states = meta.setdefault("native_backends", {})
+            records = self.records(conversation_id)
+            current = _native_state(meta, backend, records)
+            if through_turn is not None and through_turn > max((r["turn"] for r in records), default=0):
+                raise ValueError("native history cursor cannot skip future turns")
+            cursor = current["through_turn"] if through_turn is None else through_turn
+            if cursor < current["through_turn"]:
+                raise ValueError("native history cursor cannot move backwards")
+            states[backend] = {"data": native, "through_turn": cursor}
+            if backend == meta["runtime"]:
+                meta["native"] = native
+        self._change(conversation_id, change)
+
+    def continuation(self, conversation_id: str, provider: str) -> object:
+        """Opaque state for only this provider; never public model context."""
+        return self.meta(conversation_id).get("continuations", {}).get(provider)
+
+    def set_continuation(self, conversation_id: str, provider: str, data: object) -> None:
+        def change(meta: dict) -> None:
+            meta.setdefault("continuations", {})[provider] = data
+        self._change(conversation_id, change)
+
+    def set_settings(self, conversation_id: str, model: str, effort: str, *, runtime: str | None = None) -> dict:
+        """Save next-turn settings without rewriting earlier turns."""
+        def change(meta: dict) -> None:
+            if runtime is not None and runtime != meta["runtime"]:
+                old = meta["runtime"]
+                meta.setdefault("original_runtime", old)
+                state = _native_state(meta, old, self.records(conversation_id))
+                meta.setdefault("native_backends", {}).setdefault(old, state)
+                meta["runtime"] = runtime
+                meta["native"] = meta["native_backends"].get(runtime, {}).get("data", {})
+            meta.update(model=model, effort=effort)
+        return self._change(conversation_id, change)
 
     def dismiss(self, conversation_id: str, turn: int) -> dict:
         """Mark a turn as dismissed; its records stay. Returns the metadata."""
@@ -133,14 +182,34 @@ class Store:
     def records(self, conversation_id: str) -> list[dict]:
         path = self._dir(conversation_id) / "turns.jsonl"
         try:
-            lines = path.read_text(encoding="utf-8").splitlines()
+            lines = path.read_text(encoding="utf-8").split("\n")
         except FileNotFoundError:
             raise KeyError(conversation_id) from None
         return [json.loads(line) for line in lines if line]
 
     def append(self, conversation_id: str, turn: int, type_: str, **fields) -> dict:
         """Append one record with the next sequence number and return it."""
+        if type_ == "assistant":
+            raise ValueError("assistant text belongs only in a completed end record")
+        if type_ == "end":
+            if fields.get("status") != "completed" and ("reply" in fields or "history" in fields):
+                raise ValueError("unsuccessful turns cannot save assistant history or reply")
+            if "history" in fields:
+                from .context import public_entry
+                fields["history"] = [public_entry(item) for item in fields["history"]]
+                if any(item["type"] not in ("assistant", "tool_call", "tool_result") for item in fields["history"]):
+                    raise ValueError("end history contains only the assistant/tool exchange")
+                text = "".join(item["text"] for item in fields["history"] if item["type"] == "assistant")
+                if text != fields.get("reply"):
+                    raise ValueError("completed history must preserve the exact reply text")
         with self._guard:
+            if type_ == "end" and "history" in fields:
+                from .context import public_entry
+                saved_tools = [public_entry(r) for r in self.records(conversation_id)
+                               if r["turn"] == turn and r["type"] in ("tool_call", "tool_result")]
+                end_tools = [r for r in fields["history"] if r["type"] in ("tool_call", "tool_result")]
+                if end_tools != saved_tools:
+                    raise ValueError("completed history must preserve all recorded calls/results in order")
             if conversation_id not in self._next_seq:
                 saved = self.records(conversation_id)
                 self._next_seq[conversation_id] = saved[-1]["seq"] + 1 if saved else 1
@@ -148,7 +217,13 @@ class Store:
             line = (json.dumps(record, ensure_ascii=False) + "\n").encode("utf-8")
             fd = os.open(self._dir(conversation_id) / "turns.jsonl", os.O_WRONLY | os.O_APPEND)
             try:
-                os.write(fd, line)
+                remaining = memoryview(line)
+                while remaining:
+                    written = os.write(fd, remaining)
+                    if not written:
+                        raise OSError("turn record write made no progress")
+                    remaining = remaining[written:]
+                os.fsync(fd)
             finally:
                 os.close(fd)
             self._next_seq[conversation_id] += 1
@@ -187,20 +262,25 @@ def messages(records: list[dict]) -> list[dict]:
     return result
 
 
-def turns(records: list[dict], dismissed=()) -> list[dict]:
+def turns(records: list[dict], dismissed=(), *, default_runtime: str | None = None) -> list[dict]:
     """One ``{turn, model, effort, dismissed}`` per turn, in order.
 
-    Model and effort are the ones that turn's runtime was launched with, taken from
-    its ``launch`` record and None for a turn that never launched; they are not the
-    conversation's current settings.
+    Settings come from the accepted user record and are refined by launch.
+    Legacy records without runtime can use original_runtime from metadata as
+    default_runtime; never substitute the newly selected backend after a switch.
     """
     result: dict[int, dict] = {}
     for record in records:
         if record["type"] == "user":
-            result[record["turn"]] = {"turn": record["turn"], "model": None, "effort": None,
-                                      "dismissed": record["turn"] in dismissed}
+            result[record["turn"]] = {"turn": record["turn"], "model": record.get("model"),
+                                      "effort": record.get("effort"), "dismissed": record["turn"] in dismissed}
+            runtime = record.get("runtime", default_runtime)
+            if runtime is not None:
+                result[record["turn"]]["runtime"] = runtime
         elif record["type"] == "launch":
-            result[record["turn"]].update(model=record.get("model"), effort=record.get("effort"))
+            result[record["turn"]].update({key: record[key] for key in ("model", "effort") if key in record})
+            if "runtime" in record:
+                result[record["turn"]]["runtime"] = record["runtime"]
     return list(result.values())
 
 
@@ -211,3 +291,15 @@ def status(records: list[dict], turn: int) -> str | None:
         if record["turn"] == turn:
             found = record["status"] if record["type"] == "end" else found or "running"
     return found
+
+
+def _native_state(meta: dict, runtime: str, records: list[dict]) -> dict:
+    state = meta.get("native_backends", {}).get(runtime)
+    if state is not None:
+        return state
+    if runtime != meta["runtime"] or not meta.get("native"):
+        return {"data": {}, "through_turn": 0}
+    # Old native sessions already received their launched turns. Opening a new
+    # format must not resupply these turns or assign the session to another host.
+    through = max((r["turn"] for r in records if r["type"] == "launch"), default=0)
+    return {"data": meta["native"], "through_turn": through}
