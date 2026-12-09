@@ -10,7 +10,7 @@ from pathlib import Path
 import json
 import threading
 from collections.abc import Callable
-from typing import Protocol
+from typing import Protocol, TypedDict
 
 # Codes a description may report through ``Final`` or ``exit_error``.
 RUNTIME_ERROR_CODES = ("runtime_not_logged_in", "model_or_effort_rejected", "effort_unsupported",
@@ -98,6 +98,170 @@ class HistorySnapshot:
                 "responses": [segment["response"] for segment in document["private_segments"]]}
 
 
+class PublicEntry(TypedDict, total=False):
+    """An explicit inert public envelope; context.public_entry validates fields."""
+    turn: int
+    type: str
+    text: str
+    call_id: str
+    name: str
+    arguments: dict
+    result: object
+    outcome: str
+    status: str
+    error_code: str
+
+
+class OwnedContextUpdate(TypedDict):
+    """Trusted app context, declared separately from user/domain text."""
+    turn: int
+    text: str
+
+
+class NativeContextBinding(TypedDict):
+    turn: int
+    user_message_index: int
+    update_message_index: int
+
+
+@dataclass(frozen=True, init=False, repr=False)
+class NativeCapture:
+    """Immutable projected request and full response body, never transport state.
+
+    The native adapter proves normalization and exact user/context placement.
+    This container validates its structural boundary and preserves literal data.
+    """
+    payload: bytes = field(repr=False)
+
+    def __init__(self, *, model: str, projected_prefix: dict, source_response: dict,
+                 context_updates: tuple[OwnedContextUpdate, ...] = (),
+                 context_bindings: tuple[NativeContextBinding, ...] = ()):
+        if (not isinstance(model, str) or not model or not isinstance(projected_prefix, dict)
+                or set(projected_prefix) != {"system", "tools", "messages"}
+                or not isinstance(projected_prefix["system"], (str, list))
+                or not isinstance(projected_prefix["tools"], list)
+                or not isinstance(projected_prefix["messages"], list)
+                or not isinstance(source_response, dict)):
+            raise ValueError("invalid native capture envelope")
+        updates, bindings = list(context_updates), list(context_bindings)
+        turns = []
+        for update in updates:
+            if (not isinstance(update, dict) or set(update) != {"turn", "text"}
+                    or type(update["turn"]) is not int or update["turn"] < 1
+                    or not isinstance(update["text"], str)):
+                raise ValueError("invalid owned context update")
+            turns.append(update["turn"])
+        if len(turns) != len(set(turns)) or len(bindings) != len(updates):
+            raise ValueError("ambiguous native context bindings")
+        for binding, turn in zip(bindings, turns):
+            if (not isinstance(binding, dict)
+                    or set(binding) != {"turn", "user_message_index", "update_message_index"}
+                    or binding["turn"] != turn or type(binding["turn"]) is not int
+                    or type(binding["user_message_index"]) is not int
+                    or type(binding["update_message_index"]) is not int
+                    or not 0 <= binding["user_message_index"] < binding["update_message_index"]
+                       < len(projected_prefix["messages"])):
+                raise ValueError("invalid native context binding")
+        document = {"version": 1, "model": model, "projected_prefix": projected_prefix,
+                    "source_response": source_response, "context_updates": updates,
+                    "context_bindings": bindings}
+        object.__setattr__(self, "payload", json.dumps(
+            document, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+            allow_nan=False).encode("utf-8"))
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "NativeCapture":
+        if not isinstance(data, dict) or set(data) != {
+                "version", "model", "projected_prefix", "source_response",
+                "context_updates", "context_bindings"} or data["version"] != 1:
+            raise ValueError("invalid native capture version")
+        return cls(**{key: value for key, value in data.items() if key != "version"})
+
+    def to_dict(self) -> dict:
+        return json.loads(self.payload)
+
+    @property
+    def model(self) -> str:
+        return self.to_dict()["model"]
+
+    @property
+    def projected_prefix(self) -> dict:
+        return self.to_dict()["projected_prefix"]
+
+    @property
+    def source_response(self) -> dict:
+        return self.to_dict()["source_response"]
+
+    @property
+    def context_updates(self) -> list[OwnedContextUpdate]:
+        return self.to_dict()["context_updates"]
+
+    @property
+    def context_bindings(self) -> list[NativeContextBinding]:
+        return self.to_dict()["context_bindings"]
+
+
+class RefreshSnapshot(Protocol):
+    def __call__(self, *, provider: str, wire_format: str) -> HistorySnapshot: ...
+
+
+class AppendSegment(Protocol):
+    def __call__(self, *, provider: str, wire_format: str, source_id: str,
+                 compatible_runtimes: tuple[str, ...], required_runtimes: tuple[str, ...],
+                 response: dict, complete: bool, source_turn: int | None = None,
+                 capture: NativeCapture | None = None) -> int: ...
+
+
+class ImportPublicHistory(Protocol):
+    def __call__(self, *, target_turn: int, source_id: str, entries: tuple[PublicEntry, ...],
+                 capture_sequences: tuple[int, ...], through_seq: int,
+                 refines: tuple[int, ...] = ()) -> int: ...
+
+
+class AttestHistory(Protocol):
+    def __call__(self, *, target_turn: int, source_id: str, complete: bool,
+                 segment_sequences: tuple[int, ...], supersedes: int | None = None) -> int: ...
+
+
+class FinishCapture(Protocol):
+    def __call__(self, *, source_id: str, complete: bool, segment_sequences: tuple[int, ...],
+                 through_seq: int) -> None: ...
+
+
+@dataclass(frozen=True, init=False, repr=False)
+class NativeServices:
+    """Private launch-bound capabilities; the runner owns validity and drain.
+
+    No Store or executor crosses this boundary. Invocation configuration is
+    child-only, copied on access, and never rendered in repr.
+    """
+    _invocation_env: bytes = field(repr=False)
+    refresh_snapshot: RefreshSnapshot = field(repr=False)
+    append_segment: AppendSegment = field(repr=False)
+    import_public_history: ImportPublicHistory = field(repr=False)
+    attest_history: AttestHistory = field(repr=False)
+    finish_capture: FinishCapture = field(repr=False)
+
+    def __init__(self, *, invocation_env: dict[str, str], refresh_snapshot: RefreshSnapshot,
+                 append_segment: AppendSegment, import_public_history: ImportPublicHistory,
+                 attest_history: AttestHistory, finish_capture: FinishCapture):
+        allowed = {"PA_INVOCATION_ADDRESS", "PA_INVOCATION_TOKEN", "PA_INVOCATION_SCOPE"}
+        if set(invocation_env) != allowed or any(not isinstance(v, str) or not v
+                                                for v in invocation_env.values()):
+            raise ValueError("invalid native invocation configuration")
+        object.__setattr__(self, "_invocation_env", json.dumps(invocation_env).encode("utf-8"))
+        for name, callback in (("refresh_snapshot", refresh_snapshot), ("append_segment", append_segment),
+                               ("import_public_history", import_public_history),
+                               ("attest_history", attest_history), ("finish_capture", finish_capture)):
+            if not callable(callback):
+                raise ValueError("native service requires a callback")
+            object.__setattr__(self, name, callback)
+
+    @property
+    def invocation_env(self) -> dict[str, str]:
+        return json.loads(self._invocation_env)
+
+
 @dataclass(frozen=True)
 class TurnContext:
     """What the driver gives ``launch`` for one turn: where it runs, a private folder, and its event sink."""
@@ -113,6 +277,7 @@ class TurnContext:
     # None preserves unknown legacy acceptance; zero is known empty.
     input_accepted_through_turn: int | None = 0
     snapshot: HistorySnapshot | None = None
+    native_services: NativeServices | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
