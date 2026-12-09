@@ -49,8 +49,6 @@ import time
 from pathlib import Path
 
 from . import procs
-from ..domain_api.invocation_channel import (ADDRESS_ENV, SCOPE_ENV, TOKEN_ENV as INVOCATION_TOKEN_ENV,
-                                             Authority, Server as InvocationServer)
 from .api.usage import summarize
 from .context import NativeHistoryUnavailable, build_context, can_continue_native_session, history_evidence, native_history, public_entry
 from .runtimes.base import (RUNTIME_ERROR_CODES, AssistantMessage, Cancellation, Continuation, Final,
@@ -517,6 +515,9 @@ class Turns:
 
     def _open_invocations(self, turn: _Turn, *, registry=None) -> dict[str, str]:
         """Open one private native channel; cancellation permanently closes admission."""
+        from ..domain_api.invocation_channel import (ADDRESS_ENV, SCOPE_ENV, TOKEN_ENV as INVOCATION_TOKEN_ENV,
+                                                     Authority, Server as InvocationServer)
+
         scope = {"conversation_id": turn.conversation_id, "turn": turn.number, "launch_id": turn.launch_id}
         authority = Authority(scope=scope, ledger=_InvocationLedger(self.store, turn), registry=registry,
                               sink=turn.tool_event, on_child=lambda child: self._on_child(turn, child))
