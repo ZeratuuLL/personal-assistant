@@ -323,10 +323,10 @@ class Workspace:
         return json.loads((self.stub_dir / "sessions" / f"{native_session}.json").read_text())
 
     def turn_log(self, conversation_id: str, number: int) -> list[dict]:
-        """Outcome records without sequence/selection fields; selections are checked from raw records."""
+        """Outcome projection; selection, stop intent and capture proof use raw-record checks."""
         return [{"type": "launch"} if record["type"] == "launch" else
-                {key: value for key, value in record.items() if key not in ("seq", "turn", "runtime", "model", "effort")}
-                for record in self.records(conversation_id) if record["turn"] == number]
+                {key: value for key, value in record.items() if key not in ("seq", "turn", "runtime", "model", "effort", "history_evidence")}
+                for record in self.records(conversation_id) if record["turn"] == number and record["type"] != "stop"]
 
     def catalog(self, name: str, *pages, **options) -> None:
         """Set what ``<name> --catalog`` answers from now on: pages of server-worded entries, plus stub options."""

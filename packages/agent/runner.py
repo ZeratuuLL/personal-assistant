@@ -49,8 +49,10 @@ import time
 from pathlib import Path
 
 from . import procs
+from ..domain_api.invocation_channel import (ADDRESS_ENV, SCOPE_ENV, TOKEN_ENV as INVOCATION_TOKEN_ENV,
+                                             Authority, Server as InvocationServer)
 from .api.usage import summarize
-from .context import NativeHistoryUnavailable, build_context, can_continue_native_session, native_history, public_entry
+from .context import NativeHistoryUnavailable, build_context, can_continue_native_session, history_evidence, native_history, public_entry
 from .runtimes.base import (RUNTIME_ERROR_CODES, AssistantMessage, Cancellation, Continuation, Final,
                             Launch, ManagedCallbacks, ManagedRequest, Native, Text, ToolCall,
                             ToolResult, TurnContext, Usage)
@@ -98,6 +100,9 @@ class _Turn:
         self.native: dict = {}
         self.native_tool_start = None
         self.native_tool_calls: set[str] = set()
+        self.invocation_server = None
+        self.invocation_unregister = None
+        self.launch_id = secrets.token_hex(16)
         self.reply: list[str] = []      # text delivered so far; saved only if the turn completes
         self.done = threading.Event()
         self.settled = False            # the outcome is decided; a stop request no longer changes it
@@ -134,6 +139,55 @@ class _Turn:
             for call_id in sorted(self.calls):
                 self.events.put(("tool_result", {"turn": self.number, "call_id": call_id, "status": status}))
             self.calls = None
+
+
+class _InvocationLedger:
+    """One fsynced record binds execution deduplication and its public fact.
+
+    Private invocation identity is a sibling of the public envelope, excluded by
+    public_entry. Never acknowledge a separate private begin before its call fact.
+    """
+
+    def __init__(self, store: Store, turn: _Turn):
+        self.store, self.turn = store, turn
+
+    def lookup(self, execution_id):
+        with self.turn.guard:
+            return self._lookup(execution_id)
+
+    def _lookup(self, execution_id):
+        return next((record["invocation"] for record in reversed(self.store.records(self.turn.conversation_id))
+                     if record.get("invocation", {}).get("execution_id") == execution_id), None)
+
+    def commit(self, record):
+        turn = self.turn
+        with turn.guard:
+            if turn.settled or (turn.driver_done and record["phase"] != "result"):
+                raise RuntimeError("invocation owner ended")
+            prior = self._lookup(record["execution_id"])
+            if prior == record:
+                return
+            call_id = record["binding"]["host_call_id"]
+            if record["binding"] != {"conversation_id": turn.conversation_id, "turn": turn.number,
+                                      "launch_id": turn.launch_id, "host_call_id": call_id}:
+                raise ValueError("invocation binding mismatch")
+            if record["phase"] == "begin":
+                if turn.stop or prior is not None or call_id in turn.pending:
+                    raise RuntimeError("invocation begin refused")
+                fields = {"call_id": call_id, "name": record["name"], "arguments": record["arguments"]}
+                kind = "tool_call"
+            elif record["phase"] == "result":
+                if prior is None or prior["phase"] != "begin":
+                    raise RuntimeError("invocation result refused")
+                fields = {"call_id": call_id, "result": record["result"], "outcome": record["outcome"]}
+                kind = "tool_result"
+            else:
+                raise ValueError("invalid invocation phase")
+            self.store.append(turn.conversation_id, turn.number, kind, **fields, invocation=record)
+            if kind == "tool_call":
+                turn.pending.add(call_id)
+            else:
+                turn.pending.discard(call_id)
 
 
 class EventSink:
@@ -299,10 +353,15 @@ class Turns:
             turn = self._running.get(conversation_id)
         if turn is None:
             return False
+        stop_error = None
         with turn.guard:
             accepted = not turn.settled     # a stop is accepted until the outcome is decided
             if accepted and turn.stop is None:
                 turn.stop = status
+                try:
+                    self.store.append(turn.conversation_id, turn.number, "stop", status=status)
+                except Exception as error:
+                    stop_error = error  # Still stop owned work if durable acknowledgment fails.
             proc = turn.proc
         if accepted:
             turn.cancel.cancel()
@@ -310,6 +369,8 @@ class Turns:
             if proc is not None:
                 procs.terminate(proc)
         turn.done.wait()
+        if stop_error is not None:
+            raise stop_error
         return accepted
 
     def _run(self, turn: _Turn, text: str, lock: threading.Lock) -> None:
@@ -326,8 +387,13 @@ class Turns:
             code = "session_unavailable" if isinstance(error, NativeHistoryUnavailable) else "runtime_failed"
             status, error_code = turn.stop or "failed", None if turn.stop else code
         finally:
+            # Close admission immediately, but keep results of admitted calls
+            # writable until the authority has drained and settlement begins.
             with turn.guard:
                 turn.driver_done = True
+            if turn.invocation_server is not None:
+                turn.invocation_server.close()
+                turn.invocation_unregister()
         if turn.token is not None:
             self.sink.drain(turn.token, lambda: turn.stop is not None)
         with turn.guard:  # decided once: an accepted stop is the outcome, never a completion
@@ -338,15 +404,27 @@ class Turns:
         for path in turn.files:
             Path(path).unlink(missing_ok=True)
         for call_id in sorted(turn.pending):
-            entry = {"type": "tool_result", "call_id": call_id, "result": None, "outcome": "uncertain"}
-            self.store.append(turn.conversation_id, turn.number, "tool_result",
-                              **{key: value for key, value in entry.items() if key != "type"})
+            records = self.store.records(turn.conversation_id)
+            # An append can write its full record and then fail acknowledgment.
+            # Preserve that available result; the end append fsyncs the same log.
+            saved = next((r for r in records if r["turn"] == turn.number
+                          and r["type"] == "tool_result" and r["call_id"] == call_id), None)
+            if saved is None:
+                saved = self.store.append(turn.conversation_id, turn.number, "tool_result",
+                                          **_uncertain_fields(records, turn.number, call_id))
             if turn.history is not None:
-                turn.history.append(entry)
+                turn.history.append(public_entry(saved))
         ending = _ending(status, error_code, "".join(turn.reply))
         if status == "completed" and turn.history is not None:
             ending["history"] = turn.history
             ending["reply"] = "".join(item["text"] for item in turn.history if item["type"] == "assistant")
+        if turn.invocation_server is not None:
+            records = self.store.records(turn.conversation_id)
+            provisional = {"seq": records[-1]["seq"] + 1, "turn": turn.number, "type": "end", **ending}
+            ending["history_evidence"] = history_evidence(
+                [*records, provisional], turn=turn.number, source_id=turn.launch_id, complete=False,
+                segment_sequences=[r["seq"] for r in records if r["type"] == "private_segment"
+                                   and r.get("source_turn", r["turn"]) == turn.number])
         end = self.store.append(turn.conversation_id, turn.number, "end", **ending)
         usage = summarize(self.store.records(turn.conversation_id))
         # The turn is over once its end record is saved: free the conversation before the client
@@ -382,6 +460,7 @@ class Turns:
         turn.native_tool_start = lambda call_id: self.store.append(
             turn.conversation_id, turn.number, "native_tool_start", call_id=call_id)
         turn.token = self.sink.open(turn)
+        invocation_env = self._open_invocations(turn)
         context = TurnContext(turn.conversation_id, turn.number, Path(self.cwd), self.store.root / "turns",
                               self.sink.address, turn.token, history=history,
                               history_through_turn=(state["through_turn"] or 0) if delegated else
@@ -394,13 +473,13 @@ class Turns:
             launch_with = Launch(runtime.argv(meta["model"], meta["effort"], dict(state["data"])))
         turn.files = launch_with.files
         argv = [executable, *launch_with.argv]
-        env = procs.clean_env({**os.environ, **launch_with.env, SINK_ENV: self.sink.address, TOKEN_ENV: turn.token})
+        env = procs.clean_env({**os.environ, **launch_with.env, **invocation_env, SINK_ENV: self.sink.address, TOKEN_ENV: turn.token})
         with turn.guard:
             if turn.stop:
                 return turn.stop, None
             proc = procs.spawn(argv, self.cwd, env)
             turn.proc = proc
-        launch = {"argv": argv, **{key: meta[key] for key in ("runtime", "model", "effort")}}
+        launch = {"argv": argv, "launch_id": turn.launch_id, **{key: meta[key] for key in ("runtime", "model", "effort")}}
         child = procs.identity(proc.pid)
         if child:
             launch["child"] = child
@@ -435,6 +514,41 @@ class Turns:
         return _outcome(turn.stop, finals, exit_code,
                         lambda: runtime.exit_error(exit_code, "".join(stderr_tail)))
 
+
+    def _open_invocations(self, turn: _Turn, *, registry=None) -> dict[str, str]:
+        """Open one private native channel; cancellation permanently closes admission."""
+        scope = {"conversation_id": turn.conversation_id, "turn": turn.number, "launch_id": turn.launch_id}
+        authority = Authority(scope=scope, ledger=_InvocationLedger(self.store, turn), registry=registry,
+                              sink=turn.tool_event, on_child=lambda child: self._on_child(turn, child))
+        token = secrets.token_hex(32)
+        server = InvocationServer(authority, token)
+        turn.invocation_server = server
+        turn.invocation_unregister = turn.cancel.register(authority.cancel_all)
+        return {ADDRESS_ENV: server.address, INVOCATION_TOKEN_ENV: token,
+                SCOPE_ENV: json.dumps(scope, separators=(",", ":"))}
+
+    def _native_snapshot(self, turn: _Turn, *, provider: str, wire_format: str):
+        """Freeze finalized history separately from the active exchange; infer no ack."""
+        with turn.guard:
+            if turn.driver_done or turn.settled:
+                raise NativeHistoryUnavailable()
+            records = self.store.records(turn.conversation_id)
+            return self.store.snapshot(turn.conversation_id, provider=provider, runtime=turn.meta["runtime"],
+                                       wire_format=wire_format, through_seq=records[-1]["seq"],
+                                       through_turn=turn.number - 1)
+
+    def _append_native_segment(self, turn: _Turn, *, provider: str, wire_format: str, source_id: str,
+                               compatible_runtimes, required_runtimes, response: dict, complete: bool,
+                               source_turn: int | None = None) -> int:
+        """Persist a trusted native capture while its owning driver is still active."""
+        with turn.guard:
+            if turn.driver_done or turn.settled:
+                raise NativeHistoryUnavailable()
+            record = self.store.append_private_segment(
+                turn.conversation_id, turn.number, runtime=turn.meta["runtime"], provider=provider,
+                wire_format=wire_format, source_id=source_id, compatible_runtimes=compatible_runtimes,
+                required_runtimes=required_runtimes, response=response, complete=complete, source_turn=source_turn)
+            return record["seq"]
 
     def _managed(self, turn: _Turn, runtime) -> tuple[str, str | None]:
         meta = turn.meta
@@ -547,8 +661,18 @@ def _drain(stream, tail: list[str]) -> None:
             kept -= len(tail.pop(0))
 
 
+def _uncertain_fields(records, turn, call_id):
+    fields = {"call_id": call_id, "result": None, "outcome": "uncertain"}
+    invocation = next((record.get("invocation") for record in reversed(records)
+                       if record["turn"] == turn and record["type"] == "tool_call"
+                       and record["call_id"] == call_id), None)
+    if invocation is not None:
+        fields["invocation"] = {**invocation, "phase": "result", "result": None, "outcome": "uncertain"}
+    return fields
+
+
 def recover(store: Store) -> None:
-    """Close turns left open by an earlier server as interrupted; relaunch nothing."""
+    """Close open turns with their saved stop intent or interruption; relaunch nothing."""
     for meta in store.all():
         records = store.records(meta["id"])
         pending = open_turn(records)
@@ -561,5 +685,8 @@ def recover(store: Store) -> None:
         calls = {r["call_id"] for r in records if r["turn"] == pending["turn"] and r["type"] == "tool_call"}
         results = {r["call_id"] for r in records if r["turn"] == pending["turn"] and r["type"] == "tool_result"}
         for call_id in sorted(calls - results):
-            store.append(meta["id"], pending["turn"], "tool_result", call_id=call_id, result=None, outcome="uncertain")
-        store.append(meta["id"], pending["turn"], "end", **_ending("interrupted"))
+            store.append(meta["id"], pending["turn"], "tool_result",
+                         **_uncertain_fields(records, pending["turn"], call_id))
+        stop = next((r["status"] for r in reversed(records)
+                     if r["turn"] == pending["turn"] and r["type"] == "stop"), "interrupted")
+        store.append(meta["id"], pending["turn"], "end", **_ending(stop))
