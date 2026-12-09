@@ -5,11 +5,38 @@ description: Read and manage Google Calendar events and invitations with explici
 
 # Calendar events
 
-Use `calendar` for reads and `calendar_write` for authorized mutations. The declared tool schemas
-define operations and compatible fields. Resolve `profile` to the user's saved
+Use `calendar` for reads and `calendar_write` for authorized mutations. Select
+the action with `operation`. Resolve `profile` to the user's saved
 Google profile or its account email; do not substitute another account.
 Choose the intended calendar explicitly. `primary` selects this account's own
 calendar. The backend owns authentication and identity verification.
+
+## Tool arguments
+
+Every operation except `list_profiles` requires `profile`. Calendar selection
+uses `calendar`, default `primary`; `freebusy` instead takes `calendars`, a list
+of calendar IDs. All IDs, dates and text fields are strings. Use only the fields
+listed for the selected operation, in addition to `operation` and `profile`.
+
+| Operation | Required additional fields | Optional fields |
+| --- | --- | --- |
+| `list_profiles` | None; omit `profile` too | None |
+| `connection_status` | None | None |
+| `calendars` | None | `limit`, `page_token` |
+| `list` | `after`, `before` | `calendar`, `timezone`, `query`, `limit`, `page_token` |
+| `get`, `attendees` | `event_id` | `calendar` |
+| `freebusy` | `after`, `before` | `calendars`, `timezone` |
+| `create` (write) | `title`, `start`, `end` | `calendar`, `timezone`, `description`, `location`, `attendees`, `event_id`, `send_updates`, `google_meet`, `preview` |
+| `update` (write) | `event_id`, `etag`, at least one change below | `calendar`, `scope`, `send_updates`, `title`, `description`, `clear_description`, `location`, `clear_location`, `start`, `end`, `timezone`, `add_attendees`, `remove_attendees`, `preview` |
+| `cancel` (write) | `event_id`, `etag` | `calendar`, `scope`, `send_updates`, `preview` |
+| `respond` (write), `respond_preview` (read) | `event_id`, `etag`, `response` | `calendar`, `scope`, `send_updates`, `comment`, `clear_comment` |
+| `propose_time` | `event_id`, `start`, `end`, `timezone` | `calendar`, `scope` (`event` or `instance`), `comment` |
+
+`limit` is an integer; `attendees`, `add_attendees` and `remove_attendees` are
+lists of email-address strings. `preview`, `google_meet` and all `clear_*` fields
+are booleans. Creation uses the same start/end and notification meanings below;
+use `meeting-scheduling` for meeting-specific decisions. Omit fields that are
+not being changed; do not use null as a clearing operation.
 
 ## Read events and availability
 
@@ -75,7 +102,11 @@ change, then proceed. Use the current etag from `get`, preserving its quotes.
 Resolve genuinely ambiguous targets before writing.
 
 `update` changes title, description, location, paired start/end or guests.
+Supply at least one of `title`, `description`, `clear_description`, `location`,
+`clear_location`, `start`, `add_attendees` or `remove_attendees`.
 Explicit clear fields remove description/location; omitted fields stay unchanged.
+Do not combine `description` with `clear_description`, `location` with
+`clear_location`, or reply `comment` with `clear_comment`.
 Retained guests keep their RSVP state and the organizer cannot be removed.
 Membership changes require a visible complete roster. Calendar write access does
 not itself establish event-specific rights: guests need modify permission to

@@ -6,7 +6,7 @@ description: Retrieve Google Maps opening hours, aggregate ratings, attributed r
 # Place information
 
 Use the registered `map` tool with `operation: "place"`; do not scrape Google
-Maps. The tool's declared schema defines the inputs. The backend owns provider access and credentials.
+Maps. The backend owns provider access and credentials.
 
 Choose exactly one location input:
 
@@ -16,6 +16,10 @@ Choose exactly one location input:
 Set `include` to only the requested facts: `hours`, `rating`, `reviews`, or
 `website`. These fields can trigger higher Places billing tiers. Never add reviews
 speculatively.
+
+`include` is a list of those strings and is required. Optional `language_code`
+is a language code such as `en` or `fr`. Use only these fields, `operation`, and
+the one selected location input for this operation.
 
 ```json
 {"operation":"place","query":"Space Needle, Seattle, WA","include":["hours","rating"]}
