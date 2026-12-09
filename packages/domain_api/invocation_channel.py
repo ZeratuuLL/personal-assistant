@@ -159,16 +159,20 @@ class Authority:
                 raise ChannelError("cancelled_before_start")
             if self.on_child is None:
                 raise ChannelError("child_owner_unavailable")
-            self.on_child(_copy(owned))
+            self.on_child(_copy({**owned, "call_id": binding["host_call_id"]}))
             if active.cancelled.is_set():
                 active.not_started = True
                 raise ChannelError("cancelled_before_start")
+
+        def progress(event):
+            if self.sink is not None:
+                self.sink(_copy({**event, "call_id": binding["host_call_id"]}))
 
         try:
             if active.cancelled.is_set():
                 result = errors.stopped_summary()
             else:
-                call = self.registry.begin(name, fact["arguments"], self.sink, binding["host_call_id"], on_child=child)
+                call = self.registry.begin(name, fact["arguments"], progress, binding["host_call_id"], on_child=child)
                 with self._lock:
                     active.call = call
                     if active.cancelled.is_set():

@@ -32,17 +32,21 @@ def bindings() -> list[str]:
     return [SKILL_TEXT]
 
 
-def text_with_skills(*, now: datetime.datetime | None = None) -> str:
-    """Assistant policy and canonical skill names/descriptions, without machine details."""
+def text_with_skills() -> str:
+    """Policy and canonical skill catalog; consumers freeze this prefix for continuation."""
+    lines = [f"- `{entry['id']}`: {entry['description']}" for entry in _generate().skills_document()["skills"]]
+    return (text().rstrip("\n") + "\n\n## Skills\n\n"
+            f"Use `{SKILL_TEXT}` with a canonical `name` below to read its full instructions.\n\n"
+            + "\n".join(lines) + "\n")
+
+
+def context_update(*, now: datetime.datetime | None = None) -> str:
+    """Capture one logical-turn clock update to append without replacing the saved prefix."""
     now = datetime.datetime.now(datetime.timezone.utc) if now is None else now
     if now.tzinfo is None or now.utcoffset() is None:
         raise ValueError("logical clock must include a timezone")
     timestamp = now.astimezone(datetime.timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
-    lines = [f"- `{entry['id']}`: {entry['description']}" for entry in _generate().skills_document()["skills"]]
-    return (text().rstrip("\n") + f"\n\nCurrent date and time (UTC): {timestamp}\n"
-            + "\n## Skills\n\n"
-            f"Use `{SKILL_TEXT}` with a canonical `name` below to read its full instructions.\n\n"
-            + "\n".join(lines) + "\n")
+    return f"Current date and time (UTC): {timestamp}\n"
 
 
 def server_command(checkout: Path) -> str:

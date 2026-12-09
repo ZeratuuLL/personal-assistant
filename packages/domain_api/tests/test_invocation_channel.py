@@ -9,7 +9,7 @@ from unittest.mock import patch
 import anyio
 from mcp.shared.memory import create_connected_server_and_client_session
 
-from packages.domain_api import generate, invoke
+from packages.domain_api import generate, invoke, trace
 from packages.domain_api.invocation_channel import (
     ADDRESS_ENV, TOKEN_ENV, SCOPE_ENV, Authority, ChannelError, Client, Server, binding_for,
 )
@@ -119,6 +119,40 @@ class InvocationChannelTest(DispatchCase):
         self.assertEqual(answer["result"], {"status": "ok", "data": {"facts": [1, 2]}})
         self.assertEqual(self.owned[0]["pid"], self.launches()[0]["pid"])
 
+    def test_punctuated_host_id_correlates_owner_events_and_ledger_but_not_private_trace(self):
+        host_id = "native:call/1"
+
+        def own(child):
+            self.assertEqual(child["call_id"], host_id)
+            self.assertEqual(self.ledger.records()[-1]["binding"], self.binding(host_id))
+            self.assertEqual(self.ledger.records()[-1]["phase"], "begin")
+            self.assertEqual(self.launches(), [])
+            self.assertEqual(os.getpgid(child["pid"]), child["pgid"])
+            self.owned.append(child)
+
+        authority = Authority(scope=SCOPE, registry=self.registry, ledger=self.ledger,
+                              on_child=own, sink=self.seen.append)
+        arguments = {"operation": "read", "stdout_text": "PA_READY sign in in the opened tab\n",
+                     "stderr_text": "INVALID_INPUT: synthetic failure", "exit_code": 2}
+        with patch.object(trace, "record", wraps=trace.record) as recorded:
+            answer = self.call(host_id, arguments=arguments, authority=authority)
+        self.assertEqual(answer["result"]["error"], "INVALID_INPUT")
+        self.assertEqual(len(self.launches()), 1)
+        self.assertEqual(self.owned, [{"call_id": host_id, "pid": self.launches()[0]["pid"],
+                                      "pgid": self.launches()[0]["pid"]}])
+        self.assertEqual({event["kind"] for event in self.seen}, {"progress", "readiness", "result"})
+        self.assertTrue(all(event["call_id"] == host_id for event in self.seen))
+        self.assertEqual([event["sequence"] for event in self.seen], list(range(1, len(self.seen) + 1)))
+        self.assertTrue(all(record["binding"] == self.binding(host_id) for record in self.ledger.records()))
+        recorded.assert_called_once()
+        private_id = recorded.call_args.args[0]
+        self.assertNotEqual(private_id, host_id)
+        self.assertTrue(trace.is_call_id(private_id))
+        self.assertEqual(trace.lookup(private_id)["call_id"], private_id)
+        self.assertNotIn(private_id, json.dumps([answer, self.owned, self.seen, self.ledger.records()]))
+        self.assertEqual(self.call(host_id, arguments=arguments, authority=authority), answer)
+        self.assertEqual(len(self.launches()), 1)
+
     def test_failed_begin_ack_prevents_effect_even_when_begin_was_already_saved(self):
         for phase in ("before", "after"):
             with self.subTest(phase=phase):
@@ -126,12 +160,12 @@ class InvocationChannelTest(DispatchCase):
                 setattr(ledger, phase, lambda record: (_ for _ in ()).throw(OSError("synthetic storage failure")))
                 authority = self.authority_for(ledger)
                 with self.assertRaises(ChannelError):
-                    self.call(authority=authority)
+                    self.call("native:call/1", authority=authority)
                 self.assertEqual(self.launches(), [])
                 setattr(ledger, phase, None)
                 if phase == "after":
                     recovered = self.authority_for(Ledger(ledger.path))
-                    self.assertEqual(self.call(authority=recovered)["outcome"], "uncertain")
+                    self.assertEqual(self.call("native:call/1", authority=recovered)["outcome"], "uncertain")
                     self.assertEqual(self.launches(), [])
 
     def test_duplicate_conflict_and_distinct_calls_survive_ledger_reopen(self):
@@ -214,7 +248,7 @@ class InvocationChannelTest(DispatchCase):
         ready = threading.Event()
         authority = self.authority_for(self.ledger, sink=lambda event: ready.set() if event["kind"] == "readiness" else None)
         client, _ = self.server(authority)
-        call = client.begin("probe_write", {"operation": "slow_write", "seconds": 30}, "write")
+        call = client.begin("probe_write", {"operation": "slow_write", "seconds": 30}, "native:write/1")
         work = Background(call.wait)
         self.assertTrue(ready.wait(5))
         self.assertTrue(call.cancel()["cancel_requested"])
@@ -222,7 +256,7 @@ class InvocationChannelTest(DispatchCase):
         self.assertEqual(result["error"], "cancelled")
         self.assertTrue(result["uncertain"])
         self.assertEqual(self.ledger.records()[-1]["outcome"], "uncertain")
-        replay = client.begin("probe_write", {"operation": "slow_write", "seconds": 30}, "write").wait()
+        replay = client.begin("probe_write", {"operation": "slow_write", "seconds": 30}, "native:write/1").wait()
         self.assertEqual(replay, result)
         self.assertEqual(len(self.launches()), 1)
 
