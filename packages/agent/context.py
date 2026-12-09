@@ -261,7 +261,8 @@ def history_evidence(records: list[dict], *, turn: int, source_id: str, complete
     The owner supplies complete only from authoritative public capture/export
     evidence; required private captures are checked separately for each target.
     records includes the finalized or provisional end (with its assigned seq).
-    segment_sequences explicitly enumerates required response captures in order;
+    segment_sequences explicitly attests logical response order, which may
+    differ from append order after a proven late import. IDs stay unchanged;
     omitted/missing segments remain incomplete when the snapshot is checked.
     """
     if not isinstance(source_id, str) or not source_id or type(complete) is not bool:
@@ -272,7 +273,7 @@ def history_evidence(records: list[dict], *, turn: int, source_id: str, complete
     segments = {record["seq"]: record for record in sources if record["type"] == "private_segment"}
     sequences = list(segment_sequences)
     if (any(type(seq) is not int or seq not in segments for seq in sequences)
-            or sequences != sorted(set(sequences))):
+            or len(sequences) != len(set(sequences))):
         raise ValueError("invalid required private segment identities")
     public = public_history([record for record in records if record["turn"] == turn])
     return {
@@ -313,6 +314,7 @@ def build_history_snapshot(records: list[dict], *, provider: str, runtime: str,
         issues.append("public_source_without_user")
 
     declared_private = {}
+    private_order = {}
     for turn in turns:
         sources = _turn_sources(saved, turn)
         users = [record for record in sources if record["type"] == "user"]
@@ -354,9 +356,13 @@ def build_history_snapshot(records: list[dict], *, provider: str, runtime: str,
                 or any(not isinstance(name, str) for name in ref["required_runtimes"]) for ref in expected):
             issues.append(f"turn:{turn}:private_requirements_unknown")
             continue
-        if [ref["seq"] for ref in expected] != sorted({ref["seq"] for ref in expected}):
-            issues.append(f"turn:{turn}:private_source_order_invalid")
-        for ref in expected:
+        if len(expected) != len({ref["seq"] for ref in expected}):
+            issues.append(f"turn:{turn}:private_source_order_ambiguous")
+        for position, ref in enumerate(expected):
+            if ref["seq"] in private_order:
+                issues.append(f"turn:{turn}:private_source_order_ambiguous")
+                continue
+            private_order[ref["seq"]] = (turn, position)
             declared_private[ref["seq"]] = ref
             actual = segments.get(ref["seq"])
             if runtime in ref["required_runtimes"]:
@@ -369,8 +375,16 @@ def build_history_snapshot(records: list[dict], *, provider: str, runtime: str,
 
     compatible = []
     seen_sources = set()
-    previous_anchor = -1
-    anchor_limit = sum(entry["type"] != "assistant" for entry in public)
+    # Anchors count public non-assistant entries, as continuation-v2 does.
+    # A claimed source turn must agree with that public position.
+    turn_bounds = {}
+    anchor_count = 0
+    for entry in public:
+        if entry["type"] == "user":
+            turn_bounds[entry["turn"]] = [anchor_count + 1, None]
+        if entry["type"] == "turn_end" and entry["turn"] in turn_bounds:
+            turn_bounds[entry["turn"]][1] = anchor_count
+        anchor_count += entry["type"] != "assistant"
     for record in saved:
         if record["type"] != "private_segment":
             continue
@@ -400,20 +414,31 @@ def build_history_snapshot(records: list[dict], *, provider: str, runtime: str,
                 or runtime not in checked["compatible_runtimes"]):
             issues.append(f"segment:{record['seq']}:incompatible_private_material")
             continue
-        anchor = checked["response"]["anchor"]
-        if not previous_anchor <= anchor <= anchor_limit:
-            issues.append(f"segment:{record['seq']}:invalid_response_order")
-        previous_anchor = anchor
         compatible.append({"seq": record["seq"], "source_turn": source_turn, **checked})
+
+    # Capture append time is provenance, not conversation order. The evidence
+    # owner supplies within-turn order; public source turns supply cross-turn order.
+    compatible.sort(key=lambda segment: private_order[segment["seq"]])
+    previous_anchor = -1
+    for segment in compatible:
+        anchor = segment["response"]["anchor"]
+        bounds = turn_bounds.get(segment["source_turn"])
+        if (bounds is None or bounds[1] is None or not bounds[0] <= anchor <= bounds[1]
+                or anchor < previous_anchor):
+            issues.append(f"segment:{segment['seq']}:invalid_response_order")
+        previous_anchor = anchor
 
     continuations = json.loads(_snapshot_bytes(continuations or {}))
     for origin, continuation in continuations.items():
         declarations = [ref for ref in declared_private.values() if ref["provider"] == origin]
         if origin != provider or (declarations and not any(runtime in ref["required_runtimes"] for ref in declarations)):
             continue  # Preserve inapplicable source blobs without treating them as target requirements.
-        captured = [record["segment"].get("response") for record in saved
-                    if record["type"] == "private_segment" and isinstance(record.get("segment"), dict)
-                    and record["segment"].get("provider") == origin]
+        captured_sources = [record for record in saved
+                            if record["type"] == "private_segment" and record["seq"] in private_order
+                            and isinstance(record.get("segment"), dict)
+                            and record["segment"].get("provider") == origin]
+        captured_sources.sort(key=lambda record: private_order[record["seq"]])
+        captured = [record["segment"].get("response") for record in captured_sources]
         expected = {"version": 2, "provider": origin, "responses": captured}
         if continuation != expected:
             issues.append(f"continuation:{origin}:source_not_established")

@@ -277,6 +277,91 @@ class SnapshotTests(unittest.TestCase):
         self.assertNotEqual(current.digest, first.digest)
         self.assertEqual(current.public_history[-1]["text"], "new user input")
 
+    def test_late_import_uses_logical_turn_order_and_preserves_source_ids(self):
+        for turn, text in ((1, "first"), (2, "second")):
+            self.store.append(self.cid, turn, "user", text=text, next_actor="agent")
+            self.store.append(self.cid, turn, "end", status="completed", reply=text, next_actor="user")
+        captures = {}
+        for source_turn, anchor, text in ((2, 3, "second"), (1, 1, "first")):
+            response = {"anchor": anchor, "public": [{"type": "assistant", "text": text}],
+                        "output": [{"type": "thinking", "signature": f"signature-{source_turn}"},
+                                   {"type": "text", "text": text}]}
+            captures[source_turn] = self.store.append_private_segment(
+                self.cid, 2, source_turn=source_turn, provider="anthropic", runtime="claude-code-local",
+                wire_format="anthropic-messages-v1", source_id=f"response-{source_turn}",
+                compatible_runtimes=["claude-code-local", "anthropic-api"],
+                response=response, complete=True)
+            evidence = history_evidence(self.store.records(self.cid), turn=source_turn,
+                                        source_id=f"proven-export-{source_turn}", complete=True,
+                                        segment_sequences=[captures[source_turn]["seq"]])
+            self.store.attest_history(self.cid, source_turn, evidence)
+        continuation = {"version": 2, "provider": "anthropic",
+                        "responses": [captures[turn]["segment"]["response"] for turn in (1, 2)]}
+        self.store.set_continuation(self.cid, "anthropic", continuation)
+        before = self.store.records(self.cid)
+        snapshot = self.store.snapshot(self.cid, **TARGET)
+        self.assertTrue(snapshot.complete, snapshot.issues)
+        self.assertEqual([(s["source_turn"], s["response"]["anchor"]) for s in snapshot.private_segments],
+                         [(1, 1), (2, 3)])
+        self.assertEqual([s["seq"] for s in snapshot.private_segments],
+                         [captures[1]["seq"], captures[2]["seq"]])
+        self.assertEqual([s["source_id"] for s in snapshot.private_segments], ["response-1", "response-2"])
+        self.assertEqual([r["seq"] for r in snapshot.source_private_segments],
+                         [captures[2]["seq"], captures[1]["seq"]])
+        self.assertEqual(snapshot.continuation, continuation)
+        _, native, _ = wire.initial("anthropic", snapshot.public_history, snapshot.continuation)
+        self.assertEqual([block["signature"] for item in native if isinstance(item.get("content"), list)
+                          for block in item["content"] if block["type"] == "thinking"],
+                         ["signature-1", "signature-2"])
+        self.assertEqual(Store(self.root).snapshot(self.cid, **TARGET), snapshot)
+        self.assertEqual(self.store.records(self.cid), before)
+
+    def test_attested_within_turn_order_can_differ_from_append_sequence(self):
+        self.append("user", text="question", next_actor="agent")
+        call = {"type": "tool_call", "call_id": "call", "name": "weather", "arguments": {}}
+        result = {"type": "tool_result", "call_id": "call", "result": "full result", "outcome": "completed"}
+        self.append("tool_call", **{k: v for k, v in call.items() if k != "type"})
+        self.append("tool_result", **{k: v for k, v in result.items() if k != "type"})
+        reply = {"type": "assistant", "text": "answer"}
+        later = self.segment({"anchor": 3, "public": [reply], "output": [{"type": "text", "text": "answer"}]},
+                             "later-response")
+        earlier = self.segment({"anchor": 1, "public": [call],
+                                "output": [{"type": "tool_use", "id": "call", "name": "weather", "input": {}}]},
+                               "earlier-response")
+        self.finish([call, result, reply], [earlier["seq"], later["seq"]])
+        snapshot = self.store.snapshot(self.cid, **TARGET)
+        self.assertTrue(snapshot.complete, snapshot.issues)
+        self.assertEqual([s["source_id"] for s in snapshot.private_segments],
+                         ["earlier-response", "later-response"])
+        _, native, _ = wire.initial("anthropic", snapshot.public_history, snapshot.continuation)
+        self.assertEqual(native[1]["content"][0]["id"], "call")
+        self.assertEqual(native[2]["content"][0]["content"], "full result")
+
+        records = self.store.records(self.cid)
+        conflicting = copy.deepcopy(records)
+        conflicting[-1]["history_evidence"]["private_segments"].reverse()
+        result = build_history_snapshot(conflicting, **TARGET)
+        self.assertFalse(result.complete)
+        self.assertTrue(any("invalid_response_order" in issue for issue in result.issues))
+        duplicate = copy.deepcopy(records)
+        duplicate[-1]["history_evidence"]["private_segments"].append(
+            duplicate[-1]["history_evidence"]["private_segments"][0])
+        result = build_history_snapshot(duplicate, **TARGET)
+        self.assertFalse(result.complete)
+        self.assertTrue(any("private_source_order_ambiguous" in issue for issue in result.issues))
+
+    def test_attested_anchor_cannot_claim_another_turn_position(self):
+        self.append("user", text="first", next_actor="agent")
+        self.append("end", status="completed", reply="first", next_actor="user")
+        segment = self.segment({"anchor": 3, "public": [{"type": "assistant", "text": "first"}],
+                                "output": [{"type": "text", "text": "first"}]}, "misplaced-response")
+        evidence = history_evidence(self.store.records(self.cid), turn=1, source_id="export",
+                                    complete=True, segment_sequences=[segment["seq"]])
+        self.store.attest_history(self.cid, 1, evidence)
+        snapshot = self.store.snapshot(self.cid, **TARGET)
+        self.assertFalse(snapshot.complete)
+        self.assertTrue(any("invalid_response_order" in issue for issue in snapshot.issues))
+
     def test_transport_headers_are_not_a_private_response_capture(self):
         before = self.store.records(self.cid)
         with self.assertRaises(ValueError):
