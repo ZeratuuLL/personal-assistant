@@ -3,7 +3,10 @@
 Layout under the storage root (``PA_AGENT_HOME``, default the Mac application-data
 folder): ``server.lock``, ``conversations/<id>/meta.json`` and
 ``conversations/<id>/turns.jsonl``. Directories are 0700 and files 0600. Each turn
-record is one complete JSON line flushed before execution proceeds. A runtime's own session data
+record is one complete JSON line flushed before execution proceeds. Log readers
+and writers share an OS lock. An incomplete crash tail is archived privately in
+the conversation's incomplete-records/ directory before log repair; completed
+records and their schema stay unchanged. A runtime's own session data
 lives wherever that runtime keeps it and is never touched here. A conversation
 exists for readers once its ``meta.json`` does; a new one gets its turn log first,
 so a folder without ``meta.json`` is not a conversation and is never listed.
@@ -22,11 +25,15 @@ each turn actually ran with is its ``user``/``launch`` record (``turns``), so ch
 current settings never rewrites history. Every metadata change rereads the file
 and replaces it whole under one guard, so concurrent changes do not undo each other.
 """
+import base64
+import fcntl
+import hashlib
 import json
 import os
 import re
 import threading
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -70,7 +77,6 @@ class Store:
         _private_dir(self.root)
         _private_dir(self.conversations)
         self._guard = threading.Lock()
-        self._next_seq: dict[str, int] = {}
 
     def _dir(self, conversation_id: str) -> Path:
         if not isinstance(conversation_id, str) or not _ID.fullmatch(conversation_id):
@@ -197,21 +203,76 @@ class Store:
         return self._change(conversation_id, change)
 
     def preview(self, conversation_id: str) -> str:
-        """The start of the conversation's first user message; empty before any message."""
+        """The start of the first committed user message; empty before any message."""
+        records = self.records(conversation_id)
+        return records[0]["text"][:PREVIEW_CHARS] if records else ""
+
+    @contextmanager
+    def _log(self, conversation_id: str):
+        """One read/repair/append boundary, shared by threads and Store processes.
+
+        Lock the existing log inode and never replace it. A killed writer releases
+        the OS lock; the next reader can then preserve and repair its final tail.
+        """
         try:
-            with open(self._dir(conversation_id) / "turns.jsonl", encoding="utf-8") as log:
-                first = log.readline()
+            log = (self._dir(conversation_id) / "turns.jsonl").open("r+b")
         except FileNotFoundError:
             raise KeyError(conversation_id) from None
-        return json.loads(first)["text"][:PREVIEW_CHARS] if first.strip() else ""
+        with log:
+            fcntl.flock(log.fileno(), fcntl.LOCK_EX)
+            try:
+                yield log, self._read_log(log)
+            finally:
+                fcntl.flock(log.fileno(), fcntl.LOCK_UN)
+
+    def _read_log(self, log) -> list[dict]:
+        raw = log.read()
+        boundary = raw.rfind(b"\n") + 1
+        # Corruption inside the committed prefix is not a crash-tail repair.
+        records = [json.loads(line) for line in raw[:boundary].split(b"\n") if line]
+        tail = raw[boundary:]
+        if not tail:
+            return records
+        try:
+            final = json.loads(tail)
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            # Preserve every byte and its origin durably BEFORE shortening the
+            # log. These private artifacts are never public history/model input.
+            folder = Path(log.name).parent
+            archive = folder / "incomplete-records"
+            _private_dir(archive)
+            evidence = {
+                "version": 1,
+                "source": "turns.jsonl",
+                "offset": boundary,
+                "source_size": len(raw),
+                "prefix_sha256": hashlib.sha256(raw[:boundary]).hexdigest(),
+                "fragment_sha256": hashlib.sha256(tail).hexdigest(),
+                "fragment_base64": base64.b64encode(tail).decode("ascii"),
+            }
+            _write_private(archive / (uuid.uuid4().hex + ".json"), json.dumps(evidence))
+            for directory in (archive, folder):
+                fd = os.open(directory, os.O_RDONLY)
+                try:
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
+            os.ftruncate(log.fileno(), boundary)
+            os.fsync(log.fileno())
+        else:
+            # Old complete JSON records without a final newline remain readable.
+            # Preserve complete facts even if a writer died before its delimiter.
+            log.seek(0, os.SEEK_END)
+            if os.write(log.fileno(), b"\n") != 1:
+                raise OSError("turn record delimiter write made no progress")
+            os.fsync(log.fileno())
+            records.append(final)
+        return records
 
     def records(self, conversation_id: str) -> list[dict]:
-        path = self._dir(conversation_id) / "turns.jsonl"
-        try:
-            lines = path.read_text(encoding="utf-8").split("\n")
-        except FileNotFoundError:
-            raise KeyError(conversation_id) from None
-        return [json.loads(line) for line in lines if line]
+        """Read complete records, repairing only an archived incomplete final tail."""
+        with self._log(conversation_id) as (_, records):
+            return records
 
     def append(self, conversation_id: str, turn: int, type_: str, **fields) -> dict:
         """Append one record with the next sequence number and return it."""
@@ -228,31 +289,25 @@ class Store:
                 text = "".join(item["text"] for item in fields["history"] if item["type"] == "assistant")
                 if text != fields.get("reply"):
                     raise ValueError("completed history must preserve the exact reply text")
-        with self._guard:
+        with self._log(conversation_id) as (log, saved):
             if type_ == "end" and "history" in fields:
                 from .context import public_entry
-                saved_tools = [public_entry(r) for r in self.records(conversation_id)
+                saved_tools = [public_entry(r) for r in saved
                                if r["turn"] == turn and r["type"] in ("tool_call", "tool_result")]
                 end_tools = [r for r in fields["history"] if r["type"] in ("tool_call", "tool_result")]
                 if end_tools != saved_tools:
                     raise ValueError("completed history must preserve all recorded calls/results in order")
-            if conversation_id not in self._next_seq:
-                saved = self.records(conversation_id)
-                self._next_seq[conversation_id] = saved[-1]["seq"] + 1 if saved else 1
-            record = {"seq": self._next_seq[conversation_id], "turn": turn, "type": type_, **fields}
+            sequence = saved[-1]["seq"] + 1 if saved else 1
+            record = {"seq": sequence, "turn": turn, "type": type_, **fields}
             line = (json.dumps(record, ensure_ascii=False) + "\n").encode("utf-8")
-            fd = os.open(self._dir(conversation_id) / "turns.jsonl", os.O_WRONLY | os.O_APPEND)
-            try:
-                remaining = memoryview(line)
-                while remaining:
-                    written = os.write(fd, remaining)
-                    if not written:
-                        raise OSError("turn record write made no progress")
-                    remaining = remaining[written:]
-                os.fsync(fd)
-            finally:
-                os.close(fd)
-            self._next_seq[conversation_id] += 1
+            log.seek(0, os.SEEK_END)
+            remaining = memoryview(line)
+            while remaining:
+                written = os.write(log.fileno(), remaining)
+                if not written:
+                    raise OSError("turn record write made no progress")
+                remaining = remaining[written:]
+            os.fsync(log.fileno())
             return record
 
 
