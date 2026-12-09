@@ -8,6 +8,7 @@ reply text; only an explicit ``Final`` from ``parse`` can complete a turn.
 from dataclasses import dataclass, field
 from pathlib import Path
 import json
+import re
 import threading
 from collections.abc import Callable
 from typing import Protocol, TypedDict
@@ -146,7 +147,12 @@ class NativeCapture:
 
     def __init__(self, *, model: str, projected_prefix: dict, source_response: dict,
                  context_updates: tuple[OwnedContextUpdate, ...] = (),
-                 context_bindings: tuple[NativeContextBinding, ...] = ()):
+                 context_bindings: tuple[NativeContextBinding, ...] = (),
+                 account_binding: str | None = None):
+        if account_binding is not None and (
+                not isinstance(account_binding, str)
+                or re.fullmatch(r"native-account-v1:sha256:[0-9a-f]{64}", account_binding) is None):
+            raise ValueError("invalid native account binding")
         if (not isinstance(model, str) or not model or not isinstance(projected_prefix, dict)
                 or set(projected_prefix) != {"system", "tools", "messages"}
                 or not isinstance(projected_prefix["system"], (str, list))
@@ -178,20 +184,30 @@ class NativeCapture:
         document = {"version": 1, "model": model, "projected_prefix": projected_prefix,
                     "source_response": source_response, "context_updates": updates,
                     "context_bindings": bindings}
+        if account_binding is not None:
+            document["account_binding"] = account_binding
         object.__setattr__(self, "payload", json.dumps(
             document, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
             allow_nan=False).encode("utf-8"))
 
     @classmethod
     def from_dict(cls, data: dict) -> "NativeCapture":
-        if not isinstance(data, dict) or set(data) != {
-                "version", "model", "projected_prefix", "source_response",
-                "context_updates", "context_bindings"} or type(data["version"]) is not int or data["version"] != 1:
+        required = {"version", "model", "projected_prefix", "source_response",
+                    "context_updates", "context_bindings"}
+        if (not isinstance(data, dict) or set(data) not in (required, required | {"account_binding"})
+                or type(data["version"]) is not int or data["version"] != 1):
             raise ValueError("invalid native capture version")
+        if "account_binding" in data and data["account_binding"] is None:
+            raise ValueError("unknown native account binding must be omitted")
         return cls(**{key: value for key, value in data.items() if key != "version"})
 
     def to_dict(self) -> dict:
         return json.loads(self.payload)
+
+    @property
+    def account_binding(self) -> str | None:
+        """Observed account/origin digest only; absence is unknown, never proof."""
+        return self.to_dict().get("account_binding")
 
     @property
     def model(self) -> str:
@@ -297,8 +313,10 @@ class TurnContext:
 class Launch:
     """What ``launch`` returns: arguments, added environment, and per-turn files the driver removes at the end."""
     argv: list[str]
-    env: dict[str, str] = field(default_factory=dict)
+    env: dict[str, str] = field(default_factory=dict, repr=False)
     files: tuple[Path, ...] = ()
+    command_prefix: tuple[str, ...] = ()
+    close: Callable[[], None] | None = field(default=None, repr=False, compare=False)
 
 
 # Reasons a description may give for a model catalog it could not read (``CatalogFailed``,
