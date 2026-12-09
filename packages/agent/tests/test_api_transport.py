@@ -70,12 +70,12 @@ class TransportTests(unittest.TestCase):
             self.assertNotIn("SENTINEL-KEY", str(events) + str(evidence) + str(end))
 
     def test_rejected_keys_context_refusals_redirects_and_private_errors_not_retried(self):
-        for status, body, code in [(401, {"error": {"message": "SENTINEL-KEY /private/path"}}, "api_key_rejected"),
+        for status, body, code in [(401, {"error": {"message": "SENTINEL-KEY PROVIDER-PRIVATE-DETAIL"}}, "api_key_rejected"),
                                    (403, {}, "api_key_rejected"),
                                    (400, {"error": {"code": "context_length_exceeded"}}, "context_limit_exceeded"),
-                                   (400, {"error": {"type": "invalid_request_error", "message": "prompt is too long: private"}}, "context_limit_exceeded"),
-                                   (400, {"error": {"code": "unsupported_value", "param": "reasoning.effort", "message": "private"}}, "model_or_effort_rejected"),
-                                   (500, {"error": {"message": "SENTINEL-KEY /private/path"}}, "runtime_failed"),
+                                   (400, {"error": {"type": "invalid_request_error", "message": "prompt is too long: PROVIDER-PRIVATE-DETAIL"}}, "context_limit_exceeded"),
+                                   (400, {"error": {"code": "unsupported_value", "param": "reasoning.effort", "message": "PROVIDER-PRIVATE-DETAIL"}}, "model_or_effort_rejected"),
+                                   (500, {"error": {"message": "SENTINEL-KEY PROVIDER-PRIVATE-DETAIL"}}, "runtime_failed"),
                                    (302, {}, "runtime_failed")]:
             for cls in (OpenAIRuntime, AnthropicRuntime):
                 handler = Mock(return_value=httpx.Response(status, json=body, headers={"location": "https://elsewhere.invalid"}))
@@ -85,7 +85,7 @@ class TransportTests(unittest.TestCase):
                 self.assertEqual(end, Final(False, code))
                 self.assertEqual(handler.call_count, 1)
                 self.assertNotIn("SENTINEL", str(events) + str(end))
-                self.assertNotIn("private", str(events) + str(end))
+                self.assertNotIn("PROVIDER-PRIVATE-DETAIL", str(events) + str(end))
 
     def test_cancel_during_http_body_closes_active_stream_and_drops_late_completion(self):
         for cls in (OpenAIRuntime, AnthropicRuntime):
@@ -102,7 +102,9 @@ class TransportTests(unittest.TestCase):
                 self.assertFalse(thread.is_alive())
                 self.assertTrue(stream.closed.is_set())
                 self.assertFalse(result[0][0].ok)
-                self.assertEqual(result[0][1], [Usage({"requests": 1, "cost_usd": None, "complete": False})])
+                self.assertEqual([e for e in result[0][1] if isinstance(e, Usage)],
+                                 [Usage({"requests": 1, "cost_usd": None, "complete": False})])
+                self.assertFalse(any(isinstance(e, Text) for e in result[0][1]))
                 self.assertEqual(handler.call_count, 1)
             finally:
                 cancel.cancel()

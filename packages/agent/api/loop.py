@@ -63,14 +63,17 @@ class APIRuntime:
             if registry is None:
                 from ...domain_api.invoke import Registry
                 registry = Registry()
-            public, native, responses = wire.initial(self.provider, request.history, request.continuation)
+            bootstrap = wire.bootstrap(self.provider, assistant_mode.text_with_skills())
+            target = {"model": request.model, "protocol": "responses-v1" if self.provider == "openai" else "messages-2026-10-21"}
+            public, native, state = wire.initial(self.provider, request.history, request.continuation,
+                                                 target=target, bootstrap=bootstrap, turn=request.turn,
+                                                 context_update=assistant_mode.context_update)
             seen = {entry["call_id"] for entry in public if entry["type"] == "tool_call"}
             model = next((m for m in self.models if m.id == request.model), None)
             if model is not None and request.effort not in model.efforts:
                 raise ProviderError("model_or_effort_rejected")
             # A previously saved, now unlisted model can still run; its cost is unknown.
             allowance = model.max_output_tokens if model else 128_000
-            policy = assistant_mode.text_with_skills()
 
             def emit(event):
                 check_cancel(cancel)
@@ -80,7 +83,9 @@ class APIRuntime:
             attempts = 0
             while True:
                 check_cancel(cancel)
-                payload = wire.payload(self.provider, request.model, request.effort, native, policy, allowance)
+                payload = wire.payload(self.provider, request.model, request.effort, native, bootstrap, allowance)
+                state["input"] = copy.deepcopy(native)
+                emit(Continuation(self.provider, copy.deepcopy(state)))
                 self.evidence(request, copy.deepcopy(payload))
                 check_cancel(cancel)
                 parser = OpenAIStream(emit) if self.provider == "openai" else AnthropicStream(emit)
@@ -105,19 +110,19 @@ class APIRuntime:
                         # Usage is evidence, permitted until driver completion
                         # even after Stop; it cannot continue the conversation.
                         callbacks.event(Usage({**copy.deepcopy(total), "requests": attempts}))
-                check_cancel(cancel)
                 # Validate all IDs before any side effect from this response.
                 ids = [event.call_id for event in events if isinstance(event, ToolCall)]
                 if len(set(ids)) != len(ids) or seen.intersection(ids):
                     raise ProviderError()
                 seen.update(ids)
-                responses.append({"anchor": sum(e["type"] != "assistant" for e in public),
-                                  "public": [wire.public_event(e) for e in events],
-                                  "output": copy.deepcopy(parser.output)})
+                state["responses"].append({"anchor": sum(e["type"] != "assistant" for e in public),
+                                           "public": [wire.public_event(e) for e in events],
+                                           "input": copy.deepcopy(native), "output": copy.deepcopy(parser.output),
+                                           "output_digest": wire.digest(parser.output)})
                 # Persist complete opaque output before dispatch. Cancellation
                 # may leave proposed calls unexecuted, but cannot erase reasoning.
-                emit(Continuation(self.provider, {"version": 2, "provider": self.provider,
-                                                  "responses": copy.deepcopy(responses)}))
+                callbacks.event(Continuation(self.provider, copy.deepcopy(state)))
+                check_cancel(cancel)
                 results = []
                 for event in events:
                     check_cancel(cancel)

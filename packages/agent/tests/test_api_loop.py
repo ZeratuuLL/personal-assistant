@@ -130,7 +130,7 @@ class LoopTests(unittest.TestCase):
             self.assertEqual([type(e) for e in public], [AssistantMessage, ToolCall, ToolResult, AssistantMessage])
             self.assertEqual(public[2].result, generate.skill_text("weather"))
             self.assertEqual("".join(e.text for e in events if isinstance(e, Text)), "earlylate")
-            self.assertEqual(next(e.data for e in events if isinstance(e, Continuation))["responses"][0]["public"][0],
+            self.assertEqual([e.data for e in events if isinstance(e, Continuation)][-1]["responses"][0]["public"][0],
                              {"type": "assistant", "text": "early"})
             for payload in runtime.transport.requests:
                 self.assertEqual([t["name"] for t in payload["tools"]], ["expand_skill_details"])
@@ -172,7 +172,7 @@ class LoopTests(unittest.TestCase):
                 end, seen = run(runtime)
                 self.assertFalse(end.ok)
                 registry.begin.assert_not_called()
-                self.assertFalse(any(isinstance(e, Continuation) for e in seen))
+                self.assertTrue(all(not e.data["responses"] for e in seen if isinstance(e, Continuation)))
 
     def test_malformed_arguments_duplicate_ids_and_inconsistent_final_fail(self):
         for cls in RUNTIMES:
@@ -203,7 +203,7 @@ class LoopTests(unittest.TestCase):
                 for e in events if isinstance(e, (AssistantMessage, ToolCall, ToolResult))] + [{"type": "turn_end", "status": "completed"},
                        {"type": "user", "text": "长" * 1500 + "kept-random-marker"}]
             restart = runtime_for(cls, reply(cls.provider, ["next"]))
-            self.assertTrue(run(restart, request(restart, history, json.loads(json.dumps(continuation))))[0].ok)
+            self.assertTrue(run(restart, replace(request(restart, history, json.loads(json.dumps(continuation))), turn=2))[0].ok)
             payload = restart.transport.requests[0]
             native = payload["input"] if cls.provider == "openai" else payload["messages"]
             self.assertIn(opaque, native if cls.provider == "openai" else [b for m in native if isinstance(m["content"], list) for b in m["content"]])
@@ -232,8 +232,11 @@ class LoopTests(unittest.TestCase):
             runtime = runtime_for(cls, ProviderError("context_limit_exceeded"), reply(cls.provider, ["fits"]),
                                   models=[small, large], registry=registry)
             req = request(runtime, history)
-            self.assertEqual(run(runtime, req)[0], Final(False, "context_limit_exceeded"))
-            self.assertTrue(run(runtime, replace(req, model=large.id))[0].ok)
+            end, events = run(runtime, req)
+            self.assertEqual(end, Final(False, "context_limit_exceeded"))
+            saved = [e.data for e in events if isinstance(e, Continuation)][-1]
+            with patch("packages.agent.assistant_mode.context_update", side_effect=AssertionError("must reuse saved turn clock")):
+                self.assertTrue(run(runtime, replace(req, model=large.id, continuation=saved))[0].ok)
             before, after = runtime.transport.requests
             before["model"] = large.id
             self.assertEqual(before, after)
@@ -270,7 +273,7 @@ class LoopTests(unittest.TestCase):
                 # A persisted ToolCall followed by a crash/stop has an uncertain
                 # outcome. The second proposed call was never persisted/executed.
                 _, events = run(runtime, cancel=cancel, event=lambda e: cancel.cancel() if isinstance(e, ToolCall) else None)
-                private = next(e.data for e in events if isinstance(e, Continuation))
+                private = [e.data for e in events if isinstance(e, Continuation)][-1]
                 records = [{"turn": 1, "type": "user", "text": "a question"},
                            {"turn": 1, "type": "tool_call", "call_id": "write", "name": "probe_write", "arguments": {"operation": "write"}}]
                 if status == "failed":
@@ -322,7 +325,7 @@ class LoopTests(unittest.TestCase):
                        {"type": "content_block_delta", "index": 0, "delta": {"type": "signature_delta", "signature": "signature"}}]
         end, events = run(runtime_for(AnthropicRuntime, script))
         self.assertTrue(end.ok)
-        private = next(e.data for e in events if isinstance(e, Continuation))
+        private = [e.data for e in events if isinstance(e, Continuation)][-1]
         self.assertEqual(private["responses"][0]["output"][0],
                          {"type": "thinking", "thinking": "thought", "signature": "signature"})
         self.assertNotIn("thought", "".join(e.text for e in events if isinstance(e, Text)))
@@ -349,7 +352,8 @@ class LoopTests(unittest.TestCase):
             self.assertFalse(end.ok)
             if cls.provider == "anthropic":
                 self.assertIsNone([e.data for e in events if isinstance(e, Usage)][-1]["cost_usd"])
-            self.assertFalse(any(isinstance(e, (ToolCall, Continuation)) for e in events))
+            self.assertFalse(any(isinstance(e, ToolCall) for e in events))
+            self.assertTrue(all(not e.data["responses"] for e in events if isinstance(e, Continuation)))
 
     def test_private_history_envelope_never_reaches_request_and_foreign_continuation_fails(self):
         for cls in RUNTIMES:
@@ -361,7 +365,7 @@ class LoopTests(unittest.TestCase):
             payload = json.dumps(runtime.transport.requests)
             for value in ("/machine/secret-path", "private-sink-token", "private-trace-id"):
                 self.assertNotIn(value, payload)
-            private = next(e.data for e in events if isinstance(e, Continuation))
+            private = [e.data for e in events if isinstance(e, Continuation)][-1]
             private["provider"] = "different"
             self.assertFalse(run(runtime, request(runtime, history, private))[0].ok)
             self.assertEqual(len(runtime.transport.requests), 1)
