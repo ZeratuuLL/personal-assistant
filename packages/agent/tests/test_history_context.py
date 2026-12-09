@@ -10,7 +10,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from packages.agent.context import (
-    ContextLimitExceeded, NativeHistoryUnavailable, build_context, native_history, public_history,
+    ContextLimitExceeded, NativeHistoryUnavailable, build_context, can_continue_native_session,
+    native_history, public_history,
 )
 from packages.agent.runtimes.base import Cancellation, Native, TurnContext
 from packages.agent.store import Store, messages, turns
@@ -308,6 +309,117 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(context.history, [])
         self.assertEqual(context.history_through_turn, 0)
         self.assertEqual(context.input_accepted_through_turn, 0)
+
+    def continuation_route(self, current_turn=2, original_runtime="codex-local"):
+        return can_continue_native_session(self.store.records(self.cid),
+                                           self.store.native_state(self.cid, "codex-local"),
+                                           "codex-local", current_turn, original_runtime)
+
+    def test_ordinary_native_delegation_preserves_unknown_state_and_strict_handoff(self):
+        for status in ("completed", "failed", "cancelled", "interrupted"):
+            with self.subTest(status=status):
+                self.cid = self.store.create("codex-local", "model", "high")["id"]
+                self.user(1)
+                self.append(1, "launch", model="model", effort="high")
+                self.end(1, status=status, **({"reply": "answer"} if status == "completed" else {}))
+                self.store.set_native(self.cid, {"session": "existing"})
+                before = self.store.meta(self.cid)
+                records = self.store.records(self.cid)
+                state = self.store.native_state(self.cid, "codex-local")
+                self.assertIsNone(state["through_turn"])
+                self.assertTrue(self.continuation_route())
+                self.assertEqual(self.store.meta(self.cid), before)
+                self.assertEqual(self.store.records(self.cid), records)
+                with self.assertRaises(NativeHistoryUnavailable):
+                    native_history(records, state, runtime="codex-local", current_turn=2)
+
+    def test_settings_only_switch_away_and_back_does_not_create_foreign_history(self):
+        self.user(1)
+        self.append(1, "launch", runtime="codex-local")
+        self.end(1, reply="answer")
+        self.store.set_native(self.cid, {"session": "existing"})
+        self.store.set_settings(self.cid, "api-model", "low", runtime="openai-api")
+        self.store.set_settings(self.cid, "new-native-model", "high", runtime="codex-local")
+        self.assertTrue(self.continuation_route())
+        self.assertIsNone(self.store.native_state(self.cid, "codex-local")["through_turn"])
+
+    def test_foreign_unlaunched_unfinished_or_ambiguous_turn_requires_handoff(self):
+        self.user(1)
+        self.append(1, "launch", runtime="codex-local")
+        self.end(1, reply="answer")
+        self.store.set_native(self.cid, {"session": "existing"})
+        base = self.store.records(self.cid)
+        state = self.store.native_state(self.cid, "codex-local")
+        for suffix in (
+            [{"turn": 2, "type": "user", "text": "foreign"},
+             {"turn": 2, "type": "launch", "runtime": "openai-api"},
+             {"turn": 2, "type": "end", "status": "completed", "reply": "foreign answer"}],
+            [{"turn": 2, "type": "user", "text": "unlaunched"},
+             {"turn": 2, "type": "end", "status": "failed"}],
+            [{"turn": 2, "type": "user", "text": "unfinished"},
+             {"turn": 2, "type": "launch", "runtime": "codex-local"}],
+            [{"turn": 2, "type": "user", "text": "conflict", "runtime": "openai-api"},
+             {"turn": 2, "type": "launch", "runtime": "codex-local"},
+             {"turn": 2, "type": "end", "status": "completed", "reply": "answer"}],
+        ):
+            with self.subTest(suffix=suffix):
+                self.assertFalse(can_continue_native_session(base + suffix, state, "codex-local", 3, "codex-local"))
+        self.assertFalse(can_continue_native_session(base, {**state, "data": {}}, "codex-local", 2, "codex-local"))
+        legacy = [{k: v for k, v in record.items() if k != "runtime"} for record in base]
+        self.assertFalse(can_continue_native_session(legacy, state, "codex-local", 2, None))
+        self.assertFalse(can_continue_native_session(legacy, state, "codex-local", 2, "claude-code-local"))
+
+    def test_failed_native_tool_activity_stays_handoff_obligation_after_restart(self):
+        evidence = (
+            [("native_tool_start", {"call_id": "private-correlation"})],
+            [("tool_call", {"call_id": "public-call", "name": "calendar_create", "arguments": {}})],
+            [("tool_result", {"call_id": "public-call", "result": {"id": "created"}, "outcome": "completed"})],
+            [("tool_result", {"call_id": "public-call", "result": None, "outcome": "uncertain"})],
+        )
+        for status in ("failed", "cancelled", "interrupted"):
+            for activity in evidence:
+                with self.subTest(status=status, activity=activity):
+                    self.cid = self.store.create("codex-local", "model", "high")["id"]
+                    self.user(1)
+                    self.append(1, "launch", runtime="codex-local")
+                    for kind, fields in activity:
+                        self.append(1, kind, **fields)
+                    self.end(1, status=status)
+                    self.store.set_native(self.cid, {"session": "existing"})
+                    restarted = Store(self.root)
+                    records = restarted.records(self.cid)
+                    state = restarted.native_state(self.cid, "codex-local")
+                    self.assertFalse(can_continue_native_session(records, state, "codex-local", 2, "codex-local"))
+                    self.assertNotIn("private-correlation", json.dumps(public_history(records)))
+                    self.assertEqual(restarted.records(self.cid), records)
+
+    def test_completed_native_turn_with_partial_public_tool_outcome_still_requires_handoff(self):
+        self.user(1)
+        self.append(1, "launch", runtime="codex-local")
+        self.append(1, "native_tool_start", call_id="private-start")
+        self.end(1, reply="answer")
+        self.store.set_native(self.cid, {"session": "existing"})
+        self.assertTrue(self.continuation_route())
+        records = self.store.records(self.cid)
+        state = self.store.native_state(self.cid, "codex-local")
+        call = {"turn": 1, "type": "tool_call", "call_id": "call", "name": "calendar_create", "arguments": {}}
+        uncertain = {"turn": 1, "type": "tool_result", "call_id": "call", "result": None, "outcome": "uncertain"}
+        for extra in ([call], [call, uncertain]):
+            self.assertFalse(can_continue_native_session(records + extra, state, "codex-local", 2, "codex-local"))
+        final = {**uncertain, "result": {"id": "created"}, "outcome": "completed"}
+        self.assertTrue(can_continue_native_session(records + [call, final], state, "codex-local", 2, "codex-local"))
+
+    def test_independently_proven_coverage_can_satisfy_an_earlier_handoff_obligation(self):
+        self.user(1)
+        self.append(1, "launch", runtime="codex-local")
+        self.append(1, "native_tool_start", call_id="private")
+        self.end(1, status="interrupted")
+        self.store.set_native(self.cid, {"session": "existing"})
+        self.assertFalse(self.continuation_route())
+        self.store.set_native(self.cid, {"session": "existing"}, runtime="codex-local", through_turn=1)
+        before = self.store.meta(self.cid)
+        self.assertTrue(self.continuation_route())
+        self.assertEqual(self.store.meta(self.cid), before)
 
     def test_completed_exchange_cannot_drop_or_change_already_persisted_tool_evidence(self):
         self.user(1)

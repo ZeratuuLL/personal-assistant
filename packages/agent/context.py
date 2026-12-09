@@ -135,3 +135,51 @@ def native_history(records: list[dict], state: dict, *, runtime: str, current_tu
     if any(record["type"] == "user" and record["turn"] not in ended for record in prior):
         raise NativeHistoryUnavailable()
     return public_history(prior, after_turn=covered)
+
+
+def can_continue_native_session(records: list[dict], state: dict, runtime: str,
+                                current_turn: int, original_runtime: str | None) -> bool:
+    """Whether the saved native session can receive just the new user input.
+
+    Ordinary own-session delegation is not a history import or an attestation.
+    The runner preserves the saved session and never falls back to a new one.
+    Unknown coverage/acceptance stays unknown; genuine handoffs still go through
+    native_history. Private native_tool_start records only establish activity,
+    not call arguments, execution success or delivery to the model.
+    """
+    if not state["data"]:
+        return False
+    covered = state["through_turn"]
+    if covered is not None and covered >= current_turn:
+        return False
+    prior = [record for record in records if record["turn"] < current_turn]
+    if not any(record["type"] == "launch"
+               and record.get("runtime", original_runtime) == runtime for record in prior):
+        return False
+
+    grouped: dict[int, list[dict]] = {}
+    for record in prior:
+        if covered is None or record["turn"] > covered:
+            grouped.setdefault(record["turn"], []).append(record)
+    for saved in grouped.values():
+        users = [record for record in saved if record["type"] == "user"]
+        launches = [record for record in saved if record["type"] == "launch"]
+        ends = [record for record in saved if record["type"] == "end"]
+        if len(users) != 1 or len(launches) != 1 or len(ends) != 1:
+            return False
+        if (launches[0].get("runtime", original_runtime) != runtime
+                or users[0].get("runtime", runtime) != runtime):
+            return False
+        end = ends[0]
+        if end["status"] not in ("completed", "failed", "cancelled", "interrupted"):
+            return False
+        tools = [record for record in [*saved, *end.get("history", [])]
+                 if record["type"] in ("native_tool_start", "tool_call", "tool_result")]
+        if end["status"] != "completed" and tools:
+            return False
+        calls = {record["call_id"] for record in tools if record["type"] == "tool_call"}
+        results = {record["call_id"] for record in tools if record["type"] == "tool_result"}
+        if calls != results or any(record.get("outcome") not in ("completed", "failed")
+                                   for record in tools if record["type"] == "tool_result"):
+            return False
+    return True
