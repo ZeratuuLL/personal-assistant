@@ -294,7 +294,7 @@ class LoopTests(unittest.TestCase):
                 self.assertEqual(len(resumed.transport.requests), 1)
 
     def test_t15_loop_emits_cumulative_usage_and_unlisted_saved_model_cost_unknown(self):
-        from .test_api_usage import counts
+        from packages.agent.tests.test_api_usage import counts
         for cls in RUNTIMES:
             model = replace(next(m for m in MODELS if m.provider == cls.provider),
                             rates={"input": Decimal(3), "read": Decimal(".30"), "write_30m": Decimal("3.75"),
@@ -306,7 +306,7 @@ class LoopTests(unittest.TestCase):
                                   reply(cls.provider, ["answer"], counts(cls.provider, 300, 1024, 0, 150)), models=[model])
             end, events = run(runtime)
             self.assertTrue(end.ok)
-            snapshots = [e.data for e in events if isinstance(e, Usage)]
+            snapshots = [e.data for e in events if isinstance(e, Usage) and e.data.get("complete")]
             self.assertEqual([v["requests"] for v in snapshots], [1, 2])
             self.assertEqual(Decimal(snapshots[-1]["cost_usd"]),
                              Decimal(".0120972" if cls.provider == "anthropic" else ".0082572"))
@@ -314,7 +314,7 @@ class LoopTests(unittest.TestCase):
             unknown = runtime_for(cls, reply(cls.provider, ["still works"], counts(cls.provider, 100, 0, 0, 10)), models=[])
             end, events = run(unknown, req)
             self.assertTrue(end.ok)
-            self.assertIsNone(next(e.data for e in events if isinstance(e, Usage))["cost_usd"])
+            self.assertIsNone([e.data for e in events if isinstance(e, Usage)][-1]["cost_usd"])
 
     def test_thinking_signature_deltas_and_malformed_json(self):
         script = reply("anthropic", [{"type": "thinking", "thinking": "", "signature": ""}, "answer"])
@@ -348,7 +348,7 @@ class LoopTests(unittest.TestCase):
             end, events = run(runtime_for(cls, script))
             self.assertFalse(end.ok)
             if cls.provider == "anthropic":
-                self.assertIsNone(next(e.data for e in events if isinstance(e, Usage))["cost_usd"])
+                self.assertIsNone([e.data for e in events if isinstance(e, Usage)][-1]["cost_usd"])
             self.assertFalse(any(isinstance(e, (ToolCall, Continuation)) for e in events))
 
     def test_private_history_envelope_never_reaches_request_and_foreign_continuation_fails(self):
@@ -371,7 +371,7 @@ class LoopTests(unittest.TestCase):
         script[-1]["response"]["service_tier"] = "priority"
         end, events = run(runtime_for(OpenAIRuntime, script))
         self.assertTrue(end.ok)
-        self.assertIsNone(next(e.data for e in events if isinstance(e, Usage))["cost_usd"])
+        self.assertIsNone([e.data for e in events if isinstance(e, Usage)][-1]["cost_usd"])
 
     def test_non_json_nan_function_argument_never_executes(self):
         script = reply("openai", [("x", "weather", {})])
@@ -502,7 +502,7 @@ class DomainLoopTests(DispatchCase):
         thread.start()
         try:
             self.assertTrue(started.wait(5))
-            from .kit import wait_until
+            from packages.agent.tests.kit import wait_until
             wait_until(lambda: self.launches(), "fixture utility start")
             cancel.cancel()
             thread.join(5)

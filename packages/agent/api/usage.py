@@ -71,4 +71,5 @@ def add(total, request):
         return dict(request)
     cost = None if total["cost_usd"] is None or request["cost_usd"] is None else str(
         Decimal(total["cost_usd"]) + Decimal(request["cost_usd"]))
-    return {**{key: total[key] + request[key] for key in (*COUNTS, "requests")}, "cost_usd": cost}
+    return {**{key: total[key] + request[key] for key in (*COUNTS, "requests")}, "cost_usd": cost,
+            "complete": total.get("complete", True) and request.get("complete", True)}

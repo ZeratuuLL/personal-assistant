@@ -4,7 +4,6 @@ import json
 
 from ..context import public_entry
 from ..runtimes.base import AssistantMessage, ToolCall
-from ...domain_api.invoke import loader_definition
 from .transport import ProviderError, decode_json
 
 
@@ -121,6 +120,7 @@ def public_event(event):
 
 
 def payload(provider, model, effort, wire, policy, max_output):
+    from ...domain_api.invoke import loader_definition
     loader = loader_definition()
     if provider == "openai":
         return {"model": model, "instructions": policy, "input": wire,

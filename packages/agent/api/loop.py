@@ -8,7 +8,6 @@ import threading
 
 from .. import assistant_mode, credentials
 from ..runtimes.base import AssistantMessage, Continuation, Final, ToolCall, ToolResult, Usage
-from ...domain_api.invoke import Registry
 from . import evidence as evidence_store, usage, wire
 from .anthropic import AnthropicStream
 from .models import MODELS
@@ -19,14 +18,14 @@ from .transport import ProviderError, Transport, check_cancel
 class APIRuntime:
     def __init__(self, *, transport=None, registry=None, key_loader=None, evidence=None, models=None):
         self.transport = transport if transport is not None else Transport()
-        self.registry = registry if registry is not None else Registry()
+        self.registry = registry
         self.key_loader = key_loader if key_loader is not None else credentials.get_api_key
         self.evidence = evidence if evidence is not None else evidence_store.capture
         self.models = tuple(m for m in (MODELS if models is None else models) if m.provider == self.provider)
         self.catalog = tuple(m.catalog() for m in self.models)
         self.efforts = tuple(dict.fromkeys(e for m in self.models for e in m.efforts))
 
-    def _invoke(self, event, callbacks, cancel):
+    def _invoke(self, event, callbacks, cancel, registry):
         # Register before starting work; child launch checks stop at its ownership barrier.
         guard, active = threading.Lock(), []
 
@@ -44,9 +43,9 @@ class APIRuntime:
         unregister = cancel.register(abort)
         try:
             check_cancel(cancel)
-            call = self.registry.begin(event.name, event.arguments,
-                                       lambda item: callbacks.tool_event({**item, "call_id": event.call_id}),
-                                       event.call_id, on_child=own_child)
+            call = registry.begin(event.name, event.arguments,
+                                  lambda item: callbacks.tool_event({**item, "call_id": event.call_id}),
+                                  event.call_id, on_child=own_child)
             with guard:
                 active.append(call)
             if cancel.cancelled:
@@ -60,6 +59,10 @@ class APIRuntime:
         try:
             check_cancel(cancel)
             key = self.key_loader(self.provider)  # Fresh read per turn, before any HTTP.
+            registry = self.registry
+            if registry is None:
+                from ...domain_api.invoke import Registry
+                registry = Registry()
             public, native, responses = wire.initial(self.provider, request.history, request.continuation)
             seen = {entry["call_id"] for entry in public if entry["type"] == "tool_call"}
             model = next((m for m in self.models if m.id == request.model), None)
@@ -74,24 +77,34 @@ class APIRuntime:
                 callbacks.event(event)
                 check_cancel(cancel)
 
+            attempts = 0
             while True:
                 check_cancel(cancel)
                 payload = wire.payload(self.provider, request.model, request.effort, native, policy, allowance)
                 self.evidence(request, copy.deepcopy(payload))
                 check_cancel(cancel)
                 parser = OpenAIStream(emit) if self.provider == "openai" else AnthropicStream(emit)
+                attempts += 1
+                # Durable before HTTP, including a crash while waiting for usage.
+                # Counts are observed subtotals; absent categories remain absent.
+                callbacks.event(Usage({**(copy.deepcopy(total) if total else {}),
+                                       "requests": attempts, "cost_usd": None, "complete": False}))
+                check_cancel(cancel)
                 try:
                     self.transport.stream(self.provider, copy.deepcopy(payload), key, cancel, parser.read)
                     events = parser.finish()
                     if parser.usage is None:
                         raise ProviderError()
                 finally:
-                    if parser.usage is not None and not cancel.cancelled:
+                    if parser.usage is not None:
                         measured = usage.normalize(self.provider, parser.usage, model)
                         if not parser.usage_final or not parser.standard_pricing:
                             measured["cost_usd"] = None
+                        measured["complete"] = parser.usage_final
                         total = usage.add(total, measured)
-                        emit(Usage(copy.deepcopy(total)))
+                        # Usage is evidence, permitted until driver completion
+                        # even after Stop; it cannot continue the conversation.
+                        callbacks.event(Usage({**copy.deepcopy(total), "requests": attempts}))
                 check_cancel(cancel)
                 # Validate all IDs before any side effect from this response.
                 ids = [event.call_id for event in events if isinstance(event, ToolCall)]
@@ -114,7 +127,7 @@ class APIRuntime:
                         continue
                     public.append({"type": "tool_call", "call_id": event.call_id,
                                    "name": event.name, "arguments": copy.deepcopy(event.arguments)})
-                    result = self._invoke(event, callbacks, cancel)
+                    result = self._invoke(event, callbacks, cancel, registry)
                     outcome = "completed"
                     if isinstance(result, dict) and result.get("status") in ("error", "rejected"):
                         outcome = ("uncertain" if result.get("uncertain") else

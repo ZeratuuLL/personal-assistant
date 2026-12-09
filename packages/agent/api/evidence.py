@@ -6,10 +6,10 @@ import stat
 import uuid
 
 from .. import store
-from ...domain_api.trace import refused_location
 
 
 def capture(request, payload):
+    from ...domain_api.trace import refused_location
     root = store.home()
     if not re.fullmatch(r"[a-f0-9]{32}", request.conversation_id):
         raise ValueError("model evidence storage unavailable")

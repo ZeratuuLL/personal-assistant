@@ -11,8 +11,8 @@ from packages.agent.api import AnthropicRuntime, OpenAIRuntime
 from packages.agent.api.evidence import capture
 from packages.agent.api.transport import SSE, Transport
 from packages.agent.credentials import ApiKey
-from packages.agent.runtimes.base import Cancellation, Final, Text
-from .test_api_loop import reply, request, run
+from packages.agent.runtimes.base import Cancellation, Final, Text, Usage
+from packages.agent.tests.test_api_loop import reply, request, run
 
 
 class Bytes(httpx.AsyncByteStream):
@@ -102,7 +102,7 @@ class TransportTests(unittest.TestCase):
                 self.assertFalse(thread.is_alive())
                 self.assertTrue(stream.closed.is_set())
                 self.assertFalse(result[0][0].ok)
-                self.assertEqual(result[0][1], [])
+                self.assertEqual(result[0][1], [Usage({"requests": 1, "cost_usd": None, "complete": False})])
                 self.assertEqual(handler.call_count, 1)
             finally:
                 cancel.cancel()
