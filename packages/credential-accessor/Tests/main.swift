@@ -477,6 +477,8 @@ func testSignerComparison() {
 
 func testAccessorBundle() {
     guard let pair = syntheticPair(name: "Helper") else { TestRun.check(false, "own executable"); return }
+    // arm64 linkers sign every executable ad hoc, so the copied fixture starts out signed.
+    TestRun.check(Scratch.run("/usr/bin/codesign", ["--remove-signature", pair.accessorApp + "/Contents/MacOS/Helper"]) == 0, "fixture copy unsigned")
     TestRun.check(CodeSigning.inspect(bundleAt: pair.accessor.bundleURL) == .unsigned, "unsigned accessor detected")
     TestRun.expectFailure(.accessorInvalid, "unsigned accessor refused even in test mode") { _ = try pair.accessor.validateSelf(allowAdHoc: true) }
     guard pair.signAccessor() else { TestRun.skip("codesign unavailable; accessor bundle checks not run"); return }
