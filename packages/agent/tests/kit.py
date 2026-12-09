@@ -206,6 +206,35 @@ class ProbedStubRuntime(StubRuntime):
                       entry.get("default")) for entry in data["models"]], data.get("next")
 
 
+class ManagedStubRuntime:
+    """Synthetic managed driver for HTTP cancellation and crash recovery checks."""
+    name, provider = "stub-managed", "fixture"
+    efforts = ("low", "high")
+    catalog = tuple(CatalogModel(name, efforts=("low", "high")) for name in KIT_MODEL_IDS)
+
+    def run(self, request, callbacks, cancel):
+        from packages.agent.runtimes.base import AssistantMessage, ToolCall, ToolResult
+        from packages.domain_api import execute
+        text = request.history[-1]["text"]
+        if text.startswith("hold:"):
+            marker = text.removeprefix("hold:")
+            callbacks.event(ToolCall("owned", "fixture_task", {"marker": marker}))
+            operation = execute.start(["bin/managed-task"], {"marker": marker}, callbacks.tool_event,
+                                      root=Path(os.environ["STUB_DIR"]).parent, call_id="owned",
+                                      effect="write", on_child=callbacks.on_child,
+                                      terminate_after=0.1, kill_after=0.2)
+            unregister = cancel.register(operation.cancel)
+            try:
+                result = operation.wait()
+            finally:
+                unregister()
+            callbacks.event(ToolResult("owned", None, "uncertain" if cancel.cancelled else "completed"))
+        if not cancel.cancelled:
+            callbacks.event(Text("managed reply"))
+            callbacks.event(AssistantMessage("managed reply"))
+        return Final(True)
+
+
 NEUTRAL = (FixedStubRuntime("stub-one", "stub-one"), FixedStubRuntime("stub-two", "stub-two"),
            FixedStubRuntime("stub-missing", "stub-never-installed"))
 # The neutral names again, ``stub-two`` and its models taking efforts that ``stub-one`` does not.
@@ -223,7 +252,7 @@ SEED = (FixedStubRuntime("stub-one", "stub-one", SEED_MODELS, ("low", "medium", 
 CATALOG = (FixedStubRuntime("stub-one", "stub-one", SYNTHETIC, ("low", "medium", "high", "max")),
            ProbedStubRuntime("stub-probe", "stub-probe"), ProbedStubRuntime("stub-probe-two", "stub-probe-two"),
            ProbedStubRuntime("stub-missing", "stub-never-installed"), StubRuntime("stub-bare", "stub-bare"))
-SETS = {"neutral": NEUTRAL, "wide": WIDE, "catalog": CATALOG, "seed": SEED}
+SETS = {"neutral": NEUTRAL, "wide": WIDE, "catalog": CATALOG, "seed": SEED, "managed": (*NEUTRAL, ManagedStubRuntime())}
 SET_SETTING = "PA_AGENT_KIT_SET"
 # JSON object of attributes to set on the server's catalog module before it serves, such as a shorter deadline.
 CATALOG_TUNING_SETTING = "PA_AGENT_KIT_CATALOG_TUNING"
@@ -294,9 +323,9 @@ class Workspace:
         return json.loads((self.stub_dir / "sessions" / f"{native_session}.json").read_text())
 
     def turn_log(self, conversation_id: str, number: int) -> list[dict]:
-        """One turn's saved records in order, without ``seq`` and ``turn``; a launch only as its type."""
+        """Outcome records without sequence/selection fields; selections are checked from raw records."""
         return [{"type": "launch"} if record["type"] == "launch" else
-                {key: value for key, value in record.items() if key not in ("seq", "turn")}
+                {key: value for key, value in record.items() if key not in ("seq", "turn", "runtime", "model", "effort")}
                 for record in self.records(conversation_id) if record["turn"] == number]
 
     def catalog(self, name: str, *pages, **options) -> None:

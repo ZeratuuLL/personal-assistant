@@ -351,14 +351,35 @@ class SettingsTests(WebCase):
         self.assertEqual(server.turn(wide, "say:hi final").names()[-1], "turn_completed")
         self.assertEqual(self.ws.invocations()[-1]["argv"], ["--model", "model-w", "--effort", "medium"])
 
+    def test_backend_switches_preserve_native_sessions_and_prior_turn_settings(self):
+        server = self.serve()
+        conversation = server.create("stub-one", "model-a", "low")
+        server.turn(conversation, "say:first final")
+        first_session = self.ws.meta(conversation)["native"]
+        for runtime, model in (("stub-two", "model-b"), ("stub-one", "model-c")):
+            response = server.post(f"/v1/conversations/{conversation}/settings",
+                                   {"runtime": runtime, "model": model, "effort": "high"})
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json()["runtime"], runtime)
+            self.assertEqual(server.turn(conversation, "say:next final").names()[-1], "turn_completed")
+        meta = self.ws.meta(conversation)
+        self.assertEqual(meta["native"], first_session)
+        self.assertEqual(meta["native_backends"]["stub-one"]["data"], first_session)
+        self.assertNotEqual(meta["native_backends"]["stub-two"]["data"], first_session)
+        self.assertEqual([turn["runtime"] for turn in server.read(conversation)["turns"]],
+                         ["stub-one", "stub-two", "stub-one"])
+        self.assertEqual([record["runtime"] for record in self.ws.records(conversation)
+                          if record["type"] == "user"], ["stub-one", "stub-two", "stub-one"])
+        self.assertEqual(len(self.ws.invocations()), 3)
+
     def test_invalid_changes_are_refused_and_change_nothing(self):
         server = self.serve()
         conversation = server.create("stub-one", "model-a", "low")
         server.turn(conversation, "say:one final")
         refusals = [
-            ({"runtime": "stub-two", "model": "model-b", "effort": "high"}, "runtime_fixed"),
-            ({"runtime": "stub-one", "model": "model-b", "effort": "high"}, "runtime_fixed"),  # even its own name
-            ({"runtime": "stub-missing", "model": "model-a", "effort": "low"}, "runtime_fixed"),
+            ({"runtime": "unknown", "model": "model-b", "effort": "high"}, "runtime_unknown"),
+            ({"runtime": [], "model": "model-b", "effort": "high"}, "runtime_unknown"),
+            ({"runtime": "stub-two", "model": "unlisted", "effort": "low"}, "model_not_in_catalog"),
             ({"model": "", "effort": "high"}, "invalid_request"),
             ({"model": "   ", "effort": "high"}, "invalid_request"),
             ({"model": "\t\n", "effort": "low"}, "invalid_request"),
@@ -387,6 +408,9 @@ class SettingsTests(WebCase):
         stream, pid = self.held(server, a, "a")
         with self.unchanged(server, a):
             self.assert_refused(server.settings(a, "model-a2", "high"), 409, "turn_in_progress")
+            self.assert_refused(server.post(f"/v1/conversations/{a}/settings",
+                                            {"runtime": "stub-two", "model": "model-b", "effort": "low"}),
+                                409, "turn_in_progress")
             self.assert_refused(server.post(f"/v1/conversations/{a}/turns", {"text": "say:twice final"}),
                                 409, "turn_in_progress")
             self.assertEqual(self.turn_settings(server, a), [(1, "model-a", "low", False)])
@@ -485,22 +509,22 @@ class ReadTests(WebCase):
             asked(3, "say:first hold:c say:rest final", "cancelled"),
             asked(4, "say:first hold:r say:rest final", "running")])
         self.assertEqual(read["turns"], [
-            {"turn": 1, "model": "model-a", "effort": "low", "dismissed": False},
-            {"turn": 2, "model": "model-b", "effort": "high", "dismissed": False},
-            {"turn": 3, "model": "model-b", "effort": "high", "dismissed": False},
-            {"turn": 4, "model": "model-c", "effort": "low", "dismissed": False}])
+            {"turn": 1, "model": "model-a", "effort": "low", "dismissed": False, "runtime": "stub-one"},
+            {"turn": 2, "model": "model-b", "effort": "high", "dismissed": False, "runtime": "stub-one"},
+            {"turn": 3, "model": "model-b", "effort": "high", "dismissed": False, "runtime": "stub-one"},
+            {"turn": 4, "model": "model-c", "effort": "low", "dismissed": False, "runtime": "stub-one"}])
         self.assertEqual([(launch["turn"], launch["model"], launch["effort"]) for launch in self.launches(conversation)],
                          [(turn["turn"], turn["model"], turn["effort"]) for turn in read["turns"]])
         self.ws.release("r")
         running.finish()
         self.assertEqual(server.read(conversation)["turns"], read["turns"])
 
-        # A turn that never launched has no settings of its own, whatever the conversation's are.
+        # A turn that never launched still retains its accepted settings.
         absent = server.create("stub-missing", "model-m", "high")
         self.assertEqual(server.turn(absent, "say:never final").names(), ["turn_started", "turn_failed"])
         self.assertEqual(self.launches(absent), [])
         read = server.read(absent)
-        self.assertEqual(read["turns"], [{"turn": 1, "model": None, "effort": None, "dismissed": False}])
+        self.assertEqual(read["turns"], [{"turn": 1, "model": "model-m", "effort": "high", "dismissed": False, "runtime": "stub-missing"}])
         self.assertEqual((read["model"], read["effort"]), ("model-m", "high"))
         self.assertEqual(read["messages"], [asked(1, "say:never final", "failed", "runtime_not_installed")])
 
@@ -690,7 +714,7 @@ class DismissTests(WebCase):
         self.assertEqual(server.turn(conversation, "say:now final").names()[-1], "turn_completed")
         meta = self.ws.meta(conversation)  # the turn saved its new native session into the same metadata
         self.assertEqual((meta["dismissed"], meta["native"]), ([1], {"session": self.ws.invocations()[0]["session"]}))
-        self.assertEqual(self.turn_settings(server, conversation), [(1, None, None, True), (2, "model-a", "low", False)])
+        self.assertEqual(self.turn_settings(server, conversation), [(1, "model-a", "low", True), (2, "model-a", "low", False)])
 
     def test_only_a_turn_that_ended_without_completing_can_be_dismissed(self):
         server = self.serve()

@@ -14,7 +14,7 @@ left behind. ``Catalogs.get(name)`` answers, for one runtime description::
 
 How a catalog is obtained belongs to the description (see ``runtimes.base``): a
 ``catalog_probe()`` that talks to the installed runtime, or a fixed ``catalog``
-that a stand-in description declares. This module knows no vendor format. For a
+that a managed API runtime or stand-in declares, independent of enrollment. This module knows no vendor format. For a
 probe it owns the process and its limits:
 
 - the runtime starts in its own process group with the server's environment minus

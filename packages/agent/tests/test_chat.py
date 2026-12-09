@@ -330,7 +330,7 @@ class ConversationTests(ChatCase):
         for setting, value in (("--runtime", "stub-two"), ("--model", "another"), ("--effort", "high")):
             with self.subTest(setting=setting):
                 changed = self.chat("--port", server.port, "--resume", conversation, setting, value)
-                changed.expect("--resume continues a saved conversation; its runtime, model and effort are fixed.\n")
+                changed.expect("--resume continues a saved conversation with its saved settings; change them through the settings request before continuing.\n")
                 self.assertEqual(changed.exit_code(), 2)
                 self.assertNotIn("you> ", changed.shown)
         self.assertEqual((server.read(conversation), self.ws.records(conversation)), saved)

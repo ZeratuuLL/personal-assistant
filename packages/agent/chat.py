@@ -238,7 +238,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--effort", help="effort for a new conversation")
     args = parser.parse_args(argv)
     if args.resume is not None and (args.runtime, args.model, args.effort) != (None, None, None):
-        parser.error("--resume continues a saved conversation; its runtime, model and effort are fixed.")
+        parser.error("--resume continues a saved conversation with its saved settings; change them through the settings request before continuing.")
     url = f"http://{HOST}:{args.port}"
     try:
         with httpx.Client(base_url=url, trust_env=False,

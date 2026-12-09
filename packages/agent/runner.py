@@ -32,7 +32,10 @@ what a person must do now) and ``tool_result`` (``status``), each with ``turn`` 
 its tool server's connection to close, so a result written as the runtime exits
 comes before the final event. The outcome is then decided once: a stop accepted
 before that point, the wait included, is the outcome. A call still open then is
-ended as ``lost``, or ``cancelled`` when the turn was stopped. Events are not saved.
+ended as ``lost``, or ``cancelled`` when the turn was stopped. Display events are
+not saved; structured runtime calls/results and usage are saved as they arrive.
+Managed drivers return one Final through the same settlement path. Their complete
+assistant segments are saved only in successful end.history; Text is UI streaming.
 """
 import json
 import os
@@ -43,11 +46,13 @@ import socket
 import sys
 import threading
 import time
-import traceback
 from pathlib import Path
 
 from . import procs
-from .runtimes.base import RUNTIME_ERROR_CODES, Final, Launch, Native, Text, TurnContext
+from .context import build_context, public_entry
+from .runtimes.base import (RUNTIME_ERROR_CODES, AssistantMessage, Cancellation, Continuation, Final,
+                            Launch, ManagedCallbacks, ManagedRequest, Native, Text, ToolCall,
+                            ToolResult, TurnContext, Usage)
 from .store import Store, open_turn
 
 STDERR_KEPT_CHARS = 65536
@@ -62,6 +67,9 @@ REASONS = {
     "model_or_effort_rejected": "model or effort rejected",
     "effort_unsupported": "model or effort rejected",
     "runtime_failed": "runtime failed",
+    "context_limit_exceeded": "context limit exceeded",
+    "api_key_required": "API key required",
+    "api_key_rejected": "API key rejected",
     "session_unavailable": "runtime session unavailable",
     "interrupted": "turn interrupted",
 }
@@ -79,6 +87,12 @@ class _Turn:
         self.guard = threading.Lock()   # orders stop requests against the spawn
         self.stop: str | None = None    # "cancelled" or "interrupted" once requested
         self.proc = None
+        self.cancel = Cancellation()
+        self.driver_done = False
+        self.history: list[dict] | None = None
+        self.pending: set[str] = set()
+        self.children: list[dict] = []
+        self.meta: dict = {}
         self.reply: list[str] = []      # text delivered so far; saved only if the turn completes
         self.done = threading.Event()
         self.settled = False            # the outcome is decided; a stop request no longer changes it
@@ -92,7 +106,7 @@ class _Turn:
         kind, call_id = event["kind"], event["call_id"]
         data = {"turn": self.number, "call_id": call_id}
         with self.calls_guard:
-            if self.calls is None or (kind == "progress" and event["stage"] != "started"):
+            if self.calls is None or self.stop or (kind == "progress" and event["stage"] != "started"):
                 return
             if kind == "result":
                 self.calls.discard(call_id)
@@ -242,7 +256,9 @@ class Turns:
         try:
             saved = self.store.records(conversation_id)
             turn = _Turn(conversation_id, saved[-1]["turn"] + 1 if saved else 1)
-            user = self.store.append(conversation_id, turn.number, "user", text=text, next_actor="agent")
+            turn.meta = self.store.meta(conversation_id)
+            user = self.store.append(conversation_id, turn.number, "user", text=text, next_actor="agent",
+                                     **{key: turn.meta[key] for key in ("runtime", "model", "effort")})
             with self._guard:
                 self._running[conversation_id] = turn
         except BaseException:
@@ -278,6 +294,7 @@ class Turns:
                 turn.stop = status
             proc = turn.proc
         if accepted:
+            turn.cancel.cancel()
             self.sink.wake()
             if proc is not None:
                 procs.terminate(proc)
@@ -288,11 +305,19 @@ class Turns:
         try:
             status, error_code = self._drive(turn, text)
         except Exception:
-            traceback.print_exc(file=sys.stderr)
+            # Driver exceptions may contain credentials or provider response bodies.
+            print("Agent turn failed.", file=sys.stderr)
+            turn.cancel.cancel()
+            for child in turn.children:
+                procs.terminate_owned(child)
             if turn.proc is not None:
                 procs.terminate(turn.proc)
             status, error_code = turn.stop or "failed", None if turn.stop else "runtime_failed"
-        self.sink.drain(turn.token, lambda: turn.stop is not None)
+        finally:
+            with turn.guard:
+                turn.driver_done = True
+        if turn.token is not None:
+            self.sink.drain(turn.token, lambda: turn.stop is not None)
         with turn.guard:  # decided once: an accepted stop is the outcome, never a completion
             if turn.stop:
                 status, error_code = turn.stop, None
@@ -300,8 +325,17 @@ class Turns:
         turn.settle_calls("lost" if status in ("completed", "failed") else "cancelled")
         for path in turn.files:
             Path(path).unlink(missing_ok=True)
-        end = self.store.append(turn.conversation_id, turn.number, "end",
-                                **_ending(status, error_code, "".join(turn.reply)))
+        for call_id in sorted(turn.pending):
+            entry = {"type": "tool_result", "call_id": call_id, "result": None, "outcome": "uncertain"}
+            self.store.append(turn.conversation_id, turn.number, "tool_result",
+                              **{key: value for key, value in entry.items() if key != "type"})
+            if turn.history is not None:
+                turn.history.append(entry)
+        ending = _ending(status, error_code, "".join(turn.reply))
+        if status == "completed" and turn.history is not None:
+            ending["history"] = turn.history
+            ending["reply"] = "".join(item["text"] for item in turn.history if item["type"] == "assistant")
+        end = self.store.append(turn.conversation_id, turn.number, "end", **ending)
         # The turn is over once its end record is saved: free the conversation before the client
         # hears the outcome, so what it sends next (a turn, a settings change) is not refused as busy.
         with self._guard:
@@ -314,27 +348,30 @@ class Turns:
         turn.events.put(None)
 
     def _drive(self, turn: _Turn, text: str) -> tuple[str, str | None]:
-        meta = self.store.meta(turn.conversation_id)
+        meta = turn.meta
         runtime = self.lookup(meta["runtime"])
+        if callable(getattr(runtime, "run", None)):
+            return self._managed(turn, runtime)
         executable = shutil.which(runtime.executable) if runtime else None
         if not executable:
             return turn.stop or "failed", None if turn.stop else "runtime_not_installed"
         turn.token = self.sink.open(turn)
+        state = self.store.native_state(turn.conversation_id, meta["runtime"])
         context = TurnContext(turn.conversation_id, turn.number, Path(self.cwd), self.store.root / "turns",
                               self.sink.address, turn.token)
         if hasattr(runtime, "launch"):
-            launch_with = runtime.launch(meta["model"], meta["effort"], dict(meta["native"]), context)
+            launch_with = runtime.launch(meta["model"], meta["effort"], dict(state["data"]), context)
         else:
-            launch_with = Launch(runtime.argv(meta["model"], meta["effort"], dict(meta["native"])))
+            launch_with = Launch(runtime.argv(meta["model"], meta["effort"], dict(state["data"])))
         turn.files = launch_with.files
         argv = [executable, *launch_with.argv]
-        env = {**procs.clean_env(os.environ), **launch_with.env, SINK_ENV: self.sink.address, TOKEN_ENV: turn.token}
+        env = procs.clean_env({**os.environ, **launch_with.env, SINK_ENV: self.sink.address, TOKEN_ENV: turn.token})
         with turn.guard:
             if turn.stop:
                 return turn.stop, None
             proc = procs.spawn(argv, self.cwd, env)
             turn.proc = proc
-        launch = {"argv": argv, "model": meta["model"], "effort": meta["effort"]}
+        launch = {"argv": argv, **{key: meta[key] for key in ("runtime", "model", "effort")}}
         child = procs.identity(proc.pid)
         if child:
             launch["child"] = child
@@ -346,22 +383,99 @@ class Turns:
         for thread in threads:
             thread.start()
         finals: list[Final] = []
-        native = dict(meta["native"])
+        native = dict(state["data"])
         for line in proc.stdout:
             for item in runtime.parse(line.rstrip("\r\n")):
                 if isinstance(item, Final):
                     finals.append(item)
                 elif isinstance(item, Native):
                     native.update(item.data)
-                    self.store.set_native(turn.conversation_id, native)
-                elif isinstance(item, Text) and not turn.stop:
-                    turn.reply.append(item.text)
-                    turn.events.put(("text", {"turn": turn.number, "text": item.text}))
+                    self.store.set_native(turn.conversation_id, native, runtime=meta["runtime"])
+                else:
+                    self._event(turn, item)
         exit_code = proc.wait()
         for thread in threads:
             thread.join()
         return _outcome(turn.stop, finals, exit_code,
                         lambda: runtime.exit_error(exit_code, "".join(stderr_tail)))
+
+
+    def _managed(self, turn: _Turn, runtime) -> tuple[str, str | None]:
+        meta = turn.meta
+        turn.history = []
+        with turn.guard:
+            if turn.stop:
+                return turn.stop, None
+            self.store.append(turn.conversation_id, turn.number, "launch",
+                              **{key: meta[key] for key in ("runtime", "model", "effort")})
+        request = ManagedRequest(turn.conversation_id, turn.number, meta["runtime"], meta["model"],
+                                 meta["effort"], build_context(self.store.records(turn.conversation_id)),
+                                 self.store.continuation(turn.conversation_id, runtime.provider)
+                                 if hasattr(runtime, "provider") else None)
+        callbacks = ManagedCallbacks(lambda event: self._event(turn, event), turn.tool_event,
+                                     lambda child: self._on_child(turn, child))
+        final = runtime.run(request, callbacks, turn.cancel)
+        if not isinstance(final, Final):
+            raise ValueError("managed driver did not return Final")
+        return _outcome(turn.stop, [final], 0, lambda: "runtime_failed")
+
+    def _event(self, turn: _Turn, item) -> None:
+        """Consume public runtime events synchronously, before the driver proceeds."""
+        with turn.guard:
+            if turn.settled or turn.driver_done:
+                return
+            # Results of already dispatched calls remain evidence during cancellation.
+            if turn.stop and not (isinstance(item, (Continuation, Usage)) or
+                                  isinstance(item, ToolResult) and item.call_id in turn.pending):
+                return
+            entry = None
+            if isinstance(item, Text):
+                turn.reply.append(item.text)
+                turn.events.put(("text", {"turn": turn.number, "text": item.text}))
+            elif isinstance(item, AssistantMessage):
+                entry = {"type": "assistant", "text": item.text}
+            elif isinstance(item, ToolCall):
+                if item.call_id in turn.pending or any(r.get("call_id") == item.call_id
+                                                      for r in (turn.history or [])):
+                    raise ValueError("duplicate tool call")
+                entry = {"type": "tool_call", "call_id": item.call_id, "name": item.name,
+                         "arguments": item.arguments}
+                self.store.append(turn.conversation_id, turn.number, "tool_call",
+                                  **{key: value for key, value in entry.items() if key != "type"})
+                turn.pending.add(item.call_id)
+            elif isinstance(item, ToolResult):
+                if item.call_id not in turn.pending:
+                    raise ValueError("unmatched tool result")
+                entry = {"type": "tool_result", "call_id": item.call_id, "result": item.result,
+                         "outcome": item.outcome}
+                self.store.append(turn.conversation_id, turn.number, "tool_result",
+                                  **{key: value for key, value in entry.items() if key != "type"})
+                turn.pending.remove(item.call_id)
+            elif isinstance(item, Usage):
+                self.store.append(turn.conversation_id, turn.number, "usage", data=item.data)
+            elif isinstance(item, Continuation):
+                self.store.set_continuation(turn.conversation_id, item.provider, item.data)
+            elif isinstance(item, Native):
+                self.store.set_native(turn.conversation_id, item.data, runtime=turn.meta["runtime"])
+            else:
+                raise ValueError("unsupported runtime callback event")
+            if entry is not None:
+                if turn.history is None:
+                    turn.history = []
+                turn.history.append(public_entry(entry))
+
+    def _on_child(self, turn: _Turn, child: dict) -> None:
+        """Durably own a still-blocked utility before its launch barrier releases."""
+        with turn.guard:
+            if turn.stop or turn.settled or turn.driver_done or child.get("call_id") not in turn.pending:
+                raise RuntimeError("utility launch refused")
+            identity = procs.identity(child["pid"])
+            if identity is None or identity["pgid"] != child["pgid"] or identity["pid"] != identity["pgid"]:
+                raise RuntimeError("utility identity unavailable")
+            self.store.append(turn.conversation_id, turn.number, "child", call_id=child["call_id"], child=identity)
+            turn.children.append(identity)
+            if not procs.owned(identity):
+                raise RuntimeError("utility identity changed")
 
 
 def _feed(proc, text: str) -> None:
@@ -384,8 +498,16 @@ def _drain(stream, tail: list[str]) -> None:
 def recover(store: Store) -> None:
     """Close turns left open by an earlier server as interrupted; relaunch nothing."""
     for meta in store.all():
-        pending = open_turn(store.records(meta["id"]))
+        records = store.records(meta["id"])
+        pending = open_turn(records)
         if pending is None:
             continue
         procs.terminate_owned(pending["child"])
+        for record in records:
+            if record["turn"] == pending["turn"] and record["type"] == "child":
+                procs.terminate_owned(record["child"])
+        calls = {r["call_id"] for r in records if r["turn"] == pending["turn"] and r["type"] == "tool_call"}
+        results = {r["call_id"] for r in records if r["turn"] == pending["turn"] and r["type"] == "tool_result"}
+        for call_id in sorted(calls - results):
+            store.append(meta["id"], pending["turn"], "tool_result", call_id=call_id, result=None, outcome="uncertain")
         store.append(meta["id"], pending["turn"], "end", **_ending("interrupted"))
