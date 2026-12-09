@@ -182,6 +182,57 @@ class Store:
             meta.setdefault("continuations", {})[provider] = data
         self._change(conversation_id, change)
 
+    def append_private_segment(self, conversation_id: str, turn: int, *, provider: str,
+                               runtime: str, wire_format: str, source_id: str,
+                               compatible_runtimes, response: dict, complete: bool,
+                               source_turn: int | None = None, required_runtimes=None) -> dict:
+        """Persist exact protocol capture before the owner releases an execution frame.
+
+        turn is the current append turn; source_turn identifies an older turn
+        when authoritative export establishes previously missing private material.
+        No credentials, HTTP headers or auth progress belong in response blocks.
+        """
+        from .context import private_segment
+        source_turn = turn if source_turn is None else source_turn
+        if type(source_turn) is not int or not 0 < source_turn <= turn:
+            raise ValueError("invalid private source turn")
+        segment = private_segment(provider=provider, runtime=runtime, wire_format=wire_format,
+                                  source_id=source_id, compatible_runtimes=compatible_runtimes,
+                                  response=response, complete=complete, required_runtimes=required_runtimes)
+        return self.append(conversation_id, turn, "private_segment", source_turn=source_turn, segment=segment)
+
+    def attest_history(self, conversation_id: str, target_turn: int, evidence: dict, *,
+                       supersedes: int | None = None) -> dict:
+        """Save explicit capture/export evidence; never derive it from native state.
+
+        A later authoritative export may establish legacy material. Supersession
+        must name the prior evidence sequence explicitly; snapshots reject
+        conflicting claims rather than selecting one by timestamp.
+        """
+        if type(target_turn) is not int or target_turn < 1:
+            raise ValueError("invalid history source turn")
+        if supersedes is not None and (type(supersedes) is not int or supersedes < 1):
+            raise ValueError("invalid superseded evidence sequence")
+        with self._log(conversation_id) as (log, saved):
+            if not any(record["turn"] == target_turn and record["type"] == "end" for record in saved):
+                raise ValueError("history attestation requires a finalized source turn")
+            return self._append_log(log, saved, saved[-1]["turn"], "history_evidence",
+                                    target_turn=target_turn, evidence=evidence, supersedes=supersedes)
+
+    def snapshot(self, conversation_id: str, *, provider: str, runtime: str,
+                 wire_format: str, through_seq: int | None = None):
+        """Freeze source records and private continuations without changing any ack.
+
+        Metadata lock precedes log lock, as in native-state updates. Log repair
+        retains its existing protected crash-fragment behavior.
+        """
+        from .context import build_history_snapshot
+        with self._guard:
+            with self._log(conversation_id) as (_, saved):
+                return build_history_snapshot(saved, provider=provider, runtime=runtime,
+                                              wire_format=wire_format, through_seq=through_seq,
+                                              continuations=self.meta(conversation_id).get("continuations", {}))
+
     def set_settings(self, conversation_id: str, model: str, effort: str, *, runtime: str | None = None) -> dict:
         """Save next-turn settings without rewriting earlier turns."""
         def change(meta: dict) -> None:
@@ -297,25 +348,31 @@ class Store:
                 end_tools = [r for r in fields["history"] if r["type"] in ("tool_call", "tool_result")]
                 if end_tools != saved_tools:
                     raise ValueError("completed history must preserve all recorded calls/results in order")
-            sequence = saved[-1]["seq"] + 1 if saved else 1
-            record = {"seq": sequence, "turn": turn, "type": type_, **fields}
-            line = (json.dumps(record, ensure_ascii=False) + "\n").encode("utf-8")
-            log.seek(0, os.SEEK_END)
-            remaining = memoryview(line)
-            while remaining:
-                written = os.write(log.fileno(), remaining)
-                if not written:
-                    raise OSError("turn record write made no progress")
-                remaining = remaining[written:]
-            os.fsync(log.fileno())
-            return record
+            return self._append_log(log, saved, turn, type_, **fields)
+
+    def _append_log(self, log, saved: list[dict], turn: int, type_: str, **fields) -> dict:
+        """Append while the caller holds the existing complete-record boundary."""
+        sequence = saved[-1]["seq"] + 1 if saved else 1
+        record = {"seq": sequence, "turn": turn, "type": type_, **fields}
+        line = (json.dumps(record, ensure_ascii=False) + "\n").encode("utf-8")
+        log.seek(0, os.SEEK_END)
+        remaining = memoryview(line)
+        while remaining:
+            written = os.write(log.fileno(), remaining)
+            if not written:
+                raise OSError("turn record write made no progress")
+            remaining = remaining[written:]
+        os.fsync(log.fileno())
+        return record
 
 
 def open_turn(records: list[dict]) -> dict | None:
     """``{turn, child}`` for a last turn that has no ``end`` record, else None."""
-    if not records or records[-1]["type"] == "end":
+    if not records:
         return None
     turn = records[-1]["turn"]
+    if any(record["turn"] == turn and record["type"] == "end" for record in records):
+        return None
     child = next((r.get("child") for r in records if r["turn"] == turn and r["type"] == "launch"), None)
     return {"turn": turn, "child": child}
 

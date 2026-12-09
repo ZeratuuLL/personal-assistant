@@ -1,0 +1,288 @@
+"""Authoritative snapshot boundaries using complete synthetic capture evidence."""
+import copy
+from dataclasses import FrozenInstanceError
+import json
+from pathlib import Path
+import shutil
+import unittest
+import uuid
+
+from packages.agent.api import wire
+from packages.agent.context import (
+    NativeHistoryUnavailable, build_history_snapshot, history_evidence, public_history,
+)
+from packages.agent.store import Store, open_turn
+
+ROOT = Path(__file__).resolve().parents[3] / ".dev" / "snapshot-tests"
+TARGET = {"provider": "anthropic", "runtime": "claude-code-local", "wire_format": "anthropic-messages-v1"}
+
+
+class SnapshotTests(unittest.TestCase):
+    def setUp(self):
+        self.root = ROOT / uuid.uuid4().hex
+        self.store = Store(self.root)
+        self.addCleanup(shutil.rmtree, self.root)
+        self.cid = self.store.create("claude-code-local", "model", "high")["id"]
+
+    def append(self, kind, **fields):
+        return self.store.append(self.cid, 1, kind, **fields)
+
+    def segment(self, response, source_id="response-1", complete=True):
+        return self.store.append_private_segment(
+            self.cid, 1, provider="anthropic", runtime="claude-code-local",
+            wire_format="anthropic-messages-v1", source_id=source_id,
+            compatible_runtimes=["claude-code-local", "anthropic-api"],
+            response=response, complete=complete)
+
+    def finish(self, exchange, segment_sequences, status="completed"):
+        saved = self.store.records(self.cid)
+        fields = {"status": status, "next_actor": "user" if status == "completed" else "agent"}
+        if status == "completed":
+            fields.update(reply="".join(e["text"] for e in exchange if e["type"] == "assistant"), history=exchange)
+        pending = {"seq": saved[-1]["seq"] + 1, "turn": 1, "type": "end", **fields}
+        evidence = history_evidence([*saved, pending], turn=1, source_id="captured-exchange",
+                                    complete=True, segment_sequences=segment_sequences)
+        return self.append("end", **fields, history_evidence=evidence)
+
+    def seed_complete(self):
+        self.append("user", text="Read exact instructions", next_actor="agent")
+        self.append("launch", runtime="claude-code-local", model="model", effort="high")
+        call = {"type": "tool_call", "call_id": "public-call", "name": "expand_skill_details",
+                "arguments": {"name": "weather"}}
+        first_public = [{"type": "assistant", "text": "Checking."}, call]
+        first_output = [{"type": "thinking", "thinking": "private reasoning", "signature": "opaque-signature"},
+                        {"type": "text", "text": "Checking."},
+                        {"type": "tool_use", "id": "public-call", "name": "expand_skill_details",
+                         "input": {"name": "weather"}}]
+        first = self.segment({"anchor": 1, "public": first_public, "output": first_output})
+        self.append("tool_call", **{key: value for key, value in call.items() if key != "type"})
+        skill = "# weather\n  exact spacing\n雪\u2028" + "x" * 600_000
+        result = {"type": "tool_result", "call_id": "public-call", "result": skill, "outcome": "completed"}
+        self.append("tool_result", **{key: value for key, value in result.items() if key != "type"})
+        second_public = [{"type": "assistant", "text": "Finished."}]
+        second = self.segment({"anchor": 3, "public": second_public,
+                               "output": [{"type": "text", "text": "Finished."}]}, "response-2")
+        self.finish([*first_public, result, *second_public], [first["seq"], second["seq"]])
+        return skill, first, second
+
+    def test_snapshot_is_immutable_complete_and_restart_preserves_exact_wire_order(self):
+        skill, first, second = self.seed_complete()
+        before_meta = self.store.meta(self.cid)
+        before_records = self.store.records(self.cid)
+        snapshot = self.store.snapshot(self.cid, **TARGET)
+        self.assertTrue(snapshot.complete, snapshot.issues)
+        self.assertEqual(snapshot.sequence, before_records[-1]["seq"])
+        self.assertEqual(snapshot.public_history, public_history(before_records))
+        self.assertEqual([s["source_id"] for s in snapshot.private_segments], ["response-1", "response-2"])
+        self.assertEqual(snapshot.private_segments[0]["response"], first["segment"]["response"])
+        self.assertEqual(snapshot.private_segments[1]["response"], second["segment"]["response"])
+        public, native, responses = wire.initial("anthropic", snapshot.public_history, snapshot.continuation)
+        self.assertEqual(native[1]["content"], first["segment"]["response"]["output"])
+        self.assertEqual(native[2]["content"][0]["content"], skill)
+        self.assertEqual(native[3]["content"], second["segment"]["response"]["output"])
+        self.assertEqual(sum(e["type"] == "tool_call" for e in public), 1)
+        self.assertEqual(len(responses), 2)
+        with self.assertRaises(FrozenInstanceError):
+            snapshot.digest = "mutated"
+        snapshot.public_history[0]["text"] = "mutated"
+        snapshot.private_segments[0]["response"]["output"][0]["signature"] = "mutated"
+        snapshot.continuation["responses"].clear()
+        self.assertEqual(Store(self.root).snapshot(self.cid, **TARGET), snapshot)
+        self.assertEqual(self.store.meta(self.cid), before_meta)  # no manufactured ack/cursor
+        self.assertEqual(self.store.records(self.cid), before_records)
+
+    def test_foreign_provider_receives_public_facts_and_keeps_all_source_identities(self):
+        self.seed_complete()
+        own = self.store.snapshot(self.cid, **TARGET)
+        foreign = self.store.snapshot(self.cid, provider="openai", runtime="openai-api", wire_format="responses-v1")
+        self.assertTrue(foreign.complete, foreign.issues)
+        self.assertEqual(foreign.public_history, own.public_history)
+        self.assertEqual(foreign.source_records, own.source_records)
+        self.assertEqual(foreign.private_segments, [])
+        self.assertEqual(foreign.continuation, {"version": 2, "provider": "openai", "responses": []})
+        self.assertNotIn("opaque-signature", json.dumps(foreign.public_history))
+        self.assertNotEqual(own.digest, foreign.digest)
+
+    def test_required_source_changes_invalidate_evidence_and_change_digest(self):
+        self.seed_complete()
+        original = self.store.records(self.cid)
+        snapshot = build_history_snapshot(original, **TARGET)
+        mutations = (
+            lambda rows: rows[0].update(text="different user content"),
+            lambda rows: rows[1].update(model="different selection"),
+            lambda rows: rows[2]["segment"]["response"]["output"][0].update(signature="changed"),
+            lambda rows: rows[2]["segment"].update(source_id="different provenance"),
+            lambda rows: rows[4].update(result="truncated skill"),
+            lambda rows: rows[-1]["history"][0].update(text="changed assistant content"),
+        )
+        for change in mutations:
+            with self.subTest(change=change):
+                altered = copy.deepcopy(original)
+                change(altered)
+                result = build_history_snapshot(altered, **TARGET)
+                self.assertFalse(result.complete)
+                self.assertNotEqual(result.digest, snapshot.digest)
+
+    def test_missing_truncated_or_incompatible_private_material_is_explicitly_incomplete(self):
+        self.seed_complete()
+        original = self.store.records(self.cid)
+        variants = []
+        missing = copy.deepcopy(original)
+        del missing[2]
+        variants.append(missing)
+        partial = copy.deepcopy(original)
+        partial[2]["segment"]["complete"] = False
+        variants.append(partial)
+        malformed = copy.deepcopy(original)
+        malformed[2]["segment"].pop("response")
+        variants.append(malformed)
+        unknown = copy.deepcopy(original)
+        unknown[-1].pop("history_evidence")
+        variants.append(unknown)
+        for records in variants:
+            with self.subTest(records=[r["type"] for r in records]):
+                snapshot = build_history_snapshot(records, **TARGET)
+                self.assertFalse(snapshot.complete)
+                self.assertTrue(snapshot.issues)
+                with self.assertRaises(NativeHistoryUnavailable):
+                    _ = snapshot.continuation
+        incompatible = self.store.snapshot(self.cid, **{**TARGET, "wire_format": "unsupported-wire-format"})
+        self.assertFalse(incompatible.complete)
+        self.assertTrue(any("incompatible_private_material" in issue for issue in incompatible.issues))
+
+    def test_omitted_private_segment_cannot_be_declared_complete(self):
+        self.append("user", text="hello", next_actor="agent")
+        first = self.segment({"anchor": 1, "public": [], "output": [{"type": "thinking", "signature": "one"}]})
+        self.segment({"anchor": 1, "public": [], "output": [{"type": "thinking", "signature": "two"}]}, "response-2")
+        self.finish([], [first["seq"]])
+        snapshot = self.store.snapshot(self.cid, **TARGET)
+        self.assertFalse(snapshot.complete)
+        self.assertTrue(any("required_private_material_missing" in issue for issue in snapshot.issues))
+
+    def test_cancelled_uncertain_write_stays_in_public_snapshot_without_a_reply(self):
+        self.append("user", text="create once", next_actor="agent")
+        self.append("launch", runtime="claude-code-local")
+        call = {"type": "tool_call", "call_id": "write", "name": "calendar_create", "arguments": {}}
+        segment = self.segment({"anchor": 1, "public": [call],
+                                "output": [{"type": "tool_use", "id": "write", "name": "calendar_create", "input": {}}]})
+        self.append("tool_call", call_id="write", name="calendar_create", arguments={})
+        self.finish([], [segment["seq"]], status="cancelled")
+        snapshot = self.store.snapshot(self.cid, **TARGET)
+        self.assertTrue(snapshot.complete, snapshot.issues)
+        self.assertEqual([e["type"] for e in snapshot.public_history], ["user", "tool_call", "tool_result", "turn_end"])
+        self.assertEqual(snapshot.public_history[2]["outcome"], "uncertain")
+        _, native, _ = wire.initial("anthropic", snapshot.public_history, snapshot.continuation)
+        self.assertIn("uncertain", native[2]["content"][0]["content"])
+        self.assertEqual(len([r for r in self.store.records(self.cid) if r["type"] == "tool_call"]), 1)
+
+    def test_later_authoritative_legacy_source_can_establish_completeness(self):
+        self.append("user", text="old request", next_actor="agent")
+        self.append("launch", runtime="claude-code-local")
+        self.append("end", status="completed", reply="old answer", next_actor="user")
+        self.store.set_native(self.cid, {"session_id": "legacy"})
+        self.assertFalse(self.store.snapshot(self.cid, **TARGET).complete)
+        segment = self.segment({"anchor": 1, "public": [{"type": "assistant", "text": "old answer"}],
+                                "output": [{"type": "text", "text": "old answer"}]}, "proven-export-response")
+        records = self.store.records(self.cid)
+        evidence = history_evidence(records, turn=1, source_id="authoritative-export",
+                                    complete=True, segment_sequences=[segment["seq"]])
+        self.store.attest_history(self.cid, 1, evidence)
+        snapshot = Store(self.root).snapshot(self.cid, **TARGET)
+        self.assertTrue(snapshot.complete, snapshot.issues)
+        self.assertIsNone(open_turn(self.store.records(self.cid)))
+        self.assertIsNone(self.store.native_state(self.cid, "claude-code-local")["through_turn"])
+
+    def test_conflicting_evidence_requires_explicit_supersession(self):
+        self.seed_complete()
+        records = self.store.records(self.cid)
+        sequences = [r["seq"] for r in records if r["type"] == "private_segment"]
+        evidence = history_evidence(records, turn=1, source_id="independent-export", complete=True,
+                                    segment_sequences=sequences)
+        end_seq = records[-1]["seq"]
+        self.store.attest_history(self.cid, 1, evidence, supersedes=end_seq)
+        self.assertTrue(self.store.snapshot(self.cid, **TARGET).complete)
+        self.store.attest_history(self.cid, 1, evidence)  # no silent last-writer-wins
+        self.assertFalse(self.store.snapshot(self.cid, **TARGET).complete)
+
+    def test_same_provider_inapplicable_material_does_not_block_public_handoff(self):
+        self.append("user", text="hello", next_actor="agent")
+        captured = self.store.append_private_segment(
+            self.cid, 1, provider="anthropic", runtime="claude-code-local",
+            wire_format="native-specific-format", source_id="native-only",
+            compatible_runtimes=["claude-code-local"], required_runtimes=["claude-code-local"],
+            response={"anchor": 1, "public": [], "output": [{"opaque": "native-only-bytes"}]}, complete=True)
+        self.finish([], [captured["seq"]])
+        api = self.store.snapshot(self.cid, provider="anthropic", runtime="anthropic-api",
+                                  wire_format="anthropic-messages-v1")
+        self.assertTrue(api.complete, api.issues)
+        self.assertEqual(api.private_segments, [])
+        self.assertEqual(api.source_private_segments[0]["segment"]["response"]["output"],
+                         [{"opaque": "native-only-bytes"}])
+        altered = self.store.records(self.cid)
+        altered[1]["segment"]["response"]["output"] = [{"fragment": "incomplete native-only material"}]
+        altered[1]["segment"]["complete"] = False
+        other = build_history_snapshot(altered, provider="anthropic", runtime="anthropic-api",
+                                       wire_format="anthropic-messages-v1")
+        self.assertTrue(other.complete, other.issues)
+        self.assertNotEqual(other.digest, api.digest)
+        own = build_history_snapshot(altered, provider="anthropic", runtime="claude-code-local",
+                                     wire_format="native-specific-format")
+        self.assertFalse(own.complete)
+
+    def test_required_cross_runtime_material_needs_explicit_compatibility(self):
+        self.append("user", text="hello", next_actor="agent")
+        captured = self.store.append_private_segment(
+            self.cid, 1, provider="anthropic", runtime="claude-code-local",
+            wire_format="anthropic-messages-v1", source_id="requires-api-proof",
+            compatible_runtimes=["claude-code-local"], required_runtimes=["claude-code-local", "anthropic-api"],
+            response={"anchor": 1, "public": [], "output": [{"type": "thinking", "signature": "opaque"}]},
+            complete=True)
+        self.finish([], [captured["seq"]])
+        api = self.store.snapshot(self.cid, provider="anthropic", runtime="anthropic-api",
+                                  wire_format="anthropic-messages-v1")
+        self.assertFalse(api.complete)
+        self.assertTrue(any("incompatible_private_material" in issue for issue in api.issues))
+
+    def test_source_declared_cross_runtime_compatibility_preserves_opaque_blocks(self):
+        self.seed_complete()  # synthetic capture explicitly declares both paths compatible/required
+        native = self.store.snapshot(self.cid, **TARGET)
+        api = self.store.snapshot(self.cid, **{**TARGET, "runtime": "anthropic-api"})
+        self.assertTrue(api.complete, api.issues)
+        self.assertEqual(api.continuation, native.continuation)
+        self.assertEqual(api.public_history, native.public_history)
+
+    def test_unproven_legacy_continuation_is_preserved_and_never_inferred_complete(self):
+        self.seed_complete()
+        own = self.store.snapshot(self.cid, **TARGET)
+        legacy = copy.deepcopy(own.continuation)
+        legacy["responses"][0]["output"][0]["signature"] = "different-opaque-state"
+        self.store.set_continuation(self.cid, "anthropic", legacy)
+        snapshot = self.store.snapshot(self.cid, **TARGET)
+        self.assertFalse(snapshot.complete)
+        self.assertEqual(snapshot.source_continuations, {"anthropic": legacy})
+        self.assertNotEqual(own.digest, snapshot.digest)
+        self.store.set_continuation(self.cid, "anthropic", own.continuation)
+        established = self.store.snapshot(self.cid, **TARGET)
+        self.assertTrue(established.complete, established.issues)
+        self.assertEqual(established.continuation, own.continuation)
+
+    def test_sequence_snapshot_remains_fixed_while_next_turn_is_appended(self):
+        self.seed_complete()
+        first = self.store.snapshot(self.cid, **TARGET)
+        self.store.append(self.cid, 2, "user", text="new user input", next_actor="agent")
+        self.assertEqual(self.store.snapshot(self.cid, **TARGET, through_seq=first.sequence), first)
+        current = self.store.snapshot(self.cid, **TARGET)
+        self.assertFalse(current.complete)
+        self.assertNotEqual(current.sequence, first.sequence)
+        self.assertNotEqual(current.digest, first.digest)
+        self.assertEqual(current.public_history[-1]["text"], "new user input")
+
+    def test_transport_headers_are_not_a_private_response_capture(self):
+        before = self.store.records(self.cid)
+        with self.assertRaises(ValueError):
+            self.segment({"anchor": 0, "public": [], "output": [], "headers": {"Authorization": "synthetic"}})
+        self.assertEqual(self.store.records(self.cid), before)
+
+
+if __name__ == "__main__":
+    unittest.main()

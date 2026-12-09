@@ -183,3 +183,250 @@ def can_continue_native_session(records: list[dict], state: dict, runtime: str,
                                    for record in tools if record["type"] == "tool_result"):
             return False
     return True
+
+
+def _snapshot_bytes(value: object) -> bytes:
+    import json
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+                      allow_nan=False).encode("utf-8")
+
+
+def history_digest(value: object) -> str:
+    """Stable digest of complete JSON content, without shortening any string."""
+    import hashlib
+    return hashlib.sha256(_snapshot_bytes(value)).hexdigest()
+
+
+def _source_ref(record: dict) -> dict:
+    # An end record binds its own content without recursively hashing evidence.
+    content = {key: value for key, value in record.items() if key != "history_evidence"}
+    return {"seq": record["seq"], "digest": history_digest(content)}
+
+
+def private_segment(*, provider: str, runtime: str, wire_format: str, source_id: str,
+                    compatible_runtimes: Iterable[str], response: dict, complete: bool,
+                    required_runtimes: Iterable[str] | None = None) -> dict:
+    """Private response capture; adapters explicitly supply compatibility/completeness.
+
+    response uses the existing continuation-v2 {anchor, public, output} shape.
+    output preserves every opaque block, signature and block order. Only this
+    response envelope is accepted, never HTTP headers or progress envelopes.
+    Both runtime sets come from the capture owner: compatible_runtimes attests
+    wire support, required_runtimes states which targets need these opaque blocks.
+    The latter defaults to the explicitly declared compatible set, never to all
+    runtimes sharing a provider. H4/H6 must establish actual compatibility.
+    """
+    compatible = list(compatible_runtimes)
+    required = list(compatible if required_runtimes is None else required_runtimes)
+    if (not all(isinstance(value, str) and value for value in (provider, runtime, wire_format, source_id))
+            or type(complete) is not bool or not compatible
+            or any(not isinstance(value, str) or not value for value in compatible)
+            or len(set(compatible)) != len(compatible)
+            or any(not isinstance(value, str) or not value for value in required)
+            or len(set(required)) != len(required)):
+        raise ValueError("invalid private segment provenance")
+    if (not isinstance(response, dict) or set(response) != {"anchor", "public", "output"}
+            or type(response["anchor"]) is not int or response["anchor"] < 0
+            or not isinstance(response["public"], list) or not isinstance(response["output"], list)):
+        raise ValueError("invalid private response envelope")
+    for entry in response["public"]:
+        if entry.get("type") not in ("assistant", "tool_call") or public_entry(entry) != entry:
+            raise ValueError("private response public entries must be exact assistant/call envelopes")
+    # Canonical encoding rejects non-JSON data but never transforms opaque blocks.
+    import json
+    return json.loads(_snapshot_bytes({
+        "provider": provider, "runtime": runtime, "wire_format": wire_format,
+        "source_id": source_id, "compatible_runtimes": compatible, "required_runtimes": required,
+        "response": response, "complete": complete,
+    }))
+
+
+def _turn_sources(records: list[dict], turn: int) -> list[dict]:
+    kinds = {"user", "launch", "tool_call", "tool_result", "native_tool_start", "end"}
+    return [record for record in records
+            if (record["type"] in kinds and record["turn"] == turn)
+            or (record["type"] == "private_segment" and record.get("source_turn", record["turn"]) == turn)]
+
+
+def _segment_ref(record: dict) -> dict:
+    segment = record["segment"]
+    return {**_source_ref(record), "provider": segment["provider"],
+            "required_runtimes": segment.get("required_runtimes", segment["compatible_runtimes"])}
+
+
+def history_evidence(records: list[dict], *, turn: int, source_id: str, complete: bool,
+                     segment_sequences: Iterable[int]) -> dict:
+    """Bind an explicit capture claim to source content; assembly proves no capture.
+
+    The owner supplies complete only from authoritative public capture/export
+    evidence; required private captures are checked separately for each target.
+    records includes the finalized or provisional end (with its assigned seq).
+    segment_sequences explicitly enumerates required response captures in order;
+    omitted/missing segments remain incomplete when the snapshot is checked.
+    """
+    if not isinstance(source_id, str) or not source_id or type(complete) is not bool:
+        raise ValueError("invalid history capture evidence")
+    sources = _turn_sources(records, turn)
+    if len([record for record in sources if record["type"] == "end"]) != 1:
+        raise ValueError("history evidence requires a finalized turn")
+    segments = {record["seq"]: record for record in sources if record["type"] == "private_segment"}
+    sequences = list(segment_sequences)
+    if (any(type(seq) is not int or seq not in segments for seq in sequences)
+            or sequences != sorted(set(sequences))):
+        raise ValueError("invalid required private segment identities")
+    public = public_history([record for record in records if record["turn"] == turn])
+    return {
+        "version": 1, "source_id": source_id, "complete": complete,
+        "public_digest": history_digest(public),
+        "source_records": [_source_ref(record) for record in sources if record["type"] != "private_segment"],
+        "private_segments": [_segment_ref(segments[seq]) for seq in sequences],
+    }
+
+
+def build_history_snapshot(records: list[dict], *, provider: str, runtime: str,
+                           wire_format: str, through_seq: int | None = None,
+                           continuations: dict | None = None):
+    """Freeze a settled source prefix and all applicable exact protocol material.
+
+    complete describes this selected target, not every retained source format.
+    An incomplete snapshot remains inspectable but its continuation cannot be
+    consumed. Legacy data can become complete through independently established
+    history_evidence; neither native IDs nor old continuation blobs are proof.
+    """
+    import json
+    from .runtimes.base import HistorySnapshot
+
+    if not all(isinstance(value, str) and value for value in (provider, runtime, wire_format)):
+        raise ValueError("snapshot target requires explicit compatibility")
+    records = json.loads(_snapshot_bytes(records))
+    sequence = (records[-1]["seq"] if records else 0) if through_seq is None else through_seq
+    if type(sequence) is not int or sequence < 0:
+        raise ValueError("invalid snapshot sequence")
+    saved = [record for record in records if record["seq"] <= sequence]
+    issues = []
+    if [record["seq"] for record in saved] != list(range(1, sequence + 1)):
+        issues.append("source_sequence_missing_or_reordered")
+    public = public_history(saved)
+    turns = sorted({record["turn"] for record in saved if record["type"] == "user"})
+    if any(record["type"] in ("tool_call", "tool_result", "end") and record["turn"] not in turns
+           for record in saved):
+        issues.append("public_source_without_user")
+
+    declared_private = {}
+    for turn in turns:
+        sources = _turn_sources(saved, turn)
+        users = [record for record in sources if record["type"] == "user"]
+        ends = [record for record in sources if record["type"] == "end"]
+        if len(users) != 1 or len(ends) != 1:
+            issues.append(f"turn:{turn}:unsettled_or_ambiguous")
+            continue
+        candidates = []
+        end = ends[0]
+        if "history_evidence" in end:
+            candidates.append((end["seq"], end["history_evidence"], None))
+        candidates.extend((record["seq"], record["evidence"], record.get("supersedes"))
+                          for record in saved if record["type"] == "history_evidence"
+                          and record["target_turn"] == turn)
+        active_seq, evidence = None, None
+        for seq, candidate, supersedes in sorted(candidates):
+            if supersedes != active_seq:
+                issues.append(f"turn:{turn}:conflicting_evidence")
+                continue
+            active_seq, evidence = seq, candidate
+        if not isinstance(evidence, dict):
+            issues.append(f"turn:{turn}:capture_evidence_missing")
+            continue
+        if (evidence.get("version") != 1 or not isinstance(evidence.get("source_id"), str)
+                or not evidence["source_id"] or evidence.get("complete") is not True):
+            issues.append(f"turn:{turn}:capture_incomplete")
+        expected_public = public_history([record for record in saved if record["turn"] == turn])
+        if evidence.get("public_digest") != history_digest(expected_public):
+            issues.append(f"turn:{turn}:public_source_changed")
+        if evidence.get("source_records") != [_source_ref(record) for record in sources
+                                              if record["type"] != "private_segment"]:
+            issues.append(f"turn:{turn}:source_evidence_changed")
+        segments = {record["seq"]: record for record in sources if record["type"] == "private_segment"}
+        expected = evidence.get("private_segments")
+        if not isinstance(expected, list) or any(
+                not isinstance(ref, dict) or type(ref.get("seq")) is not int
+                or not isinstance(ref.get("digest"), str) or not isinstance(ref.get("provider"), str)
+                or not isinstance(ref.get("required_runtimes"), list)
+                or any(not isinstance(name, str) for name in ref["required_runtimes"]) for ref in expected):
+            issues.append(f"turn:{turn}:private_requirements_unknown")
+            continue
+        if [ref["seq"] for ref in expected] != sorted({ref["seq"] for ref in expected}):
+            issues.append(f"turn:{turn}:private_source_order_invalid")
+        for ref in expected:
+            declared_private[ref["seq"]] = ref
+            actual = segments.get(ref["seq"])
+            if runtime in ref["required_runtimes"]:
+                try:
+                    matches = actual is not None and _segment_ref(actual) == ref
+                except (KeyError, TypeError):
+                    matches = False
+                if not matches:
+                    issues.append(f"turn:{turn}:required_private_material_missing_or_changed")
+
+    compatible = []
+    seen_sources = set()
+    previous_anchor = -1
+    anchor_limit = sum(entry["type"] != "assistant" for entry in public)
+    for record in saved:
+        if record["type"] != "private_segment":
+            continue
+        segment = record.get("segment")
+        source_turn = record.get("source_turn", record["turn"])
+        if source_turn not in turns:
+            issues.append(f"segment:{record['seq']}:source_turn_missing")
+        declaration = declared_private.get(record["seq"])
+        if declaration is not None and runtime not in declaration["required_runtimes"]:
+            continue  # Explicitly inapplicable, even for another runtime of this provider.
+        try:
+            checked = private_segment(**segment)
+        except (TypeError, ValueError, KeyError):
+            issues.append(f"segment:{record['seq']}:invalid_capture")
+            continue
+        if declaration is None:
+            if runtime in checked["required_runtimes"]:
+                issues.append(f"segment:{record['seq']}:required_private_material_missing_or_changed")
+            continue
+        identity = (checked["provider"], checked["runtime"], checked["source_id"])
+        if identity in seen_sources:
+            issues.append(f"segment:{record['seq']}:duplicate_source_identity")
+        seen_sources.add(identity)
+        if not checked["complete"]:
+            issues.append(f"segment:{record['seq']}:capture_incomplete")
+        if (checked["provider"] != provider or checked["wire_format"] != wire_format
+                or runtime not in checked["compatible_runtimes"]):
+            issues.append(f"segment:{record['seq']}:incompatible_private_material")
+            continue
+        anchor = checked["response"]["anchor"]
+        if not previous_anchor <= anchor <= anchor_limit:
+            issues.append(f"segment:{record['seq']}:invalid_response_order")
+        previous_anchor = anchor
+        compatible.append({"seq": record["seq"], "source_turn": source_turn, **checked})
+
+    continuations = json.loads(_snapshot_bytes(continuations or {}))
+    for origin, continuation in continuations.items():
+        declarations = [ref for ref in declared_private.values() if ref["provider"] == origin]
+        if origin != provider or (declarations and not any(runtime in ref["required_runtimes"] for ref in declarations)):
+            continue  # Preserve inapplicable source blobs without treating them as target requirements.
+        captured = [record["segment"].get("response") for record in saved
+                    if record["type"] == "private_segment" and isinstance(record.get("segment"), dict)
+                    and record["segment"].get("provider") == origin]
+        expected = {"version": 2, "provider": origin, "responses": captured}
+        if continuation != expected:
+            issues.append(f"continuation:{origin}:source_not_established")
+
+    document = {
+        "version": 1, "sequence": sequence, "provider": provider, "runtime": runtime,
+        "wire_format": wire_format, "public_history": public, "private_segments": compatible,
+        "source_continuations": continuations,
+        "source_private_segments": [record for record in saved if record["type"] == "private_segment"],
+        # All source fingerprints, including foreign/unknown captures, survive projection.
+        "source_records": [{"seq": record["seq"], "turn": record["turn"], "type": record["type"],
+                            "digest": history_digest(record)} for record in saved],
+        "issues": issues,
+    }
+    payload = _snapshot_bytes(document)
+    return HistorySnapshot(sequence, history_digest(document), not issues, tuple(issues), payload)

@@ -7,6 +7,7 @@ reply text; only an explicit ``Final`` from ``parse`` can complete a turn.
 """
 from dataclasses import dataclass, field
 from pathlib import Path
+import json
 import threading
 from collections.abc import Callable
 from typing import Protocol
@@ -41,6 +42,53 @@ class Final:
 
 
 @dataclass(frozen=True)
+class HistorySnapshot:
+    """Immutable captured ledger, distinct from native consumption/coverage proof.
+
+    payload is canonical JSON bytes. Accessors decode fresh copies so callers
+    cannot mutate the snapshot or its digest through nested lists/dictionaries.
+    Private segments contain protocol blocks, never authentication or progress.
+    """
+    sequence: int
+    digest: str
+    complete: bool
+    issues: tuple[str, ...]
+    payload: bytes = field(repr=False)
+
+    @property
+    def public_history(self) -> list[dict]:
+        return json.loads(self.payload)["public_history"]
+
+    @property
+    def private_segments(self) -> list[dict]:
+        return json.loads(self.payload)["private_segments"]
+
+    @property
+    def source_records(self) -> list[dict]:
+        return json.loads(self.payload)["source_records"]
+
+    @property
+    def source_private_segments(self) -> list[dict]:
+        """Every private source capture, including material inapplicable to this target."""
+        return json.loads(self.payload)["source_private_segments"]
+
+    @property
+    def source_continuations(self) -> dict:
+        """Unmodified private source blobs; availability is not completeness proof."""
+        return json.loads(self.payload)["source_continuations"]
+
+    @property
+    def continuation(self) -> dict:
+        """Compatible existing v2 representation; incomplete capture cannot forward."""
+        if not self.complete:
+            from ..context import NativeHistoryUnavailable
+            raise NativeHistoryUnavailable()
+        document = json.loads(self.payload)
+        return {"version": 2, "provider": document["provider"],
+                "responses": [segment["response"] for segment in document["private_segments"]]}
+
+
+@dataclass(frozen=True)
 class TurnContext:
     """What the driver gives ``launch`` for one turn: where it runs, a private folder, and its event sink."""
     conversation_id: str
@@ -54,6 +102,7 @@ class TurnContext:
     history_through_turn: int = 0
     # None preserves unknown legacy acceptance; zero is known empty.
     input_accepted_through_turn: int | None = 0
+    snapshot: HistorySnapshot | None = None
 
 
 @dataclass(frozen=True)
@@ -273,6 +322,7 @@ class ManagedRequest:
     effort: str
     history: list[dict]
     continuation: object = None
+    snapshot: HistorySnapshot | None = None
 
 
 @dataclass(frozen=True)
