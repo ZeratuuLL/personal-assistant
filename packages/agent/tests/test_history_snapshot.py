@@ -362,6 +362,141 @@ class SnapshotTests(unittest.TestCase):
         self.assertFalse(snapshot.complete)
         self.assertTrue(any("invalid_response_order" in issue for issue in snapshot.issues))
 
+    def test_settled_selector_accepts_late_proof_after_durable_current_input(self):
+        self.append("user", text="prior input", next_actor="agent")
+        self.append("end", status="completed", reply="prior answer", next_actor="user")
+        current = self.store.append(self.cid, 2, "user", text="current input", next_actor="agent")
+        before_proof = self.store.snapshot(self.cid, **TARGET, through_turn=1)
+        self.assertFalse(before_proof.complete)
+        segment = self.store.append_private_segment(
+            self.cid, 2, source_turn=1, provider="anthropic", runtime="claude-code-local",
+            wire_format="anthropic-messages-v1", source_id="late-prior-response",
+            compatible_runtimes=["claude-code-local"], complete=True,
+            response={"anchor": 1, "public": [{"type": "assistant", "text": "prior answer"}],
+                      "output": [{"type": "text", "text": "prior answer"}]})
+        evidence = history_evidence(self.store.records(self.cid), turn=1, source_id="late-export",
+                                    complete=True, segment_sequences=[segment["seq"]])
+        self.store.attest_history(self.cid, 1, evidence)
+        records = self.store.records(self.cid)
+        metadata = self.store.meta(self.cid)
+        snapshot = self.store.snapshot(self.cid, **TARGET, through_turn=1)
+        self.assertTrue(snapshot.complete, snapshot.issues)
+        self.assertEqual(snapshot.history_through_turn, 1)
+        self.assertEqual(snapshot.sequence, records[-1]["seq"])
+        self.assertEqual([entry["turn"] for entry in snapshot.public_history], [1, 1, 1])
+        self.assertEqual(snapshot.current_exchange, [{"type": "user", "turn": 2, "text": "current input"}])
+        self.assertEqual([ref["seq"] for ref in snapshot.source_records], [r["seq"] for r in records])
+        self.assertEqual(snapshot.private_segments[0]["seq"], segment["seq"])
+        self.assertEqual(self.store.records(self.cid), records)
+        self.assertEqual(self.store.meta(self.cid), metadata)
+        self.assertFalse(self.store.snapshot(self.cid, **TARGET, through_seq=current["seq"], through_turn=1).complete)
+        self.assertFalse(self.store.snapshot(self.cid, **TARGET).complete)  # default still requires every turn settled
+        self.assertEqual(Store(self.root).snapshot(self.cid, **TARGET, through_turn=1), snapshot)
+
+    def test_current_input_calls_and_results_are_separate_once_and_digest_bound(self):
+        self.seed_complete()
+        prior = self.store.snapshot(self.cid, **TARGET)
+        self.store.append(self.cid, 2, "user", text="create once", next_actor="agent")
+        first = self.store.snapshot(self.cid, **TARGET, through_turn=1)
+        self.store.append(self.cid, 2, "tool_call", call_id="current-write",
+                          name="calendar_create", arguments={"summary": "once"})
+        self.store.append(self.cid, 2, "tool_result", call_id="current-write",
+                          result={"id": "known-event", "partial": True}, outcome="uncertain")
+        snapshot = self.store.snapshot(self.cid, **TARGET, through_turn=1)
+        self.assertTrue(snapshot.complete, snapshot.issues)
+        self.assertEqual(snapshot.public_history, prior.public_history)
+        self.assertEqual(snapshot.continuation, prior.continuation)
+        self.assertEqual([entry["type"] for entry in snapshot.current_exchange], ["user", "tool_call", "tool_result"])
+        self.assertEqual(snapshot.current_exchange[-1]["result"], {"id": "known-event", "partial": True})
+        self.assertEqual(snapshot.current_exchange[-1]["outcome"], "uncertain")
+        self.assertNotEqual(snapshot.digest, first.digest)
+        snapshot.current_exchange[0]["text"] = "caller mutation"
+        self.assertEqual(snapshot.current_exchange[0]["text"], "create once")
+        modified = copy.deepcopy(self.store.records(self.cid))
+        next(record for record in modified if record["turn"] == 2 and record["type"] == "user")["text"] = "changed input"
+        changed = build_history_snapshot(modified, **TARGET, through_turn=1)
+        self.assertTrue(changed.complete, changed.issues)
+        self.assertNotEqual(changed.digest, snapshot.digest)
+        self.assertFalse(any(r["turn"] == 2 and r["type"] == "end" for r in self.store.records(self.cid)))
+
+    def test_current_opaque_is_retained_but_not_historical_capture_evidence(self):
+        self.seed_complete()
+        prior = self.store.snapshot(self.cid, **TARGET)
+        self.store.append(self.cid, 2, "user", text="current", next_actor="agent")
+        anchor = sum(entry["type"] != "assistant" for entry in prior.public_history) + 1
+        current_response = {"anchor": anchor, "public": [], "output": [{"fragment": "current incomplete opaque"}]}
+        segment = self.store.append_private_segment(
+            self.cid, 2, provider="anthropic", runtime="claude-code-local",
+            wire_format="anthropic-messages-v1", source_id="current-fragment",
+            compatible_runtimes=["claude-code-local"], response=current_response, complete=False)
+        continuation = {**prior.continuation, "responses": [*prior.continuation["responses"], current_response]}
+        self.store.set_continuation(self.cid, "anthropic", continuation)
+        snapshot = self.store.snapshot(self.cid, **TARGET, through_turn=1)
+        self.assertTrue(snapshot.complete, snapshot.issues)
+        self.assertEqual(snapshot.continuation, prior.continuation)
+        self.assertNotIn(segment["seq"], [s["seq"] for s in snapshot.private_segments])
+        self.assertEqual(snapshot.source_private_segments[-1]["segment"]["response"], current_response)
+        self.assertEqual(snapshot.source_continuations["anthropic"], continuation)
+        # Current body verification is a separate owner claim. Changes still invalidate the receipt.
+        altered = copy.deepcopy(continuation)
+        altered["responses"][-1]["output"] = [{"fragment": "changed current opaque"}]
+        self.store.set_continuation(self.cid, "anthropic", altered)
+        changed = self.store.snapshot(self.cid, **TARGET, through_turn=1)
+        self.assertTrue(changed.complete, changed.issues)
+        self.assertNotEqual(snapshot.digest, changed.digest)
+        # Current source declarations cannot hide a changed required historical block.
+        altered["responses"][0]["output"][0]["signature"] = "changed historical signature"
+        self.store.set_continuation(self.cid, "anthropic", altered)
+        self.assertFalse(self.store.snapshot(self.cid, **TARGET, through_turn=1).complete)
+
+    def test_current_capture_cannot_satisfy_missing_required_prior_source(self):
+        self.seed_complete()
+        self.store.append(self.cid, 2, "user", text="current", next_actor="agent")
+        records = self.store.records(self.cid)
+        next(record for record in records if record["type"] == "private_segment")["source_turn"] = 2
+        snapshot = build_history_snapshot(records, **TARGET, through_turn=1)
+        self.assertFalse(snapshot.complete)
+        self.assertTrue(any("required_private_material_missing" in issue for issue in snapshot.issues))
+        self.assertEqual(snapshot.current_exchange, [{"type": "user", "turn": 2, "text": "current"}])
+
+    def test_zero_selector_before_first_settlement_does_not_fabricate_an_end(self):
+        self.append("user", text="first current input", next_actor="agent")
+        records = self.store.records(self.cid)
+        selected = self.store.snapshot(self.cid, **TARGET, through_turn=0)
+        self.assertTrue(selected.complete, selected.issues)
+        self.assertEqual(selected.history_through_turn, 0)
+        self.assertEqual(selected.public_history, [])
+        self.assertEqual(selected.continuation["responses"], [])
+        self.assertEqual(selected.current_exchange, [{"type": "user", "turn": 1, "text": "first current input"}])
+        self.assertFalse(self.store.snapshot(self.cid, **TARGET).complete)
+        self.assertEqual(self.store.records(self.cid), records)
+
+    def test_selector_rejects_excluded_settled_turns_or_multiple_active_turns(self):
+        self.seed_complete()
+        before = self.store.records(self.cid)
+        for invalid in (0, 2, -1, True):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                self.store.snapshot(self.cid, **TARGET, through_turn=invalid)
+        self.assertEqual(self.store.records(self.cid), before)
+        self.store.append(self.cid, 2, "user", text="later", next_actor="agent")
+        self.store.append(self.cid, 2, "end", status="cancelled", next_actor="agent")
+        with self.assertRaises(ValueError):
+            self.store.snapshot(self.cid, **TARGET, through_turn=1)
+        self.store.append(self.cid, 3, "user", text="active one", next_actor="agent")
+        self.store.append(self.cid, 4, "user", text="active two", next_actor="agent")
+        with self.assertRaises(ValueError):
+            self.store.snapshot(self.cid, **TARGET, through_turn=2)
+        self.assertFalse(self.store.snapshot(self.cid, **TARGET).complete)
+
+    def test_selector_rejects_unsettled_turn_inside_selected_history(self):
+        self.append("user", text="never ended", next_actor="agent")
+        self.store.append(self.cid, 2, "user", text="later", next_actor="agent")
+        self.store.append(self.cid, 2, "end", status="interrupted", next_actor="agent")
+        records = self.store.records(self.cid)
+        with self.assertRaises(ValueError):
+            self.store.snapshot(self.cid, **TARGET, through_turn=2)
+        self.assertEqual(self.store.records(self.cid), records)
+
     def test_transport_headers_are_not_a_private_response_capture(self):
         before = self.store.records(self.cid)
         with self.assertRaises(ValueError):

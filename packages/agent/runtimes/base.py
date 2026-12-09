@@ -60,6 +60,16 @@ class HistorySnapshot:
         return json.loads(self.payload)["public_history"]
 
     @property
+    def history_through_turn(self) -> int:
+        """Selected historical boundary, never an acknowledgment of consumption."""
+        return json.loads(self.payload)["history_through_turn"]
+
+    @property
+    def current_exchange(self) -> list[dict]:
+        """One active public exchange, preserved separately for current-wire validation."""
+        return json.loads(self.payload)["current_exchange"]
+
+    @property
     def private_segments(self) -> list[dict]:
         return json.loads(self.payload)["private_segments"]
 

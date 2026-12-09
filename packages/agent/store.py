@@ -220,7 +220,7 @@ class Store:
                                     target_turn=target_turn, evidence=evidence, supersedes=supersedes)
 
     def snapshot(self, conversation_id: str, *, provider: str, runtime: str,
-                 wire_format: str, through_seq: int | None = None):
+                 wire_format: str, through_seq: int | None = None, through_turn: int | None = None):
         """Freeze source records and private continuations without changing any ack.
 
         Metadata lock precedes log lock, as in native-state updates. Log repair
@@ -231,6 +231,7 @@ class Store:
             with self._log(conversation_id) as (_, saved):
                 return build_history_snapshot(saved, provider=provider, runtime=runtime,
                                               wire_format=wire_format, through_seq=through_seq,
+                                              through_turn=through_turn,
                                               continuations=self.meta(conversation_id).get("continuations", {}))
 
     def set_settings(self, conversation_id: str, model: str, effort: str, *, runtime: str | None = None) -> dict:

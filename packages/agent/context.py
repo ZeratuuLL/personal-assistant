@@ -286,13 +286,17 @@ def history_evidence(records: list[dict], *, turn: int, source_id: str, complete
 
 def build_history_snapshot(records: list[dict], *, provider: str, runtime: str,
                            wire_format: str, through_seq: int | None = None,
-                           continuations: dict | None = None):
+                           continuations: dict | None = None, through_turn: int | None = None):
     """Freeze a settled source prefix and all applicable exact protocol material.
 
-    complete describes this selected target, not every retained source format.
+    complete describes selected historical material for this target, not the
+    current exchange, native consumption, or every retained source format.
     An incomplete snapshot remains inspectable but its continuation cannot be
     consumed. Legacy data can become complete through independently established
     history_evidence; neither native IDs nor old continuation blobs are proof.
+    through_turn selects the last settled user turn while keeping one active
+    exchange separate. through_seq still fences physical source evidence,
+    including late captures/attestations for earlier logical turns.
     """
     import json
     from .runtimes.base import HistorySnapshot
@@ -307,9 +311,26 @@ def build_history_snapshot(records: list[dict], *, provider: str, runtime: str,
     issues = []
     if [record["seq"] for record in saved] != list(range(1, sequence + 1)):
         issues.append("source_sequence_missing_or_reordered")
-    public = public_history(saved)
-    turns = sorted({record["turn"] for record in saved if record["type"] == "user"})
-    if any(record["type"] in ("tool_call", "tool_result", "end") and record["turn"] not in turns
+    all_turns = sorted({record["turn"] for record in saved if record["type"] == "user"})
+    if through_turn is not None:
+        if type(through_turn) is not int or through_turn < 0:
+            raise ValueError("invalid settled-history selector")
+        ended = {record["turn"] for record in saved if record["type"] == "end"}
+        last_settled = max((turn for turn in all_turns if turn in ended), default=0)
+        if through_turn != last_settled:
+            raise ValueError("through_turn must select the last settled user turn")
+        if any(turn <= through_turn and turn not in ended for turn in all_turns):
+            raise ValueError("selected history contains an unsettled turn")
+        active = [turn for turn in all_turns if turn > through_turn]
+        if len(active) > 1 or (active and sum(record["type"] == "user" and record["turn"] == active[0]
+                                            for record in saved) != 1):
+            raise ValueError("settled-history selector requires at most one active user turn")
+    history_through_turn = max(all_turns, default=0) if through_turn is None else through_turn
+    all_public = public_history(saved)
+    public = [entry for entry in all_public if entry["turn"] <= history_through_turn]
+    current_exchange = [entry for entry in all_public if entry["turn"] > history_through_turn]
+    turns = [turn for turn in all_turns if turn <= history_through_turn]
+    if any(record["type"] in ("tool_call", "tool_result", "end") and record["turn"] not in all_turns
            for record in saved):
         issues.append("public_source_without_user")
 
@@ -390,8 +411,10 @@ def build_history_snapshot(records: list[dict], *, provider: str, runtime: str,
             continue
         segment = record.get("segment")
         source_turn = record.get("source_turn", record["turn"])
-        if source_turn not in turns:
+        if source_turn not in all_turns:
             issues.append(f"segment:{record['seq']}:source_turn_missing")
+        if through_turn is not None and source_turn > through_turn:
+            continue  # Current opaque capture is retained as source, not historical proof.
         declaration = declared_private.get(record["seq"])
         if declaration is not None and runtime not in declaration["required_runtimes"]:
             continue  # Explicitly inapplicable, even for another runtime of this provider.
@@ -440,11 +463,38 @@ def build_history_snapshot(records: list[dict], *, provider: str, runtime: str,
         captured_sources.sort(key=lambda record: private_order[record["seq"]])
         captured = [record["segment"].get("response") for record in captured_sources]
         expected = {"version": 2, "provider": origin, "responses": captured}
-        if continuation != expected:
+        comparison = continuation
+        if through_turn is not None:
+            if not turns:
+                continue  # Empty settled history has no historical opaque requirements.
+            historical_limit = sum(entry["type"] != "assistant" for entry in public)
+            current_limit = historical_limit + sum(entry["type"] != "assistant" for entry in current_exchange)
+            current_anchors = set()
+            for record in saved:
+                if (record["type"] == "private_segment"
+                        and record.get("source_turn", record["turn"]) > through_turn
+                        and record.get("source_turn", record["turn"]) in all_turns
+                        and isinstance(record.get("segment"), dict)
+                        and record["segment"].get("provider") == origin):
+                    response = record["segment"].get("response")
+                    anchor = response.get("anchor") if isinstance(response, dict) else None
+                    if type(anchor) is int and historical_limit < anchor <= current_limit:
+                        current_anchors.add(anchor)
+            if isinstance(continuation, dict) and isinstance(continuation.get("responses"), list):
+                # Only an explicit current source_turn and a current-range
+                # anchor identify a source-only slot. Its body/signature is not
+                # historical evidence; H4/H5 must validate it independently.
+                comparison = {**continuation, "responses": [
+                    response for response in continuation["responses"]
+                    if not (isinstance(response, dict) and type(response.get("anchor")) is int
+                            and response["anchor"] in current_anchors)]}
+        if comparison != expected:
             issues.append(f"continuation:{origin}:source_not_established")
 
     document = {
         "version": 1, "sequence": sequence, "provider": provider, "runtime": runtime,
+        "through_turn": through_turn, "history_through_turn": history_through_turn,
+        "current_exchange": current_exchange,
         "wire_format": wire_format, "public_history": public, "private_segments": compatible,
         "source_continuations": continuations,
         "source_private_segments": [record for record in saved if record["type"] == "private_segment"],
