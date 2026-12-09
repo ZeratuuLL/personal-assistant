@@ -27,6 +27,10 @@ class Text:
 class Native:
     """Runtime-owned session state to merge into the conversation's saved ``native`` dict."""
     data: dict
+    # Acceptance proves only the submitted input, never later execution outcomes.
+    input_accepted: bool = False
+    # Separate host evidence for the complete finalized historical prefix.
+    history_covered_through_turn: int | None = None
 
 
 @dataclass(frozen=True)
@@ -45,6 +49,10 @@ class TurnContext:
     private_dir: Path
     sink_address: str
     sink_token: str
+    # Prior public history beyond proven coverage; current user input is separate.
+    history: list[dict] = field(default_factory=list)
+    history_through_turn: int = 0
+    input_accepted_through_turn: int = 0
 
 
 @dataclass(frozen=True)

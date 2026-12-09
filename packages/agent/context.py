@@ -102,3 +102,36 @@ def build_context(records: list[dict], *, current: Iterable[dict] = (), after_tu
         if count > max_input_tokens:
             raise ContextLimitExceeded()
     return context
+
+
+class NativeHistoryUnavailable(Exception):
+    code = "session_unavailable"
+
+    def __init__(self):
+        super().__init__("Native session history coverage is unverified.")
+
+
+def native_history(records: list[dict], state: dict, *, runtime: str, current_turn: int) -> list[dict]:
+    """Safe whole-turn handoff only when the exact missing prefix is established.
+
+    Unknown legacy state and partially covered accepted input need host evidence
+    for an entry-level suffix. This interim seam cannot establish that evidence:
+    refuse before submitting any prompt, never replay input or omit its outcomes.
+    W6 owns a supported exact-suffix mechanism, not a guessed after_turn cursor.
+    """
+    covered = state["through_turn"]
+    accepted = state["input_accepted_through_turn"]
+    if covered is None or accepted is None or accepted > covered or covered >= current_turn:
+        raise NativeHistoryUnavailable()
+    prior = [record for record in records if record["turn"] < current_turn]
+    # A launch can have consumed input even without an acceptance event. Missing
+    # acknowledgment is not proof of non-delivery. Other backends are unrelated.
+    if any(record["type"] == "launch"
+           and (record.get("runtime") == runtime
+                or ("runtime" not in record and bool(state["data"])))
+           and record["turn"] > max(covered, accepted) for record in prior):
+        raise NativeHistoryUnavailable()
+    ended = {record["turn"] for record in prior if record["type"] == "end"}
+    if any(record["type"] == "user" and record["turn"] not in ended for record in prior):
+        raise NativeHistoryUnavailable()
+    return public_history(prior, after_turn=covered)

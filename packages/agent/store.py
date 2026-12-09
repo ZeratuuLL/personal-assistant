@@ -110,33 +110,59 @@ class Store:
         return meta
 
     def native_state(self, conversation_id: str, runtime: str) -> dict:
-        """Private state and last supplied turn for just one native backend."""
+        """Private state, proven history coverage and accepted input for one backend.
+
+        None boundaries are unknown; zero is a known empty boundary. Launch,
+        session identity and input acceptance never prove finalized coverage.
+        """
         return _native_state(self.meta(conversation_id), runtime, self.records(conversation_id))
 
     def set_native(self, conversation_id: str, native: dict, *, runtime: str | None = None,
-                   through_turn: int | None = None) -> None:
-        """Save backend state; acknowledge input only after the host accepts it.
+                   through_turn: int | None = None,
+                   input_accepted_through_turn: int | None = None) -> None:
+        """Save independent host attestations, never infer one from the other.
 
-        The two-argument form preserves the staged native runner flat format.
-        New runners supply runtime and through_turn explicitly.
+        through_turn means proven COMPLETE FINALIZED history, not input sent.
+        The runner additionally binds acknowledgments to the active session and
+        launch, rejects callbacks after driver completion, and bounds coverage
+        to the supplied snapshot. The two-argument legacy form stays readable.
         """
-        if through_turn is not None and (type(through_turn) is not int or through_turn < 0):
-            raise ValueError("invalid native history cursor")
+        for boundary in (through_turn, input_accepted_through_turn):
+            if boundary is not None and (type(boundary) is not int or boundary < 0):
+                raise ValueError("invalid native history boundary")
 
         def change(meta: dict) -> None:
-            if runtime is None and "native_backends" not in meta:
+            if (runtime is None and "native_backends" not in meta
+                    and through_turn is None and input_accepted_through_turn is None):
                 meta["native"] = native
                 return
             backend = runtime or meta["runtime"]
             states = meta.setdefault("native_backends", {})
             records = self.records(conversation_id)
             current = _native_state(meta, backend, records)
-            if through_turn is not None and through_turn > max((r["turn"] for r in records), default=0):
-                raise ValueError("native history cursor cannot skip future turns")
-            cursor = current["through_turn"] if through_turn is None else through_turn
-            if cursor < current["through_turn"]:
-                raise ValueError("native history cursor cannot move backwards")
-            states[backend] = {"data": native, "through_turn": cursor}
+            if through_turn is not None:
+                ended = {r["turn"] for r in records if r["type"] == "end"}
+                if through_turn > max(ended, default=0) or any(
+                        r["turn"] <= through_turn and r["turn"] not in ended for r in records):
+                    raise ValueError("native history coverage requires finalized turns")
+                previous = current["through_turn"]
+                if previous is not None and through_turn < previous:
+                    raise ValueError("native history coverage cannot move backwards")
+            if input_accepted_through_turn is not None:
+                active = open_turn(records)
+                if (backend != meta["runtime"] or active is None
+                        or input_accepted_through_turn != active["turn"]):
+                    raise ValueError("input acknowledgment requires the active backend turn")
+                previous = current["input_accepted_through_turn"]
+                if previous is not None and input_accepted_through_turn < previous:
+                    raise ValueError("input acceptance cannot move backwards")
+            states[backend] = {
+                "data": native,
+                "through_turn": current["through_turn"] if through_turn is None else through_turn,
+                "input_accepted_through_turn": (current["input_accepted_through_turn"]
+                                               if input_accepted_through_turn is None
+                                               else input_accepted_through_turn),
+            }
             if backend == meta["runtime"]:
                 meta["native"] = native
         self._change(conversation_id, change)
@@ -296,10 +322,12 @@ def status(records: list[dict], turn: int) -> str | None:
 def _native_state(meta: dict, runtime: str, records: list[dict]) -> dict:
     state = meta.get("native_backends", {}).get(runtime)
     if state is not None:
-        return state
-    if runtime != meta["runtime"] or not meta.get("native"):
-        return {"data": {}, "through_turn": 0}
-    # Old native sessions already received their launched turns. Opening a new
-    # format must not resupply these turns or assign the session to another host.
-    through = max((r["turn"] for r in records if r["type"] == "launch"), default=0)
-    return {"data": meta["native"], "through_turn": through}
+        if "input_accepted_through_turn" in state:
+            return state
+        # Earlier cursors conflated launch/input with history; none is evidence.
+        return {"data": state["data"], "through_turn": None, "input_accepted_through_turn": None}
+    native = meta.get("native", {}) if runtime == meta["runtime"] else {}
+    launched = any(r["type"] == "launch" and r.get("runtime", meta.get("original_runtime", meta["runtime"])) == runtime
+                   for r in records)
+    boundary = None if native or launched else 0
+    return {"data": native, "through_turn": boundary, "input_accepted_through_turn": boundary}

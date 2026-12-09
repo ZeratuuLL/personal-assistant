@@ -9,8 +9,10 @@ import uuid
 from pathlib import Path
 from unittest.mock import patch
 
-from packages.agent.context import ContextLimitExceeded, build_context, public_history
-from packages.agent.runtimes.base import Cancellation
+from packages.agent.context import (
+    ContextLimitExceeded, NativeHistoryUnavailable, build_context, native_history, public_history,
+)
+from packages.agent.runtimes.base import Cancellation, Native, TurnContext
 from packages.agent.store import Store, messages, turns
 
 ROOT = Path(__file__).resolve().parents[3] / ".dev" / "history-tests"
@@ -47,12 +49,13 @@ class HistoryTests(unittest.TestCase):
             {"turn": 1, "type": "assistant", "text": "old answer"},
             {"turn": 1, "type": "turn_end", "status": "completed"}])
         self.assertEqual(reopened.native_state(self.cid, "codex-local"),
-                         {"data": {"session": "old-native-session"}, "through_turn": 1})
+                         {"data": {"session": "old-native-session"}, "through_turn": None,
+                          "input_accepted_through_turn": None})
         self.assertEqual(reopened.native_state(self.cid, "claude-code-local"),
-                         {"data": {}, "through_turn": 0})
+                         {"data": {}, "through_turn": 0, "input_accepted_through_turn": 0})
         self.assertEqual({p.name: p.read_bytes() for p in path.iterdir()}, before)
         reopened.set_settings(self.cid, "api-model", "low", runtime="openai-api")
-        self.assertEqual(reopened.native_state(self.cid, "codex-local")["through_turn"], 1)
+        self.assertIsNone(reopened.native_state(self.cid, "codex-local")["through_turn"])
         self.assertEqual(reopened.meta(self.cid)["native"], {})
         meta = reopened.meta(self.cid)
         self.assertEqual(turns(reopened.records(self.cid), default_runtime=meta["original_runtime"])[0]["runtime"],
@@ -179,7 +182,7 @@ class HistoryTests(unittest.TestCase):
                               runtime="claude-code-local", through_turn=3)
         self.store.set_settings(self.cid, "codex-model", "high", runtime="codex-local")
         state = self.store.native_state(self.cid, "codex-local")
-        self.assertEqual(state, {"data": {"session": "codex-session"}, "through_turn": 1})
+        self.assertEqual(state, {"data": {"session": "codex-session"}, "through_turn": 1, "input_accepted_through_turn": 0})
         self.assertEqual({e["turn"] for e in build_context(self.store.records(self.cid),
                                                          after_turn=state["through_turn"])}, {2, 3})
         self.store.set_native(self.cid, state["data"], runtime="codex-local", through_turn=3)
@@ -193,6 +196,118 @@ class HistoryTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.store.set_native(self.cid, {}, runtime="codex-local", through_turn=100)
         self.assertEqual(self.store.meta(self.cid), before)
+
+    def test_input_ack_then_stop_preserves_later_actual_or_uncertain_result(self):
+        for known_result in (False, True):
+            with self.subTest(known_result=known_result):
+                self.cid = self.store.create("codex-local", "model", "high")["id"]
+                self.store.set_native(self.cid, {}, runtime="codex-local", through_turn=0)
+                self.user(1, "create once")
+                self.append(1, "launch", runtime="codex-local")
+                self.store.set_native(self.cid, {"session": "native-session"}, runtime="codex-local",
+                                      input_accepted_through_turn=1)
+                self.append(1, "tool_call", call_id="write", name="calendar_create", arguments={})
+                if known_result:
+                    self.append(1, "tool_result", call_id="write",
+                                result={"id": "created-once"}, outcome="completed")
+                self.end(1, status="cancelled")
+                state = Store(self.root).native_state(self.cid, "codex-local")
+                self.assertEqual(state["input_accepted_through_turn"], 1)
+                self.assertEqual(state["through_turn"], 0)
+                records = self.store.records(self.cid)
+                preserved = public_history(records, after_turn=state["through_turn"])
+                result = next(entry for entry in preserved if entry["type"] == "tool_result")
+                self.assertEqual(result["outcome"], "completed" if known_result else "uncertain")
+                before = copy.deepcopy(records)
+                with self.assertRaises(NativeHistoryUnavailable) as error:
+                    native_history(records, state, runtime="codex-local", current_turn=2)
+                self.assertEqual(error.exception.code, "session_unavailable")
+                self.assertEqual(self.store.records(self.cid), before)
+
+    def test_coverage_requires_independent_finalized_evidence_and_late_ack_is_rejected(self):
+        self.store.set_native(self.cid, {}, runtime="codex-local", through_turn=0)
+        self.user(1)
+        self.append(1, "launch", runtime="codex-local")
+        self.store.set_native(self.cid, {"session": "native-session"}, runtime="codex-local",
+                              input_accepted_through_turn=1)
+        before = self.store.meta(self.cid)
+        with self.assertRaises(ValueError):
+            self.store.set_native(self.cid, {"session": "native-session"},
+                                  runtime="codex-local", through_turn=1)
+        self.assertEqual(self.store.meta(self.cid), before)
+        self.end(1, status="interrupted")
+        with self.assertRaises(ValueError):
+            self.store.set_native(self.cid, {"session": "native-session"},
+                                  runtime="codex-local", input_accepted_through_turn=1)
+        self.assertEqual(self.store.meta(self.cid), before)
+        # Only a separate host attestation establishes the finalized prefix.
+        self.store.set_native(self.cid, {"session": "native-session"},
+                              runtime="codex-local", through_turn=1)
+        state = self.store.native_state(self.cid, "codex-local")
+        self.assertEqual(state["input_accepted_through_turn"], 1)
+        self.assertEqual(native_history(self.store.records(self.cid), state, runtime="codex-local", current_turn=2), [])
+
+    def test_unknown_legacy_coverage_differs_from_known_empty_and_never_submits_input(self):
+        empty = self.store.native_state(self.cid, "codex-local")
+        self.assertEqual(native_history([], empty, runtime="codex-local", current_turn=1), [])
+        self.user(1)
+        self.append(1, "launch", runtime="codex-local")
+        self.end(1, reply="old reply")
+        unknown = self.store.native_state(self.cid, "codex-local")
+        self.assertIsNone(unknown["through_turn"])
+        self.assertIsNone(unknown["input_accepted_through_turn"])
+        with self.assertRaises(NativeHistoryUnavailable):
+            native_history(self.store.records(self.cid), unknown, runtime="codex-local", current_turn=2)
+        # Previously saved v1 cursors were not independent coverage evidence.
+        self.store._change(self.cid, lambda meta: meta.update(native_backends={
+            "codex-local": {"data": {"session": "old"}, "through_turn": 1}}))
+        migrated = self.store.native_state(self.cid, "codex-local")
+        self.assertIsNone(migrated["through_turn"])
+        self.assertEqual(migrated["data"], {"session": "old"})
+
+    def test_unacknowledged_launch_cannot_be_replayed_even_with_frozen_empty_boundary(self):
+        self.store.set_native(self.cid, {}, runtime="codex-local", through_turn=0)
+        self.user(1, "possibly consumed input")
+        self.append(1, "launch", runtime="codex-local")
+        self.store.set_native(self.cid, {"session": "native-session"}, runtime="codex-local")
+        self.append(1, "tool_call", call_id="write", name="calendar_create", arguments={})
+        self.end(1, status="cancelled")
+        state = Store(self.root).native_state(self.cid, "codex-local")
+        self.assertEqual(state["through_turn"], 0)
+        self.assertEqual(state["input_accepted_through_turn"], 0)
+        records = self.store.records(self.cid)
+        with self.assertRaises(NativeHistoryUnavailable):
+            native_history(records, state, runtime="codex-local", current_turn=2)
+        # A different backend has no possibly consumed input from this launch.
+        fresh = {"data": {}, "through_turn": 0, "input_accepted_through_turn": 0}
+        handoff = native_history(records, fresh, runtime="claude-code-local", current_turn=2)
+        self.assertEqual(next(r for r in handoff if r["type"] == "tool_result")["outcome"], "uncertain")
+        self.assertEqual(self.store.records(self.cid), records)
+        legacy = [{k: v for k, v in record.items() if k != "runtime"} for record in records]
+        self.assertEqual(native_history(legacy, fresh, runtime="claude-code-local", current_turn=2), handoff)
+        # A complete independent attestation, not the launch, can prove coverage.
+        self.store.set_native(self.cid, state["data"], runtime="codex-local", through_turn=1)
+        covered = self.store.native_state(self.cid, "codex-local")
+        self.assertEqual(native_history(records, covered, runtime="codex-local", current_turn=2), [])
+
+    def test_handoff_excludes_current_input_and_keeps_complete_prior_turns(self):
+        self.user(1, "previous request")
+        self.end(1, reply="previous answer")
+        self.user(2, "current input supplied separately")
+        fresh = {"data": {}, "through_turn": 0, "input_accepted_through_turn": 0}
+        handoff = native_history(self.store.records(self.cid), fresh, runtime="codex-local", current_turn=2)
+        self.assertEqual({entry["turn"] for entry in handoff}, {1})
+        self.assertEqual(handoff[0]["text"], "previous request")
+        self.assertEqual(handoff[-1], {"turn": 1, "type": "turn_end", "status": "completed"})
+
+    def test_additive_native_fields_preserve_old_positional_construction(self):
+        event = Native({"session": "id"})
+        self.assertFalse(event.input_accepted)
+        self.assertIsNone(event.history_covered_through_turn)
+        context = TurnContext("conversation", 1, self.root, self.root, "sink", "token")
+        self.assertEqual(context.history, [])
+        self.assertEqual(context.history_through_turn, 0)
+        self.assertEqual(context.input_accepted_through_turn, 0)
 
     def test_completed_exchange_cannot_drop_or_change_already_persisted_tool_evidence(self):
         self.user(1)
