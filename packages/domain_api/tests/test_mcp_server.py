@@ -68,15 +68,28 @@ class ServerCase(DispatchCase):
 
 
 class ToolServerTest(ServerCase):
-    def test_a_stub_client_lists_exactly_the_bindings_and_skill_text(self):
+    def test_a_stub_client_lists_only_canonical_skill_expansion(self):
         async def names(session):
             return [tool.name for tool in (await session.list_tools()).tools]
-        self.assertEqual(self.with_client(names), ["probe", "probe_write", "skill_text"])
+        self.assertEqual(self.with_client(names), ["expand_skill_details"])
         # The repository's own server: every binding the definitions give, then the documentation binding.
         built = [binding["name"] for binding in generate.tools_document()["tools"]]
-        self.assertEqual(self.with_client(names, ToolServer(sink=Sink(None))), [*built, "skill_text"])
+        self.assertEqual(self.with_client(names, ToolServer(sink=Sink(None))), ["expand_skill_details"])
         for name in ("calendar_write", "notion_write", "slack_write"):
             self.assertIn(name, built)
+
+    def test_calls_execute_before_and_after_expansion_without_disclosing_more_tools(self):
+        async def work(session):
+            before = await session.call_tool("probe", EMIT)
+            expanded = await session.call_tool("expand_skill_details", {"name": "weather"})
+            after = await session.call_tool("probe", EMIT)
+            names = [tool.name for tool in (await session.list_tools()).tools]
+            return before, expanded, after, names
+        before, expanded, after, names = self.with_client(work)
+        self.assertEqual(self.document(before), self.document(after))
+        self.assertEqual(expanded.content[0].text, generate.skill_text("weather"))
+        self.assertEqual(names, ["expand_skill_details"])
+        self.assertEqual(len(self.launches()), 2)
 
     def test_a_call_returns_the_dispatchers_result(self):
         result = self.call("probe", EMIT)
@@ -93,15 +106,15 @@ class ToolServerTest(ServerCase):
         self.assertEqual(self.launches(), [])
         self.assertEqual(self.document(self.call("probe_write", {**EMIT, "operation": "write"}))["status"], "ok")
 
-    def test_skill_text_returns_a_declared_skill_and_refuses_everything_else(self):
-        result = self.call("skill_text", {"skill": "weather"})
+    def test_expansion_returns_a_canonical_skill_and_refuses_everything_else(self):
+        result = self.call("expand_skill_details", {"name": "weather"})
         self.assertEqual((result.isError, result.content[0].text), (False, generate.skill_text("weather")))
-        for arguments, field in [({"skill": "nope"}, "skill"), ({"skill": "../weather"}, "skill"), ({}, "skill"),
-                                 ({"skill": __file__}, "skill"), ({"skill": "weather", "path": __file__}, "path")]:
-            refused = self.call("skill_text", arguments)
+        for arguments, field in [({"name": "nope"}, "name"), ({"name": "../weather"}, "name"), ({}, "name"),
+                                 ({"name": __file__}, "name"), ({"name": "weather", "path": __file__}, "path")]:
+            refused = self.call("expand_skill_details", arguments)
             self.assertEqual((refused.isError, self.document(refused)), (True, results.invalid_parameter(field)))
 
-    def test_readiness_reaches_the_sink_and_the_host_before_the_result(self):
+    def test_readiness_reaches_only_the_app_sink_before_the_result(self):
         progress = []
 
         async def note(sequence, total, message):
@@ -125,8 +138,9 @@ class ToolServerTest(ServerCase):
         self.assertEqual(self.lines[0], {"sink": 1, "token": "turn-token"})
         self.assertEqual({line["call_id"] for line in self.lines[1:]}, {"toolu_1"})  # the host's own identifier
         self.assertEqual([line["sequence"] for line in self.lines[1:]], list(range(1, len(self.lines))))
-        self.assertEqual((progress[0], progress[-1]), ("started", "completed"))
-        self.assertIn(READY_MESSAGE, progress)
+        self.assertEqual(progress, [])
+        self.assertIn(READY_MESSAGE, [line.get("message") for line in self.lines])
+        self.assertEqual(self.document(outcome["result"]), {"status": "ok", "data": {"probe": True}})
 
     def test_a_closed_connection_stops_the_call_and_a_stopped_write_is_uncertain(self):
         async def work(session):

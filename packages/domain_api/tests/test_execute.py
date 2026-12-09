@@ -2,6 +2,9 @@
 import json
 import os
 import signal
+import subprocess
+import sys
+import threading
 import time
 
 from packages.domain_api import events, execute
@@ -88,3 +91,79 @@ class ExecuteTest(DispatchCase):
         self.assertTrue(self.wait_until(lambda: not alive(stubborn["pid"])))  # a process it started is killed too
         call.cancel()  # after the end: nothing happens
         self.assertEqual(len(self.launches()), 1)
+
+
+class OwnedChildTest(DispatchCase):
+    start = ExecuteTest.start
+    def test_ownership_hook_precedes_all_utility_work_and_pid_survives_exec(self):
+        reached, release = threading.Event(), threading.Event()
+        identities, outcome = [], {}
+
+        def own(identity):
+            identities.append(identity)
+            reached.set()
+            if not release.wait(5):
+                raise RuntimeError("ownership test did not release")
+
+        def start():
+            outcome["call"] = self.start(["bin/fixture-tool", "emit", "--stdout", "done"], on_child=own)
+
+        thread = threading.Thread(target=start)
+        thread.start()
+        try:
+            self.assertTrue(reached.wait(5))
+            self.assertEqual(self.launches(), [])
+            self.assertEqual(os.getpgid(identities[0]["pid"]), identities[0]["pgid"])
+        finally:
+            release.set()
+            thread.join(5)
+        self.assertFalse(thread.is_alive())
+        result = outcome["call"].wait()
+        self.assertEqual(result["output"], "done")
+        self.assertEqual(self.launches()[0]["pid"], identities[0]["pid"])
+        self.assertEqual(identities[0]["call_id"], result["call_id"])
+        self.assertNotIn("pid", str(self.seen))
+
+    def test_parent_death_before_ownership_release_does_not_launch_utility(self):
+        identity_file = self.out / "barrier-child.json"
+        code = """import json, os, sys
+from pathlib import Path
+from packages.domain_api import execute
+def own(identity):
+    Path(sys.argv[1]).write_text(json.dumps(identity))
+    os._exit(0)
+execute.start(['bin/fixture-tool', 'emit', '--stdout', 'ran'], None, None,
+              root=sys.argv[2], on_child=own)
+"""
+        parent = subprocess.run([sys.executable, "-c", code, str(identity_file), str(FIXTURE_ROOT)], timeout=10)
+        self.assertEqual(parent.returncode, 0)
+        child = json.loads(identity_file.read_text())["pid"]
+        self.addCleanup(lambda: alive(child) and os.killpg(child, signal.SIGKILL))
+        self.assertTrue(self.wait_until(lambda: not alive(child)))
+        self.assertEqual(self.launches(), [])
+
+    def test_owned_utility_never_inherits_api_credentials(self):
+        launcher = self.scratch / "bin" / "env-probe"
+        launcher.parent.mkdir()
+        launcher.write_text("#!" + sys.executable + "\nimport json, os\n"
+                            "print(json.dumps({k: os.environ.get(k) for k in "
+                            "['OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'PA_FIXTURE_CONTROL']}))\n")
+        launcher.chmod(0o700)
+        os.environ.update(OPENAI_API_KEY="fixture-openai-secret", ANTHROPIC_API_KEY="fixture-anthropic-secret",
+                          PA_FIXTURE_CONTROL="kept")
+        for hook in (None, lambda child: None):
+            result = execute.start(["bin/env-probe"], None, self.seen.append,
+                                   root=self.scratch, on_child=hook).wait()
+            self.assertEqual(result["output"], {"OPENAI_API_KEY": None, "ANTHROPIC_API_KEY": None,
+                                                "PA_FIXTURE_CONTROL": "kept"})
+        self.assertNotIn("fixture-openai-secret", str(self.seen))
+        self.assertNotIn("fixture-anthropic-secret", str(self.seen))
+
+    def test_cancel_after_ownership_release_stops_the_same_group(self):
+        identities = []
+        call = self.start([*SLOW, "30"], on_child=identities.append, readiness=READINESS,
+                          sink=lambda event: event["kind"] == "readiness" and call.cancel(),
+                          terminate_after=0.1, kill_after=0.3)
+        self.assertEqual(call.wait()["status"], "cancelled")
+        self.assertEqual(self.launches()[0]["pid"], identities[0]["pid"])
+        self.assertFalse(alive(identities[0]["pid"]))

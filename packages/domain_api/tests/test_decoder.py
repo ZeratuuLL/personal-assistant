@@ -38,7 +38,7 @@ class DecoderTest(DispatchCase):
         unsupported, malformed = results.unsupported_operation(), results.invalid_parameter(None)
         self.assertEqual([(record["forwarded"], record["result"]) for record in records],
                          [(True, ok(VALUE)), (False, unsupported), (False, unsupported), (False, malformed),
-                          (False, malformed), (True, unsupported), (True, results.invalid_parameter("exit_code")),
+                          (False, malformed), (False, unsupported), (True, results.invalid_parameter("exit_code")),
                           (True, ok("last"))])
         self.assertEqual([launch["argv"][2] for launch in self.launches()], [VALUE, "last"])  # one argument, unchanged
         for record in records:

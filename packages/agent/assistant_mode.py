@@ -12,7 +12,7 @@ from pathlib import Path
 
 SERVER_NAME = "pa"
 CALL_LIMIT_SECONDS = 64_800
-SKILL_TEXT = "skill_text"   # the tool server's documentation binding
+SKILL_TEXT = "expand_skill_details"   # the tool server's documentation binding
 SINK_ENV, TOKEN_ENV = "PA_EVENT_SINK", "PA_EVENT_TOKEN"
 TEXT_FILE = Path(__file__).resolve().with_name("assistant-mode.md")
 
@@ -27,18 +27,16 @@ def text() -> str:
 
 
 def bindings() -> list[str]:
-    """Every binding the tool server lists: the tools' own, then ``skill_text``."""
-    return [*(tool["name"] for tool in _generate().tools_document()["tools"]), SKILL_TEXT]
+    """The sole model-facing disclosure binding."""
+    return [SKILL_TEXT]
 
 
 def text_with_skills() -> str:
-    """The instructions and the skills by identifier, for a runtime that reads skills with ``skill_text``."""
+    """Assistant policy and canonical skill names/descriptions, without machine details."""
     lines = [f"- `{entry['id']}`: {entry['description']}" for entry in _generate().skills_document()["skills"]]
     return (text().rstrip("\n") + "\n\n## Skills\n\n"
-            f"Before using a tool for a task, read the matching skill's instructions with the `{SKILL_TEXT}` "
-            "tool, giving the identifier below. Do not open skill files; they cannot be read here, and no "
-            "other skill listing applies in this mode. In this mode `exec` is switched off. Call the project "
-            "tools directly by name.\n\n" + "\n".join(lines) + "\n")
+            f"Use `{SKILL_TEXT}` with a canonical `name` below to read its full instructions.\n\n"
+            + "\n".join(lines) + "\n")
 
 
 def server_command(checkout: Path) -> str:

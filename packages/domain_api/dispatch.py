@@ -33,7 +33,7 @@ def dispatch(tool, arguments, sink, call_id=None, **options) -> dict:
     return begin(tool, arguments, sink, call_id, **options).wait()
 
 
-def begin(tool, arguments, sink, call_id=None, *, definitions: dict | None = None, root=None) -> "Dispatched":
+def begin(tool, arguments, sink, call_id=None, *, definitions: dict | None = None, root=None, on_child=None) -> "Dispatched":
     """Validate, map and start one tool call; return it running, or already settled.
 
     ``definitions`` defaults to the repository's own and ``root`` to this checkout.
@@ -45,7 +45,7 @@ def begin(tool, arguments, sink, call_id=None, *, definitions: dict | None = Non
             return Dispatched(call_id, settled=request)
         command = request.definition.command(request.operation, request.arguments)
         call = execute.start(command.words, command.payload, sink, call_id=call_id, effect=request.effect,
-                             readiness=request.definition.readiness, root=root)
+                             readiness=request.definition.readiness, root=root, on_child=on_child)
         return Dispatched(call_id, call=call, request=request)
     except Exception as error:  # a fault of ours, never the model's: say nothing about it
         trace.record(call_id, error, {"stage": "before start", "traceback": traceback.format_exc()})
@@ -56,14 +56,14 @@ def begin(tool, arguments, sink, call_id=None, *, definitions: dict | None = Non
 class Dispatched:
     """One tool call. ``wait`` returns the assistant's result; ``cancel`` stops the command."""
 
-    def __init__(self, call_id: str, *, settled: dict | None = None, call=None, request: Request | None = None):
+    def __init__(self, call_id: str, *, settled: dict | str | None = None, call=None, request: Request | None = None):
         self.call_id, self._settled, self._call, self._request = call_id, settled, call, request
 
     def cancel(self) -> None:
         if self._call is not None:
             self._call.cancel()
 
-    def wait(self) -> dict:
+    def wait(self) -> dict | str:
         if self._settled is None:
             try:
                 self._settled = _shape(self._request, self._call.wait(), self.call_id)

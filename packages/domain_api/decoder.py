@@ -21,7 +21,7 @@ import json
 import re
 
 from . import definition as definition_module
-from . import dispatch as dispatch_module
+from . import invoke
 from . import results, trace
 
 OPEN, CLOSE = "<tool_call>", "</tool_call>"
@@ -31,13 +31,7 @@ _FENCED = re.compile(r"(?ms)^ {0,3}(`{3,}|~{3,}).*?(?:^ {0,3}\1[`~]*[ \t]*$|\Z)"
 
 def registered(definitions: dict) -> dict:
     """The registered binding names: name -> (definition, the operation names it reaches)."""
-    names = {}
-    for definition in definitions.values():
-        for effect, name in (("read", definition.tool), ("write", definition.tool + "_write")):
-            operations = frozenset(op.name for op in definition.operations.values() if op.effect == effect)
-            if operations:
-                names[name] = (definition, operations)
-    return names
+    return invoke.Registry(definitions=definitions).bindings
 
 
 def emitted_calls(text) -> list:
@@ -67,21 +61,17 @@ def emitted_calls(text) -> list:
 def decode(text, sink=None, *, definitions: dict | None = None, **options) -> list[dict]:
     """Answer every tool call the model emitted in ``text``, in order; one record per call."""
     definitions = definitions if definitions is not None else definition_module.load_all()
-    names, records = registered(definitions), []
+    registry, records = invoke.Registry(definitions=definitions, root=options.pop("root", None)), []
     for call in emitted_calls(text):
         record = {"call": call, "forwarded": False, "call_id": None}
         if call is None:
             record["result"] = results.invalid_parameter(None)
-        elif call["name"] not in names:
-            record["result"] = results.unsupported_operation()
         else:
-            definition, operations = names[call["name"]]
-            selected = call["arguments"].get(definition.selector)
-            if isinstance(selected, str) and selected in definition.operations and selected not in operations:
-                record["result"] = results.unsupported_operation()
+            refused = None if call["name"] == invoke.EXPAND_SKILL_DETAILS else registry.refusal(call["name"], call["arguments"])
+            if refused is not None:
+                record["result"] = refused
             else:
                 record.update(forwarded=True, call_id=trace.call_id_for())
-                record["result"] = dispatch_module.dispatch(definition.tool, call["arguments"], sink, record["call_id"],
-                                                            definitions=definitions, **options)
+                record["result"] = registry.begin(call["name"], call["arguments"], sink, record["call_id"], **options).wait()
         records.append(record)
     return records

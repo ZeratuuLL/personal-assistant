@@ -66,6 +66,11 @@ class BuilderTest(unittest.TestCase):
             with self.assertRaises(generate.UnknownSkill):
                 generate.skill_text(refused)
 
+    def test_skill_expansion_preserves_authored_line_endings_and_unicode(self):
+        authored = "---\r\nname: weather\r\n---\r\nInstructions 東京.\r\n\r\n"
+        with mock.patch("pathlib.Path.read_bytes", return_value=authored.encode("utf-8")):
+            self.assertEqual(generate.skill_text("weather"), authored)
+
     def test_builders_need_no_generated_file(self):
         self.assertFalse((generate.PACKAGE_DIR / "generated" / "tools.json").exists())
         self.assertFalse((generate.PACKAGE_DIR / "generated" / "skills.json").exists())

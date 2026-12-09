@@ -284,7 +284,7 @@ def skill_text(identifier, skills_dir: Path = SKILLS_DIR) -> str:
     """The maintained text of one declared skill. Anything else is refused before any read."""
     if not isinstance(identifier, str) or identifier not in SKILLS:
         raise UnknownSkill(identifier)
-    return (skills_dir / identifier / "SKILL.md").read_text(encoding="utf-8")
+    return (skills_dir / identifier / "SKILL.md").read_bytes().decode("utf-8")
 
 
 def skills_document(skills_dir: Path = SKILLS_DIR) -> dict:
