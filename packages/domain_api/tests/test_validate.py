@@ -213,7 +213,9 @@ class ValidationTest(unittest.TestCase):
 
     def test_shared_errors_keep_details_uncertainty_and_local_overrides(self):
         loaded = self.changed(lambda d: d["errors"].update(
-            OUTCOME_UNKNOWN={"line": "Unconfirmed.", "uncertain": True, "details": {"LOST": "Lost reply."}}))
+            INVALID_INPUT={"line": "Shared line.", "public_code": "shared_invalid"},
+            OUTCOME_UNKNOWN={"line": "Unconfirmed.", "uncertain": True, "public_code": "outcome_uncertain",
+                             "details": {"LOST": "Lost reply."}}))
         shared = loaded.path.with_name("shared.json")
         loaded.path.rename(shared)
         document = json.loads(FIXTURE.read_text())
@@ -223,9 +225,19 @@ class ValidationTest(unittest.TestCase):
         self.assertEqual(loaded.errors["INVALID_INPUT"], "Local line.")
         self.assertEqual(loaded.uncertain_errors, frozenset({"OUTCOME_UNKNOWN"}))
         self.assertEqual(loaded.error_details["OUTCOME_UNKNOWN"], {"LOST": "Lost reply."})
+        self.assertEqual(loaded.public_error_codes, {"OUTCOME_UNKNOWN": "outcome_uncertain"})
         shared.write_text(json.dumps(document))
         with self.assertRaises(definition.DefinitionError):
             definition.load(loaded.path)
+
+    def test_public_error_codes_are_nonempty_identifiers_and_optional(self):
+        self.assertEqual(self.sample.public_error_codes, {})
+        for alias in ("", None, 3, [], "../private", "has space", "code\n", "code\r\n", "code;run", "1code"):
+            with self.subTest(alias=alias), self.assertRaises(definition.DefinitionError):
+                self.changed(lambda d: d["errors"].update(INVALID_INPUT={"line": "Invalid.", "public_code": alias}))
+        for alias in ("public_error", "ERROR_2", "E"):
+            loaded = self.changed(lambda d: d["errors"].update(INVALID_INPUT={"line": "Invalid.", "public_code": alias}))
+            self.assertEqual(loaded.public_error_codes, {"INVALID_INPUT": alias})
 
     def test_tool_bounds_and_strict_host_limit(self):
         definitions = definition.load_all(require_bound=True)

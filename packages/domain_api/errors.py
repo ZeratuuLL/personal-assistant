@@ -9,7 +9,7 @@ data that came with the failure, and ``uncertain`` plus ``note`` when a write ma
   the definition's ``failure_paths``), from the last JSON object on standard error, from a
   line ``Error code: CODE``, from a ``CODE:`` word, and last from a listed code standing alone
   in standard error.
-- **Rule.** A code the tool's ``errors`` table lists keeps its name and gets the table's
+- **Rule.** A code the tool's ``errors`` table lists uses its public alias (or its name) and the table's
   line; ``LOGIN_TIMEOUT`` gets the one shared sentence. Anything else (no code, an unlisted
   code, a catch-all) is ``unknown_error``; the original stays in the private trace.
 - **Detail.** ``Error detail: NAME`` on standard error, when listed under the code, sets
@@ -66,6 +66,11 @@ def message_for(code: str, definition: Definition) -> str:
     return LOGIN_TIMEOUT_MESSAGE if code == LOGIN_TIMEOUT_CODE else definition.errors[code]
 
 
+def public_code_for(code: str, definition: Definition) -> str:
+    """Project a classified backend code only at a public error boundary."""
+    return code if code == LOGIN_TIMEOUT_CODE else definition.public_error_codes.get(code, code)
+
+
 def _failures(output, definition: Definition, change=None):
     """Visit each object holding a text code at a declared failure path.
 
@@ -105,7 +110,10 @@ def curated_failures(output, definition: Definition):
     """The result with each per-part failure carrying the table's line, or ``unknown_error``, and no ``step``."""
     def change(node: dict, key: str) -> dict:
         code = node[key]
-        code, line = (UNKNOWN_CODE, UNKNOWN_MESSAGE) if is_catch_all(code, definition) else (code, message_for(code, definition))
+        if is_catch_all(code, definition):
+            code, line = UNKNOWN_CODE, UNKNOWN_MESSAGE
+        else:
+            code, line = public_code_for(code, definition), message_for(code, definition)
         return {**{name: value for name, value in node.items() if name != "step"}, key: code, "message": line}
 
     return _failures(output, definition, change)[1]
@@ -143,9 +151,10 @@ def error_summary(code: str | None, definition: Definition, *, partial=None, unc
     if is_catch_all(code, definition):
         result = {"status": "error", "error": UNKNOWN_CODE, "message": UNKNOWN_MESSAGE}
     elif detail is not None and detail in definition.error_details.get(code, {}):
-        result = {"status": "error", "error": code, "detail": detail, "message": definition.error_details[code][detail]}
+        result = {"status": "error", "error": public_code_for(code, definition),
+                  "detail": detail, "message": definition.error_details[code][detail]}
     else:
-        result = {"status": "error", "error": code, "message": message_for(code, definition)}
+        result = {"status": "error", "error": public_code_for(code, definition), "message": message_for(code, definition)}
     return _finish(result, partial, uncertain)
 
 
