@@ -52,7 +52,8 @@ class TurnContext:
     # Prior public history beyond proven coverage; current user input is separate.
     history: list[dict] = field(default_factory=list)
     history_through_turn: int = 0
-    input_accepted_through_turn: int = 0
+    # None preserves unknown legacy acceptance; zero is known empty.
+    input_accepted_through_turn: int | None = 0
 
 
 @dataclass(frozen=True)
