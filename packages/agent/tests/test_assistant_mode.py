@@ -1,4 +1,5 @@
 """Assistant startup disclosure contains policy and the canonical skill catalog."""
+import datetime
 import unittest
 from unittest.mock import patch
 
@@ -18,3 +19,14 @@ class AssistantModeTest(unittest.TestCase):
             self.assertNotIn(entry["text"], text)
         for private in ("input_schema", "run_task", "skill_text", "/Users/", "bin/pa-tools", "exec"):
             self.assertNotIn(private, text)
+
+    def test_bootstrap_captures_one_current_logical_utc_timestamp(self):
+        instant = datetime.datetime(2026, 12, 9, 23, 30, tzinfo=datetime.timezone(datetime.timedelta(hours=-8)))
+        with patch.object(assistant_mode.datetime, "datetime", wraps=datetime.datetime) as clock:
+            clock.now.return_value = instant
+            text = assistant_mode.text_with_skills()
+        clock.now.assert_called_once_with(datetime.timezone.utc)
+        self.assertEqual(text.count("Current date and time (UTC): 2026-12-10T07:30:00Z"), 1)
+        self.assertEqual(assistant_mode.text_with_skills(now=instant), text)
+        with self.assertRaises(ValueError):
+            assistant_mode.text_with_skills(now=datetime.datetime(2026, 12, 9))

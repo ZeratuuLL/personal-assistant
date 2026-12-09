@@ -19,7 +19,7 @@ import mcp.types as types
 from mcp.server.lowlevel import Server
 from mcp.server.stdio import stdio_server
 
-from . import events, execute, invoke, results
+from . import events, execute, invocation_channel, invoke, results
 
 SERVER_NAME = "pa"
 SINK_ENV, TOKEN_ENV = "PA_EVENT_SINK", "PA_EVENT_TOKEN"
@@ -57,8 +57,9 @@ class ToolServer:
     own; ``sink`` is given every event and defaults to the environment's.
     """
 
-    def __init__(self, *, definitions: dict | None = None, root=None, sink=None):
+    def __init__(self, *, definitions: dict | None = None, root=None, sink=None, channel=None):
         self.registry = invoke.Registry(definitions=definitions, root=root)
+        self._channel = channel if channel is not None else invocation_channel.Client.from_environment()
         self._sink = sink if sink is not None else Sink(os.environ.get(SINK_ENV), os.environ.get(TOKEN_ENV))
         self._active: dict = {}     # each call in progress -> an event set when its command has ended
         self.server = self._build()
@@ -72,7 +73,10 @@ class ToolServer:
         """
         active = list(self._active.items())
         for call, _ in active:
-            call.cancel()
+            try:
+                call.cancel()
+            except invocation_channel.ChannelError:
+                pass  # the runner still owns settlement/recovery; no local replay
         deadline = time.monotonic() + wait
         for _, ended in active:
             ended.wait(max(0.0, deadline - time.monotonic()))
@@ -94,17 +98,26 @@ class ToolServer:
         return self.tools()
 
     async def _call(self, name: str, arguments: dict) -> types.CallToolResult:
-        if name == SKILL_TEXT:
-            answer = invoke.expand_skill_details(arguments)
-            if isinstance(answer, str):
-                return types.CallToolResult(content=[types.TextContent(type="text", text=answer)], isError=False)
-            return _result(answer)
-        refused = self.registry.refusal(name, arguments)
-        if refused is not None:
-            return _result(refused)
         meta = self.server.request_context.meta
-        host_id = (meta.model_extra or {}).get(HOST_CALL_ID) if meta is not None else None
-        call = await anyio.to_thread.run_sync(lambda: self.registry.begin(name, arguments, self._sink, host_id))
+        extra = (meta.model_extra or {}) if meta is not None else {}
+        host_id = extra.get(HOST_CALL_ID)
+        if self._channel is not None:
+            # The alternate key is reserved for a trusted native bridge. Never use
+            # model arguments or a transport request counter as execution identity.
+            bridge_id = extra.get(invocation_channel.HOST_CALL_ID)
+            try:
+                if host_id is not None and bridge_id is not None and host_id != bridge_id:
+                    raise invocation_channel.ChannelError("conflicting_call_identity")
+                call = self._channel.begin(name, arguments, host_id if host_id is not None else bridge_id)
+            except invocation_channel.ChannelError:
+                raise RuntimeError("The request could not be acknowledged; it was not started.") from None
+        else:
+            if name == SKILL_TEXT:
+                return _result(invoke.expand_skill_details(arguments))
+            refused = self.registry.refusal(name, arguments)
+            if refused is not None:
+                return _result(refused)
+            call = await anyio.to_thread.run_sync(lambda: self.registry.begin(name, arguments, self._sink, host_id))
         ended = self._active[call] = threading.Event()
 
         def wait() -> dict:
@@ -117,11 +130,19 @@ class ToolServer:
         try:
             return _result(await anyio.to_thread.run_sync(wait, abandon_on_cancel=True))
         except anyio.get_cancelled_exc_class():
-            call.cancel()  # the caller went away
+            try:
+                call.cancel()  # the caller went away; runner still records the terminal result
+            except invocation_channel.ChannelError:
+                pass
             raise
+        except invocation_channel.ChannelError:
+            raise RuntimeError("The request could not finish. Its outcome is unconfirmed; "
+                               "do not repeat it automatically.") from None
 
 
-def _result(result: dict) -> types.CallToolResult:
+def _result(result: dict | str) -> types.CallToolResult:
+    if isinstance(result, str):
+        return types.CallToolResult(content=[types.TextContent(type="text", text=result)], isError=False)
     return types.CallToolResult(content=[types.TextContent(type="text", text=results.dumps(result))],
                                 isError=result.get("status") != "ok")
 

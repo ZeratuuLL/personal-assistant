@@ -1,0 +1,340 @@
+"""Private acknowledged task execution for a runner-owned native launch.
+
+The runner supplies an exclusive launch scope and a thread-safe durable ledger. ``lookup(id)``
+returns the latest complete record; ``commit(record)`` must append durably before
+returning (or raise). The runner converts those facts to its history contract; an
+ack here never establishes native history consumption or completeness.
+
+Only one Authority may own a launch at a time. On recovery the runner first stops
+its previously owned children, then supplies the prior ledger. A recorded begin
+without a result is uncertain and is never executed again. Progress is separate.
+"""
+import hashlib
+import hmac
+import json
+import os
+import select
+import socket
+import socketserver
+import threading
+
+from . import errors, invoke
+
+ADDRESS_ENV = "PA_INVOCATION_ADDRESS"
+TOKEN_ENV = "PA_INVOCATION_TOKEN"
+SCOPE_ENV = "PA_INVOCATION_SCOPE"
+HOST_CALL_ID = "pa/hostCallId"
+
+
+class ChannelError(RuntimeError):
+    """A private channel refusal; never includes payload, endpoint or credentials."""
+
+
+def _copy(value):
+    return json.loads(json.dumps(value, ensure_ascii=False, allow_nan=False))
+
+
+def _canonical(value):
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
+def checked_scope(scope):
+    if (not isinstance(scope, dict) or set(scope) != {"conversation_id", "turn", "launch_id"}
+            or type(scope["turn"]) is not int or scope["turn"] <= 0
+            or any(not isinstance(scope[key], str) or not scope[key] for key in ("conversation_id", "launch_id"))):
+        raise ChannelError("invalid_binding")
+    return dict(scope)
+
+
+def binding_for(scope, host_call_id):
+    scope = checked_scope(scope)
+    if not isinstance(host_call_id, str) or not host_call_id:
+        raise ChannelError("missing_call_identity")
+    return {**scope, "host_call_id": host_call_id}
+
+
+def execution_id(binding):
+    return hashlib.sha256(_canonical(binding).encode("utf-8")).hexdigest()
+
+
+def _outcome(result):
+    if isinstance(result, dict):
+        if result.get("uncertain"):
+            return "uncertain"
+        if result.get("error") == "cancelled":
+            return "cancelled"
+        if result.get("status") != "ok":
+            return "failed"
+    return "completed"
+
+
+def _unknown():
+    return {"status": "error", "error": "outcome_unknown", "uncertain": True,
+            "message": "The outcome of the earlier request is unknown. It was not repeated.",
+            "note": errors.UNCERTAIN_NOTE}
+
+
+class _Active:
+    def __init__(self):
+        self.ended = threading.Event()
+        self.cancelled = threading.Event()
+        self.call = None
+        self.not_started = False
+
+
+class Authority:
+    """Serialize durable facts and reuse the existing invocation/child/cancel path."""
+
+    def __init__(self, *, scope, ledger, registry=None, sink=None, on_child=None):
+        self.scope = checked_scope(scope)
+        self.ledger = ledger
+        self.registry = registry if registry is not None else invoke.Registry()
+        self.sink, self.on_child = sink, on_child
+        self._lock = threading.RLock()
+        self._active = {}
+        self._cancelled = set()
+        self._stopping = False
+
+    def _binding(self, binding):
+        if not isinstance(binding, dict) or binding != binding_for(self.scope, binding.get("host_call_id")):
+            raise ChannelError("invalid_binding")
+        return execution_id(binding)
+
+    def _lookup(self, identity):
+        try:
+            return _copy(self.ledger.lookup(identity))
+        except Exception:
+            raise ChannelError("acknowledgment_failed") from None
+
+    def _commit(self, record):
+        try:
+            self.ledger.commit(_copy(record))
+        except Exception:
+            raise ChannelError("acknowledgment_failed") from None
+
+    @staticmethod
+    def _answer(record):
+        return {"result": _copy(record["result"]), "outcome": record["outcome"]}
+
+    def invoke(self, binding, name, arguments):
+        identity = self._binding(binding)
+        if not isinstance(name, str) or not isinstance(arguments, dict):
+            raise ChannelError("invalid_call")
+        try:
+            fact = _copy({"version": 1, "execution_id": identity, "binding": binding,
+                          "name": name, "arguments": arguments, "phase": "begin"})
+            payload = _canonical({"name": name, "arguments": arguments})
+        except (TypeError, ValueError):
+            raise ChannelError("invalid_call") from None
+        with self._lock:
+            prior = self._lookup(identity)
+            if prior is not None:
+                if (prior.get("binding") != binding or _canonical({"name": prior.get("name"),
+                        "arguments": prior.get("arguments")}) != payload):
+                    raise ChannelError("conflicting_call")
+                if prior.get("phase") == "result":
+                    return self._answer(prior)
+                active = self._active.get(identity)
+                if active is None:
+                    # Earlier ownership is lost. Never turn an incomplete begin into permission to retry.
+                    record = {**prior, "phase": "result", "result": _unknown(), "outcome": "uncertain"}
+                    self._commit(record)
+                    return self._answer(record)
+                owner = False
+            else:
+                self._commit(fact)  # acknowledgment MUST precede any utility or skill read
+                active = self._active[identity] = _Active()
+                if self._stopping or identity in self._cancelled:
+                    active.cancelled.set()
+                owner = True
+        if not owner:
+            active.ended.wait()
+            # Re-read durable facts. A missing result after a failed ack is uncertainty, not replay.
+            return self.invoke(binding, name, arguments)
+
+        def child(owned):
+            if active.cancelled.is_set():
+                active.not_started = True
+                raise ChannelError("cancelled_before_start")
+            if self.on_child is None:
+                raise ChannelError("child_owner_unavailable")
+            self.on_child(_copy(owned))
+            if active.cancelled.is_set():
+                active.not_started = True
+                raise ChannelError("cancelled_before_start")
+
+        try:
+            if active.cancelled.is_set():
+                result = errors.stopped_summary()
+            else:
+                call = self.registry.begin(name, fact["arguments"], self.sink, binding["host_call_id"], on_child=child)
+                with self._lock:
+                    active.call = call
+                    if active.cancelled.is_set():
+                        call.cancel()
+                result = call.wait()
+                if active.not_started:
+                    result = errors.stopped_summary()
+            record = {**fact, "phase": "result", "result": result, "outcome": _outcome(result)}
+            self._commit(record)  # exact public result must be durable before returning to a native client
+            return self._answer(record)
+        finally:
+            with self._lock:
+                self._active.pop(identity, None)
+                active.ended.set()
+
+    def cancel(self, binding):
+        """Acknowledge cancellation intent, not task settlement. Future delivery cannot start it."""
+        identity = self._binding(binding)
+        with self._lock:
+            self._cancelled.add(identity)
+            active = self._active.get(identity)
+            if active is not None:
+                active.cancelled.set()
+                if active.call is not None:
+                    active.call.cancel()
+        return {"cancel_requested": True}
+
+    def cancel_all(self):
+        with self._lock:
+            self._stopping = True
+            for active in self._active.values():
+                active.cancelled.set()
+                if active.call is not None:
+                    active.call.cancel()
+
+    def wait(self, timeout=None):
+        """Wait for owned execution and result recording after Stop; True only when all ended."""
+        with self._lock:
+            active = list(self._active.values())
+        return all(item.ended.wait(timeout) for item in active)
+
+
+def _send(connection, value):
+    connection.sendall((_canonical(value) + "\n").encode("utf-8"))
+
+
+class Server:
+    """Runner-owned loopback listener. No tokens, bindings or ownership enter public results."""
+
+    def __init__(self, authority, token):
+        if not isinstance(token, str) or not token:
+            raise ValueError("invocation token required")
+        self.authority, self.token = authority, token
+        parent = self
+
+        class Handler(socketserver.StreamRequestHandler):
+            def handle(self):
+                self.connection.settimeout(5)
+                try:
+                    request = json.loads(self.rfile.readline())
+                    supplied = request.get("token")
+                    if (request.get("version") != 1 or not isinstance(supplied, str)
+                            or not hmac.compare_digest(supplied, parent.token)):
+                        raise ChannelError("unauthorized")
+                    binding = request.get("binding")
+                    parent.authority._binding(binding)
+                    if request.get("method") == "cancel":
+                        _send(self.connection, {"ok": True, **parent.authority.cancel(binding)})
+                        return
+                    if request.get("method") != "invoke":
+                        raise ChannelError("invalid_request")
+                    ended, reply = threading.Event(), {}
+
+                    def work():
+                        try:
+                            reply.update(ok=True, **parent.authority.invoke(binding, request.get("name"),
+                                                                          request.get("arguments")))
+                        except ChannelError as error:
+                            reply.update(ok=False, error=str(error))
+                        except Exception:
+                            reply.update(ok=False, error="execution_unavailable")
+                        finally:
+                            ended.set()
+                    worker = threading.Thread(target=work, daemon=True)
+                    worker.start()
+                    disconnected = False
+                    self.connection.settimeout(None)
+                    while not ended.wait(0.05):
+                        if not disconnected and select.select([self.connection], [], [], 0)[0]:
+                            # No further bytes belong to this request. EOF or extra input closes its owner.
+                            parent.authority.cancel(binding)
+                            disconnected = True
+                    if not disconnected:
+                        _send(self.connection, reply)
+                except ChannelError as error:
+                    try:
+                        _send(self.connection, {"ok": False, "error": str(error)})
+                    except OSError:
+                        pass
+                except (OSError, ValueError, TypeError, AttributeError):
+                    pass  # a malformed or closed private connection cannot cause an invocation
+
+        class Listener(socketserver.ThreadingTCPServer):
+            daemon_threads = False
+        self._server = Listener(("127.0.0.1", 0), Handler)
+        self.address = "127.0.0.1:%d" % self._server.server_address[1]
+        self._thread = threading.Thread(target=lambda: self._server.serve_forever(poll_interval=0.05), daemon=True)
+        self._thread.start()
+
+    def close(self):
+        self.authority.cancel_all()
+        self._server.shutdown()
+        self._server.server_close()
+        self.authority.wait()
+        self._thread.join()
+
+
+class Client:
+    def __init__(self, address, token, scope):
+        host, _, port = (address or "").rpartition(":")
+        if host != "127.0.0.1" or not port.isdigit() or not isinstance(token, str) or not token:
+            raise ChannelError("channel_unavailable")
+        self.address, self.token, self.scope = (host, int(port)), token, checked_scope(scope)
+
+    @classmethod
+    def from_environment(cls):
+        # Partial configuration must never fall back to unacknowledged local execution.
+        if not any(key in os.environ for key in (ADDRESS_ENV, TOKEN_ENV, SCOPE_ENV)):
+            return None
+        try:
+            return cls(os.environ.get(ADDRESS_ENV), os.environ.get(TOKEN_ENV),
+                       json.loads(os.environ.get(SCOPE_ENV, "null")))
+        except (TypeError, ValueError):
+            raise ChannelError("channel_unavailable") from None
+
+    def exchange(self, method, binding, **fields):
+        try:
+            with socket.create_connection(self.address, timeout=5) as connection:
+                connection.settimeout(5 if method == "cancel" else None)
+                _send(connection, {"version": 1, "token": self.token, "method": method, "binding": binding, **fields})
+                with connection.makefile("rb") as stream:
+                    reply = json.loads(stream.readline())
+        except (OSError, ValueError):
+            raise ChannelError("channel_unavailable") from None
+        if not isinstance(reply, dict) or reply.get("ok") is not True:
+            raise ChannelError("invocation_not_acknowledged")
+        return reply
+
+    def begin(self, name, arguments, host_call_id):
+        binding = binding_for(self.scope, host_call_id)
+        try:
+            arguments = _copy(arguments)
+        except (TypeError, ValueError):
+            raise ChannelError("invalid_call") from None
+        return RemoteCall(self, binding, name, arguments)
+
+
+class RemoteCall:
+    def __init__(self, client, binding, name, arguments):
+        self.client, self.binding, self.name, self.arguments = client, binding, name, arguments
+        self.call_id = binding["host_call_id"]
+        self._answer = None
+
+    def wait(self):
+        if self._answer is None:
+            self._answer = self.client.exchange("invoke", self.binding, name=self.name, arguments=self.arguments)
+        return self._answer["result"]
+
+    def cancel(self):
+        return self.client.exchange("cancel", self.binding)

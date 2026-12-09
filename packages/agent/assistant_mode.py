@@ -6,6 +6,7 @@ the account's own connectors. ``assistant-mode.md`` is appended as given.
 ``CALL_LIMIT_SECONDS`` is the one call and idle limit the app sets on a runtime,
 strictly above every bound a tool definition declares.
 """
+import datetime
 import json
 import os
 from pathlib import Path
@@ -31,10 +32,15 @@ def bindings() -> list[str]:
     return [SKILL_TEXT]
 
 
-def text_with_skills() -> str:
+def text_with_skills(*, now: datetime.datetime | None = None) -> str:
     """Assistant policy and canonical skill names/descriptions, without machine details."""
+    now = datetime.datetime.now(datetime.timezone.utc) if now is None else now
+    if now.tzinfo is None or now.utcoffset() is None:
+        raise ValueError("logical clock must include a timezone")
+    timestamp = now.astimezone(datetime.timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
     lines = [f"- `{entry['id']}`: {entry['description']}" for entry in _generate().skills_document()["skills"]]
-    return (text().rstrip("\n") + "\n\n## Skills\n\n"
+    return (text().rstrip("\n") + f"\n\nCurrent date and time (UTC): {timestamp}\n"
+            + "\n## Skills\n\n"
             f"Use `{SKILL_TEXT}` with a canonical `name` below to read its full instructions.\n\n"
             + "\n".join(lines) + "\n")
 
