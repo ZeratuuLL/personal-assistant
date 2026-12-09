@@ -1,7 +1,8 @@
 # Personal Assistant agent: local setup guide
 
 A server with browser and terminal chat clients that runs on your Mac. Choose
-Codex or Claude Code, a model and a reasoning effort, then start chatting. The
+an OpenAI API, Anthropic API, Codex or Claude Code runtime, a model and a reasoning
+effort, then start chatting. The
 server saves your sessions so either client can reopen them later. A responsive
 browser interface also works on your phone through private Tailscale access.
 
@@ -11,15 +12,14 @@ The [browser frontend and its browser tests](../app/README.md) live in
 running both components together. On a new device, complete
 [initial device setup](../../docs/setup.md) before starting the server.
 
-What it is, in short:
-
 - **Browser or terminal.** Open the server address in a browser, or use
   `bin/agent chat` in a terminal. Both clients share saved sessions.
 - **Local server, optional private access.** The server listens on `127.0.0.1`.
   By default it accepts only local hostnames. Tailscale Serve can forward private
   HTTPS requests when you explicitly allow your Tailscale hostname.
-- **No API keys.** The runtimes use the native logins you already have in the
-  Codex and Claude Code CLIs. This app asks for and stores no key or password.
+- **Two execution paths.** API runtimes use separately enrolled provider keys;
+  the app owns their prompts, tool loop and usage accounting. Codex and Claude
+  Code use their existing native logins and own their model loops.
 - **Shared task tools.** The app starts the selected runtime in assistant mode
   with this project's registered task tools and canonical skills. The tool
   backend owns service access and recovery. Native development sessions retain
@@ -27,14 +27,14 @@ What it is, in short:
 
 ## Prerequisites
 
-You need, already installed and logged in (this guide does not cover installing
-them or signing in):
+You need:
 
 - macOS
 - [`uv`](https://docs.astral.sh/uv/)
-- the Codex CLI (`codex`), logged in
-- the Claude Code CLI (`claude`), logged in
 - this repository checked out
+- for `codex-local`, the Codex CLI (`codex`), installed and logged in
+- for `claude-code-local`, the Claude Code CLI (`claude`), installed and logged in
+- for an API runtime, that provider's key [enrolled below](#api-key-enrollment)
 
 Check that the commands are on your `PATH`:
 
@@ -44,8 +44,8 @@ codex --version
 claude --version
 ```
 
-You need only the runtime you plan to chat with, but each runtime you use must be
-installed and logged in. The login is checked by the runtime itself when you send
+You need only the runtimes you plan to use. Native CLI login is checked by the
+runtime itself when you send
 a message: a missing login ends that turn with an outcome line such as
 `[turn 1: login required]`. Fix it in the runtime's own CLI, then send the message
 again in the same chat.
@@ -53,6 +53,35 @@ again in the same chat.
 The first `bin/agent` command may take a moment while `uv` sets up the
 repository's Python environment (`.venv/`, ignored by Git) from the locked
 dependencies.
+
+### API key enrollment
+
+Use an interactive terminal to enroll a provider key privately:
+
+```bash
+bin/agent auth enroll openai
+```
+
+The prompt hides the key. To enroll Anthropic instead, replace `openai` with
+`anthropic`. The command requires an interactive terminal and does not fall back
+to an echoed prompt. Do not pass a key as an argument or put it in chat, a file
+or an environment variable. API runtimes use their own secure-store records;
+native Codex and Claude Code logins are not read or changed.
+
+After enrollment, check saved status without revealing the key:
+
+```bash
+bin/agent auth status
+```
+
+Status reports enrollment, not provider acceptance or a successful live request.
+An API turn without an enrolled key ends with `API key required` before sending
+anything to the provider. An API authentication refusal ends with
+`API key rejected`; other provider errors retain their own failure meaning.
+Enroll or replace the key, then send a new message in the same chat; the server
+does not need a restart. API catalogs remain available without a key. OpenAI
+and Anthropic live behavior remains unverified pending enrollment and actual
+provider tests; catalog entries and local tests are not live verification.
 
 ## 1. Start the server (shell A)
 
@@ -85,18 +114,23 @@ Create a chat by choosing its backend, model and effort. Open the model picker t
 browse, or type part of a name or ID to see the closest matches. Select a result
 to use its exact model ID; typing a search alone does not select an arbitrary
 model. Effort choices follow the selected model's supported levels.
-The catalog comes from the installed runtime and loads automatically. If loading
+Native catalogs come from their installed CLIs; API catalogs list the supported
+public API models independently of key enrollment. Catalogs load automatically. If loading
 fails, use Retry. A catalog failure blocks new model selections, but an
 existing session can continue with its unchanged saved settings. A saved model
 outside the current catalog remains visible; choose a listed model before
 changing its effort.
 Send a message to see the reply as it arrives. Use the session list to open saved
-history or continue a conversation. A session's backend stays fixed. Between
+history or continue a conversation. Between
 turns, change its model and effort in the session controls; those choices apply
 to the next turn, while earlier turns retain their original settings.
 The conversation shows a settings label on its first turn and when model or
 effort changes, rather than repeating it on consecutive turns with the same
 settings. Every turn's original settings are still saved.
+
+The backend also accepts a runtime change for the next turn through the
+[settings API](#per-turn-settings-api). Browser controls are unchanged by this
+backend work; they do not add a backend-switching control to an existing chat.
 
 Assistant replies display Markdown formatting and tappable links as they stream
 and when you reopen a saved chat. Saved transcripts retain the original reply
@@ -147,18 +181,21 @@ bin/agent chat --runtime codex-local --model gpt-5.6-sol --effort high
 
 Substitute a model your own CLI supports if these names are not available to you.
 
-- **Runtime:** `codex-local` or `claude-code-local`. The chat lists them and marks
-  one `(not installed)` if its command is not on the server's `PATH`.
-- **Model:** choose one the installed runtime reports. The server checks new
-  selections against that catalog and passes the selected ID to the CLI. Provider
+- **Runtime:** `codex-local`, `claude-code-local`, `openai-api` or `anthropic-api`.
+  The chat lists them; native entries are marked unavailable if their command is
+  not on the server's `PATH`. API entries do not require a native CLI.
+- **Model:** choose one the selected runtime lists. The server checks new
+  selections against that catalog and sends the selected ID to that runtime. Provider
   availability can still change; a later runtime refusal is reported as
   `model or effort rejected`.
 - **Effort:** use a level supported by the selected model. The browser offers
   that model's levels, and the server checks the pair before accepting a new chat
   or settings change.
 
-The runtime is fixed for that chat. You can change model and effort between turns
-in the browser UI. A terminal continuation uses the session's current settings;
+Use `bin/agent chat` and its catalog prompts to choose an API runtime, model and
+effort. You can change model and effort between turns in the browser UI, and
+runtime/model/effort through the settings API. A terminal continuation uses the
+session's current settings;
 the terminal does not offer settings changes with `--resume`.
 
 The chat opens with `New chat started.` and a `you> ` prompt. Type a message and
@@ -170,21 +207,68 @@ its reason, such as `[turn 1: login required]`, and waits for a new message from
 you. Press Ctrl-D to leave; the printed `Resume with:` command includes the
 saved chat ID when you need it.
 
+### Per-turn settings API
+
+Send `POST /v1/conversations/{id}/settings` with a JSON body containing `model`
+and `effort`, and optionally `runtime`. Use a canonical runtime ID from the list
+above and a model/effort pair listed for that runtime; `backend` is not an alias.
+Omitting `runtime` keeps the current runtime. A successful change applies to the
+next turn; earlier turns retain their own settings and conversation history.
+
+Current native imports of foreign-backend history or uncertain partial native
+history fail before launch with `session_unavailable`. Ordinary same-backend
+native continuation is separate from those imports. The refused handoffs remain
+unresolved behavior; the app does not replay actions or silently start without
+the required context.
+
+Settings cannot change while a turn is running. Invalid or busy requests save
+nothing. The `/turns` request remains a message submission and rejects settings
+fields; configure a change before submitting the next turn.
+
 ### Runtime task integration (developers)
 
-The app registers the project task server per turn using private configuration;
-it does not require a project `.mcp.json` or rewrite global CLI registrations.
-The [domain API](../domain_api/README.md) builds task bindings and the skill index
-in memory from committed sources. It owns the
-fixed `skill_text` reader for the ten canonical skills. That reader accepts skill
-IDs, not arbitrary file paths. Read/write bindings retain their declared effects.
+The [domain API](../domain_api/README.md) owns one private registry, validator,
+dispatcher and set of task implementations. API adapters consume structured
+provider calls; native connectors translate their host's calls to the same
+invocation boundary. Account access, authorization and recovery stay in the task
+backend. Native development sessions retain their coding tools separately.
 
-Claude assistant turns allow the project bindings by exact name, with native
-shell/file-writing actions unavailable and account connectors disabled.
-Skill/context reads remain available. Codex uses scoped per-invocation settings
-and direct project-tool exposure with its code-mode host disabled. These settings
-apply to the app's assistant turn; native development sessions keep their tools.
-The app loads [assistant-mode text](assistant-mode.md) from one maintained source.
+Bootstrap context contains the canonical skill names/descriptions and
+`expand_skill_details(name)`. The loader accepts a canonical name and returns
+that skill's exact complete authored instructions as its correlated tool result.
+Functional tool instructions come only from that text, without appended schemas
+or a separately injected catalog. A valid registered call executes regardless of
+whether its skill has been loaded; disclosure is not an execution permission.
+Read/write bindings still retain their declared effects. Generic runners,
+commands, code/file tools and machine details do not belong in product-model
+context. The app loads [assistant-mode text](assistant-mode.md) from one source.
+
+The app owns API context construction and the model/tool loop. API requests use
+the complete app-owned shared history and current exchanges, without compaction,
+summaries, truncation or silently dropped content. A context-limit failure keeps
+history and execution evidence and does not replay tools. Provider-private
+continuation items remain separate from the cross-provider conversation.
+
+API usage records normalize uncached input, cache reads/writes, output, reasoning
+and request counts. `requests` counts attempted provider requests; `complete`
+indicates whether full usage is known. Unknown token counts are absent rather
+than invented as zero. Cost is an estimate from maintained model prices:
+`cost_usd` is a decimal string, or null when pricing or full usage is unknown.
+An interrupted request can lack final provider usage; known request
+subtotals do not establish the turn's full usage or bill. Unreported tokens and
+their cost remain unknown. The terminal reports usage with the turn's outcome,
+distinguishing unknown, incomplete and unpriced amounts.
+
+Conversation GET responses expose `turns[].usage` and conversation-level `usage`;
+final turn events expose `usage` and `conversation_usage`. Each turn uses its
+last cumulative snapshot, not a sum of its intermediate snapshots. Usage is
+client metadata, not an instruction or addition to model history.
+
+Native runtimes continue owning their vendor session protocols. Current native
+profiles do not enforce this full context boundary; installing the task server
+or setting CLI flags is insufficient. They remain native delegation paths, not
+verified skill-only or machine-independent context modes. Native compliance
+requires actual captured requests and end-to-end call evidence.
 
 The turn stream carries `tool_progress`, `tool_readiness` and `tool_result`
 events without periodic conversation/status reads. A keepalive every two seconds
@@ -192,6 +276,10 @@ detects a closed stream while a tool is silent. If the stream closes before the
 turn settles, the server stops the turn and saves it as interrupted. The page
 reports interruption; it does not rejoin, replay or resubmit the task. Outstanding
 writes remain uncertain.
+
+Progress and sign-in readiness are for the client and person. The model receives
+only final task data or a terminal failure, including when a chat is resumed;
+it never receives intermediate sign-in prompts or waiting instructions.
 
 When a turn ends normally, the server waits up to five seconds for its tool
 server to close. Results received within that wait are delivered before the
@@ -222,14 +310,18 @@ The server saves each conversation under its storage folder, shown in the
   server.lock
   conversations/
     chat-id/       one folder per chat, named by its id
-      meta.json    runtime, current model/effort, native session id and dismissed turns
-      turns.jsonl  one JSON record per line: your messages, each turn's outcome
-                   launch settings and the reply of each completed turn
+      meta.json    current runtime/model/effort, per-backend native state/cursors,
+                   and dismissed turns
+      turns.jsonl  messages, per-turn settings/outcomes, tool calls/results,
+                   usage and completed assistant history
 ```
 
 A reply is saved only when its turn completed. If a turn fails, is cancelled or is
-interrupted, you keep your message and its outcome but no reply text, even if some
-text was shown while it ran. The runtimes keep their own session data in their own
+interrupted, you keep your message, outcome and execution evidence but no reply
+text, even if some text was shown while it ran. An attempted or uncertain action
+is not made safe to repeat by the absence of a saved reply. App-owned API records
+retain complete skill expansions and ordered call/result exchanges; they are not
+a full native transcript. Native runtimes keep their own session data in their own
 usual places; this app never touches it.
 
 The folder and files are readable only by you. Chat text is stored there in plain
@@ -285,9 +377,10 @@ Saved chats are read from the storage folder when needed, so they survive the
 restart. A turn that was still running when the server stopped is closed as
 `turn interrupted` and is not run again.
 
-A reopened chat keeps its original runtime and current model and effort. Giving
+A reopened chat keeps its current runtime, model and effort. Giving
 `--runtime`, `--model` or `--effort` with terminal `--resume` is an error. To change
-model or effort, open the session in the browser first.
+model or effort, open the session in the browser first; use the settings API to
+change the backend.
 
 ## Private access through Tailscale
 
@@ -365,5 +458,8 @@ folder says so and exits.
 | Start it with a separate private folder | A | `PA_AGENT_HOME="$HOME/Library/Application Support/Personal Assistant/agent-test" bin/agent serve` |
 | New Claude Code chat | B | `bin/agent chat --runtime claude-code-local --model sonnet --effort high` |
 | New Codex chat | B | `bin/agent chat --runtime codex-local --model gpt-5.6-sol --effort high` |
+| Choose a new API chat | B | `bin/agent chat`, then select `openai-api` or `anthropic-api` |
+| Enroll an API key privately | Interactive terminal | `bin/agent auth enroll openai` (or `anthropic`) |
+| Check API enrollment | Interactive terminal | `bin/agent auth status` |
 | Reopen a chat | B | the `Resume with:` command printed when you left it |
 | Stop the server | A | Ctrl-C |
