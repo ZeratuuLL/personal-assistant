@@ -30,3 +30,9 @@ class AssistantModeTest(unittest.TestCase):
         self.assertEqual(assistant_mode.text_with_skills(now=instant), text)
         with self.assertRaises(ValueError):
             assistant_mode.text_with_skills(now=datetime.datetime(2026, 12, 9))
+
+    def test_app_server_arguments_always_require_channel_and_return_a_fresh_list(self):
+        arguments = assistant_mode.server_arguments()
+        self.assertEqual(arguments, ["--require-invocation-channel"])
+        arguments.clear()
+        self.assertEqual(assistant_mode.server_arguments(), ["--require-invocation-channel"])

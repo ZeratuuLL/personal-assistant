@@ -5,6 +5,7 @@ registry as the API loop, but host support for unlisted names is separate from
 this connector's ability to dispatch them. App readiness uses the private sink;
 no intermediate progress is sent to the host/model protocol.
 """
+import argparse
 import json
 import os
 import signal
@@ -57,9 +58,12 @@ class ToolServer:
     own; ``sink`` is given every event and defaults to the environment's.
     """
 
-    def __init__(self, *, definitions: dict | None = None, root=None, sink=None, channel=None):
-        self.registry = invoke.Registry(definitions=definitions, root=root)
+    def __init__(self, *, definitions: dict | None = None, root=None, sink=None, channel=None,
+                 require_invocation_channel: bool = False):
         self._channel = channel if channel is not None else invocation_channel.Client.from_environment()
+        if require_invocation_channel and self._channel is None:
+            raise invocation_channel.ChannelError("channel_unavailable")
+        self.registry = invoke.Registry(definitions=definitions, root=root)
         self._sink = sink if sink is not None else Sink(os.environ.get(SINK_ENV), os.environ.get(TOKEN_ENV))
         self._active: dict = {}     # each call in progress -> an event set when its command has ended
         self.server = self._build()
@@ -155,8 +159,16 @@ async def serve(tool_server: ToolServer) -> None:
         tool_server.cancel_all(STOP_SECONDS)  # the input closed: the caller is gone
 
 
-def main() -> int:
-    tool_server = ToolServer()
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description="Registered task tool server.")
+    parser.add_argument(invocation_channel.REQUIRE_CHANNEL_ARGUMENT, action="store_true",
+                        help="Require the private app invocation channel; never execute locally.")
+    arguments = parser.parse_args(argv)
+    try:
+        tool_server = ToolServer(require_invocation_channel=arguments.require_invocation_channel)
+    except invocation_channel.ChannelError:
+        print("Task invocation is unavailable.", file=sys.stderr)
+        return 1
 
     def stop(*_) -> None:
         tool_server.cancel_all(STOP_SECONDS)

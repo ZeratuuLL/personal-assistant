@@ -20,6 +20,7 @@ import threading
 
 from . import errors, invoke
 
+REQUIRE_CHANNEL_ARGUMENT = "--require-invocation-channel"
 ADDRESS_ENV = "PA_INVOCATION_ADDRESS"
 TOKEN_ENV = "PA_INVOCATION_TOKEN"
 SCOPE_ENV = "PA_INVOCATION_SCOPE"
@@ -288,7 +289,8 @@ class Server:
 class Client:
     def __init__(self, address, token, scope):
         host, _, port = (address or "").rpartition(":")
-        if host != "127.0.0.1" or not port.isdigit() or not isinstance(token, str) or not token:
+        if (host != "127.0.0.1" or not port.isdigit() or not 0 < int(port) < 65536
+                or not isinstance(token, str) or not token):
             raise ChannelError("channel_unavailable")
         self.address, self.token, self.scope = (host, int(port)), token, checked_scope(scope)
 
@@ -313,6 +315,12 @@ class Client:
         except (OSError, ValueError):
             raise ChannelError("channel_unavailable") from None
         if not isinstance(reply, dict) or reply.get("ok") is not True:
+            raise ChannelError("invocation_not_acknowledged")
+        if method == "invoke" and (not isinstance(reply.get("result"), (dict, str))
+                                   or not isinstance(reply.get("outcome"), str)
+                                   or reply["outcome"] not in {"completed", "failed", "cancelled", "uncertain"}):
+            raise ChannelError("invocation_not_acknowledged")
+        if method == "cancel" and reply.get("cancel_requested") is not True:
             raise ChannelError("invocation_not_acknowledged")
         return reply
 
