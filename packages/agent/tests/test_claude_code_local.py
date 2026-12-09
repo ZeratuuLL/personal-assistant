@@ -46,7 +46,10 @@ from unittest.mock import patch
 
 from kit import REASONS, REPO, Server, Workspace, asked, pid_alive, replied, saved_turn, wait_until
 
-from packages.domain_api import definition, generate
+from packages.agent.context import NativeHistoryUnavailable
+from packages.agent.runtimes.base import TurnContext
+from packages.agent.runtimes.claude_code_local import ClaudeCodeLocal
+from packages.domain_api import definition
 
 STAND_IN = "--stand-in-claude"
 PROFILE = json.loads((Path(__file__).parent / "profiles" / "claude.json").read_text(encoding="utf-8"))
@@ -58,7 +61,7 @@ FINALS = {"turn_completed", "turn_failed", "turn_cancelled"}
 MODE_ENV = ("ENABLE_CLAUDEAI_MCP_SERVERS", "MCP_TOOL_TIMEOUT", "CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT", "PA_EVENT_SINK",
             "PA_EVENT_TOKEN")
 CALL_LIMIT_MS = 64_800 * 1000
-BINDINGS = [*(tool["name"] for tool in generate.tools_document()["tools"]), "skill_text"]
+BINDINGS = ["expand_skill_details"]
 MODE_TEXT = (REPO / "packages" / "agent" / "assistant-mode.md").read_text(encoding="utf-8")
 
 
@@ -249,6 +252,41 @@ class AssistantModeTests(ClaudeCase):
         self.assertEqual(first["env"]["ENABLE_CLAUDEAI_MCP_SERVERS"], "false")
         # The one limit, strictly above every bound a tool definition declares.
         definition.check_call_limit(CALL_LIMIT_MS // 1000, definition.load_all(require_bound=True))
+
+
+class HistoryGuardTests(ClaudeCase):
+    def test_imported_history_is_refused_before_launch_preparation(self):
+        entries = [{"type": "user", "text": "Prior question"},
+                   {"type": "tool_result", "call_id": "write-1",
+                    "result": {"event_id": "event-1"}, "outcome": "uncertain"}]
+        for native in ({}, {"session_id": "existing-session"}):
+            for entry in entries:
+                with self.subTest(native=native, entry=entry["type"]):
+                    history = [entry]
+                    before = json.dumps([native, history])
+                    context = TurnContext("guard", 2, REPO, self.ws.home / "turns",
+                                          "sink", "token", history=history,
+                                          history_through_turn=1, input_accepted_through_turn=1)
+                    with patch("packages.agent.runtimes.claude_code_local.assistant_mode.write_config") as prepare:
+                        with self.assertRaises(NativeHistoryUnavailable) as error:
+                            ClaudeCodeLocal().launch("model-x", "high", native, context)
+                    self.assertEqual(error.exception.code, "session_unavailable")
+                    prepare.assert_not_called()
+                    self.assertEqual(json.dumps([native, history]), before)
+        self.assertFalse((self.ws.home / "turns").exists())
+        self.assertEqual(self.ws.invocations(), [])
+
+    def test_empty_imported_history_preserves_fresh_and_saved_session_launch(self):
+        context = TurnContext("ordinary", 2, REPO, self.ws.home / "turns", "sink", "token",
+                              history=[], history_through_turn=1, input_accepted_through_turn=1)
+        for session in (None, "existing-session"):
+            with self.subTest(session=session):
+                native = {"session_id": session} if session else {}
+                launched = ClaudeCodeLocal().launch("model-x", "high", native, context)
+                self.assertEqual(launched.argv, launch_line(self.ws.home, "ordinary", 2,
+                                                           "model-x", "high", session))
+                self.assertEqual(native, {"session_id": session} if session else {})
+        self.assertEqual(self.ws.invocations(), [])
 
 
 class LaunchTests(ClaudeCase):

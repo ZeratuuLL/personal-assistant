@@ -44,6 +44,7 @@ and their results, denied tools, skill text and task notices.
 import json
 
 from .. import assistant_mode
+from ..context import NativeHistoryUnavailable
 from .base import CatalogFailed, CatalogModel, Final, Launch, Native, Text, TurnContext
 
 BUILT_IN_TOOLS = ("Skill", "Read")
@@ -78,6 +79,8 @@ class ClaudeCodeLocal:
     efforts = ("low", "medium", "high", "xhigh", "max")
 
     def launch(self, model: str, effort: str, native: dict, context: TurnContext) -> Launch:
+        if context.history:
+            raise NativeHistoryUnavailable()
         limit_ms = assistant_mode.CALL_LIMIT_SECONDS * 1000
         config = assistant_mode.write_config(
             context.private_dir / f"{context.conversation_id}-{context.turn}.mcp.json",

@@ -45,6 +45,7 @@ stderr on every run.
 import json
 
 from .. import assistant_mode
+from ..context import NativeHistoryUnavailable
 from .base import CatalogFailed, CatalogModel, Final, Launch, Native, Text, TurnContext
 
 # Codex's own tools that run commands, and the sources of other tools and skills.
@@ -94,6 +95,8 @@ class CodexLocal:
     efforts = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
 
     def launch(self, model: str, effort: str, native: dict, context: TurnContext) -> Launch:
+        if context.history:
+            raise NativeHistoryUnavailable()
         server = f"mcp_servers.{assistant_mode.SERVER_NAME}"
         settings = {
             f"{server}.command": assistant_mode.server_command(context.checkout),
