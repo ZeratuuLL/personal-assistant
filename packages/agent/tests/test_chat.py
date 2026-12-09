@@ -351,7 +351,8 @@ class ConversationTests(ChatCase):
         self.assertIn(NEW_HEADER + "you> ", opening)
         self.assertNotIn(saved["id"], opening)
         asked.type("say:ok final")
-        asked.expect("\nok\nyou> ")
+        asked.expect("\nok\n[turn 1: usage unavailable]\n"
+                     "[conversation (reported turns 0; unreported turns 1): usage unavailable]\nyou> ")
         asked.key(b"\x04")
         self.assertEqual(asked.exit_code(), 0)
 
@@ -373,7 +374,8 @@ class ConversationTests(ChatCase):
         terminal, conversation = self.new_chat(server)
         message = "say:" + "长" * 1500 + " final"  # 4.5 kB; a plain terminal line stops at 1024 bytes
         terminal.type(message)
-        terminal.expect("\n" + "长" * 1500 + "\nyou> ")
+        terminal.expect("\n" + "长" * 1500 + "\n[turn 1: usage unavailable]\n"
+                        "[conversation (reported turns 0; unreported turns 1): usage unavailable]\nyou> ")
         self.assertEqual(server.read(conversation)["messages"][0]["text"], message)
 
 

@@ -488,7 +488,7 @@ class ReadTests(WebCase):
         conversation = server.create("stub-one", "model-a", "low")
         empty = server.read(conversation)
         self.assertEqual(set(empty), {"id", "runtime", "model", "effort", "created_at", "next_actor", "messages",
-                                      "turns"})
+                                      "turns", "usage"})
         self.assertEqual((empty["messages"], empty["turns"], empty["next_actor"]), ([], [], "user"))
 
         server.turn(conversation, "say:one final")
@@ -509,10 +509,10 @@ class ReadTests(WebCase):
             asked(3, "say:first hold:c say:rest final", "cancelled"),
             asked(4, "say:first hold:r say:rest final", "running")])
         self.assertEqual(read["turns"], [
-            {"turn": 1, "model": "model-a", "effort": "low", "dismissed": False, "runtime": "stub-one"},
-            {"turn": 2, "model": "model-b", "effort": "high", "dismissed": False, "runtime": "stub-one"},
-            {"turn": 3, "model": "model-b", "effort": "high", "dismissed": False, "runtime": "stub-one"},
-            {"turn": 4, "model": "model-c", "effort": "low", "dismissed": False, "runtime": "stub-one"}])
+            {"turn": 1, "model": "model-a", "effort": "low", "dismissed": False, "runtime": "stub-one", "usage": None},
+            {"turn": 2, "model": "model-b", "effort": "high", "dismissed": False, "runtime": "stub-one", "usage": None},
+            {"turn": 3, "model": "model-b", "effort": "high", "dismissed": False, "runtime": "stub-one", "usage": None},
+            {"turn": 4, "model": "model-c", "effort": "low", "dismissed": False, "runtime": "stub-one", "usage": None}])
         self.assertEqual([(launch["turn"], launch["model"], launch["effort"]) for launch in self.launches(conversation)],
                          [(turn["turn"], turn["model"], turn["effort"]) for turn in read["turns"]])
         self.ws.release("r")
@@ -524,7 +524,7 @@ class ReadTests(WebCase):
         self.assertEqual(server.turn(absent, "say:never final").names(), ["turn_started", "turn_failed"])
         self.assertEqual(self.launches(absent), [])
         read = server.read(absent)
-        self.assertEqual(read["turns"], [{"turn": 1, "model": "model-m", "effort": "high", "dismissed": False, "runtime": "stub-missing"}])
+        self.assertEqual(read["turns"], [{"turn": 1, "model": "model-m", "effort": "high", "dismissed": False, "runtime": "stub-missing", "usage": None}])
         self.assertEqual((read["model"], read["effort"]), ("model-m", "high"))
         self.assertEqual(read["messages"], [asked(1, "say:never final", "failed", "runtime_not_installed")])
 

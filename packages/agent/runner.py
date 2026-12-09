@@ -49,6 +49,7 @@ import time
 from pathlib import Path
 
 from . import procs
+from .api.usage import summarize
 from .context import NativeHistoryUnavailable, build_context, native_history, public_entry
 from .runtimes.base import (RUNTIME_ERROR_CODES, AssistantMessage, Cancellation, Continuation, Final,
                             Launch, ManagedCallbacks, ManagedRequest, Native, Text, ToolCall,
@@ -339,6 +340,7 @@ class Turns:
             ending["history"] = turn.history
             ending["reply"] = "".join(item["text"] for item in turn.history if item["type"] == "assistant")
         end = self.store.append(turn.conversation_id, turn.number, "end", **ending)
+        usage = summarize(self.store.records(turn.conversation_id))
         # The turn is over once its end record is saved: free the conversation before the client
         # hears the outcome, so what it sends next (a turn, a settings change) is not refused as busy.
         with self._guard:
@@ -346,8 +348,9 @@ class Turns:
         lock.release()
         turn.done.set()
         if status != "interrupted":  # a stopping server sends no final event
-            turn.events.put((f"turn_{status}", {key: end[key] for key in (
-                "seq", "turn", "next_actor", "error_code", "reason") if key in end}))
+            turn.events.put((f"turn_{status}", {
+                **{key: end[key] for key in ("seq", "turn", "next_actor", "error_code", "reason") if key in end},
+                "usage": usage["turns"].get(turn.number), "conversation_usage": usage["conversation"]}))
         turn.events.put(None)
 
     def _drive(self, turn: _Turn, text: str) -> tuple[str, str | None]:

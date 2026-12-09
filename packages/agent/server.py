@@ -88,6 +88,7 @@ from filelock import FileLock, Timeout
 from ..app import WEB_DIR
 from . import runtimes, store as storage
 from .model_catalog import Catalogs
+from .api.usage import summarize
 from .runner import Busy, Turns, recover
 
 HOST = "127.0.0.1"
@@ -244,10 +245,14 @@ class Handler(BaseHTTPRequestHandler):
                 raise _Reply(404, "not_found", "No such conversation.") from None
             if method == "GET" and len(parts) == 3:
                 records = store.records(meta["id"])
+                usage = summarize(records)
+                saved_turns = storage.turns(records, meta.get("dismissed", ()),
+                                            default_runtime=meta.get("original_runtime", meta["runtime"]))
                 return self._json(200, {**_public(meta), "next_actor": storage.next_actor(records),
                                         "messages": storage.messages(records),
-                                        "turns": storage.turns(records, meta.get("dismissed", ()),
-                                                               default_runtime=meta.get("original_runtime", meta["runtime"]))})
+                                        "turns": [{**turn, "usage": usage["turns"].get(turn["turn"])}
+                                                  for turn in saved_turns],
+                                        "usage": usage["conversation"]})
             if method == "POST" and parts[3:] == ["turns"]:
                 return self._turn(meta["id"], self._body())
             if method == "POST" and parts[3:] == ["settings"]:
