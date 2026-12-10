@@ -52,13 +52,14 @@ from . import procs
 from .api.usage import summarize
 from .context import NativeHistoryUnavailable, build_context, can_continue_native_session, history_evidence, native_history, public_entry
 from .runtimes.base import (RUNTIME_ERROR_CODES, AssistantMessage, Cancellation, Continuation, Final,
-                            Launch, ManagedCallbacks, ManagedRequest, Native, NativeServices, Text, ToolCall,
+                            Launch, ManagedCallbacks, ManagedRequest, Native, NativeCapture, NativeServices, Text, ToolCall,
                             ToolResult, TurnContext, Usage)
 from .store import Store, open_turn
 
 STDERR_KEPT_CHARS = 65536
 SINK_ENV, TOKEN_ENV = "PA_EVENT_SINK", "PA_EVENT_TOKEN"
 DRAIN_SECONDS = 5.0
+NATIVE_HISTORY_PAIRS = frozenset({("anthropic", "anthropic-native-v1"), ("openai", "openai-native-v1")})
 
 # The reason shown for a turn that did not complete: by error code for a failed turn, by status
 # for an interrupted one. It is saved in the ``end`` record and sent with the final event.
@@ -96,6 +97,7 @@ class _Turn:
         self.meta: dict = {}
         self.native_context: TurnContext | None = None
         self.native: dict = {}
+        self.native_pair: tuple[str, str] | None = None
         self.native_tool_start = None
         self.native_tool_calls: set[str] = set()
         self.invocation_server = None
@@ -489,16 +491,19 @@ class Turns:
         state = self.store.native_state(turn.conversation_id, meta["runtime"])
         records = self.store.records(turn.conversation_id)
         snapshot = None
-        authoritative = (getattr(runtime, "provider", None), getattr(runtime, "history_wire_format", None)) == (
-            "anthropic", "anthropic-native-v1")
-        if authoritative:
+        if hasattr(runtime, "history_wire_format"):
+            pair = (getattr(runtime, "provider", None), runtime.history_wire_format)
+            if not all(isinstance(value, str) for value in pair) or pair not in NATIVE_HISTORY_PAIRS:
+                raise NativeHistoryUnavailable()
+            turn.native_pair = pair
+        if turn.native_pair is not None:
             if not callable(getattr(runtime, "launch", None)):
                 raise NativeHistoryUnavailable()
             # Preparation can establish missing source evidence. An incomplete
             # snapshot is never permission for the mandatory gateway to forward.
             snapshot = self.store.snapshot(
-                turn.conversation_id, provider=runtime.provider, runtime=meta["runtime"],
-                wire_format=runtime.history_wire_format, through_seq=records[-1]["seq"],
+                turn.conversation_id, provider=turn.native_pair[0], runtime=meta["runtime"],
+                wire_format=turn.native_pair[1], through_seq=records[-1]["seq"],
                 through_turn=turn.number - 1)
             delegated = False
             history = snapshot.public_history
@@ -592,6 +597,16 @@ class Turns:
         if turn.settled or (turn.driver_done if key is None else key is not turn.native_service_key):
             raise NativeHistoryUnavailable()
 
+    @staticmethod
+    def _check_native_pair(turn: _Turn, provider: str, wire_format: str) -> None:
+        pair = (provider, wire_format)
+        if turn.native_pair is not None:
+            if pair != turn.native_pair:
+                raise NativeHistoryUnavailable()
+        elif pair in NATIVE_HISTORY_PAIRS:
+            # Legacy callbacks cannot opt themselves into an authoritative path.
+            raise NativeHistoryUnavailable()
+
     def _native_services(self, turn: _Turn, invocation_env: dict[str, str]) -> NativeServices:
         key = turn.native_service_key = object()
         return NativeServices(
@@ -647,6 +662,7 @@ class Turns:
         """Freeze finalized history separately from the active exchange; infer no ack."""
         with turn.guard:
             self._check_native_service(turn, _service_key)
+            self._check_native_pair(turn, provider, wire_format)
             if not _inspect and (turn.stop or turn.driver_done):
                 raise NativeHistoryUnavailable()
             records = self.store.records(turn.conversation_id)
@@ -660,6 +676,16 @@ class Turns:
         """Persist a trusted native capture while its owning driver is still active."""
         with turn.guard:
             self._check_native_service(turn, _service_key)
+            self._check_native_pair(turn, provider, wire_format)
+            if capture is not None:
+                if not isinstance(capture, NativeCapture):
+                    raise NativeHistoryUnavailable()
+                declared = capture.declared_pair
+                if declared is not None:
+                    if declared != (provider, wire_format) or declared != turn.native_pair:
+                        raise NativeHistoryUnavailable()
+                elif turn.native_pair == ("openai", "openai-native-v1"):
+                    raise NativeHistoryUnavailable()
             record = self.store.append_private_segment(
                 turn.conversation_id, turn.number, runtime=turn.meta["runtime"], provider=provider,
                 wire_format=wire_format, source_id=source_id, compatible_runtimes=compatible_runtimes,
