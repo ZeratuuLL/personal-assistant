@@ -41,7 +41,7 @@ REPO = Path(__file__).resolve().parents[3]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
-from packages.agent.context import NativeHistoryUnavailable  # noqa: E402
+from packages.agent.context import NativeHistoryUnavailable, history_digest, private_segment  # noqa: E402
 from packages.agent.runtimes.base import CatalogModel, Final, Launch, Native, NativeCapture, Text  # noqa: E402
 from packages.domain_api.invoke import loader_definition  # noqa: E402
 from stub_runtime import (BRIDGE_CONFIG, FIXTURE_STATE_SIGNATURE, bridge_json,  # noqa: E402
@@ -418,6 +418,114 @@ class ManagedStubRuntime:
         return Final(True)
 
 
+MANAGED_FIXTURE_SOURCE = "stub-managed-fixture:"
+MANAGED_FIXTURE_COMPATIBLE = ("stub-one", "stub-two")
+
+
+def _managed_receipt_path(conversation_id, turn):
+    return Path(os.environ["STUB_DIR"]) / "managed-receipts" / conversation_id / f"{turn}.json"
+
+
+class ManagedSourceStubRuntime(ManagedStubRuntime):
+    """Produce the settings fixture's response and receipt in a separate child."""
+
+    def run(self, request, callbacks, cancel):
+        from packages.agent.runtimes.base import AssistantMessage
+
+        if request.continuation is not None or cancel.cancelled:
+            raise NativeHistoryUnavailable()
+        sent = {key: getattr(request, key) for key in
+                ("conversation_id", "turn", "runtime", "model", "effort", "history")}
+        child = subprocess.run([sys.executable, str(STUB_SCRIPT), self.name, "--managed-receipt"],
+                               input=bridge_json(sent), capture_output=True, encoding="utf-8",
+                               cwd=REPO, env={"PYTHONDONTWRITEBYTECODE": "1"}, timeout=5)
+        if child.returncode != 0 or cancel.cancelled:
+            raise NativeHistoryUnavailable()
+        received = json.loads(child.stdout)
+        if bridge_json(received["request"]) != bridge_json(sent):
+            raise NativeHistoryUnavailable()
+        response = received["response"]
+        [block] = response["content"]
+        if response["stop_reason"] != "end_turn" or block["type"] != "text" or not isinstance(block["text"], str):
+            raise NativeHistoryUnavailable()
+        path = _managed_receipt_path(request.conversation_id, request.turn)
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if path.exists():
+            raise NativeHistoryUnavailable()
+        write_bridge_json(path, received)
+        callbacks.event(Text(block["text"]))
+        callbacks.event(AssistantMessage(block["text"]))
+        return Final(True)
+
+
+def _reconcile_managed_receipt(context, snapshot, turn):
+    """Check independent child I/O against this conversation's settled managed exchange."""
+    receipt = json.loads(_managed_receipt_path(context.conversation_id, turn).read_text())
+    request, response, prefix = (receipt[key] for key in ("request", "response", "projected_prefix"))
+    prior = [entry for entry in snapshot.public_history if entry["turn"] < turn]
+    [user, reply, end] = [entry for entry in snapshot.public_history if entry["turn"] == turn]
+    [launch] = [record for record in snapshot.source_records if record["type"] == "launch" and record["turn"] == turn]
+    settings = {key: request[key] for key in ("runtime", "model", "effort")}
+    if (request["conversation_id"] != context.conversation_id or request["turn"] != turn
+            or request["runtime"] != ManagedSourceStubRuntime.name
+            or launch["digest"] != history_digest({"seq": launch["seq"], "turn": turn, "type": "launch", **settings})
+            or user["type"] != "user" or reply["type"] != "assistant"
+            or end != {"turn": turn, "type": "turn_end", "status": "completed"}
+            or bridge_json(request["history"]) != bridge_json([*prior, user])
+            or bridge_json(prefix) != bridge_json(bridge_request(prior, user["text"], []))
+            or bridge_json(response) != bridge_json(
+                {"content": [{"type": "text", "text": reply["text"]}], "stop_reason": "end_turn"})):
+        raise NativeHistoryUnavailable()
+    source_id = MANAGED_FIXTURE_SOURCE + history_digest(receipt)
+    capture = NativeCapture(model=request["model"], projected_prefix=prefix, source_response=response)
+    normalized = {"anchor": sum(entry["type"] != "assistant" for entry in request["history"]),
+                  "public": [{"type": "assistant", "text": response["content"][0]["text"]}],
+                  "output": response["content"]}
+    sequence = None
+    existing = [record for record in snapshot.source_private_segments if record["source_turn"] == turn]
+    if existing:
+        # A restart between capture and attestation may reuse only the exact receipt.
+        [record] = existing
+        original_runtime = record["segment"]["runtime"]
+        if original_runtime not in MANAGED_FIXTURE_COMPATIBLE:
+            raise NativeHistoryUnavailable()
+        segment = private_segment(**STUB_BRIDGE_PAIR, runtime=original_runtime, source_id=source_id,
+                                  compatible_runtimes=MANAGED_FIXTURE_COMPATIBLE, required_runtimes=(),
+                                  response=normalized, complete=True)
+        if (bridge_json(record["capture"]) != bridge_json(capture.to_dict())
+                or bridge_json(record["segment"]) != bridge_json(segment)):
+            raise NativeHistoryUnavailable()
+        sequence = record["seq"]
+    return source_id, sequence, capture, normalized
+
+
+class ManagedHistoryBridgeStubRuntime(BridgeStubRuntime):
+    """Opt-in reader of the managed fixture's independent source receipts."""
+
+    def launch(self, model, effort, native, context):
+        services = context.native_services
+        if services is None:
+            raise NativeHistoryUnavailable()
+        snapshot = services.refresh_snapshot(**STUB_BRIDGE_PAIR)
+        if not snapshot.complete:
+            turns = [turn for turn in range(1, context.turn)
+                     if f"turn:{turn}:capture_evidence_missing" in snapshot.issues]
+            if set(snapshot.issues) != {f"turn:{turn}:capture_evidence_missing" for turn in turns}:
+                raise NativeHistoryUnavailable()
+            try:
+                receipts = [_reconcile_managed_receipt(context, snapshot, turn) for turn in turns]
+            except (OSError, ValueError, KeyError, TypeError) as error:
+                raise NativeHistoryUnavailable() from error
+            for turn, (source_id, sequence, capture, normalized) in zip(turns, receipts):
+                if sequence is None:
+                    sequence = services.append_segment(
+                        **STUB_BRIDGE_PAIR, source_id=source_id, source_turn=turn, capture=capture, response=normalized,
+                        compatible_runtimes=MANAGED_FIXTURE_COMPATIBLE, required_runtimes=(), complete=True)
+                services.attest_history(target_turn=turn, source_id=source_id,
+                                        complete=True, segment_sequences=(sequence,))
+        return super().launch(model, effort, native, context)
+
+
 NEUTRAL = (FixedStubRuntime("stub-one", "stub-one"), FixedStubRuntime("stub-two", "stub-two"),
            FixedStubRuntime("stub-missing", "stub-never-installed"))
 # The neutral names again, ``stub-two`` and its models taking efforts that ``stub-one`` does not.
@@ -436,8 +544,10 @@ CATALOG = (FixedStubRuntime("stub-one", "stub-one", SYNTHETIC, ("low", "medium",
            ProbedStubRuntime("stub-probe", "stub-probe"), ProbedStubRuntime("stub-probe-two", "stub-probe-two"),
            ProbedStubRuntime("stub-missing", "stub-never-installed"), StubRuntime("stub-bare", "stub-bare"))
 BRIDGE = (BridgeStubRuntime("stub-one", "stub-one"), BridgeStubRuntime("stub-two", "stub-two"), NEUTRAL[2])
+BRIDGE_MANAGED = (*(ManagedHistoryBridgeStubRuntime(name, name) for name in MANAGED_FIXTURE_COMPATIBLE),
+                  NEUTRAL[2], ManagedSourceStubRuntime())
 SETS = {"neutral": NEUTRAL, "wide": WIDE, "catalog": CATALOG, "seed": SEED,
-        "managed": (*NEUTRAL, ManagedStubRuntime()), "bridge": BRIDGE}
+        "managed": (*NEUTRAL, ManagedStubRuntime()), "bridge": BRIDGE, "bridge-managed": BRIDGE_MANAGED}
 SET_SETTING = "PA_AGENT_KIT_SET"
 # JSON object of attributes to set on the server's catalog module before it serves, such as a shorter deadline.
 CATALOG_TUNING_SETTING = "PA_AGENT_KIT_CATALOG_TUNING"

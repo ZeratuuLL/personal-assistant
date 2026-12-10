@@ -265,9 +265,24 @@ def catalog(stub_dir: Path, name: str, args: list[str]) -> int:
     return 0
 
 
+def managed_receipt(name: str) -> int:
+    request = json.load(sys.stdin)
+    history = request["history"]
+    prior, active = history[:-1], history[-1]
+    if (name != request["runtime"] or active["type"] != "user" or active["turn"] != request["turn"]
+            or active["text"].startswith("hold:") or request["turn"] != (prior[-1]["turn"] + 1 if prior else 1)):
+        return 3
+    prefix = bridge_request(prior, active["text"], [])
+    emit(request=request, projected_prefix=prefix, response={
+        "content": [{"type": "text", "text": "managed reply"}], "stop_reason": "end_turn"})
+    return 0
+
+
 def main() -> int:
-    stub_dir = Path(os.environ["STUB_DIR"])
     name, args = sys.argv[1], sys.argv[2:]
+    if args == ["--managed-receipt"]:
+        return managed_receipt(name)
+    stub_dir = Path(os.environ["STUB_DIR"])
     if args[:1] == ["--catalog"]:
         return catalog(stub_dir, name, args)
     prompt = sys.stdin.read()
