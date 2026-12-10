@@ -1,7 +1,9 @@
 """Device-local API key storage through the macOS Security framework.
 
-Routine reads never permit an OS authentication dialog. This module does not
-use a shell, environment variables, or delete-and-recreate replacement.
+Routine reads never permit an OS authentication dialog. Only the explicit
+setup/maintenance authorization read permits one, so macOS can grant this
+device's runtime access to the existing item. This module does not use a shell,
+environment variables, or delete-and-recreate replacement.
 """
 from contextlib import contextmanager
 import ctypes
@@ -13,16 +15,20 @@ from .models import RouteError
 SERVICE = "personal-assistant.routes.google"
 ACCOUNT = "default"
 ERR_NOT_FOUND = -25300
+SETUP_GUIDE = "docs/setup.md"
+AUTHORIZE_HINT = f"Run npm run setup in a terminal (see {SETUP_GUIDE}) and allow access in the macOS dialog."
 _INTERACTION_LOCK = threading.RLock()
 
 
 def _status_error(status: int, operation: str) -> RouteError:
-    if status == ERR_NOT_FOUND and operation == "read":
-        return RouteError("setup_required", "No Google Maps API key is enrolled. Run bin/route-plan auth enroll in a terminal.")
+    if status == ERR_NOT_FOUND and operation in ("read", "authorize"):
+        return RouteError("setup_required", f"No Google Maps API key is enrolled on this device. Follow {SETUP_GUIDE}: run bin/route-plan auth enroll in a terminal, then npm run setup.")
+    cancelled = ("Keychain authorization was cancelled; run bin/route-plan auth enroll when ready." if operation == "write" else
+                 "Keychain authorization was cancelled at the macOS dialog. " + AUTHORIZE_HINT)
     errors = {
-        -25308: ("keychain_interaction_required", "Keychain needs authorization or unlocking. Unlock your login Keychain in Keychain Access and review this process's access to the saved item, then retry."),
-        -25293: ("keychain_access_denied", "Keychain denied this process access. Open Keychain Access and review this process's permissions for the saved item, then retry."),
-        -128: ("keychain_cancelled", "Keychain authorization was cancelled; run bin/route-plan auth enroll when ready."),
+        -25308: ("keychain_interaction_required", "This device's runtime is not yet authorized to read the saved Google Maps key, or the login Keychain is locked. " + AUTHORIZE_HINT),
+        -25293: ("keychain_access_denied", "Keychain denied this device's runtime access to the saved Google Maps key. " + AUTHORIZE_HINT),
+        -128: ("keychain_cancelled", cancelled),
         -25291: ("keychain_unavailable", "macOS Keychain is unavailable. Sign in to a macOS desktop session and retry."),
         -25299: ("keychain_conflict", "The Keychain item changed during enrollment; retry bin/route-plan auth enroll."),
         -26275: ("keychain_invalid_item", "The saved Keychain item could not be decoded. Replace it with bin/route-plan auth enroll."),
@@ -75,7 +81,8 @@ class _Security:
         self._keys = {name: ptr.in_dll(self.sec, name).value for name in (
             "kSecClass", "kSecClassGenericPassword", "kSecAttrService", "kSecAttrAccount",
             "kSecAttrSynchronizable", "kSecValueData", "kSecReturnData", "kSecMatchLimit",
-            "kSecMatchLimitOne", "kSecUseAuthenticationUI", "kSecUseAuthenticationUIFail")}
+            "kSecMatchLimitOne", "kSecUseAuthenticationUI", "kSecUseAuthenticationUIFail",
+            "kSecUseAuthenticationUIAllow")}
         self._true = ptr.in_dll(self.cf, "kCFBooleanTrue").value
         self._false = ptr.in_dll(self.cf, "kCFBooleanFalse").value
         self._dict_keys = ctypes.addressof(ctypes.c_byte.in_dll(self.cf, "kCFTypeDictionaryKeyCallBacks"))
@@ -125,11 +132,12 @@ class _Security:
     def set_interaction(self, allowed: bool):
         return self.sec.SecKeychainSetUserInteractionAllowed(allowed)
 
-    def read(self):
+    def read(self, allow_ui: bool = False):
+        ui = "kSecUseAuthenticationUIAllow" if allow_ui else "kSecUseAuthenticationUIFail"
         with self._objects() as owned:
             values = self._query_values(owned)
             values.update({"kSecReturnData": self._true, "kSecMatchLimit": self._keys["kSecMatchLimitOne"],
-                           "kSecUseAuthenticationUI": self._keys["kSecUseAuthenticationUIFail"]})
+                           "kSecUseAuthenticationUI": self._keys[ui]})
             query = self._dictionary(values, owned)
             result = ctypes.c_void_p()
             status = self.sec.SecItemCopyMatching(query, ctypes.byref(result))
@@ -182,19 +190,37 @@ def _interaction(binding, allowed: bool):
                 raise _status_error(status, "restore")
 
 
+def _decoded(raw, operation: str) -> str:
+    try:
+        key = raw.decode("utf-8") if isinstance(raw, bytes) else None
+    except UnicodeError:
+        key = None
+    if not _valid_key(key):
+        raise _status_error(-26275, operation)
+    return key
+
+
 def get_key() -> str:
     binding = _binding()
     with _interaction(binding, False):
-        status, raw = binding.read()
+        status, raw = binding.read(allow_ui=False)
         if status:
             raise _status_error(status, "read")
+        return _decoded(raw, "read")
+
+
+def authorize_existing() -> None:
+    """Setup-only: one dialog-allowed read of the existing item, so macOS can
+    grant this runtime access. The key is validated and discarded, never returned."""
+    binding = _binding()
+    with _interaction(binding, True):
+        status, raw = binding.read(allow_ui=True)
         try:
-            key = raw.decode("utf-8") if isinstance(raw, bytes) else None
-        except UnicodeError:
-            key = None
-        if not _valid_key(key):
-            raise _status_error(-26275, "read")
-        return key
+            if status:
+                raise _status_error(status, "authorize")
+            _decoded(raw, "authorize")
+        finally:
+            del raw
 
 
 def store_key(key: str) -> None:

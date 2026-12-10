@@ -28,8 +28,8 @@ class FakeSecurity:
             self.allowed = value
         return status
 
-    def read(self):
-        self.events.append(("read", self.allowed))
+    def read(self, allow_ui=False):
+        self.events.append(("read", self.allowed, allow_ui))
         if self.read_exception:
             raise self.read_exception
         return self.read_status, self.key
@@ -67,7 +67,7 @@ class CredentialsTests(unittest.TestCase):
         binding = self.fake()
         self.assertEqual("old-key", credentials.get_key())
         self.assertEqual([("interaction_allowed", True), ("set_interaction", False),
-                          ("read", False), ("set_interaction", True)], binding.events)
+                          ("read", False, False), ("set_interaction", True)], binding.events)
 
     def test_read_preserves_already_disabled_setting(self):
         binding = self.fake(allowed=False)
@@ -80,6 +80,7 @@ class CredentialsTests(unittest.TestCase):
         binding.read_status = credentials.ERR_NOT_FOUND
         error = self.assert_error("setup_required", credentials.get_key)
         self.assertIn("bin/route-plan auth enroll", error.message)
+        self.assertIn("docs/setup.md", error.message)
         self.assertTrue(binding.allowed)
 
     def test_distinct_native_denials(self):
@@ -89,9 +90,13 @@ class CredentialsTests(unittest.TestCase):
             binding = self.fake()
             binding.read_status = status
             error = self.assert_error(code, credentials.get_key)
-            if status in (-25308, -25293):
-                self.assertIn("Keychain Access", error.message)
+            if status in (-25308, -25293, -128):
+                self.assertIn("npm run setup", error.message)
+                self.assertIn("docs/setup.md", error.message)
+                self.assertNotIn("--maps", error.message)
+                self.assertNotIn("auth authorize", error.message)
                 self.assertNotIn("auth enroll", error.message)
+                self.assertNotIn("Keychain Access", error.message)
             self.assertTrue(binding.allowed)
 
     def test_restore_after_unexpected_exception(self):
@@ -105,7 +110,7 @@ class CredentialsTests(unittest.TestCase):
         binding = self.fake()
         binding.set_failures = [-25293, 0]
         self.assert_error("keychain_access_denied", credentials.get_key)
-        self.assertNotIn(("read", True), binding.events)
+        self.assertEqual([], [event for event in binding.events if event[0] == "read"])
         self.assertTrue(binding.allowed)
         self.assertEqual(("set_interaction", True), binding.events[-1])
 
@@ -125,6 +130,61 @@ class CredentialsTests(unittest.TestCase):
             binding = self.fake(key=key)
             self.assert_error("keychain_invalid_item", credentials.get_key)
             self.assertTrue(binding.allowed)
+
+    def test_authorize_allows_both_dialog_switches_once_and_restores(self):
+        for original in (False, True):
+            binding = self.fake(allowed=original)
+            self.assertIsNone(credentials.authorize_existing())
+            self.assertEqual([("interaction_allowed", original), ("set_interaction", True),
+                              ("read", True, True), ("set_interaction", original)], binding.events)
+            self.assertEqual(b"old-key", binding.key)
+
+    def test_authorize_failures_restore_state_and_never_write(self):
+        for status, code in ((credentials.ERR_NOT_FOUND, "setup_required"), (-128, "keychain_cancelled"),
+                             (-25293, "keychain_access_denied"), (-25308, "keychain_interaction_required"),
+                             (-25291, "keychain_unavailable"), (-11111, "keychain_error")):
+            binding = self.fake(allowed=False)
+            binding.read_status = status
+            error = self.assert_error(code, credentials.authorize_existing)
+            if status == -128:
+                self.assertIn("npm run setup", error.message)
+                self.assertNotIn("--maps", error.message)
+            self.assertFalse(binding.allowed)
+            self.assertEqual(["interaction_allowed", "set_interaction", "read", "set_interaction"],
+                             [event[0] for event in binding.events])
+        for key in (b"", b"with spaces", b"\xff"):
+            binding = self.fake(key=key, allowed=False)
+            self.assert_error("keychain_invalid_item", credentials.authorize_existing)
+            self.assertFalse(binding.allowed)
+
+    def test_authorize_restores_after_cancel_interrupt(self):
+        binding = self.fake(allowed=False)
+        binding.read_exception = KeyboardInterrupt()
+        with self.assertRaises(KeyboardInterrupt):
+            credentials.authorize_existing()
+        self.assertFalse(binding.allowed)
+        self.assertEqual(("set_interaction", False), binding.events[-1])
+
+    def test_enrollment_cancel_keeps_enroll_guidance(self):
+        binding = self.fake(key=None)
+        binding.update_status = -128
+        error = self.assert_error("keychain_cancelled", credentials.store_key, "new-key")
+        self.assertIn("auth enroll", error.message)
+
+    def test_native_read_permits_dialog_only_when_authorizing(self):
+        binding = object.__new__(credentials._Security)
+        binding._keys = {name: name for name in ("kSecMatchLimitOne", "kSecUseAuthenticationUIFail", "kSecUseAuthenticationUIAllow")}
+        binding._true = "true-cf"
+        queries = []
+        from unittest.mock import MagicMock, Mock
+        binding.sec = Mock()
+        binding.sec.SecItemCopyMatching.return_value = credentials.ERR_NOT_FOUND
+        with patch.object(binding, "_objects", return_value=MagicMock()), patch.object(binding, "_query_values", side_effect=lambda _: {}), \
+             patch.object(binding, "_dictionary", side_effect=lambda values, _: queries.append(values) or values):
+            self.assertEqual((credentials.ERR_NOT_FOUND, None), binding.read())
+            self.assertEqual((credentials.ERR_NOT_FOUND, None), binding.read(allow_ui=True))
+        self.assertEqual(["kSecUseAuthenticationUIFail", "kSecUseAuthenticationUIAllow"],
+                         [query["kSecUseAuthenticationUI"] for query in queries])
 
     def test_existing_key_updated_without_add_and_normal_authorization(self):
         binding = self.fake(allowed=False)

@@ -65,6 +65,23 @@ class WeatherMapTest(unittest.TestCase):
         self.assertEqual(("needs_clarification", "area", []), (result["error"], result["detail"], result["partial"]["candidates"]))
         self.assertIn("its place identifier will not work either", result["message"])
 
+    def test_every_maps_keychain_failure_keeps_its_code_and_points_to_setup(self):
+        loaded = DEFINITIONS["map"]
+        for code in ("keychain_access_denied", "keychain_interaction_required", "keychain_cancelled",
+                     "keychain_conflict", "keychain_invalid_item", "keychain_unavailable", "keychain_error", "setup_required"):
+            for schema in ("route-plan.v1", "place-info.v1"):
+                output = {"schema_version": schema, "status": code, "message": "Utility text"}
+                found = errors.detect_code(loaded, output, "")
+                result = errors.error_summary(found, loaded, partial=errors.partial_of(output, found, loaded))
+                self.assertEqual(code, result["error"])
+                self.assertNotIn("Utility text", str(result))
+                self.assertNotIn("Keychain Access", result["message"])
+                self.assertNotIn("--maps", result["message"])
+                self.assertNotIn("auth authorize", result["message"])
+                if code in ("keychain_access_denied", "keychain_interaction_required", "keychain_cancelled", "setup_required"):
+                    self.assertIn("npm run setup", result["message"])
+                    self.assertIn("docs/setup.md", result["message"])
+
 
 if __name__ == "__main__":
     unittest.main()

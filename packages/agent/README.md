@@ -8,7 +8,8 @@ browser interface also works on your phone through private Tailscale access.
 This package owns the runtimes, saved sessions, HTTP server and terminal client.
 The [browser frontend and its browser tests](../app/README.md) live in
 `packages/app`; this server serves that package's assets. This guide covers
-running both components together.
+running both components together. On a new device, complete
+[initial device setup](../../docs/setup.md) before starting the server.
 
 What it is, in short:
 

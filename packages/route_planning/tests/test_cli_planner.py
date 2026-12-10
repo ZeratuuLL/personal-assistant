@@ -128,6 +128,20 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(json.loads(output)["status"], "setup_required")
         self.assertEqual(reads, 0)
 
+    def test_authorize_reports_fixed_result_without_key_or_routine_read(self):
+        for error, status, exit_code in ((None, "authorized", 0),
+                                         (RouteError("keychain_cancelled", "Keychain authorization was cancelled at the macOS dialog."), "keychain_cancelled", 2),
+                                         (RuntimeError("synthetic-key leaked in a native exception"), "internal_error", 2)):
+            output = io.StringIO()
+            with patch("packages.route_planning.credentials.authorize_existing", side_effect=error) as authorize, \
+                 patch("packages.route_planning.credentials.get_key") as get_key, redirect_stdout(output):
+                code = main(["auth", "authorize", "--json"])
+            result = json.loads(output.getvalue())
+            self.assertEqual((exit_code, status, {"schema_version", "status", "message"}), (code, result["status"], set(result)))
+            self.assertNotIn("synthetic-key", output.getvalue())
+            authorize.assert_called_once_with()
+            get_key.assert_not_called()
+
     def test_malformed_transit_vehicle_preserves_other_mode(self):
         def handler(body):
             route = {"duration": "60s", "distanceMeters": 100}
