@@ -13,7 +13,6 @@ from .. import assistant_mode
 from ..context import NativeHistoryUnavailable
 from .native_auth_proxy import NativeAuthProxy
 from .native_confinement import command_prefix
-from .native_gateway import NativeGateway
 from .base import CatalogFailed, CatalogModel, Final, Launch, Native, Text, TurnContext
 
 DENIED_TOOLS = ("mcp__claude_ai_*", "Bash", "Read", "Edit", "Write", "NotebookEdit")
@@ -42,6 +41,10 @@ class ClaudeCodeLocal:
     def launch(self, model: str, effort: str, native: dict, context: TurnContext) -> Launch:
         if context.native_services is None:
             raise NativeHistoryUnavailable()
+        # Catalog metadata works in the app+agent-only layout. Domain tools
+        # are required only when an actual assistant turn constructs its bridge.
+        from .native_gateway import NativeGateway
+
         prefix = command_prefix()
         gateway = NativeGateway(context, upstream=os.environ.get("ANTHROPIC_BASE_URL", "https://api.anthropic.com"),
                                 policy=assistant_mode.text_with_skills(), context_update=assistant_mode.context_update())
