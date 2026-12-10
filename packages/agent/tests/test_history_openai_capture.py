@@ -200,6 +200,74 @@ class OpenAICaptureTests(unittest.TestCase):
         self.assertEqual(original, before)
         self.assertNotIn("content", original)
 
+    def function_call(self):
+        return {"type": "function_call", "id": "output-id", "call_id": "call-id",
+                "name": "weather", "arguments": '{"location":"Synthetic place","units":"metric"}',
+                "status": "completed"}
+
+    def test_function_call_output_id_may_be_omitted_without_mutating_either_item(self):
+        for has_status in (True, False):
+            original = self.function_call()
+            if not has_status:
+                original.pop("status")
+            observed = {key: value for key, value in original.items() if key != "id"}
+            before = copy.deepcopy((original, observed))
+            self.assertTrue(native_item_matches(original, observed))
+            self.assertEqual((original, observed), before)
+            self.assertEqual(original["id"], "output-id")
+
+    def test_function_call_id_change_or_reverse_addition_is_not_equivalent(self):
+        original = self.function_call()
+        self.assertFalse(native_item_matches(original, {**original, "id": "different-id"}))
+        self.assertFalse(native_item_matches(
+            {key: value for key, value in original.items() if key != "id"}, original))
+
+    def test_function_call_omitting_status_or_any_other_key_is_not_equivalent(self):
+        original = self.function_call()
+        for omitted in set(original) - {"id"}:
+            with self.subTest(omitted=omitted):
+                self.assertFalse(native_item_matches(
+                    original, {key: value for key, value in original.items() if key not in ("id", omitted)}))
+
+    def test_function_call_adding_or_changing_any_other_field_is_not_equivalent(self):
+        original = self.function_call()
+        observed = {key: value for key, value in original.items() if key != "id"}
+        for changes in ({"extra": None}, {"status": "incomplete"}, {"call_id": "other-call"},
+                        {"name": "other-name"}, {"type": "message"}):
+            with self.subTest(changes=changes):
+                self.assertFalse(native_item_matches(original, {**observed, **changes}))
+        self.assertFalse(native_item_matches(
+            {**original, "extra": 0}, {**observed, "extra": False}))
+
+    def test_function_call_argument_bytes_cannot_be_normalized(self):
+        original = self.function_call()
+        observed = {key: value for key, value in original.items() if key != "id"}
+        for arguments in ('{"location": "Synthetic place", "units": "metric"}',
+                          '{"units":"metric","location":"Synthetic place"}',
+                          '{"location":"Different place","units":"metric"}'):
+            with self.subTest(arguments=arguments):
+                self.assertFalse(native_item_matches(original, {**observed, "arguments": arguments}))
+
+    def test_other_item_types_cannot_omit_id(self):
+        for item_type in ("reasoning", "message", "function_call_output"):
+            original = {**self.function_call(), "type": item_type}
+            observed = {key: value for key, value in original.items() if key != "id"}
+            self.assertFalse(native_item_matches(original, observed))
+
+    def test_function_call_missing_or_invalid_identity_and_arguments_cannot_omit_id(self):
+        for field in ("id", "call_id", "name", "arguments"):
+            values = (None, 0, False, [], {}) if field == "arguments" else ("", None, 0, False, [], {})
+            for value in values:
+                with self.subTest(field=field, value=value):
+                    original = {**self.function_call(), field: value}
+                    observed = {key: value for key, value in original.items() if key != "id"}
+                    self.assertFalse(native_item_matches(original, observed))
+            if field != "id":
+                original = self.function_call()
+                original.pop(field)
+                observed = {key: value for key, value in original.items() if key != "id"}
+                self.assertFalse(native_item_matches(original, observed))
+
     def test_v2_import_reads_exact_user_and_result_items_then_restores_without_execution(self):
         root = ROOT / uuid.uuid4().hex
         self.addCleanup(shutil.rmtree, root)

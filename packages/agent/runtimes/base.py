@@ -287,10 +287,11 @@ class NativeCapture:
 
 
 def native_item_matches(original: dict, observed: dict) -> bool:
-    """One native-only equivalence; forward the stored original, never this view.
+    """Native-only equivalences; forward the stored original, never this view.
 
-    A client may add content:null to an originally content-less reasoning item.
-    Its identity, summary, encrypted content and every other field stay exact.
+    A client may add content:null to an originally content-less reasoning item,
+    or omit a function call's output id while retaining its call_id. All other
+    fields remain exact, including argument bytes and status when present.
     This helper is deliberately not used by API or v3 source-prefix validation.
     """
     if not isinstance(original, dict) or not isinstance(observed, dict):
@@ -300,6 +301,12 @@ def native_item_matches(original: dict, observed: dict) -> bool:
     try:
         if exact(original) == exact(observed):
             return True
+        if (original.get("type") == "function_call"
+                and all(isinstance(original.get(key), str) and original[key]
+                        for key in ("id", "call_id", "name"))
+                and isinstance(original.get("arguments"), str)
+                and set(observed) == set(original) - {"id"}):
+            return exact({key: value for key, value in original.items() if key != "id"}) == exact(observed)
         if (original.get("type") != "reasoning" or "content" in original
                 or not {"id", "summary", "encrypted_content"} <= set(original)
                 or set(observed) != set(original) | {"content"} or observed["content"] is not None):
