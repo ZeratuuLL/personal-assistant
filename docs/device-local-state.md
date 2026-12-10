@@ -2,6 +2,7 @@
 
 Personal assistants use registered [domain tools](../packages/domain_api/README.md);
 the maintenance commands below are not task tools.
+For a new device, start with [initial setup](setup.md).
 
 Redacted call traces live under the application directory's `traces/`, in
 `<call-id>.json` files keyed by a trusted internal call ID and retained for 24 hours. Browser
@@ -12,9 +13,11 @@ Runtime state and logs stay outside checkouts and system temporary directories.
 Saved connections belong to the OS user, independently of this repository's
 branches and worktrees. Ordinary tools use device storage by default. Repository
 setup installs dependencies and builds the tools before preparing/migrating the
-Slack connection; it does not start new consent. A busy connection leaves
+Slack connection; that preparation does not start new Slack consent. A busy connection leaves
 installation complete with the connection check deferred and a retry instruction.
 A real connection conflict still makes setup fail, with the connection unresolved.
+On macOS, normal setup also checks an enrolled Maps key and may request native
+consent for the current runtime; [Maps setup](route-planning.md#setup) owns that flow.
 
 Old inactive browser profiles may remain in a worktree. What matters is that
 current tools use the device store and do not silently fall back to those copies.

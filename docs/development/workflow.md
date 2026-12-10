@@ -62,6 +62,7 @@ briefs.
 
 | Work | Read |
 | --- | --- |
+| Device installation and setup | [Initial setup](../setup.md), [device-local state](../device-local-state.md) |
 | Task tools, schemas and skills | [Skill design](skill-design.md), [domain tools](../../packages/domain_api/README.md) |
 | Saved connections and credentials | [Device-local state](../device-local-state.md), [credential accessor](../../packages/credential-accessor/README.md) |
 | Airline accounts and browser access | [Flight accounts](../flight-accounts.md), [browser integration](../../packages/browser-extension/README.md) |
