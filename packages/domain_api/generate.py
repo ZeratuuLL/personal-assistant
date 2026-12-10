@@ -41,6 +41,19 @@ SKILLS_DIR = PACKAGE_DIR.parents[1] / "skills"
 # The skills whose maintained text ``skill_text`` may return, by directory under ``skills/``.
 SKILLS = ("calendar-events", "flight-search", "gmail-reading", "hotel-search", "meeting-scheduling",
           "notion", "place-info", "route-planning", "slack", "weather")
+# Canonical bindings named by each authored skill; unassociated bindings are direct.
+SKILL_TOOLS = {
+    "calendar-events": ("calendar", "calendar_write"),
+    "flight-search": ("flight",),
+    "gmail-reading": ("gmail",),
+    "hotel-search": ("hotel",),
+    "meeting-scheduling": ("gmail", "calendar", "calendar_write"),
+    "notion": ("notion", "notion_write"),
+    "place-info": ("map",),
+    "route-planning": ("map",),
+    "slack": ("slack", "slack_write"),
+    "weather": ("weather",),
+}
 WRITE_SUFFIX = "_write"
 # Longest binding description allowed; hosts may cut tool descriptions near 2048 characters.
 DESCRIPTION_LIMIT = 1900

@@ -1,8 +1,8 @@
 """Native stdio connector to the private invocation registry.
 
-Only canonical skill expansion is disclosed. Functional calls use the same
-registry as the API loop, but host support for unlisted names is separate from
-this connector's ability to dispatch them. App readiness uses the private sink;
+Standalone discovery lists every maintained task binding and the skill loader.
+App adapters separately choose the definitions visible in each model request.
+Functional calls use the same registry as the API loop. App readiness uses the private sink;
 no intermediate progress is sent to the host/model protocol.
 """
 import argparse
@@ -20,7 +20,7 @@ import mcp.types as types
 from mcp.server.lowlevel import Server
 from mcp.server.stdio import stdio_server
 
-from . import events, execute, invocation_channel, invoke, results
+from . import events, execute, generate, invocation_channel, invoke, results
 
 SERVER_NAME = "pa"
 SINK_ENV, TOKEN_ENV = "PA_EVENT_SINK", "PA_EVENT_TOKEN"
@@ -86,10 +86,11 @@ class ToolServer:
             ended.wait(max(0.0, deadline - time.monotonic()))
 
     def tools(self) -> list[types.Tool]:
-        loader = invoke.loader_definition()
-        return [types.Tool(name=loader["name"], description=loader["description"],
-                           inputSchema=loader["input_schema"],
-                           annotations=types.ToolAnnotations(readOnlyHint=True))]
+        definitions = [*generate.tools_document(self.registry.definitions)["tools"], invoke.loader_definition()]
+        return [types.Tool(name=entry["name"], description=entry["description"],
+                           inputSchema=entry["input_schema"],
+                           annotations=types.ToolAnnotations(readOnlyHint=entry.get("effect", "read") == "read"))
+                for entry in definitions]
 
     def _build(self) -> Server:
         server = Server(SERVER_NAME)

@@ -68,17 +68,51 @@ class ServerCase(DispatchCase):
 
 
 class ToolServerTest(ServerCase):
-    def test_a_stub_client_lists_only_canonical_skill_expansion(self):
+    def test_a_stub_client_lists_all_bindings_and_canonical_skill_expansion(self):
         async def names(session):
             return [tool.name for tool in (await session.list_tools()).tools]
-        self.assertEqual(self.with_client(names), ["expand_skill_details"])
+        self.assertEqual(self.with_client(names), ["probe", "probe_write", "expand_skill_details"])
         # The repository's own server: every binding the definitions give, then the documentation binding.
         built = [binding["name"] for binding in generate.tools_document()["tools"]]
-        self.assertEqual(self.with_client(names, ToolServer(sink=Sink(None))), ["expand_skill_details"])
+        self.assertEqual(self.with_client(names, ToolServer(sink=Sink(None))), [*built, "expand_skill_details"])
         for name in ("calendar_write", "notion_write", "slack_write"):
             self.assertIn(name, built)
 
-    def test_calls_execute_before_and_after_expansion_without_disclosing_more_tools(self):
+    def test_discovery_keeps_complete_schemas_and_read_write_annotations(self):
+        expected = generate.tools_document()["tools"]
+        server = ToolServer(sink=Sink(None))
+        async def listed(session):
+            return (await session.list_tools()).tools
+        actual = self.with_client(listed, server)
+        self.assertEqual(len(actual), len(expected) + 1)
+        for tool, entry in zip(actual, expected):
+            self.assertEqual((tool.name, tool.description, tool.inputSchema),
+                             (entry["name"], entry["description"], entry["input_schema"]))
+            self.assertEqual(tool.annotations.readOnlyHint, entry["effect"] == "read")
+        self.assertTrue(actual[-1].annotations.readOnlyHint)
+
+    def test_standalone_weather_search_executes_without_loading_a_skill(self):
+        # Real maintained weather definition, registry, validator and executor;
+        # only the utility process is synthetic, so no provider/account is contacted.
+        launcher = self.scratch / "bin" / "weather"
+        launcher.parent.mkdir()
+        launcher.write_text("#!/usr/bin/env python3\nimport json, os, sys\nfrom pathlib import Path\n"
+                            "record = {'argv': sys.argv[1:], 'pid': os.getpid()}\n"
+                            "Path(os.environ['PA_FIXTURE_OUT'], 'launches.jsonl').write_text(json.dumps(record) + '\\n')\n"
+                            "print(json.dumps({'candidates': [{'name': 'Cambridge'}]}))\n")
+        launcher.chmod(0o700)
+        environment = {key: value for key, value in os.environ.items() if not key.startswith("PA_INVOCATION_")}
+        with patch.dict(os.environ, environment, clear=True), \
+             patch.object(generate, "skill_text", side_effect=AssertionError("unexpected skill read")):
+            server = ToolServer(root=self.scratch, sink=Sink(None))
+            self.assertIsNone(server._channel)
+            result = self.with_client(lambda session: session.call_tool(
+                "weather", {"operation": "search", "query": "Cambridge", "country": "US"}), server)
+        self.assertFalse(result.isError)
+        self.assertEqual(self.document(result), {"status": "ok", "data": {"candidates": [{"name": "Cambridge"}]}})
+        self.assertEqual([launch["argv"] for launch in self.launches()], [["search", "Cambridge", "--country", "US"]])
+
+    def test_calls_execute_before_and_after_expansion_with_unchanged_full_discovery(self):
         async def work(session):
             before = await session.call_tool("probe", EMIT)
             expanded = await session.call_tool("expand_skill_details", {"name": "weather"})
@@ -88,7 +122,7 @@ class ToolServerTest(ServerCase):
         before, expanded, after, names = self.with_client(work)
         self.assertEqual(self.document(before), self.document(after))
         self.assertEqual(expanded.content[0].text, generate.skill_text("weather"))
-        self.assertEqual(names, ["expand_skill_details"])
+        self.assertEqual(names, ["probe", "probe_write", "expand_skill_details"])
         self.assertEqual(len(self.launches()), 2)
 
     def test_a_call_returns_the_dispatchers_result(self):

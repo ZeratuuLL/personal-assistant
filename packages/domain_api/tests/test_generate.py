@@ -66,6 +66,19 @@ class BuilderTest(unittest.TestCase):
             with self.assertRaises(generate.UnknownSkill):
                 generate.skill_text(refused)
 
+    def test_skill_associations_reference_all_bindings_named_in_authored_usage(self):
+        self.assertEqual(set(generate.SKILL_TOOLS), set(generate.SKILLS))
+        for skill, names in generate.SKILL_TOOLS.items():
+            text = generate.skill_text(skill)
+            self.assertEqual(len(names), len(set(names)))
+            for name in names:
+                self.assertIn(name, self.tools)
+                self.assertIn(f"`{name}`", text, skill)
+                domain = self.tools[name]["tool"]
+                self.assertTrue({entry["name"] for entry in self.tools.values() if entry["tool"] == domain}
+                                <= set(names), skill)
+        self.assertEqual({name for names in generate.SKILL_TOOLS.values() for name in names}, set(self.tools))
+
     def test_skill_expansion_preserves_authored_line_endings_and_unicode(self):
         authored = "---\r\nname: weather\r\n---\r\nInstructions 東京.\r\n\r\n"
         with mock.patch("pathlib.Path.read_bytes", return_value=authored.encode("utf-8")):

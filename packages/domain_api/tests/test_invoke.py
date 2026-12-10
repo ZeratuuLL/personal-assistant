@@ -1,4 +1,6 @@
 """Shared structured invocation; fixture results are not native-host acceptance."""
+import copy
+import unittest
 from unittest.mock import patch
 
 from packages.domain_api import generate, invoke, results
@@ -72,3 +74,32 @@ class InvocationTest(DispatchCase):
         self.assertEqual(result["error"], "unknown_error")
         self.assertNotIn("private", str(result))
         self.assertEqual(self.launches(), [])
+
+
+class VisibilityTest(unittest.TestCase):
+    def test_authoritative_skill_union_keeps_full_schemas_in_canonical_order(self):
+        entries = {entry["name"]: entry for entry in generate.tools_document()["tools"]}
+        loader = invoke.loader_definition()
+        self.assertEqual(invoke.visible_definitions([]), [loader])
+        self.assertEqual(invoke.visible_definitions(["weather"]), [loader, entries["weather"]])
+        self.assertEqual(invoke.visible_definitions(["weather", "place-info", "weather"]),
+                         [loader, entries["map"], entries["weather"]])
+        self.assertEqual(invoke.visible_definitions(["meeting-scheduling"]),
+                         [loader, entries["calendar"], entries["calendar_write"], entries["gmail"]])
+        self.assertEqual(invoke.visible_definitions(["place-info", "route-planning"]), [loader, entries["map"]])
+        self.assertEqual(invoke.visible_definitions(generate.SKILLS), [loader, *entries.values()])
+
+    def test_direct_bindings_and_independent_fresh_results(self):
+        all_entries = generate.tools_document()["tools"]
+        direct = copy.deepcopy(all_entries[-1])
+        direct.update(name="direct_fixture", tool="direct_fixture")
+        with patch.object(generate, "tools_document", return_value={"tools": [direct, *all_entries]}):
+            self.assertEqual(invoke.visible_definitions([]), [invoke.loader_definition(), direct])
+            self.assertEqual(invoke.visible_definitions(["weather"])[1], direct)
+        visible = invoke.visible_definitions(["weather"])
+        visible[0]["input_schema"]["properties"]["name"]["enum"].clear()
+        visible[1]["input_schema"]["properties"].clear()
+        self.assertEqual(invoke.visible_definitions([]), [invoke.loader_definition()])
+        self.assertEqual(invoke.visible_definitions(["weather"])[1], all_entries[-1])
+        with self.assertRaises(generate.UnknownSkill):
+            invoke.visible_definitions(["not-a-skill"])
