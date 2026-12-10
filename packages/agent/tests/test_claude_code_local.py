@@ -49,7 +49,7 @@ from kit import REASONS, REPO, Server, Workspace, asked, pid_alive, replied, sav
 from packages.agent.context import NativeHistoryUnavailable
 from packages.agent.runtimes.base import TurnContext
 from packages.agent.runtimes.claude_code_local import ClaudeCodeLocal
-from packages.domain_api import definition
+from packages.domain_api import definition, generate
 
 STAND_IN = "--stand-in-claude"
 PROFILE = json.loads((Path(__file__).parent / "profiles" / "claude.json").read_text(encoding="utf-8"))
@@ -182,6 +182,21 @@ def launch_line(home: Path, conversation: str, turn: int, model: str, effort: st
             "--output-format", "stream-json", "--verbose"]
 
 
+def bridge_launch_line(config: Path, plugin: str, model: str, effort: str,
+                       session: str | None = None) -> list[str]:
+    """Exact native argv, separate from the mandatory OS wrapper and private path."""
+    names = sorted(["expand_skill_details", *(tool["name"] for tool in generate.tools_document()["tools"])])
+    bindings = ["mcp__pa_native__" + name for name in names]
+    resume = ["--resume", session] if session else []
+    return ["-p", *resume, "--model", model, "--effort", effort,
+            "--permission-mode", "dontAsk", "--permission-prompts", "none",
+            "--setting-sources", "", "--plugin-dir", plugin,
+            "--mcp-config", str(config), "--strict-mcp-config",
+            "--tools", ",".join(bindings), "--allowedTools", *bindings,
+            "--disallowedTools", "mcp__claude_ai_*", "Bash", "Read", "Edit", "Write", "NotebookEdit",
+            "--output-format", "stream-json", "--verbose", "--include-partial-messages"]
+
+
 class ClaudeCase(unittest.TestCase):
     def setUp(self):
         hermetic = patch.dict(os.environ, {"PATH": "/usr/bin:/bin"})  # the installed claude is not on it
@@ -277,15 +292,41 @@ class HistoryGuardTests(ClaudeCase):
         self.assertEqual(self.ws.invocations(), [])
 
     def test_empty_imported_history_preserves_fresh_and_saved_session_launch(self):
-        context = TurnContext("ordinary", 2, REPO, self.ws.home / "turns", "sink", "token",
-                              history=[], history_through_turn=1, input_accepted_through_turn=1)
+        from packages.agent.runner import Turns, _Turn
+        from packages.agent.store import Store
+        store = Store(self.ws.home)
+        conversation = store.create("claude-code-local", "model-x", "high")["id"]
+        store.append(conversation, 1, "user", text="ordinary current input")
+        store.append(conversation, 1, "launch", runtime="claude-code-local", model="model-x", effort="high")
+        runner = object.__new__(Turns)
+        runner.store = store
+        turn = _Turn(conversation, 1)
+        turn.meta = store.meta(conversation)
+        turn.native_pair = ("anthropic", "anthropic-native-v1")
+        services = runner._native_services(turn, {
+            "PA_INVOCATION_ADDRESS": "127.0.0.1:1", "PA_INVOCATION_TOKEN": "synthetic-invocation",
+            "PA_INVOCATION_SCOPE": json.dumps(turn.invocation_scope)})
+        context = TurnContext(conversation, 1, REPO, self.ws.home / "turns", "sink", "token",
+                              native_services=services, history=[], history_through_turn=0)
         for session in (None, "existing-session"):
             with self.subTest(session=session):
                 native = {"session_id": session} if session else {}
                 launched = ClaudeCodeLocal().launch("model-x", "high", native, context)
-                self.assertEqual(launched.argv, launch_line(self.ws.home, "ordinary", 2,
-                                                           "model-x", "high", session))
-                self.assertEqual(native, {"session_id": session} if session else {})
+                try:
+                    plugin = launched.argv[launched.argv.index("--plugin-dir") + 1]
+                    self.assertTrue(Path(plugin).is_relative_to(context.private_dir))
+                    self.assertEqual(launched.argv, bridge_launch_line(
+                        turn_config(self.ws.home, conversation, 1), plugin, "model-x", "high", session))
+                    self.assertEqual(launched.command_prefix[:2], ("/usr/bin/sandbox-exec", "-p"))
+                    self.assertIn("(deny network*)", launched.command_prefix[2])
+                    self.assertEqual(len(launched.command_prefix), 3)
+                    self.assertEqual(native, {"session_id": session} if session else {})
+                    self.assertTrue((Path(plugin) / "hooks/register.ts").is_file())
+                finally:
+                    launched.close()
+                    for config in launched.files:
+                        config.unlink()
+                self.assertFalse(Path(plugin).exists())
         self.assertEqual(self.ws.invocations(), [])
 
 
