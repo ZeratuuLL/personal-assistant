@@ -198,6 +198,104 @@ class V4SourceTests(unittest.TestCase):
             bad["responses"][-1]["public"] = [{"type": "assistant", "text": "invented reply"}]
             self.assertIn("continuation:openai:invalid_v4_source", self.snapshot(records, bad).issues)
 
+    def interrupted_chain(self, provider, disposition="incomplete", *, empty_output=False):
+        records, original = self.legacy(provider, text="prior answer")
+        state = migrate_continuation_v3(provider, original, public_history(records))
+        role = "developer" if provider == "openai" else "system"
+        old_output = original["responses"][0]["output"]
+        prefix = ([*original["input"], *old_output] if provider == "openai" else
+                  [*original["input"], {"role": "assistant", "content": old_output}])
+        responses = []
+        for turn, anchor, identity, status in (
+                (2, 3, "abcdef01-2345-4678-9234-123456789abc", "cancelled"),
+                (3, 5, "abcdef02-2345-4678-9234-123456789abc", "completed")):
+            user = {"role": "user", "content": f"actual user {turn}"}
+            clock = {"role": role, "content": f"UTC {turn}"}
+            instruction = {"role": role, "content": f"adapter instruction {turn}"}
+            prefix = [*prefix, {"role": "user", "content": f"actual terminal outcome {turn - 1}"},
+                      user, clock, instruction]
+            state["updates"].append({"turn": turn, "anchor": anchor, "item": clock})
+            state["context_updates"].append({"turn": turn, "text": clock["content"]})
+            state["protocol_updates"].append(
+                {"turn": turn, "anchor": anchor, "kind": "instruction",
+                 "input_index": len(prefix) - 1, "item": instruction})
+            state["generations"].append({"id": identity, "codec": "named-json-v1", "turn": turn, "anchor": anchor})
+            records.append({"seq": len(records) + 1, "turn": turn, "type": "user", "text": user["content"]})
+            if turn == 2:
+                output = [] if empty_output else [
+                    {"event": "response.created" if provider == "openai" else "message_start",
+                     "data": {"id": "raw-partial-id"}},
+                    {"event": "response.output_text.delta" if provider == "openai" else "content_block_delta",
+                     "data": {"delta": '{"text":"partial","calls":['}}]
+                projected = []
+            else:
+                raw = '{"text":"answer 3","calls":[]}'
+                output = ([{"type": "message", "role": "assistant",
+                            "content": [{"type": "output_text", "text": raw}]}] if provider == "openai"
+                          else [{"type": "text", "text": raw}])
+                projected = [{"type": "assistant", "text": "answer 3"}]
+            response = {"anchor": anchor, "public": projected, "input": copy.deepcopy(prefix),
+                        "output": output, "output_digest": digest(output), "codec": "named-json-v1",
+                        "generation_id": identity, "disposition": disposition if turn == 2 else "complete"}
+            state["responses"].append(response)
+            responses.append(response)
+            records.append({"seq": len(records) + 1, "turn": turn, "type": "end", "status": status,
+                            **({"reply": "answer 3", "history": projected} if turn == 3 else {})})
+            # A noncomplete response leaves the provider prefix exactly as sent.
+        state["input"] = copy.deepcopy(prefix)
+        return records, state, responses
+
+    def test_noncomplete_raw_events_do_not_enter_next_input_for_either_provider(self):
+        for provider in ("openai", "anthropic"):
+            for disposition in ("incomplete", "protocol_error", "refused"):
+                with self.subTest(provider=provider, disposition=disposition):
+                    records, state, (failed, following) = self.interrupted_chain(provider, disposition)
+                    original = json.dumps(state, ensure_ascii=False, separators=(",", ":"))
+                    snapshot = self.snapshot(records, state)
+                    self.assertNotIn(f"continuation:{provider}:invalid_v4_source", snapshot.issues)
+                    self.assertIn(f"continuation:{provider}:response_incomplete", snapshot.issues)
+                    self.assertFalse(snapshot.complete)
+                    self.assertEqual(following["input"][:len(failed["input"])], failed["input"])
+                    self.assertFalse(any(item in following["input"] for item in failed["output"]))
+                    self.assertNotIn({"role": "assistant", "content": failed["output"]}, following["input"])
+                    self.assertNotIn({"role": "assistant", "content": []}, following["input"])
+                    self.assertEqual(json.dumps(snapshot.source_continuations[provider], ensure_ascii=False,
+                                                separators=(",", ":")), original)
+                    self.assertEqual(json.dumps(state, ensure_ascii=False, separators=(",", ":")), original)
+                    self.assertFalse(any(e["type"] == "assistant" and e["turn"] == 2
+                                         for e in snapshot.public_history))
+
+    def test_empty_noncomplete_output_needs_no_synthetic_assistant(self):
+        for provider in ("openai", "anthropic"):
+            records, state, (failed, following) = self.interrupted_chain(provider, empty_output=True)
+            snapshot = self.snapshot(records, state)
+            self.assertNotIn(f"continuation:{provider}:invalid_v4_source", snapshot.issues)
+            self.assertIn(f"continuation:{provider}:response_incomplete", snapshot.issues)
+            self.assertEqual(failed["output"], [])
+            self.assertNotIn({"role": "assistant", "content": []}, following["input"])
+
+    def test_noncomplete_raw_digest_prefix_anchor_generation_and_positions_still_validate(self):
+        for provider in ("openai", "anthropic"):
+            records, state, _ = self.interrupted_chain(provider)
+            mutations = [
+                lambda s: s["responses"][1]["output"].reverse(),
+                lambda s: s["responses"][1]["input"].append({"role": "user", "content": "lost captured suffix"}),
+                lambda s: s["responses"][1].update(input=[]),
+                lambda s: s["responses"][1].update(anchor=4),
+                lambda s: s["responses"][1].update(generation_id=s["responses"][2]["generation_id"]),
+                lambda s: s["responses"][1].update(public=[{"type": "assistant", "text": "false reply"}]),
+                lambda s: s["protocol_updates"][0].update(input_index=0),
+                lambda s: s["input"].pop(0),
+            ]
+            for mutate in mutations:
+                with self.subTest(provider=provider, mutation=mutate):
+                    changed = copy.deepcopy(state)
+                    mutate(changed)
+                    snapshot = self.snapshot(records, changed)
+                    self.assertIn(f"continuation:{provider}:invalid_v4_source", snapshot.issues)
+                    self.assertFalse(snapshot.complete)
+                    self.assertEqual(snapshot.source_continuations[provider], changed)
+
     def test_v3_does_not_accept_v4_fields_and_unknown_version_never_migrates(self):
         records, old = self.legacy()
         changed = copy.deepcopy(old)

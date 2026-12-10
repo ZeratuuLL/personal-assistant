@@ -647,6 +647,8 @@ def _validate_v4_source(provider: str, state: dict, public: list[dict]) -> None:
     API/native owners validate codec-specific semantic projection separately.
     Declaring a codec does not establish public coverage or admit any execution.
     """
+    import hashlib
+    import json
     import uuid
     base = {"version", "provider", "target", "bootstrap", "updates", "responses", "input"}
     required = base | {"generations", "protocol_updates", "protocol_config"}
@@ -709,7 +711,6 @@ def _validate_v4_source(provider: str, state: dict, public: list[dict]) -> None:
 
     responded, previous_generation = set(), -1
     generation_order = {identity: index for index, identity in enumerate(generations)}
-    projected = []
     for index, response in enumerate(state["responses"]):
         if (not isinstance(response, dict)
                 or not (response_fields | {"codec", "generation_id"}) <= set(response)
@@ -728,18 +729,45 @@ def _validate_v4_source(provider: str, state: dict, public: list[dict]) -> None:
                 raise ValueError("v4 response has no unique allocated generation")
             previous_generation = generation_order[identity]
             responded.add(identity)
-        projected.append({key: response[key] for key in response_fields})
-
-    # Reuse the unchanged v3 structural checks over a local view only. The
-    # original source (including codec/configuration fields) is returned intact.
+    # Reuse only v3 envelope/bootstrap/update checks. Noncomplete v4 output is
+    # retained raw evidence, not a provider message or an empty assistant frame.
     structural = {key: state[key] for key in base}
-    structural.update(version=3, responses=projected)
+    structural.update(version=3, responses=[])
     if "context_updates" in state:
         structural["context_updates"] = state["context_updates"]
     _validate_v3_source(provider, structural, public)
 
-    seen, previous_index = set(), -1
     clocks = {update["turn"]: update for update in state["updates"]}
+    prefix, previous_input, previous_anchor = state["bootstrap"].get("prefix", []), None, -1
+    for response in state["responses"]:
+        if not isinstance(response["input"], list):
+            raise ValueError("invalid v4 captured input")
+        normalized = {key: response[key] for key in ("anchor", "public", "output")}
+        private_segment(provider=provider, runtime="source", wire_format="source", source_id="source",
+                        compatible_runtimes=("source",), response=normalized, complete=True)
+        if (not previous_anchor <= response["anchor"] <= count
+                or response["input"][:len(prefix)] != prefix):
+            raise ValueError("changed v4 response prefix")
+        output_digest = hashlib.sha256(json.dumps(
+            response["output"], ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")).hexdigest()
+        if response["output_digest"] != output_digest:
+            raise ValueError("changed v4 response evidence")
+        for turn, update in clocks.items():
+            if update["anchor"] > response["anchor"]:
+                continue
+            pair = [{"role": "user", "content": turns[turn]["text"]}, update["item"]]
+            if not any(response["input"][i:i + 2] == pair for i in range(len(response["input"]) - 1)):
+                raise ValueError("v4 owned context is absent from captured input")
+        previous_input, previous_anchor = response["input"], response["anchor"]
+        if response.get("disposition", "complete") == "complete":
+            prefix = [*previous_input, *response["output"]] if provider == "openai" else [
+                *previous_input, {"role": "assistant", "content": response["output"]}]
+        else:
+            prefix = previous_input
+    if state["input"][:len(prefix)] != prefix and state["input"] != previous_input:
+        raise ValueError("changed v4 final input prefix")
+
+    seen, previous_index = set(), -1
     for update in state["protocol_updates"]:
         if (not isinstance(update, dict) or set(update) != {
                 "turn", "anchor", "kind", "input_index", "item"}
