@@ -161,8 +161,9 @@ class StorageTests(CoreCase):
         self.assertEqual(read["next_actor"], "agent")
         self.assertEqual(self.ws.turn_log(conversation, 3),
                          saved_turn("say:fabricated final", "failed", "session_unavailable"))
-        self.assertEqual(self.ws.turn_log(conversation, 4),
-                         saved_turn("say:fabricated final", "failed", "runtime_not_installed", launched=False))
+        expected = saved_turn("say:fabricated final", "failed", "runtime_not_installed", launched=False)
+        expected[-1]["pre_launch"] = True
+        self.assertEqual(self.ws.turn_log(conversation, 4), expected)
         self.assert_owner_only(self.ws.home)
 
     def test_storage_setting_selects_the_location(self):
@@ -277,8 +278,10 @@ class LifecycleTests(CoreCase):
                 else:
                     self.assertEqual((read["messages"], read["next_actor"]),
                                      ([asked(1, prompt, "failed", code)], "agent"))
-                    self.assertEqual(self.ws.turn_log(conversation, 1),
-                                     saved_turn(prompt, "failed", code, launched=launched))
+                    expected = saved_turn(prompt, "failed", code, launched=launched)
+                    if runtime == "stub-missing":
+                        expected[-1]["pre_launch"] = True
+                    self.assertEqual(self.ws.turn_log(conversation, 1), expected)
                     self.assertEqual(stream.events[-1][1]["reason"], read["messages"][0]["reason"])
                 self.assertEqual(len(self.ws.records(conversation)), 3 if launched else 2)
         self.assertEqual(len(self.ws.invocations()), len(cases) - 1)  # one launch per request, none retried

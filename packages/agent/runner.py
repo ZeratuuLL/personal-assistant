@@ -50,7 +50,8 @@ from pathlib import Path
 
 from . import procs
 from .api.usage import summarize
-from .context import NativeHistoryUnavailable, build_context, can_continue_native_session, history_evidence, native_history, public_entry
+from .context import (NativeHistoryUnavailable, admission_seal_for, build_context, can_continue_native_session,
+                      history_evidence, native_history, public_entry)
 from .runtimes.base import (RUNTIME_ERROR_CODES, AssistantMessage, Cancellation, Continuation, Final,
                             Launch, ManagedCallbacks, ManagedRequest, Native, NativeCapture, NativeServices, Text, ToolCall,
                             ToolResult, TurnContext, Usage)
@@ -103,9 +104,11 @@ class _Turn:
         self.invocation_server = None
         self.invocation_unregister = None
         self.launch_id = secrets.token_hex(16)
+        self.invocation_scope = {"conversation_id": conversation_id, "turn": number, "launch_id": self.launch_id}
         self.launch_close = None
         self.native_service_key = None
         self.native_capture_proof = None
+        self.native_preflight = False
         self.managed_preflight = False
         self.managed_callback_count = 0
         self.user_record = None
@@ -174,8 +177,7 @@ class _InvocationLedger:
             if prior == record:
                 return
             call_id = record["binding"]["host_call_id"]
-            if record["binding"] != {"conversation_id": turn.conversation_id, "turn": turn.number,
-                                      "launch_id": turn.launch_id, "host_call_id": call_id}:
+            if record["binding"] != {**turn.invocation_scope, "host_call_id": call_id}:
                 raise ValueError("invocation binding mismatch")
             if record["phase"] == "begin":
                 if turn.stop or prior is not None or call_id in turn.pending:
@@ -381,6 +383,12 @@ class Turns:
         return accepted
 
     def _run(self, turn: _Turn, text: str, lock: threading.Lock) -> None:
+        authority_seal = None
+
+        def seal_admission():
+            nonlocal authority_seal
+            authority_seal = turn.invocation_server.authority.seal(DRAIN_SECONDS)
+
         try:
             status, error_code = self._drive(turn, text)
         except Exception as error:
@@ -403,6 +411,8 @@ class Turns:
                 closers.append(lambda: procs.terminate(proc))
                 closers.extend(stream.close for stream in (proc.stdin, proc.stdout, proc.stderr))
             if turn.invocation_server is not None:
+                if turn.native_pair is not None:
+                    closers.append(seal_admission)
                 closers.extend((turn.invocation_server.close, turn.invocation_unregister))
             if turn.launch_close is not None:
                 closers.append(turn.launch_close)
@@ -435,37 +445,30 @@ class Turns:
                 print("Agent turn cleanup failed.", file=sys.stderr)
                 if not turn.stop:
                     status, error_code = "failed", "runtime_failed"
-        for call_id in sorted(turn.pending):
-            records = self.store.records(turn.conversation_id)
-            # An append can write its full record and then fail acknowledgment.
-            # Preserve that available result; the end append fsyncs the same log.
-            saved = next((r for r in records if r["turn"] == turn.number
-                          and r["type"] == "tool_result" and r["call_id"] == call_id), None)
-            if saved is None:
-                saved = self.store.append(turn.conversation_id, turn.number, "tool_result",
-                                          **_uncertain_fields(records, turn.number, call_id))
-            if turn.history is not None:
-                turn.history.append(public_entry(saved))
-        ending = _ending(status, error_code, "".join(turn.reply))
-        if status == "completed" and turn.history is not None:
-            ending["history"] = turn.history
-            ending["reply"] = "".join(item["text"] for item in turn.history if item["type"] == "assistant")
-        if turn.invocation_server is not None:
-            records = self.store.records(turn.conversation_id)
-            provisional = {"seq": records[-1]["seq"] + 1, "turn": turn.number, "type": "end", **ending}
-            proof = turn.native_capture_proof
-            current_proof = proof is not None and proof["through_seq"] == records[-1]["seq"]
-            ending["history_evidence"] = history_evidence(
-                [*records, provisional], turn=turn.number,
-                source_id=proof["source_id"] if current_proof else turn.launch_id,
-                complete=current_proof and proof["complete"],
-                segment_sequences=proof["segment_sequences"] if current_proof else
-                [r["seq"] for r in records if r["type"] == "private_segment"
-                 and r.get("source_turn", r["turn"]) == turn.number])
         with turn.guard:
-            preflight = self._preflight_evidence(turn, ending, cleanup_failed)
-            if preflight is not None:
-                ending["history_evidence"] = preflight
+            records = self.store.records(turn.conversation_id)
+            self._settle_tool_results(turn, records)
+            ending = _ending(status, error_code, "".join(turn.reply))
+            if status == "completed" and turn.history is not None:
+                ending["history"] = turn.history
+                ending["reply"] = "".join(item["text"] for item in turn.history if item["type"] == "assistant")
+            if turn.invocation_server is not None:
+                seal = None
+                if authority_seal is not None and not cleanup_failed:
+                    seal = self._append_admission_seal(turn, records, authority_seal)
+                    if seal is not None:
+                        records.append(seal)
+                ending["history_evidence"] = self._native_history_evidence(turn, ending, records, seal)
+            elif self._before_native_entry(turn, records, cleanup_failed):
+                ending["pre_launch"] = True
+                provisional = {"seq": records[-1]["seq"] + 1, "turn": turn.number, "type": "end", **ending}
+                ending["history_evidence"] = history_evidence(
+                    [*records, provisional], turn=turn.number, source_id="native-preflight:" + turn.launch_id,
+                    complete=True, segment_sequences=())
+            else:
+                preflight = self._preflight_evidence(turn, ending, cleanup_failed)
+                if preflight is not None:
+                    ending["history_evidence"] = preflight
             end = self.store.append(turn.conversation_id, turn.number, "end", **ending)
         usage = summarize(self.store.records(turn.conversation_id))
         # The turn is over once its end record is saved: free the conversation before the client
@@ -480,12 +483,83 @@ class Turns:
                 "usage": usage["turns"].get(turn.number), "conversation_usage": usage["conversation"]}))
         turn.events.put(None)
 
+    def _settle_tool_results(self, turn: _Turn, records: list[dict]) -> None:
+        calls = {record["call_id"] for record in records
+                 if record["turn"] == turn.number and record["type"] == "tool_call"}
+        results = {record["call_id"]: record for record in records
+                   if record["turn"] == turn.number and record["type"] == "tool_result"}
+        for call_id in sorted((calls - results.keys()) | (calls & turn.pending)):
+            # A full record can reach disk before append acknowledgment fails.
+            saved = results.get(call_id)
+            if saved is None:
+                saved = self.store.append(turn.conversation_id, turn.number, "tool_result",
+                                          **_uncertain_fields(records, turn.number, call_id))
+                records.append(saved)
+            if turn.history is not None:
+                turn.history.append(public_entry(saved))
+
+    def _append_admission_seal(self, turn: _Turn, records: list[dict], receipt: dict) -> dict | None:
+        launches = [record for record in records if record["turn"] == turn.number and record["type"] == "launch"]
+        scope = turn.invocation_scope
+        provider, wire_format = turn.native_pair
+        if (len(launches) != 1 or launches[0].get("invocation_scope") != scope
+                or launches[0].get("launch_id") != turn.launch_id
+                or launches[0].get("native_pair") != {"provider": provider, "wire_format": wire_format}
+                or receipt["scope"] != scope or receipt["drained"] is not True):
+            return None
+        admitted = set()
+        for record in records:
+            if record["turn"] == turn.number and record["type"] == "tool_call":
+                begin = record.get("invocation")
+                if not isinstance(begin, dict) or begin.get("phase") != "begin":
+                    return None
+                identity = begin.get("execution_id")
+                if (not isinstance(identity, str) or identity in admitted
+                        or begin.get("binding") != {**scope, "host_call_id": record["call_id"]}):
+                    return None
+                admitted.add(identity)
+        if sorted(admitted) != receipt["admitted"]:
+            return None
+        return self.store.append(turn.conversation_id, turn.number, "admission_seal",
+                                 launch_id=turn.launch_id,
+                                 seal={"version": 1, **receipt, "through_seq": records[-1]["seq"]})
+
+    @staticmethod
+    def _native_history_evidence(turn: _Turn, ending: dict, records: list[dict], seal: dict | None) -> dict:
+        provisional = {"seq": records[-1]["seq"] + 1, "turn": turn.number, "type": "end", **ending}
+        sources = [*records, provisional]
+        proof = turn.native_capture_proof
+        current_proof = proof is not None and proof["through_seq"] == records[-1]["seq"]
+        if (proof is not None and seal is not None and records[-1] is seal
+                and proof["through_seq"] == seal["seal"]["through_seq"]
+                and seal["seq"] == proof["through_seq"] + 1):
+            current_proof = admission_seal_for(sources, turn.number) == seal["seal"]
+        return history_evidence(
+            sources, turn=turn.number, source_id=proof["source_id"] if current_proof else turn.launch_id,
+            complete=current_proof and proof["complete"],
+            segment_sequences=proof["segment_sequences"] if current_proof else
+            [r["seq"] for r in records if r["type"] == "private_segment"
+             and r.get("source_turn", r["turn"]) == turn.number])
+
+    @staticmethod
+    def _before_native_entry(turn: _Turn, records: list[dict], cleanup_failed: bool) -> bool:
+        if (not turn.native_preflight or cleanup_failed or turn.user_record is None or turn.children
+                or turn.pending or turn.history is not None or turn.reply or turn.token is not None
+                or turn.native_context is not None or turn.native_capture_proof is not None):
+            return False
+        expected = [turn.user_record]
+        if turn.stop:
+            expected.append({"seq": turn.user_record["seq"] + 1, "turn": turn.number,
+                             "type": "stop", "status": turn.stop})
+        return [record for record in records if record["turn"] == turn.number] == expected
+
     def _drive(self, turn: _Turn, text: str) -> tuple[str, str | None]:
         meta = turn.meta
         runtime = self.lookup(meta["runtime"])
         if callable(getattr(runtime, "run", None)):
             return self._managed(turn, runtime)
         executable = shutil.which(runtime.executable) if runtime else None
+        turn.native_preflight = True
         if not executable:
             return turn.stop or "failed", None if turn.stop else "runtime_not_installed"
         state = self.store.native_state(turn.conversation_id, meta["runtime"])
@@ -513,6 +587,8 @@ class Turns:
             history = [] if delegated else native_history(records, state, runtime=meta["runtime"], current_turn=turn.number)
         if history and not hasattr(runtime, "launch"):
             raise NativeHistoryUnavailable()
+        # Preparation below can start owned services before a subprocess exists.
+        turn.native_preflight = False
         # Preserve proven empty state before launch makes an untracked legacy state unknown.
         if state["through_turn"] == 0 and state["input_accepted_through_turn"] == 0:
             self.store.set_native(turn.conversation_id, state["data"], runtime=meta["runtime"], through_turn=0)
@@ -542,6 +618,10 @@ class Turns:
             proc = procs.spawn(argv, self.cwd, env)
             turn.proc = proc
         launch = {"argv": argv, "launch_id": turn.launch_id, **{key: meta[key] for key in ("runtime", "model", "effort")}}
+        if turn.native_pair is not None:
+            provider, wire_format = turn.native_pair
+            launch["native_pair"] = {"provider": provider, "wire_format": wire_format}
+            launch["invocation_scope"] = turn.invocation_scope
         child = procs.identity(proc.pid)
         if child:
             launch["child"] = child
@@ -582,7 +662,7 @@ class Turns:
         from ..domain_api.invocation_channel import (ADDRESS_ENV, SCOPE_ENV, TOKEN_ENV as INVOCATION_TOKEN_ENV,
                                                      Authority, Server as InvocationServer)
 
-        scope = {"conversation_id": turn.conversation_id, "turn": turn.number, "launch_id": turn.launch_id}
+        scope = turn.invocation_scope
         authority = Authority(scope=scope, ledger=_InvocationLedger(self.store, turn), registry=registry,
                               sink=turn.tool_event, on_child=lambda child: self._on_child(turn, child))
         token = secrets.token_hex(32)
