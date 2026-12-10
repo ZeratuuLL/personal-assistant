@@ -245,11 +245,24 @@ test("ordinary failures keep their meaning, carry no values and leave the transa
     await tx.enroll(CONTACT);
     await assert.rejects(tx.saveAccess({ generation: 2, contact: CONTACT }, ACCESS), kind("conflict"));
     await assert.rejects(tx.saveAccess({ generation: 1, contact: OTHER_CONTACT }, ACCESS), kind("conflict"));
-    await assert.rejects(tx.saveAccess({ generation: 1, contact: CONTACT }, { ...ACCESS, token: "" }), kind("invalid-record"));
-    const extra = { ...ACCESS, password: "never" } as ExpediaAccess;
-    await assert.rejects(tx.saveAccess({ generation: 1, contact: CONTACT }, extra), kind("invalid-record"));
-    const huge = { ...ACCESS, token: TOKEN.repeat(2000) };
-    await assert.rejects(tx.saveAccess({ generation: 1, contact: CONTACT }, huge), kind("invalid-record"));
+    // A refused offer names its part in a fixed word, so it is not mistaken for a corrupt saved record.
+    const refused = (part: string) => (error: unknown) => {
+      kind("invalid-record")(error);
+      assert.equal(
+        (error as StoreError).message,
+        `The Expedia access offered for saving was refused for its ${part}; the saved record was not changed.`,
+      );
+      return true;
+    };
+    const offer = (access: object) => tx.saveAccess({ generation: 1, contact: CONTACT }, access as ExpediaAccess);
+    await assert.rejects(offer({ ...ACCESS, token: "" }), refused("token"));
+    await assert.rejects(offer({ ...ACCESS, password: "never" }), refused("set of fields"));
+    // A field the provider left out is dropped from the frame, so the helper sees four fields.
+    await assert.rejects(offer({ ...ACCESS, token_kind: undefined }), refused("set of fields"));
+    await assert.rejects(offer({ ...ACCESS, token_kind: "Bearer" }), refused("token_kind"));
+    await assert.rejects(offer({ ...ACCESS, expires_at: "2027-01-01T00:00:00" }), refused("expires_at"));
+    await assert.rejects(offer({ ...ACCESS, token: TOKEN.repeat(2000) }), refused("size"));
+    await assert.rejects(tx.saveAccess({ generation: 0, contact: CONTACT }, ACCESS), refused("expected generation or contact"));
     await assert.rejects(tx.enroll(`${"a".repeat(20_000)}@example.test`), kind("invalid-contact"));
     f.fault("locked");
     await assert.rejects(tx.read(), kind("keychain-locked"));

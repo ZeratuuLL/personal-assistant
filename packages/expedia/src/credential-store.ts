@@ -40,12 +40,37 @@ const MESSAGES: Record<StoreErrorKind, string> = {
   "store-unavailable": "Expedia credential storage is unavailable.",
 };
 
+/**
+ * The part of an access offered to `saveAccess` that was refused, keyed by the
+ * helper's closed word for it. A part is named, never shown.
+ */
+const REFUSED = {
+  expected: "expected generation or contact",
+  "access-keys": "set of fields",
+  "access-kind": "token_kind",
+  "access-token": "token",
+  "access-tenant": "tenant_id",
+  "access-expiry": "expires_at",
+  "access-verified": "verified_at",
+  "access-size": "size",
+} as const;
+
+export type RefusedPart = keyof typeof REFUSED;
+
+const refusedPart = (what: unknown): RefusedPart | undefined =>
+  typeof what === "string" && Object.prototype.hasOwnProperty.call(REFUSED, what) ? (what as RefusedPart) : undefined;
+
 /** A fixed kind and message only; never a contact, token, reply body or cause. */
 export class StoreError extends Error {
   readonly kind: StoreErrorKind;
 
-  constructor(kind: StoreErrorKind) {
-    super(MESSAGES[kind]);
+  /** `refused` selects the fixed message for an offered access that was not accepted. */
+  constructor(kind: StoreErrorKind, refused?: RefusedPart) {
+    super(
+      refused === undefined
+        ? MESSAGES[kind]
+        : `The Expedia access offered for saving was refused for its ${REFUSED[refused]}; the saved record was not changed.`,
+    );
     this.name = "StoreError";
     this.kind = kind;
   }
@@ -228,8 +253,8 @@ class Helper {
   }
 
   /** One request, then its reply. Requests never overlap on the pipe. */
-  request(operation: Operation, fields: object, unsendable: StoreErrorKind): Promise<Reply> {
-    const turn = this.queue.then(() => this.exchange(operation, fields, unsendable));
+  request(operation: Operation, fields: object, unsendable: StoreErrorKind, refused?: RefusedPart): Promise<Reply> {
+    const turn = this.queue.then(() => this.exchange(operation, fields, unsendable, refused));
     this.queue = turn.catch(() => undefined);
     return turn;
   }
@@ -280,7 +305,12 @@ class Helper {
     this.fence(this.holdsLock ? "lock-lost" : "store-unavailable");
   }
 
-  private exchange(operation: Operation, fields: object, unsendable: StoreErrorKind): Promise<Reply> {
+  private exchange(
+    operation: Operation,
+    fields: object,
+    unsendable: StoreErrorKind,
+    refused?: RefusedPart,
+  ): Promise<Reply> {
     return new Promise((resolve, reject) => {
       if (this.failure) return reject(this.failure);
       if (this.ended) return reject(new StoreError("closed"));
@@ -290,7 +320,9 @@ class Helper {
       } catch {
         frame = undefined;
       }
-      if (frame === undefined || Buffer.byteLength(frame) > MAX_FRAME) return reject(new StoreError(unsendable));
+      if (frame === undefined || Buffer.byteLength(frame) > MAX_FRAME) {
+        return reject(new StoreError(unsendable, refused));
+      }
       const timer = setTimeout(() => this.fence("timeout"), this.runtime.requestMs);
       this.pending = { operation, resolve, reject, timer };
       this.child.stdin.write(frame);
@@ -355,7 +387,8 @@ function transaction(helper: Helper): ProfileTransaction {
   const failed = (reply: Reply): StoreError => {
     switch (reply.status) {
       case "invalid":
-        return new StoreError(reply.what === "contact" ? "invalid-contact" : "invalid-record");
+        if (reply.what === "contact") return new StoreError("invalid-contact");
+        return new StoreError("invalid-record", refusedPart(reply.what));
       case "conflict":
         return new StoreError("conflict");
       case "locked":
@@ -385,9 +418,9 @@ function transaction(helper: Helper): ProfileTransaction {
     },
     async saveAccess(expected, access) {
       // Checked here as well as in the helper, so no frame is sent for it.
-      if (typeof access !== "object" || access === null) throw new StoreError("invalid-record");
+      if (typeof access !== "object" || access === null) throw new StoreError("invalid-record", "access-keys");
       const fields = { expected: { generation: expected.generation, contact: expected.contact }, access };
-      return written(await helper.request("save_access", fields, "invalid-record"));
+      return written(await helper.request("save_access", fields, "invalid-record", "access-size"));
     },
   };
 }

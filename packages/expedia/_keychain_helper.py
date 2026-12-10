@@ -16,7 +16,9 @@ one request then one reply:
                                               -> written+record | conflict | invalid | locked | lost | error
     close                                     -> closed, then exit 0
 
-`invalid` carries `what`: `contact` for a rejected new contact, otherwise
+`invalid` carries `what`, a closed word and never a value: `contact` for a
+rejected new contact; for a refused `save_access` request `expected` or
+`access-keys`, `-kind`, `-token`, `-tenant`, `-expiry`, `-verified`; otherwise
 `record`. `save_access` requires an access object; a null access is `invalid`.
 `open` must come first and only once; after `busy` or `error` the
 helper exits. An unknown or malformed request, an oversized frame or end of
@@ -68,6 +70,8 @@ class _Stop(Exception):
 
 
 class _Invalid(Exception):
+    """`what` is a closed word for the refused part; it never carries a value."""
+
     def __init__(self, what='record'):
         super().__init__()
         self.what = what
@@ -120,17 +124,36 @@ def _generation(value):
     return value
 
 
-def _access(value):
+def _part(what, check, *values):
+    """`check(*values)`, with its refusal renamed to the closed word `what`."""
+    try:
+        return check(*values)
+    except _Invalid:
+        raise _Invalid(what) from None
+
+
+def _access(value, offered=False):
+    """A stored access, or with `offered` the access a caller asks to save.
+
+    A refused offer names its part, so an issued access this store does not accept
+    is told apart from a corrupt stored record without disclosing any of it.
+    """
     if value is None:
         return None
-    if not isinstance(value, dict) or set(value) != _ACCESS_KEYS or value['token_kind'] != 'bearer':
-        raise _Invalid
+
+    def named(part):
+        return 'access-' + part if offered else 'record'
+
+    if not isinstance(value, dict) or set(value) != _ACCESS_KEYS:
+        raise _Invalid(named('keys'))
+    if value['token_kind'] != 'bearer':
+        raise _Invalid(named('kind'))
     return {
-        'token': _text(value['token'], _TOKEN),
-        'tenant_id': _text(value['tenant_id'], _TENANT),
+        'token': _part(named('token'), _text, value['token'], _TOKEN),
+        'tenant_id': _part(named('tenant'), _text, value['tenant_id'], _TENANT),
         'token_kind': 'bearer',
-        'expires_at': None if value['expires_at'] is None else _iso(value['expires_at']),
-        'verified_at': _iso(value['verified_at']),
+        'expires_at': None if value['expires_at'] is None else _part(named('expiry'), _iso, value['expires_at']),
+        'verified_at': _part(named('verified'), _iso, value['verified_at']),
     }
 
 
@@ -352,12 +375,13 @@ class Session:
         def operation():
             expected = request['expected']
             if not isinstance(expected, dict) or set(expected) != {'generation', 'contact'}:
-                raise _Invalid
-            generation, contact = _generation(expected['generation']), _contact(expected['contact'])
+                raise _Invalid('expected')
+            generation = _part('expected', _generation, expected['generation'])
+            contact = _contact(expected['contact'], 'expected')
             # Only enrollment and a contact change leave a record without access.
             if request['access'] is None:
-                raise _Invalid
-            access = _access(request['access'])
+                raise _Invalid('access-keys')
+            access = _access(request['access'], True)
             current = self._load()
             if current is None or current['generation'] != generation or current['contact'] != contact:
                 return {'status': 'conflict'}

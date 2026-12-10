@@ -190,7 +190,7 @@ class SessionTests(Workspace):
         before = self.store.items[(SERVICE, 'main')]
         session = self.opened()
         self.assertEqual(session.handle({'op': 'save_access', 'expected': {'generation': 2, 'contact': CONTACT},
-                                         'access': None}), {'status': 'invalid', 'what': 'record'})
+                                         'access': None}), {'status': 'invalid', 'what': 'access-keys'})
         self.assertEqual(self.store.calls, [])
         self.assertEqual(self.store.items[(SERVICE, 'main')], before)
         self.assertEqual(session.handle({'op': 'read'}), {'status': 'found', 'record': record(2, access=ACCESS)})
@@ -312,12 +312,30 @@ class SessionTests(Workspace):
             self.assertEqual(session.handle({'op': 'enroll', 'contact': contact}),
                              {'status': 'invalid', 'what': 'contact'})
         good = {'generation': 1, 'contact': CONTACT}
-        for expected, access in (({'generation': 1}, ACCESS), ({**good, 'extra': 1}, ACCESS),
-                                 ({**good, 'generation': '1'}, ACCESS), (None, ACCESS),
-                                 (good, {**ACCESS, 'password': 'never'}), (good, {**ACCESS, 'token': None}),
-                                 (good, 'token'), (good, None)):
-            self.assertEqual(session.handle({'op': 'save_access', 'expected': expected, 'access': access}),
-                             {'status': 'invalid', 'what': 'record'})
+        # A refused offer names its part with a closed word, so it is not mistaken for a corrupt stored record.
+        without_kind = {key: value for key, value in ACCESS.items() if key != 'token_kind'}
+        for expected, access, what in (
+                ({'generation': 1}, ACCESS, 'expected'),
+                ({**good, 'extra': 1}, ACCESS, 'expected'),
+                ({**good, 'generation': '1'}, ACCESS, 'expected'),
+                ({**good, 'contact': 'no-at-sign'}, ACCESS, 'expected'),
+                (None, ACCESS, 'expected'),
+                (good, {**ACCESS, 'password': 'never'}, 'access-keys'),
+                (good, without_kind, 'access-keys'),
+                (good, 'token', 'access-keys'),
+                (good, None, 'access-keys'),
+                (good, {**ACCESS, 'token_kind': 'Bearer'}, 'access-kind'),
+                (good, {**ACCESS, 'token_kind': None}, 'access-kind'),
+                (good, {**ACCESS, 'token': None}, 'access-token'),
+                (good, {**ACCESS, 'token': 'a' * 4097}, 'access-token'),
+                (good, {**ACCESS, 'tenant_id': ''}, 'access-tenant'),
+                (good, {**ACCESS, 'tenant_id': 'a' * 129}, 'access-tenant'),
+                (good, {**ACCESS, 'expires_at': '2027-01-01T00:00:00'}, 'access-expiry'),
+                (good, {**ACCESS, 'expires_at': 1798761600}, 'access-expiry'),
+                (good, {**ACCESS, 'verified_at': 'yesterday'}, 'access-verified')):
+            with self.subTest(what=what):
+                self.assertEqual(session.handle({'op': 'save_access', 'expected': expected, 'access': access}),
+                                 {'status': 'invalid', 'what': what})
         self.put(record(2 ** 53 - 1))
         self.assertEqual(session.handle({'op': 'enroll', 'contact': OTHER_CONTACT}),
                          {'status': 'invalid', 'what': 'record'})
@@ -681,7 +699,7 @@ class SecurityCallTests(Workspace):
         self.security.status = {}
         self.security.calls.clear()
         self.assertEqual(self.session.handle({'op': 'save_access', 'expected': {'generation': 2, 'contact': CONTACT},
-                                              'access': None}), {'status': 'invalid', 'what': 'record'})
+                                              'access': None}), {'status': 'invalid', 'what': 'access-keys'})
         self.assertEqual(self.security.calls, [])
         self.assertEqual(self.security.items, {self.key: self.raw(record(2, access=ACCESS))})
 
