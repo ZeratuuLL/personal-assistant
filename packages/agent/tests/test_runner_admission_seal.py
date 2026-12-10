@@ -1,18 +1,24 @@
 """Prospective runner evidence exercised against real native settlement."""
 import json
 import shutil
+import socket
 import sys
+import threading
+import time
 import unittest
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from packages.agent import procs
 from packages.agent.context import NativeHistoryUnavailable, admission_seal_for
-from packages.agent.runner import Turns, recover
-from packages.agent.runtimes.base import Final, Launch, NativeCapture
+from packages.agent.runner import DRAIN_SECONDS, EventSink, Turns, recover
+from packages.agent.runtimes.base import Final, Launch, NativeCapture, Text
 from packages.agent.store import Store
-from packages.domain_api.invocation_channel import SCOPE_ENV, Authority, binding_for, execution_id
+from packages.domain_api.invocation_channel import (
+    ADDRESS_ENV, SCOPE_ENV, TOKEN_ENV, Authority, ChannelError, Client, Server, binding_for, execution_id,
+)
 
 ROOT = Path(__file__).resolve().parents[3]
 PAIR = {"provider": "anthropic", "wire_format": "anthropic-native-v1"}
@@ -21,6 +27,41 @@ CALL_SCRIPT = """from packages.domain_api.invocation_channel import Client
 Client.from_environment().begin('expand_skill_details', {'name': 'weather'}, 'lookup').wait()
 print('final')
 """
+
+
+class SinkDrainTests(unittest.TestCase):
+    def test_a_sent_and_read_marker_certifies_a_drained_sink(self):
+        sink = EventSink()
+        token = sink.open(SimpleNamespace())
+        self.assertTrue(sink.drain(token, lambda: True, certify=True))
+        self.assertFalse(sink.drain(sink.open(SimpleNamespace()), lambda: True))
+
+    def test_an_unsent_marker_does_not_certify_an_empty_sink(self):
+        sink = EventSink()
+        token = sink.open(SimpleNamespace())
+        with patch("packages.agent.runner.socket.create_connection", side_effect=OSError("synthetic failure")):
+            self.assertFalse(sink.drain(token, lambda: False, certify=True))
+
+    def test_bridge_drain_waits_after_stop_and_times_out_if_a_connection_stays_open(self):
+        sink = EventSink()
+        host, port = sink.address.split(":")
+        for certify in (False, True):
+            with self.subTest(certify=certify):
+                token = sink.open(SimpleNamespace())
+                checked_stop = []
+
+                def stopped():
+                    checked_stop.append(True)
+                    return True
+
+                with socket.create_connection((host, int(port)), timeout=1) as writer:
+                    writer.sendall((json.dumps({"token": token}) + "\n").encode())
+                    with patch("packages.agent.runner.DRAIN_SECONDS", 0.25):
+                        start = time.monotonic()
+                        self.assertFalse(sink.drain(token, stopped, certify=certify))
+                    if certify:
+                        self.assertGreaterEqual(time.monotonic() - start, 0.2)
+                self.assertEqual(bool(checked_stop), not certify)
 
 
 class AdmissionSettlementTests(unittest.TestCase):
@@ -66,10 +107,29 @@ class AdmissionSettlementTests(unittest.TestCase):
 
     def run_turn(self, runtime):
         turns = Turns(self.store, str(ROOT), lambda _: runtime)
-        events = turns.start(self.cid, "synthetic question")
+        return self.finish_turn(turns.start(self.cid, "synthetic question"))
+
+    def finish_turn(self, events):
         while events.get(timeout=10) is not None:
             pass
         return self.store.records(self.cid)
+
+    def start_waiting_native(self):
+        runtime = self.runtime()
+        launch = runtime.launch
+
+        def launch_waiting(*args):
+            prepared = launch(*args)
+            return Launch(["-c", "import time; print('ready', flush=True); time.sleep(30)"], close=prepared.close)
+
+        runtime.launch = launch_waiting
+        runtime.parse = lambda line: [Text(line)]
+        turns = Turns(self.store, str(ROOT), lambda _: runtime)
+        self.addCleanup(turns.shutdown)
+        events = turns.start(self.cid, "synthetic question")
+        self.assertEqual(events.get(timeout=5)[0], "turn_started")
+        self.assertEqual(events.get(timeout=5), ("text", {"turn": 1, "text": "ready"}))
+        return turns, events
 
     def test_bridge_launch_seal_and_proof_bind_the_same_scope_and_fence(self):
         records = self.run_turn(self.runtime(invoke=True))
@@ -121,6 +181,188 @@ class AdmissionSettlementTests(unittest.TestCase):
                     self.assertEqual(records[-1]["status"], "failed")
                 self.assertNotIn("admission_seal", [record["type"] for record in records])
 
+    def test_unconfirmed_sink_or_invocation_close_cannot_write_a_seal(self):
+        close = Server.close
+        seal = Authority.seal
+        request_stop = Authority.request_stop
+        budgets, elapsed = {}, {}
+
+        def track_stop(authority, timeout):
+            if "stop" in budgets:
+                return request_stop(authority, timeout)
+            budgets["stop"] = timeout
+            started = time.monotonic()
+            time.sleep(0.02)
+            delivered = request_stop(authority, timeout)
+            elapsed["stop"] = time.monotonic() - started
+            return delivered
+
+        def track_seal(authority, timeout):
+            budgets["seal"] = timeout
+            started = time.monotonic()
+            time.sleep(0.02)
+            receipt = seal(authority, timeout)
+            elapsed["seal"] = time.monotonic() - started
+            return receipt
+
+        def unconfirmed_close(server, timeout=None):
+            budgets["close"] = timeout
+            close(server, timeout=timeout)
+            return False
+
+        with (patch.object(Authority, "request_stop", new=track_stop),
+              patch.object(Authority, "seal", new=track_seal),
+              patch.object(Server, "close", new=unconfirmed_close)):
+            records = self.run_turn(self.runtime())
+        self.assertEqual(records[-1]["status"], "completed")
+        self.assertNotIn("admission_seal", [record["type"] for record in records])
+        self.assertEqual(budgets["stop"], DRAIN_SECONDS)
+        self.assertLessEqual(budgets["seal"], budgets["stop"] - elapsed["stop"])
+        self.assertLessEqual(budgets["close"], budgets["seal"] - elapsed["seal"])
+        self.assertGreaterEqual(budgets["close"], 0)
+
+        self.cid = self.store.create("synthetic-native", "synthetic-model", "high")["id"]
+        with patch.object(EventSink, "drain", return_value=False) as drain:
+            records = self.run_turn(self.runtime())
+        self.assertIs(drain.call_args.kwargs["certify"], True)
+        self.assertEqual(records[-1]["status"], "completed")
+        self.assertNotIn("admission_seal", [record["type"] for record in records])
+
+    @patch("packages.agent.runner.DRAIN_SECONDS", 0.35)
+    def test_stop_can_terminate_native_process_with_authority_lock_held(self):
+        entered, release = threading.Event(), threading.Event()
+        terminating, stopped = threading.Event(), threading.Event()
+        terminate = procs.terminate
+
+        def wait_for_result():
+            entered.set()
+            if not release.wait(6):
+                raise TimeoutError("fixture did not release invocation")
+            return {"status": "ok", "data": "late synthetic outcome"}
+
+        def end_native(proc):
+            terminating.set()
+            terminate(proc)
+
+        turns, events = self.start_waiting_native()
+        turn = turns._running[self.cid]
+        authority = turn.invocation_server.authority
+        binding = binding_for(authority.scope, CALL["call_id"])
+        cancellations = []
+
+        def invoke():
+            try:
+                authority.invoke(binding, CALL["name"], CALL["arguments"])
+            except ChannelError:
+                pass
+
+        def stop():
+            try:
+                cancellations.append(turns.cancel(self.cid))
+            finally:
+                stopped.set()
+
+        call = SimpleNamespace(wait=wait_for_result, cancel=lambda: None)
+        caller, stopper = threading.Thread(target=invoke), threading.Thread(target=stop)
+        with (patch("packages.domain_api.invoke.Registry.begin", return_value=call),
+              patch("packages.agent.runner.procs.terminate", new=end_native)):
+            caller.start()
+            try:
+                self.assertTrue(entered.wait(5))
+                with authority._lock:
+                    stopper.start()
+                    self.assertTrue(terminating.wait(2), "Stop did not reach native termination")
+                    self.assertTrue(stopped.wait(3), "settlement waited for the Authority lock")
+            finally:
+                release.set()
+                caller.join(6)
+                if stopper.ident is not None:
+                    stopper.join(6)
+        records = self.finish_turn(events)
+        self.assertFalse(caller.is_alive())
+        self.assertFalse(stopper.is_alive())
+        self.assertEqual(cancellations, [True])
+        self.assertEqual(records[-1]["status"], "cancelled")
+        [result] = [record for record in records if record["type"] == "tool_result"]
+        self.assertEqual((result["call_id"], result["outcome"], result["result"]), (CALL["call_id"], "uncertain", None))
+        self.assertNotIn("admission_seal", [record["type"] for record in records])
+
+    def test_admission_is_closed_after_bridge_stop_before_native_termination(self):
+        before_termination, finish_termination = threading.Event(), threading.Event()
+        terminate = procs.terminate
+        turns, events = self.start_waiting_native()
+        authority = turns._running[self.cid].invocation_server.authority
+        binding = binding_for(authority.scope, CALL["call_id"])
+
+        def gate_termination(proc):
+            before_termination.set()
+            if not finish_termination.wait(5):
+                raise TimeoutError("fixture did not release termination")
+            terminate(proc)
+
+        with patch("packages.agent.runner.procs.terminate", new=gate_termination):
+            stopper = threading.Thread(target=turns.cancel, args=(self.cid,))
+            stopper.start()
+            try:
+                self.assertTrue(before_termination.wait(5))
+                with self.assertRaisesRegex(ChannelError, "admission_closed"):
+                    authority.invoke(binding, CALL["name"], CALL["arguments"])
+            finally:
+                finish_termination.set()
+                stopper.join(6)
+        self.assertFalse(stopper.is_alive())
+        records = self.finish_turn(events)
+        self.assertEqual(records[-1]["status"], "cancelled")
+        self.assertNotIn("tool_call", [record["type"] for record in records])
+        self.assertEqual(admission_seal_for(records, 1)["admitted"], [])
+
+    def test_bridge_preparation_cannot_admit_a_tool_before_native_launch(self):
+        runtime = self.runtime(invoke=True)
+        launch = runtime.launch
+
+        def try_early(model, effort, native, context):
+            env = context.native_services.invocation_env
+            client = Client(env[ADDRESS_ENV], env[TOKEN_ENV], json.loads(env[SCOPE_ENV]))
+            with self.assertRaises(ChannelError):
+                client.begin(CALL["name"], CALL["arguments"], "early").wait()
+            return launch(model, effort, native, context)
+
+        runtime.launch = try_early
+        records = self.run_turn(runtime)
+        self.assertEqual(records[-1]["status"], "completed")
+        self.assertEqual([record["call_id"] for record in records if record["type"] == "tool_call"], [CALL["call_id"]])
+        self.assertLess(next(record["seq"] for record in records if record["type"] == "launch"),
+                        next(record["seq"] for record in records if record["type"] == "tool_call"))
+
+    def test_spawn_guard_is_held_through_durable_launch_acknowledgment(self):
+        runtime = self.runtime(invoke=True)
+        turns = Turns(self.store, str(ROOT), lambda _: runtime)
+        entered, release = threading.Event(), threading.Event()
+        append = self.store.append
+
+        def wait_before_launch_ack(cid, turn, kind, **fields):
+            if kind == "launch":
+                entered.set()
+                if not release.wait(5):
+                    raise TimeoutError("fixture did not release launch")
+            return append(cid, turn, kind, **fields)
+
+        with patch.object(self.store, "append", side_effect=wait_before_launch_ack):
+            events = turns.start(self.cid, "synthetic question")
+            try:
+                self.assertTrue(entered.wait(5))
+                guard = turns._running[self.cid].guard
+                acquired = guard.acquire(blocking=False)
+                if acquired:
+                    guard.release()
+                self.assertFalse(acquired)
+                self.assertEqual([record["type"] for record in self.store.records(self.cid)], ["user"])
+            finally:
+                release.set()
+            records = self.finish_turn(events)
+        self.assertEqual(records[-1]["status"], "completed")
+        self.assertIsNotNone(admission_seal_for(records, 1))
+
     def test_receipt_cannot_omit_a_durable_begin(self):
         seal = Authority.seal
 
@@ -148,6 +390,9 @@ class AdmissionSettlementTests(unittest.TestCase):
         self.assertEqual((result["call_id"], result["outcome"], result["result"]),
                          (call["call_id"], "uncertain", None))
         self.assertEqual(result["invocation"]["execution_id"], call["invocation"]["execution_id"])
+        self.assertEqual((call["name"], call["arguments"]), (CALL["name"], CALL["arguments"]))
+        self.assertEqual((result["invocation"]["name"], result["invocation"]["arguments"]),
+                         (call["name"], call["arguments"]))
         self.assertNotIn("admission_seal", [record["type"] for record in records])
 
     def test_legacy_and_managed_launches_do_not_claim_bridge_evidence(self):
@@ -195,3 +440,19 @@ class AdmissionSettlementTests(unittest.TestCase):
         self.assertEqual([record["type"] for record in records], ["user", "launch", "end"])
         self.assertEqual(records[-1]["status"], "interrupted")
         self.assertNotIn("pre_launch", records[-1])
+        self.assertNotIn("recovered", records[-1])
+
+    def test_restart_after_an_orphan_seal_marks_the_recovery_end(self):
+        self.store.append(self.cid, 1, "user", text="synthetic question", next_actor="agent")
+        scope = {"conversation_id": self.cid, "turn": 1, "launch_id": "saved-launch"}
+        launch = self.store.append(self.cid, 1, "launch", launch_id=scope["launch_id"],
+                                   invocation_scope=scope, native_pair=PAIR)
+        self.store.append(self.cid, 1, "admission_seal", launch_id=scope["launch_id"],
+                          seal={"version": 1, "scope": scope, "drained": True, "admitted": [],
+                                "through_seq": launch["seq"]})
+        recover(self.store)
+        records = self.store.records(self.cid)
+        self.assertEqual([record["type"] for record in records], ["user", "launch", "admission_seal", "end"])
+        self.assertEqual(records[-1]["status"], "interrupted")
+        self.assertIs(records[-1]["recovered"], True)
+        self.assertIsNone(admission_seal_for(records, 1))

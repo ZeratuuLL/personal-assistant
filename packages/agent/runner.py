@@ -30,9 +30,9 @@ stream as ``tool_progress`` (a call started), ``tool_readiness`` (``message`` sa
 what a person must do now) and ``tool_result`` (``status``), each with ``turn`` and
 ``call_id``. A turn that ends by itself first waits, at most ``DRAIN_SECONDS``, for
 its tool server's connection to close, so a result written as the runtime exits
-comes before the final event. The outcome is then decided once: a stop accepted
-before that point, the wait included, is the outcome. A call still open then is
-ended as ``lost``, or ``cancelled`` when the turn was stopped. Display events are
+comes before the final event. Bridge turns also wait within that bound after a
+stop so a drained sink can be certified. A stop accepted before the outcome is
+decided controls the outcome. A call still open then is ended as ``lost``, or ``cancelled`` when the turn was stopped. Display events are
 not saved; structured runtime calls/results and usage are saved as they arrive.
 Managed drivers return one Final through the same settlement path. Their complete
 assistant segments are saved only in successful end.history; Text is UI streaming.
@@ -104,6 +104,7 @@ class _Turn:
         self.invocation_server = None
         self.invocation_unregister = None
         self.launch_id = secrets.token_hex(16)
+        self.launch_acknowledged = False
         self.invocation_scope = {"conversation_id": conversation_id, "turn": number, "launch_id": self.launch_id}
         self.launch_close = None
         self.native_service_key = None
@@ -180,7 +181,8 @@ class _InvocationLedger:
             if record["binding"] != {**turn.invocation_scope, "host_call_id": call_id}:
                 raise ValueError("invocation binding mismatch")
             if record["phase"] == "begin":
-                if turn.stop or prior is not None or call_id in turn.pending:
+                if (turn.stop or prior is not None or call_id in turn.pending
+                        or (turn.native_pair is not None and not turn.launch_acknowledged)):
                     raise RuntimeError("invocation begin refused")
                 fields = {"call_id": call_id, "name": record["name"], "arguments": record["arguments"]}
                 kind = "tool_call"
@@ -207,7 +209,7 @@ class EventSink:
         self._turns: dict[str, _Turn] = {}
         # Every accepted connection not yet read to its end -> its token, or None until its first line is read.
         self._open: dict[socket.socket, str | None] = {}
-        self._marks: set = set()                    # the drain markers that have been read
+        self._marks: dict[str, bool] = {}           # outstanding markers and whether each was read
         self._changed = threading.Condition()
         threading.Thread(target=self._accept, daemon=True).start()
 
@@ -216,22 +218,35 @@ class EventSink:
         self._turns[token] = turn
         return token
 
-    def drain(self, token: str, stopped) -> None:
-        """Wait until the turn's connections are read to their end, it is stopped, or time runs out.
+    def drain(self, token: str, stopped, *, certify=False) -> bool:
+        """Confirm a sent marker was read and this turn's connections are drained.
 
-        A marker is connected first: once it is read, every earlier connection has been accepted and counted.
+        Once the marker is read, every earlier connection has been accepted and
+        counted. A bridge uses the bounded wait even if Stop has been received.
         """
         deadline, mark = time.monotonic() + DRAIN_SECONDS, secrets.token_hex(8)
-        try:
-            with socket.create_connection(self._server.getsockname(), DRAIN_SECONDS) as marker:
-                marker.sendall((json.dumps({"mark": mark}) + "\n").encode("utf-8"))
-        except OSError:
-            self._marks.add(mark)  # no marker could be sent: wait for what is already counted
         with self._changed:
-            self._changed.wait_for(lambda: stopped() or (mark in self._marks and not any(
-                owner in (None, token) for owner in self._open.values())), max(0.0, deadline - time.monotonic()))
-            self._marks.discard(mark)
+            self._marks[mark] = False
+        sent = False
+        try:
+            with socket.create_connection(self._server.getsockname(), max(0.0, deadline - time.monotonic())) as marker:
+                marker.settimeout(max(0.0, deadline - time.monotonic()))
+                marker.sendall((json.dumps({"mark": mark}) + "\n").encode("utf-8"))
+                sent = True
+        except OSError:
+            pass  # Without a marker, wait for counted connections but cannot certify.
+
+        def drained():
+            return (not sent or self._marks[mark]) and not any(
+                owner in (None, token) for owner in self._open.values())
+
+        with self._changed:
+            self._changed.wait_for(lambda: (not certify and stopped()) or drained(),
+                                   max(0.0, deadline - time.monotonic()))
+            confirmed = sent and (certify or not stopped()) and drained()
+            del self._marks[mark]
         self._turns.pop(token, None)
+        return confirmed
 
     def wake(self) -> None:
         with self._changed:
@@ -250,7 +265,10 @@ class EventSink:
                 hello = json.loads(reader.readline() or "{}")
                 token, turn = hello.get("token"), self._turns.get(hello.get("token"))
                 if turn is None:
-                    self._marks.add(hello.get("mark"))  # a drain's marker, or nothing this server knows
+                    mark = hello.get("mark")
+                    with self._changed:
+                        if isinstance(mark, str) and mark in self._marks:
+                            self._marks[mark] = True
                     return
                 with self._changed:
                     self._open[connection] = token
@@ -384,10 +402,24 @@ class Turns:
 
     def _run(self, turn: _Turn, text: str, lock: threading.Lock) -> None:
         authority_seal = None
+        invocations_drained = False
+        authority_budget = DRAIN_SECONDS
 
-        def seal_admission():
-            nonlocal authority_seal
-            authority_seal = turn.invocation_server.authority.seal(DRAIN_SECONDS)
+        def authority_step(step):
+            nonlocal authority_budget
+            started = time.monotonic()
+            try:
+                return step(authority_budget)
+            finally:
+                authority_budget = max(0.0, authority_budget - (time.monotonic() - started))
+
+        def close_invocations():
+            nonlocal authority_seal, invocations_drained
+            try:
+                if bridge_launched:
+                    authority_seal = authority_step(turn.invocation_server.authority.seal)
+            finally:
+                invocations_drained = authority_step(lambda timeout: turn.invocation_server.close(timeout=timeout))
 
         try:
             status, error_code = self._drive(turn, text)
@@ -402,18 +434,25 @@ class Turns:
             # writable until the authority has drained and settlement begins.
             with turn.guard:
                 turn.driver_done = True
+                bridge = turn.native_pair is not None
+                bridge_launched = bridge and turn.launch_acknowledged
             cleanup_failed = False
             # Resource closers may drain callbacks, so never hold the turn guard.
-            closers = [turn.invocation_server.authority.cancel_all] if turn.invocation_server is not None else []
+            closers = []
+            if turn.invocation_server is not None:
+                authority = turn.invocation_server.authority
+                if bridge:
+                    closers.append(lambda: authority_step(authority.request_stop))
+                else:
+                    closers.append(authority.cancel_all)
             closers.extend(lambda child=child: procs.terminate_owned(child) for child in turn.children)
             if turn.proc is not None:
                 proc = turn.proc
                 closers.append(lambda: procs.terminate(proc))
                 closers.extend(stream.close for stream in (proc.stdin, proc.stdout, proc.stderr))
             if turn.invocation_server is not None:
-                if turn.native_pair is not None:
-                    closers.append(seal_admission)
-                closers.extend((turn.invocation_server.close, turn.invocation_unregister))
+                close_server = close_invocations if bridge else turn.invocation_server.close
+                closers.extend((close_server, turn.invocation_unregister))
             if turn.launch_close is not None:
                 closers.append(turn.launch_close)
                 turn.launch_close = None
@@ -430,8 +469,9 @@ class Turns:
                 turn.native_capture_proof = None
                 if not turn.stop:
                     status, error_code = "failed", "runtime_failed"
+        sink_drained = False
         if turn.token is not None:
-            self.sink.drain(turn.token, lambda: turn.stop is not None)
+            sink_drained = self.sink.drain(turn.token, lambda: turn.stop is not None, certify=bridge_launched)
         with turn.guard:  # decided once: an accepted stop is the outcome, never a completion
             if turn.stop:
                 status, error_code = turn.stop, None
@@ -454,7 +494,8 @@ class Turns:
                 ending["reply"] = "".join(item["text"] for item in turn.history if item["type"] == "assistant")
             if turn.invocation_server is not None:
                 seal = None
-                if authority_seal is not None and not cleanup_failed:
+                if (authority_seal is not None and invocations_drained is True
+                        and sink_drained is True and not cleanup_failed):
                     seal = self._append_admission_seal(turn, records, authority_seal)
                     if seal is not None:
                         records.append(seal)
@@ -486,17 +527,19 @@ class Turns:
     def _settle_tool_results(self, turn: _Turn, records: list[dict]) -> None:
         calls = {record["call_id"] for record in records
                  if record["turn"] == turn.number and record["type"] == "tool_call"}
-        results = {record["call_id"]: record for record in records
+        results = {record["call_id"] for record in records
                    if record["turn"] == turn.number and record["type"] == "tool_result"}
-        for call_id in sorted((calls - results.keys()) | (calls & turn.pending)):
-            # A full record can reach disk before append acknowledgment fails.
-            saved = results.get(call_id)
-            if saved is None:
-                saved = self.store.append(turn.conversation_id, turn.number, "tool_result",
-                                          **_uncertain_fields(records, turn.number, call_id))
-                records.append(saved)
-            if turn.history is not None:
-                turn.history.append(public_entry(saved))
+        unresolved = calls - results
+        for call_id in sorted(unresolved):
+            records.append(self.store.append(turn.conversation_id, turn.number, "tool_result",
+                                             **_uncertain_fields(records, turn.number, call_id)))
+        if turn.history is not None:
+            # An acknowledgment can fail after the result reaches disk. Reconcile
+            # it and the new uncertainties in the same order as the durable log.
+            reconciled = unresolved | (calls & turn.pending)
+            turn.history.extend(public_entry(record) for record in records
+                                if record["turn"] == turn.number and record["type"] == "tool_result"
+                                and record["call_id"] in reconciled)
 
     def _append_admission_seal(self, turn: _Turn, records: list[dict], receipt: dict) -> dict | None:
         launches = [record for record in records if record["turn"] == turn.number and record["type"] == "launch"]
@@ -529,17 +572,21 @@ class Turns:
         provisional = {"seq": records[-1]["seq"] + 1, "turn": turn.number, "type": "end", **ending}
         sources = [*records, provisional]
         proof = turn.native_capture_proof
-        current_proof = proof is not None and proof["through_seq"] == records[-1]["seq"]
-        if (proof is not None and seal is not None and records[-1] is seal
-                and proof["through_seq"] == seal["seal"]["through_seq"]
-                and seal["seq"] == proof["through_seq"] + 1):
-            current_proof = admission_seal_for(sources, turn.number) == seal["seal"]
-        return history_evidence(
-            sources, turn=turn.number, source_id=proof["source_id"] if current_proof else turn.launch_id,
-            complete=current_proof and proof["complete"],
-            segment_sequences=proof["segment_sequences"] if current_proof else
-            [r["seq"] for r in records if r["type"] == "private_segment"
-             and r.get("source_turn", r["turn"]) == turn.number])
+        if proof is None or proof["through_seq"] != records[-1]["seq"]:
+            incomplete = history_evidence(
+                sources, turn=turn.number, source_id=turn.launch_id, complete=False,
+                segment_sequences=[r["seq"] for r in records if r["type"] == "private_segment"
+                                   and r.get("source_turn", r["turn"]) == turn.number])
+            # Bind the real seal reference even in the provisional end. The
+            # evidence manifest is excluded when taking the end's source digest.
+            provisional["history_evidence"] = incomplete
+            if (proof is None or seal is None or records[-1] is not seal
+                    or seal["seal"]["through_seq"] != proof["through_seq"]
+                    or seal["seq"] != proof["through_seq"] + 1
+                    or admission_seal_for(sources, turn.number) != seal["seal"]):
+                return incomplete
+        return history_evidence(sources, turn=turn.number, source_id=proof["source_id"], complete=proof["complete"],
+                                segment_sequences=proof["segment_sequences"])
 
     @staticmethod
     def _before_native_entry(turn: _Turn, records: list[dict], cleanup_failed: bool) -> bool:
@@ -612,20 +659,21 @@ class Turns:
         turn.files = launch_with.files
         argv = [*launch_with.command_prefix, executable, *launch_with.argv]
         env = procs.clean_env({**os.environ, **launch_with.env, **invocation_env, SINK_ENV: self.sink.address, TOKEN_ENV: turn.token})
-        with turn.guard:
-            if turn.stop:
-                return turn.stop, None
-            proc = procs.spawn(argv, self.cwd, env)
-            turn.proc = proc
         launch = {"argv": argv, "launch_id": turn.launch_id, **{key: meta[key] for key in ("runtime", "model", "effort")}}
         if turn.native_pair is not None:
             provider, wire_format = turn.native_pair
             launch["native_pair"] = {"provider": provider, "wire_format": wire_format}
             launch["invocation_scope"] = turn.invocation_scope
-        child = procs.identity(proc.pid)
-        if child:
-            launch["child"] = child
-        self.store.append(turn.conversation_id, turn.number, "launch", **launch)
+        with turn.guard:
+            if turn.stop:
+                return turn.stop, None
+            proc = procs.spawn(argv, self.cwd, env)
+            turn.proc = proc
+            child = procs.identity(proc.pid)
+            if child:
+                launch["child"] = child
+            self.store.append(turn.conversation_id, turn.number, "launch", **launch)
+            turn.launch_acknowledged = True
 
         stderr_tail: list[str] = []
         threads = [threading.Thread(target=_feed, args=(proc, text), daemon=True),
@@ -668,7 +716,8 @@ class Turns:
         token = secrets.token_hex(32)
         server = InvocationServer(authority, token)
         turn.invocation_server = server
-        turn.invocation_unregister = turn.cancel.register(authority.cancel_all)
+        stop = authority.cancel_all if turn.native_pair is None else lambda: authority.request_stop(0)
+        turn.invocation_unregister = turn.cancel.register(stop)
         return {ADDRESS_ENV: server.address, INVOCATION_TOKEN_ENV: token,
                 SCOPE_ENV: json.dumps(scope, separators=(",", ":"))}
 
@@ -957,4 +1006,7 @@ def recover(store: Store) -> None:
                          **_uncertain_fields(records, pending["turn"], call_id))
         stop = next((r["status"] for r in reversed(records)
                      if r["turn"] == pending["turn"] and r["type"] == "stop"), "interrupted")
-        store.append(meta["id"], pending["turn"], "end", **_ending(stop))
+        ending = _ending(stop)
+        if any(r["turn"] == pending["turn"] and r["type"] == "admission_seal" for r in records):
+            ending["recovered"] = True
+        store.append(meta["id"], pending["turn"], "end", **ending)
