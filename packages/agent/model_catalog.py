@@ -30,6 +30,14 @@ probe it owns the process and its limits:
 - an ``ok`` answer is kept in memory for ``FRESH_SECONDS`` and a failed one for
   ``FAILED_SECONDS``; ``refresh=True`` asks the runtime again.
 
+A runtime may provide both ``catalog_refresh_begin() -> generation`` and
+``catalog_refresh_end(generation, models_or_none)``. Only a leading probe calls
+these, outside the cache lock: begin before executable lookup, then end exactly
+once if begin returned, after process cleanup and before cache/waiter publication.
+End receives the exact raw tuple accepted by ``_clean``, or None on failure.
+Callback errors do not change the public answer. Runtimes must invalidate before
+fallible begin work and publish only as the final, atomic completion step.
+
 Nothing read from a runtime is written to disk or to the log. A catalog entry is
 checked before it is passed on (``_clean``), a catalog with a malformed entry is
 refused whole, and a failure is reported only as one of the fixed ``REASONS``.
@@ -231,12 +239,17 @@ class Catalogs:
         self._procs: set = set()
         self._closed = False
 
-    def get(self, name: str, refresh: bool = False) -> dict | None:
+    def get(self, name: str, refresh: bool = False, *, _ends_at: float | None = None) -> dict | None:
         """The catalog answer for a runtime name; None when there is no such runtime.
 
         A kept answer is returned while it is fresh unless ``refresh`` is set. A probe
         already running for this runtime is joined either way, never doubled.
+        The private ``_ends_at`` lets a launch share its original probe deadline;
+        joining or leading cannot restart that budget. Cleanup has its own fixed bound.
         """
+        ends_at = time.monotonic() + self.deadline
+        if _ends_at is not None:
+            ends_at = min(ends_at, _ends_at)
         runtime = self.lookup(name) if isinstance(name, str) else None
         if runtime is None:
             return None
@@ -259,12 +272,32 @@ class Catalogs:
                 flight = self._flights[runtime.name] = _Flight()
         if not leads:
             # Longer than the leading request can take: its deadline, then ending the group and its readers.
-            flight.done.wait(self.deadline + procs.TERM_WAIT_SECONDS + 4 * REAP_SECONDS)
+            flight.done.wait(max(0, ends_at - time.monotonic()) + procs.TERM_WAIT_SECONDS + 4 * REAP_SECONDS)
             return flight.answer or _unavailable(runtime.name, "catalog_timeout")
         answer = _unavailable(runtime.name, "catalog_failed")
+        raw = []
+        began = False
+        begin = getattr(runtime, "catalog_refresh_begin", None)
+        end = getattr(runtime, "catalog_refresh_end", None)
         try:
-            answer = self._probe(runtime, factory)
+            if callable(begin) and callable(end):
+                try:
+                    generation = begin()
+                    began = True
+                except Exception:
+                    pass  # no invented generation and no completion without a returned begin
+            answer = self._probe(runtime, factory, raw, ends_at)
+            with self._guard:
+                if self._closed:
+                    answer = _unavailable(runtime.name, "catalog_failed")
+        except Exception:
+            answer = _unavailable(runtime.name, "catalog_failed")
         finally:
+            if began:
+                try:
+                    end(generation, raw[0] if answer["status"] == "ok" and raw else None)
+                except Exception:
+                    pass  # runtime publication must be atomic; the public catalog is independent
             with self._guard:
                 self._cache[runtime.name] = (
                     self.clock() + (self.fresh if answer["status"] == "ok" else self.failed), answer)
@@ -281,14 +314,15 @@ class Catalogs:
         for proc in running:
             _end_group(proc)
 
-    def _probe(self, runtime, factory) -> dict:
-        executable = shutil.which(runtime.executable)
-        if not executable:
-            return _unavailable(runtime.name, "runtime_not_installed")
-        ends_at = time.monotonic() + self.deadline
+    def _probe(self, runtime, factory, raw, ends_at) -> dict:
         try:
+            executable = shutil.which(runtime.executable)
+            if not executable:
+                return _unavailable(runtime.name, "runtime_not_installed")
             probe = factory()
             argv = [executable, *probe.argv()]
+            if time.monotonic() >= ends_at:
+                return _unavailable(runtime.name, "catalog_timeout")
             with self._guard:
                 if self._closed:
                     return _unavailable(runtime.name, "catalog_failed")
@@ -300,18 +334,20 @@ class Catalogs:
         stderr_tail: list[str] = []
         threads = [threading.Thread(target=_read_lines, args=(proc.stdout, lines), daemon=True),
                    threading.Thread(target=_keep_tail, args=(proc.stderr, stderr_tail), daemon=True)]
-        for thread in threads:
-            thread.start()
         answer = None
+        started = []
         try:
-            answer = self._exchange(runtime.name, probe, proc, lines, ends_at)
+            for thread in threads:
+                thread.start()
+                started.append(thread)
+            answer = self._exchange(runtime.name, probe, proc, lines, ends_at, raw)
         except CatalogFailed as failure:
             answer = _unavailable(runtime.name, failure.reason if failure.reason in CATALOG_PROBE_REASONS
                                   else "catalog_failed")
         except Exception:
             answer = _unavailable(runtime.name, "catalog_failed")  # the probe could not read what it was given
         finally:
-            exit_code = self._end(proc, threads)
+            exit_code = self._end(proc, started)
         if answer is None:
             # The output ended without a result. The process is over and its stderr read to the end,
             # so the description can now say why from how it ended.
@@ -322,7 +358,7 @@ class Catalogs:
             answer = _unavailable(runtime.name, reason if reason in CATALOG_PROBE_REASONS else "catalog_failed")
         return answer
 
-    def _exchange(self, name: str, probe, proc, lines: queue.Queue, ends_at: float) -> dict | None:
+    def _exchange(self, name: str, probe, proc, lines: queue.Queue, ends_at: float, raw) -> dict | None:
         """Talk to the process until the probe has its result; None when the output ended first.
 
         Reading and writing share the one deadline: nothing here waits on the process
@@ -336,7 +372,10 @@ class Catalogs:
                 return _unavailable(name, "catalog_timeout")
             models = probe.result()
             if models is not None:
-                return _answer(name, "ok", models=_clean(models))
+                models = tuple(models)
+                cleaned = _clean(models)
+                raw.append(models)
+                return _answer(name, "ok", models=cleaned)
             left = ends_at - time.monotonic()
             if left <= 0:  # checked every round, so a process that keeps printing cannot outlast it
                 return _unavailable(name, "catalog_timeout")

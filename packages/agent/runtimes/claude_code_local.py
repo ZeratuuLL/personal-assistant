@@ -8,6 +8,8 @@ paragraph separators while the private journal retains the provider text.
 import json
 import os
 import threading
+import time
+from types import MappingProxyType
 
 from .. import assistant_mode
 from ..context import NativeHistoryUnavailable
@@ -28,6 +30,14 @@ FAILURES = {"authentication_failed": "runtime_not_logged_in", "model_not_found":
 SESSION_LOST = "No conversation found with session ID:"
 
 
+class _CatalogAttempt:
+    def __init__(self):
+        self.done = threading.Event()
+        self.succeeded = False
+        self.owner = threading.get_ident()
+        self.source = None
+
+
 class ClaudeCodeLocal:
     name = "claude-code-local"
     executable = "claude"
@@ -45,8 +55,9 @@ class ClaudeCodeLocal:
         # are required only when an actual assistant turn constructs its bridge.
         from .native_gateway import NativeGateway
 
+        expected_model = self._expected_model(model, context.checkout)
         prefix = command_prefix()
-        gateway = NativeGateway(context, expected_model=model, upstream=os.environ.get("ANTHROPIC_BASE_URL", "https://api.anthropic.com"),
+        gateway = NativeGateway(context, expected_model=expected_model, upstream=os.environ.get("ANTHROPIC_BASE_URL", "https://api.anthropic.com"),
                                 policy=assistant_mode.text_with_skills(), context_update=assistant_mode.context_update())
         proxy = None
         try:
@@ -92,6 +103,123 @@ class ClaudeCodeLocal:
     def __init__(self):
         # Runtime objects are shared; each stdout reader owns its stream state.
         self._reader = threading.local()
+        self._catalog_lock = threading.Lock()
+        self._catalog_generation = 0
+        self._catalog_attempt = None
+        self._catalog_binding = None
+        self._launch_refresh = None
+        self._fallback_catalogs = None
+
+    def catalog_refresh_begin(self):
+        with self._catalog_lock:
+            self._catalog_binding = None  # invalidate before any fallible preparation
+            if self._catalog_attempt is not None:
+                self._catalog_attempt.done.set()
+            attempt = _CatalogAttempt()
+            self._catalog_generation += 1
+            self._catalog_attempt = attempt
+            flight = self._launch_refresh
+            if flight is not None and flight.owner == threading.get_ident():
+                flight.source = attempt
+            return self._catalog_generation
+
+    def catalog_refresh_end(self, generation, models):
+        from .. import model_catalog
+        binding = None
+        try:
+            if models is not None:
+                if not isinstance(models, tuple):
+                    raise ValueError("catalog completion requires the validated tuple")
+                # Recheck the whole raw tuple, never the cleaned display representation.
+                model_catalog._clean(models)
+                values = {}
+                for model in models:
+                    value = model_catalog._token(model.id, model_catalog.MAX_ID_CHARS)
+                    expected = value if model.resolved_id is None else model_catalog._token(
+                        model.resolved_id, model_catalog.MAX_ID_CHARS)
+                    if value in values and values[value] != expected:
+                        raise ValueError("conflicting catalog resolutions")
+                    values[value] = expected
+                binding = (time.monotonic(), MappingProxyType(values))
+        except Exception:
+            pass  # a failed completion cannot leave the previous binding usable
+        with self._catalog_lock:
+            if generation != self._catalog_generation:
+                return
+            attempt = self._catalog_attempt
+            attempt.succeeded = binding is not None
+            attempt.done.set()
+            self._catalog_binding = binding  # final publication under the same lock
+
+    def _fresh_model(self, model):
+        from .. import model_catalog
+        binding = self._catalog_binding
+        if binding is None or time.monotonic() - binding[0] >= model_catalog.FRESH_SECONDS:
+            return None
+        try:
+            return binding[1][model]
+        except KeyError:
+            raise NativeHistoryUnavailable() from None
+
+    def _expected_model(self, model, checkout):
+        from .. import model_catalog, procs
+        # Joining an attempt never grants a second probe budget after it finishes.
+        probe_ends_at = time.monotonic() + model_catalog.DEADLINE_SECONDS
+        ends_at = probe_ends_at + procs.TERM_WAIT_SECONDS + 4 * model_catalog.REAP_SECONDS
+        with self._catalog_lock:
+            expected = self._fresh_model(model)
+            if expected is not None:
+                return expected
+            attempt = self._catalog_attempt
+            if attempt is not None and not attempt.done.is_set():
+                wait = attempt
+                leads = False
+            elif self._launch_refresh is not None:
+                wait = self._launch_refresh
+                leads = False
+            else:
+                wait = self._launch_refresh = _CatalogAttempt()
+                leads = True
+        if not leads:
+            if not wait.done.wait(max(0, ends_at - time.monotonic())):
+                raise NativeHistoryUnavailable()
+            with self._catalog_lock:
+                expected = self._fresh_model(model)
+                source = wait.source or wait
+                if (not wait.succeeded or expected is None or
+                        source is not self._catalog_attempt or not source.succeeded):
+                    raise NativeHistoryUnavailable()
+                return expected
+        try:
+            with self._catalog_lock:
+                # An independent catalog driver may have begun after we claimed the launch flight.
+                attempt = self._catalog_attempt
+                pending = attempt if attempt is not None and not attempt.done.is_set() else None
+                if self._fallback_catalogs is None:
+                    self._fallback_catalogs = model_catalog.Catalogs(
+                        lambda name: self if name == self.name else None, str(checkout))
+                catalogs = self._fallback_catalogs
+            if pending is not None:
+                if not pending.done.wait(max(0, ends_at - time.monotonic())):
+                    raise NativeHistoryUnavailable()
+                source = pending
+                ok = pending.succeeded
+            else:
+                answer = catalogs.get(self.name, refresh=True, _ends_at=probe_ends_at)
+                source = wait.source
+                ok = answer is not None and answer["status"] == "ok"
+            with self._catalog_lock:
+                expected = self._fresh_model(model)
+                if (not ok or expected is None or source is None or
+                        source is not self._catalog_attempt or not source.succeeded):
+                    raise NativeHistoryUnavailable()
+                wait.source = source
+                wait.succeeded = True
+                return expected
+        finally:
+            with self._catalog_lock:
+                wait.done.set()
+                self._launch_refresh = None
 
     def parse(self, line: str) -> list[Text | Native | Final]:
         event = json.loads(line)

@@ -8,6 +8,10 @@ real Claude Code. Run from the repository root:
 
 The stand-in is this file run as ``test_claude_code_local.py --stand-in-claude ARGS...``.
 It answers in Claude Code's own output format, taken from ``profiles/claude.json``.
+Ordinary turns submit their actual stdin receipt to the generated local bridge,
+then consume gateway SSE from a separate synthetic model listener. The fake
+client resolves the selected alias through its own catalog, just as declared by
+that fixture. Profile replays remain parser-only examples, not history evidence.
 It appends its arguments, prompt, folder and which of the two key variables it was
 given (names only) to ``$STUB_DIR/invocations.jsonl``, and keeps a session file per
 session under ``$STUB_DIR/sessions/``; resuming a session whose file is gone fails
@@ -34,20 +38,25 @@ answer offers, with one of that model's efforts; the profile's models are
 medium, high, xhigh, max), ``model-plain`` (no effort), ``model-untold`` (nothing
 said about effort) and the ``default`` alias.
 """
+import http.client
+import http.server
 import json
 import os
+import re
 import shutil
 import sys
+import threading
 import time
 import unittest
 import uuid
 from pathlib import Path
+from urllib.parse import urlsplit
 from unittest.mock import patch
 
 from kit import REASONS, REPO, Server, Workspace, asked, pid_alive, replied, saved_turn, wait_until
 
 from packages.agent.context import NativeHistoryUnavailable
-from packages.agent.runtimes.base import TurnContext
+from packages.agent.runtimes.base import CatalogModel, TurnContext
 from packages.agent.runtimes.claude_code_local import ClaudeCodeLocal
 from packages.domain_api import definition, generate
 
@@ -61,8 +70,6 @@ FINALS = {"turn_completed", "turn_failed", "turn_cancelled"}
 MODE_ENV = ("ENABLE_CLAUDEAI_MCP_SERVERS", "MCP_TOOL_TIMEOUT", "CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT", "PA_EVENT_SINK",
             "PA_EVENT_TOKEN")
 CALL_LIMIT_MS = 64_800 * 1000
-BINDINGS = ["expand_skill_details"]
-MODE_TEXT = (REPO / "packages" / "agent" / "assistant-mode.md").read_text(encoding="utf-8")
 
 
 def _print(event: dict, **values: str) -> None:
@@ -100,6 +107,72 @@ def list_models(argv: list[str], stub_dir: Path) -> int:
     return 0
 
 
+def model_reply(argv: list[str], prompt: str, session: str, earlier: int) -> str:
+    """Stand-in engine: current stdin -> owned bridge -> consumed provider SSE.
+
+    Read only the generated plugin constants and our own session state. The
+    child never reads app records, synthesizes captures, or attests history.
+    """
+    plugin = Path(argv[argv.index("--plugin-dir") + 1])
+    module = (plugin / "hooks/register.ts").read_text()
+    constants = {}
+    for name in ("base", "token", "binding"):
+        match = re.search(r"^const " + name + r": [^=]+ = (.+);$", module, re.MULTILINE)
+        if match is None:
+            raise ValueError("missing synthetic plugin binding")
+        constants[name] = json.loads(match[1])
+    endpoint = urlsplit(constants["base"])
+    if endpoint.hostname != "127.0.0.1" or os.environ["ANTHROPIC_BASE_URL"] != constants["base"]:
+        raise ValueError("fixture requires its owned loopback bridge")
+    source = {"compose": True, "context": True, "input": {
+        "binding": constants["binding"], "count": 1, "origin": {"kind": "sdk"},
+        "text": prompt, "forbidden": []}}
+    selected = argv[argv.index("--model") + 1]
+    catalog_model = next(model for model in CATALOG["response"]["models"] if model["value"] == selected)
+    wire_model = catalog_model.get("resolvedModel", selected)
+    raw = {"model": wire_model, "stream": True, "max_tokens": 2048,
+           "system": "synthetic native harness", "tools": [],
+           "messages": [{"role": "user", "content": prompt}]}
+    bridge = http.client.HTTPConnection(endpoint.hostname, endpoint.port, timeout=15)
+    try:
+        bridge.request("POST", "/assemble", json.dumps({"source": source, "raw": raw}),
+                       {"Content-Type": "application/json", "x-pa-bridge": constants["token"]})
+        response = bridge.getresponse()
+        reply = response.read()
+        if response.status != 200:
+            raise ValueError("synthetic input was refused")
+        body = json.loads(reply)["body"]
+        bridge.request("POST", "/v1/messages", body.encode("utf-8"), {
+            "Content-Type": "application/json", "x-fixture-pid": str(os.getpid()),
+            "x-fixture-earlier": str(earlier)})
+        response = bridge.getresponse()
+        if response.status != 200:
+            raise ValueError("synthetic request was refused")
+        text, last, stopped = {}, "", False
+        for line in response:
+            if not line.startswith(b"data: "):
+                continue
+            event = json.loads(line[6:])
+            kind = event["type"]
+            if kind == "content_block_start":
+                block = event["content_block"]
+                if block["type"] != "text":
+                    raise ValueError("fixture cannot execute a provider tool")
+                text[event["index"]] = block["text"]
+            elif kind == "content_block_delta":
+                text[event["index"]] += event["delta"]["text"]
+            elif kind == "content_block_stop":
+                last = text.pop(event["index"])
+                _print(PROFILE["lines"]["assistant_text"], session=session, text=last)
+            elif kind == "message_stop":
+                stopped = True
+        if not stopped:
+            raise ValueError("synthetic response was incomplete")
+        return last
+    finally:
+        bridge.close()
+
+
 def stand_in(argv: list[str]) -> int:
     stub_dir = Path(os.environ["STUB_DIR"])
     if "--input-format" in argv:
@@ -130,17 +203,10 @@ def stand_in(argv: list[str]) -> int:
     lines = PROFILE["lines"]
     _print(lines["init"], session=session)
     _print(lines["commands_changed"], session=session)
-    last = ""
+    last = model_reply(argv, prompt, session, earlier)
     for step in prompt.split():
         kind, _, value = step.partition(":")
-        if kind in ("say", "count"):
-            last = value if kind == "say" else f"turns={earlier}"
-            _print(lines["assistant_text"], session=session, text=last)
-        elif kind == "hold":
-            (stub_dir / f"hold-{value}.pid").write_text(str(os.getpid()))
-            while not (stub_dir / f"release-{value}").exists():
-                time.sleep(0.02)
-        elif kind == "final":
+        if kind == "final":
             field, _, changed = value.partition("=")
             _print(lines["rate_limit_event"], session=session)
             _print({**lines["result"], **({field: json.loads(changed)} if field else {})}, session=session, text=last)
@@ -164,22 +230,6 @@ def replies(run: str) -> list[str]:
 
 def turn_config(home: Path, conversation: str, turn: int) -> Path:
     return Path(home) / "turns" / f"{conversation}-{turn}.mcp.json"
-
-
-def launch_line(home: Path, conversation: str, turn: int, model: str, effort: str,
-                session: str | None = None) -> list[str]:
-    """The arguments Claude Code must be given, after the executable itself: only this project's
-    tool server, two built-in tools (no shell, no file writing) and an exact allow list."""
-    resume = ["--resume", session] if session else []
-    return ["-p", *resume, "--model", model, "--effort", effort,
-            "--permission-mode", "dontAsk", "--permission-prompts", "none",
-            "--mcp-config", str(turn_config(home, conversation, turn)), "--strict-mcp-config",
-            "--tools", "Skill,Read",
-            "--allowedTools", "Skill", f"Read(/{REPO}/skills/**)", f"Read(/{REPO}/.claude/skills/**)",
-            f"Read(/{REPO}/packages/domain_api/generated/parameters.md)", *(f"mcp__pa__{name}" for name in BINDINGS),
-            "--disallowedTools", "mcp__claude_ai_*", "Bash", "Edit", "Write", "NotebookEdit",
-            "--append-system-prompt", MODE_TEXT,
-            "--output-format", "stream-json", "--verbose"]
 
 
 def bridge_launch_line(config: Path, plugin: str, model: str, effort: str,
@@ -208,6 +258,60 @@ class ClaudeCase(unittest.TestCase):
         self.claude = self.ws.bin / "claude"
         self.claude.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{Path(__file__).resolve()}" {STAND_IN} "$@"\n')
         self.claude.chmod(0o755)
+        self.consumer_requests = []
+        self.consumer_stop = threading.Event()
+        owner = self
+        class Consumer(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                earlier = int(self.headers["x-fixture-earlier"])
+                pid = int(self.headers["x-fixture-pid"])
+                owner.consumer_requests.append({"body": body, "earlier": earlier})
+                # Interpret only the current user input. Prior DSL is inert
+                # provider history and is never replayed by this consumer.
+                prompt = next(m["content"] for m in reversed(body["messages"]) if m["role"] == "user")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                def emit(kind, **fields):
+                    self.wfile.write(("event: " + kind + "\ndata: " + json.dumps({"type":kind, **fields}) + "\n\n").encode())
+                    self.wfile.flush()
+                try:
+                    emit("message_start", message={"id":uuid.uuid4().hex,"type":"message","role":"assistant",
+                        "model":body["model"],"content":[],"stop_reason":None,"stop_sequence":None,"usage":{}})
+                    index = 0
+                    for step in prompt.split():
+                        kind, _, value = step.partition(":")
+                        if kind in ("say", "count"):
+                            text = value if kind == "say" else f"turns={earlier}"
+                            emit("content_block_start", index=index, content_block={"type":"text","text":text})
+                            emit("content_block_stop", index=index)
+                            index += 1
+                        elif kind == "hold":
+                            (owner.ws.stub_dir / f"hold-{value}.pid").write_text(str(pid))
+                            deadline = time.monotonic() + 15
+                            while not (owner.ws.stub_dir / f"release-{value}").exists():
+                                if owner.consumer_stop.wait(.02) or not pid_alive(pid) or time.monotonic() >= deadline:
+                                    return  # Truly partial SSE; do not emit message_stop.
+                        elif kind == "exit":
+                            break
+                    emit("message_delta", delta={"stop_reason":"end_turn","stop_sequence":None})
+                    emit("message_stop")
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+        self.consumer = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Consumer)
+        self.consumer_thread = threading.Thread(target=self.consumer.serve_forever, daemon=True)
+        self.consumer_thread.start()
+        self.addCleanup(self.close_consumer)
+
+    def close_consumer(self):
+        self.consumer_stop.set()
+        self.consumer.shutdown()
+        self.consumer.server_close()
+        self.consumer_thread.join(2)
 
     def end_held_stand_ins(self):
         for marker in self.ws.stub_dir.glob("hold-*.pid"):
@@ -217,7 +321,8 @@ class ClaudeCase(unittest.TestCase):
                 pass
 
     def serve(self, **options) -> Server:
-        server = Server(self.ws, neutral=False, **options).start()
+        env = {**options.pop("env", {}), "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{self.consumer.server_port}"}
+        server = Server(self.ws, neutral=False, env=env, **options).start()
         self.addCleanup(server.stop)
         return server
 
@@ -241,10 +346,26 @@ class ClaudeCase(unittest.TestCase):
     def catalog_messages(self) -> list[dict]:
         return self._recorded("catalog-messages.jsonl")
 
+    def assert_launch(self, invocation, conversation, turn, model, effort, session=None, launch=None):
+        plugin = invocation["argv"][invocation["argv"].index("--plugin-dir") + 1]
+        self.assertTrue(Path(plugin).is_relative_to(self.ws.home / "turns"))
+        expected = bridge_launch_line(turn_config(self.ws.home, conversation, turn), plugin, model, effort, session)
+        self.assertEqual(invocation["argv"], expected)
+        if launch is not None:
+            self.assertEqual(launch["argv"][:2], ["/usr/bin/sandbox-exec", "-p"])
+            self.assertIn("(deny network*)", launch["argv"][2])
+            self.assertEqual(launch["argv"][3:], [str(self.claude), *expected])
+
+    def public_turn_log(self, conversation, turn):
+        # The original user/launch/end assertions remain exact. Private source
+        # captures and admission receipts now have separate protocol checks.
+        return [r for r in self.ws.turn_log(conversation, turn)
+                if r["type"] not in ("private_segment", "admission_seal")]
+
 
 class AssistantModeTests(ClaudeCase):
     def test_each_turn_gets_a_private_configuration_with_its_own_token_and_the_one_call_limit(self):
-        # The launch line itself (project server only, exact allows, no shell tool) is pinned in ``launch_line``.
+        # Exact native argv and the OS wrapper are checked independently below.
         server = self.serve()
         conversation = server.create("claude-code-local", "model-x", "low")
         self.assertEqual(server.turn(conversation, "say:a final").names()[-1], "turn_completed")
@@ -253,15 +374,26 @@ class AssistantModeTests(ClaudeCase):
         self.assertEqual(oct(turn_config(self.ws.home, conversation, 2).stat().st_mode & 0o777), "0o600")
         self.ws.release("mode")
         held.finish()
-        self.assertEqual(list((self.ws.home / "turns").iterdir()), [], "removed when the turn ends")
+        self.assertEqual([p.name for p in (self.ws.home / "turns").iterdir()], ["native-captures"],
+                         "private response evidence persists; launch configs and plugins are removed")
         first, second = self.ws.invocations()
-        tokens = [call["env"]["PA_EVENT_TOKEN"] for call in (first, second)]
+        configs = [call["config"]["mcpServers"]["pa"]["env"] for call in (first, second)]
+        tokens = [config["PA_EVENT_TOKEN"] for config in configs]
         self.assertRegex(tokens[0], r"^[0-9a-f]{32}$")
         self.assertNotEqual(*tokens)
         self.assertNotIn(tokens[0], " ".join(first["argv"]))  # in the private file, not on the command line
+        self.assertEqual([call["env"]["PA_EVENT_TOKEN"] for call in (first, second)], tokens)
         self.assertEqual(first["config"], {"mcpServers": {"pa": {
-            "command": str(REPO / "bin" / "pa-tools"), "args": [], "timeout": CALL_LIMIT_MS,
-            "env": {"PA_EVENT_SINK": first["env"]["PA_EVENT_SINK"], "PA_EVENT_TOKEN": tokens[0]}}}})
+            "command": str(REPO / "bin" / "pa-tools"), "args": ["--require-invocation-channel"],
+            "timeout": CALL_LIMIT_MS, "env": configs[0]}}})
+        for number, config in enumerate(configs, 1):
+            self.assertEqual(set(config), {"PA_EVENT_SINK", "PA_EVENT_TOKEN", "PA_INVOCATION_ADDRESS",
+                                          "PA_INVOCATION_TOKEN", "PA_INVOCATION_SCOPE"})
+            scope = json.loads(config["PA_INVOCATION_SCOPE"])
+            self.assertEqual(scope, self.launches(conversation)[number-1]["invocation_scope"])
+            self.assertEqual((scope["conversation_id"],scope["turn"]), (conversation,number))
+            self.assertNotIn(config["PA_INVOCATION_TOKEN"], " ".join((first,second)[number-1]["argv"]))
+        self.assertNotEqual(configs[0]["PA_INVOCATION_TOKEN"], configs[1]["PA_INVOCATION_TOKEN"])
         self.assertEqual({first["env"][name] for name in ("MCP_TOOL_TIMEOUT", "CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT")},
                          {str(CALL_LIMIT_MS)})
         self.assertEqual(first["env"]["ENABLE_CLAUDEAI_MCP_SERVERS"], "false")
@@ -308,10 +440,13 @@ class HistoryGuardTests(ClaudeCase):
             "PA_INVOCATION_SCOPE": json.dumps(turn.invocation_scope)})
         context = TurnContext(conversation, 1, REPO, self.ws.home / "turns", "sink", "token",
                               native_services=services, history=[], history_through_turn=0)
+        runtime = ClaudeCodeLocal()
+        runtime.catalog_refresh_end(runtime.catalog_refresh_begin(),
+                                    (CatalogModel('model-x', resolved_id='model-x-20990101'),))
         for session in (None, "existing-session"):
             with self.subTest(session=session):
                 native = {"session_id": session} if session else {}
-                launched = ClaudeCodeLocal().launch("model-x", "high", native, context)
+                launched = runtime.launch("model-x", "high", native, context)
                 try:
                     plugin = launched.argv[launched.argv.index("--plugin-dir") + 1]
                     self.assertTrue(Path(plugin).is_relative_to(context.private_dir))
@@ -345,17 +480,17 @@ class LaunchTests(ClaudeCase):
             # the result line repeats "hello"; it is delivered once
             self.assertEqual((first.names(), first.text()), (["turn_started", "text", "turn_completed"], said("hello")))
             [launch] = self.launches(conversation)
-            self.assertEqual(launch["argv"], [str(self.claude), *launch_line(self.ws.home, conversation, 1, model, effort)])
             self.assertEqual((launch["model"], launch["effort"]), (model, effort))
             invocation = self.ws.invocations()[-1]
-            self.assertEqual((invocation["argv"], Path(invocation["cwd"])), (launch_line(self.ws.home, conversation, 1, model, effort), REPO))
+            self.assert_launch(invocation, conversation, 1, model, effort, launch=launch)
+            self.assertEqual(Path(invocation["cwd"]), REPO)
 
             session = self.native(conversation)["session_id"]
             sessions.append(session)
             second = server.turn(conversation, "count say:again final")
             self.assertEqual((second.names()[-1], second.text()), ("turn_completed", said("turns=1", "again")))
-            self.assertEqual(self.launches(conversation)[1]["argv"][1:], launch_line(self.ws.home, conversation, 2, model, effort, session))
-            self.assertEqual(self.ws.invocations()[-1]["argv"], launch_line(self.ws.home, conversation, 2, model, effort, session))
+            self.assert_launch(self.ws.invocations()[-1], conversation, 2, model, effort, session,
+                               launch=self.launches(conversation)[1])
             self.assertEqual(self.native(conversation), {"session_id": session})
         self.assertEqual(self.sessions(), sorted(sessions))  # one session per conversation, none started by a resume
 
@@ -421,6 +556,50 @@ class LaunchTests(ClaudeCase):
                     self.assertNotIn(value.encode(), path.read_bytes(), path)
 
 
+class ConsumerEvidenceTests(ClaudeCase):
+    def test_resolved_wire_and_full_history_reach_separate_consumer_from_actual_child(self):
+        server = self.serve()
+        conversation = server.create("claude-code-local", "model-x", "high")
+        prompts = ("say:first final", "count say:second final")
+        self.assertEqual(server.turn(conversation, prompts[0]).text(), said("first"))
+        first_records = self.ws.records(conversation)
+        self.assertEqual(server.turn(conversation, prompts[1]).text(), said("turns=1", "second"))
+        records = self.ws.records(conversation)
+        self.assertEqual(records[:len(first_records)], first_records)
+        self.assertEqual(len(self.consumer_requests), 2)
+        self.assertEqual(len(self.ws.invocations()), 2)
+        self.assertEqual([request["earlier"] for request in self.consumer_requests], [0, 1])
+        captures = [record for record in records if record["type"] == "private_segment"]
+        self.assertEqual(len(captures), 2)
+        for number, (observed, record) in enumerate(zip(self.consumer_requests, captures), 1):
+            body, capture = observed["body"], record["capture"]
+            self.assertEqual((body["model"], capture["model"], capture["source_response"]["model"]),
+                             ("model-x-20990101",) * 3)
+            self.assertEqual(capture["projected_prefix"],
+                             {key: body[key] for key in ("system", "tools", "messages")})
+            expected_users = [prompts[0]] if number == 1 else [
+                prompts[0], '{"type":"turn_end","status":"completed"}', prompts[1]]
+            self.assertEqual([entry["content"] for entry in body["messages"] if entry["role"] == "user"],
+                             expected_users)
+            self.assertEqual([tool["name"] for tool in body["tools"]], ["expand_skill_details"])
+            self.assertEqual(len(capture["context_bindings"]), number)
+            for binding in capture["context_bindings"]:
+                user_index, update_index = binding["user_message_index"], binding["update_message_index"]
+                self.assertEqual(update_index, user_index+1)
+                self.assertEqual(body["messages"][user_index]["role"], "user")
+                self.assertEqual(body["messages"][update_index]["role"], "system")
+            self.assertEqual(record["turn"], number)
+            self.assertLess(record["seq"], next(r["seq"] for r in records
+                                                if r["turn"] == number and r["type"] == "end"))
+        first, second = [request["body"] for request in self.consumer_requests]
+        self.assertEqual(second["messages"][:-2], [*first["messages"], {
+            "role":"assistant", "content":captures[0]["capture"]["source_response"]["content"]},
+            {"role":"user", "content":'{"type":"turn_end","status":"completed"}'}])
+        self.assertEqual(self.ws.meta(conversation)["model"], "model-x")
+        self.assertEqual([call["prompt"] for call in self.ws.invocations()], list(prompts))
+        self.assertFalse(any(record["type"] in ("tool_call", "tool_result", "invoke_begin") for record in records))
+
+
 class SessionTests(ClaudeCase):
     def test_a_lost_session_is_an_explicit_error_and_never_a_fresh_session(self):
         server = self.serve()
@@ -442,7 +621,7 @@ class SessionTests(ClaudeCase):
             failure = lost.events[-1][1]
             self.assertEqual((failure["error_code"], failure["reason"], failure["next_actor"]),
                              ("session_unavailable", "runtime session unavailable", "agent"))
-            self.assertEqual(self.ws.invocations()[-1]["argv"], launch_line(self.ws.home, conversation, turn, "model-x", "high", session))
+            self.assert_launch(self.ws.invocations()[-1], conversation, turn, "model-x", "high", session)
         self.assertEqual(self.sessions(), [])
         self.assertEqual(self.native(conversation), {"session_id": session})
         read = server.read(conversation)  # the earlier messages, then two unanswered ones and no reply
@@ -497,12 +676,12 @@ class OutcomeTests(ClaudeCase):
                 if final == "turn_completed":
                     self.assertEqual((read["messages"], read["next_actor"]),
                                      ([asked(1, prompt), replied(1, text)], "user"))
-                    self.assertEqual(self.ws.turn_log(conversation, 1), saved_turn(prompt, reply=text))
+                    self.assertEqual(self.public_turn_log(conversation, 1), saved_turn(prompt, reply=text))
                 else:  # whatever was delivered before the failure is not saved as a reply
                     self.assertEqual(stream.events[-1][1]["reason"], REASONS[code])
                     self.assertEqual((read["messages"], read["next_actor"]),
                                      ([asked(1, prompt, "failed", code)], "agent"))
-                    self.assertEqual(self.ws.turn_log(conversation, 1), saved_turn(prompt, "failed", code))
+                    self.assertEqual(self.public_turn_log(conversation, 1), saved_turn(prompt, "failed", code))
                 self.assertEqual(len(self.launches(conversation)), 1)
         self.assertEqual(len(self.ws.invocations()), len(cases))  # one launch per request, none retried
 
@@ -537,7 +716,7 @@ class LifecycleTests(ClaudeCase):
         session = self.native(c)["session_id"]  # saved from Claude Code's first line, before the turn was cancelled
         after = server.turn(c, "count say:d final")
         self.assertEqual((after.names()[-1], after.text()), ("turn_completed", said("turns=1", "d")))
-        self.assertEqual(self.ws.invocations()[-1]["argv"], launch_line(self.ws.home, c, 2, "model-x", "low", session))
+        self.assert_launch(self.ws.invocations()[-1], c, 2, "model-x", "low", session)
 
 
 if __name__ == "__main__":
