@@ -25,11 +25,12 @@ class NativeJournalTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree,self.root)
         self.cid=self.store.create(RUNTIME,"model","high")["id"]
         self.turn=1
-        self.store.append(self.cid,1,"user",text="First /Users/example/user",next_actor="agent")
+        self.user_text=getattr(self,"user_text","First /Users/example/user")
+        self.store.append(self.cid,1,"user",text=self.user_text,next_actor="agent")
         self.store.append(self.cid,1,"launch",runtime=RUNTIME,model="model",effort="high")
         self.finishes=[]
         self.services=NativeServices(invocation_env={"PA_INVOCATION_ADDRESS":"127.0.0.1:1","PA_INVOCATION_TOKEN":"fixture","PA_INVOCATION_SCOPE":"{}"},
-            refresh_snapshot=self.snapshot,append_segment=self.append_segment,
+            refresh_snapshot=self.snapshot,inspect_snapshot=self.snapshot,append_segment=self.append_segment,
             import_public_history=lambda **k:None,attest_history=lambda **k:None,
             finish_capture=lambda **k:self.finishes.append(k))
 
@@ -45,8 +46,12 @@ class NativeJournalTests(unittest.TestCase):
                 "messages":[{"role":"user","content":text},{"role":"system","content":"native cwd"}],
                 "max_tokens":2048,"stream":True}
 
+    def receipt(self,journal,text=None):
+        return {"binding":journal.input_binding,"count":1,"origin":{"kind":"sdk"},
+                "text":journal.user_text if text is None else text,"forbidden":[]}
+
     def assemble(self,journal,body):
-        result=journal.assemble(body,account_binding=BINDING)
+        result=journal.assemble(body,input_receipt=self.receipt(journal),account_binding=BINDING)
         journal.admit_request(self.snapshot(provider=PROVIDER,wire_format=WIRE_FORMAT).digest)
         return result
 
@@ -111,7 +116,8 @@ class NativeJournalTests(unittest.TestCase):
     def test_current_input_mismatch_stops_before_capture(self):
         journal=NativeJournal(self.services,turn=1,policy="policy",context_update="UTC first")
         with self.assertRaises(NativeHistoryUnavailable):
-            self.assemble(journal,self.native("different current input"))
+            journal.assemble(self.native("different current input"),
+                input_receipt=self.receipt(journal,"different current input"))
         self.assertEqual(journal.sequences,[])
 
     def test_unknown_native_catalog_outside_tools_is_not_forwarded(self):
@@ -143,6 +149,8 @@ class NativeJournalTests(unittest.TestCase):
             journal.capture(self.response([{"type":"text","text":"Admitted before Stop."}],"end_turn"))
             with self.assertRaises(NativeHistoryUnavailable):
                 journal.admit_request("previous receipt")
+            journal.finish(complete=True)
+        self.assertEqual(self.finishes[-1]["through_seq"],self.store.records(self.cid)[-1]["seq"])
         saved=[r for r in self.store.records(self.cid) if r.get("capture")]
         self.assertEqual(len(saved),1)
         self.assertEqual(saved[0]["capture"]["source_response"]["content"],
@@ -151,7 +159,7 @@ class NativeJournalTests(unittest.TestCase):
     def test_unknown_cross_launch_account_omits_optional_source_but_retains_public(self):
         self.complete_first_turn();self.next_turn()
         journal=NativeJournal(self.services,turn=2,policy="policy",context_update="UTC second")
-        body=journal.assemble(self.native("Second user"))
+        body=journal.assemble(self.native("Second user"),input_receipt=self.receipt(journal))
         blocks=[b for m in body["messages"] if isinstance(m["content"],list) for b in m["content"]]
         self.assertFalse(any(b.get("type")=="thinking" for b in blocks))
         self.assertEqual([b["id"] for b in blocks if b.get("type")=="tool_use"],["host-1"])

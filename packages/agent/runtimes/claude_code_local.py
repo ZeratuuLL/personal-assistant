@@ -11,6 +11,7 @@ import threading
 
 from .. import assistant_mode
 from ..context import NativeHistoryUnavailable
+from .native_auth_proxy import NativeAuthProxy
 from .native_confinement import command_prefix
 from .native_gateway import NativeGateway
 from .base import CatalogFailed, CatalogModel, Final, Launch, Native, Text, TurnContext
@@ -44,7 +45,9 @@ class ClaudeCodeLocal:
         prefix = command_prefix()
         gateway = NativeGateway(context, upstream=os.environ.get("ANTHROPIC_BASE_URL", "https://api.anthropic.com"),
                                 policy=assistant_mode.text_with_skills(), context_update=assistant_mode.context_update())
+        proxy = None
         try:
+            proxy = NativeAuthProxy(model_origin=gateway.endpoint.geturl())
             limit_ms = assistant_mode.CALL_LIMIT_SECONDS * 1000
             config = assistant_mode.write_config(
                 context.private_dir / f"{context.conversation_id}-{context.turn}.mcp.json",
@@ -66,11 +69,21 @@ class ClaudeCodeLocal:
             env = {"ENABLE_CLAUDEAI_MCP_SERVERS": "false", "MCP_TOOL_TIMEOUT": str(limit_ms),
                    "CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT": str(limit_ms),
                    "CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH": str(DESCRIPTION_LIMIT),
-                   "ANTHROPIC_BASE_URL": gateway.address, "NO_PROXY": "127.0.0.1,localhost",
-                   "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}
-            return Launch(argv, env, (config,), command_prefix=prefix, close=gateway.close)
+                   "ANTHROPIC_BASE_URL": gateway.address,
+                   "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+                   **proxy.environment(gateway.address)}
+            def close():
+                try:
+                    gateway.close()
+                finally:
+                    proxy.close()
+            return Launch(argv, env, (config,), command_prefix=prefix, close=close)
         except BaseException:
-            gateway.close()
+            try:
+                gateway.close()
+            finally:
+                if proxy is not None:
+                    proxy.close()
             raise
 
     def __init__(self):

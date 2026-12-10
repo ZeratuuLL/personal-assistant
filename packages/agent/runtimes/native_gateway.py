@@ -139,18 +139,23 @@ class NativeGateway:
         self._thread = threading.Thread(target=lambda: self._server.serve_forever(poll_interval=0.05), daemon=True)
         self._thread.start()
         try:
-            self.plugin = create_plugin(self._root / "plugin", address=self.address, token=self._token, registry=self.registry)
+            self.plugin = create_plugin(self._root / "plugin", address=self.address, token=self._token, registry=self.registry,
+                                        input_binding=self.journal.input_binding)
         except BaseException:
             self.close()
             raise
 
     def _assemble(self, request):
-        if set(request) != {"source", "raw"} or request["source"] != {"compose": True, "context": True}:
+        if (not isinstance(request, dict) or set(request) != {"source", "raw"}
+                or not isinstance(request["source"], dict)
+                or set(request["source"]) != {"compose", "context", "input"}
+                or request["source"]["compose"] is not True
+                or request["source"]["context"] is not True):
             raise NativeProtocolError()
         with self._lock:
             if self._closing or self._inflight or self._receipts:
                 raise NativeProtocolError()
-            body = self.journal.assemble(request["raw"],
+            body = self.journal.assemble(request["raw"], input_receipt=request["source"]["input"],
                 account_binding=account_binding(request["raw"], self.endpoint.geturl()))
             raw = _encoded(body)
             self._receipts[hashlib.sha256(raw).hexdigest()] = {
@@ -177,7 +182,7 @@ class NativeGateway:
             self._calls.add(call)
         try:
             result = call.wait()
-            snapshot = self.journal._snapshot()
+            snapshot = self.journal.inspect()
             matches = [e for e in snapshot.current_exchange if e["type"] == "tool_result" and e["call_id"] == request["call_id"]]
             if len(matches) != 1 or matches[0]["result"] != result:
                 raise NativeHistoryUnavailable()

@@ -1,13 +1,21 @@
 const base=ADDRESS;
 const token=TOKEN;
 const definitions=DEFINITIONS;
-const source={compose:false,context:false};
+const binding=INPUT_BINDING;
+const source={compose:false,context:false,input:null};
+let submissions=0;
 async function post($,path,body){
  const reply=await $.http.fetch(base+path,{method:"POST",redirect:"manual",headers:{"content-type":"application/json","x-pa-bridge":token},body:JSON.stringify(body)});
  if(!reply.ok)throw new Error("assistant unavailable");
  return JSON.parse(reply.text);
 }
 export const register=on=>{
+ on("prompt.submit",async($,e,next)=>{
+  submissions++;
+  source.input={binding,count:submissions,origin:e.origin,text:e.text,
+   forbidden:["command","isMeta","attachments","turnId"].filter(k=>Object.prototype.hasOwnProperty.call(e,k))};
+  try{return await next(e);}catch(error){source.input=null;throw error;}
+ });
  on("session.start",async($,e,next)=>{
   for(const tool of definitions)await $.tool.register(tool);
   return next(e);

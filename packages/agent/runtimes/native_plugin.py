@@ -13,7 +13,7 @@ def _write(path, value):
         stream.write(value)
 
 
-def create_plugin(root, *, address, token, registry):
+def create_plugin(root, *, address, token, registry, input_binding):
     root = Path(root)
     tools = generate.tools_document(registry.definitions)["tools"] + [invoke.loader_definition()]
     definitions = [{"name": t["name"], "description": t["description"],
@@ -22,6 +22,7 @@ def create_plugin(root, *, address, token, registry):
     _write(root / "hooks/hooks.json", '{"modules":["./register.ts"]}')
     module = Path(__file__).with_suffix(".ts").read_text()
     module = module.replace("ADDRESS", json.dumps(address)).replace("TOKEN", json.dumps(token))
+    module = module.replace("INPUT_BINDING", json.dumps(input_binding))
     module = module.replace("DEFINITIONS", json.dumps(definitions, ensure_ascii=False))
     _write(root / "hooks/register.ts", module)
     return root

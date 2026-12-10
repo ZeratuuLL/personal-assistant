@@ -54,8 +54,16 @@ class NativeJournal:
         self.model = None
         self.account_binding = None
         self.admission = None
+        self.input_rejected = False
         self.source_id = "native-launch-" + uuid.uuid4().hex
+        if services.inspect_snapshot is None:
+            raise NativeHistoryUnavailable()
         self.snapshot = self._snapshot()
+        users = [record for record in self.snapshot.source_records
+                 if record["turn"] == turn and record["type"] == "user"]
+        if len(users) != 1:
+            raise NativeHistoryUnavailable()
+        self.input_binding = {"launch": self.source_id, "user": users[0]}
         self.historical = self.snapshot.public_history
         current = self.snapshot.current_exchange
         if len(current) != 1 or current[0]["type"] != "user" or current[0]["turn"] != turn:
@@ -157,19 +165,28 @@ class NativeJournal:
         self.public = public
         return bootstrap,messages
 
-    def assemble(self, native_body, *, account_binding=None):
+    def validate_input(self, receipt):
+        if (self.input_rejected or not isinstance(receipt, dict)
+                or set(receipt) != {"binding", "count", "origin", "text", "forbidden"}
+                or receipt["binding"] != self.input_binding
+                or type(receipt["count"]) is not int or receipt["count"] != 1
+                or receipt["origin"] != {"kind": "sdk"}
+                or receipt["text"] != self.user_text or receipt["forbidden"] != []):
+            self.input_rejected = True
+            raise NativeHistoryUnavailable()
+
+    def inspect(self):
+        snapshot = self.services.inspect_snapshot(provider=PROVIDER, wire_format=WIRE_FORMAT)
+        if not snapshot.complete or snapshot.history_through_turn != self.turn - 1:
+            raise NativeHistoryUnavailable()
+        return snapshot
+
+    def assemble(self, native_body, *, input_receipt, account_binding=None):
         if not isinstance(native_body,dict) or not isinstance(native_body.get("model"),str):
             raise NativeProtocolError()
-        # Source hooks remove harness attachments. Verify the actual current CLI
-        # input is present as user data before replacing the engine envelope.
-        users = [m for m in native_body.get("messages",[]) if m.get("role")=="user"
-                 and (isinstance(m.get("content"),str) or any(b.get("type")=="text" for b in m.get("content",[])))]
-        if not users:
-            raise NativeHistoryUnavailable()
-        latest = users[-1]["content"]
-        text = latest if isinstance(latest,str) else "".join(b["text"] for b in latest if b.get("type")=="text")
-        if text != self.user_text:
-            raise NativeHistoryUnavailable()
+        # Current input ownership comes from the engine-stamped SDK submission,
+        # not concatenated send-time attachments or reminder/path text patterns.
+        self.validate_input(input_receipt)
         snapshot = self._snapshot()
         if snapshot.public_history != self.historical:
             raise NativeHistoryUnavailable()
@@ -247,6 +264,6 @@ class NativeJournal:
         self.pending=[{key:entry[key] for key in ("call_id","name","arguments")} for entry in public if entry["type"]=="tool_call"]
 
     def finish(self, *, complete):
-        snapshot=self._snapshot()
+        snapshot=self.inspect()
         self.services.finish_capture(source_id=self.source_id,complete=complete,
             segment_sequences=tuple(self.sequences),through_seq=snapshot.sequence)

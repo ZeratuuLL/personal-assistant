@@ -1,6 +1,7 @@
 """Production adapter ownership and private launch capability checks."""
 import json
 from types import SimpleNamespace
+from urllib.parse import urlsplit
 import unittest
 from unittest.mock import Mock,patch
 from packages.agent.runtimes import claude_code_local,codex_local
@@ -17,7 +18,7 @@ class NativeLaunchTests(unittest.TestCase):
     def test_claude_launch_binds_model_resume_plugin_and_private_services(self):
         context=TurnContext(self.cid,1,self.root,self.root/"private","event-address","event-token",
                             native_services=self.services)
-        gateway=SimpleNamespace(plugin=self.root/"plugin",names=NativeNames(),address="http://127.0.0.1:1",close=Mock())
+        gateway=SimpleNamespace(endpoint=urlsplit("https://api.anthropic.com"),plugin=self.root/"plugin",names=NativeNames(),address="http://127.0.0.1:1",close=Mock())
         for native in ({},{"session_id":"retained"}):
             with self.subTest(native=native),patch.object(claude_code_local,"NativeGateway",return_value=gateway),patch.object(claude_code_local,"command_prefix",return_value=("wrapper","policy")):
                 launch=claude_code_local.ClaudeCodeLocal().launch("selected-model","high",native,context)
@@ -43,7 +44,7 @@ class NativeLaunchTests(unittest.TestCase):
 
     def test_setup_failure_closes_gateway_before_launch_ownership_transfer(self):
         context=TurnContext(self.cid,1,self.root,self.root/"private","sink","token",native_services=self.services)
-        gateway=SimpleNamespace(close=Mock())
+        gateway=SimpleNamespace(endpoint=urlsplit("https://api.anthropic.com"),close=Mock())
         with patch.object(claude_code_local,"NativeGateway",return_value=gateway),patch.object(claude_code_local,"command_prefix",return_value=("wrapper",)),patch.object(claude_code_local.assistant_mode,"write_config",side_effect=OSError):
             with self.assertRaises(OSError):
                 claude_code_local.ClaudeCodeLocal().launch("model","high",{},context)

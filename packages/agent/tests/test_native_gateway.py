@@ -50,7 +50,7 @@ class GatewayTests(unittest.TestCase):
         self.addCleanup(self.invocations.close)
         self.services=NativeServices(invocation_env={
             "PA_INVOCATION_ADDRESS":self.invocations.address,"PA_INVOCATION_TOKEN":"fixture-channel-token",
-            "PA_INVOCATION_SCOPE":json.dumps(self.scope)},refresh_snapshot=self.snapshot,
+            "PA_INVOCATION_SCOPE":json.dumps(self.scope)},refresh_snapshot=self.snapshot,inspect_snapshot=self.snapshot,
             append_segment=self.append_segment,import_public_history=lambda **k:None,
             attest_history=lambda **k:None,finish_capture=lambda **k:self.finishes.append(k))
         self.payload=b"".join(events())
@@ -107,8 +107,13 @@ class GatewayTests(unittest.TestCase):
         connection.close()
         return status,payload
 
+    def source(self):
+        return {"compose":True,"context":True,"input":{
+            "binding":self.gateway.journal.input_binding,"count":1,"origin":{"kind":"sdk"},
+            "text":self.gateway.journal.user_text,"forbidden":[]}}
+
     def assembled(self):
-        status,payload=self.request("/assemble",{"source":{"compose":True,"context":True},
+        status,payload=self.request("/assemble",{"source":self.source(),
                          "raw":self.native("First /Users/example/user")},authorized=True)
         self.assertEqual(status,200)
         return json.loads(payload)["body"].encode()
@@ -153,7 +158,7 @@ class GatewayTests(unittest.TestCase):
 
     def test_second_assembly_cannot_replace_an_outstanding_admission(self):
         original=self.assembled()
-        status,_=self.request("/assemble",{"source":{"compose":True,"context":True},
+        status,_=self.request("/assemble",{"source":self.source(),
             "raw":self.native("First /Users/example/user",model="other-model")},authorized=True)
         self.assertEqual(status,403)
         self.assertEqual(self.seen,[])
@@ -161,6 +166,38 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(self.seen[0][1]["model"],"model")
         record=[r for r in self.store.records(self.cid) if r.get("capture")][0]
         self.assertEqual(record["capture"]["model"],"model")
+
+    def test_invalid_typed_input_provenance_never_forwards_or_executes(self):
+        variants=[("count",0),("count",2),("count",True),("text","changed"),
+                  ("origin",{"kind":"composer"}),("binding",{"launch":"foreign","user":{}}),
+                  ("forbidden",["command"]),("forbidden",["isMeta"]),
+                  ("forbidden",["attachments"]),("forbidden",["turnId"]),("missing",None)]
+        for field,value in variants:
+            # Each defect starts with a fresh bound journal so a previous
+            # invalidation cannot accidentally make a later assertion pass.
+            self.gateway.journal=journal_fixture.NativeJournal(self.services,turn=1,
+                policy="owned policy",context_update="UTC first",names=self.gateway.names)
+            original=self.source()
+            source=copy.deepcopy(original)
+            if field=="missing":source["input"]=None
+            else:source["input"][field]=value
+            with self.subTest(field=field,value=value):
+                self.assertEqual(self.request("/assemble",{"source":source,
+                    "raw":self.native(self.gateway.journal.user_text)},authorized=True)[0],403)
+                self.assertEqual(self.request("/assemble",{"source":original,
+                    "raw":self.native(self.gateway.journal.user_text)},authorized=True)[0],403)
+        self.assertEqual(self.seen,[])
+        self.assertEqual(self.executions,[])
+
+    def test_native_added_blocks_do_not_replace_typed_user_input(self):
+        raw=self.native(self.gateway.journal.user_text)
+        raw["messages"][0]["content"]=[{"type":"text","text":"unowned native attachment"},
+            {"type":"text","text":self.gateway.journal.user_text}]
+        status,payload=self.request("/assemble",{"source":self.source(),"raw":raw},authorized=True)
+        self.assertEqual(status,200)
+        body=json.loads(json.loads(payload)["body"])
+        self.assertEqual(body["messages"][0],{"role":"user","content":self.gateway.journal.user_text})
+        self.assertEqual(sum(m.get("content")==self.gateway.journal.user_text for m in body["messages"]),1)
 
     def test_unacknowledged_or_changed_call_identity_never_executes(self):
         call={"call_id":"invented","name":"weather","arguments":{"operation":"search"}}
