@@ -450,6 +450,18 @@ scenario("an expiry is saved only when Expedia returned one", async (world) => {
   assert.equal(world.record?.access?.expires_at, null);
 });
 
+for (const [wording, named] of [["omits the token kind", undefined], ["names it in another case", "Bearer"]] as const) {
+  scenario(`the saved kind is the Bearer scheme the tenant proof used when Expedia ${wording}`, async (world) => {
+    world.record = record(1, null);
+    world.answers = [CODE];
+    world.verify = () =>
+      ({ token: NEW_TOKEN, tenant_id: TENANT, ...(named === undefined ? {} : { token_kind: named }) }) as unknown as VerificationResponse;
+    await searchStays("main", STAYS_REQUEST, world.options());
+    assert.deepEqual(world.calls.tenant, [NEW_TOKEN]);
+    assert.equal(world.saves[0]?.access?.token_kind, "bearer");
+  });
+}
+
 scenario("a profile once verified for one tenant refuses new access for another, even after its access expired; the prior record survives", async (world) => {
   const before = structuredClone(world.record);
   world.answers = [CODE];

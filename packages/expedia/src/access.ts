@@ -389,7 +389,8 @@ async function recoveredToken(
     {
       token: issued.token,
       tenant_id: issued.tenant_id,
-      token_kind: issued.token_kind,
+      // The tenant proof above was sent with this token as a Bearer credential; the metadata's spelling is not persisted.
+      token_kind: "bearer",
       // Expedia's own value or none: the store validates it, and no expiry is assumed.
       expires_at: issued.expires_at ?? null,
       verified_at: new Date(now()).toISOString(),
