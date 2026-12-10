@@ -51,7 +51,19 @@ class AdmissionSealTests(unittest.TestCase):
                         "seal": {"version": 1, "scope": scope, "drained": True,
                                  "admitted": [identity] if admitted else [], "through_seq": len(records)}})
         records.append({"type": "end", "status": "cancelled"})
-        return [copy.deepcopy({"seq": i, "turn": 1, **record}) for i, record in enumerate(records, 1)]
+        saved = [copy.deepcopy({"seq": i, "turn": 1, **record}) for i, record in enumerate(records, 1)]
+        saved[-1]["history_evidence"] = history_evidence(
+            saved, turn=1, source_id="provisional-proof", complete=False, segment_sequences=(3,))
+        return saved
+
+    def rebind_seal_reference(self, records):
+        """Keep the commit valid when testing other seal/ledger conditions."""
+        seal = next(record for record in records if record["type"] == "admission_seal")
+        end = next(record for record in records if record["type"] == "end")
+        references = end["history_evidence"]["source_records"]
+        end["history_evidence"]["source_records"] = [
+            ref for ref in references if ref["seq"] != seal["seq"]
+        ] + [{"seq": seal["seq"], "digest": history_digest(seal)}]
 
     def import_fields(self, records, *, result=None, outcome="cancelled"):
         call = records[2]["segment"]["response"]["public"][0]
@@ -72,6 +84,56 @@ class AdmissionSealTests(unittest.TestCase):
             self.assertEqual(records, before)
             self.assertIsNone(admission_seal_for(records[:-1], 1))
             self.assertEqual(admission_seal_for(records[:-1] + [records[-1]], 1), records[-2]["seal"])
+
+    def test_incomplete_provisional_manifest_accepts_only_exact_end_and_commit(self):
+        records = self.records()
+        end = copy.deepcopy(records[-1])
+        self.assertFalse(end["history_evidence"]["complete"])
+        self.assertEqual(admission_seal_for(records[:-1] + [end], 1), records[-2]["seal"])
+        self.assertIsNone(admission_seal_for(records[:-1], 1))
+        end["seq"] += 1
+        self.assertIsNone(admission_seal_for(records[:-1] + [end], 1))
+        seal_ref = {"seq": records[-2]["seq"], "digest": history_digest(records[-2])}
+        self.assertIn(seal_ref, records[-1]["history_evidence"]["source_records"])
+        self.assertEqual(build_context(records), build_context(records[:-2] + [records[-1]]))
+
+    def test_recovered_orphan_seal_stays_unknown_even_with_a_matching_manifest(self):
+        records = self.records()
+        orphan = records[:-1]
+        self.assertIsNone(admission_seal_for(orphan, 1))
+        recovered_end = {**copy.deepcopy(records[-1]), "recovered": True}
+        recovered = orphan + [recovered_end]
+        recovered_end["history_evidence"] = history_evidence(
+            recovered, turn=1, source_id="recovery-cannot-certify", complete=False, segment_sequences=(3,))
+        self.assertIsNone(admission_seal_for(recovered, 1))
+        with self.assertRaises(ValueError):
+            self.import_fields(recovered)
+
+    def test_missing_malformed_or_wrong_end_seal_commitment_is_refused(self):
+        for change in ("missing_evidence", "missing_refs", "wrong_type", "missing_seal",
+                       "wrong_digest", "wrong_seq", "extra_ref_field"):
+            records = self.records()
+            end = records[-1]
+            if change == "missing_evidence":
+                end.pop("history_evidence")
+            elif change == "missing_refs":
+                end["history_evidence"].pop("source_records")
+            elif change == "wrong_type":
+                end["history_evidence"]["source_records"] = {}
+            else:
+                references = end["history_evidence"]["source_records"]
+                reference = next(ref for ref in references if ref["seq"] == records[-2]["seq"])
+                if change == "missing_seal":
+                    references.remove(reference)
+                elif change == "wrong_digest":
+                    reference["digest"] = "wrong"
+                elif change == "wrong_seq":
+                    reference["seq"] += 10
+                else:
+                    reference["extra"] = None
+            self.assertIsNone(admission_seal_for(records, 1), change)
+            with self.assertRaises(ValueError):
+                self.import_fields(records)
 
     def test_untagged_anthropic_and_tagged_openai_use_their_outer_launch_pair(self):
         for admitted in (False, True):
@@ -102,6 +164,7 @@ class AdmissionSealTests(unittest.TestCase):
         for key, value in (("conversation_id", "other"), ("turn", 2), ("launch_id", "other")):
             records = self.records()
             records[-2]["seal"]["scope"][key] = value
+            self.rebind_seal_reference(records)
             self.assertIsNone(admission_seal_for(records, 1), key)
         for change in ("no_scope", "no_pair", "api_pair", "launch_id", "record_launch", "scope_turn"):
             records = self.records()
@@ -117,6 +180,7 @@ class AdmissionSealTests(unittest.TestCase):
                 records[-2]["launch_id"] = "other"
             else:
                 records[1]["invocation_scope"]["turn"] = True
+            self.rebind_seal_reference(records)
             self.assertIsNone(admission_seal_for(records, 1), change)
 
     def test_invalid_seal_version_drain_fence_position_or_duplicate_is_refused(self):
@@ -125,6 +189,7 @@ class AdmissionSealTests(unittest.TestCase):
                            ("admitted", ["x", "x"]), ("admitted", ["z", "a"]), ("extra", None)):
             records = self.records()
             records[-2]["seal"][key] = value
+            self.rebind_seal_reference(records)
             self.assertIsNone(admission_seal_for(records, 1), (key, value))
         for kind in ("usage", "admission_seal", "launch", "end"):
             records = self.records()
@@ -184,6 +249,7 @@ class AdmissionSealTests(unittest.TestCase):
                     record["seq"] = sequence
                     if record["type"] == "admission_seal":
                         record["seal"]["through_seq"] = sequence - 1
+            self.rebind_seal_reference(records)
             self.assertIsNone(admission_seal_for(records, 1), change)
 
     def test_durable_uncertainty_stays_uncertain_and_cannot_be_imported_as_not_started(self):

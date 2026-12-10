@@ -150,8 +150,9 @@ def admission_seal_for(records: list[dict], turn: int) -> dict | None:
     """Return a validated private seal for a finalized turn, never infer absence.
 
     Settlement callers must supply the exact provisional end with its assigned
-    sequence. Import callers supply persisted records. The Store additionally
-    binds scope.conversation_id to the destination conversation under its lock.
+    sequence and an evidence manifest committing to this seal (it may still be
+    incomplete). Recovery ends cannot certify admission. Import callers supply
+    persisted records; Store also binds the destination conversation under lock.
     """
     from ..domain_api.invocation_channel import ChannelError, binding_for, checked_scope, execution_id
     try:
@@ -193,6 +194,12 @@ def admission_seal_for(records: list[dict], turn: int) -> dict | None:
                 or record["seq"] != seal["through_seq"] + 1 or end["seq"] != record["seq"] + 1
                 or launch["seq"] >= record["seq"]
                 or end.get("status") not in ("completed", "failed", "cancelled", "interrupted")):
+            return None
+        evidence = end.get("history_evidence")
+        if (end.get("recovered") is True or not isinstance(evidence, dict)
+                or not isinstance(evidence.get("source_records"), list)
+                or not any(_snapshot_bytes(ref) == _snapshot_bytes(_source_ref(record))
+                           for ref in evidence["source_records"])):
             return None
         captured = {}
         for source in _turn_sources(records, turn):
