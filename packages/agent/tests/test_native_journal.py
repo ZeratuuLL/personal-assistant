@@ -165,6 +165,59 @@ class NativeJournalTests(unittest.TestCase):
         self.assertEqual([b["id"] for b in blocks if b.get("type")=="tool_use"],["host-1"])
         self.assertEqual([b["tool_use_id"] for b in blocks if b.get("type")=="tool_result"],["host-1"])
 
+    def test_changed_captured_prefix_or_public_projection_refuses_without_store_changes(self):
+        from packages.agent.runtimes.base import NativeCapture
+        self.complete_first_turn();self.next_turn()
+        before=copy.deepcopy(self.store.records(self.cid))
+        for defect in ("prefix","public","output","duplicate_id"):
+            with self.subTest(defect=defect):
+                journal=NativeJournal(self.services,turn=2,policy="policy",context_update="UTC second")
+                segment,capture=journal.captures[-1]
+                segment=copy.deepcopy(segment)
+                saved=capture.to_dict()
+                if defect=="prefix":
+                    saved["projected_prefix"]["system"]=[{"type":"text","text":"changed bootstrap"}]
+                elif defect=="public":
+                    segment["response"]["public"]=[{"type":"assistant","text":"changed public\n\n"}]
+                elif defect=="output":
+                    segment["response"]["output"]=[{"type":"text","text":"changed output"}]
+                else:
+                    segment["response"]["output"]=[{"type":"tool_use","id":"host-1",
+                        "name":"weather","input":CALL["arguments"]}]
+                    segment["response"]["public"]=[copy.deepcopy(CALL)]
+                journal.captures[-1]=(segment,NativeCapture.from_dict(saved))
+                with self.assertRaises(NativeHistoryUnavailable):
+                    self.assemble(journal,self.native("Second user"))
+                self.assertEqual(journal.sequences,[])
+                self.assertEqual(self.store.records(self.cid),before)
+
+    def test_omitted_optional_capture_has_no_invented_continuation(self):
+        from unittest.mock import patch
+        from packages.agent.api import wire
+        self.complete_first_turn();self.next_turn()
+        journal=NativeJournal(self.services,turn=2,policy="policy",context_update="UTC second")
+        saved=[capture.payload for _,capture in journal.captures]
+        with patch.object(wire,"initial_native_anthropic",wraps=wire.initial_native_anthropic) as restore:
+            body=journal.assemble(self.native("Second user"),input_receipt=self.receipt(journal))
+        self.assertIsNone(restore.call_args.args[1])
+        self.assertEqual(restore.call_args.kwargs["target"]["protocol"],"anthropic-native-v1")
+        self.assertEqual(restore.call_args.kwargs["owned_context_updates"],[{"turn":1,"text":"UTC first"}])
+        self.assertEqual([capture.payload for _,capture in journal.captures],saved)
+        self.assertEqual(body["messages"][-1],{"role":"system","content":"UTC second"})
+
+    def test_required_incompatible_opaque_refuses_before_reconstruction(self):
+        from unittest.mock import patch
+        from packages.agent.api import wire
+        self.complete_first_turn();self.next_turn()
+        journal=NativeJournal(self.services,turn=2,policy="policy",context_update="UTC second")
+        # Retain only the source whose response is still in a tool-use phase.
+        journal.captures=journal.captures[:1]
+        with patch.object(wire,"initial_native_anthropic") as restore:
+            with self.assertRaises(NativeHistoryUnavailable):
+                journal.assemble(self.native("Second user"),input_receipt=self.receipt(journal))
+        restore.assert_not_called()
+        self.assertEqual(journal.sequences,[])
+
 
 if __name__=="__main__":
     unittest.main()

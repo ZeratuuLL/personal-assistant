@@ -112,14 +112,17 @@ class NativeJournal:
                    for segment, capture in captures):
                 raise NativeHistoryUnavailable()
             captures = []
+        target = {"runtime": RUNTIME, "model": model, "protocol": WIRE_FORMAT}
         if self.captures:
             first = self.captures[0][1].projected_prefix
             bootstrap = {"system": first["system"], "tools": first["tools"]}
             loader = bootstrap["tools"]
             if len(loader) != 1 or loader[0].get("name") != "expand_skill_details":
                 raise NativeHistoryUnavailable()
-            state = {"version":3, "provider":PROVIDER, "target":{"runtime":RUNTIME,"model":model},
-                     "bootstrap":copy.deepcopy(bootstrap), "updates":[], "responses":[], "input":[]}
+        if captures:
+            state = {"version": 3, "provider": PROVIDER, "target": target,
+                     "bootstrap": copy.deepcopy(bootstrap), "updates": [],
+                     "responses": [], "input": []}
             for segment, capture in captures:
                 if capture.model != model and _opaque(capture.source_response["content"]):
                     raise NativeHistoryUnavailable()
@@ -130,21 +133,19 @@ class NativeJournal:
                 response.update(input=prefix["messages"], output_digest=wire.digest(response["output"]))
                 state["responses"].append(response)
                 state["input"] = copy.deepcopy(prefix["messages"])
-        # Neutral updates remain data with explicit provenance, including updates
-        # imported from another backend. Never discover them by matching text.
-        if updates:
-            if state is None:
-                state = {"version":3,"provider":PROVIDER,"target":{"runtime":RUNTIME,"model":model},
-                         "bootstrap":copy.deepcopy(bootstrap),"updates":[],"responses":[],"input":[]}
-            for update in updates:
-                if update["turn"] >= self.turn:
-                    raise NativeHistoryUnavailable()
-                state["updates"].append({"turn":update["turn"],"anchor":_anchor(self.initial_history,update["turn"]),
-                                        "item":{"role":"system","content":update["text"]}})
+            # Only declarations retained in this source belong to its captured
+            # prefix. Neutral later declarations are merged separately below.
+            for update in captures[-1][1].context_updates:
+                state["updates"].append({
+                    "turn": update["turn"], "anchor": _anchor(self.initial_history, update["turn"]),
+                    "item": {"role": "system", "content": update["text"]}})
+        if any(update["turn"] >= self.turn for update in updates):
+            raise NativeHistoryUnavailable()
         try:
-            public, messages, state = wire.initial(PROVIDER,self.initial_history,state,
-                target={"runtime":RUNTIME,"model":model},bootstrap=bootstrap,turn=self.turn,
-                context_update=lambda:self.update)
+            public, messages, state = wire.initial_native_anthropic(
+                self.initial_history, state, target=target, bootstrap=bootstrap,
+                turn=self.turn, context_update=self.update, owned_context_updates=updates,
+                project_response=lambda blocks: normalized_response({"content": blocks}, self.names))
         except ProviderError:
             raise NativeHistoryUnavailable() from None
         self.updates = [{"turn":u["turn"],"text":u["item"]["content"]} for u in state["updates"]]
