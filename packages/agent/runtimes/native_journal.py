@@ -9,6 +9,7 @@ import uuid
 from ..api import wire
 from ..api.transport import ProviderError
 from ..context import NativeHistoryUnavailable, public_entry
+from ...domain_api.invoke import visible_definitions
 from .base import NativeCapture
 from .native_protocol import NativeNames, NativeProtocolError, public_response
 
@@ -37,6 +38,24 @@ def _anchor(history, turn):
         if entry["type"] == "user" and entry["turn"] == turn:
             return count
     raise NativeHistoryUnavailable()
+
+
+def _visible_tools(history, anchor=None):
+    if anchor is not None:
+        if type(anchor) is not int or anchor < 0:
+            raise NativeHistoryUnavailable()
+        prefix, count = [], 0
+        for entry in history:
+            if entry["type"] != "assistant":
+                if count == anchor:
+                    break
+                count += 1
+            prefix.append(entry)
+        if count != anchor:
+            raise NativeHistoryUnavailable()
+        history = prefix
+    return [{**definition, "strict": False}
+            for definition in visible_definitions(wire.loaded_skills(history))]
 
 
 class NativeJournal:
@@ -104,6 +123,12 @@ class NativeJournal:
         state = None
         updates = list(self.snapshot.owned_context_updates)
         captures = self.captures
+        # Visibility belongs to each original request, not the later restored
+        # conversation. Validate even optional captures that cannot be reused.
+        for segment, capture in captures:
+            if capture.projected_prefix["tools"] != _visible_tools(
+                    self.initial_history, segment["response"]["anchor"]):
+                raise NativeHistoryUnavailable()
         latest = {segment["source_turn"]: capture for segment, capture in captures}
         incompatible = any(_opaque(capture.source_response["content"]) and (
             capture.model != model or self.account_binding is None
@@ -120,9 +145,6 @@ class NativeJournal:
         if self.captures:
             first = self.captures[0][1].projected_prefix
             bootstrap = {"system": first["system"], "tools": first["tools"]}
-            loader = bootstrap["tools"]
-            if len(loader) != 1 or loader[0].get("name") != "expand_skill_details":
-                raise NativeHistoryUnavailable()
         if captures:
             state = {"version": 3, "provider": PROVIDER, "target": target,
                      "bootstrap": copy.deepcopy(bootstrap), "updates": [],
@@ -131,7 +153,7 @@ class NativeJournal:
                 if capture.model != model and _opaque(capture.source_response["content"]):
                     raise NativeHistoryUnavailable()
                 prefix = capture.projected_prefix
-                if prefix["system"] != bootstrap["system"] or prefix["tools"] != bootstrap["tools"]:
+                if prefix["system"] != bootstrap["system"]:
                     raise NativeHistoryUnavailable()
                 response = copy.deepcopy(segment["response"])
                 response.update(input=prefix["messages"], output_digest=wire.digest(response["output"]))
@@ -201,6 +223,7 @@ class NativeJournal:
             self.account_binding = account_binding
             self.model = native_body["model"]
             bootstrap,messages = self._initial(self.model)
+            public = self.public
         else:
             if native_body["model"] != self.model or self.response is None:
                 raise NativeHistoryUnavailable()
@@ -213,6 +236,7 @@ class NativeJournal:
             bootstrap = {key:copy.deepcopy(self.body[key]) for key in ("system","tools")}
             messages = copy.deepcopy(self.body["messages"])
             messages.append({"role":"assistant","content":copy.deepcopy(self.response["content"])})
+            public = self.public + normalized_response(self.response, self.names)
             results = []
             current = snapshot.current_exchange
             for call in self.pending:
@@ -221,6 +245,7 @@ class NativeJournal:
                 if len(matches)!=1 or len(outcomes)!=1 or public_entry(matches[0])!={"type":"tool_call",**call}:
                     raise NativeHistoryUnavailable()
                 result=outcomes[0]
+                public.append(public_entry(result))
                 results.append({"type":"tool_result","tool_use_id":call["call_id"],
                                 "content":wire.result_text(result),"is_error":result["outcome"]!="completed"})
             if results:
@@ -228,7 +253,7 @@ class NativeJournal:
             elif self.response.get("stop_reason") != "tool_use":
                 raise NativeHistoryUnavailable()
         body = copy.deepcopy(native_body)
-        body.update(system=copy.deepcopy(bootstrap["system"]),tools=copy.deepcopy(bootstrap["tools"]),messages=messages)
+        body.update(system=copy.deepcopy(bootstrap["system"]),tools=_visible_tools(public),messages=messages)
         body.pop("metadata",None)
         # Request options are native-owned; no hidden tool/search/code catalogs
         # may survive outside the explicitly reconstructed system/tools/messages.
@@ -241,7 +266,7 @@ class NativeJournal:
         for edit in body.get("context_management",{}).get("edits",[]):
             if edit!={"type":"clear_thinking_20251015","keep":"all"}:
                 raise NativeHistoryUnavailable()
-        if self.body is not None and (body["system"]!=self.body["system"] or body["tools"]!=self.body["tools"]
+        if self.body is not None and (body["system"]!=self.body["system"]
                 or body["messages"][:len(self.body["messages"])]!=self.body["messages"]):
             raise NativeHistoryUnavailable()
         # Unknown observations do not erase a known boundary for material
@@ -250,6 +275,7 @@ class NativeJournal:
         if account_binding is not None:
             self.account_binding = account_binding
         self.request_account_binding = account_binding
+        self.public = public
         self.body,self.response,self.pending = body,None,[]
         self.admission = None
         return copy.deepcopy(body)

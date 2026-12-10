@@ -42,7 +42,7 @@ class NativeGateTests(unittest.TestCase):
         self.assertIn(b"mcp__pa_native__weather", b"".join(emitted))
 
     def test_hidden_or_foreign_builtin_names_never_reach_sdk(self):
-        for name in ("Bash","exec","wait","spawn_agent","functions.exec","mcp__other__weather","mcp__pa_native__Bash"):
+        for name in ("Bash","exec","wait","spawn_agent","functions.exec","mcp__other__weather","mcp__pa__weather","mcp__pa_native__Bash"):
             with self.subTest(name=name):
                 gate=self.setup_gate()
                 gate.feed(events(name)[0])

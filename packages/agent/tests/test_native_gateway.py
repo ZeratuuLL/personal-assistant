@@ -6,6 +6,7 @@ import json
 import threading
 import time
 import unittest
+from unittest.mock import Mock, patch
 from urllib.parse import urlsplit
 
 from packages.agent.runtimes.base import NativeServices, TurnContext
@@ -143,6 +144,67 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(status,200)
         self.assertNotIn(b"Bash",payload)
         status,_=self.request("/invoke",{"call_id":"host-call","name":"Bash","arguments":{}},authorized=True)
+        self.assertEqual(status,403)
+        self.assertEqual(self.executions,[])
+        self.assertEqual(self.gateway.journal.sequences,[])
+
+    def tool_round(self,name,arguments,call_id):
+        parts=events(name,call_id)
+        parts[2]=frame("content_block_delta",index=0,
+            delta={"type":"input_json_delta","partial_json":json.dumps(arguments)})
+        self.payload=b"".join(parts)
+        status,payload=self.request("/v1/messages",self.assembled())
+        self.assertEqual(status,200)
+        self.assertIn(self.gateway.names.wire(name).encode(),payload)
+        return {"call_id":call_id,"name":name,"arguments":arguments}
+
+    def test_real_registry_preload_call_has_durable_capture_and_ack_before_one_effect(self):
+        self.invocations.authority.registry=invoke.Registry()
+        arguments={"operation":"search","query":"Seattle","country":"US"}
+        call=self.tool_round("weather",arguments,"registered-before-load")
+        self.assertEqual([t["name"] for t in self.seen[-1][1]["tools"]],["expand_skill_details"])
+        def start(*args,**kwargs):
+            records=self.store.records(self.cid)
+            self.assertEqual(len([r for r in records if r.get("capture")]),1)
+            self.assertEqual([r["call_id"] for r in records if r["type"]=="tool_call"],[call["call_id"]])
+            self.assertFalse(any(r["type"]=="tool_result" for r in records))
+            return Mock(wait=lambda:{"status":"completed","exit_code":0,
+                "output":{"fixture":"counter-only"},"stderr":""})
+        with patch.object(dispatch.execute,"start",side_effect=start) as effects:
+            first=self.request("/invoke",call,authorized=True)
+            duplicate=self.request("/invoke",call,authorized=True)
+        self.assertEqual(first,duplicate)
+        self.assertEqual(first[0],200)
+        self.assertEqual(json.loads(json.loads(first[1])["result"]),
+            {"status":"ok","data":{"fixture":"counter-only"}})
+        self.assertEqual(effects.call_count,1)
+        results=[r for r in self.store.records(self.cid) if r["type"]=="tool_result"]
+        self.assertEqual([(r["call_id"],r["outcome"]) for r in results],[(call["call_id"],"completed")])
+
+    def test_acknowledged_loads_change_next_wire_catalog_cumulatively(self):
+        self.invocations.authority.registry=invoke.Registry()
+        for skill,expected in (("weather",["expand_skill_details"]),
+                ("place-info",["expand_skill_details","weather"])):
+            call=self.tool_round("expand_skill_details",{"name":skill},"load-"+skill)
+            self.assertEqual([t["name"] for t in self.seen[-1][1]["tools"]],expected)
+            status,payload=self.request("/invoke",call,authorized=True)
+            self.assertEqual(status,200)
+            self.assertEqual(json.loads(payload)["result"],invoke.expand_skill_details({"name":skill}))
+        body=json.loads(self.assembled())
+        self.assertEqual([t["name"] for t in body["tools"]],["expand_skill_details","map","weather"])
+        self.assertTrue(all(t["input_schema"]["properties"] for t in body["tools"]))
+        captures=[r["capture"]["projected_prefix"]["tools"] for r in self.store.records(self.cid) if r.get("capture")]
+        self.assertEqual([[t["name"] for t in tools] for tools in captures],
+            [["expand_skill_details"],["expand_skill_details","weather"]])
+        self.assertFalse(any(t["name"].startswith("mcp__pa__") for t in body["tools"]))
+        self.assertEqual(self.executions,[])
+
+    def test_standalone_namespace_cannot_reach_the_app_effect_channel(self):
+        self.payload=b"".join(events("mcp__pa__weather"))
+        _,payload=self.request("/v1/messages",self.assembled())
+        self.assertNotIn(b"tool_use",payload)
+        status,_=self.request("/invoke",{"call_id":"host-call","name":"mcp__pa__weather",
+            "arguments":{"operation":"search","query":"Seattle","country":"US"}},authorized=True)
         self.assertEqual(status,403)
         self.assertEqual(self.executions,[])
         self.assertEqual(self.gateway.journal.sequences,[])

@@ -10,6 +10,7 @@ from packages.agent.context import NativeHistoryUnavailable, history_evidence
 from packages.agent.runtimes.base import NativeServices
 from packages.agent.runtimes.native_journal import NativeJournal, PROVIDER, RUNTIME, WIRE_FORMAT
 from packages.agent.store import Store
+from packages.domain_api import generate, invoke
 
 ROOT=Path(__file__).resolve().parents[3]/".dev"/"native-journal-tests"
 OPAQUE={"type":"thinking","thinking":"/Users/example/inert","signature":"synthetic-signature+/="}
@@ -265,6 +266,93 @@ class NativeJournalTests(unittest.TestCase):
         restore.assert_not_called()
         self.assertIsNone(journal.model)
         self.assertEqual(journal.sequences,[])
+
+    def load_skill(self,journal,skill,call_id,*,outcome="completed"):
+        arguments={"name":skill}
+        journal.capture(self.response([{"type":"tool_use","id":call_id,
+            "name":"expand_skill_details","input":arguments}],"tool_use"))
+        self.store.append(self.cid,self.turn,"tool_call",call_id=call_id,
+            name="expand_skill_details",arguments=arguments)
+        result=invoke.Registry().begin("expand_skill_details",arguments).wait()
+        self.store.append(self.cid,self.turn,"tool_result",call_id=call_id,result=result,outcome=outcome)
+        return self.assemble(journal,self.native(self.user_text))
+
+    def loaded_turn(self):
+        journal=NativeJournal(self.services,selected_model="model",turn=1,
+            policy="owned policy",context_update="UTC first")
+        first=self.assemble(journal,self.native(self.user_text))
+        second=self.load_skill(journal,"weather","load-weather")
+        third=self.load_skill(journal,"place-info","load-place")
+        journal.capture(self.response([copy.deepcopy(OPAQUE),{"type":"text","text":"Loaded."}],"end_turn"))
+        journal.finish(complete=True)
+        saved=self.store.records(self.cid)
+        history=[{k:v for k,v in record.items() if k not in ("seq","turn")}
+                 for record in saved if record["type"] in ("tool_call","tool_result")]
+        history.append({"type":"assistant","text":"Loaded.\n\n"})
+        fields={"status":"completed","next_actor":"user","reply":"Loaded.\n\n","history":history}
+        provisional={"seq":saved[-1]["seq"]+1,"turn":1,"type":"end",**fields}
+        fields["history_evidence"]=history_evidence([*saved,provisional],turn=1,
+            source_id="loaded-complete",complete=True,segment_sequences=journal.sequences)
+        self.store.append(self.cid,1,"end",**fields)
+        return first,second,third
+
+    def test_visible_definitions_grow_in_turn_and_captures_keep_original_lists(self):
+        first,second,third=self.loaded_turn()
+        self.assertEqual([t["name"] for t in first["tools"]],["expand_skill_details"])
+        self.assertEqual([t["name"] for t in second["tools"]],["expand_skill_details","weather"])
+        self.assertEqual([t["name"] for t in third["tools"]],["expand_skill_details","map","weather"])
+        weather=next(t for t in generate.tools_document()["tools"] if t["name"]=="weather")
+        self.assertEqual(second["tools"][1],{**weather,"strict":False})
+        self.assertEqual(third["tools"][2],second["tools"][1])
+        captures=[r["capture"]["projected_prefix"] for r in self.store.records(self.cid) if r.get("capture")]
+        self.assertEqual(captures,[{k:body[k] for k in ("system","tools","messages")} for body in (first,second,third)])
+        self.assertEqual(third["messages"][:len(second["messages"])],second["messages"])
+
+    def test_completed_loads_survive_restart_without_rewriting_capture_or_opaque(self):
+        _,_,last=self.loaded_turn()
+        saved=copy.deepcopy(self.store.records(self.cid))
+        self.next_turn()
+        journal=NativeJournal(self.services,selected_model="model",turn=2,
+            policy="new policy cannot replace original",context_update="UTC second")
+        body=self.assemble(journal,self.native("Second user"))
+        self.assertEqual(body["tools"],last["tools"])
+        self.assertEqual(body["messages"][:len(last["messages"])],last["messages"])
+        self.assertEqual(body["messages"][len(last["messages"])]["content"][0],OPAQUE)
+        self.assertEqual(self.store.records(self.cid)[:len(saved)],saved)
+
+    def test_failed_load_does_not_disclose_and_other_conversation_starts_empty(self):
+        journal=NativeJournal(self.services,selected_model="model",turn=1,policy="policy",context_update="UTC first")
+        self.assemble(journal,self.native(self.user_text))
+        body=self.load_skill(journal,"weather","failed-load",outcome="failed")
+        self.assertEqual([t["name"] for t in body["tools"]],["expand_skill_details"])
+        case=NativeJournalTests();case.setUp()
+        try:
+            other=NativeJournal(case.services,selected_model="model",turn=1,policy="policy",context_update="UTC first")
+            fresh=case.assemble(other,case.native(case.user_text))
+            self.assertEqual([t["name"] for t in fresh["tools"]],["expand_skill_details"])
+        finally:
+            case.doCleanups()
+
+    def test_each_historical_catalog_is_validated_against_its_own_prefix(self):
+        from packages.agent.runtimes.base import NativeCapture
+        self.loaded_turn();self.next_turn()
+        before=copy.deepcopy(self.store.records(self.cid))
+        for defect in ("premature","missing","schema"):
+            with self.subTest(defect=defect):
+                journal=NativeJournal(self.services,selected_model="model",turn=2,
+                    policy="policy",context_update="UTC second")
+                index=0 if defect=="premature" else 1
+                segment,capture=journal.captures[index]
+                saved=capture.to_dict()
+                tools=saved["projected_prefix"]["tools"]
+                if defect=="premature":tools.extend(copy.deepcopy(journal.captures[1][1].projected_prefix["tools"][1:]))
+                elif defect=="missing":tools.pop()
+                else:tools[1]["input_schema"]={"type":"object"}
+                journal.captures[index]=(segment,NativeCapture.from_dict(saved))
+                with self.assertRaises(NativeHistoryUnavailable):
+                    self.assemble(journal,self.native("Second user"))
+                self.assertEqual(journal.sequences,[])
+                self.assertEqual(self.store.records(self.cid),before)
 
 
 if __name__=="__main__":

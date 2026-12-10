@@ -34,6 +34,9 @@ class NativeLaunchTests(unittest.TestCase):
                 self.assertIn("mcp__pa_native__weather",registered)
                 self.assertIn("mcp__pa_native__expand_skill_details",registered)
                 self.assertNotIn("Bash",registered)
+                self.assertNotIn("mcp__pa__weather",registered)
+                self.assertIn("--strict-mcp-config",launch.argv)
+                self.assertEqual(launch.argv[launch.argv.index("--setting-sources")+1],"")
                 config=json.loads(launch.files[0].read_text())["mcpServers"]["pa"]
                 self.assertEqual(config["args"],["--require-invocation-channel"])
                 for name,value in self.services.invocation_env.items():
