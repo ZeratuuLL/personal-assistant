@@ -18,7 +18,8 @@ ExpediaGroup/expedia-openclaw at b1ce841e98e31f058c5c8372ec1a2cb10d417e46.
 Removed plugin configuration, credential storage, health, internal-tool and
 error-envelope types; signup uses email only; added the documented
 price.amount_total_inclusive; price, currency, tax, fee and deeplink fields
-are optional and nullable. See packages/expedia/NOTICE.
+are optional and nullable; flight offer_id and segment carrier are optional
+because observed responses omit them. See packages/expedia/NOTICE.
 */
 
 // --- Contact / Auth ---
@@ -165,7 +166,8 @@ export interface SearchFlightsRequest {
 }
 
 export interface FlightSegment {
-  carrier: string;
+  /** Absent in observed responses; flight_number carries the carrier prefix. */
+  carrier?: string;
   flight_number: string;
   departure_airport: string;
   arrival_airport: string;
@@ -191,7 +193,8 @@ export interface FlightPrice {
 }
 
 export interface FlightResult {
-  offer_id: string;
+  /** Absent in observed responses. */
+  offer_id?: string;
   airline: { code: string; name: string };
   cabin_class: string;
   price?: FlightPrice | null;
