@@ -11,6 +11,7 @@ import json
 import re
 import threading
 from collections.abc import Callable
+from subprocess import Popen
 from typing import Protocol, TypedDict
 
 # Codes a description may report through ``Final`` or ``exit_error``.
@@ -422,6 +423,10 @@ class Launch:
     files: tuple[Path, ...] = ()
     command_prefix: tuple[str, ...] = ()
     close: Callable[[], None] | None = field(default=None, repr=False, compare=False)
+    # Native controllers use the owned pipes. Leave signaling and reaping to the runner,
+    # including Popen.poll(), which can reap the leader.
+    drive: Callable[[Popen, str, Callable[[Text], None], "Cancellation"], Final] | None = field(
+        default=None, repr=False, compare=False)
 
 
 # Reasons a description may give for a model catalog it could not read (``CatalogFailed``,

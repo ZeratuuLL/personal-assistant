@@ -41,12 +41,15 @@ import json
 import os
 import queue
 import secrets
+import select
 import shutil
+import signal
 import socket
 import sys
 import threading
 import time
 from pathlib import Path
+from subprocess import TimeoutExpired
 
 from . import procs
 from .api.usage import summarize
@@ -90,6 +93,8 @@ class _Turn:
         self.guard = threading.Lock()   # orders stop requests against the spawn
         self.stop: str | None = None    # "cancelled" or "interrupted" once requested
         self.proc = None
+        self.drive_cleanup: threading.Event | None = None
+        self.drive_cleanup_failed = False
         self.cancel = Cancellation()
         self.driver_done = False
         self.history: list[dict] | None = None
@@ -390,11 +395,15 @@ class Turns:
                 except Exception as error:
                     stop_error = error  # Still stop owned work if durable acknowledgment fails.
             proc = turn.proc
+            drive_cleanup = turn.drive_cleanup
         if accepted:
             turn.cancel.cancel()
             self.sink.wake()
             if proc is not None:
-                procs.terminate(proc)
+                if drive_cleanup is None:
+                    procs.terminate(proc)
+                else:
+                    self._stop_driven_child(turn, proc, drive_cleanup)
         turn.done.wait()
         if stop_error is not None:
             raise stop_error
@@ -436,7 +445,9 @@ class Turns:
                 turn.driver_done = True
                 bridge = turn.native_pair is not None
                 bridge_launched = bridge and turn.launch_acknowledged
-            cleanup_failed = False
+            cleanup_failed = turn.drive_cleanup_failed
+            if cleanup_failed:
+                print("Agent turn cleanup failed.", file=sys.stderr)
             # Resource closers may drain callbacks, so never hold the turn guard.
             closers = []
             if turn.invocation_server is not None:
@@ -448,7 +459,13 @@ class Turns:
             closers.extend(lambda child=child: procs.terminate_owned(child) for child in turn.children)
             if turn.proc is not None:
                 proc = turn.proc
-                closers.append(lambda: procs.terminate(proc))
+                if turn.drive_cleanup is None:
+                    closers.append(lambda: procs.terminate(proc))
+                else:
+                    def reap_controller():
+                        if not self._reap_driven_child(turn, proc):
+                            raise RuntimeError("native controller cleanup unconfirmed")
+                    closers.append(reap_controller)
                 closers.extend(stream.close for stream in (proc.stdin, proc.stdout, proc.stderr))
             if turn.invocation_server is not None:
                 close_server = close_invocations if bridge else turn.invocation_server.close
@@ -657,8 +674,20 @@ class Turns:
             launch_with = Launch(runtime.argv(meta["model"], meta["effort"], dict(state["data"])))
         turn.launch_close = launch_with.close
         turn.files = launch_with.files
+        drive = launch_with.drive
+        if drive is not None and turn.native_pair is None:
+            raise NativeHistoryUnavailable()
         argv = [*launch_with.command_prefix, executable, *launch_with.argv]
-        env = procs.clean_env({**os.environ, **launch_with.env, **invocation_env, SINK_ENV: self.sink.address, TOKEN_ENV: turn.token})
+        env = {**os.environ, **launch_with.env}
+        if drive is None:
+            env.update(invocation_env)
+            env.update({SINK_ENV: self.sink.address, TOKEN_ENV: turn.token})
+        else:
+            from ..domain_api.invocation_channel import ADDRESS_ENV, SCOPE_ENV, TOKEN_ENV as INVOCATION_TOKEN_ENV
+
+            for key in (ADDRESS_ENV, SCOPE_ENV, INVOCATION_TOKEN_ENV, SINK_ENV, TOKEN_ENV):
+                env.pop(key, None)
+        env = procs.clean_env(env)
         launch = {"argv": argv, "launch_id": turn.launch_id, **{key: meta[key] for key in ("runtime", "model", "effort")}}
         if turn.native_pair is not None:
             provider, wire_format = turn.native_pair
@@ -669,11 +698,18 @@ class Turns:
                 return turn.stop, None
             proc = procs.spawn(argv, self.cwd, env)
             turn.proc = proc
+            if drive is not None:
+                turn.drive_cleanup = threading.Event()
             child = procs.identity(proc.pid)
+            if drive is not None and (child is None or child["pgid"] != proc.pid):
+                raise RuntimeError("native controller process group identity unavailable")
             if child:
                 launch["child"] = child
             self.store.append(turn.conversation_id, turn.number, "launch", **launch)
             turn.launch_acknowledged = True
+
+        if drive is not None:
+            return self._drive_native_process(turn, proc, drive, text)
 
         stderr_tail: list[str] = []
         threads = [threading.Thread(target=_feed, args=(proc, text), daemon=True),
@@ -703,6 +739,69 @@ class Turns:
                 turn.proc = None
         return _outcome(turn.stop, finals, exit_code,
                         lambda: runtime.exit_error(exit_code, "".join(stderr_tail)))
+
+    def _drive_native_process(self, turn: _Turn, proc, drive, text: str) -> tuple[str, str | None]:
+        invalid_event = False
+
+        def on_text(item: Text) -> None:
+            nonlocal invalid_event
+            if type(item) is not Text:
+                invalid_event = True
+                raise ValueError("native controller must emit Text")
+            self._event(turn, item)
+
+        eof, stop_reader = threading.Event(), threading.Event()
+        stderr_fd = os.dup(proc.stderr.fileno())
+        stderr = threading.Thread(target=_drain_controller_stderr, args=(stderr_fd, eof, stop_reader), daemon=True)
+        try:
+            stderr.start()
+        except BaseException:
+            os.close(stderr_fd)
+            raise
+        try:
+            final = drive(proc, text, on_text, turn.cancel)
+            if invalid_event or type(final) is not Final:
+                raise ValueError("native controller did not return a valid Final")
+        finally:
+            reaped = self._reap_driven_child(turn, proc, eof)
+            stderr.join(procs.TERM_WAIT_SECONDS)
+            if not eof.is_set():
+                stop_reader.set()
+                stderr.join(0.2)
+            turn.drive_cleanup_failed = not reaped or not eof.is_set() or stderr.is_alive()
+            for stream in (proc.stdin, proc.stdout, proc.stderr):
+                stream.close()
+            with turn.guard:
+                if proc.returncode is not None:
+                    turn.proc = None
+        return _outcome(turn.stop, [final], 0, lambda: "runtime_failed")
+
+    @staticmethod
+    def _stop_driven_child(turn: _Turn, proc, cleanup: threading.Event) -> None:
+        with turn.guard:
+            if turn.proc is not proc or cleanup.is_set():
+                return
+            _signal_driven_group(proc, signal.SIGTERM)
+        if not cleanup.wait(procs.TERM_WAIT_SECONDS):
+            with turn.guard:
+                if turn.proc is proc and not cleanup.is_set():
+                    _signal_driven_group(proc, signal.SIGKILL)
+
+    @staticmethod
+    def _reap_driven_child(turn: _Turn, proc, eof: threading.Event | None = None) -> bool:
+        with turn.guard:
+            turn.drive_cleanup.set()
+            _signal_driven_group(proc, signal.SIGTERM)
+        if eof is not None:
+            eof.wait(procs.TERM_WAIT_SECONDS)
+        # A descendant can retain stderr after the leader exits. Signal the
+        # group before reaping the leader, while its PID still pins the group ID.
+        signalled = _signal_driven_group(proc, signal.SIGKILL)
+        try:
+            proc.wait(timeout=procs.TERM_WAIT_SECONDS)
+        except TimeoutExpired:
+            return False
+        return signalled
 
 
     def _open_invocations(self, turn: _Turn, *, registry=None) -> dict[str, str]:
@@ -976,6 +1075,49 @@ def _drain(stream, tail: list[str]) -> None:
         kept += len(line)
         while kept > STDERR_KEPT_CHARS and len(tail) > 1:
             kept -= len(tail.pop(0))
+
+
+def _signal_driven_group(proc, sig: signal.Signals) -> bool:
+    if proc.returncode is not None:
+        return False  # An already reaped leader no longer pins the group ID.
+    try:
+        os.killpg(proc.pid, sig)
+    except ProcessLookupError:
+        pass
+    except PermissionError:
+        if sys.platform == "darwin":
+            # Darwin may return EPERM for a group containing only a zombie leader.
+            try:
+                os.getpgid(proc.pid)
+            except ProcessLookupError:
+                return True
+            except OSError:
+                pass
+        return False
+    except OSError:
+        return False
+    return True
+
+
+def _drain_controller_stderr(fd: int, eof: threading.Event, stop: threading.Event) -> None:
+    """Discard diagnostics and distinguish actual EOF from an abandoned pipe."""
+    try:
+        os.set_blocking(fd, False)
+        reader = select.poll()
+        reader.register(fd, select.POLLIN)
+        while not stop.is_set():
+            if reader.poll(50) and not stop.is_set():
+                try:
+                    chunk = os.read(fd, 65536)
+                except BlockingIOError:
+                    continue
+                if not chunk:
+                    eof.set()
+                    return
+    except OSError:
+        return
+    finally:
+        os.close(fd)
 
 
 def _uncertain_fields(records, turn, call_id):
