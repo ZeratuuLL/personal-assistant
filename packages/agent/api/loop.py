@@ -1,7 +1,7 @@
 """App-owned API loop; the shared runner owns settlement and public persistence.
 
-Loader-only, non-strict declarations are an unverified live compatibility candidate.
-Fixtures exercise handling; they do not establish undeclared call generation support.
+Visible definitions accumulate from successful skill loads in this conversation.
+The shared registry still admits any valid registered call, including pre-load.
 """
 import copy
 import threading
@@ -89,7 +89,8 @@ class APIRuntime:
             attempts = 0
             while True:
                 check_cancel(cancel)
-                payload = wire.payload(self.provider, request.model, request.effort, native, bootstrap, allowance)
+                payload = wire.payload(self.provider, request.model, request.effort, native, bootstrap, allowance,
+                                       tools=wire.visible_tools(self.provider, public))
                 state["input"] = copy.deepcopy(native)
                 emit(Continuation(self.provider, copy.deepcopy(state)))
                 self.evidence(request, copy.deepcopy(payload))

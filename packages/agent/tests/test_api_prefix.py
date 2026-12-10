@@ -72,7 +72,8 @@ class PrefixTests(unittest.TestCase):
             next_input = input_of(cls.provider, second.transport.requests[0])
             self.assertEqual(first_final_input[:len(first_input)], first_input)
             self.assertEqual(next_input[:len(first_final_input)], first_final_input)
-            self.assertEqual(first.transport.requests[0]["tools"], second.transport.requests[0]["tools"])
+            self.assertEqual(first.transport.requests[-1]["tools"], second.transport.requests[0]["tools"])
+            self.assertEqual([t["name"] for t in first.transport.requests[0]["tools"]], ["expand_skill_details"])
             if cls.provider == "anthropic":
                 self.assertEqual(first.transport.requests[0]["system"], second.transport.requests[0]["system"])
                 self.assertNotIn(FIRST, first.transport.requests[0]["system"])

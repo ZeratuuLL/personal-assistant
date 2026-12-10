@@ -10,6 +10,53 @@ from .transport import ProviderError, decode_json
 PROTOCOLS = {"openai": "responses-v1", "anthropic": "messages-2026-10-21"}
 
 
+def loaded_skills(public):
+    """Canonical loads established by completed, call-ID-paired loader results.
+
+    The caller supplies authoritative public history. A loader success is its
+    string result, not equality with a currently installed skill revision.
+    Ambiguous/repeated IDs cannot establish visibility; this is not an ACL.
+    """
+    from ...domain_api import generate
+    from ...domain_api.invoke import EXPAND_SKILL_DETAILS
+    calls, results, ambiguous = {}, {}, set()
+    for entry in public:
+        kind, identity = entry.get("type"), entry.get("call_id")
+        if kind not in ("tool_call", "tool_result") or not isinstance(identity, str) or not identity:
+            continue
+        if kind == "tool_call":
+            if identity in calls or identity in results:
+                ambiguous.add(identity)
+            calls[identity] = entry
+        else:
+            if identity not in calls or identity in results:
+                ambiguous.add(identity)
+            results[identity] = entry
+    loaded = set()
+    for identity, result in results.items():
+        if identity in ambiguous:
+            continue
+        call = calls.get(identity, {})
+        arguments = call.get("arguments")
+        if (call.get("name") == EXPAND_SKILL_DETAILS and isinstance(arguments, dict)
+                and set(arguments) == {"name"} and isinstance(arguments["name"], str)
+                and arguments["name"] in generate.SKILLS and result.get("outcome") == "completed"
+                and isinstance(result.get("result"), str)):
+            loaded.add(arguments["name"])
+    return tuple(name for name in generate.SKILLS if name in loaded)
+
+
+def visible_tools(provider, public):
+    """Project shared normal definitions without modifying their schemas."""
+    from ...domain_api.invoke import visible_definitions
+    definitions = visible_definitions(loaded_skills(public))
+    if provider == "openai":
+        return [{"type": "function", "name": item["name"], "description": item["description"],
+                 "parameters": copy.deepcopy(item["input_schema"]), "strict": False} for item in definitions]
+    return [{"name": item["name"], "description": item["description"],
+             "input_schema": copy.deepcopy(item["input_schema"]), "strict": False} for item in definitions]
+
+
 def encoded(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
 
@@ -377,18 +424,18 @@ def bootstrap(provider, policy):
     return {"system": policy, "tools": [{**loader, "strict": False}]}
 
 
-def payload(provider, model, effort, wire, bootstrap, max_output):
+def payload(provider, model, effort, wire, bootstrap, max_output, *, tools):
     if provider == "openai":
         return {"model": model, "input": wire,
                 "stream": True, "store": False, "truncation": "disabled", "tool_choice": "auto",
                 "service_tier": "default",
                 "include": ["reasoning.encrypted_content"], "reasoning": {"effort": effort},
-                "max_output_tokens": max_output, "tools": copy.deepcopy(bootstrap["tools"])}
+                "max_output_tokens": max_output, "tools": copy.deepcopy(tools)}
     return {"model": model, "system": bootstrap["system"], "messages": wire, "stream": True,
             "max_tokens": max_output, "thinking": {"type": "adaptive"},
             "service_tier": "standard_only", "speed": "standard",
             "output_config": {"effort": effort}, "tool_choice": {"type": "auto"},
-            "tools": copy.deepcopy(bootstrap["tools"])}
+            "tools": copy.deepcopy(tools)}
 
 
 def call(call_id, name, arguments):

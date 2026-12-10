@@ -118,7 +118,7 @@ class LoopTests(unittest.TestCase):
             self.assertTrue(run(runtime)[0].ok)
             self.assertEqual(runtime.key_loader.call_count, 2)
 
-    def test_exact_expansion_loader_only_and_ordered_history(self):
+    def test_exact_expansion_normal_definitions_and_ordered_history(self):
         for cls in RUNTIMES:
             provider = cls.provider
             runtime = runtime_for(cls, reply(provider, ["early", ("load", "expand_skill_details", {"name": "weather"})]),
@@ -132,9 +132,10 @@ class LoopTests(unittest.TestCase):
             self.assertEqual("".join(e.text for e in events if isinstance(e, Text)), "earlylate")
             self.assertEqual([e.data for e in events if isinstance(e, Continuation)][-1]["responses"][0]["public"][0],
                              {"type": "assistant", "text": "early"})
+            self.assertEqual([t["name"] for t in runtime.transport.requests[0]["tools"]], ["expand_skill_details"])
+            self.assertEqual([t["name"] for t in runtime.transport.requests[1]["tools"]], ["expand_skill_details", "weather"])
             for payload in runtime.transport.requests:
-                self.assertEqual([t["name"] for t in payload["tools"]], ["expand_skill_details"])
-                self.assertIs(payload["tools"][0]["strict"], False)
+                self.assertTrue(all(t["strict"] is False for t in payload["tools"]))
             second = runtime.transport.requests[1]
             if provider == "openai":
                 self.assertEqual(second["input"][-1]["call_id"], "load")
@@ -444,6 +445,41 @@ class DomainLoopTests(DispatchCase):
         self.trace_patch = patch("packages.domain_api.trace.record", return_value=False)
         self.trace_patch.start()
         self.addCleanup(self.trace_patch.stop)
+
+    def test_real_registry_weather_executes_without_skill_load_for_both_providers(self):
+        # Keep the maintained weather validation and substitute only its utility
+        # with a local child fixture, so this never contacts a weather provider.
+        fixture = json.loads((definition.DEFAULT_DIRECTORY / "weather.json").read_text())
+        fixture["launcher"] = ["bin/fixture-tool"]
+        fixture["command"] = ["emit", "--stdout", '{"locations":[{"name":"Cambridge"}]}', "$fields"]
+        path = self.scratch / "definitions" / "weather.json"
+        path.write_text(json.dumps(fixture))
+        registry = invoke.Registry(definitions=definition.load_all(path.parent), root=self.root)
+        arguments = {"operation": "search", "query": "Cambridge", "country": "US"}
+        expected = {"status": "ok", "data": {"locations": [{"name": "Cambridge"}]}}
+        for cls in RUNTIMES:
+            runtime = runtime_for(cls, reply(cls.provider, [("preload/weather", "weather", arguments)]),
+                                  reply(cls.provider, ["done"]), registry=registry)
+            before, children = len(self.launches()), []
+            end, events = run(runtime, child=children.append)
+            self.assertTrue(end.ok)
+            self.assertEqual(len(self.launches()) - before, 1)
+            self.assertEqual([e for e in events if isinstance(e, ToolCall)],
+                             [ToolCall("preload/weather", "weather", arguments)])
+            self.assertEqual([e for e in events if isinstance(e, ToolResult)],
+                             [ToolResult("preload/weather", expected, "completed")])
+            self.assertEqual([child["call_id"] for child in children], ["preload/weather"])
+            self.assertTrue(all([tool["name"] for tool in payload["tools"]] == ["expand_skill_details"]
+                                for payload in runtime.transport.requests))
+            second = runtime.transport.requests[1]
+            if cls.provider == "openai":
+                returned = second["input"][-1]
+                self.assertEqual(returned["call_id"], "preload/weather")
+                self.assertEqual(json.loads(returned["output"]), expected)
+            else:
+                returned = second["messages"][-1]["content"][0]
+                self.assertEqual(returned["tool_use_id"], "preload/weather")
+                self.assertEqual(json.loads(returned["content"]), expected)
 
     def test_real_registry_executes_before_and_after_loading_with_app_only_readiness(self):
         for cls in RUNTIMES:
