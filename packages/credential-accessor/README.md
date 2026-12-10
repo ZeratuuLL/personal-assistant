@@ -131,8 +131,11 @@ accepted only as one complete pair set, in either order.
 
 ### Source and profile selection
 
-Sources and profiles are 1–32 bytes of `a-z`, `0-9`, `_` or `-`
-(`A/Sources/Core/Naming.swift:7–13`). A malformed name is `invalid-input`. A
+Sources remain 1–32 bytes of `a-z`, `0-9`, `_` or `-`. Profiles use the same
+characters and length limit, with single internal dots also allowed, as in
+`lifeng.wei`. Leading, trailing or consecutive dots and trailing controls are
+invalid; parsing consumes the complete name (`A/Sources/Core/Naming.swift`).
+A malformed name is `invalid-input`. A
 well-formed source that the sibling worker's `PAWorkerSources` does not declare
 is `unsupported`. The early decision uses the unvalidated declaration, and
 recovery uses the validated manifest, so adding a source never requires a native
@@ -349,10 +352,10 @@ scripts, and the worker are outside the freeze.
 <!-- accessor-source-freeze:begin -->
 ```json
 {
-  "sourceRevision": "70e919aeadb1e7f857d4442e5a30c7d77cd5dbee",
+  "sourceRevision": "ee87c53a779486635abd021b9c0d988372843979",
   "protocol": 4,
-  "justification": "Provider-neutral hotel bridge, no transport routes: Hilton, IHG, Marriott and Hyatt recovery now take the target lock and then the shared same-name hotels/PROFILE lock, and validate the shared profile marker and the private, owned, bounded hotels/PROFILE/.hotel-browser-bridge connection (settings naming hotels/PROFILE; v2 connection with extension ID, token and port checks) before any Keychain read. HotelBridge.swift replaces the route readers IhgTransport.swift, MarriottTransport.swift and HyattTransport.swift; HyattAccount.swift keeps Hyatt's account-binding and bootstrap checks against the shared connection, and Hyatt stays unsupported by the worker. Hilton has no special privilege. Recipient signature, protocol-range and sealed-worker checks and the Keychain service/account naming are unchanged. The runtime protocol is 3 -> 4 in BundleCheck.swift, both plist templates and the installer; build-install.sh changes only its protocol constants and usage example and keeps the PR #33 no-backup install behaviour. Approved by the user on 2026-10-20.",
-  "compatibility": "Incompatible: runtime protocol 4 and worker range 4..4. Routine npm run setup:credentials refuses a protocol-3 accessor; a deliberate build-install.sh --install --upgrade-accessor installation is required, after which macOS may ask once per saved account to allow Keychain access (run migrate, then status --verify-access, per enrolled source/profile). The Hotels extension connection must be moved manually to browser-profiles/hotels/PROFILE/.hotel-browser-bridge and set up once with hotel browser setup --profile PROFILE; nothing migrates it automatically.",
+  "justification": "The user requested the canonical profile alias lifeng.wei on 2026-12-09. This reviewed profile-only syntax extension adds a separate isValidProfile predicate in Naming.swift and uses it for the profile component in CredentialNamespace.swift. It permits single internal dots within the existing 1-32-byte ASCII limit and rejects leading, trailing or consecutive dots and controls. Source-name syntax, command shapes, credential payloads, Keychain service and SOURCE/PROFILE account structure, recipient-signature checks, locks and sealed delivery remain unchanged. The compatibility change does not create or rename profiles, change account identities or rewrite saved credentials.",
+  "compatibility": "Backward-compatible profile syntax extension: existing aliases remain valid, runtime protocol 4 and worker range 4..4 are unchanged. An installed accessor that rejects dots requires a deliberate build-install.sh --install --upgrade-accessor upgrade before using dotted profiles; routine setup must not rebuild or re-sign it. Preserve the existing device signing identity. macOS may require normal reauthorization after an upgrade; use migrate and fresh-process status --verify-access for the affected source/profile. Profile renaming is a separate authorized maintenance action and must preserve the existing connection, credentials and bindings.",
   "files": [
     {"path": "ImportSigningIdentity.swift", "sha256": "f763b6a612b449460ab32bc360d2a3a4a295500c77bcb02c51504d77849fcd91"},
     {"path": "Info.plist.template", "sha256": "d65a6ff10db95f23b4fe7cbde02f8ed42b1a1998d0ceb8cf2277d0aad101614f"},
@@ -361,13 +364,13 @@ scripts, and the worker are outside the freeze.
     {"path": "Sources/Core/BundleCheck.swift", "sha256": "8fdbddbe6958d3dd27e4bd486a319799b2d6d7c752be08bdb49cd7f067553e91"},
     {"path": "Sources/Core/CommandParser.swift", "sha256": "abbf8dec3b9064c4aab6e6f141e9ffc60a08fc4d311a54f74fadc642cedb0372"},
     {"path": "Sources/Core/Credential.swift", "sha256": "e6f97ed76a7f6b727cb4715d6a4415d7bdf54a0d3e6dda061b0ae376db4f4436"},
-    {"path": "Sources/Core/CredentialNamespace.swift", "sha256": "ce981a77a447da549dfd73a36b1cdb65fa593812cd16346decdb6a384db9fd5c"},
+    {"path": "Sources/Core/CredentialNamespace.swift", "sha256": "913bc53901a844761f36540b26ecf5aeb7fa57c908a1627fe13e29424b169121"},
     {"path": "Sources/Core/HotelBridge.swift", "sha256": "8f9c4c0d45beeba281c1e1b151b1f365d275c01d02343b23d3c5da7a49eb453d"},
     {"path": "Sources/Core/HyattAccount.swift", "sha256": "3367da07d5d922201208ab8683557c47d00679c23de5db71fc3ab7660cece1b6"},
     {"path": "Sources/Core/Keychain.swift", "sha256": "ca104c4ec4b6e58e883dc3c364cb44b674427a08405db54b4e2d17e0615ee92b"},
     {"path": "Sources/Core/Lock.swift", "sha256": "a1c5deb5ad4ba1454f34c6d1c3e44d826423af43d895de440797fbbb2fa949e7"},
     {"path": "Sources/Core/Migration.swift", "sha256": "3b08aba44e72e890a27cc150a8fda82dad62ed266a7a7a2d73d08d1ee5e73d14"},
-    {"path": "Sources/Core/Naming.swift", "sha256": "7a54aee29bea221b0de0699cf4db84abf043b5abe6466d7af45b5bb210025631"},
+    {"path": "Sources/Core/Naming.swift", "sha256": "bb3319a865f37266ed819876c6d7c9acc8a8604268d93be742f292699b5b964a"},
     {"path": "Sources/Core/Operations.swift", "sha256": "b85c385fc0079ec3b3b2ce4691e0b09daa6cfaab36ef7c0f2fa59f7527cf115a"},
     {"path": "Sources/Core/RecoveryRoute.swift", "sha256": "5b75e428d8f9619320450dd07efd456544904bb9cac48c0ef443e174fab0709d"},
     {"path": "Sources/Core/Status.swift", "sha256": "62c813f45d3a65cd760029641391afbad9924638d6f589ec9aa2f4e0cd0633ca"},
