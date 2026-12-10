@@ -527,12 +527,12 @@ def _owned_context(records: list[dict], continuations: dict, public: list[dict])
         if entry["type"] == "user":
             user_anchors[entry["turn"]] = anchor
     for provider, state in continuations.items():
-        if not isinstance(state, dict) or state.get("version") != 3:
+        if not isinstance(state, dict) or state.get("version") not in (3, 4):
             continue
         try:
             declarations = state.get("context_updates", [])
             if declarations:
-                _validate_v3_source(provider, state, public)
+                _validate_continuation_source(provider, state, public)
             if not isinstance(declarations, list):
                 raise ValueError("invalid owned context declarations")
             seen = set()
@@ -623,6 +623,165 @@ def _validate_v3_source(provider: str, state: dict, public: list[dict]) -> None:
         pair = [anchors[turn][1], update["item"]]
         if not any(state["input"][i:i + 2] == pair for i in range(len(state["input"]) - 1)):
             raise ValueError("v3 owned context is absent from final input")
+
+
+def migrate_continuation_v3(provider: str, state: dict, public: list[dict]) -> dict:
+    """Annotate a structurally validated legacy source without rewriting it.
+
+    This allocates no generation identity and proves no semantic projection.
+    The provider owner must independently validate source coverage before use.
+    """
+    _validate_v3_source(provider, state, public)
+    original = copy.deepcopy(state)
+    migrated = copy.deepcopy(state)
+    migrated.update(version=4, generations=[], protocol_updates=[], protocol_config=None,
+                    migration={"source": original, "digest": history_digest(original)})
+    for response in migrated["responses"]:
+        response.update(codec="provider-native-v1", generation_id=None)
+    return migrated
+
+
+def _validate_v4_source(provider: str, state: dict, public: list[dict]) -> None:
+    """Validate explicit codec provenance and retained arrays, never decode output.
+
+    API/native owners validate codec-specific semantic projection separately.
+    Declaring a codec does not establish public coverage or admit any execution.
+    """
+    import uuid
+    base = {"version", "provider", "target", "bootstrap", "updates", "responses", "input"}
+    required = base | {"generations", "protocol_updates", "protocol_config"}
+    if (not isinstance(state, dict) or not required <= set(state)
+            or set(state) - required - {"context_updates", "migration"}
+            or type(state["version"]) is not int or state["version"] != 4
+            or not isinstance(state["generations"], list)
+            or not isinstance(state["protocol_updates"], list)
+            or not isinstance(state["responses"], list)):
+        raise ValueError("invalid v4 source envelope")
+    if not isinstance(state["protocol_config"], dict) and not (
+            state["protocol_config"] is None and "migration" in state):
+        raise ValueError("invalid original protocol configuration")
+    response_fields = {"anchor", "public", "input", "output", "output_digest"}
+    legacy_count = 0
+    if "migration" in state:
+        migration = state["migration"]
+        if (not isinstance(migration, dict) or set(migration) != {"source", "digest"}
+                or not isinstance(migration["source"], dict)
+                or migration["digest"] != history_digest(migration["source"])):
+            raise ValueError("invalid v3 migration source")
+        original = migration["source"]
+        _validate_v3_source(provider, original, public)
+        if (state["provider"] != original["provider"] or state["bootstrap"] != original["bootstrap"]
+                or state["input"][:len(original["input"])] != original["input"]
+                or state["updates"][:len(original["updates"])] != original["updates"]
+                or state.get("context_updates", [])[:len(original.get("context_updates", []))]
+                   != original.get("context_updates", [])):
+            raise ValueError("v3 migration changed original prefix")
+        legacy_count = len(original["responses"])
+        if len(state["responses"]) < legacy_count:
+            raise ValueError("v3 migration omitted original responses")
+        for old, response in zip(original["responses"], state["responses"]):
+            if response != {**old, "codec": "provider-native-v1", "generation_id": None}:
+                raise ValueError("v3 migration changed original response")
+
+    count, turns = 0, {}
+    for entry in public:
+        count += entry["type"] != "assistant"
+        if entry["type"] == "user":
+            turns[entry["turn"]] = {"anchor": count, "text": entry["text"], "end": None}
+        elif entry["type"] == "turn_end" and entry["turn"] in turns:
+            turns[entry["turn"]]["end"] = count - 1
+    codecs = {"provider-native-v1", "named-json-v1"}
+    generations, previous = {}, (0, 0)
+    for generation in state["generations"]:
+        if (not isinstance(generation, dict) or set(generation) != {"id", "codec", "turn", "anchor"}
+                or not isinstance(generation["id"], str)
+                or str(uuid.UUID(generation["id"])) != generation["id"]
+                or generation["id"] in generations or generation["codec"] not in codecs
+                or type(generation["turn"]) is not int or generation["turn"] not in turns
+                or type(generation["anchor"]) is not int):
+            raise ValueError("invalid v4 generation identity")
+        turn = turns[generation["turn"]]
+        if (not turn["anchor"] <= generation["anchor"] <= (count if turn["end"] is None else turn["end"])
+                or (generation["turn"], generation["anchor"]) < previous):
+            raise ValueError("invalid v4 generation position")
+        previous = generation["turn"], generation["anchor"]
+        generations[generation["id"]] = generation
+
+    responded, previous_generation = set(), -1
+    generation_order = {identity: index for index, identity in enumerate(generations)}
+    projected = []
+    for index, response in enumerate(state["responses"]):
+        if (not isinstance(response, dict)
+                or not (response_fields | {"codec", "generation_id"}) <= set(response)
+                or set(response) - response_fields - {"codec", "generation_id", "disposition"}
+                or response["codec"] not in codecs
+                or response.get("disposition", "complete") not in (
+                    "complete", "incomplete", "protocol_error", "refused")
+                or (response.get("disposition", "complete") != "complete" and response["public"] != [])):
+            raise ValueError("invalid v4 response codec or disposition")
+        if index >= legacy_count:
+            identity = response["generation_id"]
+            if (not isinstance(identity, str) or identity not in generations or identity in responded
+                    or generation_order[identity] <= previous_generation
+                    or generations[identity]["codec"] != response["codec"]
+                    or generations[identity]["anchor"] != response["anchor"]):
+                raise ValueError("v4 response has no unique allocated generation")
+            previous_generation = generation_order[identity]
+            responded.add(identity)
+        projected.append({key: response[key] for key in response_fields})
+
+    # Reuse the unchanged v3 structural checks over a local view only. The
+    # original source (including codec/configuration fields) is returned intact.
+    structural = {key: state[key] for key in base}
+    structural.update(version=3, responses=projected)
+    if "context_updates" in state:
+        structural["context_updates"] = state["context_updates"]
+    _validate_v3_source(provider, structural, public)
+
+    seen, previous_index = set(), -1
+    clocks = {update["turn"]: update for update in state["updates"]}
+    for update in state["protocol_updates"]:
+        if (not isinstance(update, dict) or set(update) != {
+                "turn", "anchor", "kind", "input_index", "item"}
+                or type(update["turn"]) is not int or update["turn"] not in turns
+                or type(update["anchor"]) is not int or update["anchor"] != turns[update["turn"]]["anchor"]
+                or update["kind"] not in ("configuration", "instruction")
+                or (update["turn"], update["kind"]) in seen
+                or type(update["input_index"]) is not int or update["input_index"] <= previous_index
+                or not isinstance(update["item"], dict)):
+            raise ValueError("invalid v4 protocol update")
+        seen.add((update["turn"], update["kind"]))
+        previous_index = position = update["input_index"]
+        user = {"role": "user", "content": turns[update["turn"]]["text"]}
+        if update["kind"] == "configuration":
+            if provider != "openai" or update["item"].get("type") != "configuration_update":
+                raise ValueError("invalid v4 configuration transition")
+            expected, start = [update["item"], user], position
+        else:
+            if (set(update["item"]) != {"role", "content"}
+                    or update["item"]["role"] != ("developer" if provider == "openai" else "system")
+                    or not isinstance(update["item"]["content"], str)):
+                raise ValueError("invalid v4 adapter instruction")
+            clock = clocks.get(update["turn"])
+            expected = [user, *([clock["item"]] if clock is not None else []), update["item"]]
+            start = position - len(expected) + 1
+        if start < 0 or state["input"][start:start + len(expected)] != expected:
+            raise ValueError("v4 protocol update moved from its source position")
+        for response in state["responses"]:
+            if response["anchor"] >= update["anchor"] and response["input"][start:start + len(expected)] != expected:
+                raise ValueError("v4 protocol update missing from captured input")
+
+
+def _validate_continuation_source(provider: str, state: dict, public: list[dict]) -> None:
+    version = state.get("version")
+    if type(version) is not int:
+        raise ValueError("invalid source version")
+    if version == 3:
+        _validate_v3_source(provider, state, public)
+    elif version == 4:
+        _validate_v4_source(provider, state, public)
+    else:
+        raise ValueError("unsupported source version")
 
 
 def build_history_snapshot(records: list[dict], *, provider: str, runtime: str,
@@ -803,12 +962,29 @@ def build_history_snapshot(records: list[dict], *, provider: str, runtime: str,
         declarations = [ref for ref in declared_private.values() if ref["provider"] == origin]
         if origin != provider or (declarations and not any(runtime in ref["required_runtimes"] for ref in declarations)):
             continue  # Preserve inapplicable source blobs without treating them as target requirements.
-        if isinstance(continuation, dict) and continuation.get("version") == 3:
+        if isinstance(continuation, dict) and continuation.get("version") in (3, 4):
             try:
-                _validate_v3_source(origin, continuation, all_public)
+                _validate_continuation_source(origin, continuation, all_public)
             except (KeyError, TypeError, ValueError, AttributeError):
-                issues.append(f"continuation:{origin}:invalid_v3_source")
+                issues.append(f"continuation:{origin}:invalid_v{continuation['version']}_source")
                 continue
+            if continuation["version"] == 4:
+                generations = {g["id"]: g for g in continuation["generations"]}
+                responded = set()
+                for response in continuation["responses"]:
+                    identity = response["generation_id"]
+                    if identity is None:
+                        continue  # Exact retained v3 annotation, not a new codec claim.
+                    responded.add(identity)
+                    if generations[identity]["turn"] <= history_through_turn:
+                        issue = ("codec_projection_unverified" if response.get("disposition", "complete") == "complete"
+                                 else "response_incomplete")
+                        marker = f"continuation:{origin}:{issue}"
+                        if marker not in issues:
+                            issues.append(marker)
+                if any(g["turn"] <= history_through_turn and g["id"] not in responded
+                       for g in generations.values()):
+                    issues.append(f"continuation:{origin}:generation_unsettled")
         captured_sources = [record for record in saved
                             if record["type"] == "private_segment" and record["seq"] in private_order
                             and isinstance(record.get("segment"), dict)
@@ -816,9 +992,9 @@ def build_history_snapshot(records: list[dict], *, provider: str, runtime: str,
         captured_sources.sort(key=lambda record: private_order[record["seq"]])
         captured = [record["segment"].get("response") for record in captured_sources]
         expected = {"version": 2, "provider": origin, "responses": captured}
-        is_v3 = isinstance(continuation, dict) and continuation.get("version") == 3
+        is_versioned = isinstance(continuation, dict) and continuation.get("version") in (3, 4)
         comparison = continuation
-        if is_v3:
+        if is_versioned:
             comparison = {"version": 2, "provider": origin, "responses": [
                 {key: response[key] for key in ("anchor", "public", "output")}
                 for response in continuation.get("responses", [])
@@ -826,7 +1002,7 @@ def build_history_snapshot(records: list[dict], *, provider: str, runtime: str,
             selected_continuation = continuation
         if through_turn is not None:
             if not turns:
-                if is_v3:
+                if is_versioned:
                     continuation_source_only = bool(continuation["input"] or continuation["responses"])
                 continue  # Empty settled history has no historical opaque requirements.
             historical_limit = sum(entry["type"] != "assistant" for entry in public)
@@ -842,13 +1018,15 @@ def build_history_snapshot(records: list[dict], *, provider: str, runtime: str,
                     anchor = response.get("anchor") if isinstance(response, dict) else None
                     if type(anchor) is int and historical_limit < anchor <= current_limit:
                         current_anchors.add(anchor)
-            if is_v3 and any(u.get("turn", 0) > through_turn for u in continuation.get("updates", [])):
+            if is_versioned and any(u.get("turn", 0) > through_turn for u in [
+                    *continuation.get("updates", []), *continuation.get("protocol_updates", []),
+                    *continuation.get("generations", [])]):
                 continuation_source_only = True
             if isinstance(comparison, dict) and isinstance(comparison.get("responses"), list):
                 # Only an explicit current source_turn and a current-range
                 # anchor identify a source-only slot. Its body/signature is not
                 # historical evidence; H4/H5 must validate it independently.
-                if is_v3 and any(response.get("anchor") in current_anchors for response in comparison["responses"]):
+                if is_versioned and any(response.get("anchor") in current_anchors for response in comparison["responses"]):
                     continuation_source_only = True
                 comparison = {**comparison, "responses": [
                     response for response in comparison["responses"]
